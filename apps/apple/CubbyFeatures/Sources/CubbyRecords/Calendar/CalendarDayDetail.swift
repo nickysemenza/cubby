@@ -136,6 +136,11 @@ struct CalendarRangeSummary: View {
 
     var body: some View {
         let totals = window.totals(range)
+        // A planned meal is not yet cooked: count only days up to today, as the web range bar does.
+        let cookedEnd = min(range.end, model.today + 1)
+        let cooked =
+            cookedEnd > range.start
+            ? window.totals(DayRange(start: range.start, end: cookedEnd)).mealCount : 0
         let entries = Set(
             (range.start..<range.end).flatMap { window.entries(on: $0, where: model.isVisible) })
         let projects = entries.filter { $0.kind == .project || ($0.isMultiDay && $0.kind != .planting) }
@@ -150,7 +155,7 @@ struct CalendarRangeSummary: View {
                     Text(
                         [
                             "\(CalendarStyle.money(totals.actualSpend)) spent",
-                            "\(totals.mealCount) cooked",
+                            "\(cooked) cooked",
                             "\(totals.taskCount - totals.openTaskCount) tasks done",
                         ].joined(separator: " · ")
                     )

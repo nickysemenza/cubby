@@ -130,12 +130,23 @@ struct CalendarGridLayout {
             var cap = fitted.cap
             var stacked = CalendarLayout.stackRow(
                 runs: stack.runs, chips: stack.chips, cols: placement.cols, cap: cap)
-            // Room for the "+N more" line: give up the last lane when anything overflowed.
-            if stacked.overflow.contains(where: { $0 > 0 }), cap > 1 {
+            // A day's "+N more" counts only its own items; a span that loses its lane joins the
+            // gutter's "+N ongoing".
+            func dayOverflow(_ row: CalendarLayout.StackedRow) -> [Int] {
+                var counts = Array(repeating: 0, count: placement.cols)
+                for placed in row.chips where placed.lane < 0 && counts.indices.contains(placed.chip.col) {
+                    counts[placed.chip.col] += 1
+                }
+                return counts
+            }
+            // Room for the "+N more" line: give up the last lane, down to none, when a day overflowed.
+            if dayOverflow(stacked).contains(where: { $0 > 0 }), cap > 0 {
                 cap -= 1
                 stacked = CalendarLayout.stackRow(
                     runs: stack.runs, chips: stack.chips, cols: placement.cols, cap: cap)
             }
+            let overflow = dayOverflow(stacked)
+            let droppedSpans = Set(stacked.runs.filter { $0.lane < 0 }.map(\.run.id)).count
             let bars = stacked.runs.compactMap { placed -> Bar? in
                 guard placed.lane >= 0,
                     let run = (runsByRow[stack.row] ?? []).first(where: {
@@ -162,10 +173,10 @@ struct CalendarGridLayout {
                     entry: entry, col: placed.chip.col, lane: placed.lane, late: entry.lateDays(today: today))
             }
             return Row(
-                id: stack.row, days: stack.cells, bars: bars, chips: chips, overflow: stacked.overflow,
+                id: stack.row, days: stack.cells, bars: bars, chips: chips, overflow: overflow,
                 lanes: cap,
                 height: fitted.heights.indices.contains(index) ? fitted.heights[index] : header,
-                hiddenSpans: stack.hiddenSpans)
+                hiddenSpans: stack.hiddenSpans + droppedSpans)
         }
     }
 }

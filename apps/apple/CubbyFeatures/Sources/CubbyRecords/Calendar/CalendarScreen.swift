@@ -245,12 +245,15 @@ private struct CalendarContent: View {
         case .day(let selected): day = selected
         case .range(let range): day = range.start
         }
-        let weeksPerRow = model.period == .year ? 4 : 1
         let start = CalendarDays.startOfWeek(model.range.visible.start)
         let week = (CalendarDays.startOfWeek(day) - start) / 7
-        let col = (week % weeksPerRow) * 7 + CalendarDays.weekday(day)
+        // A day before the visible range still lands in a column, never a negative one.
+        let col = ((week % weeksPerRow) + weeksPerRow) % weeksPerRow * 7 + CalendarDays.weekday(day)
         return Double(col) / Double(weeksPerRow * 7) >= 0.5 ? .leading : .trailing
     }
+
+    /// Year lays four weeks side by side; every other grid one week per row.
+    private var weeksPerRow: Int { model.period == .year ? 4 : 1 }
 
     private func card(_ subject: CalendarDetailSubject, window: CalendarWindow) -> some View {
         let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
@@ -375,12 +378,13 @@ private struct CalendarContent: View {
         }
     }
 
-    /// ←→ move a day, ↑↓ a week, Return opens the card then the day's first record, Esc closes the
-    /// record and then the card.
+    /// ←→ move a day, ↑↓ a row (a week, or four in Year), Return opens the card then the day's first
+    /// record, Esc closes the record and then the card.
     private func handleKey(_ key: KeyEquivalent) -> Bool {
         switch key {
         case .leftArrow, .rightArrow, .upArrow, .downArrow:
-            let step = key == .leftArrow ? -1 : key == .rightArrow ? 1 : key == .upArrow ? -7 : 7
+            let row = 7 * weeksPerRow
+            let step = key == .leftArrow ? -1 : key == .rightArrow ? 1 : key == .upArrow ? -row : row
             model.moveSelection(by: step)
             if let day = model.selectedDay, detail != nil { select(day) }
             return true

@@ -114,8 +114,12 @@ function useInspectorWidth() {
   return { width, setWidth: writeWidth };
 }
 
+/** Dragging toward the content widens the card, whichever edge it rests on. */
+const gripSign = (card: HTMLElement | null) =>
+  card?.dataset.edge === "start" ? -1 : 1;
+
 /**
- * The card's start-edge grip: drag, or focus and use the arrow keys;
+ * The card's content-side grip: drag, or focus and use the arrow keys;
  * double-click or Home/0 restores the default width.
  */
 function InspectorResizeHandle() {
@@ -123,6 +127,8 @@ function InspectorResizeHandle() {
   const drag = useRef<{
     x: number;
     width: number;
+    /** 1 when the grip is on the card's start side, -1 after an edge-jump. */
+    sign: number;
     card: HTMLElement | null;
     latest?: number;
   } | null>(null);
@@ -136,13 +142,16 @@ function InspectorResizeHandle() {
     drag.current = {
       x: event.clientX,
       width: card?.getBoundingClientRect().width ?? DEFAULT_WIDTH_PX,
+      sign: gripSign(card),
       card,
     };
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const start = drag.current;
     if (!start) return;
-    const next = clampWidth(start.width + (start.x - event.clientX));
+    const next = clampWidth(
+      start.width + start.sign * (start.x - event.clientX),
+    );
     start.latest = next;
     // Only the card follows the pointer; the page reflows once, on release.
     start.card?.style.setProperty(SIDE_PANEL_WIDTH_VAR, `${next}px`);
@@ -162,17 +171,14 @@ function InspectorResizeHandle() {
       setWidth(null);
       return;
     }
-    const step =
-      event.key === "ArrowLeft"
-        ? KEYBOARD_STEP_PX
-        : event.key === "ArrowRight"
-          ? -KEYBOARD_STEP_PX
-          : 0;
-    if (step === 0) return;
+    const toward =
+      event.key === "ArrowLeft" ? 1 : event.key === "ArrowRight" ? -1 : 0;
+    if (toward === 0) return;
     event.preventDefault();
     const card = event.currentTarget.closest<HTMLElement>(
       "[data-floating-inspector]",
     );
+    const step = toward * gripSign(card) * KEYBOARD_STEP_PX;
     setWidth((card?.getBoundingClientRect().width ?? DEFAULT_WIDTH_PX) + step);
   };
   return (
@@ -193,7 +199,9 @@ function InspectorResizeHandle() {
       onPointerCancel={onPointerUp}
       onDoubleClick={() => setWidth(null)}
       onKeyDown={onKeyDown}
-      className="absolute inset-y-3 start-0 z-30 w-2 cursor-col-resize touch-none outline-none after:absolute after:inset-y-0 after:start-0.5 after:w-px after:rounded-full after:bg-transparent after:transition-colors hover:after:bg-ring focus-visible:after:bg-ring"
+      // The grip faces the content: the start side, or the end side once the
+      // card has jumped to the start edge.
+      className="absolute inset-y-3 start-0 z-30 w-2 cursor-col-resize touch-none outline-none after:absolute after:inset-y-0 after:start-0.5 after:w-px after:rounded-full after:bg-transparent after:transition-colors hover:after:bg-ring focus-visible:after:bg-ring in-data-[edge=start]:start-auto in-data-[edge=start]:end-0 in-data-[edge=start]:after:start-auto in-data-[edge=start]:after:end-0.5"
     />
   );
 }
