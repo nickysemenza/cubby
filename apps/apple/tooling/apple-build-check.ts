@@ -32,7 +32,9 @@ export const appleBuildArguments = (
   `SWIFT_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages`,
   "CLANG_ENABLE_PREFIX_MAPPING=YES",
   `CLANG_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages`,
-  `COMPILATION_CACHE_LIMIT_SIZE=${ci ? "1G" : "10G"}`,
+  // Host tests and the iOS simulator build share one CAS (~1.9G uncompressed);
+  // 1G causes the host-test run to evict simulator entries before the app build.
+  `COMPILATION_CACHE_LIMIT_SIZE=${ci ? "2G" : "10G"}`,
   `COMPILATION_CACHE_CAS_PATH=${casPath}`,
   "COMPILER_INDEX_STORE_ENABLE=NO",
 ];
