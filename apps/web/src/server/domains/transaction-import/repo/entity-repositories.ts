@@ -230,6 +230,12 @@ export const sourceTransactionRecordScaffold = listScaffold<
           SELECT observed.id, observed."matchState" AS value FROM ${sourceObservationMatchStates} observed
         ) SELECT id, value FROM match_states`,
     },
+    reviewState: {
+      value: sourceObservationField("reviewState"),
+      set: sql`WITH review_states AS MATERIALIZED (
+          SELECT observed.id, observed."reviewState" AS value FROM ${sourceObservationMatchStates} observed
+        ) SELECT id, value FROM review_states`,
+    },
     externalId: sourceObservationField("externalId"),
     legacyExternalId: sourceObservationField("legacyExternalId"),
     chargeKey: sourceObservationField("chargeKey"),

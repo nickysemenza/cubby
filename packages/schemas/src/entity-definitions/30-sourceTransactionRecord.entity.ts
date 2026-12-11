@@ -1099,6 +1099,11 @@ export const { definition, readSchemas } = defineEntityModel({
         type: "enum",
         options: sourceTransactionRecordMatchState.options,
       },
+      reviewState: {
+        type: "enum",
+        options: sourceOccurrenceReviewState.options,
+        groupFromDerived: true,
+      },
       importFingerprint: { via: "receivedImports.fingerprint" },
       transactionId: { via: "acceptedTransactions.transaction" },
     },

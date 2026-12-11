@@ -135,7 +135,7 @@ const sourceObservationRead = (
   const hasHistory = matchStateOnly
     ? sql`observation."hasHistory"`
     : sql`cardinality(observation."historicalTransactionIds") > 0`;
-  return sql`(${history.relations} SELECT ${matchStateOnly ? sql`observation.id` : sql`observation.*`},
+  return sql`(${history.relations} SELECT ${matchStateOnly ? sql`observation.id, observation."reviewState"` : sql`observation.*`},
   CASE WHEN observation.disposition = ${sqlEnumConstant(sourceTransactionRecordDisposition, sourceTransactionRecordDisposition.enum.ignored)} THEN ${sqlEnumConstant(sourceTransactionRecordDisposition, sourceTransactionRecordDisposition.enum.ignored)}
     WHEN observation."supersededByRowId" IS NOT NULL THEN ${sqlEnumConstant(sourceTransactionRecordMatchState, sourceTransactionRecordMatchState.enum.superseded)}
     WHEN observation."transactionShortcode" IS NULL AND (observation."reviewState" <> ${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ready)} OR ${hasHistory} OR observation."acceptedTransactionId" IS NOT NULL) THEN ${sqlEnumConstant(sourceTransactionRecordMatchState, sourceTransactionRecordMatchState.enum.held)}
