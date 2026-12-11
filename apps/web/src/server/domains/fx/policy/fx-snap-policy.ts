@@ -4,11 +4,34 @@ import { allocateProportionalMinor, sourceMinorToMajor } from "@cubby/shared";
  * How a foreign-currency Purchase's USD figures follow its money: the posted
  * charge settles them, a pending charge estimates them, and otherwise the ECB
  * reference rate estimates them. Pure and deterministic; the repo applies it.
+ *
+ * Charge-side vs. refund-side split (`partitionExpensesBySide`):
+ *   - Non-vendor lines (`economicRole !== "vendor"`, e.g. reimbursements) are
+ *     excluded from both sides.
+ *   - A line linked to a FinancialTransaction (`bookingTransactionKind`)
+ *     follows that transaction's kind (`"refund"` -> refund-side;
+ *     `"purchase" | "adjustment" | "fee"` -> charge-side; others excluded).
+ *   - Otherwise sign + `lineKind` decides: negative lines are refund-side
+ *     except receipt discounts (`lineKind === "discount"`), which stay
+ *     charge-side; positive `lineKind === "discount"` (a discount clawback on
+ *     a return) is refund-side.
+ *   - An unlinked positive `fee` is refund-side only when the Purchase has a
+ *     refund (a refund-side line or a `refund` allocation) AND either (a) the
+ *     fee is dated after `purchase.date` and on/after the earliest refund line
+ *     date (if any), or (b) it is a foreign-currency fee outside
+ *     `purchase.sourceStatedTotalMinor` (the other charge-side foreign lines
+ *     already cover the stated order total).
+ *
+ * Charge-side foreign lines pro-rate the charge's USD principal; refund-side
+ * foreign lines pro-rate posted (else pending) refund allocations net of any
+ * refund-side USD-native fee, falling back to the charge's FX rate when no
+ * refund allocation exists.
  */
 
 type FxStatus = "estimated" | "settled" | "manual";
 
 export interface FxSnapPurchase {
+  date: string | null;
   sourceCurrency: string | null;
   sourceStatedTotalMinor: number | null;
   statedTotalMinor: bigint | null;
@@ -24,6 +47,10 @@ export interface FxSnapExpense {
   costMinor: bigint | null;
   lineKind: string;
   lineBasis: string;
+  economicRole: string;
+  date: string | null;
+  /** Kind of the FinancialTransaction named by `bookingTransactionCode`, if any. */
+  bookingTransactionKind: string | null;
   productId: string | null;
   /**
    * A USD `allocation` lump nothing else holds onto (no source claim, no
@@ -112,25 +139,24 @@ const isUsdLump = (expense: FxSnapExpense) =>
 const sameRate = (a: number | null, b: number) =>
   a !== null && Math.abs(a - b) <= Math.abs(b) * 1e-12;
 
-export function planForeignPurchaseFxSnap(
-  input: FxSnapInput,
-): FxSnapPlan | null {
-  const { purchase, expenses, allocations, ecbReference } = input;
-  const currency = purchase.sourceCurrency;
-  if (currency === null || purchase.fxStatus === "manual") return null;
+type ForeignSnapExpense = FxSnapExpense & { sourceCostMinor: number };
 
-  const foreignExpenses = expenses.flatMap((expense) =>
-    expense.sourceCurrency === currency && expense.sourceCostMinor !== null
-      ? [{ ...expense, sourceCostMinor: expense.sourceCostMinor }]
-      : [],
-  );
-  const foreignSourceTotalMinor =
-    purchase.sourceStatedTotalMinor ??
-    foreignExpenses.reduce((sum, expense) => sum + expense.sourceCostMinor, 0);
-  if (foreignSourceTotalMinor <= 0) return null;
-  const sourceMajor = sourceMinorToMajor(foreignSourceTotalMinor, currency);
+const isForeignIn = (
+  expense: FxSnapExpense,
+  currency: string,
+): expense is ForeignSnapExpense =>
+  expense.sourceCurrency === currency && expense.sourceCostMinor !== null;
 
-  const usdNativeFeeMinor = expenses
+const signedAmountOf = (
+  expense: FxSnapExpense,
+  currency: string,
+): bigint | null =>
+  isForeignIn(expense, currency)
+    ? BigInt(expense.sourceCostMinor)
+    : expense.costMinor;
+
+const usdNativeFeeOf = (rows: readonly FxSnapExpense[]) =>
+  rows
     .filter(
       (expense) =>
         expense.sourceCostMinor === null &&
@@ -139,15 +165,194 @@ export function planForeignPurchaseFxSnap(
     )
     .reduce((sum, expense) => sum + expense.costMinor!, 0n);
 
+/**
+ * Split vendor Expenses into charge-side and refund-side while preserving
+ * input order. Non-vendor lines (reimbursements, income-booked rows) belong to
+ * neither side and are omitted.
+ */
+function partitionExpensesBySide(
+  purchase: FxSnapPurchase,
+  currency: string,
+  expenses: readonly FxSnapExpense[],
+  allocations: readonly FxSnapAllocation[],
+): { charge: FxSnapExpense[]; refund: FxSnapExpense[] } {
+  type PendingSide = "charge" | "refund" | "deferred_fee";
+  const initial = new Map<FxSnapExpense, PendingSide>();
+
+  for (const expense of expenses) {
+    if (expense.economicRole !== "vendor") continue;
+    const txKind = expense.bookingTransactionKind;
+    if (txKind !== null) {
+      if (txKind === "refund") initial.set(expense, "refund");
+      else if (PRINCIPAL_KINDS.has(txKind) || txKind === "fee")
+        initial.set(expense, "charge");
+      continue;
+    }
+
+    const amount = signedAmountOf(expense, currency);
+    if (amount !== null && amount < 0n) {
+      initial.set(
+        expense,
+        expense.lineKind === "discount" ? "charge" : "refund",
+      );
+    } else if (
+      amount !== null &&
+      amount > 0n &&
+      expense.lineKind === "discount"
+    ) {
+      initial.set(expense, "refund");
+    } else if (amount !== null && amount > 0n && expense.lineKind === "fee") {
+      initial.set(expense, "deferred_fee");
+    } else {
+      initial.set(expense, "charge");
+    }
+  }
+
+  let hasRefundLine = false;
+  let earliestRefundDate: string | null = null;
+  let nonFeeChargeForeignTotal = 0;
+  for (const [expense, side] of initial) {
+    if (side === "refund") {
+      hasRefundLine = true;
+      if (
+        expense.date !== null &&
+        (earliestRefundDate === null || expense.date < earliestRefundDate)
+      )
+        earliestRefundDate = expense.date;
+    } else if (side === "charge" && isForeignIn(expense, currency)) {
+      nonFeeChargeForeignTotal += expense.sourceCostMinor;
+    }
+  }
+
+  const hasRefund =
+    hasRefundLine ||
+    allocations.some((row) => row.transactionKind === "refund");
+  const charge: FxSnapExpense[] = [];
+  const refund: FxSnapExpense[] = [];
+
+  for (const expense of expenses) {
+    const side = initial.get(expense);
+    if (side === undefined) continue;
+    if (side === "charge") {
+      charge.push(expense);
+    } else if (side === "refund") {
+      refund.push(expense);
+    } else {
+      const datedWithRefund =
+        purchase.date !== null &&
+        expense.date !== null &&
+        expense.date > purchase.date &&
+        (earliestRefundDate === null || expense.date >= earliestRefundDate);
+      const foreignOutsideStatedTotal =
+        isForeignIn(expense, currency) &&
+        purchase.sourceStatedTotalMinor !== null &&
+        nonFeeChargeForeignTotal === purchase.sourceStatedTotalMinor;
+      if (hasRefund && (datedWithRefund || foreignOutsideStatedTotal))
+        refund.push(expense);
+      else charge.push(expense);
+    }
+  }
+
+  return { charge, refund };
+}
+
+function priceRefundForeignLines(
+  refundForeignExpenses: readonly ForeignSnapExpense[],
+  refundWeights: readonly bigint[],
+  refundWeightTotal: bigint,
+  allocations: readonly FxSnapAllocation[],
+  refundUsdNativeFeeMinor: bigint,
+  chargeFxRate: number,
+  currency: string,
+): bigint[] {
+  if (refundForeignExpenses.length === 0) return [];
+  if (refundWeightTotal >= 0n) {
+    return refundForeignExpenses.map((expense) =>
+      BigInt(
+        Math.round(
+          sourceMinorToMajor(expense.sourceCostMinor, currency) *
+            chargeFxRate *
+            100,
+        ),
+      ),
+    );
+  }
+
+  const postedRefundAlloc = sumAllocations(
+    allocations,
+    (status) => status === "posted",
+    (kind) => kind === "refund",
+  );
+  const pendingRefundAlloc = sumAllocations(
+    allocations,
+    (status) => PENDING_STATUSES.has(status),
+    (kind) => kind === "refund",
+  );
+
+  const targetMinor =
+    postedRefundAlloc < 0n
+      ? postedRefundAlloc - refundUsdNativeFeeMinor
+      : pendingRefundAlloc < 0n
+        ? pendingRefundAlloc - refundUsdNativeFeeMinor
+        : BigInt(
+            Math.round(
+              sourceMinorToMajor(Number(refundWeightTotal), currency) *
+                chargeFxRate *
+                100,
+            ),
+          );
+
+  return allocateProportionalMinor(targetMinor, refundWeights);
+}
+
+const updatesFrom = (
+  lines: readonly ForeignSnapExpense[],
+  shares: readonly bigint[],
+) =>
+  shares.flatMap((costMinor, index) => {
+    const expense = lines[index]!;
+    return expense.costMinor === costMinor
+      ? []
+      : [{ id: expense.id, costMinor }];
+  });
+
+export function planForeignPurchaseFxSnap(
+  input: FxSnapInput,
+): FxSnapPlan | null {
+  const { purchase, expenses, allocations, ecbReference } = input;
+  const currency = purchase.sourceCurrency;
+  if (currency === null || purchase.fxStatus === "manual") return null;
+
+  const { charge: chargeExpenses, refund: refundExpenses } =
+    partitionExpensesBySide(purchase, currency, expenses, allocations);
+
+  const chargeForeignExpenses = chargeExpenses.filter((expense) =>
+    isForeignIn(expense, currency),
+  );
+  const refundForeignExpenses = refundExpenses.filter((expense) =>
+    isForeignIn(expense, currency),
+  );
+  const chargeForeignSourceTotalMinor = chargeForeignExpenses.reduce(
+    (sum, expense) => sum + expense.sourceCostMinor,
+    0,
+  );
+  const foreignSourceTotalMinor =
+    purchase.sourceStatedTotalMinor ?? chargeForeignSourceTotalMinor;
+  if (foreignSourceTotalMinor <= 0) return null;
+  const sourceMajor = sourceMinorToMajor(foreignSourceTotalMinor, currency);
+
+  const chargeUsdNativeFeeMinor = usdNativeFeeOf(chargeExpenses);
+  const refundUsdNativeFeeMinor = usdNativeFeeOf(refundExpenses);
+
   const postedPrincipalMinor = principalFor(
     allocations,
     (status) => status === "posted",
-    usdNativeFeeMinor,
+    chargeUsdNativeFeeMinor,
   );
   const pendingPrincipalMinor = principalFor(
     allocations,
     (status) => PENDING_STATUSES.has(status),
-    usdNativeFeeMinor,
+    chargeUsdNativeFeeMinor,
   );
   const ecbEstimatedMinor = ecbReference
     ? BigInt(Math.round(sourceMajor * ecbReference.rate * 100))
@@ -158,22 +363,18 @@ export function planForeignPurchaseFxSnap(
       isWithinSanityBand(actual, ecbEstimatedMinor));
 
   // Pricing foreign item lines beside a USD lump would count the order twice.
-  // A lump retires only when it is free to and the lines cover the whole
-  // order; otherwise the lines stay unpriced and the lump keeps the spend.
-  const usdLumps = foreignExpenses.length ? expenses.filter(isUsdLump) : [];
-  const linesCoverOrder =
-    foreignExpenses.reduce(
-      (sum, expense) => sum + expense.sourceCostMinor,
-      0,
-    ) === foreignSourceTotalMinor;
-  const retireLumps =
-    usdLumps.length > 0 &&
-    linesCoverOrder &&
-    usdLumps.every((expense) => expense.canRetireLump);
-  const priceLines = usdLumps.length === 0 || retireLumps;
-  const retireExpenseIds = retireLumps
-    ? usdLumps.map((expense) => expense.id)
+  // A charge-side lump retires only when it is free to and the charge-side
+  // foreign lines cover the order total; refund-side lines do not break that.
+  const chargeUsdLumps = chargeForeignExpenses.length
+    ? chargeExpenses.filter(isUsdLump)
     : [];
+  const linesCoverOrder =
+    chargeForeignSourceTotalMinor === foreignSourceTotalMinor;
+  const retireChargeLumps =
+    chargeUsdLumps.length > 0 &&
+    linesCoverOrder &&
+    chargeUsdLumps.every((expense) => expense.canRetireLump);
+  const priceChargeLines = chargeUsdLumps.length === 0 || retireChargeLumps;
 
   let next: Omit<FxSnapPlan, "expenseUpdates" | "retireExpenseIds">;
   if (plausible(postedPrincipalMinor))
@@ -199,20 +400,53 @@ export function planForeignPurchaseFxSnap(
     };
   else return null;
 
-  const weights = foreignExpenses.map((expense) =>
+  const chargeWeights = chargeForeignExpenses.map((expense) =>
     BigInt(expense.sourceCostMinor),
   );
-  const weightTotal = weights.reduce((sum, weight) => sum + weight, 0n);
-  const shares =
-    weightTotal === 0n || !priceLines
+  const chargeWeightTotal = chargeWeights.reduce(
+    (sum, weight) => sum + weight,
+    0n,
+  );
+  const chargeShares =
+    chargeWeightTotal === 0n || !priceChargeLines
       ? []
-      : allocateProportionalMinor(next.statedTotalMinor, weights);
-  const expenseUpdates = shares.flatMap((costMinor, index) => {
-    const expense = foreignExpenses[index]!;
-    return expense.costMinor === costMinor
-      ? []
-      : [{ id: expense.id, costMinor }];
-  });
+      : allocateProportionalMinor(next.statedTotalMinor, chargeWeights);
+
+  const refundWeights = refundForeignExpenses.map((expense) =>
+    BigInt(expense.sourceCostMinor),
+  );
+  const refundWeightTotal = refundWeights.reduce(
+    (sum, weight) => sum + weight,
+    0n,
+  );
+  const refundUsdLumps = refundForeignExpenses.length
+    ? refundExpenses.filter(isUsdLump)
+    : [];
+  const retireRefundLumps =
+    refundUsdLumps.length > 0 &&
+    refundWeightTotal !== 0n &&
+    refundUsdLumps.every((expense) => expense.canRetireLump);
+  const priceRefundLines = refundUsdLumps.length === 0 || retireRefundLumps;
+  const refundShares = priceRefundLines
+    ? priceRefundForeignLines(
+        refundForeignExpenses,
+        refundWeights,
+        refundWeightTotal,
+        allocations,
+        refundUsdNativeFeeMinor,
+        next.fxRate,
+        currency,
+      )
+    : [];
+
+  const expenseUpdates = [
+    ...updatesFrom(chargeForeignExpenses, chargeShares),
+    ...updatesFrom(refundForeignExpenses, refundShares),
+  ];
+  const retireExpenseIds = [
+    ...(retireChargeLumps ? chargeUsdLumps : []),
+    ...(retireRefundLumps ? refundUsdLumps : []),
+  ].map((expense) => expense.id);
 
   const unchanged =
     purchase.statedTotalMinor === next.statedTotalMinor &&
