@@ -49,9 +49,10 @@ BEGIN
   END IF;
   IF TG_OP <> 'INSERT' AND cardinality(matched) > 0 THEN
     SELECT jsonb_object_agg(seen.key, seen.values) INTO prior FROM (
-      SELECT m.key, jsonb_agg(DISTINCT to_jsonb(o) ->> m.key) AS values
+      SELECT m.key, jsonb_agg(DISTINCT v.value #>> '{}') AS values
       FROM derived_old o CROSS JOIN unnest(matched) AS m(key)
-      WHERE o.id = ANY(written) AND to_jsonb(o) ->> m.key IS NOT NULL
+      CROSS JOIN LATERAL jsonb_path_query(to_jsonb(o), ('$.' || m.key)::jsonpath) AS v(value)
+      WHERE o.id = ANY(written) AND jsonb_typeof(v.value) <> 'null'
       GROUP BY m.key
     ) seen;
   END IF;
@@ -67,7 +68,8 @@ BEGIN
   RETURN NULL;
 END $$;`;
 
-const textArray = (values: readonly string[]) => `{${values.join(",")}}`;
+const textArray = (values: readonly string[]) =>
+  `{${values.map((value) => `"${value}"`).join(",")}}`;
 
 const triggerDdl = (
   table: string,

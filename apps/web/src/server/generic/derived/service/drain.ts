@@ -7,19 +7,21 @@ import {
   acquireDrainLease,
   capturedWritesPending,
   deleteCapturedWrites,
+  DrainLeaseLost,
   mergeCapturedWrites,
   readCapturedWrites,
   releaseDrainLease,
+  renewDrainLease,
+  requestTargetSweep,
 } from "~/server/generic/derived/repo/write-capture";
 import {
   writtenInputs,
   type DerivedWrite,
 } from "~/server/generic/derived/repo/write-targets";
-import { refreshDerivedForWrite } from "~/server/generic/derived/service/refresh";
 import {
-  BACKGROUND_JOB_MESSAGE_VERSION,
-  enqueueBackgroundJob,
-} from "~/server/worker/background-jobs";
+  refreshDerivedForWrite,
+  type DerivedReconcilers,
+} from "~/server/generic/derived/service/refresh";
 
 const log = createLogger("derived-drain");
 
@@ -40,18 +42,13 @@ export type DerivedDrainOutcome = {
   failure?: unknown;
 };
 
-const sweep = (target: string) =>
-  enqueueBackgroundJob({
-    version: BACKGROUND_JOB_MESSAGE_VERSION,
-    kind: "derived_target_sweep",
-    target,
-  });
-
 /**
  * Refresh what the oldest captured writes reach, then forget exactly those
  * writes. One drain runs at a time under a lease; a drain that finds the
  * lease held leaves the work to its holder, which checks for more only after
- * releasing it, so a write committed meanwhile is never stranded. A batch
+ * releasing it, so a write committed meanwhile is never stranded. Every
+ * publish and the final delete prove the lease is still held, so a drain that
+ * outlived its lease stops instead of overwriting a successor. A batch
  * whose refresh fails hands every declaration it reaches to a sweep instead,
  * so one bad write cannot hold the queue; the caller reports the failure.
  */
@@ -60,23 +57,24 @@ export async function drainDerivedWrites(
   computes: DerivedComputes,
   options: {
     afterRefresh?: (writes: readonly DerivedWrite[]) => Promise<void>;
+    reconcilers?: DerivedReconcilers;
   } = {},
 ): Promise<DerivedDrainOutcome> {
   const holder = crypto.randomUUID();
   if (!(await acquireDrainLease(db, holder, DRAIN_LEASE_MS)))
     return { skipped: true, drained: 0, refreshed: 0, broad: [], more: false };
+  const fence = (tx: Database) => renewDrainLease(tx, holder, DRAIN_LEASE_MS);
   let outcome: Omit<DerivedDrainOutcome, "more">;
   try {
     const rows = await readCapturedWrites(db, DRAIN_ROWS);
     const { writes, broadTables } = mergeCapturedWrites(rows);
     try {
-      const refresh = await refreshDerivedForWrite(
-        db,
-        computes,
-        writes,
+      const refresh = await refreshDerivedForWrite(db, computes, writes, {
         broadTables,
-      );
-      for (const target of refresh.broad) await sweep(target);
+        fence,
+        reconcilers: options.reconcilers,
+      });
+      for (const target of refresh.broad) await requestTargetSweep(db, target);
       await options.afterRefresh?.(writes);
       outcome = {
         skipped: false,
@@ -85,12 +83,14 @@ export async function drainDerivedWrites(
         broad: refresh.broad,
       };
     } catch (error) {
+      // A successor holds the work now; leave its rows to it.
+      if (error instanceof DrainLeaseLost) throw error;
       const targets = rebuildDeclarations()
         .filter((declaration) =>
           writes.some((write) => writtenInputs(declaration, write).length),
         )
         .map((declaration) => declaration.target);
-      for (const target of targets) await sweep(target);
+      for (const target of targets) await requestTargetSweep(db, target);
       log.error("derived drain refresh failed; sweeping its targets", {
         tables: writes.map((write) => write.table),
         targets,
@@ -107,7 +107,12 @@ export async function drainDerivedWrites(
     await deleteCapturedWrites(
       db,
       rows.map((row) => row.seq),
+      fence,
     );
+  } catch (error) {
+    if (!(error instanceof DrainLeaseLost)) throw error;
+    log.warn("derived drain outlived its lease; leaving its rows");
+    return { skipped: true, drained: 0, refreshed: 0, broad: [], more: false };
   } finally {
     await releaseDrainLease(db, holder);
   }

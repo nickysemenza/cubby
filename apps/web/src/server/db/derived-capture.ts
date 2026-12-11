@@ -13,15 +13,50 @@ export type DerivedCaptureTable = {
   readonly watched: readonly string[] | null;
   /** Columns every all-column reader excludes. */
   readonly ignored: readonly string[];
-  /** Non-`id` match columns whose pre-write values reach a moved row's old target. */
+  /**
+   * Match values, as {@link previousKey}s, whose pre-write values reach a
+   * moved or deleted row's old target.
+   */
   readonly previous: readonly string[];
 };
+
+/**
+ * Where an input's match values sit in a row's JSON, as a jsonpath after
+ * `$.`: the column, or the declared key inside it. The capture trigger
+ * records the pre-write values under this key.
+ */
+export const previousKey = (input: StoredInput, column: string) =>
+  input.json
+    ? [
+        column,
+        ...(input.json.array ?? []).map((key, index, keys) =>
+          index === keys.length - 1 ? `${key}[*]` : key,
+        ),
+        input.json.key,
+      ].join(".")
+    : column;
 
 /** The single source → target column pair an input matches on. */
 const singleMatch = (input: StoredInput) => {
   const entries = Object.entries(input.match);
   return entries.length === 1 ? entries[0]! : null;
 };
+
+/**
+ * The columns a narrow input reads: its declared columns plus the columns
+ * that decide which rows it reads (match and `where`), so repointing a row
+ * counts as a change. Null for an input that reads every column.
+ */
+export const readColumns = (input: StoredInput): readonly string[] | null =>
+  input.columns
+    ? [
+        ...new Set([
+          ...input.columns,
+          ...Object.keys(input.match),
+          ...Object.keys(input.where ?? {}),
+        ]),
+      ].filter((column) => column !== "id")
+    : null;
 
 let cached: ReadonlyMap<string, DerivedCaptureTable> | undefined;
 
@@ -40,7 +75,7 @@ export function derivedCaptureTables(): ReadonlyMap<
   for (const table of [...byTable.keys()].sort()) {
     const inputs = byTable.get(table)!;
     const open = inputs.filter((input) => !input.columns);
-    const named = new Set(inputs.flatMap((input) => input.columns ?? []));
+    const named = new Set(inputs.flatMap((input) => readColumns(input) ?? []));
     const ignored = open.length
       ? [
           ...open
@@ -55,8 +90,8 @@ export function derivedCaptureTables(): ReadonlyMap<
     const previous = new Set<string>();
     for (const input of inputs) {
       const match = singleMatch(input);
-      if (match && match[0] !== "id" && !input.json && !input.targetWhere)
-        previous.add(match[0]);
+      if (match && (match[0] !== "id" || input.json) && !input.targetWhere)
+        previous.add(previousKey(input, match[0]));
     }
     tables.set(table, {
       watched: open.length ? null : [...named].sort(),

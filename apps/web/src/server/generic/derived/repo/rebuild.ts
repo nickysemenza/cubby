@@ -68,6 +68,13 @@ function withBackgroundStatementTimeout<T>(
 const phases = ["facts", "diagnostics", "quality", "search"] as const;
 
 /** Manifest dependencies order each phase. Self-dependencies describe domain graphs, not scheduler work. */
+/** Stored declarations a domain reconciler owns instead of a rebuild. */
+export const reconciledDeclarations =
+  (): readonly EntityStoredDerivedDeclaration[] =>
+    entityStoredDerivedDeclarations().filter(
+      (entry) => entry.reconciler && !entry.snapshotSource?.view,
+    );
+
 export function rebuildDeclarations(): readonly EntityStoredDerivedDeclaration[] {
   const declarations = entityStoredDerivedDeclarations().filter(
     (entry) => !entry.snapshotSource?.view && !entry.reconciler,

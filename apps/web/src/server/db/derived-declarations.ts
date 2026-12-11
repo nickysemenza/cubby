@@ -78,11 +78,22 @@ const storedEntry = z.object({
       .optional(),
     dependsOn: z
       .array(
-        z.object({
+        z.strictObject({
           entity: entitySchema,
           key: z.string(),
           /** Dependency-record column → this record's column; omitted means `{ id: "id" }`. */
           match: z.record(z.string(), z.string()).optional(),
+          /** A link table from dependency records to this declaration's records. */
+          through: z
+            .strictObject({
+              table: z.string(),
+              source: z.string(),
+              dependent: z.string(),
+              where: z.record(z.string(), z.string()).optional(),
+            })
+            .optional(),
+          /** Steps from dependency record IDs to this declaration's record IDs. */
+          path: z.array(storedPathStep).optional(),
         }),
       )
       .optional(),

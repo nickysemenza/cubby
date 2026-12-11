@@ -164,6 +164,7 @@ export const repositoryOwners = [
   "src/server/db/tables/runs.ts",
   "src/server/db/tables/shipments.ts",
   "src/server/db/retained-tables.ts",
+  "src/server/db/derived-write-schema.ts",
   "src/server/db/helpers/array-param.ts",
   "src/server/db/helpers/query.ts",
   "src/server/db/helpers/requested.ts",

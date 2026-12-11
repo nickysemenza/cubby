@@ -2,9 +2,9 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "40d12602-e9c7-40f5-a98f-f60efc2345d4",
+  "id": "16970cf4-b57f-4a53-b933-b3de89d8fffb",
   "prevIds": [
-    "4ea62f76-e26d-43f3-b584-12012d5ed931"
+    "26ab6a8b-5d2d-4674-9e5e-2f461537539f"
   ],
   "footprints": [
     {
@@ -319,7 +319,7 @@
         "schema": "public",
         "table": "DerivedWrite",
         "name": "DerivedWrite_op_check",
-        "value": "\"op\" IN ('insert', 'update', 'delete')",
+        "value": "\"op\" IN ('insert', 'update', 'delete', 'sweep')",
         "entityType": "checks"
       }
     }

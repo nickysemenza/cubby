@@ -617,7 +617,9 @@ const WRITE_TARGET =
   /\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+(?:only\s+)?(?:"?public"?\.)?"([A-Za-z_][\w$]*)"/giu;
 const CAPTURE_OFF = /set_config\('cubby\.derived_capture', 'off'/u;
 const CAPTURE_ON = /set_config\('cubby\.derived_capture', 'on'/u;
-const SESSION_END = /^\s*(?:commit|end|rollback|abort)\b(?!\s+to\b)/iu;
+const SESSION_END = /^\s*(?:commit|end|rollback|abort)\b/iu;
+const COMMIT = /^\s*(?:commit|end)\b/iu;
+const ROLLBACK_TO = /^\s*rollback(?:\s+(?:work|transaction))?\s+to\b/iu;
 
 let captureTables: ReadonlySet<string> | undefined;
 
@@ -656,19 +658,26 @@ const wakeDerivedDrainAfterCommit = (
     if (isCallbackQuery(args)) return query(...args);
     if (isStreamQuery(args)) return query(...args);
     const statement = observableStatement(args[0]) ?? "";
-    if (SESSION_END.test(statement)) {
-      state.suppressed = false;
-      // A COMMIT of a failed transaction rolls back.
-      if (!/^\s*(?:commit|end)\b/iu.test(statement) || status() === "E")
-        state.owed = false;
-    } else if (CAPTURE_OFF.test(statement)) state.suppressed = true;
-    else if (CAPTURE_ON.test(statement)) state.suppressed = false;
-    else if (!state.suppressed && writesCapturedTable(statement))
-      state.owed = true;
+    // A batch's last command decides how it leaves the transaction.
+    const last =
+      statement
+        .split(";")
+        .map((command) => command.trim())
+        .filter(Boolean)
+        .at(-1) ?? "";
+    const ends = SESSION_END.test(last) && !ROLLBACK_TO.test(last);
+    // A COMMIT of a failed transaction rolls back.
+    const discards = ends && (!COMMIT.test(last) || status() === "E");
+    // Rolling back to a savepoint can restore capture a publish turned off.
+    if (ROLLBACK_TO.test(last)) state.suppressed = false;
+    if (CAPTURE_OFF.test(statement)) state.suppressed = true;
+    if (CAPTURE_ON.test(statement)) state.suppressed = false;
+    if (!state.suppressed && writesCapturedTable(statement)) state.owed = true;
     return query(...args).then(async (result) => {
+      if (discards) state.owed = false;
+      if (status() === "I") state.suppressed = false;
       if (state.owed && status() === "I") {
         state.owed = false;
-        state.suppressed = false;
         await enqueueBackgroundJob({
           version: BACKGROUND_JOB_MESSAGE_VERSION,
           kind: "derived_drain",

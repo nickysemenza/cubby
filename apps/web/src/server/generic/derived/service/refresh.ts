@@ -2,7 +2,6 @@ import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
-import type { EntityStoredDerivedDeclaration } from "~/server/db/derived-declarations";
 import {
   isDerivedSink,
   preparationBatchSize,
@@ -13,8 +12,14 @@ import {
   publishRebuiltValues,
   publishSnapshotPage,
   rebuildDeclarations,
+  reconciledDeclarations,
 } from "~/server/generic/derived/repo/rebuild";
 import { SNAPSHOT_FOLLOW_UP_LIMIT } from "~/server/generic/derived/repo/snapshot-state";
+import {
+  latestSweepMarker,
+  requestTargetSweep,
+  settleSweepMarkers,
+} from "~/server/generic/derived/repo/write-capture";
 import {
   BroadDerivedWrite,
   resolveDependentTargets,
@@ -32,12 +37,16 @@ const log = createLogger("derived-refresh");
 /** Past this many dependents a write sweeps its declaration instead. */
 const REFRESH_TARGET_LIMIT = 250;
 
+/** A check run inside each publish transaction before it writes. */
+type PublishFence = (tx: Database) => Promise<void>;
+
 /** Recompute and publish one declaration for exactly `ids`, a batch per transaction. */
 async function refreshDeclaration(
   db: Database,
   computes: DerivedComputes,
-  declaration: EntityStoredDerivedDeclaration,
+  declaration: ReturnType<typeof rebuildDeclarations>[number],
   ids: readonly string[],
+  fence?: PublishFence,
 ): Promise<void> {
   const compute = computes[declaration.compute];
   if (!compute)
@@ -47,17 +56,24 @@ async function refreshDeclaration(
     const chunk = ids.slice(offset, offset + size);
     if (isDerivedSink(compute)) {
       const prepared = await compute.prepare(db, chunk);
-      await publishSnapshotPage(db, (tx) =>
-        compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT),
-      );
+      await publishSnapshotPage(db, async (tx) => {
+        await fence?.(tx);
+        return compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT);
+      });
     } else {
       const values = await compute(db, chunk);
-      await publishSnapshotPage(db, (tx) =>
-        publishRebuiltValues(tx, declaration, chunk, values),
-      );
+      await publishSnapshotPage(db, async (tx) => {
+        await fence?.(tx);
+        await publishRebuiltValues(tx, declaration, chunk, values);
+      });
     }
   }
 }
+
+/** Reconcilers by the name a declaration's `reconciler` gives, each taking record IDs. */
+export type DerivedReconcilers = Readonly<
+  Record<string, (db: Database, ids: readonly string[]) => Promise<void>>
+>;
 
 export type DerivedRefreshOutcome = {
   /** Records refreshed, summed across declarations. */
@@ -74,14 +90,21 @@ export type DerivedRefreshOutcome = {
  * refreshes the records its `dependsOn` match reaches after it, and a
  * self-dependency (a parent's subtree rollup) follows every record above.
  * A table in `broadTables` had a statement too large to list its rows, so
- * every declaration that reads it sweeps instead.
+ * every declaration that reads it sweeps instead. A reconciler-owned
+ * declaration is reconciled for the records the writes reach, and `fence`
+ * runs in every publish transaction.
  */
 export async function refreshDerivedForWrite(
   db: Database,
   computes: DerivedComputes,
   writes: readonly DerivedWrite[],
-  broadTables: readonly string[] = [],
+  options: {
+    broadTables?: readonly string[];
+    fence?: PublishFence;
+    reconcilers?: DerivedReconcilers;
+  } = {},
 ): Promise<DerivedRefreshOutcome> {
+  const broadTables = options.broadTables ?? [];
   const outcome: DerivedRefreshOutcome = { refreshed: 0, broad: [] };
   const declarations = rebuildDeclarations();
   const byTarget = new Map(declarations.map((entry) => [entry.target, entry]));
@@ -89,18 +112,18 @@ export async function refreshDerivedForWrite(
   for (const declaration of declarations) {
     const ids = new Set<string>();
     const dependencies = declaration.dependsOn.map((dependency) => ({
-      ...dependency,
+      dependency,
       source: byTarget.get(`${dependency.entity}.${dependency.key}`),
     }));
     try {
-      for (const { source, match } of dependencies) {
+      for (const { source, dependency } of dependencies) {
         const carried = source && refreshedIds.get(source.target);
         if (!carried || source === declaration) continue;
         for (const id of await resolveDependentTargets(
           db,
           declaration,
           source,
-          match,
+          dependency,
           carried,
           REFRESH_TARGET_LIMIT,
         ))
@@ -121,13 +144,13 @@ export async function refreshDerivedForWrite(
           if (ids.size > REFRESH_TARGET_LIMIT)
             throw new BroadDerivedWrite(declaration.target);
         }
-      for (const { source, match } of dependencies)
-        if (source === declaration && match && ids.size)
+      for (const { source, dependency } of dependencies)
+        if (source === declaration && ids.size)
           for (const id of await resolveDependentTargets(
             db,
             declaration,
             declaration,
-            match,
+            dependency,
             [...ids],
             REFRESH_TARGET_LIMIT,
           ))
@@ -139,9 +162,49 @@ export async function refreshDerivedForWrite(
     }
     if (!ids.size) continue;
     const selected = [...ids];
-    await refreshDeclaration(db, computes, declaration, selected);
+    await refreshDeclaration(
+      db,
+      computes,
+      declaration,
+      selected,
+      options.fence,
+    );
     refreshedIds.set(declaration.target, selected);
     outcome.refreshed += selected.length;
+  }
+  for (const declaration of reconciledDeclarations()) {
+    const reconcile =
+      declaration.reconciler && options.reconcilers?.[declaration.reconciler];
+    if (!reconcile) continue;
+    const ids = new Set<string>();
+    try {
+      for (const write of writes)
+        for (const input of writtenInputs(declaration, write)) {
+          if (broadTables.includes(write.table))
+            throw new BroadDerivedWrite(declaration.target);
+          for (const id of await resolveInputTargets(
+            db,
+            declaration,
+            input,
+            write,
+            REFRESH_TARGET_LIMIT,
+          ))
+            ids.add(id);
+          if (ids.size > REFRESH_TARGET_LIMIT)
+            throw new BroadDerivedWrite(declaration.target);
+        }
+    } catch (error) {
+      if (!(error instanceof BroadDerivedWrite)) throw error;
+      // A reconciler has no keyset sweep; its writers and the daily
+      // reconciliation own a write this broad.
+      log.warn("derived write too broad to reconcile by ID", {
+        target: declaration.target,
+      });
+      continue;
+    }
+    if (!ids.size) continue;
+    await reconcile(db, [...ids]);
+    outcome.refreshed += ids.size;
   }
   if (outcome.broad.length)
     log.info("derived write too broad for a targeted refresh", {
@@ -152,8 +215,12 @@ export async function refreshDerivedForWrite(
 }
 
 const targetSweepCursor = z
-  .object({ afterId: z.uuid().nullable().default(null) })
-  .catch({ afterId: null });
+  .object({
+    afterId: z.uuid().nullable().default(null),
+    /** The newest sweep marker pending when this sweep started. */
+    upTo: z.number().int().nullable().default(null),
+  })
+  .catch({ afterId: null, upTo: null });
 
 /**
  * One keyset page of a single declaration: the bounded fallback for a write
@@ -170,12 +237,30 @@ export async function sweepDerivedTargetPage(
     (entry) => entry.target === target,
   );
   if (!declaration) return { cursor: null, done: true };
-  const { afterId } = targetSweepCursor.parse(raw ?? {});
+  const cursor = targetSweepCursor.parse(raw ?? {});
+  const upTo = cursor.upTo ?? (await latestSweepMarker(db, target));
   const size = preparationBatchSize(computes[declaration.compute]);
-  const ids = await enumerateSnapshotPage(db, declaration, afterId, size);
+  const ids = await enumerateSnapshotPage(
+    db,
+    declaration,
+    cursor.afterId,
+    size,
+  );
   if (ids.length) await refreshDeclaration(db, computes, declaration, ids);
   const last = ids.at(-1);
-  return ids.length === size && last
-    ? { cursor: { afterId: last }, done: false }
-    : { cursor: null, done: true };
+  if (ids.length === size && last)
+    return { cursor: { afterId: last, upTo }, done: false };
+  // A sweep publishes without capture, so the values that depend on this one
+  // sweep after it; their markers land before this one settles, so they never
+  // read fresh in between.
+  for (const dependent of rebuildDeclarations())
+    if (
+      dependent.target !== target &&
+      dependent.dependsOn.some(
+        (dependency) => `${dependency.entity}.${dependency.key}` === target,
+      )
+    )
+      await requestTargetSweep(db, dependent.target);
+  await settleSweepMarkers(db, target, upTo);
+  return { cursor: null, done: true };
 }

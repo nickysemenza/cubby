@@ -19,6 +19,7 @@ import {
   storedDerived,
 } from "~/server/db/derived-declarations";
 import { storedSourceSql } from "~/server/db/derived-source-sql";
+import { sweepMarker } from "~/server/db/derived-write-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
@@ -195,7 +196,8 @@ export function projectStoredValue(
 
 /**
  * Every captured table a stored declaration reads, directly or through the
- * values it depends on: a pending `DerivedWrite` to any of them can change it.
+ * values it depends on, and their pending sweeps: a `DerivedWrite` row under
+ * any of these names can change it.
  */
 function readTables(declaration: EntityStoredDerivedDeclaration): string[] {
   // A view computes the value as it is read, so it is never behind a write.
@@ -208,6 +210,7 @@ function readTables(declaration: EntityStoredDerivedDeclaration): string[] {
   const visit = (entry: EntityStoredDerivedDeclaration | undefined) => {
     if (!entry || seen.has(entry.target)) return;
     seen.add(entry.target);
+    tables.add(sweepMarker(entry.target));
     for (const input of entry.inputs)
       if (input.capture !== false) tables.add(input.table);
     for (const dependency of entry.dependsOn)

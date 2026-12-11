@@ -14,8 +14,17 @@ import { z } from "zod";
 
 import { sqlEnumList } from "~/server/db/sql-enum";
 
-/** The statement kinds `derived_capture` records. */
-export const derivedWriteOpSchema = z.enum(["insert", "update", "delete"]);
+/**
+ * The statement kinds `derived_capture` records, plus `sweep`: a pending
+ * keyset sweep of one declaration (`table` = `sweep:<target>`), for a write
+ * too broad to refresh by ID.
+ */
+export const derivedWriteOpSchema = z.enum([
+  "insert",
+  "update",
+  "delete",
+  "sweep",
+]);
 
 /**
  * One statement's write to a declared derived input, appended by the
@@ -23,6 +32,9 @@ export const derivedWriteOpSchema = z.enum(["insert", "update", "delete"]);
  * writer's own transaction and removed once the drain has refreshed what it
  * reaches. A pending row marks every value that reads its table stale.
  */
+/** The `DerivedWrite.table` name a pending sweep of a derived target holds. */
+export const sweepMarker = (target: string) => `sweep:${target}`;
+
 export const derivedWrite = pgTable(
   "DerivedWrite",
   {

@@ -212,7 +212,9 @@ describe("step-ledger Runs", () => {
     await wakeNextScheduledSweep(ctx.db, older);
     // Run writes also wake the derived drain.
     expect(
-      queue.messages.filter((message) => message.kind !== "derived_drain"),
+      queue.messages.filter(
+        (message) => !("kind" in message) || message.kind !== "derived_drain",
+      ),
     ).toEqual([
       expect.objectContaining({
         kind: "run_step",

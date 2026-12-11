@@ -18,6 +18,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { calendarFeedStateFor } from "~/server/domains/calendar/repo/client";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import { snapUnsettledForeignPurchasesFx } from "~/server/domains/fx/repo/fx-snap";
 import {
   pruneImageProcessingEvents,
@@ -47,6 +48,7 @@ import { runDirectShopDiscovery } from "~/server/domains/shop/operations/sync";
 import { executeDrainStatementHistoryPage } from "~/server/domains/transaction-import/service/drain-statement-history";
 import { withWorkContext } from "~/server/errors/work-errors";
 import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
+import { latestSweepMarker } from "~/server/generic/derived/repo/write-capture";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
 import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
@@ -559,6 +561,11 @@ async function runBackgroundJobV4(
     case "derived_drain": {
       const outcome = await timedPage("derived.drain", () =>
         drainDerivedWrites(db, derivedComputes, {
+          reconcilers: {
+            emailState: async (database, ids) => {
+              for (const id of ids) await reconcileEmail(database, id);
+            },
+          },
           afterRefresh: async (writes) => {
             // A substitute ingredient sits outside its recipe's inputs, so
             // its change reaches planned decision totals only through this
@@ -584,17 +591,21 @@ async function runBackgroundJobV4(
     }
     case "derived_target_sweep": {
       const { target } = message;
+      let finished = false;
       await runSingletonSweepPage(
         db,
         `derived_target:${target}`,
         message.cursor ?? null,
-        () =>
-          sweepDerivedTargetPage(
+        async () => {
+          const page = await sweepDerivedTargetPage(
             db,
             derivedComputes,
             target,
             message.cursor ?? null,
-          ),
+          );
+          finished = page.done;
+          return page;
+        },
         {
           passName: "derived.target-sweep",
           next: (cursor) => ({
@@ -605,6 +616,14 @@ async function runBackgroundJobV4(
           }),
         },
       );
+      // A request this chain absorbed while it ran still owes a sweep; the
+      // chain's slot is free now, so the next one is not dropped.
+      if (finished && (await latestSweepMarker(db, target)) > 0)
+        await enqueueBackgroundJob({
+          version: 4,
+          kind: "derived_target_sweep",
+          target,
+        });
       return;
     }
     case "derived_catch_up": {
