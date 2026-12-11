@@ -229,7 +229,7 @@ function readTables(declaration: EntityStoredDerivedDeclaration): string[] {
 export async function readPendingDerived(
   db: RepositoryQueryInput,
   entity: Entity,
-): Promise<{ key: string; oldestAgeMs: number }[]> {
+): Promise<{ key: string; oldestAgeMs: number; sweep: boolean }[]> {
   const reads = entityStoredDerivedDeclarations()
     .filter((declaration) => declaration.entity === entity)
     .map((declaration) => ({
@@ -246,12 +246,22 @@ export async function readPendingDerived(
     FROM "DerivedWrite" WHERE "table" = ANY(${textArrayParam([...new Set(reads.flatMap((entry) => entry.tables))])})
     GROUP BY 1`);
   const age = new Map(rows.map((row) => [row.table, Number(row.oldestAgeMs)]));
+  const marker = sweepMarker("");
   return reads.flatMap(({ key, tables }) => {
-    const ages = tables.flatMap((table) => {
-      const waited = age.get(table);
-      return waited === undefined ? [] : [waited];
-    });
-    return ages.length ? [{ key, oldestAgeMs: Math.max(...ages) }] : [];
+    const waiting = tables.filter((table) => age.has(table));
+    if (!waiting.length) return [];
+    // A sweep recomputes every record of the kind; captured writes may reach
+    // only some, and drain within seconds. The age is the sweep's when one is
+    // pending, so the label and the wait describe the same request.
+    const sweeps = waiting.filter((table) => table.startsWith(marker));
+    const shown = sweeps.length ? sweeps : waiting;
+    return [
+      {
+        key,
+        oldestAgeMs: Math.max(...shown.map((table) => age.get(table)!)),
+        sweep: sweeps.length > 0,
+      },
+    ];
   });
 }
 

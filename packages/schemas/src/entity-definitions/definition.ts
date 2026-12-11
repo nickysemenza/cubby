@@ -42,6 +42,8 @@ type DerivedStoredPathStep = {
   jsonKey?: string;
   fromJsonKey?: string;
   where?: Record<string, string>;
+  /** Columns that must start with the given text, so a partial index on that prefix applies. */
+  prefix?: Record<string, string>;
   /** Include the start IDs and walk this hierarchy edge up to its declared depth. */
   recursive?: { maxDepth: number };
 };
@@ -1194,6 +1196,8 @@ const buildMetadataSchemas = () => {
           fromJsonKey: nonEmptyString().optional(),
           /** Only rows holding these column values continue the path. */
           where: z.record(nonEmptyString(), nonEmptyString()).optional(),
+          /** Only rows whose column starts with this text continue; matches a partial index. */
+          prefix: z.record(nonEmptyString(), nonEmptyString()).optional(),
           recursive: z
             .strictObject({ maxDepth: z.number().int().positive() })
             .optional(),

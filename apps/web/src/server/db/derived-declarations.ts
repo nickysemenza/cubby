@@ -15,6 +15,7 @@ const storedPathStep = z.strictObject({
   jsonKey: z.string().optional(),
   fromJsonKey: z.string().optional(),
   where: z.record(z.string(), z.string()).optional(),
+  prefix: z.record(z.string(), z.string()).optional(),
   recursive: z
     .strictObject({ maxDepth: z.number().int().positive() })
     .optional(),

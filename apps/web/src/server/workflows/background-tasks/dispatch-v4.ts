@@ -628,7 +628,8 @@ async function runBackgroundJobV4(
           return page;
         },
         {
-          passName: "derived.target-sweep",
+          // Per target, so Pass pages shows which declaration a sweep's time goes to.
+          passName: `derived.target-sweep:${target}`,
           next: (cursor) => ({
             version: 4,
             kind: "derived_target_sweep",
@@ -637,6 +638,11 @@ async function runBackgroundJobV4(
           }),
         },
       );
+      if (finished)
+        log.info("derived target sweep finished", {
+          target,
+          resumedFrom: message.cursor ? "continuation" : "start",
+        });
       // A request this chain absorbed while it ran still owes a sweep; the
       // chain's slot is free now, so the next one is not dropped.
       if (finished && (await latestSweepMarker(db, target)) > 0)
