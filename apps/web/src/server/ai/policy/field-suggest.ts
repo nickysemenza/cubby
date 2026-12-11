@@ -141,6 +141,9 @@ function spendingCategoryDecision(
   };
 }
 
+const PROJECT_DATE_WINDOW_RULE =
+  "A project's date window is shown when known; choose a dated project only when the record's date falls inside or plausibly near that window (for example, bookings made shortly before a trip); otherwise choose none.";
+
 const FIELD_SUGGEST_DECISION_OVERRIDES = {
   "financialAccount.primaryCardholderId": {
     kind: "reference",
@@ -230,8 +233,7 @@ const FIELD_SUGGEST_DECISION_OVERRIDES = {
   "task.projectId": {
     kind: "reference",
     entity: "project",
-    rules:
-      "You are a project-linking assistant. Given a task and the household's projects, choose the ONE project it belongs to, or none if it stands alone.",
+    rules: `You are a project-linking assistant. Given a task and the household's projects, choose the ONE project it belongs to, or none if it stands alone. ${PROJECT_DATE_WINDOW_RULE}`,
     maxCandidates: REFERENCE_ROSTER_CAP,
     subject: (basis) => renderSubject("task", basis),
   } satisfies ReferenceSuggestDecision,
@@ -257,8 +259,7 @@ const FIELD_SUGGEST_DECISION_OVERRIDES = {
   "expense.projectId": {
     kind: "reference",
     entity: "project",
-    rules:
-      "You are a project-linking assistant. Given an expense and the household's projects, choose the ONE project it belongs to, or none if it isn't tied to a project.",
+    rules: `You are a project-linking assistant. Given an expense and the household's projects, choose the ONE project it belongs to, or none if it isn't tied to a project. ${PROJECT_DATE_WINDOW_RULE}`,
     maxCandidates: REFERENCE_ROSTER_CAP,
     subject: (basis) => renderSubject("expense", basis),
   } satisfies ReferenceSuggestDecision,
@@ -296,8 +297,7 @@ const FIELD_SUGGEST_DECISION_OVERRIDES = {
   "purchase.defaultProjectId": {
     kind: "reference",
     entity: "project",
-    rules:
-      "You are a project-linking assistant. Given a purchase's display label, vendor, and notes, choose the ONE project it belongs to, or none if it isn't tied to a project.",
+    rules: `You are a project-linking assistant. Given a purchase's display label, vendor, date, and notes, choose the ONE project it belongs to, or none if it isn't tied to a project. ${PROJECT_DATE_WINDOW_RULE}`,
     maxCandidates: REFERENCE_ROSTER_CAP,
     subject: (basis) => renderSubject("purchase", basis),
   } satisfies ReferenceSuggestDecision,
