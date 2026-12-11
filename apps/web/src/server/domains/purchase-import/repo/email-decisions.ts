@@ -15,7 +15,8 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   emailLinkDecisionHistorySql,
   emailLinkDecisionsSql,
-  emailReviewsSql,
+  emailReviewsForFieldSql,
+  emailReviewsForSubjectSql,
 } from "~/server/domains/email/repo/email-decision-sql";
 import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -24,7 +25,7 @@ const ref = (entity: string, id: SQL) =>
 
 /** The latest member grade of a handle, excluding its decision and receipts. */
 const latestReview = (subject: SQL) => sql`LEFT JOIN LATERAL (
-    SELECT r.id, r.verdict, r."createdAt" FROM ${emailReviewsSql} r
+    SELECT r.id, r.verdict, r."createdAt" FROM ${emailReviewsForSubjectSql(subject)} r
     WHERE r."subjectId" = ${subject} AND r.authority = ${feedbackAuthority.enum.member}
       AND r."operationId" <> ${"decision"}
       AND r.metadata->>${"kind"} IS DISTINCT FROM ${"assessment_application"}
@@ -57,7 +58,7 @@ function relevanceBranch(scope: MailDecisionScope, reviewFilter: SQL) {
     FROM "EmailClassificationObservation" o
     ${latestReview(handle)}
     WHERE o.application IN (${"applied"}, ${"unverified"})
-      AND NOT EXISTS (SELECT 1 FROM ${emailReviewsSql} resolved
+      AND NOT EXISTS (SELECT 1 FROM ${emailReviewsForFieldSql(sql`'review:' || o.id::text || ':resolution'`)} resolved
         WHERE resolved."subjectId" = o.id AND resolved."operationId" = ${"resolution"}
           AND resolved.authority = ${feedbackAuthority.enum.member})
       ${scope ? sql`AND ${anyOf(sql`o."emailId"`, scope.emailIds)}` : sql``}

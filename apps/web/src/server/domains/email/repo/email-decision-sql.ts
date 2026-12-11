@@ -270,12 +270,20 @@ const emailReviewProjection = (subjectScope?: SQL) => sql`(
     ${subjectScope ? sql`AND ${subjectScope}` : sql``}
 )`;
 /** Decision history projected with the review contract; retained tables are not read. */
-export const emailReviewsSql = emailReviewProjection();
+const emailReviewsSql = emailReviewProjection();
 /** Both authored and carried reviews with an Email id use its Email subject. */
 export const emailReviewsForEmailSql = (emailId: SQL) =>
   emailReviewProjection(
     sql`d.subject='email:'||${emailId} AND r."emailId"=${emailId}`,
   );
+/** Review history for one subjectId via `Decision_review_field_idx` (`text_pattern_ops`). */
+export const emailReviewsForSubjectSql = (subjectId: SQL) =>
+  emailReviewProjection(
+    sql`d.field ~>=~ ('review:' || (${subjectId})::text || ':') AND d.field ~<~ ('review:' || (${subjectId})::text || ';')`,
+  );
+/** Review row for one exact `review:<subjectId>:<operationId>` field via `Decision_review_field_idx`. */
+export const emailReviewsForFieldSql = (field: SQL) =>
+  emailReviewProjection(sql`d.field=${field}`);
 
 /** The original's review history can hold intent before it is attached to an Email. */
 export const emailReviewsForIntentSql = (emailId: SQL, originalId: SQL) =>

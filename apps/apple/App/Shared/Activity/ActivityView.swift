@@ -66,9 +66,14 @@ struct ActivityView: View {
             StandingRulesView(client: appModel.client)
         }
         .refreshControl { await load() }
-        .task(id: "\(scenePhase == .active)-\(hasLocalWork)") {
+        .task(id: "\(appModel.host)-\(scenePhase == .active)-\(hasLocalWork)") {
             guard scenePhase == .active else { return }
             await load()
+        }
+        .onChange(of: appModel.host) { _, _ in
+            needsYou = nil
+            inProgress = nil
+            attention = nil
         }
         .task(id: activePollInterval) {
             guard let interval = activePollInterval else { return }
@@ -131,6 +136,7 @@ struct ActivityView: View {
         guard appModel.phase == .signedIn else { return }
         if needsYou == nil { needsYou = TodayNeedsYouModel(client: appModel.client) }
         await needsYou?.refresh()
+        if let count = needsYou?.badgeCount { appModel.needsYouCount = count }
         guard !Task.isCancelled else { return }
         if inProgress == nil { inProgress = Self.runs(phase: "active", client: appModel.client) }
         if attention == nil { attention = Self.runs(phase: "needs", client: appModel.client) }
