@@ -112,6 +112,19 @@ const shipmentCarrierClaim = z
   .meta({ id: "ShipmentCarrierClaim" });
 export type ShipmentCarrierClaim = z.infer<typeof shipmentCarrierClaim>;
 
+/**
+ * Compact carrier-evidence digest extracted once from a retained email's body
+ * (`bodyText` + `compact_email_html(bodyHtml)`), kept inline on
+ * `ShipmentSourceCapture` while raw `RetainedMailContent` lives in R2.
+ */
+export const extractedCaptureEvidenceSchema = z.object({
+  texts: z.array(z.string()),
+  links: z.array(z.object({ href: z.string(), text: z.string() })),
+});
+export type ExtractedCaptureEvidence = z.infer<
+  typeof extractedCaptureEvidenceSchema
+>;
+
 const shipmentEvidenceFields = z.strictObject({
   carrierClaims: z
     .array(shipmentCarrierClaim)

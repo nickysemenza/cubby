@@ -202,6 +202,7 @@ export const repositoryOwners = [
   "src/server/domains/run/repo/agent-auth.ts",
   "src/server/domains/purchase-import/repo/gmail/reclassification-receipt.ts",
   "src/server/db/advisory-lock.ts",
+  "src/server/domains/shipment/repo/capture-content-storage.ts",
   "src/server/domains/shipment/repo/carrier-recognition.ts",
   "src/server/domains/financial-transaction/repo/financial-evidence.ts",
   "src/server/domains/financial-account/repo/purchaser.ts",

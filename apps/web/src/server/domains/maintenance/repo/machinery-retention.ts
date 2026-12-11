@@ -1,8 +1,9 @@
 import { aiUsageStatus } from "@cubby/schemas/ai";
 import { entitySchema } from "@cubby/schemas/entity";
+import { retainedMailContent } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
-import { sql } from "drizzle-orm";
+import { and, asc, eq, isNull, isNotNull, or, sql } from "drizzle-orm";
 
 import { RAW_RETAINING_ANSWER_FEATURES } from "~/server/ai/policy/answer-raw";
 import type { Database } from "~/server/db";
@@ -10,7 +11,13 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
-import { aiUsage } from "~/server/db/schema";
+import { aiUsage, shipmentSourceCapture } from "~/server/db/schema";
+import {
+  buildCaptureSearchText,
+  extractEmailCaptureEvidence,
+  putShipmentCaptureContent,
+} from "~/server/domains/shipment/repo/capture-content-storage";
+import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -20,13 +27,18 @@ const AI_USAGE_RAW_RETENTION_DAYS = 14;
 const ANSWER_RAW_RETENTION_DAYS = 7;
 /** Ended Runs' `claim_next_work` results drop their Email copy after this. */
 const CLAIM_RESULT_RETENTION_DAYS = 14;
-/** Ended Runs' mail handling receipts are pruned after this. */
-const MAIL_HANDLING_RECEIPT_RETENTION_DAYS = 30;
+/** Completed Runs' mail handling receipts are pruned after this; failed/cancelled keep 30d for retry safety. */
+const COMPLETED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS = 14;
+const ENDED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS = 30;
 /** Superseded classification observations are pruned after this. */
-const CLASSIFICATION_OBSERVATION_RETENTION_DAYS = 30;
-const MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 14;
+const CLASSIFICATION_OBSERVATION_RETENTION_DAYS = 14;
+const MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 7;
+/** Documented 14-day checkpoint retention window for ended mail_discovery progress (ADR 0034). */
+const MAIL_DISCOVERY_PROGRESS_RETENTION_DAYS = 14;
 const FAILED_MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 30;
 const FAILED_AI_REFRESH_INPUT_RETENTION_DAYS = 30;
+/** Transient display progress (`liveProgress`, `progressHistory`) on ended Runs. */
+const ENDED_RUN_LIVE_PROGRESS_RETENTION_DAYS = 14;
 
 /**
  * Bulky checkpoint and transient coordination keys stripped from ended
@@ -65,9 +77,11 @@ export type MachineryRetentionPhase =
   | "aiUsage"
   | "runInputs"
   | "runProgress"
+  | "runLiveProgress"
   | "runOperations"
   | "mailHandlingReceipts"
-  | "emailClassificationObservations";
+  | "emailClassificationObservations"
+  | "shipmentSourceCaptures";
 
 export type MachineryRetentionCursor = {
   phase: MachineryRetentionPhase;
@@ -79,9 +93,11 @@ type RetentionCounts = {
   aiUsageRolledUp: number;
   runInputsStripped: number;
   runProgressCompacted: number;
+  runLiveProgressCleared: number;
   runOperationsCompacted: number;
   mailHandlingReceiptsPruned: number;
   classificationObservationsPruned: number;
+  shipmentCapturesOffloaded: number;
 };
 
 const EMPTY_RETENTION_COUNTS: RetentionCounts = {
@@ -90,9 +106,11 @@ const EMPTY_RETENTION_COUNTS: RetentionCounts = {
   aiUsageRolledUp: 0,
   runInputsStripped: 0,
   runProgressCompacted: 0,
+  runLiveProgressCleared: 0,
   runOperationsCompacted: 0,
   mailHandlingReceiptsPruned: 0,
   classificationObservationsPruned: 0,
+  shipmentCapturesOffloaded: 0,
 };
 
 export type MachineryRetentionPage = RetentionCounts & {
@@ -280,9 +298,9 @@ export async function rollupOldAiUsage(
 }
 
 /**
- * Strip bulky JSONB input payloads from completed mail_discovery (>14d),
- * failed mail_discovery (>30d), and failed ai_refresh (>30d) Runs while
- * retaining the lightweight Run rows and mail_import sources intact.
+ * Strip bulky JSONB input payloads from completed mail_discovery (>7d),
+ * failed mail_discovery (>30d), and failed/cancelled ai_refresh (>30d) Runs
+ * while retaining the lightweight Run rows and mail_import sources intact.
  */
 export async function stripOldRunInputs(
   db: Database,
@@ -328,7 +346,7 @@ export async function stripOldRunInputs(
           )
           OR (
             r.purpose = ${runPurpose.enum.ai_refresh}
-            AND r.status = ${runStatus.enum.failed}
+            AND r.status = ANY(${textArrayParam([runStatus.enum.failed, runStatus.enum.cancelled])})
             AND coalesce(r."endedAt", r."createdAt") < ${failedRefreshCutoff}
           )
         )
@@ -360,7 +378,7 @@ export async function compactFinishedMailDiscoveryProgress(
   const now = options.now ?? new Date();
   const batchSize = options.batchSize ?? 1_000;
   const discoveryCutoff = new Date(
-    now.getTime() - MAIL_DISCOVERY_INPUT_RETENTION_DAYS * DAY_MS,
+    now.getTime() - MAIL_DISCOVERY_PROGRESS_RETENTION_DAYS * DAY_MS,
   );
   const compactKeys = textArrayParam(MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS);
   const { rows } = await getDb(db).execute<{ affected: number }>(sql`
@@ -387,6 +405,143 @@ export async function compactFinishedMailDiscoveryProgress(
   `);
   const affected = rows[0]?.affected ?? 0;
   return { affected, more: affected >= batchSize };
+}
+
+/**
+ * Clear transient live display telemetry (`progressHistory`, and `liveProgress`
+ * when it does not carry a final `work` sample used by file-import readers) on
+ * ended Runs older than the retention window while preserving replay identity
+ * (`progressEventIds`) and summary `progress`.
+ */
+async function clearEndedRunLiveProgress(
+  db: Database,
+  options: { now?: Date; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 1_000;
+  const cutoff = new Date(
+    now.getTime() - ENDED_RUN_LIVE_PROGRESS_RETENTION_DAYS * DAY_MS,
+  );
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH targets AS (
+      SELECT id
+      FROM "Run"
+      WHERE status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+        AND coalesce("endedAt", "createdAt") < ${cutoff}
+        AND (
+          "progressHistory" IS NOT NULL
+          OR (
+            "liveProgress" IS NOT NULL
+            AND NOT ("liveProgress" ? 'work')
+          )
+        )
+      LIMIT ${batchSize}
+      FOR UPDATE SKIP LOCKED
+    ),
+    cleared AS (
+      UPDATE "Run" r
+      SET
+        "progressHistory" = NULL,
+        "liveProgress" = CASE
+          WHEN r."liveProgress" IS NOT NULL AND r."liveProgress" ? 'work'
+            THEN r."liveProgress"
+          ELSE NULL
+        END
+      FROM targets t
+      WHERE r.id = t.id
+      RETURNING r.id
+    )
+    SELECT count(*)::int AS affected FROM cleared
+  `);
+  const affected = rows[0]?.affected ?? 0;
+  return { affected, more: affected >= batchSize };
+}
+
+/**
+ * Offload legacy `ShipmentSourceCapture.originalContent` email payloads to R2,
+ * populate compact `extractedEvidence` + normalized `searchText`, and clear
+ * `originalContent` from Postgres. Self-terminates once all rows are drained.
+ */
+async function offloadLegacyShipmentSourceCaptures(
+  db: Database,
+  options: { batchSize?: number; storage?: ObjectBlobStorage } = {},
+): Promise<RetentionBatchOutcome> {
+  const batchSize = options.batchSize ?? 50;
+  const database = getDb(db);
+  const candidates = await database
+    .select({
+      id: shipmentSourceCapture.id,
+      checksum: shipmentSourceCapture.checksum,
+      source: shipmentSourceCapture.source,
+      originalContent: shipmentSourceCapture.originalContent,
+      contentObjectKey: shipmentSourceCapture.contentObjectKey,
+      extractedEvidence: shipmentSourceCapture.extractedEvidence,
+    })
+    .from(shipmentSourceCapture)
+    .where(
+      or(
+        isNotNull(shipmentSourceCapture.originalContent),
+        isNull(shipmentSourceCapture.searchText),
+      ),
+    )
+    .orderBy(
+      asc(shipmentSourceCapture.createdAt),
+      asc(shipmentSourceCapture.id),
+    )
+    .limit(batchSize);
+
+  let affected = 0;
+  for (const row of candidates) {
+    let contentObjectKey = row.contentObjectKey;
+    let extractedEvidence = row.extractedEvidence;
+    if (row.originalContent !== null) {
+      const parsed = retainedMailContent.parse({
+        snippet: row.originalContent.snippet ?? null,
+        bodyText: row.originalContent.bodyText ?? null,
+        bodyHtml: row.originalContent.bodyHtml ?? null,
+        ...(row.originalContent.headers !== undefined && {
+          headers: row.originalContent.headers,
+        }),
+        ...(row.originalContent.labelIds !== undefined && {
+          labelIds: row.originalContent.labelIds,
+        }),
+      });
+      if (!contentObjectKey) {
+        contentObjectKey = await putShipmentCaptureContent(
+          parsed,
+          options.storage,
+        );
+      }
+      if (!extractedEvidence) {
+        extractedEvidence = extractEmailCaptureEvidence(parsed);
+      }
+    }
+    const sourceFields = {
+      content: "content" in row.source ? row.source.content : null,
+      url: "url" in row.source ? row.source.url : null,
+    };
+    const searchText = buildCaptureSearchText(sourceFields, extractedEvidence);
+    const updated = await database
+      .update(shipmentSourceCapture)
+      .set({
+        contentObjectKey,
+        extractedEvidence,
+        searchText,
+        originalContent: null,
+      })
+      .where(
+        and(
+          eq(shipmentSourceCapture.id, row.id),
+          or(
+            isNotNull(shipmentSourceCapture.originalContent),
+            isNull(shipmentSourceCapture.searchText),
+          ),
+        ),
+      )
+      .returning({ id: shipmentSourceCapture.id });
+    affected += updated.length;
+  }
+  return { affected, more: candidates.length >= batchSize };
 }
 
 /**
@@ -498,23 +653,37 @@ async function compactEndedRunOperations(
   return { affected, more: affected >= batchSize };
 }
 
-/** Delete the mail handling receipts of Runs that ended over 30 days ago. */
+/**
+ * Delete mail handling receipts of completed Runs after 14 days and
+ * non-completed ended Runs (failed/cancelled/needs_review) after 30 days so
+ * retryable Runs keep their dedup receipts through the retry window.
+ */
 async function pruneEndedMailHandlingReceipts(
   db: Database,
   options: { now?: Date; batchSize?: number } = {},
 ): Promise<RetentionBatchOutcome> {
   const now = options.now ?? new Date();
   const batchSize = options.batchSize ?? 1_000;
-  const cutoff = new Date(
-    now.getTime() - MAIL_HANDLING_RECEIPT_RETENTION_DAYS * DAY_MS,
+  const completedCutoff = new Date(
+    now.getTime() - COMPLETED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS * DAY_MS,
+  );
+  const endedCutoff = new Date(
+    now.getTime() - ENDED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS * DAY_MS,
   );
   const { rows } = await getDb(db).execute<{ affected: number }>(sql`
     WITH doomed AS (
       SELECT m.id
       FROM "MailHandlingReceipt" m
       JOIN "Run" r ON r.id = m."runId"
-      WHERE r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
-        AND coalesce(r."endedAt", r."createdAt") < ${cutoff}
+      WHERE (
+          r.status = ${runStatus.enum.completed}
+          AND coalesce(r."endedAt", r."createdAt") < ${completedCutoff}
+        )
+        OR (
+          r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+          AND r.status <> ${runStatus.enum.completed}
+          AND coalesce(r."endedAt", r."createdAt") < ${endedCutoff}
+        )
       LIMIT ${batchSize}
       FOR UPDATE OF m SKIP LOCKED
     ),
@@ -630,6 +799,11 @@ const RETENTION_PHASES: readonly {
     batch: (db, now) => compactFinishedMailDiscoveryProgress(db, { now }),
   },
   {
+    phase: "runLiveProgress",
+    count: "runLiveProgressCleared",
+    batch: (db, now) => clearEndedRunLiveProgress(db, { now }),
+  },
+  {
     phase: "runOperations",
     count: "runOperationsCompacted",
     batch: (db, now) => compactEndedRunOperations(db, { now }),
@@ -644,6 +818,11 @@ const RETENTION_PHASES: readonly {
     phase: "emailClassificationObservations",
     count: "classificationObservationsPruned",
     batch: (db, now) => pruneSupersededClassificationObservations(db, { now }),
+  },
+  {
+    phase: "shipmentSourceCaptures",
+    count: "shipmentCapturesOffloaded",
+    batch: (db) => offloadLegacyShipmentSourceCaptures(db),
   },
 ];
 

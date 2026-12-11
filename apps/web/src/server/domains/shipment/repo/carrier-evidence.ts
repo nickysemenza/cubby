@@ -3,6 +3,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { MailReadContent } from "@cubby/schemas/mailbox-research";
 import { parcelCarrierName } from "@cubby/schemas/parcel";
 import type {
+  ExtractedCaptureEvidence,
   RetainedShipmentEvidence,
   ShipmentCarrierClaim,
 } from "@cubby/schemas/shipment-evidence";
@@ -26,6 +27,7 @@ import {
   shipmentObservationCapture,
 } from "~/server/db/retained-tables";
 import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-money/policy/order-source-descriptors";
+import { extractEmailCaptureEvidence } from "~/server/domains/shipment/repo/capture-content-storage";
 import {
   carrierFamilyName,
   carrierFromHost,
@@ -556,10 +558,11 @@ export function carrierCaptureEvidence(capture: {
     carrierCode?: string | null;
     trackingNumber?: string | null;
   };
-  originalContent: {
+  originalContent?: {
     bodyText?: string | null;
     bodyHtml?: string | null;
   } | null;
+  extractedEvidence?: ExtractedCaptureEvidence | null;
 }): CarrierSourceEvidence {
   if (
     capture.source.kind === "shop_order" &&
@@ -598,17 +601,18 @@ export function carrierCaptureEvidence(capture: {
       links: [],
     };
   }
+  if (capture.extractedEvidence) {
+    return {
+      texts: capture.extractedEvidence.texts,
+      links: capture.extractedEvidence.links,
+    };
+  }
   const original = capture.originalContent;
-  const compact = original?.bodyHtml
-    ? htmlWasm.compact_email_html(original.bodyHtml)
-    : null;
-  const texts = [original?.bodyText ?? "", compact?.text ?? ""].filter(Boolean);
-  const plainLinks = [
-    ...(original?.bodyText ?? "").matchAll(/https?:\/\/[^\s<>"']+/g),
-  ].map(([href]) => ({ href, text: "" }));
+  if (!original) return { texts: [], links: [] };
+  const extracted = extractEmailCaptureEvidence(original);
   return {
-    texts,
-    links: [...(compact?.links ?? []), ...plainLinks],
+    texts: extracted.texts,
+    links: extracted.links,
   };
 }
 
@@ -755,24 +759,34 @@ export async function loadCarrierHistory(
     .omit({ id: true })
     .parse("window" in scope ? scope.window : current?.[0]);
   const bound = sql<boolean>`EXISTS (SELECT 1 FROM ${shipmentSourcePackage} p WHERE p."sourceKey" = ${shipmentSourceCapture}."sourceKey" AND p."shipmentId" = ${shipmentId}::uuid)`;
-  // Must match ShipmentSourceCapture_text_gin_idx. Separate UNION branches let
-  // each use its index: an OR with the package EXISTS scans every email body.
-  const captureText = sql`upper(regexp_replace(coalesce(${shipmentSourceCapture.originalContent}->>'bodyText', '') || ' ' || coalesce(${shipmentSourceCapture.originalContent}->>'bodyHtml', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'content', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'url', ''), '[[:space:]]', '', 'g'))`;
+  // Match pre-normalized `searchText` via `ShipmentSourceCapture_searchText_gin_idx`.
+  // A second UNION branch falls back to legacy unbackfilled rows (`searchText IS NULL`,
+  // O(1) empty scan via `ShipmentSourceCapture_pending_offload_idx` once drained).
+  const legacyCaptureText = sql`upper(regexp_replace(coalesce(${shipmentSourceCapture.originalContent}->>'bodyText', '') || ' ' || coalesce(${shipmentSourceCapture.originalContent}->>'bodyHtml', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'content', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'url', ''), '[[:space:]]', '', 'g'))`;
   // Real tracking numbers are at least eight characters and never one repeated
   // character. A shorter or degenerate reference matches nearly every body, which
   // the trigram index cannot narrow (tens of seconds over all captures).
-  const mentions = scope.references.flatMap((number) => {
+  const normalizedRefs = scope.references.flatMap((number) => {
     const normalized = trackingIdentityNumber(number);
     return normalized.length < 8 || /^(.)\1*$/u.test(normalized)
       ? []
-      : [sql`${captureText} LIKE ${`%${escapeLike(normalized)}%`}`];
+      : [normalized];
   });
+  const searchMentions = normalizedRefs.map(
+    (normalized) =>
+      sql`${shipmentSourceCapture.searchText} LIKE ${`%${escapeLike(normalized)}%`}`,
+  );
+  const legacyMentions = normalizedRefs.map(
+    (normalized) =>
+      sql`${legacyCaptureText} LIKE ${`%${escapeLike(normalized)}%`}`,
+  );
   const candidates = sql.join(
     [
       sql`SELECT c.id FROM ${shipmentSourceCapture} c JOIN ${shipmentSourcePackage} p ON p."sourceKey" = c."sourceKey" WHERE p."shipmentId" = ${shipmentId}::uuid`,
-      ...(mentions.length
+      ...(searchMentions.length
         ? [
-            sql`SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture} WHERE ${sql.join(mentions, sql` OR `)}`,
+            sql`SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture} WHERE ${sql.join(searchMentions, sql` OR `)}`,
+            sql`SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture} WHERE ${shipmentSourceCapture.searchText} IS NULL AND (${sql.join(legacyMentions, sql` OR `)})`,
           ]
         : []),
     ],
@@ -803,6 +817,7 @@ export async function loadCarrierHistory(
           bodyHtml: sql<
             string | null
           >`${shipmentSourceCapture.originalContent}->>'bodyHtml'`,
+          extractedEvidence: shipmentSourceCapture.extractedEvidence,
           bound,
           events: sql<unknown>`coalesce((SELECT jsonb_agg(o.event) FROM ${shipmentObservationCapture} oc JOIN ${shipmentObservation} o ON o.id = oc."observationId" WHERE oc."captureId" = ${shipmentSourceCapture}."id" AND o."supersededById" IS NULL), '[]'::jsonb)`,
         })
@@ -869,6 +884,7 @@ export async function loadCarrierHistory(
             },
             carrierCaptureEvidence({
               source: row,
+              extractedEvidence: row.extractedEvidence,
               originalContent: {
                 bodyText: row.bodyText,
                 bodyHtml: row.bodyHtml,

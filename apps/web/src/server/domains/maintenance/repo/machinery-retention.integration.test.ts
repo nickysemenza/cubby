@@ -1,4 +1,5 @@
 import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
+import { retainedMailContent } from "@cubby/schemas/mailbox-research";
 import { generateShortcode } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -17,7 +18,12 @@ import {
   emailClassificationObservation,
   ledgerParty,
   run,
+  shipmentSourceCapture,
 } from "~/server/db/schema";
+import {
+  decodeGzipJson,
+  productionBlobStorage,
+} from "~/server/generic/blob-storage/repo/blob-storage";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 
 import {
@@ -619,5 +625,154 @@ describe("machinery retention", () => {
     // Strictly idempotent on second call.
     const second = await compactFinishedMailDiscoveryProgress(ctx.db, { now });
     expect(second).toEqual({ affected: 0, more: false });
+  });
+
+  it("clears ended Run liveProgress/progressHistory (>14d) and offloads legacy ShipmentSourceCapture HTML to R2", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    const livePayload = {
+      generation: "syn-gen-1",
+      sequence: 1,
+      eventId: "evt-1",
+      phase: "running",
+      currentItem: null,
+      awaitingApproval: false,
+      detail: "Synthetic progress",
+      createdAt: "2026-11-10T00:00:00.000Z",
+    };
+    const historyPayload = [livePayload];
+    const liveWithWork = {
+      ...livePayload,
+      work: {
+        current: {
+          phase: "extract",
+          label: "Extracting recipes",
+          unit: "recipe",
+          processed: 4,
+          total: 4,
+          failures: 0,
+          sampledAt: "2026-11-10T00:00:00.000Z",
+          ratePerSecond: null,
+          finished: true,
+        },
+        completed: [],
+      },
+    };
+    const [oldEndedRun, oldRunWithWork, freshEndedRun] =
+      await insertEntityFixtures(ctx.db, run, "run", [
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          status: "completed",
+          trigger: "manual",
+          liveProgress: livePayload,
+          progressHistory: historyPayload,
+          progressEventIds: ["evt-1"],
+          endedAt: daysAgo(20),
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "file_import",
+          status: "completed",
+          trigger: "manual",
+          liveProgress: liveWithWork,
+          progressHistory: historyPayload,
+          progressEventIds: ["evt-work"],
+          endedAt: daysAgo(20),
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          status: "completed",
+          trigger: "manual",
+          liveProgress: livePayload,
+          progressHistory: historyPayload,
+          progressEventIds: ["evt-2"],
+          endedAt: daysAgo(3),
+        },
+      ]);
+
+    const legacyChecksum = "c".repeat(64);
+    const [legacyCapture] = await db
+      .insert(shipmentSourceCapture)
+      .values({
+        sourceKey: "email:synthetic-legacy-1",
+        checksum: legacyChecksum,
+        source: {
+          kind: "email",
+          emailId: generateShortcode("email"),
+          checksum: legacyChecksum,
+        },
+        originalContent: {
+          snippet: "Shipped",
+          bodyText: "Synthetic shipment notice",
+          bodyHtml:
+            '<html><body><a href="https://www.ups.com/track?tracknum=1Z%39%39%39AA10123456784">Track package</a></body></html>',
+        },
+        actorUserId: ctx.actor.userId,
+      })
+      .returning({ id: shipmentSourceCapture.id });
+
+    const page = await runMachineryRetentionPage(ctx.db, { now });
+    expect(page.more).toBe(false);
+    expect(page.runLiveProgressCleared).toBe(2);
+    expect(page.shipmentCapturesOffloaded).toBe(1);
+
+    const runRows = new Map(
+      (
+        await db.execute<{
+          id: string;
+          liveProgress: unknown;
+          progressHistory: unknown;
+          progressEventIds: unknown;
+        }>(
+          sql`SELECT id, "liveProgress", "progressHistory", "progressEventIds" FROM "Run"`,
+        )
+      ).rows.map((r) => [r.id, r]),
+    );
+    expect(runRows.get(oldEndedRun!.id)?.liveProgress).toBeNull();
+    expect(runRows.get(oldEndedRun!.id)?.progressHistory).toBeNull();
+    expect(runRows.get(oldEndedRun!.id)?.progressEventIds).toEqual(["evt-1"]);
+    // File-import runs preserve final `liveProgress.work` counts while still clearing `progressHistory`.
+    expect(runRows.get(oldRunWithWork!.id)?.liveProgress).toEqual(liveWithWork);
+    expect(runRows.get(oldRunWithWork!.id)?.progressHistory).toBeNull();
+    expect(runRows.get(freshEndedRun!.id)?.liveProgress).toEqual(livePayload);
+
+    const [offloaded] = await db
+      .select()
+      .from(shipmentSourceCapture)
+      .where(sql`${shipmentSourceCapture.id} = ${legacyCapture!.id}::uuid`);
+    expect(offloaded?.originalContent).toBeNull();
+    expect(offloaded?.contentObjectKey).toMatch(
+      /^shipment-source-capture\/[a-f0-9]{64}\.json\.gz$/u,
+    );
+    expect(offloaded?.searchText).toContain("1Z999AA10123456784");
+    expect(offloaded?.extractedEvidence?.links[0]?.href).toContain(
+      "ups.com/track",
+    );
+
+    const blob = await productionBlobStorage.get(offloaded!.contentObjectKey!);
+    const decoded = await decodeGzipJson(retainedMailContent, blob);
+    expect(decoded.bodyHtml).toContain("ups.com/track");
+
+    // Second pass is strictly idempotent.
+    const second = await runMachineryRetentionPage(ctx.db, { now });
+    expect(second.runLiveProgressCleared).toBe(0);
+    expect(second.shipmentCapturesOffloaded).toBe(0);
   });
 });
