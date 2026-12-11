@@ -59,7 +59,7 @@ export type ShipmentDeliveryState = {
   etaWindow: string | null;
 };
 
-const etaCandidateSchema = z.object({
+export const etaCandidateSchema = z.object({
   day: z.string(),
   rawStatus: z.string().nullable().optional(),
   timeKind: z.string().nullable().optional(),
@@ -242,7 +242,7 @@ export const shipmentObservationDaySql = eventDay;
 /** Latest forecast delivery day for a LATERAL observation subquery `e(id, lastSeenAt, kind, forecast, day)`. */
 export const shipmentObservationEtaDaySql = sql`(array_agg(e.day ORDER BY e."lastSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL))[1]`;
 
-const shipmentObservationEtaCandidatesSql = sql`coalesce(jsonb_agg(jsonb_build_object('day', e.day::text, 'rawStatus', e."rawStatus", 'timeKind', e."timeKind", 'timeValue', e."timeValue") ORDER BY e."lastSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL), '[]'::jsonb)`;
+export const shipmentObservationEtaCandidatesSql = sql`coalesce(jsonb_agg(jsonb_build_object('day', e.day::text, 'rawStatus', e."rawStatus", 'timeKind', e."timeKind", 'timeValue', e."timeValue") ORDER BY e."lastSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL), '[]'::jsonb)`;
 
 export type CalendarShipmentDateRow = {
   id: string;

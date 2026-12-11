@@ -58,10 +58,11 @@ import { itemSpanLabel } from "./calendar-span";
 
 type ItemOf<K extends CalendarItemKind> = Extract<CalendarItem, { kind: K }>;
 
-/** How an amount reads: planned spend in warning ink, overdue planned in destructive, refunds positive. */
+/** How an amount or status reads: planned spend in warning ink, overdue planned in destructive, refunds positive, active deliveries in accent. */
 type CalendarMoneyTone =
   | "default"
   | "muted"
+  | "accent"
   | "warning"
   | "destructive"
   | "positive";
@@ -357,18 +358,21 @@ const calendarKindRegistry = {
       const isEta = item.stage === "eta";
       const isPastEta = isEta && Boolean(today && item.startDate < today);
       const isTodayEta = isEta && Boolean(today && item.startDate === today);
+      const isOutForDelivery = item.statusLabel === "Out for delivery";
       const money: CalendarCardLines["money"] = !isEta
         ? { text: "Delivered", tone: "positive", icon: CheckIcon }
         : isPastEta
           ? { text: "Late", tone: "warning", icon: WarningIcon }
           : isTodayEta
-            ? {
-                text:
-                  item.statusLabel && item.statusLabel !== "Delivered"
-                    ? item.statusLabel
-                    : "Arriving today",
-                tone: "default",
-              }
+            ? isOutForDelivery
+              ? { text: "Out for delivery", tone: "accent" }
+              : {
+                  text:
+                    item.statusLabel && item.statusLabel !== "Delivered"
+                      ? item.statusLabel
+                      : "Arriving today",
+                  tone: "muted",
+                }
             : { text: "Expected", tone: "muted" };
       const tentative: CalendarCardLines["tentative"] = !isEta
         ? undefined
@@ -381,7 +385,8 @@ const calendarKindRegistry = {
         mark: KIND_ICONS.shipment,
         image: true,
         money,
-        context: compactTrackingNumber(item.trackingNumber),
+        // Keep a 4-digit tail on narrow Week cards so it either fits whole or drops cleanly.
+        context: compactTrackingNumber(item.trackingNumber, 4),
         contextMono: Boolean(item.trackingNumber),
         contextTitle: item.trackingNumber ?? undefined,
         contextMark:

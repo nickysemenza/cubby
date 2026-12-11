@@ -31,11 +31,15 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         public var carrier: String?
         /// The carrier's expected household day (`yyyy-MM-dd`), when it gave one.
         public var etaDate: String?
+        /// Displayable delivery time window for `etaDate` (e.g. "10:45 AM – 2:45 PM"), when known.
+        public var etaWindow: String?
         /// Leading item summary from the linked purchase ("Air Filter + 2 more"), when known.
         public var itemSummary: String?
         public var itemCount: Int
         /// Canonical cover URL from the server's display-image policy, when available.
         public var imageURL: String?
+        /// True when `imageURL` is a vendor or carrier brand mark rather than a product photo.
+        public var imageIsBrandMark: Bool
         /// Carrier Vendor display image URL, used when the shipment has no product cover.
         public var carrierImageURL: String?
         /// Latest non-forecast carrier event kind (`out_for_delivery`, `in_transit`, `label_created`, etc.).
@@ -58,9 +62,10 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
 
         public init(
             shipmentShortcode: String, purchaseShortcode: String?, vendorName: String,
-            carrier: String?, etaDate: String?, itemSummary: String? = nil, itemCount: Int = 0,
-            imageURL: String? = nil, carrierImageURL: String? = nil, status: String? = nil,
-            statusDay: String? = nil, delivered: Bool, outForDelivery: Bool = true, delayed: Bool = false,
+            carrier: String?, etaDate: String?, etaWindow: String? = nil, itemSummary: String? = nil,
+            itemCount: Int = 0, imageURL: String? = nil, imageIsBrandMark: Bool = false,
+            carrierImageURL: String? = nil, status: String? = nil, statusDay: String? = nil,
+            delivered: Bool, outForDelivery: Bool = true, delayed: Bool = false,
             etaFrom: String? = nil, itemNames: [String] = [], receivableCount: Int = 0
         ) {
             self.shipmentShortcode = shipmentShortcode
@@ -68,9 +73,11 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             self.vendorName = vendorName
             self.carrier = carrier
             self.etaDate = etaDate
+            self.etaWindow = etaWindow
             self.itemSummary = itemSummary
             self.itemCount = itemCount
             self.imageURL = imageURL
+            self.imageIsBrandMark = imageIsBrandMark
             self.carrierImageURL = carrierImageURL
             self.status =
                 status
@@ -86,8 +93,8 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case shipmentShortcode, purchaseShortcode, vendorName, carrier, etaDate
-            case itemSummary, itemCount, imageURL, carrierImageURL, status, statusDay
+            case shipmentShortcode, purchaseShortcode, vendorName, carrier, etaDate, etaWindow
+            case itemSummary, itemCount, imageURL, imageIsBrandMark, carrierImageURL, status, statusDay
             case delivered
             case outForDelivery, delayed, etaFrom, itemNames, receivableCount
         }
@@ -99,9 +106,11 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             vendorName = try container.decode(String.self, forKey: .vendorName)
             carrier = try container.decodeIfPresent(String.self, forKey: .carrier)
             etaDate = try container.decodeIfPresent(String.self, forKey: .etaDate)
+            etaWindow = try container.decodeIfPresent(String.self, forKey: .etaWindow)
             itemSummary = try container.decodeIfPresent(String.self, forKey: .itemSummary)
             itemCount = try container.decodeIfPresent(Int.self, forKey: .itemCount) ?? 0
             imageURL = try container.decodeIfPresent(String.self, forKey: .imageURL)
+            imageIsBrandMark = try container.decodeIfPresent(Bool.self, forKey: .imageIsBrandMark) ?? false
             carrierImageURL = try container.decodeIfPresent(String.self, forKey: .carrierImageURL)
             delivered = try container.decode(Bool.self, forKey: .delivered)
             // A snapshot stored before these fields held only out-for-delivery packages.
@@ -146,11 +155,43 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             return nil
         }
 
-        /// True when the resolved thumbnail is a carrier logo rather than a product photo.
+        /// True when the resolved thumbnail is a vendor or carrier brand mark rather than a product photo.
         public var thumbnailIsLogo: Bool {
-            let hasProductImage = imageURL.map { !$0.isEmpty } ?? false
-            let hasCarrierImage = carrierImageURL.map { !$0.isEmpty } ?? false
-            return !hasProductImage && hasCarrierImage
+            let hasImage = imageURL.map { !$0.isEmpty } ?? false
+            if hasImage {
+                if imageIsBrandMark { return true }
+                if let carrierImageURL, !carrierImageURL.isEmpty, imageURL == carrierImageURL {
+                    return true
+                }
+                return false
+            }
+            return carrierImageURL.map { !$0.isEmpty } ?? false
+        }
+
+        /// True when the resolved thumbnail is specifically the carrier's own logo, so callers can
+        /// omit repeating the carrier name beside it.
+        public var thumbnailIsCarrierLogo: Bool {
+            guard let carrierImageURL, !carrierImageURL.isEmpty,
+                let resolved = resolvedThumbnailURL
+            else { return false }
+            return resolved == carrierImageURL
+        }
+
+        /// Short delivery window for tight subtitles ("10:45 AM – 2:45 PM" → "10:45–2:45").
+        public var compactEtaWindow: String? {
+            guard let raw = etaWindow?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
+            else { return nil }
+            let parts = raw.components(separatedBy: " – ")
+            guard parts.count == 2 else { return raw }
+            let stripMeridiem = { (token: String) in
+                token
+                    .replacingOccurrences(of: " AM", with: "")
+                    .replacingOccurrences(of: " PM", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            let start = stripMeridiem(parts[0])
+            let end = stripMeridiem(parts[1])
+            return start.isEmpty || end.isEmpty ? raw : "\(start)–\(end)"
         }
 
         /// Human-readable status label matching web Today's Arriving list.
@@ -376,9 +417,12 @@ nonisolated public struct HouseholdPulseSnapshotStore: Sendable {
 /// App Group entitlement.
 nonisolated public struct HouseholdPulseThumbnailStore: Sendable {
     private let read: @Sendable () -> Data?
-    private let write: @Sendable (Data?) -> Void
+    private let write: @Sendable (Data?) -> Bool
 
-    public init(read: @escaping @Sendable () -> Data?, write: @escaping @Sendable (Data?) -> Void) {
+    public init(
+        read: @escaping @Sendable () -> Data?,
+        write: @escaping @Sendable (Data?) -> Bool
+    ) {
         self.read = read
         self.write = write
     }
@@ -389,26 +433,32 @@ nonisolated public struct HouseholdPulseThumbnailStore: Sendable {
     }
 
     /// Empty dictionary removes the Keychain item (sign-out or no active thumbnails).
-    public func save(_ thumbnails: [String: Data]) {
+    /// Returns `true` when the store write succeeded (or cleared cleanly).
+    @discardableResult
+    public func save(_ thumbnails: [String: Data]) -> Bool {
         guard !thumbnails.isEmpty else {
-            write(nil)
-            return
+            return write(nil)
         }
-        write(try? JSONEncoder().encode(thumbnails))
+        guard let encoded = try? JSONEncoder().encode(thumbnails) else { return false }
+        return write(encoded)
     }
 
     public static let shared: HouseholdPulseThumbnailStore = {
         guard
             let group = Bundle.main.object(forInfoDictionaryKey: "CubbySharedKeychainGroup") as? String,
             !group.isEmpty, !group.hasPrefix("$(")
-        else { return HouseholdPulseThumbnailStore(read: { nil }, write: { _ in }) }
+        else { return HouseholdPulseThumbnailStore(read: { nil }, write: { _ in false }) }
         return keychain(accessGroup: group)
     }()
 
     public static func inMemory(_ initial: [String: Data] = [:]) -> HouseholdPulseThumbnailStore {
         let box = InMemoryBox()
         let store = HouseholdPulseThumbnailStore(
-            read: { box.data.withLock { $0 } }, write: { data in box.data.withLock { $0 = data } })
+            read: { box.data.withLock { $0 } },
+            write: { data in
+                box.data.withLock { $0 = data }
+                return true
+            })
         store.save(initial)
         return store
     }
@@ -428,16 +478,17 @@ nonisolated public struct HouseholdPulseThumbnailStore: Sendable {
             write: { data in
                 let base = keychainQuery(accessGroup)
                 guard let data else {
-                    SecItemDelete(base as CFDictionary)
-                    return
+                    let status = SecItemDelete(base as CFDictionary)
+                    return status == errSecSuccess || status == errSecItemNotFound
                 }
                 let update = [kSecValueData as String: data]
-                if SecItemUpdate(base as CFDictionary, update as CFDictionary) == errSecItemNotFound {
-                    var add = base
-                    add[kSecValueData as String] = data
-                    add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-                    SecItemAdd(add as CFDictionary, nil)
-                }
+                let updateStatus = SecItemUpdate(base as CFDictionary, update as CFDictionary)
+                if updateStatus == errSecSuccess { return true }
+                guard updateStatus == errSecItemNotFound else { return false }
+                var add = base
+                add[kSecValueData as String] = data
+                add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
             })
     }
 

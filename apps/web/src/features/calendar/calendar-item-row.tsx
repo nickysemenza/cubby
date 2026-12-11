@@ -25,6 +25,7 @@ type CalendarItemPresentationVariant = "card" | "row" | "line" | "brief";
 const MONEY_TONE = {
   default: "text-foreground",
   muted: "text-muted-foreground",
+  accent: "text-domain-purchases font-medium",
   warning: "text-warning-ink",
   destructive: "text-destructive",
   positive: "text-positive",
@@ -184,9 +185,11 @@ function calendarContextLead(
 }
 
 const TENTATIVE_CARD_CLASS = {
-  late: "rounded-sm border border-dashed border-warning/70 bg-warning-surface/35 pe-1",
-  today: "rounded-sm border border-dashed border-border bg-transparent pe-1",
-  future: "rounded-sm border border-dashed border-border bg-transparent pe-1",
+  late: "rounded-chip border border-dashed border-warning/70 bg-warning-surface/35 pe-1.5",
+  today:
+    "rounded-chip border border-dashed border-hairline-strong/80 bg-well/40 pe-1.5",
+  future:
+    "rounded-chip border border-dashed border-border bg-transparent pe-1.5",
 } as const;
 
 /** The date a late record was due: a Task's last due day, an Expense's date. */
@@ -410,29 +413,48 @@ function CalendarItemCard({
     );
   }
 
-  // Three lines, each dropped when empty: the title, wrapping rather than
-  // truncating; context beside the money; then any gap and the detail. The
-  // record's people trail whichever line comes last.
+  // Three lines, each dropped when empty: the title, wrapping cleanly; context
+  // beside the money/status; then any gap and the detail. The record's people
+  // trail whichever line comes last.
   const people = <CalendarBeneficiaries item={item} compact />;
   const contextLine = Boolean(contextLead || card.context || money);
   const detailLine = Boolean(card.gap || card.detail);
   const tentativeClass = card.tentative
     ? TENTATIVE_CARD_CLASS[card.tentative]
     : undefined;
+  // Tentative cards already wear a 1px dashed outer hairline; draw their kind
+  // rail as a quiet inset bar so two dashed borders never collide on the left.
+  const insetRail = Boolean(edge && card.tentative);
+  // SAFETY: custom CSS property read by the inset rail pseudo-element.
+  const cardStyle: CSSProperties | undefined = insetRail
+    ? ({ "--cal-rail": event.color } as CSSProperties)
+    : edge
+      ? edgeProps.style
+      : undefined;
   return (
     <span
       data-slot="calendar-item-card"
       data-tentative={card.tentative}
       className={cn(
-        "flex min-w-0 flex-1 flex-col gap-px py-1 pe-0.5",
+        "@container flex min-w-0 flex-1 flex-col gap-px py-1 pe-0.5",
         tentativeClass,
-        edge ? edgeProps.className : "ps-1",
+        insetRail
+          ? "relative ps-2.5 before:absolute before:inset-y-1 before:start-0.5 before:w-0.5 before:rounded-full before:bg-(--cal-rail) before:content-['']"
+          : edge
+            ? edgeProps.className
+            : "ps-1",
       )}
-      style={edgeProps.style}
+      style={cardStyle}
     >
       <span className="flex min-w-0 items-start gap-1 text-xs leading-[15px]">
         <span className="flex h-[15px] shrink-0 items-center">{mark}</span>
-        <span className="min-w-0 flex-1 font-medium text-pretty break-words">
+        <span
+          className={cn(
+            "min-w-0 flex-1 font-medium text-pretty break-words",
+            item.kind === "shipment" && "line-clamp-2",
+          )}
+          title={item.kind === "shipment" ? item.title : undefined}
+        >
           {item.title}
         </span>
         {!contextLine && !detailLine && people}
@@ -440,15 +462,16 @@ function CalendarItemCard({
       {contextLine && (
         <span className="flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
           <span
-            className="flex min-w-0 flex-1 items-center gap-1 truncate"
+            className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden"
             title={card.contextTitle ?? card.context ?? undefined}
           >
             {contextLead}
             {card.context && (
               <span
                 className={cn(
-                  "min-w-0 truncate",
-                  card.contextMono && "font-mono tabular-nums",
+                  card.contextMono
+                    ? "shrink-0 font-mono whitespace-nowrap tabular-nums @max-[10.5rem]:hidden"
+                    : "min-w-0 truncate",
                 )}
               >
                 {card.context}

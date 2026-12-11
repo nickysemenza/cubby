@@ -79,11 +79,13 @@ const pulseData = (overrides: Partial<PulseData> = {}): PulseData => ({
       delayed: false,
       etaDate: "2026-12-01",
       etaFrom: null,
+      etaWindow: null,
       itemSummary: "Organic potting mix + 1 more",
       itemCount: 2,
       items: [],
       receivable: [],
       imageUrl: null,
+      imageIsBrandMark: false,
       carrierImageUrl: null,
       convergence: {
         hasEmail: true,

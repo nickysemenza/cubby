@@ -51,10 +51,32 @@ const CREATE_LABELS: Record<CalendarCreatableKind, string> = {
 const MONEY_TONE: Record<CalendarMoneyTone, string> = {
   default: "text-foreground",
   muted: "text-muted-foreground",
+  accent: "text-domain-purchases",
   warning: "text-warning-ink",
   destructive: "text-destructive",
   positive: "text-positive",
 };
+
+/** Urgency order for deliveries in the day drawer: active trucks first, delivered last. */
+function shipmentUrgencyRank(
+  item: Extract<CalendarItem, { kind: "shipment" }>,
+): number {
+  if (item.stage === "delivered") return 4;
+  switch (item.statusLabel) {
+    case "Out for delivery":
+      return 0;
+    case "Delayed":
+    case "Delivery attempt":
+    case "Exception":
+      return 1;
+    case "In transit":
+    case "With carrier":
+    case "Shipped":
+      return 2;
+    default:
+      return 3;
+  }
+}
 
 interface DayGroup {
   id: string;
@@ -71,7 +93,7 @@ function groupDayItems(items: readonly CalendarItem[]): {
   const meals: CalendarItem[] = [];
   const spending: Extract<CalendarItem, { kind: "expense" | "purchase" }>[] =
     [];
-  const shipments: CalendarItem[] = [];
+  const shipments: Extract<CalendarItem, { kind: "shipment" }>[] = [];
   const tasks: CalendarItem[] = [];
   const garden: CalendarItem[] = [];
 
@@ -104,6 +126,11 @@ function groupDayItems(items: readonly CalendarItem[]): {
   spending.sort(
     (a, b) =>
       Math.abs(b.cost ?? 0) - Math.abs(a.cost ?? 0) ||
+      a.title.localeCompare(b.title),
+  );
+  shipments.sort(
+    (a, b) =>
+      shipmentUrgencyRank(a) - shipmentUrgencyRank(b) ||
       a.title.localeCompare(b.title),
   );
 
@@ -189,11 +216,18 @@ function CalendarDayCardSecondaryLine({
   cardImageUrl: string | undefined;
 }) {
   if (item.kind !== "shipment") {
-    const line = [detail, context].filter(Boolean).join(" · ") || null;
-    if (!line) return null;
+    // Line 3 already draws category chips and "Planned"/"Refund" badges for
+    // spending items; keep Line 2 to due/detail text plus project names.
+    const secondary =
+      item.kind === "expense" || item.kind === "purchase"
+        ? [detail, ...(item.spendingContext?.projectNames ?? [])]
+            .filter(Boolean)
+            .join(" · ") || null
+        : [detail, context].filter(Boolean).join(" · ") || null;
+    if (!secondary) return null;
     return (
       <span className="line-clamp-1 pl-7 text-xs leading-4 text-muted-foreground">
-        {line}
+        {secondary}
       </span>
     );
   }
@@ -290,8 +324,6 @@ function CalendarDayCard({
   if (item.kind === "purchase" && item.basis === "settlement")
     trailingBadges.push("Card only");
   if (item.kind === "expense" && item.future) trailingBadges.push("Planned");
-  if (item.kind === "shipment" && item.statusLabel && item.stage === "eta")
-    trailingBadges.push(item.statusLabel);
 
   const hasLine3 =
     Boolean(purchaser) ||

@@ -202,6 +202,20 @@ verify_archive() {
       echo "error: $extension_info is missing CFBundleDisplayName" >&2
       exit 1
     }
+    if [[ "$(basename "$extension")" == "CubbyLiveActivity.appex" ]]; then
+      local expected_keychain_group="$team_id.com.nickysemenza.cubby.shared"
+      local app_keychain_group ext_keychain_group
+      app_keychain_group="$(plutil -extract CubbySharedKeychainGroup raw -o - "$info" 2>/dev/null || true)"
+      ext_keychain_group="$(plutil -extract CubbySharedKeychainGroup raw -o - "$extension_info" 2>/dev/null || true)"
+      [[ "$app_keychain_group" == "$expected_keychain_group" ]] || {
+        echo "error: $info CubbySharedKeychainGroup is '$app_keychain_group', expected '$expected_keychain_group'" >&2
+        exit 1
+      }
+      [[ "$ext_keychain_group" == "$expected_keychain_group" ]] || {
+        echo "error: $extension_info CubbySharedKeychainGroup is '$ext_keychain_group', expected '$expected_keychain_group'" >&2
+        exit 1
+      }
+    fi
   done < <(find "$app" -name '*.appex' -type d -print0)
   codesign --verify --deep --strict --verbose=2 "$app"
   find "$archive/dSYMs" -name '*.dSYM' -print -quit | grep -q .

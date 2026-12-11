@@ -141,12 +141,14 @@ describe("Calendar Shipment card presentation", () => {
       ...delivered,
       stage: "eta" as const,
       statusLabel: "Out for delivery",
+      trackingNumber: "1Z999AA10123452599",
     };
     const todayPres = calendarItemPresentation(todayEta, "2026-10-10");
     expect(todayPres.card.money).toEqual({
       text: "Out for delivery",
-      tone: "default",
+      tone: "accent",
     });
+    expect(todayPres.card.context).toBe("…2599");
     expect(todayPres.card.tentative).toBe("today");
 
     const lateEta = {
