@@ -2028,6 +2028,27 @@ export async function dismissOpenNeedsYou(
   pageCache?.openNeedsYouRecordIds.delete(recordId);
 }
 
+async function snapAllocatedForeignPurchasesAfterCommit(
+  tx: Database,
+  transactionId: FinancialTransactionId,
+): Promise<void> {
+  const allocations = await repositoryQueries(tx)
+    .select({ purchaseId: financialTransactionAllocation.purchaseId })
+    .from(financialTransactionAllocation)
+    .where(
+      and(
+        eq(financialTransactionAllocation.transactionId, transactionId),
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
+  if (allocations.length > 0) {
+    await snapForeignPurchasesFxAfterCommit(
+      tx,
+      allocations.map((allocation) => allocation.purchaseId),
+    );
+  }
+}
+
 export async function runDownstreamConvergence(
   tx: Database,
   ft: { id: FinancialTransactionId; kind: FinancialTransactionKind },
@@ -2282,6 +2303,9 @@ async function refreshAcceptedBankTransaction(
     actor,
     skipDownstream,
   );
+  if (acceptedTx.status !== "posted" && nextStatus === "posted") {
+    await snapAllocatedForeignPurchasesAfterCommit(tx, acceptedTx.id);
+  }
   return {
     kind: "updated",
     sourceRecordId: record.id,
@@ -3051,6 +3075,9 @@ async function upgradeAttachedBooking(
       { id: targetTxId, merchant: target.merchant },
       updated,
     );
+  }
+  if (target.status !== "posted" && status === "posted") {
+    await snapAllocatedForeignPurchasesAfterCommit(tx, targetTxId);
   }
 }
 
