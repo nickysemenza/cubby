@@ -270,7 +270,10 @@ final class HouseholdPulseCoordinator {
             }
         }
         let changed = next != existing
-        if changed { store.save(next) }
+        if changed, !store.save(next) {
+            // If Keychain refused the write, do not advertise keys the widget extension cannot read.
+            return ([:], false)
+        }
         return (keysByShipment, changed)
     }
 
@@ -379,9 +382,9 @@ nonisolated extension DeliveryActivityAttributes.ContentState {
 }
 
 nonisolated extension DeliveryActivityAttributes.Item {
-    /// Secondary line: vendor (when distinct from title), carrier (omitted when its logo is drawn),
-    /// and status ("Out for delivery", "In transit", "Label created", "Delayed", or the ETA window
-    /// when it isn't today).
+    /// Secondary line: vendor (when distinct from title), compact ETA window (or carrier when no
+    /// window is known and the carrier's logo isn't already drawn), followed by `statusText`
+    /// ("Out for delivery", "In transit", "Label created", "Delayed", or the ETA day).
     init(_ item: HouseholdPulseSnapshot.Delivery, thumbnailKey: String?, now: Date) {
         var style = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day()
         style.timeZone = HouseholdDay.timeZone
@@ -400,9 +403,11 @@ nonisolated extension DeliveryActivityAttributes.Item {
                 nil
             }
         let isLogo = thumbnailKey != nil && item.thumbnailIsLogo
+        let isCarrierLogo = thumbnailKey != nil && item.thumbnailIsCarrierLogo
         let vendor = item.displayVendorContext
+        let window = item.delivered ? nil : item.compactEtaWindow
         let carrier: String? =
-            if isLogo {
+            if window != nil || isCarrierLogo {
                 nil
             } else if let rawCarrier = item.carrier?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !rawCarrier.isEmpty,
@@ -413,14 +418,16 @@ nonisolated extension DeliveryActivityAttributes.Item {
             } else {
                 nil
             }
-        let statusText = eta ?? item.statusDisplayLabel
-        let parts = [vendor, carrier, statusText]
+        let contextParts = [vendor, window, carrier]
             .compactMap { $0 }.filter { !$0.isEmpty }
+        let statusText = eta ?? item.statusDisplayLabel
         self.init(
             shipmentShortcode: item.shipmentShortcode,
             title: item.displayTitle,
-            subtitle: parts.isEmpty ? nil : parts.joined(separator: " · "),
+            subtitle: contextParts.isEmpty ? nil : contextParts.joined(separator: " · "),
+            statusText: statusText,
             delivered: item.delivered,
+            outForDelivery: item.outForDelivery,
             delayed: item.delayed,
             contents: item.boxContentsLine,
             thumbnailKey: thumbnailKey,

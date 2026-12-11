@@ -29,7 +29,8 @@ extension HouseholdPulseSnapshot.Delivery {
         self.init(
             shipmentShortcode: item.shipmentShortcode, purchaseShortcode: item.purchaseShortcode,
             vendorName: item.vendorName, carrier: item.carrier, etaDate: item.etaDate,
-            itemSummary: item.itemSummary, itemCount: item.itemCount, imageURL: item.imageUrl,
+            etaWindow: item.etaWindow, itemSummary: item.itemSummary, itemCount: item.itemCount,
+            imageURL: item.imageUrl, imageIsBrandMark: item.imageIsBrandMark,
             carrierImageURL: item.carrierImageUrl, status: item.status,
             statusDay: item.statusDay.valueIfPresent ?? nil,
             delivered: item.convergence.delivered,
@@ -91,7 +92,8 @@ public enum HouseholdPulseRefresh {
 /// delivered summary when the last shipment arrives, or ends immediately once nothing is out.
 public enum DeliveryActivityPlan: Equatable, Sendable {
     /// Maximum package rows rendered inside the consolidated Lock Screen / Dynamic Island card.
-    public static let maxVisible = 4
+    /// Three two-line rows plus the single-line header stay comfortably under iOS's 160pt ceiling.
+    public static let maxVisible = 3
 
     /// Visible delivery rows plus total today count and out-for-delivery count.
     public struct Summary: Equatable, Sendable {

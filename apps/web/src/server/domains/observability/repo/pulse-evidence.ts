@@ -31,7 +31,10 @@ import { readPhotoRunProgress } from "~/server/domains/photo-import/repo/run/lif
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import {
+  etaCandidateSchema,
+  resolveEtaWindow,
   shipmentObservationDaySql,
+  shipmentObservationEtaCandidatesSql,
   shipmentObservationEtaDaySql,
 } from "~/server/domains/shipment/repo/delivery-state";
 import {
@@ -133,7 +136,9 @@ const arrivalRow = shape.arriving.element
   .omit({
     vendorName: true,
     itemSummary: true,
+    etaWindow: true,
     imageUrl: true,
+    imageIsBrandMark: true,
     carrierImageUrl: true,
     items: true,
   })
@@ -144,6 +149,7 @@ const arrivalRow = shape.arriving.element
     shipmentName: z.string().nullable(),
     topItem: z.string().nullable(),
     purchaseLabel: z.string().nullable(),
+    etaCandidates: z.array(etaCandidateSchema).nullable().optional(),
     boxItems: shape.arriving.element.shape.items.nullable(),
     boxItemCount: z.int(),
   });
@@ -187,12 +193,17 @@ export async function readArrivals(
       SELECT (array_agg(kind ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS status,
         (array_agg(coalesce(day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS "statusDay",
         ${shipmentObservationEtaDaySql} AS eta,
+        ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
         min(day) FILTER (WHERE forecast AND kind=${event.delivered} AND day>=${today}-3) AS "etaFrom",
         bool_or(forecast IS NOT TRUE AND kind IN (${event.delivered},${event.cancelled},${event.returned})) AS terminal,
         bool_or(c."emailId" IS NOT NULL AND mail."ledgerPartyId"=${member}::uuid) AS mail,
         bool_or(c."shopOrderId" IS NOT NULL AND so."ledgerPartyId"=${member}::uuid) AS shop
       FROM (
-        SELECT o.id,o."lastSeenAt",o."sourceCaptureId",o.event->>'kind' AS kind,o.event->>'timeBasis'=${shipmentTimeBasis.enum.estimate} AS forecast,
+        SELECT o.id,o."lastSeenAt",o."sourceCaptureId",o.event->>'kind' AS kind,
+          o.event->>'rawStatus' AS "rawStatus",
+          o.event->'time'->>'kind' AS "timeKind",
+          o.event->'time'->>'value' AS "timeValue",
+          o.event->>'timeBasis'=${shipmentTimeBasis.enum.estimate} AS forecast,
           ${shipmentObservationDaySql} AS day
         FROM "ShipmentObservation" o WHERE o."shipmentId"=s.id AND o."supersededById" IS NULL) e
       LEFT JOIN "ShipmentSourceCapture" c ON c.id=e."sourceCaptureId" LEFT JOIN "Email" mail ON mail.id=c."emailId" AND ${notDeleted("mail")}
@@ -209,6 +220,7 @@ export async function readArrivals(
       carrier.name AS carrier,a."trackingNumber" AS "trackingNumber",coalesce(a.status,${event.unknown}) AS status,a."statusDay"::text AS "statusDay",a."outForDelivery",
       coalesce(a.status=${event.delayed},false) AS delayed,a.eta::text AS "etaDate",
       CASE WHEN a."etaFrom"<a.eta THEN a."etaFrom"::text END AS "etaFrom",
+      a."etaCandidates",
       coalesce(it."itemCount",0)::int AS "itemCount",it."topItem",p."displayLabel" AS "purchaseLabel",
       coalesce(box."itemCount",0)::int AS "boxItemCount",box.items AS "boxItems",coalesce(box.receivable,'[]'::jsonb) AS receivable,
       jsonb_build_object('hasEmail',coalesce(a.mail,false) OR EXISTS(SELECT FROM (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid),
@@ -262,6 +274,7 @@ export async function readArrivals(
       shipmentName,
       topItem,
       purchaseLabel,
+      etaCandidates,
       boxItems,
       boxItemCount,
       ...rest
@@ -285,6 +298,9 @@ export async function readArrivals(
       return {
         ...rest,
         vendorName,
+        etaWindow: rest.convergence.delivered
+          ? null
+          : resolveEtaWindow(rest.etaDate, etaCandidates),
         itemCount,
         items: items.slice(0, BOX_ITEMS_SHOWN),
         itemSummary: summarizeItems(
@@ -294,6 +310,7 @@ export async function readArrivals(
           vendorName,
         ),
         imageUrl: cover?.representations?.preferred ?? cover?.url ?? null,
+        imageIsBrandMark: cover?.sourceClass === "brand-mark",
         carrierImageUrl:
           carrierCover?.representations?.preferred ?? carrierCover?.url ?? null,
       };

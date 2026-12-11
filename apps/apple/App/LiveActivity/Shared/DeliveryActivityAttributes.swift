@@ -13,10 +13,14 @@
             let shipmentShortcode: String
             /// Leading item summary when known, otherwise vendor or shipment name.
             let title: String
-            /// Secondary context: vendor (when distinct from title), carrier (when its logo is not drawn),
-            /// and status or ETA window.
+            /// Secondary context before the status word: vendor, delivery window, or carrier.
             let subtitle: String?
+            /// Short status phrase ("Out for delivery", "In transit", "Label created", "Due Jan 16").
+            /// Optional so an Activity started by an earlier build still decodes (its status sits in `subtitle`).
+            var statusText: String? = nil
             let delivered: Bool
+            /// The carrier has this package out for delivery today. Optional for earlier Activities.
+            var outForDelivery: Bool? = nil
             /// The carrier reported a delay. Optional so an Activity started by an earlier build
             /// still decodes.
             var delayed: Bool? = nil
@@ -36,7 +40,7 @@
         }
 
         nonisolated struct ContentState: Codable, Hashable, Sendable {
-            /// Up to four visible packages arriving today, ordered by urgency.
+            /// Up to three visible packages arriving today, ordered by urgency.
             let items: [Item]
             /// Total packages arriving today (or delivered today) across the household.
             let totalCount: Int

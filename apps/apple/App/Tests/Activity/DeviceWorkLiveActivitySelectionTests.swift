@@ -187,8 +187,11 @@ struct DeviceWorkLiveActivitySelectionTests {
             #expect(state.items.map(\.title) == ["Synthetic Item 1", "Synthetic Item 2", "Synthetic Item 3"])
             #expect(state.items.map(\.hasThumbnail) == [true, true, true])
             #expect(state.items.map { $0.isLogoThumbnail == true } == [false, true, false])
-            #expect(state.items[0].subtitle == "Synthetic Vendor 1 · Carrier · Out for delivery")
-            #expect(state.items[1].subtitle == "Synthetic Vendor 2 · Out for delivery")
+            #expect(state.items[0].subtitle == "Synthetic Vendor 1 · Carrier")
+            #expect(state.items[0].statusText == "Out for delivery")
+            #expect(state.items[0].outForDelivery == true)
+            #expect(state.items[1].subtitle == "Synthetic Vendor 2")
+            #expect(state.items[1].statusText == "Out for delivery")
             #expect(state.outForDeliveryCount == 3)
             #expect(state.overflowCount == 4)
             let encoded = try JSONEncoder().encode(state)
@@ -221,7 +224,8 @@ struct DeviceWorkLiveActivitySelectionTests {
             #expect(updatedState.items[1].thumbnailKey == nil)
             #expect(updatedState.items[1].hasThumbnail == false)
             #expect(updatedState.items[1].isLogoThumbnail == false)
-            #expect(updatedState.items[1].subtitle == "Synthetic Vendor 2 · Carrier · Out for delivery")
+            #expect(updatedState.items[1].subtitle == "Synthetic Vendor 2 · Carrier")
+            #expect(updatedState.items[1].statusText == "Out for delivery")
 
             let seenMainThread = Mutex(false)
             let quota = await HouseholdPulseCoordinator.startActivity(

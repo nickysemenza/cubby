@@ -32,24 +32,19 @@ struct DeliveryLiveActivityWidget: Widget {
                         state.allDelivered ? .green : (outCount > 0 ? Color("Interaction") : .orange))
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text("\(state.totalCount)")
+                    Text(state.overflowCount > 0 ? "+\(state.overflowCount) more" : "\(state.totalCount)")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(state.items) { item in
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(state.items.prefix(3)) { item in
                             DeliveryRowLink(
                                 item: item,
                                 thumbnail: item.thumbnailKey.flatMap { thumbnails[$0] },
-                                thumbSize: 28,
+                                thumbSize: 26,
                                 singleLine: true)
-                        }
-                        if state.overflowCount > 0 {
-                            Text("+\(state.overflowCount) more today")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
                         }
                     }
                     .padding(.top, 4)
@@ -86,6 +81,7 @@ struct DeliveryLiveActivityWidget: Widget {
 }
 
 private struct DeliveryLockScreenView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let state: DeliveryActivityAttributes.ContentState
     let thumbnails: [String: Data]
 
@@ -128,6 +124,11 @@ private struct DeliveryLockScreenView: View {
                 }
             }
         } else {
+            // iOS caps Lock Screen Live Activities at 160pt: 3 compact rows (2 at accessibility
+            // text sizes) plus the header with overflow trailing stay comfortably under the limit.
+            let visibleLimit = dynamicTypeSize.isAccessibilitySize ? 2 : 3
+            let visibleItems = Array(state.items.prefix(visibleLimit))
+            let hiddenCount = max(0, state.totalCount - visibleItems.count)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
                     Label(
@@ -136,24 +137,22 @@ private struct DeliveryLockScreenView: View {
                     )
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(state.allDelivered ? .green : .secondary)
+                    .lineLimit(1)
                     Spacer(minLength: 8)
-                    Text("Cubby")
+                    Text(hiddenCount > 0 ? "+\(hiddenCount) more" : "Cubby")
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                        .foregroundStyle(hiddenCount > 0 ? .secondary : .tertiary)
+                        .lineLimit(1)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(state.items) { item in
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(visibleItems) { item in
                         DeliveryRowLink(
                             item: item,
                             thumbnail: item.thumbnailKey.flatMap { thumbnails[$0] },
                             thumbSize: 28,
                             singleLine: true)
                     }
-                }
-                if state.overflowCount > 0 {
-                    Text("+\(state.overflowCount) more today")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -198,10 +197,9 @@ private struct DeliveryRowLink: View {
                 Text(item.title)
                     .font(.footnote.weight(.semibold))
                     .lineLimit(singleLine ? 1 : 2)
-                if let subtitle = item.subtitle {
-                    Text(subtitle)
+                if item.subtitle != nil || item.statusText != nil {
+                    subtitleLine
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
@@ -219,6 +217,24 @@ private struct DeliveryRowLink: View {
             }
         }
     }
+
+    @ViewBuilder
+    private var subtitleLine: some View {
+        switch (item.subtitle, item.statusText) {
+        case (let context?, let status?):
+            Text(
+                "\(Text("\(context) · ").foregroundStyle(.secondary))\(Text(status).foregroundStyle(item.rowStatusColor))"
+            )
+        case (nil, let status?):
+            Text(status)
+                .foregroundStyle(item.rowStatusColor)
+        case (let context?, nil):
+            Text(context)
+                .foregroundStyle(.secondary)
+        case (nil, nil):
+            EmptyView()
+        }
+    }
 }
 
 extension DeliveryActivityAttributes.Item {
@@ -234,6 +250,14 @@ extension DeliveryActivityAttributes.Item {
 
     var statusColor: Color {
         delivered ? .green : delayed == true ? .orange : Color("Interaction")
+    }
+
+    /// Subtle semantic emphasis for the status tail inside a multi-package row.
+    var rowStatusColor: Color {
+        if delivered { return .green }
+        if delayed == true { return .orange }
+        if outForDelivery == true { return Color("Interaction") }
+        return .secondary
     }
 }
 

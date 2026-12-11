@@ -252,7 +252,9 @@ targets:
           - $(CUBBY_BACKGROUND_TASK_IMAGE_QUEUE)
         NSSupportsLiveActivities: true
         # The Keychain group the app shares with the widget extension (HouseholdPulseSnapshotStore).
-        CubbySharedKeychainGroup: $(AppIdentifierPrefix)com.nickysemenza.cubby.shared
+        # Use DEVELOPMENT_TEAM here (not AppIdentifierPrefix): Xcode expands AppIdentifierPrefix in
+        # .entitlements only, leaving it blank in Info.plist and breaking shared Keychain access.
+        CubbySharedKeychainGroup: $(DEVELOPMENT_TEAM).com.nickysemenza.cubby.shared
         UIBackgroundModes:
           - processing
         UIApplicationShortcutItems:
@@ -298,7 +300,7 @@ targets:
       properties:
         # App Store Connect rejects an upload whose extension lacks this (error 90360).
         CFBundleDisplayName: Cubby
-        CubbySharedKeychainGroup: $(AppIdentifierPrefix)com.nickysemenza.cubby.shared
+        CubbySharedKeychainGroup: $(DEVELOPMENT_TEAM).com.nickysemenza.cubby.shared
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:

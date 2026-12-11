@@ -38,7 +38,7 @@
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CubbySharedKeychainGroup</key>
-	<string>$(AppIdentifierPrefix)com.nickysemenza.cubby.shared</string>
+	<string>$(DEVELOPMENT_TEAM).com.nickysemenza.cubby.shared</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSMinimumSystemVersion</key>

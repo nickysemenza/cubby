@@ -370,6 +370,8 @@ export const householdPulseData = pulseSummary.extend({
       etaDate: z.iso.date().nullable(),
       /** The earliest current estimate when sources disagree; equal to `etaDate` or null otherwise. */
       etaFrom: z.iso.date().nullable(),
+      /** Displayable delivery time window for `etaDate` (e.g. "10:45 AM – 2:45 PM"), when known. */
+      etaWindow: textOrNull,
       itemSummary: textOrNull,
       itemCount: count,
       /** What this box holds (its ShipmentItems), first few; empty when only the order is known. */
@@ -393,6 +395,8 @@ export const householdPulseData = pulseSummary.extend({
         }),
       ),
       imageUrl: textOrNull,
+      /** True when `imageUrl` is a vendor or carrier brand mark rather than a product photo. */
+      imageIsBrandMark: z.boolean(),
       carrierImageUrl: textOrNull,
       convergence: z.object({
         hasEmail: z.boolean(),

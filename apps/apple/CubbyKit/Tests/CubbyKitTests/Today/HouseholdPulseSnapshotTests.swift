@@ -13,8 +13,9 @@ struct HouseholdPulseSnapshotTests {
     private static func arriving(
         _ code: String, out: Bool, delivered: Bool = false, delayed: Bool = false,
         status: String? = nil, statusDay: String? = nil, eta: String? = nil,
-        etaFrom: String? = nil, itemSummary: String? = nil, itemCount: Int = 0,
-        imageURL: String? = nil, carrierImageURL: String? = nil
+        etaFrom: String? = nil, etaWindow: String? = nil, itemSummary: String? = nil,
+        itemCount: Int = 0, imageURL: String? = nil, imageIsBrandMark: Bool = false,
+        carrierImageURL: String? = nil
     ) -> String {
         let resolvedStatus =
             status
@@ -25,9 +26,11 @@ struct HouseholdPulseSnapshotTests {
              "statusDay":\(statusDay.map { "\"\($0)\"" } ?? "null"),
              "outForDelivery":\(out),"delayed":\(delayed),
              "etaFrom":\(etaFrom.map { "\"\($0)\"" } ?? "null"),
-             "etaDate":\(eta.map { "\"\($0)\"" } ?? "null"),"items":[],"receivable":[],
+             "etaDate":\(eta.map { "\"\($0)\"" } ?? "null"),
+             "etaWindow":\(etaWindow.map { "\"\($0)\"" } ?? "null"),"items":[],"receivable":[],
              "itemSummary":\(itemSummary.map { "\"\($0)\"" } ?? "null"),"itemCount":\(itemCount),
              "imageUrl":\(imageURL.map { "\"\($0)\"" } ?? "null"),
+             "imageIsBrandMark":\(imageIsBrandMark),
              "carrierImageUrl":\(carrierImageURL.map { "\"\($0)\"" } ?? "null"),
              "convergence":{"hasEmail":true,"hasShop":false,"hasCharge":true,"delivered":\(delivered)}}
             """
@@ -68,11 +71,14 @@ struct HouseholdPulseSnapshotTests {
             needsYou: 3,
             arriving: [
                 Self.arriving(
-                    "SHIP-0001", out: true, itemSummary: "Air Filter Pack + 1 more", itemCount: 2,
+                    "SHIP-0001", out: true, etaWindow: "10:45 AM – 2:45 PM",
+                    itemSummary: "Air Filter Pack + 1 more", itemCount: 2,
                     imageURL: "https://media.example.invalid/filter.jpg",
                     carrierImageURL: "https://media.example.invalid/carrier.png"),
                 Self.arriving(
                     "SHIP-0002", out: false, eta: "2027-01-15",
+                    imageURL: "https://media.example.invalid/carrier.png",
+                    imageIsBrandMark: true,
                     carrierImageURL: "https://media.example.invalid/carrier.png"),
                 Self.arriving("SHIP-0003", out: true, eta: "2027-01-15"),
                 Self.arriving("SHIP-0004", out: false, delayed: true),
@@ -93,10 +99,12 @@ struct HouseholdPulseSnapshotTests {
             snapshot.deliveries[0].resolvedThumbnailURL
                 == "https://media.example.invalid/filter.jpg")
         #expect(!snapshot.deliveries[0].thumbnailIsLogo)
+        #expect(snapshot.deliveries[0].compactEtaWindow == "10:45–2:45")
         #expect(
             snapshot.deliveries[1].resolvedThumbnailURL
                 == "https://media.example.invalid/carrier.png")
         #expect(snapshot.deliveries[1].thumbnailIsLogo)
+        #expect(snapshot.deliveries[1].thumbnailIsCarrierLogo)
         #expect(snapshot.deliveries[2].displayTitle == "Vendor SHIP-0003")
         #expect(snapshot.deliveries[2].displayVendorContext == nil)
         #expect(snapshot.deliveries[2].etaDate == "2027-01-15")
@@ -156,7 +164,7 @@ struct HouseholdPulseSnapshotTests {
             return
         }
         #expect(
-            started.items.map(\.shipmentShortcode) == ["SHIP-0001", "SHIP-0002", "SHIP-0003", "SHIP-0004"])
+            started.items.map(\.shipmentShortcode) == ["SHIP-0001", "SHIP-0002", "SHIP-0003"])
         #expect(started.totalCount == 5)
         #expect(started.outForDeliveryCount == 5)
         #expect(!started.allDelivered)
@@ -225,7 +233,7 @@ struct HouseholdPulseSnapshotTests {
         #expect(summary.outForDeliveryCount == 1)
         #expect(!summary.allDelivered)
 
-        // Default cap keeps the top 4 while preserving totalCount and outForDeliveryCount.
+        // Default cap keeps the top 3 while preserving totalCount and outForDeliveryCount.
         guard
             case .update(let capped) = DeliveryActivityPlan.plan(
                 for: snapshot, hasRunningActivity: true)
@@ -235,7 +243,7 @@ struct HouseholdPulseSnapshotTests {
         }
         #expect(
             capped.items.map(\.shipmentShortcode) == [
-                "SHIP-OUT1", "SHIP-DELY", "SHIP-LABL", "SHIP-TRNS",
+                "SHIP-OUT1", "SHIP-DELY", "SHIP-LABL",
             ])
         #expect(capped.totalCount == 5)
         #expect(capped.outForDeliveryCount == 1)
