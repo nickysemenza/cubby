@@ -62,6 +62,7 @@ import {
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
 import {
+  explicitReceiptTarget,
   RECEIPT_DAYS,
   resolvePurchaseOwner,
 } from "~/server/domains/purchase-money/policy/order-identity";
@@ -666,6 +667,7 @@ export async function reviewOrderTarget(
     | {
         phase: "commit";
         targetPurchaseId: string | null;
+        memberSelectedTarget?: boolean;
         targetFingerprint: string;
         batch: OrderBatch[];
         stableOrderId: string;
@@ -684,6 +686,16 @@ export async function reviewOrderTarget(
           ? ((await soleLinkedPurchase(db, input.mail, input.vendorId))?.id ??
             null)
           : null;
+  const receiptTargetId = explicitReceiptTarget(
+    input.sourceKind,
+    (
+      input.phase === "prepare"
+        ? input.requestedPurchase != null
+        : input.memberSelectedTarget
+    )
+      ? requestedId
+      : null,
+  );
   const database = getDb(db);
   const orderKey = sourceOrderKey({
     vendorId: input.vendorId,
@@ -715,6 +727,7 @@ export async function reviewOrderTarget(
     orderId,
     explicit: requestedId ?? aliasOwner,
     partyId: input.ledgerPartyId,
+    receiptTargetId,
     date: input.candidate.orderedAt
       ? householdLocalDate(new Date(input.candidate.orderedAt))
       : null,
@@ -739,7 +752,11 @@ export async function reviewOrderTarget(
   }
   const target =
     resolution.kind === "existing" ? resolution.purchase : undefined;
-  if (aliasOwner && target && input.distinctFrom.includes(target.shortcode))
+  if (
+    (aliasOwner || receiptTargetId) &&
+    target &&
+    input.distinctFrom.includes(target.shortcode)
+  )
     throw createAppError(
       "ORDER_IDENTITY_CANDIDATE",
       "The order identifier belongs to a Purchase marked distinct.",
@@ -814,6 +831,7 @@ export async function reviewOrderTarget(
       ? parseShortcodeFor("purchase", target.shortcode)
       : null,
     targetFingerprint: fingerprint,
+    receiptTargetId,
     orderKey: retained?.association.orderKey ?? orderKey,
     retained,
     original,

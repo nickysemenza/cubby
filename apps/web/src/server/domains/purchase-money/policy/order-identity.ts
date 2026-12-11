@@ -1,10 +1,12 @@
 import type { LedgerPartyId, VendorId } from "@cubby/schemas/identifiers";
+import type { importSourceKind } from "@cubby/schemas/purchase-import";
 import {
   HASH_LABEL,
   ID_LABEL,
   ORDER_EDGE_SPACE,
   ORDER_HASH,
 } from "@cubby/schemas/purchase-order-identity";
+import type { z } from "zod";
 
 import { plainDateDaysBetween } from "~/lib/household-date";
 
@@ -17,6 +19,18 @@ const withoutHash = (value: string) =>
   trimOrder(value.replace(ORDER_HASH_RE, ""));
 export const ORDER_ID_REUSE_DAYS = 60;
 export const RECEIPT_DAYS = 3;
+
+/** Only a member's explicit receipt selection carries household authority. */
+export function explicitReceiptTarget<Id extends string>(
+  sourceKind: z.infer<typeof importSourceKind>,
+  requestedId: Id | null | undefined,
+): Id | null {
+  return sourceKind === "receipt_photo" ? (requestedId ?? null) : null;
+}
+
+/** Keep the receipt's assignment local to that observation within the order. */
+export const receiptPhotoTargetField = (observationId: string) =>
+  `receipt-photo-target:${observationId}`;
 
 /**
  * The order identifier a source printed, without its field label. Extraction
@@ -51,6 +65,7 @@ export type PurchaseOwnerRequest<Vendor extends string = VendorId> = {
   date: string | null;
   explicit?: string | null;
   explicitAuthority?: "member" | "source";
+  receiptTargetId?: string | null;
   partyId?: LedgerPartyId | null;
   amountMinor?: bigint | null;
   distinctFrom?: readonly string[];
@@ -126,7 +141,12 @@ export function resolvePurchaseOwner<T extends Owner>(
   const target = explicit ?? owners[0];
   if (target) {
     const party = candidates.partyOf?.(target);
-    if (req.partyId && party && party !== req.partyId)
+    if (
+      req.partyId &&
+      party &&
+      party !== req.partyId &&
+      !(explicit && explicit.id === req.receiptTargetId)
+    )
       return review("other_party", [target]);
     if (
       !explicit &&

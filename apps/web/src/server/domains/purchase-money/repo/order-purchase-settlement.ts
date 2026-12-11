@@ -50,6 +50,7 @@ export async function commitOrderEvidence(
     decisions: OrderCommitDecision[];
     acceptedReplayObservations: Set<string>;
     reimportProofs: Parameters<typeof verifyDeletedPurchaseReimport>[1];
+    explicitReceiptObservationIds: readonly string[];
     applyDefaultTrade: boolean;
   },
 ) {
@@ -210,7 +211,11 @@ export async function commitOrderEvidence(
     await getDb(database).insert(decision).values(lineRecords);
   // A settled Purchase names the member's Vendor account: the capture Run's
   // own account, else the member's only live account at that Vendor. Only an
-  // unset account is filled.
+  // unset account is filled. A receipt explicitly attached to an existing
+  // Purchase keeps that Purchase's ownership, including a blank account.
+  const explicitReceiptObservations = new Set(
+    input.explicitReceiptObservationIds,
+  );
   const capturedAccounts = await getDb(database).execute<{
     purchaseId: string;
     vendorAccountId: string;
@@ -218,7 +223,9 @@ export async function commitOrderEvidence(
     SELECT DISTINCT p.id AS "purchaseId", account.id AS "vendorAccountId"
     FROM jsonb_to_recordset(${JSON.stringify(
       outcomes.flatMap((row) =>
-        row.status === "settled" && row.purchaseId
+        row.status === "settled" &&
+        row.purchaseId &&
+        !explicitReceiptObservations.has(row.observationId)
           ? [{ observationId: row.observationId, purchaseId: row.purchaseId }]
           : [],
       ),
