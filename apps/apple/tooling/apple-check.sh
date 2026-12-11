@@ -86,5 +86,5 @@ fi
 
 xcodegen generate --spec apps/apple/project.yml --use-cache
 
-# The existing Apple command owns Xcode paths and flags for launches and checks.
-node apps/apple/tooling/apple.ts build-check "$mode"
+# The build-check runner uses only Node builtins so macOS CI needs no pnpm install.
+node apps/apple/tooling/apple-build-check.ts "$mode"
