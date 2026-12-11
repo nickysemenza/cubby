@@ -722,7 +722,7 @@ describe("machinery retention", () => {
           snippet: "Shipped",
           bodyText: "Synthetic shipment notice",
           bodyHtml:
-            '<html><body><a href="https://www.ups.com/track?tracknum=1Z%39%39%39AA10123456784">Track package</a></body></html>',
+            '<html><body><a href="https://promo.example.test/click?token=PROMOTRACK123456">Shop sale</a><a href="https://www.ups.com/track?tracknum=1Z%39%39%39AA10123456784">Track package</a></body></html>',
         },
         actorUserId: ctx.actor.userId,
       })
@@ -762,6 +762,8 @@ describe("machinery retention", () => {
       /^shipment-source-capture\/[a-f0-9]{64}\.json\.gz$/u,
     );
     expect(offloaded?.searchText).toContain("1Z999AA10123456784");
+    expect(offloaded?.searchText).not.toContain("PROMOTRACK123456");
+    expect(offloaded?.extractedEvidence?.links).toHaveLength(1);
     expect(offloaded?.extractedEvidence?.links[0]?.href).toContain(
       "ups.com/track",
     );

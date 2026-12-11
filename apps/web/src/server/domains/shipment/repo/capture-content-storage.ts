@@ -5,6 +5,10 @@ import {
 import type { ExtractedCaptureEvidence } from "@cubby/schemas/shipment-evidence";
 
 import {
+  carrierFromHost,
+  vendorPackageLink,
+} from "~/server/domains/shipment/repo/carrier-recognition";
+import {
   productionBlobStorage,
   putContentAddressedJsonBlob,
   type ObjectBlobStorage,
@@ -12,6 +16,16 @@ import {
 import { htmlWasm } from "~/server/wasm-html";
 
 const SHIPMENT_CAPTURE_BLOB_PREFIX = "shipment-source-capture";
+
+/**
+ * Keep only URLs that shipment evidence readers actually inspect (carrier
+ * tracking hosts or vendor package-tracker URLs). Marketing/click-tracker
+ * redirect URLs stay in the raw R2 blob (`contentObjectKey`) instead of
+ * bloating `extractedEvidence` and the `searchText` trigram index.
+ */
+function isShipmentEvidenceLink(href: string): boolean {
+  return carrierFromHost(href) !== null || vendorPackageLink(href) !== null;
+}
 
 export const putShipmentCaptureContent = (
   content: RetainedMailContent,
@@ -43,7 +57,9 @@ export function extractEmailCaptureEvidence(originalContent: {
   ].map(([href]) => ({ href, text: "" }));
   return {
     texts,
-    links: [...(compact?.links ?? []), ...plainLinks],
+    links: [...(compact?.links ?? []), ...plainLinks].filter((link) =>
+      isShipmentEvidenceLink(link.href),
+    ),
   };
 }
 
@@ -80,7 +96,9 @@ export function buildCaptureSearchText(
   if (extracted) {
     parts.push(...extracted.texts);
     for (const link of extracted.links) {
-      if (link.href) parts.push(...decodedLinkParts(link.href));
+      if (link.href && isShipmentEvidenceLink(link.href)) {
+        parts.push(...decodedLinkParts(link.href));
+      }
     }
   }
   if (source.content) parts.push(source.content);
