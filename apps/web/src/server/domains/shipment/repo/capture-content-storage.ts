@@ -3,34 +3,26 @@ import {
   type RetainedMailContent,
 } from "@cubby/schemas/mailbox-research";
 import type { ExtractedCaptureEvidence } from "@cubby/schemas/shipment-evidence";
-import { sha256Hex } from "@cubby/shared/sha256";
 
 import {
   productionBlobStorage,
-  putJsonBlob,
+  putContentAddressedJsonBlob,
   type ObjectBlobStorage,
 } from "~/server/generic/blob-storage/repo/blob-storage";
 import { htmlWasm } from "~/server/wasm-html";
 
-/**
- * Content-addressed R2 key for raw email `ShipmentSourceCapture` payloads.
- * Keyed by SHA-256 of the complete serialized payload (including `snippet` and
- * `labelIds`) so distinct payloads never overwrite one another, while identical
- * payloads deduplicate cleanly outside `R2_KEY_PREFIX`.
- */
-const shipmentSourceCaptureContentKey = (payloadHash: string): string =>
-  `shipment-source-capture/${payloadHash}.json.gz`;
+const SHIPMENT_CAPTURE_BLOB_PREFIX = "shipment-source-capture";
 
-export async function putShipmentCaptureContent(
+export const putShipmentCaptureContent = (
   content: RetainedMailContent,
   storage: ObjectBlobStorage = productionBlobStorage,
-): Promise<string> {
-  const parsed = retainedMailContent.parse(content);
-  const payloadHash = await sha256Hex(JSON.stringify(parsed));
-  const key = shipmentSourceCaptureContentKey(payloadHash);
-  await putJsonBlob(storage, key, retainedMailContent, parsed);
-  return key;
-}
+): Promise<string> =>
+  putContentAddressedJsonBlob(
+    storage,
+    SHIPMENT_CAPTURE_BLOB_PREFIX,
+    retainedMailContent,
+    content,
+  );
 
 /**
  * Extract the exact text and link evidence `carrierCaptureEvidence` inspects

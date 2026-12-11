@@ -1,3 +1,4 @@
+import { sha256Hex } from "@cubby/shared/sha256";
 import type { z } from "zod";
 
 /**
@@ -87,6 +88,29 @@ export async function putJsonBlob<T>(
 ): Promise<void> {
   const bytes = await encodeGzipJson(schema, value);
   await storage.put(key, bytes, "application/gzip");
+}
+
+/**
+ * Store an immutable JSON payload gzipped in R2 under `<prefix>/<sha256>.json.gz`,
+ * hashing the complete Zod-parsed serialization so distinct payloads never collide
+ * while identical payloads deduplicate cleanly outside `R2_KEY_PREFIX`.
+ */
+export async function putContentAddressedJsonBlob<T>(
+  storage: ObjectBlobStorage,
+  prefix: string,
+  schema: z.ZodType<T>,
+  value: T,
+): Promise<string> {
+  const parsed = schema.parse(value);
+  const serialized = JSON.stringify(parsed);
+  const payloadHash = await sha256Hex(serialized);
+  const key = `${prefix.replace(/\/+$/u, "")}/${payloadHash}.json.gz`;
+  const bytes = await transformBytes(
+    encoder.encode(serialized),
+    new CompressionStream("gzip"),
+  );
+  await storage.put(key, bytes, "application/gzip");
+  return key;
 }
 
 export async function getJsonBlob<T>(
