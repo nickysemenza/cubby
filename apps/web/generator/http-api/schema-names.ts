@@ -39,7 +39,7 @@ const packageExports = z.object({
 });
 
 /** `ledger-party` -> `LedgerParty`, `productTopLevelOut` -> `ProductTopLevelOut`. */
-export const pascal = (name: string): string =>
+const pascal = (name: string): string =>
   pascalCase(name.replace(/Schema$/u, ""));
 
 interface SchemaModule {

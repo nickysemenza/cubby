@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 
 /**
  * The closed entity vocabulary, from the generated roster of declarations.
@@ -7,7 +8,9 @@ import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
  * can be the leaf every other generated roster (all `satisfies
  * Record<Entity, …>`) derives from without a circular initializer.
  */
-export const entitySchema = z.enum(ENTITY_KEYS);
+export const entitySchema = withNativeMeta(z.enum(ENTITY_KEYS), {
+  swiftType: "CubbyAPISupport.EntityKey",
+});
 export type Entity = z.infer<typeof entitySchema>;
 
 const entityRefFields = {

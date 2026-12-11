@@ -11,11 +11,13 @@ export const chatgptContract = defineContract(
   "chatgpt",
   {
     authorizationHost: query({
+      native: { method: "chatGptAuthorizationHost" },
       input: z.undefined(),
       output: chatGptAuthorizationHost,
       cache: { profile: "live-status" },
     }),
     connect: mutation({
+      native: { method: "connectChatGpt" },
       note: "Interactive ChatGPT OAuth connect; browser only",
       input: chatGptAuthorization,
       output: chatGptStatus,

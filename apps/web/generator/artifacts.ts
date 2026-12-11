@@ -242,11 +242,16 @@ const carriesGeneratedHeader = async (absolutePath: string) => {
  * ones. Run once over the union of every
  * stage's artifacts: the stages share output directories.
  */
-export const removeExtraArtifacts = async (
+export const removeExtraArtifactsInScope = async (
   root: string,
   artifacts: readonly Pick<EntityArtifacts, "relativePath">[],
+  globPatterns: readonly string[],
+  preserve: ReadonlySet<string> = new Set(),
 ) => {
-  const expected = new Set(artifacts.map(({ relativePath }) => relativePath));
+  const expected = new Set([
+    ...artifacts.map(({ relativePath }) => relativePath),
+    ...preserve,
+  ]);
   const directories = new Set(
     artifacts.map(({ relativePath }) => dirname(relativePath)),
   );
@@ -256,11 +261,8 @@ export const removeExtraArtifacts = async (
       dirs.push(dirname(path));
     return dirs;
   };
-  const [webDirs, swiftDirs] = await Promise.all([
-    collectGlobDirs("apps/web/src/**/*.gen.ts"),
-    collectGlobDirs("apps/apple/CubbyKit/Sources/**/*.gen.swift"),
-  ]);
-  for (const dir of [...webDirs, ...swiftDirs]) directories.add(dir);
+  const extraDirs = await Promise.all(globPatterns.map(collectGlobDirs));
+  for (const dir of extraDirs.flat()) directories.add(dir);
   const removed = (
     await Promise.all(
       [...directories].map(async (directory) => {
@@ -298,6 +300,15 @@ export const removeExtraArtifacts = async (
   ).flat();
   return removed.sort();
 };
+
+export const removeExtraArtifacts = async (
+  root: string,
+  artifacts: readonly Pick<EntityArtifacts, "relativePath">[],
+) =>
+  removeExtraArtifactsInScope(root, artifacts, [
+    "apps/web/src/**/*.gen.ts",
+    "apps/apple/CubbyKit/Sources/**/*.gen.swift",
+  ]);
 
 /**
  * Lists every artifact one generation produced. It is an Nx output, so a cache

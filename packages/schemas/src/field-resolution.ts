@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 import {
   anyShortcodeSchema,
@@ -60,14 +61,19 @@ export type FieldResolutions = z.infer<typeof fieldResolutionsSchema>;
  * its Inventory): what to show, the record it names, and whether it is only
  * inherited somewhere. The `resolvedList` display format renders it.
  */
-const resolvedListItemSchema = z
-  .object({
-    label: z.string(),
-    /** The record the item names (entity key + shortcode), when it is one. */
-    ref: z.object({ entityKind: z.string(), entityId: z.string() }).nullable(),
-    inherited: z.boolean(),
-  })
-  .meta({ id: "ResolvedListItem" });
+const resolvedListItemSchema = withNativeMeta(
+  z
+    .object({
+      label: z.string(),
+      /** The record the item names (entity key + shortcode), when it is one. */
+      ref: z
+        .object({ entityKind: z.string(), entityId: z.string() })
+        .nullable(),
+      inherited: z.boolean(),
+    })
+    .meta({ id: "ResolvedListItem" }),
+  { nativeRecord: true },
+);
 export const resolvedListSchema = z.array(resolvedListItemSchema);
 export type ResolvedListItem = z.infer<typeof resolvedListItemSchema>;
 

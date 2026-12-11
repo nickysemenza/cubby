@@ -15,6 +15,7 @@ export const entityReportContract = defineContract(
      * (`reportSlots`), so web and native render one read.
      */
     get: query({
+      native: true,
       note: "Detail slot reports",
       input: entityReportInput,
       output: entityReportOut,
@@ -51,6 +52,7 @@ export const entityReportContract = defineContract(
      * once per poll instead of once per slot.
      */
     getMany: query({
+      native: true,
       input: entityReportManyInput,
       output: entityReportManyOut,
       cache: {

@@ -1,21 +1,20 @@
 import { generatedHeader } from "../artifacts.ts";
 import type { EntityArtifacts } from "../entities/declarations.ts";
-import type { NativeContract, NativeOperation } from "./native-contract.ts";
-import { CLIENT_PASSTHROUGH_METHODS } from "./native-methods.ts";
+import type { NativeContract, NativeOperation } from "./native-ir.ts";
 import type { SwiftModels } from "./swift-models.ts";
 
-export const swiftId = (id: string) =>
+const swiftId = (id: string) =>
   id
     .replaceAll(".", "_")
     .replace(/-([a-z])/gu, (_, letter: string) => letter.toUpperCase());
 
 /**
- * Typed methods cover `typed`. The catalog lists every operation, so the CLI
+ * Typed methods cover every native-declared operation in `contract.operations`.
+ * `OperationCatalog` lists every HTTP operation in `contract.catalog` so the CLI
  * and manifest-driven raw JSON calls stay available for the rest.
  */
 export function renderNativeOperations(
   contract: NativeContract,
-  typed: ReadonlySet<string>,
   models: SwiftModels,
 ): EntityArtifacts[] {
   const type = (key: string) => {
@@ -31,29 +30,24 @@ export function renderNativeOperations(
     return "";
   };
   const methods = contract.operations
-    .filter(({ id }) => typed.has(id))
     .map(
       (operation) =>
         `    package func native_${swiftId(operation.id)}(${parameter(operation)}) async throws -> ${type(operation.output)} {\n        try await request(${JSON.stringify(operation.id)}${argument(operation)})\n    }`,
     )
     .join("\n\n");
-  const conveniences = Object.entries(CLIENT_PASSTHROUGH_METHODS)
-    .filter(([id]) => typed.has(id))
-    .map(([id, entry]) => {
-      const operation = contract.operations.find(
-        (operation) => operation.id === id,
-      );
-      if (!operation)
-        throw new Error(`${id}: native convenience has no operation`);
+  const conveniences = contract.operations
+    .filter((operation) => operation.method !== undefined)
+    .map((operation) => {
       const input = operation.input === "body" ? operation.body : undefined;
-      return `${entry.doc ? `    /// ${entry.doc}\n` : ""}    public func ${entry.method}(${input ? `_ input: ${type(input)}` : ""}) async throws -> ${type(operation.output)} {\n        try await native_${swiftId(id)}(${input ? "body: input" : ""})\n    }`;
+      return `${operation.doc ? `    /// ${operation.doc}\n` : ""}    public func ${operation.method}(${input ? `_ input: ${type(input)}` : ""}) async throws -> ${type(operation.output)} {\n        try await native_${swiftId(operation.id)}(${input ? "body: input" : ""})\n    }`;
     })
     .join("\n\n");
-  const ids = contract.operations.map(({ id }) => JSON.stringify(id));
-  const nullInputs = contract.operations
+  const catalog = contract.catalog ?? contract.operations;
+  const ids = catalog.map(({ id }) => JSON.stringify(id));
+  const nullInputs = catalog
     .filter(({ input }) => input === "null")
     .map(({ id }) => JSON.stringify(id));
-  const queries = contract.operations
+  const queries = catalog
     .filter(({ kind }) => kind === "query")
     .map(({ id }) => JSON.stringify(id));
   return [

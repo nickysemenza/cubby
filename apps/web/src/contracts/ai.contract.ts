@@ -65,18 +65,21 @@ export const aiContract = defineContract(
   "ai",
   {
     describeLocation: mutation({
+      native: { method: "describeLocation" },
       note: "Interactive camera/UI vision helper for the location photo flow; agents do not call it",
       input: aiLocationIdInput,
       output: locationDescriptionWithProvenance,
       invalidates: ["location"],
     }),
     detectInventoryItems: mutation({
+      native: { method: "detectInventoryItems" },
       note: "Interactive camera/UI vision helper for the inventory photo flow; agents do not call it",
       input: detectInventoryItemsInput,
       output: detectedInventoryWithProvenance,
       invalidates: ["inventory"],
     }),
     approveDetectedInventoryItem: mutation({
+      native: { method: "approveDetectedInventoryItem" },
       exposure: "capability",
       description:
         "Stock one item detected in a location photo, reusing productId or creating its Product.",

@@ -12,11 +12,13 @@ import path from "node:path";
 import { test } from "vitest";
 
 import {
+  APPLE_GENERATED_DIRS,
   BUILD_NUMBER_OFFSET,
   isOlderVersion,
   commitExists,
   checkpointTag,
   decide,
+  hashAppleGeneratedArtifacts,
   newerRunThatBegan,
   readCheckpoint,
   refuseUnsafeRun,
@@ -327,4 +329,46 @@ test("a baseline commit absent from the checkout is unavailable history", () => 
     assert.equal(commitExists(root, head), true);
     assert.equal(commitExists(root, "d".repeat(40)), false);
   });
+});
+
+test("checkpoint tags optionally preserve and validate appleGenHash", () => {
+  const validHash = "0123456789abcdef".repeat(4);
+  withRepository((root, head, git) => {
+    const saved = checkpoint({ sha: head, appleGenHash: validHash });
+    git("tag", "-a", checkpointTag(saved), "-m", JSON.stringify(saved));
+    assert.deepEqual(readCheckpoint(root), saved);
+  });
+  withRepository((root, head, git) => {
+    const bad = { ...checkpoint({ sha: head }), appleGenHash: "not-a-sha256" };
+    git(
+      "tag",
+      "-a",
+      checkpointTag(checkpoint({ sha: head })),
+      "-m",
+      JSON.stringify(bad),
+    );
+    assert.throws(() => readCheckpoint(root), /malformed/u);
+  });
+});
+
+test("hashAppleGeneratedArtifacts hashes generated directories deterministically", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "cubby-apple-gen-hash-"));
+  try {
+    assert.throws(() => hashAppleGeneratedArtifacts(root), /No generated/u);
+    const dirA = path.join(root, APPLE_GENERATED_DIRS[0]);
+    const dirB = path.join(root, APPLE_GENERATED_DIRS[3], "Nested");
+    mkdirSync(dirA, { recursive: true });
+    mkdirSync(dirB, { recursive: true });
+    writeFileSync(path.join(dirA, "a.swift"), "let a = 1\n");
+    writeFileSync(path.join(dirB, "b.swift"), "let b = 2\n");
+    const first = hashAppleGeneratedArtifacts(root);
+    assert.match(first, /^[0-9a-f]{64}$/u);
+    assert.equal(hashAppleGeneratedArtifacts(root), first);
+
+    writeFileSync(path.join(dirB, "b.swift"), "let b = 3\n");
+    const second = hashAppleGeneratedArtifacts(root);
+    assert.notEqual(second, first);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

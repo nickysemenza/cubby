@@ -307,6 +307,7 @@ export const runContract = defineContract(
       }),
     }),
     workSnapshot: query({
+      native: { method: "runWorkSnapshot" },
       description:
         "One Run's live state: status, waiting reason, counts, reportedWork from current source evidence and its decisions, each target's outcome (`warning` holds a skip's reason), progress history, write operations, and stepFailures (each failed step's scrubbed error sample). An owned discovery Run also returns mailDiscovery: a paged emails audit (emailCursor/emailLimit, follow nextCursor), execution-time outcomes/ownership alongside current Email state, explicitly incomplete historical coverage, frozen mailbox scope and current mailbox coverage summarized as query counts with the next pending queries, persisted Workflow checkpoint with its in-flight page as counts, recorded AI usage/retries, and failure diagnostics. Reads stored evidence only; it never loads or resumes execution. An owned relevance reclassification Run returns mailReclassification: selected Email codes/checksums, durable publication receipts (null for legacy Runs), retained possibly truncated notes, and separately labeled classification observations that are not publication receipts. After a client timeout, read receipts before rerunning; historical completed receipts can include deferred work with linked recovery. Failed or absent receipts have unknown publication outcomes and require reconciliation before retrying. Read this to follow a run instead of polling entity_read.",
       nativeModels: { output: "json" },
@@ -427,6 +428,7 @@ export const runContract = defineContract(
       cache: { tags: [["run"]] },
     }),
     commitPrepared: mutation({
+      native: { method: "commitPreparedImport" },
       description:
         "Commit a Run's prepared import batch with its per-line Product and trade decisions, as purchase_import.commit does.",
       input: commitPurchaseImportInput.omit({ _runExecution: true }).extend({
@@ -438,6 +440,7 @@ export const runContract = defineContract(
       invalidates: ["runOnly", "purchase", "product"],
     }),
     control: mutation({
+      native: { method: "controlRun" },
       exposure: "view",
       note: "MCP reserves `action`, so agents name it controlAction",
       command: {
@@ -451,6 +454,7 @@ export const runContract = defineContract(
       invalidates: ["runOnly"],
     }),
     retryStep: mutation({
+      native: { method: "retryRunStep" },
       description:
         "Retry one failed step in a Run after correcting its cause. Inspect Run status and open work first; retrying may repeat that step’s external or stored side effects.",
       command: { label: "Retry step", confirmation: null },
@@ -514,6 +518,7 @@ export const runContract = defineContract(
      * run's photos; repeating the same {run, image, state} is a no-op.
      */
     reportDeviceWork: mutation({
+      native: true,
       exposure: "view",
       note: "Native device work-progress callback; Apple app only",
       input: z.object({

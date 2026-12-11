@@ -12,6 +12,7 @@ export const entityMutationContract = defineContract(
   "entity",
   {
     mutate: mutation({
+      native: true,
       note: "The browser write path; agents use the entity tool's create, update, delete, and commands actions",
       // Report rows offer a one-tap record update (a briefing task's Done) through it.
       command: {

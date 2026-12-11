@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import {
   locationOut,
   locationDetailOut as infLocation,
@@ -144,7 +145,9 @@ export const locationWithParentNameOut = locationOut.extend({
 
 export const locationsWithParentNameOut = z.array(locationWithParentNameOut);
 
-const locationTreeNodeOut = locationDetailNode;
+const locationTreeNodeOut = withNativeMeta(locationDetailNode, {
+  nativeRecord: true,
+});
 z.globalRegistry.add(locationTreeNodeOut, {
   ...z.globalRegistry.get(locationTreeNodeOut),
   id: "LocationTreeNodeOut",

@@ -68,13 +68,20 @@ if (target === "generate") {
   ) {
     console.log("generate: skipped (CUBBY_SKIP_POSTINSTALL_GENERATE)");
   } else {
-    runNxTarget("generate", mode === "--force" ? ["--skip-nx-cache"] : []);
+    const nxFlags = mode === "--force" ? ["--skip-nx-cache"] : [];
+    runNxTarget("gen-apple", nxFlags);
     // Cache restoration writes expected files but cannot remove retired outputs.
     const { ARTIFACT_MANIFEST, removeExtraArtifacts } =
       await import("../apps/web/generator/artifacts.ts");
-    const manifest = join(ROOT, ARTIFACT_MANIFEST);
-    if (existsSync(manifest)) {
-      const paths: string[] = JSON.parse(readFileSync(manifest, "utf8"));
+    const { APPLE_ARTIFACT_MANIFEST } =
+      await import("../apps/web/generator/http-api/native-ir.ts");
+    const manifests = [ARTIFACT_MANIFEST, APPLE_ARTIFACT_MANIFEST].map((file) =>
+      join(ROOT, file),
+    );
+    if (manifests.every((file) => existsSync(file))) {
+      const paths: string[] = manifests.flatMap((file) =>
+        JSON.parse(readFileSync(file, "utf8")),
+      );
       for (const path of await removeExtraArtifacts(
         ROOT,
         paths.map((relativePath) => ({ relativePath })),

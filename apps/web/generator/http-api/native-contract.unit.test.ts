@@ -54,7 +54,12 @@ describe("operation contract wire collection", () => {
   it("retains omitted versus nullable fields before Swift codec generation", () => {
     const native = collectNativeContract(
       contract("example", {
-        update: { kind: "mutation", input: update, output: result },
+        update: {
+          kind: "mutation",
+          native: true,
+          input: update,
+          output: result,
+        },
       }),
     );
     const operation = native.operations[0]!;
@@ -78,6 +83,7 @@ describe("operation contract wire collection", () => {
       contract("example", {
         read: {
           kind: "query",
+          native: true,
           input: z.undefined(),
           output: result.nullable(),
         },
@@ -126,9 +132,15 @@ describe("operation contract wire collection", () => {
   it("keeps null as an input value and every query or mutation in the catalog", () => {
     const native = collectNativeContract(
       contract("example", {
-        nullQuery: { kind: "query", input: z.null(), output: z.number() },
+        nullQuery: {
+          kind: "query",
+          native: true,
+          input: z.null(),
+          output: z.number(),
+        },
         write: {
           kind: "mutation",
+          native: true,
           input: z.object({ value: z.string() }),
           output: error,
         },
@@ -154,6 +166,7 @@ describe("operation contract wire collection", () => {
       contract("example", {
         publicRead: {
           kind: "query",
+          native: true,
           input: z.undefined(),
           output: z.string(),
         },

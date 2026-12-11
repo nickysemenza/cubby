@@ -69,18 +69,21 @@ export const imageUploadContract = defineContract(
   "image",
   {
     markUploaded: mutation({
+      native: true,
       exposure: "view",
       note: "Native upload completion handshake",
       input: getImageByIdSchema,
       output: imageWithEntitySchema,
     }),
     uploadImage: mutation({
+      native: true,
       exposure: "view",
       note: "Native upload initiation; agents attach through image.attach_file",
       input: initiateUploadWithoutEntitySchema,
       output: initiateUploadWithoutEntityResponseSchema,
     }),
     uploadDocument: mutation({
+      native: true,
       exposure: "view",
       note: "Native document upload initiation; agents attach through image.attach_file",
       input: initiateDocumentUploadSchema,

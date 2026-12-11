@@ -89,6 +89,13 @@ export interface OperationWire {
  * `readPolicy` (member, else contract default) selects the query's adapter;
  * mutations are always strong. See `QueryReadPolicy`.
  */
+interface NativeOperationDeclaration {
+  /** Public convenience method name emitted on `CubbyClient`. */
+  readonly method?: string;
+  /** Doc comment for the convenience method on `CubbyClient`. */
+  readonly doc?: string;
+}
+
 export interface QueryContract<
   Input extends z.ZodTypeAny = z.ZodTypeAny,
   Output extends z.ZodTypeAny = z.ZodTypeAny,
@@ -100,6 +107,8 @@ export interface QueryContract<
   readonly operationWire?: OperationWire;
   /** Dynamic consumers may carry JSON rather than per-operation models. */
   readonly nativeModels?: { readonly input?: "json"; readonly output?: "json" };
+  /** Emit a typed Swift method (`native_<domain>_<member>` and optional convenience method). */
+  readonly native?: true | NativeOperationDeclaration;
   readonly exposure?: OperationExposure;
   readonly note?: string;
   readonly description?: string;
@@ -123,6 +132,8 @@ export interface MutationContract<
   readonly observability?: OperationObservability;
   readonly operationWire?: OperationWire;
   readonly nativeModels?: { readonly input?: "json"; readonly output?: "json" };
+  /** Emit a typed Swift method (`native_<domain>_<member>` and optional convenience method). */
+  readonly native?: true | NativeOperationDeclaration;
   readonly exposure?: OperationExposure;
   readonly note?: string;
   readonly description?: string;

@@ -24,6 +24,7 @@ export const standingRulesContract = defineContract(
   "standingRules",
   {
     list: query({
+      native: true,
       description:
         "List live standing rules (RUL-…), optionally filtered by domain (finance, email, purchase) or status (proposed, active, disabled). Rules sort by domain, priority (lower first), then age, with hit counts.",
       input: standingRuleListInputSchema,
@@ -31,6 +32,7 @@ export const standingRulesContract = defineContract(
       cache: { tags: [["sourceTransactionRecord"]] },
     }),
     previewClusters: query({
+      native: true,
       description:
         "Group open, ready, unbooked statement rows by account, normalized descriptor and direction, largest first, with open count, total absolute amount in minor units, a sample record and the active or proposed rule that would claim each group. Read before creating a finance rule.",
       input: standingRulePreviewClustersInputSchema,
@@ -45,6 +47,7 @@ export const standingRulesContract = defineContract(
       invalidates: RULE_INVALIDATES,
     }),
     update: mutation({
+      native: true,
       description:
         "Change a live standing rule's label, match, outcome, priority or status (disable to pause it). Its domain cannot change.",
       input: standingRuleUpdateInputSchema,
@@ -52,6 +55,7 @@ export const standingRulesContract = defineContract(
       invalidates: RULE_INVALIDATES,
     }),
     delete: mutation({
+      native: true,
       description:
         "Retire a standing rule. Outcomes it already produced stay recorded.",
       input: standingRuleDeleteInputSchema,
@@ -60,6 +64,7 @@ export const standingRulesContract = defineContract(
       invalidates: RULE_INVALIDATES,
     }),
     approve: mutation({
+      native: true,
       description:
         "Activate an AI-proposed standing rule so reconciliation applies it. An already active rule is returned unchanged; a disabled rule is refused.",
       input: standingRuleApproveInputSchema,

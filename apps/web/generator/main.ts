@@ -6,9 +6,16 @@ import type {
 } from "./entities/declarations.ts";
 import {
   ARTIFACT_MANIFEST,
-  removeExtraArtifacts,
+  removeExtraArtifactsInScope,
   writeArtifacts,
 } from "./artifacts.ts";
+
+/** Files inside `CubbyKit/Generated/` owned by the separate `gen-apple.ts` stage. */
+const GEN_APPLE_SHARED_DIR_FILES = new Set([
+  "apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",
+  "apps/apple/CubbyKit/Sources/CubbyKit/Generated/OperationCatalog.swift",
+  "apps/apple/CubbyKit/Sources/CubbyKit/Generated/WorkflowCommands.swift",
+]);
 import { EntityDeclarationError } from "./entities/source.ts";
 
 const ROOT = resolve(import.meta.dirname, "..", "..", "..");
@@ -213,7 +220,12 @@ const main = async () => {
 
   // Extraneous files are judged once, over every stage: the stages share
   // output directories, so a per-stage scan would remove the others' files.
-  const removed = await removeExtraArtifacts(ROOT, written);
+  const removed = await removeExtraArtifactsInScope(
+    ROOT,
+    written,
+    ["apps/web/src/**/*.gen.ts"],
+    GEN_APPLE_SHARED_DIR_FILES,
+  );
   await writeFile(
     resolve(ROOT, ARTIFACT_MANIFEST),
     `${JSON.stringify(written.map(({ relativePath }) => relativePath).sort(), null, 2)}\n`,

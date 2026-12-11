@@ -288,6 +288,7 @@ export const recipeContract = defineContract(
       cache: { tags: [["recipe", "dependencyGraph"]] },
     }),
     getIngredientUsage: query({
+      native: { method: "ingredientUsage" },
       input: recipeCookbookScopeInput,
       output: ingredientUsageSchema,
       cache: { tags: [["recipe", "ingredientUsage"]] },
@@ -317,6 +318,10 @@ export const recipeContract = defineContract(
       cache: { tags: [["recipe", "costing"]] },
     }),
     generateFlow: mutation({
+      native: {
+        method: "generateRecipeFlow",
+        doc: "Asks the AI to arrange a recipe's steps into a walkthrough; the report slot offers it behind a confirmation.",
+      },
       note: "Recipe page walkthrough button; model-backed render for the UI",
       command: { label: "Generate walkthrough", confirmation: null },
       input: recipeFlowGenerateInputSchema,
@@ -405,6 +410,10 @@ export const recipeContract = defineContract(
      * caps it): the same workflow, finalized per window, answered with where to continue.
      */
     reprocessCookbookOnce: mutation({
+      native: {
+        method: "reprocessCookbook",
+        doc: "Re-derives a cookbook's imported recipes from its stored extraction (no AI) and answers once with the summary.",
+      },
       exposure: "capability",
       description:
         "Reprocess one bounded window of a Cookbook's already-imported recipes in place from its stored `rawJson`: re-parses every ingredient line with the current hybrid parser, re-applies title and line normalization, and re-resolves ingredients and sub-recipes without deleting recipes. Ingredient lines are rewritten from the source, replacing manual line edits. Start at `start: 0` and call again with the returned `nextStart` until it is null.",
@@ -414,6 +423,10 @@ export const recipeContract = defineContract(
     }),
     /** `importCookbookStream` for one capped chunk of source recipes, answered with its counts. */
     importCookbookRecipesOnce: mutation({
+      native: {
+        method: "importCookbookRecipes",
+        doc: "Imports the named source recipes from a cookbook's stored extraction and answers once with the summary.",
+      },
       exposure: "capability",
       description:
         "Import one bounded chunk of missing source recipes from a Cookbook's stored `rawJson` using the hybrid ingredient parser and title normalization, returning imported/failed counts and `remaining`.",
@@ -423,6 +436,10 @@ export const recipeContract = defineContract(
     }),
     /** Re-parse one stored line with the current parser and write what changed. */
     reparseLine: mutation({
+      native: {
+        method: "reparseRecipeLine",
+        doc: "Re-parses one stored recipe line with the current parser; the server decides what changes and writes only that.",
+      },
       exposure: "capability",
       note: "Parser-upgrade repair; agents edit lines through nutrition.patch_line",
       description:

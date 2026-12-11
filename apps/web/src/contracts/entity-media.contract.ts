@@ -21,12 +21,20 @@ export const entityMediaContract = defineContract(
       cache: { tags: [["relatedData"], ...ENTITY_ROOT_TAGS] },
     }),
     setCoverPreference: mutation({
+      native: {
+        method: "setEntityCoverPreference",
+        doc: "Pin or unpin a display cover image or persist useOriginal for an entity.",
+      },
       note: "Interactive UI curation control for pinning or clearing a record cover",
       input: setCoverPreferenceInput,
       output: entityMediaMutationResult,
       invalidates: ["image", "connections"],
     }),
     setImageHidden: mutation({
+      native: {
+        method: "setEntityImageHidden",
+        doc: "Hide or restore a borrowed image on an entity.",
+      },
       note: "Interactive UI curation control for hiding a borrowed photo on one record",
       input: setImageHiddenInput,
       output: entityMediaMutationResult,

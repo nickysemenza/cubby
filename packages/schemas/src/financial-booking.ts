@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 import { expenseEconomicRoleSchema } from "./expense-fields";
 import {
@@ -117,14 +118,17 @@ export const financialConvergenceInput = z.strictObject({
   emailId: emailShortcode.optional(),
   advice: financialSpendingAdvice.optional(),
 });
-export const financialConvergenceResult = z.discriminatedUnion("status", [
-  z.object({
-    status: z.enum(["applied", "already_recorded"]),
-    purchaseId: purchaseShortcode,
-    expenseId: expenseShortcode.nullable(),
-  }),
-  z.object({ status: z.literal("review_required"), reason: z.string() }),
-]);
+export const financialConvergenceResult = withNativeMeta(
+  z.discriminatedUnion("status", [
+    z.object({
+      status: z.enum(["applied", "already_recorded"]),
+      purchaseId: purchaseShortcode,
+      expenseId: expenseShortcode.nullable(),
+    }),
+    z.object({ status: z.literal("review_required"), reason: z.string() }),
+  ]),
+  { nativeRecord: true },
+);
 export type FinancialConvergenceInput = z.infer<
   typeof financialConvergenceInput
 >;

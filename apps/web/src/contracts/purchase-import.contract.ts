@@ -79,6 +79,7 @@ export const purchaseImportContract = defineContract(
       invalidates: ["expense", "product", "purchase", "runOnly"],
     }),
     reviewImportEvidence: mutation({
+      native: { method: "reviewImportEvidence" },
       description:
         "Confirm or dismiss a source-backed import correction by its evidence ID. Applying a financial correction requires the current reviewed fingerprint and the displayed replacement plan when offered.",
       command: { label: "Review import evidence", confirmation: null },
@@ -87,6 +88,7 @@ export const purchaseImportContract = defineContract(
       invalidates: ["purchase", "expense", "runOnly", "financialTransaction"],
     }),
     correctEmailRelevance: mutation({
+      native: true,
       description:
         "Correct a false-negative Email only after independently reading the exact message. Supply prior expectedChecksum, canonical reviewedChecksum and your reason. Recovers bounded original content with no models, Pi admission or routing-policy change; frozen import sources refuse.",
       command: { label: "Correct relevance", confirmation: null },
@@ -118,6 +120,7 @@ export const purchaseImportContract = defineContract(
       invalidates: ["email"],
     }),
     emailReclassify: mutation({
+      native: true,
       description:
         "Rerun Relevance for at most 200 owned Emails from their originals. For mailbox history use fallback:true only when a Member session cannot classify the selected Emails. Submit the remaining IDs in one selection. Fallback skips live session assignments, keeps originals and quotes the selected work once when cumulative paid fallback for the mailbox reaches $1. Runs are per mailbox. Ordinary reruns preserve accepted evidence and member decisions. Never admits import.",
       command: {

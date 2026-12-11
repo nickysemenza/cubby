@@ -1,4 +1,5 @@
 import { RELATIVE_DATE_PATTERN } from "@cubby/shared";
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 import { dateTime } from "./codec";
 
@@ -25,11 +26,14 @@ export const timestampedFields = {
  * The one canonical definition — `mealDate` (meal-shared.ts) and `auditDate`
  * (below) alias this rather than re-declaring the same regex.
  */
-export const plainDate = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD")
-  .meta({ mockValue: "2024-01-15" })
-  .describe('Calendar day as "YYYY-MM-DD"');
+export const plainDate = withNativeMeta(
+  z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD")
+    .meta({ mockValue: "2024-01-15" })
+    .describe('Calendar day as "YYYY-MM-DD"'),
+  { swiftType: "CubbyAPISupport.PlainDate" },
+);
 
 /**
  * A date range filter bound: a calendar day, or a relative date token

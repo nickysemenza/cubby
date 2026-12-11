@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 
 const relation = z.object({
@@ -5,12 +6,15 @@ const relation = z.object({
 });
 
 /** Closed model judgments plus the original source titles used as evidence. */
-export const productVariantComparison = z.object({
-  color: relation,
-  size: relation,
-  evidence: z.object({
-    firstTitle: z.string(),
-    secondTitle: z.string(),
+export const productVariantComparison = withNativeMeta(
+  z.object({
+    color: relation,
+    size: relation,
+    evidence: z.object({
+      firstTitle: z.string(),
+      secondTitle: z.string(),
+    }),
   }),
-});
+  { nativeRecord: true },
+);
 export type ProductVariantComparison = z.infer<typeof productVariantComparison>;

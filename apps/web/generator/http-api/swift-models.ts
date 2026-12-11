@@ -1,12 +1,22 @@
-import type { z } from "zod";
+import { createHash } from "node:crypto";
 import { generatedHeader } from "../artifacts.ts";
 import type { EntityArtifacts } from "../entities/declarations.ts";
-import type { NativeContract } from "./native-contract.ts";
-import { pascal } from "./schema-names.ts";
+import type { NativeContract, NativeJsonSchema } from "./native-ir.ts";
 import { swiftWireMatcher } from "./swift-wire-match.ts";
-import { TYPE_OVERRIDES } from "./type-overrides.ts";
 
-type Schema = z.core.JSONSchema.JSONSchema;
+type Schema = NativeJsonSchema;
+const pascal = (name: string): string =>
+  name
+    .replace(/Schema$/u, "")
+    .split(/[^A-Za-z0-9]+/u)
+    .map((part) => (part ? `${part[0]!.toUpperCase()}${part.slice(1)}` : ""))
+    .join("");
+const isAnonymousName = (name: string): boolean =>
+  /^Schema[0-9a-f]{8}/u.test(name);
+const isAnonymousRef = (ref: string): boolean =>
+  /^native:\/\/(?:input|output)\/__shared#\/\$defs\/(?:__)?schema\d+$/u.test(
+    ref,
+  );
 interface NullableSchema {
   schema: Schema;
   nullable: boolean;
@@ -161,7 +171,11 @@ function deduplicateDeclarations(
   };
   const candidates = [...declarations.keys()]
     .filter((name) => !aliases.has(name))
-    .sort((left, right) => left.localeCompare(right));
+    .sort(
+      (left, right) =>
+        Number(isAnonymousName(left)) - Number(isAnonymousName(right)) ||
+        left.localeCompare(right),
+    );
   // Children collapse before the parents that name them, one level per pass.
   for (let changed = true; changed;) {
     changed = false;
@@ -203,16 +217,66 @@ function deduplicateDeclarations(
 /** A constrained Swift model emitter: unsupported wire shapes fail generation. */
 export function renderSwiftModels(
   contract: NativeContract,
-  callerNames: ReadonlySet<string> = new Set(),
+  pinnedNames: ReadonlySet<string> = new Set(),
 ): SwiftModels {
   const declarations = new Map<string, string>();
   const declarationSchemas = new Map<string, string>();
+  const nominalPinned = new Set<string>(pinnedNames);
+  const lookupRef = (ref: string): Schema | boolean | undefined => {
+    const [key, pointer] = ref.replace(/^native:\/\//u, "").split("#");
+    let target: Schema | boolean | undefined = contract.models[key!];
+    if (pointer) {
+      const [empty, definitions, definition, ...rest] = pointer.split("/");
+      if (
+        empty !== "" ||
+        definitions !== "$defs" ||
+        !definition ||
+        rest.length > 0
+      )
+        throw new Error(`Unsupported native reference ${ref}`);
+      target =
+        typeof target === "object" ? target?.$defs?.[definition] : undefined;
+    }
+    return target;
+  };
+  const canonicalize = (
+    value: unknown,
+    visiting: Set<string> = new Set(),
+  ): unknown => {
+    if (value === null || typeof value !== "object") return value;
+    if (Array.isArray(value))
+      return value.map((item) => canonicalize(item, visiting));
+    const entries = Object.entries(value);
+    const refEntry = entries.find(([key]) => key === "$ref");
+    if (
+      refEntry &&
+      typeof refEntry[1] === "string" &&
+      isAnonymousRef(refEntry[1])
+    ) {
+      if (visiting.has(refEntry[1])) return { $cycle: visiting.size };
+      const target = lookupRef(refEntry[1]);
+      if (target !== undefined) {
+        const next = new Set(visiting);
+        next.add(refEntry[1]);
+        return canonicalize(target, next);
+      }
+    }
+    const sorted: Record<string, unknown> = {};
+    for (const [key, entryValue] of entries.sort(([a], [b]) =>
+      a.localeCompare(b),
+    )) {
+      if (key === "$id" || key === "$schema" || entryValue === undefined)
+        continue;
+      sorted[key] = canonicalize(entryValue, visiting);
+    }
+    return sorted;
+  };
+  const canonicalJson = (schema: Schema): string =>
+    JSON.stringify(canonicalize(schema));
+  const anonymousName = (schema: Schema): string =>
+    `Schema${createHash("sha256").update(canonicalJson(schema)).digest("hex").slice(0, 8)}`;
   const claimDeclaration = (name: string, schema: Schema) => {
-    const fingerprint = JSON.stringify({
-      ...schema,
-      $id: undefined,
-      $schema: undefined,
-    });
+    const fingerprint = canonicalJson(schema);
     const claimed = declarationSchemas.get(name);
     if (claimed !== undefined && claimed !== fingerprint)
       throw new Error(
@@ -229,7 +293,13 @@ export function renderSwiftModels(
     const parent = stack.at(-1);
     if (parent === undefined || parent === name) return;
     const children = dependencies.get(parent) ?? new Set<string>();
-    children.add(name);
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)) {
+      children.add(name);
+    } else {
+      for (const [token] of name.matchAll(/[A-Za-z_][A-Za-z0-9_]*/gu)) {
+        if (token !== parent) children.add(token);
+      }
+    }
     dependencies.set(parent, children);
   };
   const resolve = (raw: Schema | boolean): Schema => {
@@ -292,33 +362,37 @@ export function renderSwiftModels(
       return cached;
     }
     const [key, pointer] = ref.replace(/^native:\/\//u, "").split("#");
-    let schema: Schema | boolean | undefined = contract.models[key!];
-    if (pointer) {
-      const [empty, definitions, definition, ...rest] = pointer.split("/");
-      if (
-        empty !== "" ||
-        definitions !== "$defs" ||
-        !definition ||
-        rest.length > 0
-      )
-        throw new Error(`Unsupported native reference ${ref}`);
-      schema = schema?.$defs?.[definition];
-    }
+    const schema = lookupRef(ref);
     if (schema === undefined || typeof schema !== "object")
       throw new Error(`Missing native model ${ref}`);
-    const base = key!.split("/").at(-1)!;
-    const override = Object.entries(TYPE_OVERRIDES).find(
-      ([name]) => name === base,
-    )?.[1];
-    if (override !== undefined && !pointer) {
-      references.set(ref, override);
-      return override;
+    const swiftType = schema["x-swift-type"];
+    if (typeof swiftType === "string") {
+      references.set(ref, swiftType);
+      return swiftType;
+    }
+    if (isAnonymousRef(ref)) {
+      const inline = inlineAnonymous(schema);
+      if (inline !== undefined) {
+        references.set(ref, inline);
+        return inline;
+      }
+      const name = anonymousName(schema);
+      references.set(ref, name);
+      depend(name);
+      if (schema["x-swift-nominal"] === true) nominalPinned.add(name);
+      const result = emit(schema, name);
+      if (result !== name) {
+        references.set(ref, result);
+        return result;
+      }
+      return name;
     }
     const name = modelName(
       `${key}${pointer ? pointer.replaceAll("/$defs/", "/") : ""}`,
     );
     references.set(ref, name);
     depend(name);
+    if (schema["x-swift-nominal"] === true) nominalPinned.add(name);
     const result = emit(schema, name);
     if (result !== name) {
       claimDeclaration(name, schema);
@@ -482,12 +556,40 @@ export function renderSwiftModels(
       resolve(schema.properties.current).properties?.controls,
     );
 
+  const inlineAnonymous = (schema: Schema): string | undefined => {
+    if (isJSONValue(schema)) return "JSONValue";
+    const { schema: inner, nullable } = withoutNull(schema);
+    if (nullable) return `${emit(inner, anonymousName(inner))}?`;
+    if (schema.$ref) return refType(schema.$ref);
+    if (isFieldEnvelope(schema)) return "JSONValue";
+    if (schema.const === null || schema.type === "null") return "JSONNull";
+    if (schema.enum || schema.const !== undefined) return undefined;
+    if (schema.type === "string")
+      return schema.format === "date-time" ? "Date" : "String";
+    if (schema.type === "integer") return "Int";
+    if (schema.type === "number") return "Double";
+    if (schema.type === "boolean") return "Bool";
+    if (schema.type === "array" && !Array.isArray(schema.prefixItems))
+      return emitArray(schema, anonymousName(schema));
+    if (
+      (schema.type === "object" || schema.properties) &&
+      Object.keys(schema.properties ?? {}).length === 0
+    ) {
+      if (typeof schema.additionalProperties === "object")
+        return `[String: ${emit(schema.additionalProperties, `${anonymousName(schema)}Value`)}]`;
+      return "JSONValue";
+    }
+    return undefined;
+  };
+
   const emitNode = (raw: Schema | boolean, name: string): string => {
     if (raw === true) return "JSONValue";
     if (raw === false) throw new Error(`${name}: impossible schema`);
     if (isJSONValue(raw)) return "JSONValue";
     const { schema, nullable } = withoutNull(raw);
     if (nullable) return `${emit(schema, `${name}Value`)}?`;
+    if (typeof schema["x-swift-type"] === "string")
+      return schema["x-swift-type"];
     if (schema.$ref) return refType(schema.$ref);
     if (isFieldEnvelope(schema)) return "JSONValue";
     if (Array.isArray(schema.type))
@@ -675,6 +777,7 @@ export function renderSwiftModels(
           "opaque",
           "createOnly",
           "notice",
+          "x-swift-nominal",
         ].includes(key),
       )
     )
@@ -683,15 +786,6 @@ export function renderSwiftModels(
       `${name}: unsupported native schema ${JSON.stringify(schema)}`,
     );
   };
-  // A JSON envelope can hide a named schema still decoded explicitly by a
-  // consumer. Seed those callers before following operation dependencies.
-  for (const key of Object.keys(contract.models)) {
-    if (
-      !key.split("/").at(-1)?.startsWith("__") &&
-      callerNames.has(key.split("/").slice(1).map(pascal).join(""))
-    )
-      refType(`native://${key}`);
-  }
   for (const operation of contract.operations) {
     for (const key of [operation.body, operation.output])
       if (key) refType(`native://${key}`);
@@ -700,7 +794,7 @@ export function renderSwiftModels(
   const canonical = deduplicateDeclarations(
     declarations,
     dependencies,
-    callerNames,
+    nominalPinned,
   );
   const domains = new Map<string, Set<string>>();
   const mark = (name: string, domain: string) => {
@@ -722,7 +816,9 @@ export function renderSwiftModels(
   // is self-contained and never references a type in a domain sub-target.
   const markSharedClosure = (name: string) => {
     const used = domains.get(name) ?? new Set<string>();
-    if (used.has("shared")) return;
+    const wasVisited = sharedVisited.has(name);
+    if (wasVisited) return;
+    sharedVisited.add(name);
     used.add("shared");
     domains.set(name, used);
     const source = declarations.get(name);
@@ -731,8 +827,10 @@ export function renderSwiftModels(
       if (declarations.has(token)) markSharedClosure(token);
     }
   };
+  const sharedVisited = new Set<string>();
   for (const name of declarations.keys()) {
-    if (domains.get(name)?.size !== 1) markSharedClosure(name);
+    const uses = domains.get(name);
+    if (!uses || uses.size !== 1 || uses.has("shared")) markSharedClosure(name);
   }
   const groups = new Map<string, [string, string][]>();
   const modelBucket = new Map<string, SwiftModelBucket>();

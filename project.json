@@ -12,17 +12,18 @@
       "inputs": [
         // Every root the generator reads: its own code, the packages the
         // declarations and contracts import, and the web app (contracts,
-        // routes, list sources).
+        // routes, list sources). Handwritten Swift is never read here.
         "{workspaceRoot}/apps/web/generator/**/*",
+        "!{workspaceRoot}/apps/web/generator/http-api/gen-apple.ts",
+        "!{workspaceRoot}/apps/web/generator/http-api/swift-models.ts",
+        "!{workspaceRoot}/apps/web/generator/http-api/swift-wire-match.ts",
+        "!{workspaceRoot}/apps/web/generator/http-api/native-operations.ts",
+        "!{workspaceRoot}/apps/web/generator/http-api/native-commands.ts",
         "{workspaceRoot}/packages/**/*",
         "!{workspaceRoot}/packages/**/*.test.ts",
         "{workspaceRoot}/apps/web/src/**/*",
         "!{workspaceRoot}/apps/web/src/**/*.test.{ts,tsx}",
         "!{workspaceRoot}/apps/web/src/**/*.spec.{ts,tsx}",
-        // Handwritten Swift callers select the typed native operations (swift-callers.ts).
-        "{workspaceRoot}/apps/apple/**/*.swift",
-        "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyAPI/Models/**",
-        "!{workspaceRoot}/apps/apple/**/Generated/**",
         // Purchase-import prompt sources (apps/web/generator/agent-prompts.ts)
         // and the playbooks with the Markdown they link to (playbooks.ts).
         "{workspaceRoot}/.agents/skills/**/*.md",
@@ -45,6 +46,7 @@
       // a cache hit restores them byte-for-byte.
       "outputs": [
         "{workspaceRoot}/apps/web/src/**/*.gen.{ts,json}",
+        "!{workspaceRoot}/apps/web/src/lib/generated/apple-artifacts.gen.json",
         "{workspaceRoot}/apps/web/src/routes/_authenticated/.gitignore",
         "{workspaceRoot}/apps/web/src/routes/_authenticated/*.tsx",
         "{workspaceRoot}/packages/schemas/src/generated",
@@ -55,9 +57,39 @@
         "{workspaceRoot}/packages/shared/src/generated",
         "{workspaceRoot}/apps/apple/Generated",
         "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated",
+        "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",
+        "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/OperationCatalog.swift",
+        "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/WorkflowCommands.swift",
         "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyAPISupport/Generated",
-        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyAPI/Models",
         "{workspaceRoot}/docs/guide/how-values-are-determined.md"
+      ]
+    },
+    // Pure JSON IR -> Swift codegen. Runs in native Node (no tsx/Zod/Drizzle)
+    // and only reruns when `native-contract.gen.json` or the Swift emitters change.
+    "gen-apple": {
+      "command": "node apps/web/generator/http-api/gen-apple.ts",
+      "cache": true,
+      "dependsOn": ["generate"],
+      "inputs": [
+        {
+          "dependentTasksOutputFiles": "apps/web/src/lib/generated/native-contract.gen.json"
+        },
+        "{workspaceRoot}/apps/web/generator/artifacts.ts",
+        "{workspaceRoot}/apps/web/generator/http-api/gen-apple.ts",
+        "{workspaceRoot}/apps/web/generator/http-api/native-ir.ts",
+        "{workspaceRoot}/apps/web/generator/http-api/native-operations.ts",
+        "{workspaceRoot}/apps/web/generator/http-api/native-commands.ts",
+        "{workspaceRoot}/apps/web/generator/http-api/swift-models.ts",
+        "{workspaceRoot}/apps/web/generator/http-api/swift-wire-match.ts",
+        { "runtime": "node --version" },
+        { "externalDependencies": [] }
+      ],
+      "outputs": [
+        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyAPI/Models",
+        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",
+        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/OperationCatalog.swift",
+        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/WorkflowCommands.swift",
+        "{workspaceRoot}/apps/web/src/lib/generated/apple-artifacts.gen.json"
       ]
     },
     "types": {

@@ -25,6 +25,10 @@ export const importsContract = defineContract(
       invalidates: ["purchase", "runOnly"],
     }),
     ingestMessage: mutation({
+      native: {
+        method: "ingestMessage",
+        doc: "Forward one received text to Cubby; the server records what it recognizes and ignores the rest.",
+      },
       exposure: "capability",
       description:
         "Route one forwarded text message (carrier delivery SMS, Toast receipt link) to its domain handler. Verification codes are dropped before anything is stored. A deterministic carrier text records Shipment evidence inline; a Toast receipt or a text needing a model reading is queued and returns `queued`. The same sender, household day and text are idempotent (`duplicate`). `dryRun` classifies and previews without writing anything.",
@@ -34,6 +38,7 @@ export const importsContract = defineContract(
       invalidates: ["shipment", "purchase", "meal", "vendor"],
     }),
     messageIntakeRules: query({
+      native: { method: "messageIntakeRules" },
       exposure: "view",
       description:
         "Versioned positive cue patterns the phone caches to decide which texts to forward to message intake.",

@@ -23,6 +23,7 @@
     "./golden-vectors/*": "./golden-vectors/*",
     "./image-types": "./src/image-types.ts",
     "./location-type-theme": "./src/location-type-theme.ts",
+    "./native-schema-meta": "./src/native-schema-meta.ts",
     "./parse-json-as": "./src/parse-json-as.ts",
     "./pluralize": "./src/pluralize.ts",
     "./redundant-tokens": "./src/redundant-tokens.ts",

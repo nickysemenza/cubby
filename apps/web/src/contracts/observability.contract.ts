@@ -15,6 +15,10 @@ export const observabilityContract = defineContract(
   "observability",
   {
     householdPulse: query({
+      native: {
+        method: "householdPulse",
+        doc: "Household activity retained during quiet hours.",
+      },
       exposure: "view",
       readPolicy: "strong",
       input: overviewInput,
@@ -24,6 +28,7 @@ export const observabilityContract = defineContract(
       cache: { tags: [["ledgerParty"]], profile: "live-status" },
     }),
     markActivitySeen: mutation({
+      native: { method: "markActivitySeen" },
       exposure: "view",
       note: "Browser and native Today page seen-marker; UI read state only",
       input: z.strictObject({}),
@@ -32,6 +37,7 @@ export const observabilityContract = defineContract(
       description: "Mark household activity seen for the signed-in member.",
     }),
     financeAnomalies: query({
+      native: { method: "financeAnomalies" },
       exposure: "view",
       readPolicy: "strong",
       input: z.strictObject({}),
@@ -40,6 +46,7 @@ export const observabilityContract = defineContract(
         "Recurring bills, spending spikes and unmatched settlements from household records.",
     }),
     recordTrace: query({
+      native: { method: "recordTrace" },
       exposure: "view",
       readPolicy: "strong",
       input: traceInput,

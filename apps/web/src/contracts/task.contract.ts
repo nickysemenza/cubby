@@ -49,6 +49,7 @@ export const taskContract = defineContract(
       }),
     }),
     bulkReorder: mutation({
+      native: true,
       note: "Board drag ordering",
       command: { label: "Reorder tasks", confirmation: null },
       input: schemas.taskBulkReorderInput,

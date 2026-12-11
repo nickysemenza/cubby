@@ -76,6 +76,11 @@ if grep -rnE --include='*.swift' '(\.environment|environment)\(\\\.colorScheme\s
   exit 1
 fi
 
+if grep -rnE --include='*.swift' '\b(SharedSchema[0-9]+|Schema[0-9a-fA-F]{6,})\b' "${targets[@]}"; then
+  echo "Do not reference anonymous generated schema names in handwritten Swift; add an explicit .meta({ id }) on the Zod schema instead." >&2
+  exit 1
+fi
+
 exit 0
 fi
 

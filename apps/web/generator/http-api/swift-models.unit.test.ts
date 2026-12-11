@@ -19,6 +19,7 @@ const render = (
         ops: {
           read: {
             kind: "query",
+            native: true,
             input: z.undefined(),
             output,
           } satisfies ContractMember,

@@ -47,6 +47,7 @@ export type ContractMember = {
   event?: z.ZodType;
   operationWire?: { input: z.ZodType; output: z.ZodType; nullable?: true };
   nativeModels?: { input?: "json"; output?: "json" };
+  native?: true | { readonly method?: string; readonly doc?: string };
   observability?: {
     entities?: readonly string[];
     productPhases?: readonly string[];
