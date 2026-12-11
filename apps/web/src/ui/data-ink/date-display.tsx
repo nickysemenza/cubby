@@ -64,15 +64,16 @@ function DateContents({
         suppressSecondaryHydrationWarning
       />
     );
-  // The date and its distance each stay whole: a narrow column breaks the line
-  // between them instead of clipping "9 days overdue", and the separator stays
-  // on the date's line so a wrap never leads with "·".
+  // The distance stays whole, so a narrow column breaks the line before
+  // "9 days overdue" instead of clipping it. The date itself may still wrap
+  // (a large figure on a phone), and a no-break space keeps the "·" on the
+  // date's line so a wrap never leads with it.
   const tone = overdue ? "text-urgency" : "text-muted-foreground";
   return (
     <>
-      <span className="whitespace-nowrap tabular-nums">
+      <span className="tabular-nums">
         {primary}
-        {secondary && <span className={tone}> ·</span>}
+        {secondary && <span className={tone}>{"\u00a0·"}</span>}
       </span>
       {secondary && (
         <>
