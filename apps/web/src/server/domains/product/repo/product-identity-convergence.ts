@@ -6,7 +6,7 @@ import {
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
 import type { ProductVariantComparison } from "@cubby/schemas/product-variant-comparison";
-import { and, asc, eq, inArray, sql, type SQLWrapper } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql, type SQLWrapper } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -31,7 +31,7 @@ import {
   compareNormalizedSize,
   evaluateProvenIdentityMatch,
   extractColorFromText,
-  loadVerifiedIdentifiers,
+  groupVerifiedIdentifiers,
   provenStructuredKey,
   extractSizeFromText,
   normalizeColorValue,
@@ -1276,6 +1276,14 @@ export async function findPhotoPurchaseDuplicatePairs(
       ),
     );
   }
+  if (options.requireCrossProvenance !== false) {
+    const crossProvenance = or(
+      hasOwnPhotoSql(product.id),
+      hasPhotoImportSql(product.id),
+      hasPurchaseSql(product.id),
+    );
+    if (crossProvenance) conditions.push(crossProvenance);
+  }
 
   const rows = await getDb(db)
     .select({
@@ -1331,10 +1339,7 @@ export async function findPhotoPurchaseDuplicatePairs(
     if (list) list.push(token);
     else externalIdsByProduct.set(row.entityId, [token]);
   }
-  const verifiedByProduct = await loadVerifiedIdentifiers(
-    getDb(db),
-    productIds,
-  );
+  const verifiedByProduct = groupVerifiedIdentifiers(externalIdRows);
 
   const catalogProducts: CatalogConvergenceProduct[] = rows.map((row) => ({
     id: row.id,

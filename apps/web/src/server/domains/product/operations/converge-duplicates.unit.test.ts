@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   chooseDuplicateKeeper,
+  isReviewQuestionPair,
   productPairDedupeKey,
 } from "~/server/domains/product/operations/converge-duplicates";
 
@@ -58,5 +59,22 @@ describe("productPairDedupeKey", () => {
     const b = "00000000-0000-4000-8000-00000000000b";
     expect(productPairDedupeKey(a, b)).toBe(productPairDedupeKey(b, a));
     expect(productPairDedupeKey(a, b)).toContain(`product:${a}|product:${b}`);
+  });
+});
+
+describe("isReviewQuestionPair", () => {
+  it("opens review cards only for inferred matches and multi-rival proven ties", () => {
+    expect(isReviewQuestionPair({ evaluation: { proofTier: "proven" } })).toBe(
+      true,
+    );
+    expect(
+      isReviewQuestionPair({ evaluation: { proofTier: "inferred" } }),
+    ).toBe(true);
+    expect(
+      isReviewQuestionPair({ evaluation: { proofTier: "candidate" } }),
+    ).toBe(false);
+    expect(isReviewQuestionPair({ evaluation: { proofTier: "none" } })).toBe(
+      false,
+    );
   });
 });

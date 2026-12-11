@@ -1283,11 +1283,15 @@ async function selectProductIdentityRows(client: DbClient, where: SQL) {
     .where(and(notDeleted(product), where));
 }
 
-/** Verified identifiers of live Products, keyed by Product id. */
-export async function loadVerifiedIdentifiers(
-  client: DbClient,
-  productIds: readonly ProductId[],
-): Promise<Map<string, Required<VerifiedProductIdentifiers>>> {
+/** Group raw `EntityExternalId` rows into verified identifier sets by Product id. */
+export function groupVerifiedIdentifiers(
+  rows: readonly {
+    entityId: string;
+    source: string;
+    kind: string;
+    externalId: string;
+  }[],
+): Map<string, Required<VerifiedProductIdentifiers>> {
   const out = new Map<
     string,
     {
@@ -1297,7 +1301,39 @@ export async function loadVerifiedIdentifiers(
       issuerSkus: SourcedIdentifier[];
     }
   >();
-  if (productIds.length === 0) return out;
+  for (const row of rows) {
+    if (
+      row.kind !== GTIN_KIND &&
+      row.kind !== "asin" &&
+      row.kind !== "manufacturer_part" &&
+      row.kind !== "retailer_sku"
+    )
+      continue;
+    let entry = out.get(row.entityId);
+    if (!entry) {
+      entry = { gtins: [], asins: [], manufacturerParts: [], issuerSkus: [] };
+      out.set(row.entityId, entry);
+    }
+    if (row.kind === GTIN_KIND) entry.gtins.push(row.externalId);
+    else if (row.kind === "asin") entry.asins.push(row.externalId);
+    else if (row.kind === "manufacturer_part") {
+      entry.manufacturerParts.push({
+        source: row.source,
+        externalId: row.externalId,
+      });
+    } else {
+      entry.issuerSkus.push({ source: row.source, externalId: row.externalId });
+    }
+  }
+  return out;
+}
+
+/** Verified identifiers of live Products, keyed by Product id. */
+export async function loadVerifiedIdentifiers(
+  client: DbClient,
+  productIds: readonly ProductId[],
+): Promise<Map<string, Required<VerifiedProductIdentifiers>>> {
+  if (productIds.length === 0) return new Map();
   const rows = await client
     .select({
       entityId: entityExternalId.entityId,
@@ -1314,22 +1350,5 @@ export async function loadVerifiedIdentifiers(
         notDeleted(entityExternalId),
       ),
     );
-  for (const row of rows) {
-    let entry = out.get(row.entityId);
-    if (!entry) {
-      entry = { gtins: [], asins: [], manufacturerParts: [], issuerSkus: [] };
-      out.set(row.entityId, entry);
-    }
-    if (row.kind === GTIN_KIND) entry.gtins.push(row.externalId);
-    else if (row.kind === "asin") entry.asins.push(row.externalId);
-    else if (row.kind === "manufacturer_part") {
-      entry.manufacturerParts.push({
-        source: row.source,
-        externalId: row.externalId,
-      });
-    } else if (row.kind === "retailer_sku") {
-      entry.issuerSkus.push({ source: row.source, externalId: row.externalId });
-    }
-  }
-  return out;
+  return groupVerifiedIdentifiers(rows);
 }
