@@ -6,7 +6,12 @@ import { z } from "zod";
 import { MCP_ACTION_OVERRIDES } from "~/contracts/mcp-tools";
 import { withErrorReporting } from "~/server/errors/report-error";
 
-import { callMcpTool, registerTestTool } from "../testing/mcp-test-utils";
+import {
+  callMcpTool,
+  mcpTestPrincipal,
+  registerTestTool,
+} from "../testing/mcp-test-utils";
+import { runMcpBatch } from "./batch";
 import { createMcpServer } from "./server";
 import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
 
@@ -64,6 +69,85 @@ function createBatchServer(): McpServer {
 }
 
 describe("MCP batch actions", () => {
+  it.each([
+    { scenario: "independent updates", expected: 4 },
+    {
+      scenario: "duplicate target",
+      entity: "product",
+      id: "first",
+      expected: 1,
+    },
+    { scenario: "create", action: "create", expected: 1 },
+    { scenario: "non-opt-in", optIn: false, expected: 1 },
+    ...[
+      "purchase",
+      "expense",
+      "financialTransaction",
+      "financialAccount",
+      "sourceTransactionRecord",
+      "vendor",
+      "ledgerTransfer",
+      "shipment",
+    ].map((entity) => ({ scenario: entity, entity, expected: 1 })),
+  ])(
+    "bounds mutation concurrency for $scenario",
+    async (test: {
+      action?: string;
+      entity?: string;
+      id?: string;
+      optIn?: boolean;
+      expected: number;
+    }) => {
+      const last = {
+        action: test.action ?? "update",
+        entity: test.entity ?? "product",
+        id: test.id ?? "last",
+      };
+      const items = ["first", "second", "third", "fourth"].map((id) => ({
+        action: "update",
+        entity: "product",
+        id,
+      }));
+      items.push(last);
+      let active = 0;
+      let peak = 0;
+      const output = await runMcpBatch(
+        {
+          name: "entity.commands",
+          key: "commands",
+          itemInput: z.object({
+            action: z.string(),
+            entity: z.string(),
+            id: z.string(),
+          }),
+          itemOutput: itemOutputSchema,
+          reference: (item) => item.id,
+          mutation: true,
+          allowConcurrentMutations: test.optIn ?? true,
+          run: async (item, _principal, _detail, index) => {
+            peak = Math.max(peak, ++active);
+            await new Promise((resolve) =>
+              setTimeout(resolve, index === 0 ? 20 : 1),
+            );
+            active--;
+            return { id: item.id, value: index };
+          },
+        },
+        { items, resultDetail: "full", execution: undefined },
+        mcpTestPrincipal({}),
+      );
+      expect(peak).toBe(test.expected);
+      expect(output.results).toEqual(
+        items.map(({ id }, index) => ({
+          index,
+          status: "succeeded",
+          reference: id,
+          item: { id, value: index },
+        })),
+      );
+    },
+  );
+
   it("emits command entity attribution for an ordinary write", async () => {
     const emit = vi.fn((_event: McpToolCallEvent) => undefined);
     // Attribution precedes context resolution; no database is supplied, so

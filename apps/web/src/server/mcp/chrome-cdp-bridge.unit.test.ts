@@ -1,4 +1,6 @@
+import { once } from "node:events";
 import fs from "node:fs";
+import { IncomingMessage, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 interface BridgeModule {
   APPROVED_READ_EXTRACTORS: Readonly<Record<string, string>>;
+  MAX_COMMAND_TIMEOUT_MS: number;
   assertApprovedOrigin: (url: string, allowedOrigins?: string[]) => string;
   callSocket: (
     socketPath: string,
@@ -22,7 +25,7 @@ interface BridgeModule {
     logger?: { log?: (...args: unknown[]) => void };
     createWebSocket?: (url: string) => FakeCdpWebSocket;
   }) => Promise<{
-    server: { listening: boolean };
+    server: Server;
     socketPath: string;
     ownedTargets: Set<string>;
     shutdown: () => Promise<{
@@ -56,6 +59,7 @@ const bridgeScriptUrl = pathToFileURL(
 
 const {
   APPROVED_READ_EXTRACTORS,
+  MAX_COMMAND_TIMEOUT_MS,
   assertApprovedOrigin,
   buildWaitForExpression,
   callSocket,
@@ -219,6 +223,64 @@ describe("chrome-cdp-bridge hardening", () => {
       expect(response.ok).toBe(false);
       expect(response.error).toMatch(
         /timed out after 60ms: Target\.getTargets/u,
+      );
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it("sets the HTTP socket timeout beyond the maximum per-request CDP timeout", async () => {
+    const socketPath = makeTempSocketPath("long.sock");
+    const timeout = vi.spyOn(IncomingMessage.prototype, "setTimeout");
+    const bridge = await createBridgeServer({
+      socketPath,
+      commandTimeoutMs: 60,
+      logger: { log: () => {} },
+      createWebSocket: () => new FakeCdpWebSocket(() => ({ targetInfos: [] })),
+    });
+    try {
+      const response = await callSocket(socketPath, {
+        action: "targets",
+        timeoutMs: MAX_COMMAND_TIMEOUT_MS,
+      });
+      expect(response).toMatchObject({ ok: true });
+      expect(timeout).toHaveBeenCalledWith(MAX_COMMAND_TIMEOUT_MS + 5_000);
+    } finally {
+      timeout.mockRestore();
+      await bridge.shutdown();
+    }
+  });
+
+  it("rejects pending CDP calls and removes the HTTP socket after an unexpected disconnect", async () => {
+    const socketPath = makeTempSocketPath("disconnected.sock");
+    const targetsCalled = Promise.withResolvers<void>();
+    let socket: FakeCdpWebSocket | undefined;
+    const bridge = await createBridgeServer({
+      socketPath,
+      logger: { log: () => {} },
+      createWebSocket: () => {
+        socket = new FakeCdpWebSocket((message) => {
+          if (message.method !== "Target.getTargets") return {};
+          targetsCalled.resolve();
+          return "__HANG__";
+        });
+        return socket;
+      },
+    });
+    try {
+      const response = callSocket(socketPath, { action: "targets" });
+      await targetsCalled.promise;
+      const serverClosed = once(bridge.server, "close");
+      socket?.close();
+      await expect(response).resolves.toMatchObject({
+        ok: false,
+        error: "CDP WebSocket closed",
+      });
+      await serverClosed;
+      expect(bridge.server.listening).toBe(false);
+      expect(fs.existsSync(socketPath)).toBe(false);
+      await expect(callSocket(socketPath, { action: "ping" })).rejects.toThrow(
+        /ENOENT/u,
       );
     } finally {
       await bridge.shutdown();

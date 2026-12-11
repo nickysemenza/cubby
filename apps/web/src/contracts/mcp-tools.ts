@@ -589,7 +589,7 @@ export const MCP_TOOLS = defineMcpTools({
       list: mcpAction({
         op: kernelAction("list", "query"),
         description:
-          'One page of a kind, with that kind\'s own typed `filters`, `sort`, `groupBy`, `cursor` and `pageSize`; returns { meta, items, pageSize, nextCursor, totalCount }. `sort` is a stack, primary first: sort=[{orderBy:"name",direction:"asc"}]. Every scored entity accepts orderBy "dataQuality" (ascending = most missing checks first) plus dataStatus/dataGap filters, the enrichment worklist. A full page of a large kind can exceed the output limit: prefer `resultDetail: "compact"` (identity and status: scalar list fields, dataQuality status/score when the entity declares it required, no child collections or long notes) or `fields` (only those keys, dot paths allowed, `id` always) over "full".',
+          'Read up to 500 known shortcodes of one kind with `filters: { ids: [...] }` and follow the page cursor for remaining matches. One page of a kind, with that kind\'s own typed `filters`, `sort`, `groupBy`, `cursor` and `pageSize`; returns { meta, items, pageSize, nextCursor, totalCount }. `sort` is a stack, primary first: sort=[{orderBy:"name",direction:"asc"}]. Every scored entity accepts orderBy "dataQuality" (ascending = most missing checks first) plus dataStatus/dataGap filters, the enrichment worklist. A full page of a large kind can exceed the output limit: prefer `resultDetail: "compact"` (identity and status: scalar list fields, dataQuality status/score when the entity declares it required, no child collections or long notes) or `fields` (only those keys, dot paths allowed, `id` always) over "full".',
       }),
       search: mcpAction({
         op: kernelAction("search", "query"),

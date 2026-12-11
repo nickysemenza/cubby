@@ -409,6 +409,11 @@ export async function createBridgeServer({
         }
       });
       ws.addEventListener("close", () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error("CDP WebSocket closed before connecting"));
+        }
         for (const { reject: rej, timer: t } of pending.values()) {
           clearTimeout(t);
           rej(new Error("CDP WebSocket closed"));
@@ -421,6 +426,10 @@ export async function createBridgeServer({
         }
         pageLoadWaiters.clear();
         ws = null;
+        if (!closed && server?.listening) {
+          closed = true;
+          void teardown();
+        }
       });
       ws.addEventListener("message", (evt) => {
         let msg;
@@ -944,6 +953,7 @@ export async function createBridgeServer({
   }
 
   await connect();
+  if (!ws) throw new Error("CDP WebSocket closed before listening");
   try {
     if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
   } catch {}
@@ -952,7 +962,7 @@ export async function createBridgeServer({
     let body = "";
     let bytes = 0;
     let aborted = false;
-    req.setTimeout(defaultTimeout + 2_000);
+    req.setTimeout(MAX_COMMAND_TIMEOUT_MS + 5_000);
     req.on("data", (chunk) => {
       bytes += chunk.length;
       if (bytes > MAX_REQUEST_BYTES) {
@@ -1007,6 +1017,10 @@ export async function createBridgeServer({
       }
     });
   });
+  if (!ws) {
+    await teardown();
+    throw new Error("CDP WebSocket closed while starting the listener");
+  }
 
   return {
     server,
@@ -1044,6 +1058,10 @@ async function main() {
     };
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);
+    bridge.server.once("close", () => {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    });
     return;
   }
 

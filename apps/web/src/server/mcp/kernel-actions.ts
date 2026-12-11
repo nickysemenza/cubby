@@ -337,13 +337,20 @@ const commandsBatch = (
   })),
   reference: (item: z.output<typeof batchCommandItemOutput>) => item.item.id,
   mutation: true,
+  allowConcurrentMutations: true,
   telemetryEntity: (items: Array<{ entity: string }>) => items[0]?.entity,
   // Each command runs as the single-command mutation it names.
   operation: (item) => `entity.${item.action}`,
-  run: (item, principal) =>
-    runUnit(`entity.${item.action}`, item, principal, (unit) =>
-      execute(unit.context, item),
-    ),
+  run: (item, principal, resultDetail) => {
+    // A later full replay must return the original durable mutation receipt.
+    const storesReceipt =
+      principal.delegation || principal.context.headers.has("idempotency-key");
+    const detail =
+      resultDetail === "summary" && !storesReceipt ? "reference" : undefined;
+    return runUnit(`entity.${item.action}`, item, principal, (unit) =>
+      execute(unit.context, item, detail),
+    );
+  },
 });
 
 const previewBatch: BatchSpec<
