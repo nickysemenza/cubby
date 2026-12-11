@@ -12,12 +12,14 @@ import { HeartbeatIcon } from "@phosphor-icons/react/dist/csr/Heartbeat";
 import { PathIcon } from "@phosphor-icons/react/dist/csr/Path";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 import { entities, isBrowserRoutedEntity } from "~/entity/entities";
 import { REFERENTIAL_LIVENESS_INPUT } from "~/entity/entity-integrity";
 import { entityIntegrity } from "~/integrations/tanstack-query/generated/domains/entityIntegrity.gen";
 import { integrityProblems } from "~/integrations/tanstack-query/generated/domains/integrityProblems.gen";
+import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
+import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
@@ -29,12 +31,14 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Grid } from "~/ui/surfaces/grid";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
   type EntityGraphLens,
   EntityReferenceGraph,
 } from "./entity-reference-graph";
+import { IntegrityScorecard } from "./integrity-scorecard";
 
 type EntityRow = IntegrityCatalog["entities"][number];
 type EntityRelationship = EntityRow["relationships"][number];
@@ -60,11 +64,15 @@ const EMPTY_REFERENTIAL_LIVENESS_VIOLATIONS: ReferentialLivenessViolation[] =
 export interface EntityIntegrityOperations {
   catalog: typeof entityIntegrity.catalog;
   referentialLiveness: typeof integrityProblems.getByType;
+  problemsReport: typeof problems.report;
+  repairReferentialLiveness: typeof maintenance.repairReferentialLiveness;
 }
 
 const productionOperations: EntityIntegrityOperations = {
   catalog: entityIntegrity.catalog,
   referentialLiveness: integrityProblems.getByType,
+  problemsReport: problems.report,
+  repairReferentialLiveness: maintenance.repairReferentialLiveness,
 };
 
 /** Raw `effect` slug → the badge tone that reads correctly for it. */
@@ -79,10 +87,10 @@ const EFFECT_VARIANT = {
 } satisfies Record<OperationEffect, BadgeVariant>;
 
 /**
-^ * `/system/quality` — the static architecture surface (relationships,
- * physical FK edges, lifecycle dispositions) from `entityIntegrity.catalog`,
- * cross-referenced with the focused referential-liveness Problem query. This
- * must not load the full five-lane Problems dashboard just to render one tab.
+ * `/system/quality?view=integrity` — the unified integrity scorecard backed by
+ * `problems.report({ countsOnly: true })` alongside the static entity-integrity
+ * graph (`entityIntegrity.catalog`) cross-referenced with live referential
+ * liveness findings.
  */
 export function EntityIntegrityTab({
   operations = productionOperations,
@@ -92,96 +100,130 @@ export function EntityIntegrityTab({
   const { data: catalog, isLoading: catalogLoading } = useQuery(
     operations.catalog.queryOptions(null),
   );
-  const { data: violations = EMPTY_REFERENTIAL_LIVENESS_VIOLATIONS } = useQuery(
-    {
-      ...operations.referentialLiveness.queryOptions(
-        REFERENTIAL_LIVENESS_INPUT,
-      ),
-      select: (result) => result.items,
-    },
-  );
+  const referentialLivenessQuery = useQuery({
+    ...operations.referentialLiveness.queryOptions(REFERENTIAL_LIVENESS_INPUT),
+    select: (result) => result.items,
+  });
+  const violations =
+    referentialLivenessQuery.data ?? EMPTY_REFERENTIAL_LIVENESS_VIOLATIONS;
 
   const [selected, setSelected] = useState<Entity | null>(null);
   const [lens, setLens] = useState<IntegrityLens>("logical");
+  const graphSectionRef = useRef<HTMLElement>(null);
 
   const unhealthyEntities = useMemo(
     () => new Set(violations.map((v) => v.targetEntity)),
     [violations],
   );
 
-  if (catalogLoading || !catalog) {
-    return (
-      <LoadingLine align="center" label="Loading the integrity catalog…" />
-    );
-  }
+  const handleInspectReferentialLiveness = useCallback(() => {
+    setLens("health");
+    const firstViolation = violations[0];
+    if (firstViolation) setSelected(firstViolation.targetEntity);
+    graphSectionRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [violations]);
 
-  const selectedRow = selected
-    ? catalog.entities.find((e) => e.entity === selected)
-    : undefined;
-  const selectedOps = selected
-    ? catalog.operations.filter((o) => o.entity === selected)
-    : [];
+  const handleRepaired = useCallback(() => {
+    void referentialLivenessQuery.refetch();
+  }, [referentialLivenessQuery]);
+
+  const selectedRow =
+    selected && catalog
+      ? catalog.entities.find((e) => e.entity === selected)
+      : undefined;
+  const selectedOps =
+    selected && catalog
+      ? catalog.operations.filter((o) => o.entity === selected)
+      : [];
   const selectedViolations = selected
     ? violations.filter((v) => v.targetEntity === selected)
     : [];
 
   return (
     <Stack gap="lg">
-      <KeyNumbers
-        layout="strip"
-        label="Integrity coverage"
-        items={[
-          { label: "Relationships", value: catalog.coverage.relationships },
-          { label: "Physical edges", value: catalog.coverage.incomingEdges },
-          { label: "Audited edges", value: catalog.coverage.auditedEdges },
-          { label: "Exempt edges", value: catalog.coverage.exemptEdges },
-          { label: "Operations", value: catalog.coverage.operations },
-          {
-            label: "Live violations",
-            value: violations.length,
-            tone: violations.length > 0 ? "destructive" : undefined,
-          },
-        ]}
+      <IntegrityScorecard
+        operations={operations}
+        onInspectReferentialLiveness={handleInspectReferentialLiveness}
+        onRepaired={handleRepaired}
       />
 
-      <Row justify="between" align="center" wrap gap="md">
-        <Description>
-          One node per entity — click a node (or a chip below) to inspect its
-          relationships, incoming edges, and lifecycle dispositions.
-        </Description>
-        <Picker
-          mode="segmented"
-          label="Graph lens"
-          value={lens}
-          onValueChange={(value) => {
-            const choice = LENS_OPTIONS.find(
-              (option) => option.value === value,
-            );
-            if (choice) setLens(choice.value);
-          }}
-          options={LENS_OPTIONS}
-        />
-      </Row>
-
-      <Grid cols="pair">
-        {lens === "physical" ? (
-          <PhysicalRelationshipGraph catalog={catalog} />
+      <Section
+        ref={graphSectionRef}
+        headingAs="h2"
+        title="Entity integrity graph"
+        caption="Declared relationships, physical FK edges, and delete/merge dispositions."
+      >
+        {catalogLoading || !catalog ? (
+          <LoadingLine align="center" label="Loading the integrity catalog…" />
         ) : (
-          <EntityReferenceGraph
-            selected={selected}
-            onSelect={setSelected}
-            lens={lens}
-            unhealthyEntities={unhealthyEntities}
-          />
+          <Stack gap="lg">
+            <KeyNumbers
+              layout="strip"
+              label="Integrity coverage"
+              items={[
+                {
+                  label: "Relationships",
+                  value: catalog.coverage.relationships,
+                },
+                {
+                  label: "Physical edges",
+                  value: catalog.coverage.incomingEdges,
+                },
+                {
+                  label: "Audited edges",
+                  value: catalog.coverage.auditedEdges,
+                },
+                { label: "Exempt edges", value: catalog.coverage.exemptEdges },
+                { label: "Operations", value: catalog.coverage.operations },
+                {
+                  label: "Live violations",
+                  value: violations.length,
+                  tone: violations.length > 0 ? "destructive" : "positive",
+                },
+              ]}
+            />
+
+            <Row justify="between" align="center" wrap gap="md">
+              <Description>
+                One node per entity — click a node (or a chip below) to inspect
+                its relationships, incoming edges, and lifecycle dispositions.
+              </Description>
+              <Picker
+                mode="segmented"
+                label="Graph lens"
+                value={lens}
+                onValueChange={(value) => {
+                  const choice = LENS_OPTIONS.find(
+                    (option) => option.value === value,
+                  );
+                  if (choice) setLens(choice.value);
+                }}
+                options={LENS_OPTIONS}
+              />
+            </Row>
+
+            <Grid cols="pair">
+              {lens === "physical" ? (
+                <PhysicalRelationshipGraph catalog={catalog} />
+              ) : (
+                <EntityReferenceGraph
+                  selected={selected}
+                  onSelect={setSelected}
+                  lens={lens}
+                  unhealthyEntities={unhealthyEntities}
+                />
+              )}
+              <EntityDetailPanel
+                entity={selected}
+                row={selectedRow}
+                operations={selectedOps}
+                violations={selectedViolations}
+                onSelect={setSelected}
+              />
+            </Grid>
+          </Stack>
         )}
-        <EntityDetailPanel
-          entity={selected}
-          row={selectedRow}
-          operations={selectedOps}
-          violations={selectedViolations}
-          onSelect={setSelected}
-        />
-      </Grid>
+      </Section>
     </Stack>
   );
 }
