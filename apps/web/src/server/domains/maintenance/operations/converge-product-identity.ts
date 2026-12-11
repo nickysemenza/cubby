@@ -6,6 +6,7 @@ import {
   vendorId as vendorIdSchema,
   type ProductId,
   type VendorId,
+  type VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import {
   convergeProductIdentityInputSchema,
@@ -305,6 +306,13 @@ async function backfillStructuredIdentity(
 ): Promise<ConvergeProductIdentityOut["backfillStructuredIdentity"]> {
   const queries = repositoryQueries(db);
   const maxScan = Math.max(input.batchSize * 10, 1000);
+  const vendorCodes = new Map<VendorId, VendorShortcode | null>();
+  const resolveVendorCode = async (id: VendorId) => {
+    if (vendorCodes.has(id)) return vendorCodes.get(id) ?? null;
+    const code = await vendorShortcode(db, id);
+    vendorCodes.set(id, code);
+    return code;
+  };
   let cursorId: string | null = input.afterProductId
     ? await resolveOrThrow(db, "product", input.afterProductId)
     : null;
@@ -385,7 +393,7 @@ async function backfillStructuredIdentity(
       if (Object.keys(patch).length === 0) continue;
       if (!input.dryRun) {
         const { brandId, ...fields } = patch;
-        const brand = brandId ? await vendorShortcode(db, brandId) : null;
+        const brand = brandId ? await resolveVendorCode(brandId) : null;
         if (brandId && !brand) continue;
         try {
           await updateProduct(
@@ -394,6 +402,7 @@ async function backfillStructuredIdentity(
             { ...fields, ...(brand && { brandId: brand }) },
             actor,
             (_tx, updated) => Promise.resolve(updated),
+            { deferConvergence: true },
           );
         } catch (error) {
           if (!isUniqueViolation(error)) throw error;
