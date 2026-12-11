@@ -1,3 +1,14 @@
+import {
+  epochDayOf,
+  plainDateOfEpochDay,
+} from "@cubby/shared/calendar-layout/days";
+import {
+  type LayoutSpan,
+  placeWeeks,
+  segment,
+  type SpanRun,
+  stackRow,
+} from "@cubby/shared/calendar-layout/layout";
 import { TZDate } from "@date-fns/tz";
 import {
   addDays,
@@ -58,11 +69,14 @@ function getViewDateRange(
   if (weeks) {
     const start = startOfWeek(zoned, { weekStartsOn });
     const end = addWeeks(start, weeks);
-    // Active === visible: every day in a week-aligned span belongs to the
-    // period, so no cell is `outside`.
+    // Week trails the next week, drawn compact below it; the period (and its
+    // totals) stays the one week. Otherwise every drawn day is the period's.
     return {
       activeRange: { start, end },
-      visibleRange: { start, end },
+      visibleRange: {
+        start,
+        end: period === "week" ? addWeeks(start, 1 + weeks) : end,
+      },
     };
   }
 
@@ -141,110 +155,6 @@ function segmentOccurrence<TData>(
   return segments;
 }
 
-/**
- * Build the laned month-row bars for one week: consecutive-day segments of
- * the same occurrence merge into ONE bar (colStart -> colSpan) stacked into
- * lanes. Returns NEW segment objects - the shared per-day segments (also
- * rendered by the all-day rows and day cells) must stay pristine: mutating
- * their isEnd/continues flags gave the first-day chip a whole-bar shape and
- * a bogus end resize handle in the week all-day row, where dragging it
- * collapsed the event to a single day.
- */
-function packWeekRowLanes<TData>(
-  segments: EventCalendarSegment<TData>[],
-  rowIndex: number,
-  rowStart: Date,
-  timeZone: string,
-  columns = 7,
-): EventCalendarSegment<TData>[] {
-  type Bar = {
-    seg: EventCalendarSegment<TData>;
-    colStart: number;
-    colSpan: number;
-    isStart: boolean;
-    isEnd: boolean;
-    lane: number;
-  };
-
-  const bars: Bar[] = segments.map((seg) => {
-    const dayIndex = differenceInCalendarDays(
-      toZoned(seg.day, timeZone),
-      toZoned(rowStart, timeZone),
-    );
-    return {
-      seg,
-      colStart: Math.max(0, Math.min(columns - 1, dayIndex)),
-      colSpan: 1,
-      isStart: seg.isStart,
-      isEnd: seg.isEnd,
-      lane: 0,
-    };
-  });
-
-  // Merge consecutive-day segments of the same occurrence into one bar per row
-  const merged = new Map<string, Bar>();
-  for (const bar of bars) {
-    const key = bar.seg.occurrence.key;
-    const existing = merged.get(key);
-    if (existing) {
-      const start = Math.min(existing.colStart, bar.colStart);
-      const end = Math.max(
-        existing.colStart + existing.colSpan,
-        bar.colStart + bar.colSpan,
-      );
-      existing.colStart = start;
-      existing.colSpan = end - start;
-      existing.isStart = existing.isStart || bar.isStart;
-      existing.isEnd = existing.isEnd || bar.isEnd;
-    } else {
-      merged.set(key, bar);
-    }
-  }
-
-  const rowBars = Array.from(merged.values()).sort(
-    (a, b) =>
-      a.colStart - b.colStart ||
-      b.colSpan - a.colSpan ||
-      a.seg.occurrence.key.localeCompare(b.seg.occurrence.key),
-  );
-
-  const lanes: boolean[][] = [];
-  for (const bar of rowBars) {
-    let lane = 0;
-    for (;;) {
-      const row = (lanes[lane] ??= Array.from(
-        { length: columns },
-        () => false,
-      ));
-      let free = true;
-      for (let c = bar.colStart; c < bar.colStart + bar.colSpan; c++) {
-        if (row[c]) {
-          free = false;
-          break;
-        }
-      }
-      if (free) break;
-      lane++;
-    }
-    for (let c = bar.colStart; c < bar.colStart + bar.colSpan; c++) {
-      lanes[lane]![c] = true;
-    }
-    bar.lane = lane;
-  }
-
-  return rowBars.map((bar) => ({
-    ...bar.seg,
-    isStart: bar.isStart,
-    isEnd: bar.isEnd,
-    continuesBefore: !bar.isStart,
-    continuesAfter: !bar.isEnd,
-    lane: bar.lane,
-    rowIndex,
-    colStart: bar.colStart,
-    colSpan: bar.colSpan,
-  }));
-}
-
 function occurrenceSpansCalendarDays(
   occurrence: EventCalendarOccurrence,
   timeZone: string,
@@ -269,40 +179,28 @@ interface EventCalendarDayBucket<TData = unknown> {
 interface EventCalendarWeekRow<TData = unknown> {
   rowIndex: number;
   rowStart: Date;
-  /** Laned bar segments (one per occurrence per row). */
+  /** Laned bar segments (one per occurrence per row), only those given a lane. */
   bars: EventCalendarSegment<TData>[];
+  /** Lanes the bars use, at most `SPAN_LANE_CAP`. */
+  lanes: number;
+  /** Spans in this row that found no lane under the cap. */
+  hiddenSpans: number;
 }
+
+/**
+ * Span bars a week row stacks before its day records. Spans past the cap drop
+ * out of the bars and are counted for the week gutter's "+N ongoing"; the day
+ * card still lists every one. Apple keeps the same cap.
+ */
+const SPAN_LANE_CAP = 3;
+
+/** A bar's label reads across at least this many columns when its lane is free. */
+const LABEL_SPILL_COLUMNS = 2;
 
 interface EventCalendarIndex<TData = unknown> {
   occurrences: EventCalendarOccurrence<TData>[];
   byDay: Map<string, EventCalendarDayBucket<TData>>;
   weekRows: EventCalendarWeekRow<TData>[];
-}
-
-/** An occurrence covering at least this many days is ongoing. */
-const LONG_BAR_DAYS = 5;
-
-/**
- * A row with more ongoing edges than this draws none: the strip already gives
- * each record's dates, and a stack of markers (every yearly Project ending the
- * same day) would cost a lane apiece.
- */
-const MAX_ROW_EDGE_MARKERS = 2;
-
-/**
- * Ongoing occurrences are listed once per view rather than drawn in every
- * week row; a row keeps one only where it starts or ends.
- */
-function isOngoingOccurrence(
-  occurrence: Pick<EventCalendarOccurrence, "start" | "end">,
-  timeZone: string,
-): boolean {
-  return (
-    differenceInCalendarDays(
-      toZoned(occurrence.end, timeZone),
-      toZoned(occurrence.start, timeZone),
-    ) >= LONG_BAR_DAYS
-  );
 }
 
 interface BuildIndexOptions<TData> {
@@ -359,32 +257,22 @@ function buildEventIndex<TData>(
   occurrences.sort(order);
 
   const byDay = new Map<string, EventCalendarDayBucket<TData>>();
-  const barSegmentsByRow = new Map<number, EventCalendarSegment<TData>[]>();
-  const edgeSegmentsByRow = new Map<number, EventCalendarSegment<TData>[]>();
   const firstRowStart = startOfWeek(toZoned(visibleRange.start, timeZone), {
     weekStartsOn,
   });
-
-  // calendar-day math, not a fixed 168h divisor: DST transition weeks are
-  // 167/169h long and the fixed divisor mis-buckets every later Sunday one
-  // row early (which then clamps into the wrong column)
-  const rowOf = (segment: EventCalendarSegment<TData>) =>
-    Math.floor(
-      differenceInCalendarDays(toZoned(segment.day, timeZone), firstRowStart) /
-        7,
-    );
+  // The shared layout engine works on day integers; the grid's zoned
+  // midnights convert through their day keys, so DST weeks stay seven days.
+  const epochDay = (date: Date) => epochDayOf(getDayKey(date, timeZone));
+  const placement = placeWeeks(
+    { start: epochDay(visibleRange.start), end: epochDay(visibleRange.end) },
+    1,
+  );
+  const spans: LayoutSpan[] = [];
+  const barOccurrences = new Map<string, EventCalendarOccurrence<TData>>();
+  const segmentDays = new Map<string, Date>();
   for (const occurrence of occurrences) {
     const segments = segmentOccurrence(occurrence, visibleRange, timeZone);
     const bar = occurrenceSpansCalendarDays(occurrence, timeZone);
-    // An ongoing bar keeps only the rows where it starts or ends.
-    const edgeRows =
-      bar && isOngoingOccurrence(occurrence, timeZone)
-        ? new Set(
-            segments
-              .filter((segment) => segment.isStart || segment.isEnd)
-              .map(rowOf),
-          )
-        : null;
     for (const seg of segments) {
       const key = getDayKey(seg.day, timeZone);
       let bucket = byDay.get(key);
@@ -397,30 +285,78 @@ function buildEventIndex<TData>(
         continue;
       }
       bucket.spans.push(seg);
-      const rowIndex = rowOf(seg);
-      if (edgeRows && !edgeRows.has(rowIndex)) continue;
-      const rows = edgeRows ? edgeSegmentsByRow : barSegmentsByRow;
-      const rowBucket = rows.get(rowIndex) ?? [];
-      rowBucket.push(seg);
-      rows.set(rowIndex, rowBucket);
+      segmentDays.set(`${occurrence.key}@${key}`, seg.day);
     }
-  }
-  for (const [rowIndex, edges] of edgeSegmentsByRow) {
-    const records = new Set(edges.map((segment) => segment.occurrence));
-    if (records.size > MAX_ROW_EDGE_MARKERS) continue;
-    barSegmentsByRow.set(rowIndex, [
-      ...(barSegmentsByRow.get(rowIndex) ?? []),
-      ...edges,
-    ]);
+    if (!bar) continue;
+    barOccurrences.set(occurrence.key, occurrence);
+    spans.push({
+      id: occurrence.key,
+      start: epochDay(occurrence.start),
+      end: epochDay(new Date(occurrence.end.getTime() - 1)) + 1,
+    });
   }
 
+  const runsByRow = new Map<number, SpanRun[]>();
+  for (const run of segment(spans, placement)) {
+    const row = runsByRow.get(run.row) ?? [];
+    row.push(run);
+    runsByRow.set(run.row, row);
+  }
   const weekRows: EventCalendarWeekRow<TData>[] = [];
-  for (const [rowIndex, segs] of barSegmentsByRow) {
-    const rowStart = addWeeks(firstRowStart, rowIndex);
+  for (const [rowIndex, runs] of runsByRow) {
+    const stacked = stackRow(
+      runs.map((run) => ({
+        id: run.id,
+        from: run.from,
+        to: run.to,
+        priority: barOccurrences.get(run.id)?.event.priority ?? 0,
+      })),
+      [],
+      placement.cols,
+      SPAN_LANE_CAP,
+    );
+    const taken = Array.from({ length: stacked.used }, () =>
+      Array.from({ length: placement.cols }, () => false),
+    );
+    for (const run of stacked.runs)
+      for (let col = run.from; col < run.to; col += 1)
+        if (run.lane >= 0) taken[run.lane]![col] = true;
+    const bars: EventCalendarSegment<TData>[] = [];
+    stacked.runs.forEach((placed, index) => {
+      const run = runs[index];
+      const occurrence = barOccurrences.get(placed.id);
+      if (!run || !occurrence || placed.lane < 0) return;
+      // A short bar's label spills into the free cells after it in its lane.
+      let labelTo = placed.to;
+      while (
+        labelTo < placement.cols &&
+        labelTo - placed.from < LABEL_SPILL_COLUMNS &&
+        !taken[placed.lane]![labelTo]
+      )
+        labelTo += 1;
+      bars.push({
+        occurrence,
+        day:
+          segmentDays.get(
+            `${occurrence.key}@${plainDateOfEpochDay(run.firstDay)}`,
+          ) ?? addWeeks(firstRowStart, rowIndex),
+        isStart: !run.clippedStart,
+        isEnd: !run.clippedEnd,
+        continuesBefore: run.clippedStart,
+        continuesAfter: run.clippedEnd,
+        lane: placed.lane,
+        rowIndex,
+        colStart: placed.from,
+        colSpan: placed.to - placed.from,
+        labelSpan: labelTo - placed.from,
+      });
+    });
     weekRows.push({
       rowIndex,
-      rowStart,
-      bars: packWeekRowLanes(segs, rowIndex, rowStart, timeZone),
+      rowStart: addWeeks(firstRowStart, rowIndex),
+      bars,
+      lanes: stacked.used,
+      hiddenSpans: stacked.overflow.reduce((sum, count) => sum + count, 0),
     });
   }
   weekRows.sort((a, b) => a.rowIndex - b.rowIndex);
@@ -428,23 +364,25 @@ function buildEventIndex<TData>(
   return { occurrences, byDay, weekRows };
 }
 
-/** Week-row geometry in px: the day-number row, one bar lane, one event card. */
-const WEEK_ROW = { header: 22, lane: 18, card: 54, empty: 24 } as const;
+/**
+ * Week-row geometry in px: the day-number row, and one line, the pitch both a
+ * span's lane and a one-line record take. A two-line record is `brief` tall.
+ */
+const WEEK_ROW = { header: 24, line: 20, brief: 36, pad: 4 } as const;
 
 /**
- * Each week row's height floor. Rows grow past it to fit every event, so the
- * grid scrolls rather than folding; a row with no events of its own shrinks to
- * a date band, and a busy row keeps room for two cards.
+ * Each week row's height floor when rows grow to fit (Week, 2 weeks): a row
+ * keeps room for its lanes and at least two records.
  */
 function weekRowMinHeights(
-  rows: readonly { busiest: number; lanes: number }[],
+  rows: readonly { busiest: number; lanes: number; recordPx: number }[],
 ): number[] {
-  return rows.map(({ busiest, lanes }) =>
-    busiest === 0 && lanes === 0
-      ? WEEK_ROW.empty
-      : WEEK_ROW.header +
-        lanes * WEEK_ROW.lane +
-        (busiest === 0 ? 4 : 2 * WEEK_ROW.card),
+  return rows.map(
+    ({ busiest, lanes, recordPx }) =>
+      WEEK_ROW.header +
+      WEEK_ROW.pad +
+      lanes * WEEK_ROW.line +
+      Math.max(2, busiest) * recordPx,
   );
 }
 
@@ -460,9 +398,6 @@ export {
   getDayKey,
   getRangeKey,
   getViewDateRange,
-  isOngoingOccurrence,
-  LONG_BAR_DAYS,
-  packWeekRowLanes,
   toZoned,
   WEEK_ROW,
   weekRowMinHeights,

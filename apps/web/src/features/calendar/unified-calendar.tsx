@@ -3,13 +3,17 @@ import {
   sumCalendarDays,
   type CalendarDaySummary,
   type CalendarItem,
+  type CalendarPlantingSeason,
   type CalendarRangeInput,
   type CalendarRangeOut,
   type CalendarSourceKind,
 } from "@cubby/schemas/calendar";
+import { CALENDAR_KIND_SPECS } from "@cubby/schemas/calendar-kind-spec";
 import type { EntityRef } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
+import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
+import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { EyeSlashIcon } from "@phosphor-icons/react/dist/csr/EyeSlash";
 import type { Icon } from "@phosphor-icons/react/lib";
 import {
@@ -18,6 +22,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { CatchBoundary } from "@tanstack/react-router";
+import { cn } from "cn";
 import { addDays } from "date-fns";
 import type { ComponentProps } from "react";
 import {
@@ -31,7 +36,6 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import {
   mealCaptureRequest,
   projectCaptureRequest,
@@ -66,6 +70,7 @@ import {
 import { formatCurrency } from "~/lib/number-format";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
@@ -87,19 +92,21 @@ import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { CalendarAgenda } from "./calendar-agenda";
+import {
+  CalendarAgenda,
+  offersPlanDinner,
+  PlanDinnerButton,
+} from "./calendar-agenda";
 import {
   type CalendarDayRange,
   CalendarDayInteractionProvider,
 } from "./calendar-day-interaction";
-import { isOngoingItem } from "./calendar-day-list";
 import {
   type CalendarCreatableKind,
   CalendarDayPeekBody,
 } from "./calendar-day-panel";
 import type { CalendarKindCounts } from "./calendar-filter-bar";
 import type { CalendarFilters } from "./calendar-filters";
-import { KIND_ICONS } from "./calendar-icons";
 import {
   CalendarDayInspector,
   type CalendarInspectorRoot,
@@ -108,15 +115,11 @@ import {
   CalendarRecordInspector,
   calendarRecordSeedName,
 } from "./calendar-inspector";
-import {
-  CalendarItemPresentation,
-  calendarItemTriggerClassName,
-} from "./calendar-item-row";
+import { CalendarItemPresentation } from "./calendar-item-row";
 import {
   calendarItemCreateRequest,
   calendarItemPresentation,
 } from "./calendar-kind-registry";
-import { CalendarOngoingStrip } from "./calendar-ongoing-strip";
 import {
   formatCalendarPeriodTitle,
   getCalendarPeriodRange,
@@ -151,9 +154,10 @@ function defaultCreateKind(source?: CalendarSourceKind): CalendarCreatableKind {
   const entity = source === "spending" ? "expense" : (source ?? "meal");
   return entity === "planting" || entity === "shipment" ? "task" : entity;
 }
-const NO_EVENTS: CalendarEvent<CalendarItem>[] = [];
+const NO_EVENTS: CalendarEvent<CalendarGridDatum>[] = [];
 const NO_KEYS: ReadonlySet<string> = new Set();
 const ignoreEvents = () => {};
+const noRail = () => null;
 const GRID_PERIOD_OPTIONS = [
   { value: "week", label: "Week" },
   { value: "fortnight", label: "2 weeks" },
@@ -242,9 +246,32 @@ interface UnifiedCalendarProps {
   }) => CalendarMenuItem[];
 }
 
+/** A planting's season in the ground: a bar on the grid, not a calendar item. */
+type CalendarSeasonDatum = {
+  kind: "planting-season";
+  season: CalendarPlantingSeason;
+};
+/** What a grid event carries: a calendar item, or a planting season. */
+type CalendarGridDatum = CalendarItem | CalendarSeasonDatum;
+
+/** What opening a record from the calendar needs to name it. */
+type CalendarInspectTarget = Pick<CalendarItem, "kind" | "id" | "title">;
+
 const canDropCalendarEvent = (
-  update: EventCalendarProposedUpdate<CalendarItem>,
-) => update.event.data?.interaction === "move";
+  update: EventCalendarProposedUpdate<CalendarGridDatum>,
+) => {
+  const datum = update.event.data;
+  return datum !== undefined && datum.kind !== "planting-season"
+    ? datum.interaction === "move"
+    : false;
+};
+
+/** Late records the read rolled onto Today list before the day's own. */
+const LATE_PRIORITY = 1000;
+
+/** A delivery estimate or planned spend crossing days draws as a dashed bar. */
+const DASHED_BAR =
+  "bg-transparent inset-ring-0 border border-dashed border-(--ec-event-color)/70";
 
 /**
  * An item on the grid. A late item the read rolled forward draws on that day
@@ -254,13 +281,17 @@ const toEvent = (
   item: CalendarItem,
   today: string,
   rolled: { date: string; keys: ReadonlySet<string> },
-): CalendarEvent<CalendarItem> => {
-  const { color, priority } = calendarItemPresentation(item, today).event;
+): CalendarEvent<CalendarGridDatum> => {
+  const { color, priority, dashed } = calendarItemPresentation(
+    item,
+    today,
+  ).event;
   const key = calendarItemKey(item);
   const onRolledDay = rolled.keys.has(key);
   return {
     color,
-    priority,
+    priority: onRolledDay ? LATE_PRIORITY + priority : priority,
+    className: dashed && spansDays(item) ? DASHED_BAR : undefined,
     id: key,
     title: item.title,
     start: householdCalendarDate(onRolledDay ? rolled.date : item.startDate),
@@ -274,39 +305,76 @@ const toEvent = (
   };
 };
 
-const spansDays = (item: CalendarItem) =>
+const seasonEvent = (
+  season: CalendarPlantingSeason,
+): CalendarEvent<CalendarGridDatum> => ({
+  id: `planting-season:${season.id}`,
+  title: season.title,
+  color: "var(--brand-domain-garden)",
+  priority: CALENDAR_KIND_SPECS.planting.priority.value,
+  start: householdCalendarDate(season.startDate),
+  end: householdCalendarDate(season.endDateExclusive),
+  allDay: true,
+  readOnly: true,
+  draggable: false,
+  data: { kind: "planting-season", season },
+});
+
+const spansDays = (item: { startDate: string; endDateExclusive: string }) =>
   item.endDateExclusive !== shiftPlainDate(item.startDate, 1);
 
-const lastDayOf = (item: CalendarItem) =>
+const lastDayOf = (item: { endDateExclusive: string }) =>
   formatPlainDate(addDays(parsePlainDate(item.endDateExclusive), -1));
 
+/** Where a bar's record ends, said at the end of a row it runs past. */
+function barEndHint(datum: CalendarGridDatum) {
+  if (datum.kind === "planting-season" && datum.season.openEnded)
+    return "No finish date";
+  const end = datum.kind === "planting-season" ? datum.season : datum;
+  return `to ${formatCalendarDay(lastDayOf(end), "monthDay")}`;
+}
+
 /**
- * A single-day record is a card that flows in its cell; a 2-4 day record is a
- * one-line tinted bar; an ongoing record draws only where it starts or ends.
+ * A single-day record is a line (two in Week and 2 weeks) in its cell. A
+ * record crossing days is a tinted bar in its week's lanes, titled in every
+ * row it crosses; a bar running on past the row says where it ends, and a
+ * short bar's title spills into the free cells after it.
  */
 function CalendarGridEvent({
   occurrence,
   segment,
-}: EventCalendarRenderEventProps<CalendarItem>) {
-  const item = occurrence.event.data;
-  if (!item) return occurrence.event.title;
-  if (!spansDays(item))
-    return <CalendarItemPresentation item={item} variant="card" />;
-  if (!isOngoingItem(item))
-    return <CalendarItemPresentation item={item} variant="row" edge={false} />;
-  const starts = !segment.continuesBefore;
-  const ends = !segment.continuesAfter;
+  density,
+}: EventCalendarRenderEventProps<CalendarGridDatum>) {
+  const datum = occurrence.event.data;
+  if (!datum) return occurrence.event.title;
+  if (segment.lane === undefined && datum.kind !== "planting-season")
+    return (
+      <CalendarItemPresentation item={datum} variant={density ?? "line"} />
+    );
+  const spills = (segment.labelSpan ?? 0) > (segment.colSpan ?? 0);
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-1">
-      {!starts && <span aria-hidden>←</span>}
-      <span className="min-w-0 truncate font-medium text-foreground">
-        {item.title}
+    <span className="flex min-w-0 flex-1 items-center gap-0.5 text-2xs leading-none">
+      {segment.continuesBefore && (
+        <CaretLeftIcon className="size-2.5 shrink-0" aria-hidden />
+      )}
+      <span
+        className={cn(
+          "truncate font-medium text-foreground",
+          spills
+            ? "w-[calc(100%*var(--ec-label-spill,1))] shrink-0"
+            : "min-w-0 flex-1",
+        )}
+      >
+        {occurrence.event.title}
       </span>
-      <span className="shrink-0">
-        {starts && !ends
-          ? "starts →"
-          : `ends ${formatCalendarDay(lastDayOf(item), "monthDay")}`}
-      </span>
+      {segment.continuesAfter && !spills && (
+        <>
+          <span className="hidden shrink-0 text-muted-foreground @[10rem]:inline">
+            {barEndHint(datum)}
+          </span>
+          <CaretRightIcon className="size-2.5 shrink-0" aria-hidden />
+        </>
+      )}
     </span>
   );
 }
@@ -502,7 +570,7 @@ export function UnifiedCalendar({
     [changeSelection],
   );
   const remember = useCallback(
-    (item: CalendarItem): CalendarRecordRef => {
+    (item: CalendarInspectTarget): CalendarRecordRef => {
       const record = { kind: item.kind, id: item.id };
       recordNames.current.set(formatCalendarRecord(record), item.title);
       void prefetchEntityPreview(queryClient, item.kind, item.id);
@@ -512,7 +580,7 @@ export function UnifiedCalendar({
   );
   /** A record from the grid or agenda opens under its day: `Dec 11 › Meal`. */
   const inspectOnDay = useCallback(
-    (item: CalendarItem, day: string | undefined) => {
+    (item: CalendarInspectTarget, day: string | undefined) => {
       setOpenRange(null);
       changeSelection({ day, record: remember(item) });
     },
@@ -738,6 +806,7 @@ export function UnifiedCalendar({
                     activePeriod={activePeriod}
                     today={today}
                     shownKinds={shownKinds}
+                    dinnersMetric={!lockedKinds && shownKinds.includes("meal")}
                     selectedDay={selection.day}
                     onSelectDay={selectDay}
                     onInspect={inspectOnDay}
@@ -788,13 +857,14 @@ function CalendarPeriodPlaceholder({
     case "grid":
       return (
         <div className="flex min-w-0 flex-col border" aria-busy="true">
-          <EventCalendarGrid<CalendarItem>
+          <EventCalendarGrid<CalendarGridDatum>
             period={surface.period}
             events={NO_EVENTS}
             date={anchor}
             timeZone={HOUSEHOLD_TIMEZONE}
             loading
             renderEvent={CalendarGridEvent}
+            renderWeekRail={noRail}
             onEventsChange={ignoreEvents}
             className="border-0"
           />
@@ -919,6 +989,7 @@ function CalendarRangeRead({
   activePeriod,
   today,
   shownKinds,
+  dinnersMetric,
   selectedDay,
   onSelectDay,
   onInspect,
@@ -934,10 +1005,12 @@ function CalendarRangeRead({
   activePeriod: ActivePeriod;
   today: string;
   shownKinds: readonly CalendarSourceKind[];
+  /** The week gutter's Dinners x/7: off when meals are hidden or kinds are pinned. */
+  dinnersMetric: boolean;
   selectedDay?: string;
   onSelectDay: (day?: string) => void;
   /** A record opened on the day it was clicked on. */
-  onInspect: (item: CalendarItem, day: string | undefined) => void;
+  onInspect: (item: CalendarInspectTarget, day: string | undefined) => void;
   /** A record opened alone (the long periods have no day panel). */
   onInspectRecord: (item: CalendarItem) => void;
   onCreate: (request: EntityEditDialogRequest) => void;
@@ -949,7 +1022,7 @@ function CalendarRangeRead({
     calendar.range.queryOptions(input),
   );
   usePrefetchNeighbours(neighbours);
-  const { items, days: summaries, rollForward } = data;
+  const { items, days: summaries, rollForward, plantingSeasons } = data;
   const imageRefs = useMemo<EntityRef[]>(
     () => [
       ...items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
@@ -993,17 +1066,20 @@ function CalendarRangeRead({
     [rollForward],
   );
   const sourceEvents = useMemo(
-    () => items.map((item) => toEvent(item, today, rolled)),
-    [items, rolled, today],
+    () => [
+      ...items.map((item) => toEvent(item, today, rolled)),
+      ...(plantingSeasons ?? []).filter(spansDays).map(seasonEvent),
+    ],
+    [items, plantingSeasons, rolled, today],
   );
   // A drag shows its result until the next read replaces the events it moved.
   const [moved, setMoved] = useState<{
-    source: CalendarEvent<CalendarItem>[];
-    events: CalendarEvent<CalendarItem>[];
+    source: CalendarEvent<CalendarGridDatum>[];
+    events: CalendarEvent<CalendarGridDatum>[];
   } | null>(null);
   const events = moved?.source === sourceEvents ? moved.events : sourceEvents;
   const onEventsChange = useCallback(
-    (next: CalendarEvent<CalendarItem>[]) =>
+    (next: CalendarEvent<CalendarGridDatum>[]) =>
       setMoved({ source: sourceEvents, events: next }),
     [sourceEvents],
   );
@@ -1067,9 +1143,14 @@ function CalendarRangeRead({
   );
 
   const persistMove = useCallback(
-    (update: EventCalendarProposedUpdate<CalendarItem>) => {
+    (update: EventCalendarProposedUpdate<CalendarGridDatum>) => {
       const item = update.event.data;
-      if (item?.interaction !== "move") return false;
+      if (
+        !item ||
+        item.kind === "planting-season" ||
+        item.interaction !== "move"
+      )
+        return false;
       const nextStart = formatPlainDate(update.start);
       if (nextStart === item.startDate) return false;
       const move = moveItem(item, nextStart);
@@ -1103,29 +1184,6 @@ function CalendarRangeRead({
     [moveItem],
   );
 
-  /** An agenda row opens under the first day it shows on. */
-  const firstShownDay = useCallback(
-    (item: CalendarItem) =>
-      rolled.keys.has(calendarItemKey(item))
-        ? rolled.date
-        : item.startDate < activePeriod.startDate
-          ? activePeriod.startDate
-          : item.startDate,
-    [activePeriod.startDate, rolled],
-  );
-  const renderAgendaItem = useCallback(
-    (item: CalendarItem) => (
-      <button
-        type="button"
-        onClick={() => onInspect(item, firstShownDay(item))}
-        className={calendarItemTriggerClassName}
-      >
-        <CalendarItemPresentation item={item} variant="card" />
-      </button>
-    ),
-    [firstShownDay, onInspect],
-  );
-
   // Which items a day holds is the server's `days[day].itemIds`, not a span
   // comparison here — native renders the same buckets.
   const itemIncludesDay = useCallback(
@@ -1133,36 +1191,59 @@ function CalendarRangeRead({
       summaries[day]?.itemIds.includes(calendarItemKey(item)) ?? false,
     [summaries],
   );
-  // Ongoing records are named once, in the strip, rather than in every day.
-  const ongoingItems = useMemo(() => items.filter(isOngoingItem), [items]);
-  const agendaItems = useMemo(
-    () => items.filter((item) => !isOngoingItem(item)),
-    [items],
-  );
-  const periodSpend = useMemo(
-    () => periodSpendOf(activePeriod, summaries),
-    [activePeriod, summaries],
-  );
-  const renderDayMeta = useCallback(
-    (day: Date) => {
-      const summary = summaries[formatPlainDate(day)];
-      return summary?.actualSpend || summary?.plannedSpend ? (
-        <DaySpend summary={summary} />
-      ) : null;
-    },
-    [summaries],
-  );
+  const showsMeals = shownKinds.includes("meal");
   const renderWeekRail = useCallback(
-    (week: Date[]) => (
-      <WeekSpendRail
+    (week: Date[], row: { rowIndex: number; hiddenSpans: number }) => (
+      <WeekGutter
         days={week.map((day) => formatPlainDate(day))}
-        items={items}
+        label={
+          surface.kind === "grid" &&
+          surface.period === "week" &&
+          row.rowIndex === 1
+            ? "Next week"
+            : `Week of ${formatCalendarDay(week[0] ?? anchor, "monthDay")}`
+        }
         summaries={summaries}
+        dinners={dinnersMetric}
+        hiddenSpans={row.hiddenSpans}
       />
     ),
-    [items, summaries],
+    [anchor, dinnersMetric, summaries, surface],
   );
-  const showWeekRail = periodSpend.actual !== 0 || periodSpend.planned !== 0;
+  const lateOverflow = rollForward?.overflowCount ?? 0;
+  const renderDayNote = useCallback(
+    (date: Date) => {
+      const day = formatPlainDate(date);
+      if (!lateOverflow || day !== rolled.date) return null;
+      return (
+        <button
+          type="button"
+          className="flex h-5 shrink-0 cursor-pointer items-center rounded-sm px-1 text-start text-2xs font-medium text-urgency outline-none hover:bg-urgency-surface focus-visible:ring-2 focus-visible:ring-primary"
+          onClick={(event) => {
+            event.stopPropagation();
+            onSelectDay(day);
+          }}
+        >
+          +{lateOverflow} more late
+        </button>
+      );
+    },
+    [lateOverflow, onSelectDay, rolled.date],
+  );
+  const planDinner = useCallback(
+    (day: string) =>
+      onCreate(mealCaptureRequest({ date: day, mealType: "dinner" })),
+    [onCreate],
+  );
+  const renderDaySlot = useCallback(
+    (date: Date) => {
+      const day = formatPlainDate(date);
+      if (!showsMeals || !offersPlanDinner(day, today, summaries[day]))
+        return null;
+      return <PlanDinnerButton compact onClick={() => planDinner(day)} />;
+    },
+    [planDinner, showsMeals, summaries, today],
+  );
 
   // The grid's days, for keys, peek and range drag.
   const gridDays = useMemo(
@@ -1183,7 +1264,6 @@ function CalendarRangeRead({
     },
     [itemsOn, summaries],
   );
-  const showsMeals = shownKinds.includes("meal");
 
   return (
     <EntityDisplayImagesProvider refs={imageRefs} seeded={seededImages}>
@@ -1196,47 +1276,44 @@ function CalendarRangeRead({
         </output>
       )}
       {surface.kind === "agenda" ? (
-        <Stack gap="xs">
-          {ongoingItems.length > 0 && (
-            <div className="border border-b-0">
-              <CalendarOngoingStrip
-                items={ongoingItems}
-                viewStart={activePeriod.startDate}
-                today={today}
-                onInspect={(item) => onInspect(item, firstShownDay(item))}
-              />
-            </div>
-          )}
-          <CalendarAgenda
-            items={agendaItems}
-            includesDay={itemIncludesDay}
-            range={activePeriod}
-            today={today}
-            showAllDays={
-              surface.period !== "month" && surface.period !== "4-weeks"
-            }
-            onDayClick={onSelectDay}
-            renderDayMeta={(agendaDay) => (
-              <DaySpend summary={summaries[agendaDay]} />
-            )}
-            renderItem={renderAgendaItem}
-            emptyMessage={
-              <Description>
-                Nothing planned this {PERIOD_NOUNS[surface.period]}.{" "}
-                <button
-                  type="button"
-                  className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
-                  onClick={() =>
-                    onCreate(calendarItemCreateRequest(defaultCreate))
-                  }
-                >
-                  Add something
-                </button>
-                .
-              </Description>
-            }
-          />
-        </Stack>
+        <CalendarAgenda
+          items={items}
+          includesDay={itemIncludesDay}
+          // Week runs on into the next week, as its grid does.
+          range={
+            surface.period === "week"
+              ? {
+                  startDate: activePeriod.startDate,
+                  endDateExclusive: input.endDateExclusive,
+                }
+              : activePeriod
+          }
+          today={today}
+          summaries={summaries}
+          lateKeys={rolled.keys}
+          lateOverflow={lateOverflow}
+          showAllDays={
+            surface.period !== "month" && surface.period !== "4-weeks"
+          }
+          onPlanDinner={showsMeals ? planDinner : undefined}
+          onDayClick={onSelectDay}
+          onInspect={onInspect}
+          emptyMessage={
+            <Description>
+              Nothing planned this {PERIOD_NOUNS[surface.period]}.{" "}
+              <button
+                type="button"
+                className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
+                onClick={() =>
+                  onCreate(calendarItemCreateRequest(defaultCreate))
+                }
+              >
+                Add something
+              </button>
+              .
+            </Description>
+          }
+        />
       ) : surface.kind === "planner" ? (
         <CalendarPlanner
           start={activePeriod.startDate}
@@ -1258,27 +1335,32 @@ function CalendarRangeRead({
           onRangeChange={setRange}
           renderPeek={renderPeek}
         >
-          {/* Dates, headers and the strip's place match the placeholder grid. */}
+          {/* Dates, headers and the gutter match the placeholder grid. */}
           <div className="flex min-w-0 flex-col border">
-            <CalendarOngoingStrip
-              items={ongoingItems}
-              viewStart={input.startDate}
-              today={today}
-              onInspect={(item) => onInspect(item, firstShownDay(item))}
-            />
-            <EventCalendarGrid<CalendarItem>
+            <EventCalendarGrid<CalendarGridDatum>
               period={surface.period}
               events={events}
               date={anchor}
               timeZone={HOUSEHOLD_TIMEZONE}
               activation={CALENDAR_ACTIVATION}
               renderEvent={CalendarGridEvent}
-              renderDayMeta={renderDayMeta}
-              renderWeekRail={showWeekRail ? renderWeekRail : undefined}
+              renderWeekRail={renderWeekRail}
+              renderDayNote={renderDayNote}
+              renderDaySlot={renderDaySlot}
               onEventsChange={onEventsChange}
               onEventClick={(occurrence, segment) => {
-                const item = occurrence.event.data;
-                if (item) onInspect(item, formatPlainDate(segment.day));
+                const datum = occurrence.event.data;
+                if (!datum) return;
+                onInspect(
+                  datum.kind === "planting-season"
+                    ? {
+                        kind: "planting",
+                        id: datum.season.id,
+                        title: datum.season.title,
+                      }
+                    : datum,
+                  formatPlainDate(segment.day),
+                );
               }}
               onEventUpdate={persistMove}
               canDropEvent={canDropCalendarEvent}
@@ -1351,179 +1433,97 @@ const sumSpend = (
   return { actual: total.actualSpend, planned: total.plannedSpend };
 };
 
-/** The day's recorded spend, then planned spend in warning ink; nothing when both are zero. */
-function DaySpend({ summary }: { summary?: CalendarDaySummary }) {
-  if (!summary || (!summary.actualSpend && !summary.plannedSpend)) return null;
+/** One figure in the week gutter: its label, then the value in SF Mono. */
+function GutterFigure({
+  label,
+  children,
+  className,
+}: {
+  label: string;
+  children: ReactNode;
+  className?: string;
+}) {
   return (
-    <span className="flex items-center gap-1 font-mono text-2xs text-muted-foreground tabular-nums">
-      {summary.actualSpend !== 0 && (
-        <span>
-          <span className="sr-only">Recorded spend </span>
-          {formatCurrency(summary.actualSpend)}
-        </span>
-      )}
-      {summary.plannedSpend !== 0 && (
-        <span className="text-warning-ink">
-          <span className="sr-only">Planned spend </span>
-          {formatCurrency(summary.plannedSpend)}
-        </span>
-      )}
-    </span>
+    <div className="flex min-w-0 items-baseline justify-between gap-1">
+      <dt className="truncate">{label}</dt>
+      <dd
+        className={cn(
+          "shrink-0 font-mono text-xs text-foreground tabular-nums",
+          className,
+        )}
+      >
+        {children}
+      </dd>
+    </div>
   );
 }
 
 /**
- * A rail row wraps instead of squeezing: when a name and its amount do not fit
- * on one line, the amount drops to its own right-aligned line, so names break
- * only between words. The mark rides inline with its name so the two wrap
- * together. Amounts stack as a digit-aligned column.
+ * A week row's totals from the server's day summaries: spent, planned,
+ * dinners planned out of seven (unslotted meals said, never guessed into
+ * dinners), open tasks, and the spans the row had no lane for.
  */
-const railRow = "flex min-w-0 flex-wrap items-start gap-x-1";
-const railName = "min-w-0 flex-auto break-words";
-const railAmount = "ml-auto shrink-0 font-mono tabular-nums";
-const railMark = "mr-1 inline-flex align-text-bottom";
-
-/**
- * Week total from the server's day summaries, then the week's spend by person
- * (purchaser on purchases, sole beneficiary on standalone expenses), every
- * spending category largest first, and every Project its spending names.
- * Names wrap and amounts are exact, so the rail hides nothing.
- */
-function WeekSpendRail({
+function WeekGutter({
   days,
-  items,
+  label,
   summaries,
+  dinners,
+  hiddenSpans,
 }: {
   days: readonly string[];
-  items: readonly CalendarItem[];
+  label: string;
   summaries: Record<string, CalendarDaySummary>;
+  /** Show Dinners x/7. */
+  dinners: boolean;
+  hiddenSpans: number;
 }) {
-  const total = sumSpend(days, summaries);
-  const { people, categories, projects } = useMemo(() => {
-    const inWeek = new Set(days);
-    const byPerson = new Map<
-      string,
-      { id: string; name: string; amount: number }
-    >();
-    const byCategory = new Map<
-      string,
-      { name: string; emoji: string | null; amount: number }
-    >();
-    const byProject = new Map<string, number>();
-    for (const item of items) {
-      if (
-        (item.kind !== "expense" && item.kind !== "purchase") ||
-        !inWeek.has(item.startDate)
-      )
-        continue;
-      const recordedAmount =
-        item.kind === "purchase"
-          ? item.ledgerAmount
-          : item.future
-            ? 0
-            : (item.cost ?? 0);
-      if (recordedAmount !== 0) {
-        const owner =
-          item.kind === "purchase"
-            ? item.purchaser
-            : item.spendingContext?.parties.length === 1
-              ? item.spendingContext.parties[0]
-              : null;
-        if (owner) {
-          const current = byPerson.get(owner.id);
-          byPerson.set(owner.id, {
-            id: owner.id,
-            name: owner.name,
-            amount: (current?.amount ?? 0) + recordedAmount,
-          });
-        }
-      }
-      for (const share of item.spendingContext?.spendingCategories ?? []) {
-        const current = byCategory.get(share.id);
-        byCategory.set(share.id, {
-          name: share.name,
-          emoji: share.emoji,
-          amount: (current?.amount ?? 0) + (share.amount ?? 0),
-        });
-      }
-      for (const name of item.spendingContext?.projectNames ?? [])
-        byProject.set(name, (byProject.get(name) ?? 0) + 1);
-    }
-    return {
-      people: [...byPerson.values()]
-        .filter((person) => person.amount > 0)
-        .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name)),
-      categories: [...byCategory.values()]
-        .filter((category) => category.amount > 0)
-        .sort((a, b) => b.amount - a.amount),
-      projects: [...byProject.entries()]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .map(([name]) => name),
-    };
-  }, [days, items]);
-  if (!total.actual && !total.planned) return null;
-  const ProjectIcon = KIND_ICONS.project;
+  const total = sumCalendarDays(
+    days.flatMap((day) => {
+      const summary = summaries[day];
+      return summary ? [summary] : [];
+    }),
+  );
+  const money = (amount: number) =>
+    formatCurrency(amount, 2, { fixedCents: true });
   return (
-    <div className="flex min-w-0 flex-col gap-0.5 text-2xs text-muted-foreground">
-      <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
-        <span className="sr-only">Week recorded spend </span>
-        {formatCurrency(total.actual)}
+    <div className="flex min-w-0 flex-col gap-1 text-2xs text-muted-foreground">
+      <span className="truncate text-xs font-medium text-foreground">
+        {label}
       </span>
-      {total.planned !== 0 && (
-        <span className="font-mono text-warning-ink tabular-nums">
-          {formatCurrency(total.planned)} planned
-        </span>
-      )}
-      {people.length > 0 && (
-        <ul
-          className="flex min-w-0 flex-col gap-0.5"
-          aria-label="Spend by person"
-        >
-          {people.map((person) => (
-            <li key={person.id} className={railRow}>
-              <span className={railName}>
-                <span className={railMark}>
-                  <EntityIdentityMark
-                    entity="ledgerParty"
-                    id={person.id}
-                    name={person.name}
-                    displayImage={null}
-                    size="compact"
-                  />
-                </span>
-                {person.name}
+      <dl className="flex min-w-0 flex-col gap-0.5">
+        {total.actualSpend !== 0 && (
+          <GutterFigure label="Spent">{money(total.actualSpend)}</GutterFigure>
+        )}
+        {total.plannedSpend !== 0 && (
+          <GutterFigure label="Planned" className="text-warning-ink">
+            {money(total.plannedSpend)}
+          </GutterFigure>
+        )}
+        {dinners && (
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <GutterFigure label="Dinners">
+              {total.dinnerDays}/{days.length}
+            </GutterFigure>
+            <MeterBar
+              value={total.dinnerDays}
+              max={days.length}
+              size="xs"
+              className="min-w-0"
+              color="var(--brand-domain-cook)"
+            />
+            {total.unslottedMealCount > 0 && (
+              <span className="text-end">
+                {total.unslottedMealCount} unslotted
               </span>
-              <span className={railAmount}>
-                {formatCurrency(person.amount, 2, { fixedCents: true })}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {(categories.length > 0 || projects.length > 0) && (
-        <ul className="flex min-w-0 flex-col gap-0.5" aria-label="Top spending">
-          {categories.map((category) => (
-            <li key={category.name} className={railRow}>
-              <span className={railName}>
-                {category.emoji && (
-                  <span aria-hidden className={railMark}>
-                    {category.emoji}
-                  </span>
-                )}
-                {category.name}
-              </span>
-              <span className={railAmount}>
-                {formatCurrency(category.amount, 2, { fixedCents: true })}
-              </span>
-            </li>
-          ))}
-          {projects.map((name) => (
-            <li key={name} className="flex min-w-0 items-start gap-1">
-              <ProjectIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
-              <span className="min-w-0 break-words">{name}</span>
-            </li>
-          ))}
-        </ul>
+            )}
+          </div>
+        )}
+        {total.openTaskCount > 0 && (
+          <GutterFigure label="Open tasks">{total.openTaskCount}</GutterFigure>
+        )}
+      </dl>
+      {hiddenSpans > 0 && (
+        <span className="font-medium">+{hiddenSpans} ongoing</span>
       )}
     </div>
   );

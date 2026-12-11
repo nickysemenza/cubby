@@ -1,130 +1,102 @@
-import { addDays, differenceInCalendarDays } from "date-fns";
+import { TZDate } from "@date-fns/tz";
+import { differenceInCalendarDays } from "date-fns";
 import { describe, expect, it } from "vitest";
 
 import {
   buildEventIndex,
   getDayKey,
   getViewDateRange,
-  packWeekRowLanes,
   toZoned,
 } from "./event-calendar-lib";
-import type {
-  CalendarEvent,
-  EventCalendarOccurrence,
-  EventCalendarSegment,
-} from "./event-calendar-types";
+import type { CalendarEvent } from "./event-calendar-types";
 
-const occurrence = (
-  id: string,
-  start: Date,
-  end: Date,
-): EventCalendarOccurrence => {
-  const event: CalendarEvent = {
+describe("week row span lanes", () => {
+  const zone = "America/Los_Angeles";
+  // Sunday Mar 1 2026 through Saturday Mar 14: two week rows, DST on Mar 8.
+  const range = {
+    start: new Date("2026-03-01T08:00:00.000Z"),
+    end: new Date("2026-03-15T07:00:00.000Z"),
+  };
+  const day = (date: string) =>
+    new TZDate(
+      Number(date.slice(0, 4)),
+      Number(date.slice(5, 7)) - 1,
+      Number(date.slice(8, 10)),
+      zone,
+    );
+  const span = (
+    id: string,
+    start: string,
+    end: string,
+    priority = 0,
+  ): CalendarEvent => ({
     id,
     title: id,
-    start,
-    end,
+    start: day(start),
+    end: day(end),
     allDay: true,
-  };
-  return {
-    key: `${id}::${start.toISOString()}`,
-    eventId: id,
-    event,
-    start,
-    end,
-    allDay: true,
-  };
-};
+    priority,
+  });
+  const rows = (events: CalendarEvent[]) =>
+    buildEventIndex(events, range, { timeZone: zone, weekStartsOn: 0 })
+      .weekRows;
 
-const segment = (
-  value: EventCalendarOccurrence,
-  day: Date,
-  isStart: boolean,
-  isEnd: boolean,
-): EventCalendarSegment => ({
-  occurrence: value,
-  day,
-  isStart,
-  isEnd,
-  continuesBefore: !isStart,
-  continuesAfter: !isEnd,
-});
-
-describe("ReUI month span packing", () => {
-  it("packs long overview rows beyond column seven across a DST boundary", () => {
-    const rowStart = toZoned(
-      new Date("2026-03-01T08:00:00Z"),
-      "America/Los_Angeles",
-    );
-    const start = addDays(rowStart, 8);
-    const item = occurrence("long-row", start, addDays(start, 3));
-    const bars = packWeekRowLanes(
-      [
-        segment(item, start, true, false),
-        segment(item, addDays(start, 1), false, false),
-        segment(item, addDays(start, 2), false, true),
-      ],
-      0,
-      rowStart,
-      "America/Los_Angeles",
-      21,
-    );
-    expect(bars[0]).toMatchObject({
-      colStart: 8,
-      colSpan: 3,
+  it("breaks a span at the row edge and marks where it continues", () => {
+    const [first, second] = rows([span("trip", "2026-03-06", "2026-03-10")]);
+    expect(first?.bars[0]).toMatchObject({
+      colStart: 5,
+      colSpan: 2,
       lane: 0,
-      isStart: true,
-      isEnd: true,
+      continuesBefore: false,
+      continuesAfter: true,
+    });
+    // Across spring-forward the second row still starts on Sunday's column.
+    expect(second?.bars[0]).toMatchObject({
+      colStart: 0,
+      colSpan: 2,
+      continuesBefore: true,
+      continuesAfter: false,
     });
   });
 
-  it("merges a multi-day project bar and moves overlaps to another lane", () => {
-    const rowStart = new Date("2026-07-05T00:00:00.000Z");
-    const project = occurrence(
-      "project",
-      addDays(rowStart, 1),
-      addDays(rowStart, 4),
-    );
-    const overlap = occurrence(
-      "task-range",
-      addDays(rowStart, 2),
-      addDays(rowStart, 3),
-    );
-    const later = occurrence(
-      "expense",
-      addDays(rowStart, 5),
-      addDays(rowStart, 6),
-    );
+  it("caps each row at three lanes and counts the rest as hidden", () => {
+    const [row] = rows([
+      span("a", "2026-03-01", "2026-03-05", 100),
+      span("b", "2026-03-01", "2026-03-05", 100),
+      span("c", "2026-03-02", "2026-03-04", 50),
+      span("d", "2026-03-02", "2026-03-04", 10),
+      span("e", "2026-03-05", "2026-03-07", 10),
+    ]);
+    expect(row?.lanes).toBe(3);
+    expect(row?.hiddenSpans).toBe(1);
+    expect(row?.bars.map((bar) => bar.occurrence.eventId).sort()).toEqual([
+      "a",
+      "b",
+      "c",
+      "e",
+    ]);
+  });
 
-    const bars = packWeekRowLanes(
-      [
-        segment(project, addDays(rowStart, 1), true, false),
-        segment(project, addDays(rowStart, 2), false, false),
-        segment(project, addDays(rowStart, 3), false, true),
-        segment(overlap, addDays(rowStart, 2), true, true),
-        segment(later, addDays(rowStart, 5), true, true),
-      ],
-      0,
-      rowStart,
-      "UTC",
+  it("lets a one-column bar's label spill into a free cell after it", () => {
+    const [first, second] = rows([
+      span("weekend", "2026-03-07", "2026-03-09"),
+      span("monday", "2026-03-09", "2026-03-11"),
+    ]);
+    // Saturday is the row's last column: nothing to spill into.
+    expect(first?.bars[0]).toMatchObject({ colSpan: 1, labelSpan: 1 });
+    const bars = new Map(
+      second?.bars.map((bar) => [bar.occurrence.eventId, bar]),
     );
-
-    expect(bars).toHaveLength(3);
-    expect(
-      bars.find((bar) => bar.occurrence.eventId === "project"),
-    ).toMatchObject({
-      colStart: 1,
-      colSpan: 3,
+    // Monday's bar shares the lane, so Sunday's label cannot spill.
+    expect(bars.get("weekend")).toMatchObject({
+      colStart: 0,
+      colSpan: 1,
       lane: 0,
-      isStart: true,
-      isEnd: true,
+      labelSpan: 1,
     });
     expect(
-      bars.find((bar) => bar.occurrence.eventId === "task-range")?.lane,
-    ).toBe(1);
-    expect(bars.find((bar) => bar.occurrence.eventId === "expense")?.lane).toBe(
-      0,
-    );
+      rows([span("weekend", "2026-03-07", "2026-03-09")])[1]?.bars[0],
+    ).toMatchObject({ colSpan: 1, labelSpan: 2 });
   });
 });
 
@@ -199,7 +171,7 @@ describe("weekly calendar ranges", () => {
     weekStartsOn: 0 as const,
   };
 
-  it("uses an exclusive Sunday boundary across spring-forward", () => {
+  it("uses an exclusive Sunday boundary across spring-forward and draws the next week", () => {
     const { activeRange, visibleRange } = getViewDateRange(
       "week",
       new Date("2026-03-11T19:00:00.000Z"),
@@ -208,7 +180,8 @@ describe("weekly calendar ranges", () => {
 
     expect(getDayKey(activeRange.start, options.timeZone)).toBe("2026-03-08");
     expect(getDayKey(activeRange.end, options.timeZone)).toBe("2026-03-15");
-    expect(activeRange).toEqual(visibleRange);
+    expect(visibleRange.start).toEqual(activeRange.start);
+    expect(getDayKey(visibleRange.end, options.timeZone)).toBe("2026-03-22");
     expect(activeRange.end.getTime() - activeRange.start.getTime()).toBe(
       167 * 60 * 60_000,
     );

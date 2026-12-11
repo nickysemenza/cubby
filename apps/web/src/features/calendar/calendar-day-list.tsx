@@ -2,13 +2,15 @@ import { calendarItemKey, type CalendarItem } from "@cubby/schemas/calendar";
 import { differenceInCalendarDays } from "date-fns";
 import { Fragment, type ReactNode } from "react";
 
-import { LONG_BAR_DAYS } from "~/features/calendar/event-calendar/event-calendar-lib";
 import { parsePlainDate } from "~/lib/plain-date";
 import {
   DisclosureBody,
   DisclosureRoot,
   DisclosureTrigger,
 } from "~/ui/surfaces/disclosure";
+
+/** A record covering at least this many days is ongoing in a day's list. */
+const LONG_BAR_DAYS = 5;
 
 export const isOngoingItem = (item: CalendarItem) =>
   differenceInCalendarDays(
