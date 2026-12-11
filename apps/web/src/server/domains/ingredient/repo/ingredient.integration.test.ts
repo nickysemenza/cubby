@@ -238,6 +238,69 @@ describe("ingredient", () => {
     expect(keeper).toBeDefined();
     expect(keeper!.aliases).toHaveLength(0);
   });
+
+  it("keeps derivedPart on derived ingredients only", async () => {
+    const limes = await createIngredient(
+      ctx.db,
+      { name: "Synthetic co-product limes" },
+      ctx.actor,
+    );
+
+    // A part names a piece of a source, so it needs one.
+    await expect(
+      createIngredient(
+        ctx.db,
+        { name: "Synthetic orphan zest", derivedPart: "zest" },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/derivedPart can only be set on a derived ingredient/);
+
+    const zest = await createIngredient(
+      ctx.db,
+      {
+        name: "Synthetic co-product lime zest",
+        derivedFromIngredientId: limes.id,
+        yieldFactor: 0.05,
+        nutritionMode: "override",
+        derivedPart: "zest",
+      },
+      ctx.actor,
+    );
+    expect(zest.derivedPart).toBe("zest");
+    const zestId = parseEntityId(
+      "ingredient",
+      (await resolveLiveShortcode(ctx.db, zest.id, "ingredient"))!,
+    );
+
+    const repointed = await updateIngredient(
+      ctx.db,
+      zestId,
+      { derivedPart: "peel" },
+      ctx.actor,
+    );
+    expect(repointed).toMatchObject({
+      derivedFromIngredientId: limes.id,
+      derivedPart: "peel",
+    });
+
+    // Clearing the source clears the part with the rest of the derivation.
+    const cleared = await updateIngredient(
+      ctx.db,
+      zestId,
+      { derivedFromIngredientId: null },
+      ctx.actor,
+    );
+    expect(cleared).toMatchObject({
+      derivedFromIngredientId: null,
+      yieldFactor: null,
+      nutritionMode: null,
+      derivedPart: null,
+    });
+
+    await expect(
+      updateIngredient(ctx.db, zestId, { derivedPart: "juice" }, ctx.actor),
+    ).rejects.toThrow(/derivedPart can only be set on a derived ingredient/);
+  });
 });
 
 /**

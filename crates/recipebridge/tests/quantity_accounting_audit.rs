@@ -685,6 +685,7 @@ fn no_silent_underbuy_invariant_holds_for_package_rounding_and_checkout_cost() {
                 optional: false,
                 usage: None,
                 density_qualifier: None,
+                co_product_part: None,
             },
             WAvailabilityNeed {
                 amount: recipebridge::WAmount {
@@ -696,6 +697,7 @@ fn no_silent_underbuy_invariant_holds_for_package_rounding_and_checkout_cost() {
                 optional: false,
                 usage: None,
                 density_qualifier: None,
+                co_product_part: None,
             },
         ],
         products: vec![WAvailabilityProduct {
