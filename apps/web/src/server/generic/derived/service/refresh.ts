@@ -17,6 +17,7 @@ import {
 import { SNAPSHOT_FOLLOW_UP_LIMIT } from "~/server/generic/derived/repo/snapshot-state";
 import {
   BroadDerivedWrite,
+  resolveDependentTargets,
   resolveInputTargets,
   writtenInputs,
   type DerivedWrite,
@@ -66,41 +67,71 @@ export type DerivedRefreshOutcome = {
 };
 
 /**
- * Refresh the derived values a write can change, for just the records it
- * reaches: each declaration that reads the written table resolves its
- * dependent IDs through the declared match and path, then recomputes those.
- * Declarations run in rebuild order, and a same-entity dependent of a
- * refreshed value refreshes the same records after it.
+ * Refresh the derived values writes can change, for just the records they
+ * reach: each declaration that reads a written table resolves its dependent
+ * IDs through the declared match and path, then recomputes those once.
+ * Declarations run in rebuild order; a dependent of a refreshed value
+ * refreshes the records its `dependsOn` match reaches after it, and a
+ * self-dependency (a parent's subtree rollup) follows every record above.
+ * A table in `broadTables` had a statement too large to list its rows, so
+ * every declaration that reads it sweeps instead.
  */
 export async function refreshDerivedForWrite(
   db: Database,
   computes: DerivedComputes,
-  write: DerivedWrite,
+  writes: readonly DerivedWrite[],
+  broadTables: readonly string[] = [],
 ): Promise<DerivedRefreshOutcome> {
   const outcome: DerivedRefreshOutcome = { refreshed: 0, broad: [] };
+  const declarations = rebuildDeclarations();
+  const byTarget = new Map(declarations.map((entry) => [entry.target, entry]));
   const refreshedIds = new Map<string, readonly string[]>();
-  for (const declaration of rebuildDeclarations()) {
+  for (const declaration of declarations) {
     const ids = new Set<string>();
-    for (const dependency of declaration.dependsOn) {
-      if (dependency.entity !== declaration.entity) continue;
-      const carried = refreshedIds.get(
-        `${dependency.entity}.${dependency.key}`,
-      );
-      for (const id of carried ?? []) ids.add(id);
-    }
+    const dependencies = declaration.dependsOn.map((dependency) => ({
+      ...dependency,
+      source: byTarget.get(`${dependency.entity}.${dependency.key}`),
+    }));
     try {
-      for (const input of writtenInputs(declaration, write)) {
-        for (const id of await resolveInputTargets(
+      for (const { source, match } of dependencies) {
+        const carried = source && refreshedIds.get(source.target);
+        if (!carried || source === declaration) continue;
+        for (const id of await resolveDependentTargets(
           db,
           declaration,
-          input,
-          write,
+          source,
+          match,
+          carried,
           REFRESH_TARGET_LIMIT,
         ))
           ids.add(id);
-        if (ids.size > REFRESH_TARGET_LIMIT)
-          throw new BroadDerivedWrite(declaration.target);
       }
+      for (const write of writes)
+        for (const input of writtenInputs(declaration, write)) {
+          if (broadTables.includes(write.table))
+            throw new BroadDerivedWrite(declaration.target);
+          for (const id of await resolveInputTargets(
+            db,
+            declaration,
+            input,
+            write,
+            REFRESH_TARGET_LIMIT,
+          ))
+            ids.add(id);
+          if (ids.size > REFRESH_TARGET_LIMIT)
+            throw new BroadDerivedWrite(declaration.target);
+        }
+      for (const { source, match } of dependencies)
+        if (source === declaration && match && ids.size)
+          for (const id of await resolveDependentTargets(
+            db,
+            declaration,
+            declaration,
+            match,
+            [...ids],
+            REFRESH_TARGET_LIMIT,
+          ))
+            ids.add(id);
     } catch (error) {
       if (!(error instanceof BroadDerivedWrite)) throw error;
       outcome.broad.push(declaration.target);
@@ -114,7 +145,7 @@ export async function refreshDerivedForWrite(
   }
   if (outcome.broad.length)
     log.info("derived write too broad for a targeted refresh", {
-      table: write.table,
+      tables: writes.map((write) => write.table),
       targets: outcome.broad,
     });
   return outcome;

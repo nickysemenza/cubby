@@ -159,6 +159,49 @@ export class BroadDerivedWrite extends Error {
 }
 
 /**
+ * The live records of `declaration` that read `sourceIds` of `source` through
+ * one `dependsOn` match (dependency-record column → this record's column, `{ id:
+ * "id" }` when omitted). A same-entity match such as `{ parentProjectId: "id" }`
+ * walks to the fixpoint, so every ancestor of a refreshed record follows it.
+ * Throws {@link BroadDerivedWrite} past `limit`.
+ */
+export async function resolveDependentTargets(
+  db: Database,
+  declaration: EntityStoredDerivedDeclaration,
+  source: EntityStoredDerivedDeclaration,
+  match: Readonly<Record<string, string>> | undefined,
+  sourceIds: readonly string[],
+  limit: number,
+): Promise<string[]> {
+  const pairs = Object.entries(match ?? { id: "id" });
+  if (pairs.length !== 1) throw new BroadDerivedWrite(declaration.target);
+  const [sourceColumn, targetColumn] = pairs[0]!;
+  const reach = async (ids: readonly string[]) =>
+    sourceColumn === "id" && targetColumn === "id"
+      ? [...ids]
+      : distinctValues(
+          db,
+          sql`SELECT target.id::text AS value FROM ${sql.identifier(declaration.table)} target
+            JOIN "Entity" identity ON identity.id = target.id AND identity.kind = ${declaration.entity}
+            WHERE ${column("target", targetColumn)} IN (
+              SELECT ${column("dependency", sourceColumn)} FROM ${sql.identifier(source.table)} dependency
+              WHERE dependency.id = ANY(${columnArrayParam(ids)})
+            ) AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
+            LIMIT ${limit + 1}`,
+        );
+  const recursive = source.target === declaration.target;
+  const reached = new Set<string>(recursive ? sourceIds : []);
+  let frontier: readonly string[] = sourceIds;
+  while (frontier.length) {
+    const next = (await reach(frontier)).filter((id) => !reached.has(id));
+    for (const id of next) reached.add(id);
+    if (reached.size > limit) throw new BroadDerivedWrite(declaration.target);
+    frontier = recursive ? next : [];
+  }
+  return [...reached];
+}
+
+/**
  * The live record IDs of `declaration` one input of `write` reaches: the
  * written rows' match column (or JSON key), through each path step, matched
  * against the declaration table. Pre-write values keep a moved or deleted

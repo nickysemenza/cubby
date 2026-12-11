@@ -1,5 +1,6 @@
 import { declaredClassificationPolicies } from "@cubby/schemas/classification-field-policy";
 
+import { derivedCaptureDdl } from "./derived-capture-ddl";
 import { nameMatchDdl } from "./name-match-ddl";
 import { orderIdentityDdl } from "./order-identity-ddl";
 import { productBrandDdl } from "./product-brand-ddl";
@@ -71,5 +72,5 @@ ALTER TABLE "Decision" ADD CONSTRAINT "Decision_retired_link_shape_check" CHECK 
  * this whole script.
  */
 export function renderDerivedDdl(): string {
-  return `${productBrandDdl()}\n\n${classificationConstraintSql()}\n\n${searchPrefixDdl()}\n\n${nameMatchDdl()}\n\n${shipmentIdentityDdl()}\n\n${emailLinkDecisionFenceDdl()}\n\n${orderIdentityDdl()}\n`;
+  return `${productBrandDdl()}\n\n${classificationConstraintSql()}\n\n${searchPrefixDdl()}\n\n${nameMatchDdl()}\n\n${shipmentIdentityDdl()}\n\n${emailLinkDecisionFenceDdl()}\n\n${orderIdentityDdl()}\n\n${derivedCaptureDdl()}\n`;
 }

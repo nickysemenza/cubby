@@ -16,7 +16,6 @@ import {
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
-import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 const SHIPMENT_COLUMNS = [
@@ -162,8 +161,6 @@ export async function updateShipmentWhere(
     }
 
     const now = new Date();
-    const updatedIds: string[] = [];
-    const updatedColumns = new Set<string>();
     for (const row of rows) {
       const subject = `shipment:${row.id}`;
       const rowMap = new Map<string, unknown>(Object.entries(row));
@@ -234,8 +231,6 @@ export async function updateShipmentWhere(
         .update(shipment)
         .set({ ...patch, updatedAt: now })
         .where(eq(shipment.id, row.id));
-      updatedIds.push(row.id);
-      for (const column of Object.keys(changes)) updatedColumns.add(column);
 
       await logAuditEntry(tx, actor, {
         entityKind: "shipment",
@@ -244,14 +239,6 @@ export async function updateShipmentWhere(
         changes,
       });
     }
-
-    // Event summaries and quality read these columns; refresh them after commit.
-    await requestDerivedForWrite(tx, {
-      table: "Shipment",
-      entity: "shipment",
-      ids: updatedIds,
-      columns: [...updatedColumns],
-    });
 
     return q
       .select()

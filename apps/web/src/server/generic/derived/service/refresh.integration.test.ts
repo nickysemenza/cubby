@@ -116,12 +116,14 @@ describe("targeted derived refresh", () => {
     const movedId = first.observations.get("scan-2026-06-03")!;
     await clearSnapshots(ids);
 
-    const created = await refreshDerivedForWrite(ctx.db, derivedComputes, {
-      table: "ShipmentObservation",
-      ids: [movedId],
-      columns: ["event", "shipmentId", "supersededById"],
-      created: true,
-    });
+    const created = await refreshDerivedForWrite(ctx.db, derivedComputes, [
+      {
+        table: "ShipmentObservation",
+        ids: [movedId],
+        columns: ["event", "shipmentId", "supersededById"],
+        created: true,
+      },
+    ]);
     expect(created.refreshed).toBeGreaterThan(0);
     for (const target of SHIPMENT_TARGETS)
       expect(created.broad).not.toContain(target);
@@ -138,12 +140,14 @@ describe("targeted derived refresh", () => {
       .where(eq(shipmentObservation.id, movedId));
     await clearSnapshots(ids);
 
-    const moved = await refreshDerivedForWrite(ctx.db, derivedComputes, {
-      table: "ShipmentObservation",
-      ids: [movedId],
-      columns: ["shipmentId"],
-      previous: { shipmentId: [first.id] },
-    });
+    const moved = await refreshDerivedForWrite(ctx.db, derivedComputes, [
+      {
+        table: "ShipmentObservation",
+        ids: [movedId],
+        columns: ["shipmentId"],
+        previous: { shipmentId: [first.id] },
+      },
+    ]);
     for (const target of SHIPMENT_TARGETS)
       expect(moved.broad).not.toContain(target);
     const after = await summaries(ids);

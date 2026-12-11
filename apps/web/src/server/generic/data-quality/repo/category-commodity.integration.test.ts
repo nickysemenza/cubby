@@ -78,7 +78,7 @@ describe("commodity Product Categories", () => {
     for (const checks of await gaps())
       expect(checks).toContain("product_brand");
 
-    // The category write alone enqueues a targeted derived refresh.
+    // The category write alone wakes the derived drain.
     queue.messages.length = 0;
     await updateProductCategory(
       ctx.db,
@@ -88,7 +88,7 @@ describe("commodity Product Categories", () => {
     );
     expect(
       queue.messages.some(
-        (message) => "kind" in message && message.kind === "derived_refresh",
+        (message) => "kind" in message && message.kind === "derived_drain",
       ),
     ).toBe(true);
     expect(

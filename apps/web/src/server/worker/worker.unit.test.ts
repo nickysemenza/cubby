@@ -492,10 +492,7 @@ describe("Worker event composition", () => {
 
     const refresh = message("refresh-1", {
       version: 4,
-      kind: "derived_refresh",
-      table: "ShipmentObservation",
-      ids: ["00000000-0000-4000-8000-000000000001"],
-      columns: ["event"],
+      kind: "derived_drain",
     });
     await handleQueueInvocation(
       { queue: "cubby-background", messages: [refresh] },
@@ -505,7 +502,7 @@ describe("Worker event composition", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(
       JSON.parse(String(fetch.mock.calls[0]![1]?.body)).messages,
-    ).toMatchObject([{ id: "refresh-1", body: { kind: "derived_refresh" } }]);
+    ).toMatchObject([{ id: "refresh-1", body: { kind: "derived_drain" } }]);
     expect(refresh.ack).toHaveBeenCalledTimes(1);
     expect(refresh.retry).not.toHaveBeenCalled();
   });

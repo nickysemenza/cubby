@@ -1,15 +1,11 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import {
-  searchableEntitySchema,
-  type SearchableEntity,
-} from "@cubby/schemas/search";
+import type { SearchableEntity } from "@cubby/schemas/search";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import {
   entityStoredDerivedDeclarations,
   type EntityStoredDerivedDeclaration,
-  type StoredInput,
 } from "~/server/db/derived-declarations";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -31,19 +27,12 @@ import {
   type DirtySearchRef,
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
-import {
-  inputReadsWrite,
-  matchColumns,
-  type DerivedWrite,
-} from "~/server/generic/derived/repo/write-targets";
+import { withoutDerivedCapture } from "~/server/generic/derived/repo/write-capture";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
-  DERIVED_REFRESH_MAX_IDS,
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
-
-const DERIVED_REFRESH_KEY = "derived.refresh";
 
 const BACKGROUND_STATEMENT_TIMEOUT_MS = 60_000;
 
@@ -386,186 +375,6 @@ export async function requestDerivedCatchUp(
   return scheduled;
 }
 
-type RebuildInputIndex = {
-  /** Capturing rebuild inputs per written table. */
-  inputs: Map<string, StoredInput[]>;
-  /** Non-`id` match columns per table, whose pre-write values matter. */
-  matchColumns: Map<string, Set<string>>;
-};
-let rebuildInputs: RebuildInputIndex | undefined;
-
-function rebuildInputIndex(): RebuildInputIndex {
-  if (rebuildInputs) return rebuildInputs;
-  const index: RebuildInputIndex = {
-    inputs: new Map(),
-    matchColumns: new Map(),
-  };
-  for (const entry of rebuildDeclarations()) {
-    for (const input of entry.inputs) {
-      if (input.capture === false) continue;
-      index.inputs.set(input.table, [
-        ...(index.inputs.get(input.table) ?? []),
-        input,
-      ]);
-      const match = matchColumns(input);
-      if (match && match[0] !== "id" && !input.json && !input.targetWhere) {
-        const columns = index.matchColumns.get(input.table) ?? new Set();
-        columns.add(match[0]);
-        index.matchColumns.set(input.table, columns);
-      }
-    }
-  }
-  rebuildInputs = index;
-  return index;
-}
-
-type RefreshRequestItem = DerivedWrite;
-
-/**
- * A write to a declared rebuild input owes a targeted refresh of the records
- * it reaches, resolved and recomputed off the request after commit. Full
- * snapshot sweeps stay with the daily rebuild and explicit requests.
- */
-async function requestRefreshForWrite(
-  db: Database,
-  write: {
-    table: string;
-    ids: readonly string[];
-    columns: readonly string[];
-    created: boolean;
-    before: readonly WrittenRow[];
-  },
-) {
-  const index = rebuildInputIndex();
-  if (
-    !index.inputs
-      .get(write.table)
-      ?.some((input) => inputReadsWrite(input, write))
-  )
-    return;
-  const previous: Record<string, string[]> = {};
-  for (const column of index.matchColumns.get(write.table) ?? []) {
-    const values = write.before.flatMap((row) => {
-      const value = row[column];
-      return typeof value === "string" || typeof value === "number"
-        ? [String(value)]
-        : [];
-    });
-    if (values.length) previous[column] = [...new Set(values)];
-  }
-  await runAfterCommit<RefreshRequestItem>(db, {
-    key: DERIVED_REFRESH_KEY,
-    items: [
-      {
-        table: write.table,
-        ids: write.ids,
-        columns: write.columns,
-        created: write.created,
-        previous,
-      },
-    ],
-    flush: async (_committedDb, items) => {
-      const byTable = new Map<string, RefreshRequestItem[]>();
-      for (const item of items)
-        byTable.set(item.table, [...(byTable.get(item.table) ?? []), item]);
-      for (const [table, writes] of byTable) {
-        const ids = [...new Set(writes.flatMap((item) => item.ids))];
-        const columns = [...new Set(writes.flatMap((item) => item.columns))];
-        const created = writes.some((item) => item.created);
-        const previousValues: Record<string, string[]> = {};
-        for (const item of writes)
-          for (const [column, values] of Object.entries(item.previous ?? {}))
-            previousValues[column] = [
-              ...new Set([...(previousValues[column] ?? []), ...values]),
-            ].slice(0, DERIVED_REFRESH_MAX_IDS);
-        for (
-          let offset = 0;
-          offset < ids.length;
-          offset += DERIVED_REFRESH_MAX_IDS
-        ) {
-          await enqueueBackgroundJob({
-            version: BACKGROUND_JOB_MESSAGE_VERSION,
-            kind: "derived_refresh",
-            table,
-            ids: ids.slice(offset, offset + DERIVED_REFRESH_MAX_IDS),
-            columns,
-            ...(created ? { created } : {}),
-            ...(Object.keys(previousValues).length
-              ? { previous: previousValues }
-              : {}),
-          });
-        }
-      }
-    },
-  });
-}
-
-const RECIPE_TOTAL_TABLES = new Set([
-  "Recipe",
-  "RecipeSection",
-  "RecipeSectionIngredient",
-]);
-
-type WrittenRow = Readonly<Record<string, unknown>> & { id: unknown };
-
-/**
- * What an ordinary entity writer just wrote, inside its transaction: a write
- * to a declared rebuild input owes a targeted refresh of the records it
- * reaches, and a searchable or recipe-total write owes a catch-up. Both are
- * scheduled after commit and add no statement to the write.
- */
-export async function requestDerivedForWrite(
-  db: Database,
-  write: {
-    table: string;
-    entity: string;
-    ids: readonly string[];
-    columns: readonly string[];
-    created?: boolean;
-    before?: readonly WrittenRow[];
-    after?: readonly WrittenRow[];
-  },
-): Promise<void> {
-  if (!write.ids.length || !(write.created || write.columns.length)) return;
-  const before = new Map(
-    (write.before ?? []).map((row) => [String(row.id), row]),
-  );
-  const after = write.after ?? [];
-  const columns =
-    after.length === write.ids.length && before.size === write.ids.length
-      ? write.columns.filter((column) =>
-          after.some((row) => {
-            const old = before.get(String(row.id));
-            return (
-              !old ||
-              !(column in old) ||
-              !(column in row) ||
-              !Object.is(old[column], row[column])
-            );
-          }),
-        )
-      : write.columns;
-  if (!write.created && !columns.length) return;
-  await requestRefreshForWrite(db, {
-    table: write.table,
-    ids: write.ids,
-    columns,
-    created: !!write.created,
-    before: write.before ?? [],
-  });
-  const searchable = searchableEntitySchema.safeParse(write.entity);
-  if (!searchable.success && !RECIPE_TOTAL_TABLES.has(write.table)) return;
-  await requestDerivedCatchUp(db, {
-    dirtySearchRefs:
-      searchable.success && !write.created && write.ids.length <= 20
-        ? write.ids.map((entityId) => ({
-            entityKind: searchable.data,
-            entityId,
-          }))
-        : undefined,
-  });
-}
-
 async function enqueueRebuild(
   db: Database,
   options: { force?: boolean; runId?: string },
@@ -658,10 +467,15 @@ export async function enumerateUnindexedSearchEntities(
   return rows.map((row) => row.id);
 }
 
-/** Isolate failed publication and its queued effects in the page's savepoint. */
+/**
+ * Isolate failed publication and its queued effects in the page's savepoint,
+ * with the publisher's own writes left uncaptured.
+ */
 export function publishSnapshotPage<T>(
   db: Database,
   publish: (tx: Database) => Promise<T>,
 ): Promise<T> {
-  return repositoryTransactionDatabase(db, publish);
+  return repositoryTransactionDatabase(db, (tx) =>
+    withoutDerivedCapture(tx, () => publish(tx)),
+  );
 }

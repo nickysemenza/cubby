@@ -77,7 +77,14 @@ const storedEntry = z.object({
       })
       .optional(),
     dependsOn: z
-      .array(z.object({ entity: entitySchema, key: z.string() }))
+      .array(
+        z.object({
+          entity: entitySchema,
+          key: z.string(),
+          /** Dependency-record column → this record's column; omitted means `{ id: "id" }`. */
+          match: z.record(z.string(), z.string()).optional(),
+        }),
+      )
       .optional(),
   }),
 });

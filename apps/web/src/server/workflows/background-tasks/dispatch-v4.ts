@@ -48,11 +48,9 @@ import { executeDrainStatementHistoryPage } from "~/server/domains/transaction-i
 import { withWorkContext } from "~/server/errors/work-errors";
 import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
+import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
-import {
-  refreshDerivedForWrite,
-  sweepDerivedTargetPage,
-} from "~/server/generic/derived/service/refresh";
+import { sweepDerivedTargetPage } from "~/server/generic/derived/service/refresh";
 import { syncEmbeddings } from "~/server/generic/embedding/service/embedding-sync";
 import { syncPhotoEmbeddings } from "~/server/generic/embedding/service/photo-embedding-sync";
 import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
@@ -89,6 +87,12 @@ const SWEEP_SLOT_HOLDER_ID = "singleton";
 /** A sweep chain's pages share one token, so each page renews the chain's lease. */
 const SWEEP_SLOT_LEASE_TOKEN = "sweep-chain";
 const SWEEP_SLOT_LEASE_MS = 60_000;
+/** Recipe writes whose totals the catch-up recomputes. */
+const RECIPE_TOTAL_TABLES = new Set([
+  "Recipe",
+  "RecipeSection",
+  "RecipeSectionIngredient",
+]);
 
 type SingletonSweepPool =
   | "derived_snapshot"
@@ -468,11 +472,13 @@ async function runScheduledJob(
           singletonSweep("derived_snapshot"),
         );
         // Also kick off catch-up as a daily backstop for stale Recipe.totals,
-        // MealRecipe.decisionTotals, and unindexed SearchDocuments.
+        // MealRecipe.decisionTotals, and unindexed SearchDocuments, and a
+        // drain for captured writes whose commit-time wake was lost.
         await enqueueBackgroundJob({
           version: 4,
           kind: "derived_catch_up",
         });
+        await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
         break;
       default: {
         const unreachable: never = jobKey;
@@ -550,32 +556,30 @@ async function runBackgroundJobV4(
         singletonSweep("derived_snapshot"),
       );
       return;
-    case "derived_refresh": {
-      const outcome = await timedPage("derived.refresh", () =>
-        refreshDerivedForWrite(db, derivedComputes, {
-          table: message.table,
-          ids: message.ids,
-          columns: message.columns,
-          created: message.created,
-          previous: message.previous,
+    case "derived_drain": {
+      const outcome = await timedPage("derived.drain", () =>
+        drainDerivedWrites(db, derivedComputes, {
+          afterRefresh: async (writes) => {
+            // A substitute ingredient sits outside its recipe's inputs, so
+            // its change reaches planned decision totals only through this
+            // match; recipe totals and decision totals drain in catch-up.
+            let stale = 0;
+            for (const write of writes)
+              stale += await markMealRecipeDecisionTotalsStaleForWrite(
+                db,
+                write,
+              );
+            if (
+              stale > 0 ||
+              writes.some((write) => RECIPE_TOTAL_TABLES.has(write.table))
+            )
+              await requestDerivedCatchUp(db);
+          },
         }),
       );
-      for (const target of outcome.broad)
-        await enqueueBackgroundJob({
-          version: 4,
-          kind: "derived_target_sweep",
-          target,
-        });
-      // A substitute ingredient sits outside its recipe's inputs, so its
-      // change reaches planned decision totals only through this match.
-      if (
-        (await markMealRecipeDecisionTotalsStaleForWrite(db, {
-          table: message.table,
-          ids: message.ids,
-          previous: message.previous,
-        })) > 0
-      )
-        await requestDerivedCatchUp(db);
+      if (outcome.more)
+        await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
+      if (outcome.failure) throw outcome.failure;
       return;
     }
     case "derived_target_sweep": {
