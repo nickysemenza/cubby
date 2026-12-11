@@ -23,6 +23,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   entityAttachment,
+  entityExternalId,
   expense,
   externalSource,
   financialTransactionAllocation,
@@ -1348,11 +1349,14 @@ describe("vendor repository — mergeVendors", () => {
     ]);
   });
 
-  // Failure mode: repointing two issuers onto one survivor gives it two
-  // namespaces for one catalog, which once failed every identity scan.
-  it("refuses to merge two Vendors that each issue Product identifiers", async () => {
+  // Failure mode: repointing two populated issuers onto one survivor gives it
+  // two namespaces for one catalog, which once failed every identity scan.
+  it("refuses to merge two Vendors when the losing issuer still holds live Product identifiers", async () => {
     const keeper = await findOrCreateVendor(ctx.db, "Synthetic issuer keeper");
     const loser = await findOrCreateVendor(ctx.db, "Synthetic issuer loser");
+    const prod = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic issuer product",
+    });
     await getDb(ctx.db)
       .insert(externalSource)
       .values([
@@ -1369,6 +1373,14 @@ describe("vendor repository — mergeVendors", () => {
           issuer: true,
         },
       ]);
+    await getDb(ctx.db).insert(entityExternalId).values({
+      entityKind: "product",
+      entityId: prod.id,
+      source: "synthetic-loser-catalog",
+      kind: "retailer_sku",
+      externalId: "SYN-SKU-1",
+      isPrimary: true,
+    });
     const loserCode = await vendorCode(loser);
     await expect(
       mergeVendors(
@@ -1377,5 +1389,50 @@ describe("vendor repository — mergeVendors", () => {
         ctx.actor,
       ),
     ).rejects.toThrow(`${loserCode}: synthetic-loser-catalog`);
+  });
+
+  it("clears an empty losing issuer source automatically during Vendor merge", async () => {
+    const keeper = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic empty-issuer keeper",
+    );
+    const loser = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic empty-issuer loser",
+    );
+    await getDb(ctx.db)
+      .insert(externalSource)
+      .values([
+        {
+          slug: "synthetic-keeper-active",
+          label: "Keeper Active",
+          vendorId: keeper,
+          issuer: true,
+        },
+        {
+          slug: "synthetic-loser-empty",
+          label: "Loser Empty",
+          vendorId: loser,
+          issuer: true,
+        },
+      ]);
+    await mergeVendors(
+      ctx.db,
+      { keepId: await vendorCode(keeper), mergeIds: [await vendorCode(loser)] },
+      ctx.actor,
+    );
+    const sources = await getDb(ctx.db)
+      .select({
+        slug: externalSource.slug,
+        vendorId: externalSource.vendorId,
+        issuer: externalSource.issuer,
+      })
+      .from(externalSource)
+      .where(eq(externalSource.vendorId, keeper))
+      .orderBy(externalSource.slug);
+    expect(sources).toEqual([
+      { slug: "synthetic-keeper-active", vendorId: keeper, issuer: true },
+      { slug: "synthetic-loser-empty", vendorId: keeper, issuer: false },
+    ]);
   });
 });

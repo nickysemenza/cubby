@@ -319,14 +319,20 @@ export async function assertProductIdentifierIssuerSources(
 }
 
 /** A Vendor merge repoints every source; two issuers would leave the survivor
- * with two namespaces for one catalog, so the member reconciles them first. */
+ * with two namespaces for one catalog, so the member reconciles live Product
+ * identifiers first. Any losing issuer with zero live Product identifiers is
+ * cleared automatically during the merge. */
 export async function repointVendorIdentifierSources(
   tx: DrizzleTransaction,
   input: { keepId: VendorId; loserIds: readonly VendorId[] },
 ) {
   const database = unwrapDb(tx);
   const issuers = await database
-    .select({ slug: externalSource.slug, vendor: vendor.shortcode })
+    .select({
+      slug: externalSource.slug,
+      vendorId: externalSource.vendorId,
+      vendor: vendor.shortcode,
+    })
     .from(externalSource)
     .innerJoin(vendor, eq(vendor.id, externalSource.vendorId))
     .where(
@@ -336,16 +342,49 @@ export async function repointVendorIdentifierSources(
       ),
     )
     .orderBy(externalSource.slug);
-  if (issuers.length > 1)
-    throw createBlockedError(
-      "ENTITY_DELETE_BLOCKED",
-      `Cannot merge vendor: each Vendor issues Product identifiers under its own source (${issuers
-        .map((row) => `${row.vendor}: ${row.slug}`)
-        .join(
-          ", ",
-        )}). Move one Vendor's Product identifiers to the other issuer and clear its issuer flag before merging.`,
-      [],
+  if (issuers.length > 1) {
+    const loserIssuerSlugs = issuers
+      .filter((row) => row.vendorId !== input.keepId)
+      .map((row) => row.slug);
+    const populatedSlugs = new Set(
+      loserIssuerSlugs.length
+        ? (
+            await database
+              .selectDistinct({ source: entityExternalId.source })
+              .from(entityExternalId)
+              .where(
+                and(
+                  inArray(entityExternalId.source, loserIssuerSlugs),
+                  eq(entityExternalId.entityKind, "product"),
+                  notDeleted(entityExternalId),
+                ),
+              )
+          ).map((row) => row.source)
+        : [],
     );
+    const clearableLoserSlugs = loserIssuerSlugs.filter(
+      (slug) => !populatedSlugs.has(slug),
+    );
+    const clearableSet = new Set(clearableLoserSlugs);
+    const remainingIssuers = issuers.filter(
+      (row) => !clearableSet.has(row.slug),
+    );
+    if (remainingIssuers.length > 1)
+      throw createBlockedError(
+        "ENTITY_DELETE_BLOCKED",
+        `Cannot merge vendor: each Vendor issues Product identifiers under its own source (${remainingIssuers
+          .map((row) => `${row.vendor}: ${row.slug}`)
+          .join(
+            ", ",
+          )}). Move the losing Vendor's Product identifiers to the surviving issuer before merging.`,
+        [],
+      );
+    if (clearableLoserSlugs.length)
+      await database
+        .update(externalSource)
+        .set({ issuer: false })
+        .where(inArray(externalSource.slug, clearableLoserSlugs));
+  }
   if (input.loserIds.length)
     await database
       .update(externalSource)
