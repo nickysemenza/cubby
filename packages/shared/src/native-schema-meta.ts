@@ -12,6 +12,8 @@ export interface NativeSchemaMeta {
   readonly nativeRecord?: true;
   /** Keep this declaration as a distinct nominal Swift type instead of deduplicating into a typealias. */
   readonly swiftNominal?: true;
+  /** Keep this input schema `Codable` + `Hashable` in Swift (e.g. persisted in a local outbox or checkpoint). */
+  readonly nativeCodable?: true;
 }
 
 export const nativeSchemaRegistry = z.registry<NativeSchemaMeta>();

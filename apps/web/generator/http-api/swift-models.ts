@@ -220,8 +220,28 @@ export function renderSwiftModels(
   pinnedNames: ReadonlySet<string> = new Set(),
 ): SwiftModels {
   const declarations = new Map<string, string>();
+  const encodeOnlyDeclarations = new Map<string, string>();
+  const codablePinned = new Set<string>();
   const declarationSchemas = new Map<string, string>();
   const nominalPinned = new Set<string>(pinnedNames);
+  const singleConstScalar = (
+    schema: Schema,
+  ): { swiftType: string; swiftLiteral: string } | undefined => {
+    const value =
+      schema.const !== undefined
+        ? schema.const
+        : schema.enum?.length === 1
+          ? schema.enum[0]
+          : undefined;
+    if (value === undefined || value === null) return undefined;
+    if (typeof value === "string")
+      return { swiftType: "String", swiftLiteral: literal(value) };
+    if (typeof value === "number")
+      return { swiftType: "Double", swiftLiteral: JSON.stringify(value) };
+    if (typeof value === "boolean")
+      return { swiftType: "Bool", swiftLiteral: JSON.stringify(value) };
+    return undefined;
+  };
   const lookupRef = (ref: string): Schema | boolean | undefined => {
     const [key, pointer] = ref.replace(/^native:\/\//u, "").split("#");
     let target: Schema | boolean | undefined = contract.models[key!];
@@ -380,6 +400,7 @@ export function renderSwiftModels(
       references.set(ref, name);
       depend(name);
       if (schema["x-swift-nominal"] === true) nominalPinned.add(name);
+      if (schema["x-native-codable"] === true) codablePinned.add(name);
       const result = emit(schema, name);
       if (result !== name) {
         references.set(ref, result);
@@ -536,10 +557,10 @@ export function renderSwiftModels(
     const encodeFixed = fixed.map(
       ({ key }) => `        try container.encode(self.${identifier(key)})`,
     );
-    declarations.set(
-      name,
-      `public struct ${name}: Codable, Hashable, Sendable {\n${fields.map(({ key, type }) => `    public var ${identifier(key)}: ${type}`).join("\n")}\n    public init(${fields.map(({ key, type }) => `${identifier(key)}: ${type}`).join(", ")}) {\n${fields.map(({ key }) => `        self.${identifier(key)} = ${identifier(key)}`).join("\n")}\n    }\n    public init(from decoder: any Decoder) throws {\n        var container = try decoder.unkeyedContainer()\n${decodeFixed.join("\n")}\n${rest === undefined ? `        guard container.isAtEnd else { throw DecodingError.dataCorrupted(.init(codingPath: container.codingPath, debugDescription: ${literal(`Expected exactly ${fixed.length} tuple elements`)})) }\n` : `        var values: [${rest}] = []\n        while !container.isAtEnd { values.append(try container.decode(${rest}.self)) }\n        self.rest = values\n`}    }\n    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.unkeyedContainer()\n${encodeFixed.join("\n")}\n${rest === undefined ? "" : "        for value in self.rest { try container.encode(value) }\n"}    }\n}`,
-    );
+    const tupleBody = (codable: boolean) =>
+      `public struct ${name}: ${codable ? "Codable, Hashable" : "Encodable, Equatable"}, Sendable {\n${fields.map(({ key, type }) => `    public var ${identifier(key)}: ${type}`).join("\n")}\n    public init(${fields.map(({ key, type }) => `${identifier(key)}: ${type}`).join(", ")}) {\n${fields.map(({ key }) => `        self.${identifier(key)} = ${identifier(key)}`).join("\n")}\n    }\n${codable ? `    public init(from decoder: any Decoder) throws {\n        var container = try decoder.unkeyedContainer()\n${decodeFixed.join("\n")}\n${rest === undefined ? `        guard container.isAtEnd else { throw DecodingError.dataCorrupted(.init(codingPath: container.codingPath, debugDescription: ${literal(`Expected exactly ${fixed.length} tuple elements`)})) }\n` : `        var values: [${rest}] = []\n        while !container.isAtEnd { values.append(try container.decode(${rest}.self)) }\n        self.rest = values\n`}    }\n` : ""}    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.unkeyedContainer()\n${encodeFixed.join("\n")}\n${rest === undefined ? "" : "        for value in self.rest { try container.encode(value) }\n"}    }\n}`;
+    declarations.set(name, tupleBody(true));
+    encodeOnlyDeclarations.set(name, tupleBody(false));
     return name;
   };
   // Editors interpret the shared field envelope dynamically. Keep the entire
@@ -563,6 +584,8 @@ export function renderSwiftModels(
     if (schema.$ref) return refType(schema.$ref);
     if (isFieldEnvelope(schema)) return "JSONValue";
     if (schema.const === null || schema.type === "null") return "JSONNull";
+    const singleConst = singleConstScalar(schema);
+    if (singleConst !== undefined) return singleConst.swiftType;
     if (schema.enum || schema.const !== undefined) return undefined;
     if (schema.type === "string")
       return schema.format === "date-time" ? "Date" : "String";
@@ -588,6 +611,7 @@ export function renderSwiftModels(
     if (isJSONValue(raw)) return "JSONValue";
     const { schema, nullable } = withoutNull(raw);
     if (nullable) return `${emit(schema, `${name}Value`)}?`;
+    if (schema["x-native-codable"] === true) codablePinned.add(name);
     if (typeof schema["x-swift-type"] === "string")
       return schema["x-swift-type"];
     if (schema.$ref) return refType(schema.$ref);
@@ -614,6 +638,8 @@ export function renderSwiftModels(
         return emit({ enum: values }, name);
       }
     }
+    const singleConst = singleConstScalar(schema);
+    if (singleConst !== undefined) return singleConst.swiftType;
     if (schema.enum || schema.const !== undefined)
       return emitEnum(schema, name);
     if (schema.type === "string")
@@ -711,6 +737,10 @@ export function renderSwiftModels(
         name,
         `public indirect enum ${name}: Codable, Hashable, Sendable {\n${types.map((type, index) => `    case ${identifier(cases[index]!)}(${type})`).join("\n")}\n    case unrecognized(JSONValue)\n    public init(from decoder: any Decoder) throws {\n${discriminated ? `        let raw = try JSONValue(from: decoder)\n        switch raw[${literal(discriminator)}] {\n${types.map((type, index) => `        case ${values[index]!.map(pattern).join(", ")}: self = .${identifier(cases[index]!)}(try decoder.singleValueContainer().decode(${type}.self))`).join("\n")}\n        default: self = .unrecognized(raw)\n        }` : `        let raw = try JSONValue(from: decoder)\n        let matches = [${variants.map((variant) => `${matcher.reference(variant)}(raw)`).join(", ")}]\n        guard matches.filter({ $0 }).count == 1 else { self = .unrecognized(raw); return }\n${types.map((type, index) => `        if matches[${index}] { self = .${identifier(cases[index]!)}(try decoder.singleValueContainer().decode(${type}.self)); return }`).join("\n")}\n        self = .unrecognized(raw)`}\n    }\n    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.singleValueContainer()\n        switch self {\n${types.map((_, index) => `        case .${identifier(cases[index]!)}(let value): try container.encode(value)`).join("\n")}\n        case .unrecognized(let value): try container.encode(value)\n        }\n    }\n}`,
       );
+      encodeOnlyDeclarations.set(
+        name,
+        `public indirect enum ${name}: Encodable, Equatable, Sendable {\n${types.map((type, index) => `    case ${identifier(cases[index]!)}(${type})`).join("\n")}\n    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.singleValueContainer()\n        switch self {\n${types.map((_, index) => `        case .${identifier(cases[index]!)}(let value): try container.encode(value)`).join("\n")}\n        }\n    }\n}`,
+      );
       return name;
     }
     if (schema.allOf)
@@ -739,6 +769,10 @@ export function renderSwiftModels(
           optional && allowsNull
             ? `NativeField<${wireType}>`
             : `${wireType}${optional ? "?" : ""}`;
+        const constDefault =
+          !optional && !nullable
+            ? singleConstScalar(resolve(concrete))?.swiftLiteral
+            : undefined;
         return {
           key,
           value,
@@ -746,22 +780,59 @@ export function renderSwiftModels(
           type,
           optional,
           allowsNull,
+          constDefault,
           // A named alias may hide the same stored-value cycle as a direct self reference.
           recursive: value === name || resolve(concrete) === schema,
         };
       });
-      declarations.set(
-        name,
-        `public struct ${name}: Codable, Hashable, Sendable {\n${fields.map(({ key, type, recursive }) => `    ${recursive ? "@NativeIndirect " : ""}public var ${identifier(key)}: ${type}`).join("\n")}\n    public init(${fields.map(({ key, type, optional, allowsNull }) => `${identifier(key)}: ${type}${optional ? (allowsNull ? " = .absent" : " = nil") : ""}`).join(", ")}) {\n${fields.map(({ key, recursive }) => `        self.${identifier(recursive ? `_${key}` : key)} = ${recursive ? `.init(wrappedValue: ${identifier(key)})` : identifier(key)}`).join("\n")}\n    }\n    public init(from decoder: any Decoder) throws {\n        let container = try decoder.container(keyedBy: WireKey.self)\n${fields
-          .map(({ key, wireType, optional, allowsNull, recursive }) => {
-            const decode = `try container.decode(${wireType}.self, forKey: ${literal(key)})`;
-            const expression = `${optional ? `container.contains(${literal(key)}) ? ${allowsNull ? `.value(${decode})` : decode} : ${allowsNull ? ".absent" : "nil"}` : decode}`;
-            return `        self.${identifier(recursive ? `_${key}` : key)} = ${recursive ? `.init(wrappedValue: ${expression})` : expression}`;
-          })
-          .join(
-            "\n",
-          )}\n    }\n    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.container(keyedBy: WireKey.self)\n${fields.map(({ key, optional, allowsNull }) => (optional ? (allowsNull ? `        if case .value(let value) = self.${identifier(key)} { try container.encode(value, forKey: ${literal(key)}) }` : `        if let value = self.${identifier(key)} { try container.encode(value, forKey: ${literal(key)}) }`) : `        try container.encode(self.${identifier(key)}, forKey: ${literal(key)})`)).join("\n")}\n    }\n}`,
-      );
+      const initParams = fields
+        .map(({ key, type, optional, allowsNull, constDefault }) => {
+          const fallback = optional
+            ? allowsNull
+              ? " = .absent"
+              : " = nil"
+            : constDefault !== undefined
+              ? ` = ${constDefault}`
+              : "";
+          return `${identifier(key)}: ${type}${fallback}`;
+        })
+        .join(", ");
+      const props = fields
+        .map(
+          ({ key, type, recursive }) =>
+            `    ${recursive ? "@NativeIndirect " : ""}public var ${identifier(key)}: ${type}`,
+        )
+        .join("\n");
+      const initAssign = fields
+        .map(
+          ({ key, recursive }) =>
+            `        self.${identifier(recursive ? `_${key}` : key)} = ${recursive ? `.init(wrappedValue: ${identifier(key)})` : identifier(key)}`,
+        )
+        .join("\n");
+      const decodeLines = fields
+        .map(({ key, wireType, optional, allowsNull, recursive }) => {
+          const target = `self.${identifier(recursive ? `_${key}` : key)}`;
+          const expr = optional
+            ? allowsNull
+              ? `try container.decodeField(${wireType}.self, forKey: ${literal(key)})`
+              : `try container.decodeOptional(${wireType}.self, forKey: ${literal(key)})`
+            : `try container.decode(${wireType}.self, forKey: ${literal(key)})`;
+          return `        ${target} = ${recursive ? `.init(wrappedValue: ${expr})` : expr}`;
+        })
+        .join("\n");
+      const encodeLines = fields
+        .map(({ key, optional, allowsNull }) =>
+          optional
+            ? allowsNull
+              ? `        try container.encodeField(self.${identifier(key)}, forKey: ${literal(key)})`
+              : `        try container.encodeOptional(self.${identifier(key)}, forKey: ${literal(key)})`
+            : `        try container.encode(self.${identifier(key)}, forKey: ${literal(key)})`,
+        )
+        .join("\n");
+      const renderStruct = (codable: boolean) =>
+        `public struct ${name}: ${codable ? "Codable, Hashable" : "Encodable, Equatable"}, Sendable {\n${props}\n    public init(${initParams}) {\n${initAssign}\n    }\n${codable ? `    public init(from decoder: any Decoder) throws {\n        let container = try decoder.container(keyedBy: WireKey.self)\n${decodeLines}\n    }\n` : ""}    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.container(keyedBy: WireKey.self)\n${encodeLines}\n    }\n}`;
+      declarations.set(name, renderStruct(true));
+      encodeOnlyDeclarations.set(name, renderStruct(false));
       return name;
     }
     if (
@@ -778,6 +849,7 @@ export function renderSwiftModels(
           "createOnly",
           "notice",
           "x-swift-nominal",
+          "x-native-codable",
         ].includes(key),
       )
     )
@@ -796,6 +868,50 @@ export function renderSwiftModels(
     dependencies,
     nominalPinned,
   );
+  // Strictly input-only declarations never decode from the wire, so drop
+  // Decodable synthesis, `.unrecognized`, and input-only `NativeWireShapes`.
+  const reachDeclarations = (roots: Iterable<string>) => {
+    const visited = new Set<string>();
+    const visit = (name: string) => {
+      if (visited.has(name)) return;
+      visited.add(name);
+      for (const child of dependencies.get(name) ?? []) visit(child);
+      const source = declarations.get(name);
+      if (source === undefined) return;
+      for (const [token] of source.matchAll(SWIFT_TOKEN)) {
+        if (
+          !token.startsWith('"') &&
+          !token.startsWith("`") &&
+          declarations.has(token)
+        )
+          visit(token);
+      }
+    };
+    for (const root of roots) {
+      for (const [token] of root.matchAll(/[A-Za-z_][A-Za-z0-9_]*/gu)) {
+        if (declarations.has(token)) visit(token);
+      }
+    }
+    return visited;
+  };
+  const inputRoots = contract.operations
+    .map((operation) => operation.body)
+    .filter((key): key is string => Boolean(key))
+    .map((key) => refType(`native://${key}`));
+  const outputRoots = [
+    ...contract.operations
+      .map((operation) => operation.output)
+      .filter((key): key is string => Boolean(key)),
+    ...contract.records,
+  ].map((key) => refType(`native://${key}`));
+  outputRoots.push(...codablePinned);
+  const inputReach = reachDeclarations(inputRoots);
+  const outputReach = reachDeclarations(outputRoots);
+  for (const name of inputReach) {
+    if (outputReach.has(name) || canonical.has(name)) continue;
+    const encodeOnly = encodeOnlyDeclarations.get(name);
+    if (encodeOnly !== undefined) declarations.set(name, encodeOnly);
+  }
   const domains = new Map<string, Set<string>>();
   const mark = (name: string, domain: string) => {
     const used = domains.get(name) ?? new Set<string>();

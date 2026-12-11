@@ -134,7 +134,6 @@ extension MeasureEstimate {
         case .complete(let lower, let upper, let cov):
             self = .complete(
                 .init(
-                    status: .complete,
                     lower: lower,
                     upper: upper,
                     coverage: .init(
@@ -144,7 +143,6 @@ extension MeasureEstimate {
         case .partial(let lower, let upper, let cov):
             self = .partial(
                 .init(
-                    status: .partial,
                     lower: lower,
                     upper: upper,
                     coverage: .init(
@@ -161,7 +159,6 @@ extension MeasureEstimate {
                 }
             self = .unavailable(
                 .init(
-                    status: .unavailable,
                     reason: mappedReason,
                     coverage: cov.map {
                         .init(
@@ -172,7 +169,6 @@ extension MeasureEstimate {
         case .pending(let reason):
             self = .pending(
                 .init(
-                    status: .pending,
                     reason: reason == .totalsStale ? .totalsStale : .totalsMissing))
         }
     }

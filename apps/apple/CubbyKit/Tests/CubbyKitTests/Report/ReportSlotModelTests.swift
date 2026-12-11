@@ -11,18 +11,18 @@ private final class FakeReports: ReportServing {
     struct Calls {
         var reads: [String] = []
         var controls: [JSONValue] = []
-        var findings: [ReviewImportEvidenceInput] = []
-        var reparses: [RecipeReparseLineInput] = []
-        var flows: [RecipeFlowGenerateInput] = []
+        var findings: [JSONValue] = []
+        var reparses: [JSONValue] = []
+        var flows: [JSONValue] = []
         var reprocessed: [CookbookReprocessChunkInput] = []
         var imported: [CookbookImportChunkInput] = []
-        var added: [MealAddRecipeInput] = []
-        var scaled: [MealUpdateRecipeInput] = []
-        var removed: [MealRecipeIdInput] = []
-        var prepared: [SaveMealRecipePreparationInput] = []
-        var reclassified: [ReclassifyEmailsInput] = []
-        var corrections: [CorrectEmailRelevanceInput] = []
-        var stepRetries: [RunRetryStepInput] = []
+        var added: [JSONValue] = []
+        var scaled: [JSONValue] = []
+        var removed: [JSONValue] = []
+        var prepared: [JSONValue] = []
+        var reclassified: [JSONValue] = []
+        var corrections: [JSONValue] = []
+        var stepRetries: [JSONValue] = []
     }
     let calls = Mutex(Calls())
     /// The import call (1-based) that reports a failure; 0 means none do.
@@ -59,27 +59,43 @@ private final class FakeReports: ReportServing {
         return slots.map { ($0, page) }
     }
     func executeCommand(operation: String, body: JSONValue) async throws -> JSONValue {
-        // The fake records typed inputs so existing confirmation, failure and operand regressions
-        // remain meaningful after the production dispatch moves into generated operations.
         switch operation {
         case "run.control":
             if let output = controlOutput.withLock({ $0 }) { return output }
             let successor = try await controlRun(body)
             return successor.map { ["successor": ["publicId": .string($0)]] } ?? [:]
-        case "run.retryStep": try await retryRunStep(body.decoded())
+        case "run.retryStep":
+            calls.withLock { $0.stepRetries.append(body) }
         case "purchaseImport.reviewImportEvidence":
-            let applied = try await reviewImportEvidence(body.decoded())
+            calls.withLock { $0.findings.append(body) }
+            let applied = body["action"]?.stringValue == "apply"
             return ["status": .string(applied ? "applied" : "dismissed")]
-        case "recipe.reparseLine": return try JSONValue(encoding: await reparseLine(body.decoded()))
-        case "recipe.generateFlow": try await generateFlow(body.decoded())
-        case "meal.addRecipe": try await addMealRecipe(body.decoded())
-        case "meal.updateRecipe": try await updateMealRecipe(body.decoded())
-        case "meal.removeRecipe": try await removeMealRecipe(body.decoded())
-        case "meal.savePreparation": try await saveMealPreparation(body.decoded())
+        case "recipe.reparseLine":
+            calls.withLock { $0.reparses.append(body) }
+            let recipeID = body["recipeId"]?.stringValue ?? ""
+            return ["recipeId": .string(recipeID), "status": "updated", "changed": ["amount", "name"]]
+        case "recipe.generateFlow":
+            calls.withLock { $0.flows.append(body) }
+        case "meal.addRecipe":
+            calls.withLock { $0.added.append(body) }
+        case "meal.updateRecipe":
+            calls.withLock { $0.scaled.append(body) }
+        case "meal.removeRecipe":
+            calls.withLock { $0.removed.append(body) }
+        case "meal.savePreparation":
+            calls.withLock { $0.prepared.append(body) }
         case "purchaseImport.correctEmailRelevance":
-            return try JSONValue(encoding: await correctEmailRelevance(body.decoded()))
+            calls.withLock { $0.corrections.append(body) }
+            return [
+                "id": body["id"] ?? .null,
+                "checksum": .string(String(repeating: "c", count: 64)),
+                "classification": body["classification"] ?? .null,
+                "originalAvailable": true,
+            ]
         case "purchaseImport.emailReclassify":
-            return try JSONValue(encoding: await reclassifyEmails(body.decoded()))
+            calls.withLock { $0.reclassified.append(body) }
+            let count = body["ids"]?.arrayValue?.count ?? 0
+            return ["runIds": .array((0..<count).map { .string("RUN-\($0 + 2)K7M") })]
         default: throw ReportActionError.unavailable(operation)
         }
         return [:]
@@ -88,21 +104,6 @@ private final class FakeReports: ReportServing {
         calls.withLock { $0.controls.append(input) }
         if controlFails.withLock({ $0 }) { throw URLError(.badServerResponse) }
         return nil
-    }
-    func retryRunStep(_ input: RunRetryStepInput) async throws {
-        calls.withLock { $0.stepRetries.append(input) }
-    }
-    func reviewImportEvidence(_ input: ReviewImportEvidenceInput) async throws -> Bool {
-        calls.withLock { $0.findings.append(input) }
-        return input.action == .apply
-    }
-    func reparseLine(_ input: RecipeReparseLineInput) async throws -> RecipeReparseLineOutput {
-        calls.withLock { $0.reparses.append(input) }
-        return try decode(
-            #"{"recipeId": "\#(input.recipeId)", "status": "updated", "changed": ["amount", "name"]}"#)
-    }
-    func generateFlow(_ input: RecipeFlowGenerateInput) async throws {
-        calls.withLock { $0.flows.append(input) }
     }
     func reprocessCookbook(_ input: CookbookReprocessChunkInput) async throws -> CookbookChunkResult {
         calls.withLock { $0.reprocessed.append(input) }
@@ -118,33 +119,7 @@ private final class FakeReports: ReportServing {
             done: failing ? 0 : input.recipeIds.count,
             failureText: failing ? "1 failed: 001.0003: boom" : nil, next: nil)
     }
-    func addMealRecipe(_ input: MealAddRecipeInput) async throws {
-        calls.withLock { $0.added.append(input) }
-    }
-    func updateMealRecipe(_ input: MealUpdateRecipeInput) async throws {
-        calls.withLock { $0.scaled.append(input) }
-    }
-    func removeMealRecipe(_ input: MealRecipeIdInput) async throws {
-        calls.withLock { $0.removed.append(input) }
-    }
-    func saveMealPreparation(_ input: SaveMealRecipePreparationInput) async throws {
-        calls.withLock { $0.prepared.append(input) }
-    }
     func commitPrepared(_ input: RunCommitPreparedInput) async throws {}
-    /// Submission returns references; outcomes are read from the Run afterward.
-    func reclassifyEmails(_ input: ReclassifyEmailsInput) async throws -> ReclassifyEmailsOut {
-        calls.withLock { $0.reclassified.append(input) }
-        let runs = input.ids.indices.map { #""RUN-\#($0 + 2)K7M""# }
-        return try decode(#"{"runIds": [\#(runs.joined(separator: ","))]}"#)
-    }
-    func correctEmailRelevance(_ input: CorrectEmailRelevanceInput) async throws
-        -> CorrectEmailRelevanceOut
-    {
-        calls.withLock { $0.corrections.append(input) }
-        return try decode(
-            #"{"id": "\#(input.id)", "checksum": "\#(String(repeating: "c", count: 64))", "classification": "\#(input.classification.rawValue)", "originalAvailable": true}"#
-        )
-    }
 }
 
 private func decode<T: Decodable>(_ json: String) throws -> T {
@@ -293,8 +268,8 @@ struct ReportSlotModelTests {
 
         #expect(await model.run(action, confirmed: true) != nil)
         let sent = try #require(service.calls.withLock { $0.reparses.first })
-        #expect(sent.recipeId == "RCP-4K7M")
-        #expect(sent.lineId == "8f0d4c2a-6b1e-4c7a-9a52-0d3f1e5b7c91")
+        #expect(sent["recipeId"]?.stringValue == "RCP-4K7M")
+        #expect(sent["lineId"]?.stringValue == "8f0d4c2a-6b1e-4c7a-9a52-0d3f1e5b7c91")
         // The report is read again so the drifted badge and its command disappear.
         #expect(service.calls.withLock { $0.reads.count } == 1)
     }
@@ -310,9 +285,9 @@ struct ReportSlotModelTests {
 
         #expect(await model.run(action, confirmed: true) != nil)
         let sent = try #require(service.calls.withLock { $0.flows.first })
-        #expect(sent.id == "RCP-4K7M")
-        #expect(sent.force == false)
-        #expect(sent.guidance == .absent)
+        #expect(sent["id"]?.stringValue == "RCP-4K7M")
+        #expect(sent["force"]?.boolValue == false)
+        #expect(sent["guidance"] == nil)
     }
 
     @Test("A scale the person types goes out with the server's ids; an empty or too-small one sends nothing")
@@ -334,8 +309,8 @@ struct ReportSlotModelTests {
         form.setNumber("scale", 3)
         #expect(await model.run(command, confirmed: false, form: form) != nil)
         let sent = try #require(service.calls.withLock { $0.scaled.first })
-        #expect(sent.id == mealRecipeID)
-        #expect(sent.scale == 3)
+        #expect(sent["id"]?.stringValue == mealRecipeID)
+        #expect(sent["scale"]?.doubleValue == 3)
     }
 
     @Test("A number field keeps what was typed, and only a number counts as an answer")
@@ -394,7 +369,7 @@ struct ReportSlotModelTests {
         #expect(await model.run(command, confirmed: false) == nil)
         #expect(service.calls.withLock { $0.removed.isEmpty })
         #expect(await model.run(command, confirmed: true) != nil)
-        #expect(service.calls.withLock { $0.removed.first?.id } == mealRecipeID)
+        #expect(service.calls.withLock { $0.removed.first?["id"]?.stringValue } == mealRecipeID)
     }
 
     @Test("Adding a recipe needs the picked recipe, and sends it with the scale and the meal")
@@ -413,11 +388,11 @@ struct ReportSlotModelTests {
         #expect(form.isComplete)
         #expect(await model.run(command, confirmed: false, form: form) != nil)
         let sent = try #require(service.calls.withLock { $0.added.first })
-        #expect(sent.mealId == "MEL-4K7M")
-        #expect(sent.recipeId == "RCP-4K7M")
-        #expect(sent.scale == 1.5)
+        #expect(sent["mealId"]?.stringValue == "MEL-4K7M")
+        #expect(sent["recipeId"]?.stringValue == "RCP-4K7M")
+        #expect(sent["scale"]?.doubleValue == 1.5)
         // The seeded answer is the reviewed one; changing it changes what is sent.
-        #expect(sent.convertToCooked == true)
+        #expect(sent["convertToCooked"]?.boolValue == true)
     }
 
     @Test("A portion is one set change; marking eaten resends the server's amount")
@@ -437,7 +412,7 @@ struct ReportSlotModelTests {
 
         let sent = service.calls.withLock { $0.prepared }
         #expect(sent.count == 2)
-        let first = try JSONValue(encoding: sent[0])
+        let first = sent[0]
         #expect(first["mealRecipeId"]?.stringValue == mealRecipeID)
         #expect(first["changes"]?.arrayValue?.count == 1)
         let change = try #require(first["changes"]?.arrayValue?.first)
@@ -447,7 +422,7 @@ struct ReportSlotModelTests {
         #expect(change["amount"]?["value"]?.doubleValue == 250)
         #expect(change["amount"]?["unit"]?.stringValue == "g")
         #expect(change["confirmed"]?.boolValue == false)
-        let second = try JSONValue(encoding: sent[1])
+        let second = sent[1]
         #expect(second["changes"]?.arrayValue?.first?["confirmed"]?.boolValue == true)
         #expect(second["changes"]?.arrayValue?.first?["amount"]?["unit"]?.stringValue == "serving")
     }
@@ -461,7 +436,7 @@ struct ReportSlotModelTests {
         #expect(!form.isComplete)
         form.setNumber("grams", 1200)
         #expect(await model.run(command, confirmed: false, form: form) != nil)
-        let sent = try JSONValue(encoding: try #require(service.calls.withLock { $0.prepared.first }))
+        let sent = try #require(service.calls.withLock { $0.prepared.first })
         #expect(sent["actualYieldGrams"]?.doubleValue == 1200)
         #expect(sent["changes"]?.arrayValue?.isEmpty == true)
     }
@@ -484,11 +459,11 @@ struct ReportSlotModelTests {
         #expect(
             await model.run(command, confirmed: false, form: form) != nil)
         let sent = try #require(service.calls.withLock { $0.corrections.first })
-        #expect(sent.id == "EML-4K7M")
-        #expect(sent.expectedChecksum == checksumA)
-        #expect(sent.reviewedChecksum == checksumB)
-        #expect(sent.classification == .uncertain)
-        #expect(sent.reason == "Synthetic shipping notice")
+        #expect(sent["id"]?.stringValue == "EML-4K7M")
+        #expect(sent["expectedChecksum"]?.stringValue == checksumA)
+        #expect(sent["reviewedChecksum"]?.stringValue == checksumB)
+        #expect(sent["classification"]?.stringValue == "uncertain")
+        #expect(sent["reason"]?.stringValue == "Synthetic shipping notice")
     }
 
     @Test("Reclassification submission opens one Run or returns queued Run references")
@@ -498,7 +473,7 @@ struct ReportSlotModelTests {
 
         let one: ReportCommand = try decode(reclassifyCommand(["EML-4K7M"]))
         #expect(await model.run(one, confirmed: false) == .openedRun("RUN-2K7M"))
-        #expect(service.calls.withLock { $0.reclassified.first?.ids } == ["EML-4K7M"])
+        #expect(service.calls.withLock { $0.reclassified.first?["ids"] } == ["EML-4K7M"])
 
         let several: ReportCommand = try decode(reclassifyCommand(["EML-4K7M", "EML-5K7M", "EML-9X2B"]))
         #expect(
@@ -534,8 +509,8 @@ struct ReportSlotModelTests {
         let model = model(service)
         #expect(await model.run(action, confirmed: false) != nil)
         let sent = try #require(service.calls.withLock { $0.findings.first })
-        #expect(sent.action == .dismiss)
-        #expect(sent.reviewedFingerprint == nil)
+        #expect(sent["action"]?.stringValue == "dismiss")
+        #expect(sent["reviewedFingerprint"] == nil)
         #expect(service.calls.withLock { $0.reads.count } == 1)
     }
 
@@ -550,8 +525,8 @@ struct ReportSlotModelTests {
         let model = model(service)
         #expect(await model.run(retry, confirmed: false) != nil)
         let sent = try #require(service.calls.withLock { $0.stepRetries.first })
-        #expect(sent.runId == "RUN-4K7M")
-        #expect(sent.stepKey == "exif")
+        #expect(sent["runId"]?.stringValue == "RUN-4K7M")
+        #expect(sent["stepKey"]?.stringValue == "exif")
     }
 
     @Test("A failed action keeps the server's raw error and does not look done")

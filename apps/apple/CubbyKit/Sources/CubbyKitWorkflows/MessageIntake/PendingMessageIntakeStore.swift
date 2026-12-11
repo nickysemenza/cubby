@@ -140,7 +140,7 @@ extension CubbyClient {
     {
         try await ingestMessage(
             IngestMessageInput(
-                channel: .sms, sender: sender,
+                channel: "sms", sender: sender,
                 content: String(content.prefix(4_000)),
                 receivedAt: receivedAt, hint: .auto))
     }

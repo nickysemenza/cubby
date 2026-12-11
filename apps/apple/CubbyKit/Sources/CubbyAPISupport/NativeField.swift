@@ -1,12 +1,12 @@
 import Foundation
 
 /// Presence is separate from nullability: `.value(nil)` clears a nullable field.
-public enum NativeField<Value: Sendable & Hashable>: Sendable, Hashable {
+public enum NativeField<Value: Sendable>: Sendable {
     case absent
     case value(Value)
 
     /// Optional source metadata supplies a value or leaves the wire field absent.
-    public init<Wrapped: Sendable & Hashable>(ifPresent value: Wrapped?) where Value == Wrapped? {
+    public init<Wrapped: Sendable>(ifPresent value: Wrapped?) where Value == Wrapped? {
         self = value.map { .value($0) } ?? .absent
     }
 
@@ -16,6 +16,35 @@ public enum NativeField<Value: Sendable & Hashable>: Sendable, Hashable {
         case .absent: nil
         case .value(let value): .some(value)
         }
+    }
+}
+
+extension NativeField: Equatable where Value: Equatable {}
+extension NativeField: Hashable where Value: Hashable {}
+
+extension KeyedDecodingContainer where Key == WireKey {
+    public func decodeOptional<T: Decodable>(_ type: T.Type, forKey key: WireKey) throws -> T? {
+        guard contains(key) else { return nil }
+        return try decode(type, forKey: key)
+    }
+
+    public func decodeField<T: Decodable & Sendable>(
+        _ type: T.Type, forKey key: WireKey
+    ) throws -> NativeField<T> {
+        guard contains(key) else { return .absent }
+        return .value(try decode(type, forKey: key))
+    }
+}
+
+extension KeyedEncodingContainer where Key == WireKey {
+    public mutating func encodeOptional<T: Encodable>(_ value: T?, forKey key: WireKey) throws {
+        if let value { try encode(value, forKey: key) }
+    }
+
+    public mutating func encodeField<T: Encodable & Sendable>(
+        _ field: NativeField<T>, forKey key: WireKey
+    ) throws {
+        if case .value(let value) = field { try encode(value, forKey: key) }
     }
 }
 

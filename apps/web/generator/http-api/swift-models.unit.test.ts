@@ -148,7 +148,7 @@ describe("native model generation guards", () => {
       .join("\n");
     expect(source).toContain("public var `value`: NativeField<MaybeText>");
     expect(source).toContain("`value`: NativeField<MaybeText> = .absent");
-    expect(source).toContain("container.decode(MaybeText.self");
+    expect(source).toContain("container.decodeField(MaybeText.self");
   });
 
   it("generates fixed tuple models that preserve the array wire shape", () => {
@@ -208,5 +208,91 @@ describe("native model generation guards", () => {
     expect(source).toContain("public var `element1`: String");
     expect(source).toContain("public var `rest`: [Double]");
     expect(source).toContain("while !container.isAtEnd");
+  });
+
+  it("emits input-only structs and unions as Encodable without NativeWireShapes", () => {
+    const source = renderSwiftModels({
+      operations: [
+        {
+          id: "example.submit",
+          kind: "mutation",
+          input: "body",
+          body: "input/ExampleSubmitInput",
+          output: "output/ExampleSubmitOutput",
+        },
+      ],
+      records: [],
+      models: {
+        "input/ExampleSubmitInput": {
+          type: "object",
+          properties: {
+            kind: { const: "submit" },
+            choice: {
+              anyOf: [
+                { type: "string" },
+                { type: "array", items: { type: "string" } },
+              ],
+            },
+            note: { type: "string" },
+          },
+          required: ["kind", "choice"],
+        },
+        "output/ExampleSubmitOutput": {
+          type: "object",
+          properties: { ok: { const: true } },
+          required: ["ok"],
+        },
+      },
+    })
+      .artifacts.map((artifact) => artifact.source)
+      .join("\n");
+
+    // Input-only struct and union skip Decodable, Hashable, `.unrecognized`, and NativeWireShapes.
+    expect(source).toContain(
+      "public struct ExampleSubmitInput: Encodable, Equatable, Sendable",
+    );
+    expect(source).toContain(
+      "public indirect enum ExampleSubmitInputChoice: Encodable, Equatable, Sendable",
+    );
+    expect(source).not.toContain("NativeWireShapes.matches");
+    expect(source).not.toContain("container.contains(");
+    // Single-case const fields inline to scalar types with default init literals.
+    expect(source).toContain('`kind`: String = "submit"');
+    expect(source).toContain("`ok`: Bool = true");
+    expect(source).not.toContain(": OpenEnum");
+  });
+
+  it("keeps x-native-codable input schemas Codable and Hashable", () => {
+    const source = renderSwiftModels({
+      operations: [
+        {
+          id: "example.save",
+          kind: "mutation",
+          input: "body",
+          body: "input/PersistedInput",
+          output: "output/SaveOut",
+        },
+      ],
+      records: [],
+      models: {
+        "input/PersistedInput": {
+          type: "object",
+          "x-native-codable": true,
+          properties: { id: { type: "string" } },
+          required: ["id"],
+        },
+        "output/SaveOut": {
+          type: "object",
+          properties: { saved: { type: "boolean" } },
+          required: ["saved"],
+        },
+      },
+    })
+      .artifacts.map((artifact) => artifact.source)
+      .join("\n");
+
+    expect(source).toContain(
+      "public struct PersistedInput: Codable, Hashable, Sendable",
+    );
   });
 });

@@ -346,6 +346,7 @@ export function collectNativeContract(
         if (nativeMeta?.swiftType !== undefined)
           jsonSchema["x-swift-type"] = nativeMeta.swiftType;
         if (nativeMeta?.swiftNominal) jsonSchema["x-swift-nominal"] = true;
+        if (nativeMeta?.nativeCodable) jsonSchema["x-native-codable"] = true;
       },
     });
     for (const [id, schema] of Object.entries(emitted.schemas))

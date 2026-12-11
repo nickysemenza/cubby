@@ -109,7 +109,7 @@ public struct CompanionImageCommandExecutor: Sendable {
         let result = try await processor.makeTransparentCutout(
             source: source,
             output: CompanionImageOutput(
-                uploadURL: uploadURL, contentType: command.output.contentType.rawValue))
+                uploadURL: uploadURL, contentType: command.output.contentType))
         guard Self.deadline(command.deadline) > .now else {
             return .init(
                 outcome: failed(.subjectLift, retryable: true, reason: "deadline_exceeded"),
@@ -121,8 +121,8 @@ public struct CompanionImageCommandExecutor: Sendable {
                 outcome: .completed(
                     .subjectLift(
                         .init(
-                            kind: .subjectLift, status: .completed, sha256: artifact.sha256,
-                            contentType: .imagePng, width: artifact.width, height: artifact.height,
+                            sha256: artifact.sha256,
+                            width: artifact.width, height: artifact.height,
                             maskMetrics: artifact.maskMetrics.map(apiMaskMetrics)))),
                 diagnostics: artifact.diagnostics)
         case .alreadyTransparent:
@@ -150,7 +150,7 @@ public struct CompanionImageCommandExecutor: Sendable {
                 source: .init(
                     url: sourceURL, sha256: command.source.sha256,
                     contentType: command.source.contentType.rawValue),
-                output: .init(uploadURL: uploadURL, contentType: output.contentType.rawValue))
+                output: .init(uploadURL: uploadURL, contentType: output.contentType))
             guard Self.deadline(command.deadline) > .now else {
                 return .init(
                     outcome: failed(.describeImage, retryable: true, reason: "deadline_exceeded"),
@@ -159,9 +159,8 @@ public struct CompanionImageCommandExecutor: Sendable {
             return .init(
                 outcome: .normalized(
                     .init(
-                        kind: .describeImage, status: .normalized,
                         key: output.key, sha256: artifact.sha256,
-                        contentType: .imageJpeg, width: artifact.width, height: artifact.height)),
+                        width: artifact.width, height: artifact.height)),
                 diagnostics: artifact.diagnostics)
         }
         guard describer.availability() == .available else {
@@ -200,8 +199,6 @@ public struct CompanionImageCommandExecutor: Sendable {
             outcome: .completed(
                 .describeImage(
                     .init(
-                        kind: .describeImage,
-                        status: .completed,
                         description: .init(
                             description: description.description,
                             cutoutEligibility: eligibility,
@@ -262,7 +259,7 @@ public struct CompanionImageCommandExecutor: Sendable {
         reason: ImageProcessingSkippedOutcomeReason,
         maskMetrics: SubjectLiftMaskMetrics? = nil
     ) -> ImageProcessingResultOutcome {
-        .skipped(.init(kind: kind, status: .skipped, reason: reason, maskMetrics: maskMetrics))
+        .skipped(.init(kind: kind, reason: reason, maskMetrics: maskMetrics))
     }
 
     private func failed(
@@ -271,7 +268,7 @@ public struct CompanionImageCommandExecutor: Sendable {
         // The server's JSON string limit counts UTF-16 code units, not Swift Characters.
         .failed(
             .init(
-                kind: kind, status: .failed, retryable: retryable,
+                kind: kind, retryable: retryable,
                 reason: String(decoding: reason.utf16.prefix(1_000), as: UTF16.self)))
     }
 

@@ -110,10 +110,10 @@ final class PhotoMatchInspectionModel {
                 do {
                     let document = try await readIndex()
                     try check(token)
-                    guard let checkedRevision = Int(exactly: document.algorithmRevision.rawValue) else {
+                    guard let checkedRevision = Int(exactly: document.algorithmRevision) else {
                         throw UnsupportedNativeResponse(
                             context: "image hash algorithm revision",
-                            raw: .number(document.algorithmRevision.rawValue))
+                            raw: .number(document.algorithmRevision))
                     }
                     _ = try HashIndex(entries: [], algorithmRevision: checkedRevision)
                     report?.freshServerIndex = .init(

@@ -6,6 +6,7 @@ import {
   runShortcode,
 } from "./identifier-fields";
 import { suggestionChildHandle } from "./suggestion-reference";
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 import {
   imageProcessingJobKind,
@@ -275,20 +276,23 @@ const imageProcessingDiagnostics = z
     orientation: z.int().optional(),
   })
   .meta({ id: "ImageProcessingDiagnostics" });
-const imageProcessingResult = z
-  .object({
-    diagnostics: imageProcessingDiagnostics.optional(),
-    jobId: entityIdSchema("imageJob"),
-    attemptId: z.uuid(),
-    completedAt: isoDateTime,
-    outcome: z.union([
-      imageProcessingCompletedOutcome,
-      imageProcessingSkippedOutcome,
-      imageProcessingFailedOutcome,
-      imageProcessingNormalizedOutcome,
-    ]),
-  })
-  .meta({ id: "ImageProcessingResult" });
+const imageProcessingResult = withNativeMeta(
+  z
+    .object({
+      diagnostics: imageProcessingDiagnostics.optional(),
+      jobId: entityIdSchema("imageJob"),
+      attemptId: z.uuid(),
+      completedAt: isoDateTime,
+      outcome: z.union([
+        imageProcessingCompletedOutcome,
+        imageProcessingSkippedOutcome,
+        imageProcessingFailedOutcome,
+        imageProcessingNormalizedOutcome,
+      ]),
+    })
+    .meta({ id: "ImageProcessingResult" }),
+  { nativeCodable: true },
+);
 export type ImageProcessingResult = z.infer<typeof imageProcessingResult>;
 
 export const imageProcessingTerminalResult = imageProcessingResult.extend({

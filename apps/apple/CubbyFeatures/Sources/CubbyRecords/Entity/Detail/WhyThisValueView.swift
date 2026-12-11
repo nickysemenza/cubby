@@ -431,7 +431,7 @@ struct WhyThisValueView: View {
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
         ForEach(Array(explanation.actions.enumerated()), id: \.offset) { _, action in
-            if action.kind == .editSource {
+            if action.kind == "edit_source" {
                 NavigationLink(
                     action.label,
                     value: Route.entityDetail(action.target.entityKind, id: action.target.entityId))

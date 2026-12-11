@@ -230,7 +230,6 @@ struct ValueFormatTests {
         // C.7 RecipeScaling estimate wrappers
         let est = MeasureEstimate.complete(
             .init(
-                status: .complete,
                 lower: 100,
                 upper: 150,
                 coverage: .init(covered: 2, total: 2, inferredZero: nil)))
