@@ -1,0 +1,2 @@
+CREATE INDEX "Run_live_stuck_updatedAt_idx" ON "Run" ("status","updatedAt" DESC NULLS LAST) WHERE "deletedAt" IS NULL AND "retiredAt" IS NULL AND "status" IN ('failed', 'dispatch_failed', 'paused_auth');--> statement-breakpoint
+CREATE INDEX "Entity_live_kind_idx" ON "Entity" ("kind") WHERE "deletedAt" IS NULL;

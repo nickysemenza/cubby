@@ -55,10 +55,26 @@ const stuckRunWhere = (
   AND r."failureCode" IS DISTINCT FROM 'user_cancelled'
   AND r."failureCode" IS DISTINCT FROM 'execution_limit'
   AND r."updatedAt" >= ${now.toISOString()}::timestamp - ${STUCK_RUN_WINDOW}::interval
-  AND NOT EXISTS (SELECT 1 FROM "Run" later WHERE ${notDeleted("later")}
-    AND (later."predecessorRunId" = r.id OR (later.purpose = r.purpose
-      AND later."ledgerPartyId" IS NOT DISTINCT FROM r."ledgerPartyId"
-      AND later.status = ${runStatus.enum.completed} AND later."createdAt" > r."createdAt")))`;
+  AND NOT EXISTS (
+    SELECT 1 FROM "Run" later
+    WHERE ${notDeleted("later")} AND later."predecessorRunId" = r.id
+  )
+  AND NOT (r."ledgerPartyId" IS NOT NULL AND EXISTS (
+    SELECT 1 FROM "Run" later
+    WHERE ${notDeleted("later")}
+      AND later.purpose = r.purpose
+      AND later."ledgerPartyId" = r."ledgerPartyId"
+      AND later.status = ${runStatus.enum.completed}
+      AND later."createdAt" > r."createdAt"
+  ))
+  AND NOT (r."ledgerPartyId" IS NULL AND EXISTS (
+    SELECT 1 FROM "Run" later
+    WHERE ${notDeleted("later")}
+      AND later.purpose = r.purpose
+      AND later."ledgerPartyId" IS NULL
+      AND later.status = ${runStatus.enum.completed}
+      AND later."createdAt" > r."createdAt"
+  ))`;
 
 async function readCronGate(): Promise<CronGateStatus | null> {
   try {

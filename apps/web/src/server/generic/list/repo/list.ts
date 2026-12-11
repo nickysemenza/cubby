@@ -441,7 +441,7 @@ type ListScaffoldOptions<E extends Entity, Row> = ([
     : { scopes: ScopesArg<E> }) & {
     readSchema: RepositoryReadSchema & { readonly entity: E };
     /** Join-implied population constraints shared by rows, facets, and identity reads. */
-    population?: <Filters extends object>(filters: Filters) => SQL;
+    population?: <Filters extends object>(filters: Filters) => SQL | undefined;
     /** Request options consumed by population rather than tested against each row. */
     populationFilters?: readonly (keyof DerivedSqlArg<E>)[];
     /** How a page and a single record read their rows; see {@link ListReadDeclaration}. */
@@ -1317,6 +1317,34 @@ export function listScaffold<
         (context, scope) => context.with(scope),
         new ListContext(new Map(loaded)),
       );
+    },
+
+    /**
+     * True when counting `filters` matches every live row in this entity's
+     * table with no predicate beyond `deletedAt IS NULL`. Callers like
+     * `getEntityCounts` can then count through the shared `"Entity"` index
+     * instead of scanning each payload table's heap.
+     */
+    countsAllLiveRows<Filters extends object>(filters: Filters): boolean {
+      if (staticScope.length > 0) return false;
+      if (options?.population?.(filters) !== undefined) return false;
+      if (
+        listResultMembershipCarrier.parse(filters).resultMembership ===
+        "unresolved"
+      )
+        return false;
+      const values = listFilterValues.parse(filters);
+      if (requestedScopes(values).length > 0) return false;
+      for (const [key, value] of Object.entries(values)) {
+        if (value === undefined) continue;
+        if (key === "resultMembership") continue;
+        if (key === "nesting") {
+          if (listNestingFromFilters(values).scope !== "flat") return false;
+          continue;
+        }
+        return false;
+      }
+      return true;
     },
 
     /**

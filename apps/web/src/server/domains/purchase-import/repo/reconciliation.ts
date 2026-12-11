@@ -142,6 +142,7 @@ import {
 } from "~/server/domains/run/repo/import-review-read";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   canonicalJson,
@@ -1790,14 +1791,11 @@ async function applySourceOrderReconciliation(
       .set({ deletedAt: removalNow, updatedAt: removalNow })
       .where(inArray(expense.id, parsedRemoved));
     await removeExpenseChildren(tx, parsedRemoved);
-    for (const removedId of parsedRemoved) {
-      await logAuditEntry(tx, actor, {
-        entityKind: "expense",
-        entityId: removedId,
-        action: "update",
-        changes: { deletedAt: { from: null, to: removalNow.toISOString() } },
-      });
-    }
+    await cascadeRemoval(tx, {
+      entity: "expense",
+      ids: parsedRemoved,
+      audit: { actor },
+    });
   }
   if (Object.keys(headerPatch).length > 0) {
     await updatePurchaseEventRecords(

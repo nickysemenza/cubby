@@ -606,13 +606,11 @@ export const emailScaffold = listScaffold("email", emailTable, {
       "relevanceAfter" in filters
         ? emailFiltersSchema.shape.relevanceAfter.parse(filters.relevanceAfter)
         : undefined;
-    return (
-      and(
-        "pendingRelevance" in filters && filters.pendingRelevance === true
-          ? sql`(${emailPendingRelevanceSql()} AND NOT ${historyHeldEmailSql()})`
-          : undefined,
-        after ? sql`${emailTable.shortcode} > ${after}` : undefined,
-      ) ?? sql`true`
+    return and(
+      "pendingRelevance" in filters && filters.pendingRelevance === true
+        ? sql`(${emailPendingRelevanceSql()} AND NOT ${historyHeldEmailSql()})`
+        : undefined,
+      after ? sql`${emailTable.shortcode} > ${after}` : undefined,
     );
   },
   rows: {

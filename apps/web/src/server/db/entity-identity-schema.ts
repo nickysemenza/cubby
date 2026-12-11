@@ -75,6 +75,11 @@ export const entityIdentity = pgTable(
     index("Entity_live_kind_id_idx")
       .on(table.kind, table.id)
       .where(sql`${table.deletedAt} IS NULL`),
+    // Compact B-tree-deduplicated index for live counts grouped by kind
+    // (`getEntityCounts`, observability cohorts/identity) without reading UUIDs.
+    index("Entity_live_kind_idx")
+      .on(table.kind)
+      .where(sql`${table.deletedAt} IS NULL`),
     index("Entity_mergedIntoId_idx").on(table.mergedIntoId),
     check("Entity_kind_check", entityKindCheck(table.kind)),
     check(
