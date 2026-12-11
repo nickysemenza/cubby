@@ -123,71 +123,182 @@ struct CalendarKindMark: View {
     }
 }
 
-/// One item as a list row: tinted mark, title, one meta line, and a trailing amount. Late items
-/// read "Nd late" in terracotta; done tasks are struck through.
+/// One item as web's calendar card, up to three lines: the record's image (or its tinted kind or
+/// status mark) and title; context beside the money; then any gap and the detail, with the
+/// record's people trailing. A late Task or planned Expense says how late in terracotta. Grid chips
+/// (`showsDetail == false`) keep the title and the money on one line.
 struct CalendarEntryRow: View {
     let entry: CalendarEntry
     let today: EpochDay
-    /// Draw the meta line (day lists); grid chips omit it.
     var showsDetail = true
+
+    @ScaledMetric(relativeTo: .body) private var leadSize: CGFloat = 32
 
     var body: some View {
         let late = entry.lateDays(today: today)
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            CalendarKindMark(
-                symbol: CalendarStyle.symbol(entry, today: today),
-                color: late != nil ? CubbyTokens.urgency : CalendarStyle.color(entry, today: today))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(entry.title)
-                    .font(.cubbyBody)
-                    .foregroundStyle(entry.isDone ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground)
-                    .strikethrough(entry.isDone && entry.kind == .task)
-                if showsDetail, let line = metaLine(late: late) {
-                    Text(line)
-                        .font(.footnote)
-                        .foregroundStyle(late != nil ? CubbyTokens.urgency : CubbyTokens.graphiteSecondary)
+        let card = entry.card(today: today)
+        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+            lead(card, late: late)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    Text(entry.title)
+                        .font(.cubbyBody.weight(.medium))
+                        .foregroundStyle(
+                            entry.isDone ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground
+                        )
+                        .strikethrough(entry.isDone && entry.kind == .task)
+                        .lineLimit(showsDetail ? 3 : 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !showsDetail, let money = card.money { CalendarMoneyText(money: money) }
                 }
-            }
-            Spacer(minLength: CubbyTokens.Space.sm)
-            if let amount = entry.amount {
-                VStack(alignment: .trailing, spacing: 0) {
-                    Text(ValueFormat.currency(amount))
-                        .font(.cubbyData)
-                        .foregroundStyle(amount < 0 ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground)
-                    if entry.isPlanned {
-                        Text("planned").font(.caption2).foregroundStyle(CubbyTokens.warningInk)
-                    }
-                }
+                if showsDetail { detailLines(card, late: late) }
             }
         }
+        .padding(.vertical, showsDetail ? 2 : 0)
         .frame(minHeight: CubbyTokens.hitTarget)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText(late: late))
+        .accessibilityLabel(accessibilityText(card, late: late))
     }
 
-    private func metaLine(late: Int?) -> String? {
-        var parts: [String] = []
-        if let late {
-            parts.append("Was due \(CalendarStyle.monthDay(entry.start)) · \(CalendarStyle.lateLabel(late))")
+    /// The record's image when it has one; otherwise its kind or status mark on a quiet tile of the
+    /// kind's colour, so every title starts at the same edge.
+    @ViewBuilder private func lead(_ card: CalendarCard, late: Int?) -> some View {
+        let color = late != nil ? CubbyTokens.urgency : CalendarStyle.color(entry, today: today)
+        if late == nil, let url = card.imageURL {
+            Thumb(url: url, size: leadSize, symbol: CalendarStyle.symbol(entry.kind), contentMode: .fill)
+                .accessibilityHidden(true)
+        } else {
+            let symbol =
+                late != nil
+                ? "exclamationmark.circle" : card.statusSymbol ?? CalendarStyle.symbol(entry, today: today)
+            Image(systemName: symbol)
+                .font(.system(size: leadSize * 0.5, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: leadSize, height: leadSize)
+                .background(
+                    color.opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                )
+                .accessibilityHidden(true)
         }
-        if entry.isETA { parts.append("Expected") }
-        if let detail = entry.detail { parts.append(detail) }
-        if entry.isMultiDay, late == nil {
-            parts.append("\(CalendarStyle.monthDay(entry.start)) – \(CalendarStyle.monthDay(entry.end - 1))")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private func accessibilityText(late: Int?) -> String {
+    @ViewBuilder private func detailLines(_ card: CalendarCard, late: Int?) -> some View {
+        let contextLine = card.context != nil || card.contextMark != nil || card.money != nil
+        let detailLine = card.gap != nil || card.detail != nil || late != nil
+        if contextLine {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                if let mark = card.contextMark {
+                    if let url = mark.imageURL {
+                        Thumb(url: url, size: 14, symbol: "shippingbox", contentMode: .fit)
+                            .environment(\.logoPlate, true)
+                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
+                            .accessibilityHidden(true)
+                    } else if card.context == nil {
+                        Text(mark.name)
+                    }
+                }
+                if let context = card.context {
+                    Text(context)
+                        .font(card.contextMono ? .footnote.monospacedDigit() : .footnote)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: CubbyTokens.Space.sm)
+                if let money = card.money { CalendarMoneyText(money: money) }
+                if !detailLine { CalendarPeople(people: card.people) }
+            }
+            .font(.footnote)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+        if detailLine {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                Group {
+                    if let late {
+                        Text(
+                            "Was due \(CalendarStyle.monthDay(entry.start)) · \(CalendarStyle.lateLabel(late))"
+                        )
+                        .foregroundStyle(CubbyTokens.urgency)
+                    } else {
+                        (gapText(card.gap) + Text(card.gap != nil && card.detail != nil ? " · " : "")
+                            + Text(card.detail ?? ""))
+                    }
+                }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                CalendarPeople(people: card.people)
+            }
+            .font(.footnote)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+
+    private func gapText(_ gap: String?) -> Text {
+        guard let gap else { return Text("") }
+        return Text("\(Image(systemName: "circle.dashed")) \(gap)").foregroundStyle(CubbyTokens.warningInk)
+    }
+
+    private func accessibilityText(_ card: CalendarCard, late: Int?) -> String {
         var parts = [EntityCatalog[entry.kind.entity].singular, entry.title]
+        if let label = card.statusLabel { parts.append(label) }
         if let late { parts.append(CalendarStyle.lateLabel(late)) }
-        if entry.isDone { parts.append("done") }
-        if let detail = entry.detail { parts.append(detail) }
-        if let amount = entry.amount {
-            parts.append(ValueFormat.currency(amount) + (entry.isPlanned ? " planned" : ""))
-        }
+        if entry.isDone, card.statusLabel == nil { parts.append("done") }
+        if let mark = card.contextMark { parts.append(mark.name) }
+        if let context = card.contextFull ?? card.context { parts.append(context) }
+        if let money = card.money { parts.append(money.text) }
+        if let gap = card.gap { parts.append(gap) }
+        if let detail = card.detail { parts.append(detail) }
+        parts.append(contentsOf: card.people.map(\.label))
         return parts.joined(separator: ", ")
+    }
+}
+
+/// A card's figure: money to the cent, or a shipment's state, in its tone. Never truncates; the
+/// title yields instead.
+struct CalendarMoneyText: View {
+    let money: CalendarCard.Money
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if let symbol = money.symbol { Image(systemName: symbol).imageScale(.small) }
+            Text(money.text)
+        }
+        .font(.footnote.monospacedDigit())
+        .foregroundStyle(color)
+        .lineLimit(1)
+        .fixedSize()
+    }
+
+    private var color: Color {
+        switch money.tone {
+        case .standard: CubbyTokens.foreground
+        case .muted: CubbyTokens.graphiteSecondary
+        case .warning: CubbyTokens.warningInk
+        case .destructive: CubbyTokens.destructive
+        case .positive: CubbyTokens.positive
+        }
+    }
+}
+
+/// Who bought it and who it was for: small monograms, labelled for VoiceOver by the row.
+struct CalendarPeople: View {
+    let people: [CalendarCard.Person]
+    @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 18
+
+    var body: some View {
+        if !people.isEmpty {
+            HStack(spacing: -4) {
+                ForEach(people) { person in
+                    MonogramTile(title: person.name, domain: EntityKey.ledgerParty.domain, size: size)
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(CubbyTokens.surface, lineWidth: 1.5))
+                        .help(person.label)
+                }
+            }
+            .fixedSize()
+            .accessibilityHidden(true)
+        }
     }
 }
 
