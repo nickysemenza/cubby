@@ -53,12 +53,35 @@ function sellerNamed(name: PgColumn, aliases: PgColumn, printed: string): SQL {
   )`;
 }
 
+/** Lowercase words and digits only, single-spaced: safe inside a LIKE pattern. */
+const wordsOf = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
+/**
+ * True when one of the Shipment's own live observations prints the shipper's
+ * name as whole words, as an earlier tracked text does ("1Z… from AMPHORA
+ * LOGISTI cleared customs"). This finds a Shipment with no Purchase yet, or
+ * one whose seller is not the shipper a carrier prints (a customs broker).
+ */
+function shipmentEvidenceNames(shipmentId: PgColumn, printed: string): SQL {
+  return sql`EXISTS (
+    SELECT 1 FROM "ShipmentObservation" o
+    WHERE o."shipmentId" = ${shipmentId} AND o."supersededById" IS NULL
+      AND ' ' || trim(regexp_replace(lower(coalesce(o.event->>'rawStatus', '')), '[^[:alnum:]]+', ' ', 'g')) || ' '
+        LIKE ${`% ${wordsOf(printed)} %`}
+  )`;
+}
+
 /**
  * Incoming Shipments a trackingless carrier text could mean, as they stood
  * when the phone received it (`asOf`): first evidenced around then (its
  * record time when it has no dated evidence), not already finished before
- * that day, with the same order number (its own or its Purchase's) or a
- * Purchase from the named seller, carried by the named carrier family when
+ * that day, with the same order number (its own or its Purchase's), a
+ * Purchase from the named seller, or, with no order number, its own evidence
+ * naming the same shipper, carried by the named carrier family when
  * both sides name one. Judging by
  * the text's own time keeps a replayed old text from missing a Shipment
  * delivered since, or matching one recorded long after.
@@ -114,6 +137,9 @@ export async function trackinglessShipmentCandidates(
                   isNull(purchase.orderId),
                 )
               : sellerNamed(seller.name, seller.aliases, printed)
+            : undefined,
+          printed && !input.orderId && wordsOf(printed).length >= 3
+            ? shipmentEvidenceNames(shipment.id, printed)
             : undefined,
         ),
       ),
