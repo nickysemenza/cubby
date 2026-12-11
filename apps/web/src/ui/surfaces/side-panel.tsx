@@ -22,7 +22,6 @@ import {
   MinimizeButton,
   useInspectorLevel,
 } from "~/ui/surfaces/floating-inspector";
-import { PanelCrumbs } from "~/ui/surfaces/panel-drill";
 
 /**
  * The inspected table's own row stepper: it walks the row model, so it still
@@ -71,8 +70,6 @@ type SidePanelProps = {
   actions?: ReactNode;
   /** The record's own verbs, on a row under its identity. */
   headerRow?: ReactNode;
-  /** A crumb back to the view this panel was opened from (e.g. its day). */
-  back?: { label: string; onBack: () => void };
   onClose?: () => void;
   closeLabel?: string;
   onPrev?: () => void;
@@ -111,7 +108,6 @@ function SidePanelFrame({
   code,
   actions,
   headerRow,
-  back,
   onClose,
   closeLabel = "Close panel",
   onPrev,
@@ -147,14 +143,6 @@ function SidePanelFrame({
       )}
     >
       <div className="min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain">
-        {back && isRoot ? (
-          <PanelCrumbs
-            crumbs={[
-              { key: "back", label: back.label, onSelect: back.onBack },
-              { key: "here", label: title },
-            ]}
-          />
-        ) : null}
         <header className="sticky top-0 z-20 border-b border-border bg-sheet px-4 py-2">
           <div className="flex items-start gap-2.5">
             {icon ? <div className="shrink-0">{icon}</div> : null}

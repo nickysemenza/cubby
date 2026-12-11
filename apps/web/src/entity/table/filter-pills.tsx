@@ -83,6 +83,10 @@ interface FilterPillsProps {
   icons?: Readonly<Partial<Record<string, Icon>>>;
   /** Custom leading visual per option (e.g. a member avatar). Overrides `icons`. */
   renderPrefix?: (value: string) => ReactNode;
+  /** Trailing figure per option (e.g. how many records it shows). */
+  renderSuffix?: (value: string) => ReactNode;
+  /** Only the prefix shows; the label names the pill for assistive tech and hover. */
+  prefixOnly?: boolean;
   /** Labels the pill group for assistive technology. */
   label: string;
   className?: string;
@@ -100,6 +104,8 @@ export function FilterPills({
   onSearchChange,
   icons,
   renderPrefix,
+  renderSuffix,
+  prefixOnly = false,
   label,
   className,
 }: FilterPillsProps) {
@@ -167,10 +173,13 @@ export function FilterPills({
               else toggle(option.value);
             }}
             className={cn(
-              "inline-flex h-6 items-center gap-1 rounded-sm border px-2 text-xs font-medium transition-colors outline-none select-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-primary",
+              "inline-flex h-6 items-center gap-1 rounded-sm border text-xs font-medium transition-colors outline-none select-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-primary",
+              prefixOnly ? "px-1" : "px-2",
               shown
                 ? "border-primary/50 bg-primary/10 text-foreground"
                 : "border-border bg-sheet text-muted-foreground line-through decoration-muted-foreground/60 hover:bg-well hover:text-foreground",
+              // An avatar cannot be struck through; a hidden one fades instead.
+              prefixOnly && !shown && "[&>:first-child]:opacity-45",
             )}
           >
             {renderPrefix ? (
@@ -178,7 +187,8 @@ export function FilterPills({
             ) : Glyph ? (
               <Glyph className="size-3 shrink-0" aria-hidden />
             ) : null}
-            <span>{option.label}</span>
+            <span className={cn(prefixOnly && "sr-only")}>{option.label}</span>
+            {renderSuffix?.(option.value)}
           </button>
         );
       })}

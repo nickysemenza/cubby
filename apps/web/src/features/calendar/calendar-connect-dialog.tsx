@@ -330,7 +330,17 @@ function CalendarSubscriptionSection({
   );
 }
 
-export function CalendarConnectDialog() {
+/**
+ * The Connect Calendar dialog. Uncontrolled it brings its own button; the
+ * calendar's ⋯ menu opens it through `open` instead.
+ */
+export function CalendarConnectDialog({
+  open: controlledOpen,
+  onOpenChange: onControlledOpenChange,
+}: {
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+} = {}) {
   const [queryEnabled, setQueryEnabled] = useState(false);
   const credential = useQuery({
     ...calendar.getCredential.queryOptions(),
@@ -365,9 +375,13 @@ export function CalendarConnectDialog() {
   const [issued, setIssued] = useState<CalendarRotateCredential | null>(null);
   const [rotatedToken, setRotatedToken] = useState<string | null>(null);
   const issuanceEpoch = useRef(0);
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setOpen] = useState(false);
+  const controlled = controlledOpen !== undefined;
+  const open = controlled ? controlledOpen : uncontrolledOpen;
+  if (open && !queryEnabled) setQueryEnabled(true);
   const onOpenChange = (nextOpen: boolean) => {
-    setOpen(nextOpen);
+    if (controlled) onControlledOpenChange?.(nextOpen);
+    else setOpen(nextOpen);
     setQueryEnabled(nextOpen);
     if (!nextOpen) {
       issuanceEpoch.current += 1;
@@ -390,14 +404,16 @@ export function CalendarConnectDialog() {
       title="Connect Calendar"
       description="Use Calendar as an editable Cubby account or add read-only subscriptions."
       trigger={
-        <DialogTrigger
-          render={
-            <Button variant="outline" size="xs" className="text-xs">
-              <ArrowsClockwiseIcon className="size-3" aria-hidden />
-              Connect Calendar
-            </Button>
-          }
-        />
+        controlled ? undefined : (
+          <DialogTrigger
+            render={
+              <Button variant="outline" size="xs" className="text-xs">
+                <ArrowsClockwiseIcon className="size-3" aria-hidden />
+                Connect Calendar
+              </Button>
+            }
+          />
+        )
       }
     >
       {credential.error ? (

@@ -1,4 +1,5 @@
 import {
+  type CalendarItemKind,
   calendarSourceEntity,
   calendarSourceKind,
   type CalendarSourceKind,
@@ -76,20 +77,7 @@ function calendarRangeDays(value: {
   return epochDayOf(value.endDateExclusive) - epochDayOf(value.startDate);
 }
 
-const calendarItemKind = z
-  .enum([
-    "meal",
-    "task",
-    "expense",
-    "purchase",
-    "project",
-    "planting",
-    "shipment",
-  ])
-  .meta({ id: "CalendarItemKind" });
-export type CalendarItemKind = z.infer<typeof calendarItemKind>;
-
-export { calendarSourceEntity, type CalendarSourceKind };
+export { type CalendarItemKind, calendarSourceEntity, type CalendarSourceKind };
 
 const calendarInteraction = z
   .enum(["move", "read-only"])

@@ -853,6 +853,28 @@
   }
 }
 
+/* Calendar day cells (features/calendar/calendar-day-interaction.tsx).
+   Grids spread `useCalendarDayCell` and get these states from attributes:
+   the inspector's day carries a link-blue inset ring, a dragged range the
+   same tint as selected text, and the focused cell a ring that never
+   shifts its content. Unlayered, so a day's state wins over the grid's own
+   utility fills (an out-of-month day's Well). */
+[data-calendar-day] {
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+[data-calendar-day]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+[data-calendar-day][data-selected] {
+  background-color: color-mix(in oklab, var(--link) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--link) 55%, transparent);
+}
+[data-calendar-day][data-in-range] {
+  background-color: color-mix(in oklab, var(--link) 16%, var(--background));
+}
+
 .data-table-query-tier:not(:has([data-bulk-action-bar])) [data-query-bulk],
 .data-table-query-tier:has([data-bulk-action-bar]) [data-query-rest],
 [data-workbench-band]:has([data-bulk-action-bar])

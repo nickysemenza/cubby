@@ -22,16 +22,20 @@ type CalendarRead = {
 
 /**
  * Grids read the days they paint; Schedule reads the period's own days and only
- * its task and planting sources.
+ * its task and planting sources. A range that holds `today` asks the server to
+ * roll late open Tasks and unpaid planned Expenses forward onto it.
  */
 function calendarRead({
   period,
   anchorDate,
+  today,
   filters,
   lockedKinds,
 }: {
   period: CalendarViewPeriod;
   anchorDate: string;
+  /** The household's today, as a plain date. */
+  today: string;
   filters?: CalendarFilters;
   lockedKinds?: CalendarSourceKind[];
 }): CalendarRead {
@@ -65,11 +69,16 @@ function calendarRead({
       },
     };
   }
+  const startDate = formatPlainDate(range.visibleStart);
+  const endDateExclusive = formatPlainDate(range.visibleEnd);
   return {
     kind: "range",
     input: {
-      startDate: formatPlainDate(range.visibleStart),
-      endDateExclusive: formatPlainDate(range.visibleEnd),
+      startDate,
+      endDateExclusive,
+      ...(startDate <= today && today < endDateExclusive
+        ? { rollForwardTo: today }
+        : {}),
       filters: filters?.filters,
       ...kinds,
       ...members,
