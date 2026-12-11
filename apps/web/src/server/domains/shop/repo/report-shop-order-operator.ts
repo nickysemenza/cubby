@@ -18,6 +18,7 @@ import {
   shopFulfillmentEstimate,
   shopShipmentLineItems,
 } from "~/server/domains/shop/policy/shipments";
+import { vendorIdentityMatches } from "~/server/domains/vendor/repo/vendor";
 import {
   isoText,
   operatorRows,
@@ -69,6 +70,12 @@ const orderRow = z.object({
   shopifyOrderId: z.string().nullable(),
   orderStatusToken: z.boolean(),
   displayName: z.string().nullable(),
+  source: z.string(),
+  vendorId: z.string().nullable(),
+  sellerName: z.string().nullable(),
+  sellerDomain: z.string().nullable(),
+  myshopifyDomain: z.string().nullable(),
+  hasFinancialChecksum: z.boolean(),
   purchase: z.string().nullable(),
   purchaseOrderId: z.string().nullable(),
   lastSyncedAt: z.string().nullable(),
@@ -96,6 +103,41 @@ async function shopGates() {
   }
 }
 
+async function shopBookingWarning(
+  db: Database,
+  order: z.infer<typeof orderRow>,
+): Promise<{ note: string; lines: ReportRecordRow["lines"] } | null> {
+  if (
+    order.source !== "shopify" ||
+    order.purchase ||
+    !order.hasFinancialChecksum
+  )
+    return null;
+  const notice = (note: string) => ({
+    note,
+    lines: [{ text: note, tone: "warning" as const }],
+  });
+  if (order.vendorId) return notice("Shopify order not booked yet");
+
+  const domain = order.sellerDomain ?? order.myshopifyDomain;
+  const matches = await vendorIdentityMatches(db, {
+    website: domain ? "https://" + domain : null,
+    names: order.sellerName ? [order.sellerName] : [],
+    ordinaryOnly: true,
+  });
+  if (matches.length <= 1) return notice("Seller vendor unresolved");
+
+  matches.sort((left, right) => left.shortcode.localeCompare(right.shortcode));
+  return {
+    note: `Ambiguous vendor match (${matches.map((match) => match.shortcode).join(", ")})`,
+    lines: matches.map((match) => ({
+      text: match.name,
+      tone: "warning",
+      ref: { entity: "vendor", id: match.shortcode },
+    })),
+  };
+}
+
 /**
  * `shopOrder.operator`: Shop's raw delivery status beside Cubby's cross-source
  * `effectiveDeliveryStatus`, the member's last Shop sync with its rate-limit gate, the order's
@@ -110,6 +152,8 @@ export async function shopOrderOperatorReport(
     orderRow,
     sql`SELECT so.id::text AS id, so.shortcode, so."ledgerPartyId"::text AS "ledgerPartyId", so.status, so."deliveryStatus",
       so."shopifyOrderId", so."orderStatusToken" IS NOT NULL AS "orderStatusToken", so."displayName",
+      so.source, so."vendorId"::text AS "vendorId", so."sellerName", so."sellerDomain",
+      so."myshopifyDomain", so."financialChecksum" IS NOT NULL AS "hasFinancialChecksum",
       p.shortcode AS purchase, p."orderId" AS "purchaseOrderId", ${isoText(sql`so."lastSyncedAt"`)} AS "lastSyncedAt", so."rawPayload"
     FROM "ShopOrder" so LEFT JOIN "Purchase" p ON p.id = so."linkedPurchaseId" AND ${notDeleted("p")}
     WHERE so.shortcode = ${code} AND ${notDeleted("so")} LIMIT 1`,
@@ -120,32 +164,34 @@ export async function shopOrderOperatorReport(
         { kind: "note", text: "This Shop order is deleted.", tone: "muted" },
       ],
     };
-  const [effective, runs, aliases, shipments, gates] = await Promise.all([
-    loadShopOrderEffectiveDeliveryStatuses(db, [order.id]),
-    order.ledgerPartyId
-      ? readRuns(
-          db,
-          sql`r.purpose = ${runPurpose.enum.shop_sync} AND r."ledgerPartyId" = ${order.ledgerPartyId}::uuid`,
-          5,
-        )
-      : Promise.resolve([]),
-    operatorRows(
-      db,
-      aliasRow,
-      sql`SELECT x.source, x.kind, x."externalId" FROM "EntityExternalId" x
+  const [effective, runs, aliases, shipments, gates, bookingWarning] =
+    await Promise.all([
+      loadShopOrderEffectiveDeliveryStatuses(db, [order.id]),
+      order.ledgerPartyId
+        ? readRuns(
+            db,
+            sql`r.purpose = ${runPurpose.enum.shop_sync} AND r."ledgerPartyId" = ${order.ledgerPartyId}::uuid`,
+            5,
+          )
+        : Promise.resolve([]),
+      operatorRows(
+        db,
+        aliasRow,
+        sql`SELECT x.source, x.kind, x."externalId" FROM "EntityExternalId" x
       JOIN "ShopOrder" so ON so.id = ${order.id}::uuid
       WHERE x."entityId" = so."linkedPurchaseId" AND ${notDeleted("x")} ORDER BY x.kind, x."externalId" LIMIT 20`,
-    ),
-    operatorRows(
-      db,
-      shipmentRow,
-      sql`SELECT DISTINCT s.shortcode, s."trackingNumber", v.name AS carrier
+      ),
+      operatorRows(
+        db,
+        shipmentRow,
+        sql`SELECT DISTINCT s.shortcode, s."trackingNumber", v.name AS carrier
       FROM "ShipmentSourceCapture" c JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id
       JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")} LEFT JOIN "Vendor" v ON v.id = s."carrierId"
       WHERE c."shopOrderId" = ${order.id}::uuid ORDER BY s.shortcode LIMIT 20`,
-    ),
-    shopGates(),
-  ]);
+      ),
+      shopGates(),
+      shopBookingWarning(db, order),
+    ]);
   const derived = effective.get(order.id) ?? null;
   const record = z
     .record(z.string(), z.json())
@@ -187,6 +233,10 @@ export async function shopOrderOperatorReport(
     );
   }
   if (fromRuns && fromRuns.health !== "ok") notes.push(fromRuns.summary);
+  if (bookingWarning) {
+    if (health === "ok") health = "warning";
+    notes.push(bookingWarning.note);
+  }
   const summary = [
     `Shop ${order.deliveryStatus ?? "unknown"} · Cubby ${derived?.replaceAll("_", " ") ?? "no parcels"}`,
     ...notes,
@@ -332,6 +382,7 @@ export async function shopOrderOperatorReport(
                 title: "No linked Purchase",
                 trailing: null,
                 state: { kind: "warning" as const, label: "Unlinked" },
+                lines: bookingWarning?.lines,
               } satisfies ReportRecordRow,
             ]),
         ...[
