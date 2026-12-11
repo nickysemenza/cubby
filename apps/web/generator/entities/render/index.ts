@@ -10,6 +10,7 @@ import { renderOptionGlyphs } from "./option-glyphs.ts";
 import { renderFieldExplanationReference } from "./field-explanations-reference.ts";
 import { renderStructuredValueSchemas } from "./structured-value-schemas.ts";
 import { renderSwiftEntityCatalog } from "./swift-catalog.ts";
+import { renderSwiftCalendarKindSpec } from "./swift-calendar-kind-spec.ts";
 import { renderSwiftSharedConstants } from "./swift-shared-constants.ts";
 import { renderDataQualityArtifacts } from "./data-quality.ts";
 import { renderClassificationPolicyArtifacts } from "../classification-policies.ts";
@@ -52,5 +53,6 @@ export const renderEntityArtifacts = (
     ...renderSwiftEntityCatalog(entities),
     ...renderStructuredValueSchemas(entities),
     ...renderSwiftSharedConstants(),
+    ...renderSwiftCalendarKindSpec(),
   ];
 };
