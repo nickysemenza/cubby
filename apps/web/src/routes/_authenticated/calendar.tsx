@@ -27,15 +27,20 @@ export const Route = createFileRoute("/_authenticated/calendar")({
   },
   validateSearch: calendarSearchSchema,
   search: { middlewares: [stripSearchParams(calendarSearchDefaults)] },
-  loaderDeps: ({ search }) => search,
+  // The inspector's day and record and the shade lens change no read.
+  loaderDeps: ({
+    search: { day: _day, record: _record, shade: _shade, ...read },
+  }) => read,
   // Starts the page's one read; the component's query picks it up. A phone
   // showing a long period reads its month instead, from the component.
   loader: ({ context, deps }) => {
+    const today = householdLocalDate();
     void prefetchCalendarRead(
       context.queryClient,
       calendarRead({
         period: deps.period ?? DEFAULT_CALENDAR_PERIOD,
-        anchorDate: deps.date ?? householdLocalDate(),
+        anchorDate: deps.date ?? today,
+        today,
         filters: buildCalendarFilters(context.queryClient, deps),
       }),
     );
