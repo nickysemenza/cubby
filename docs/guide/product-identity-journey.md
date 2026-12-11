@@ -139,10 +139,21 @@ rejects a candidate Product for those photos, and the rejection follows the
 photos through combine and split. Adding photos to a Cubby Run regroups only
 unapproved agent proposals; member-edited, approved and discarded groups stay.
 
-No model scans the catalogue for duplicate Products. The duplicate-Product
-Problem lists live Products that share a brand and exact model; the member
-merges them through the Product merge preview, which says why a merge is
-blocked.
+No model scans the catalogue for duplicate Products. Photo and order
+evidence converge symmetrically on one strict **proven** bar: a shared verified
+barcode, an exact variant identifier (such as an ASIN or manufacturer part), or
+the same Brand with the same model, color and size. Proof alone pre-binds an
+open photo group, binds an unbound order line, or merges a photo-first and an
+order-first Product (the richer identity survives); title, visual or
+partial-variant similarity never acts on its own. Background catch-up merges
+proven 1:1 pairs, skips any pair a member kept distinct or a merge blocker
+refuses, and opens one quiet **Needs you** card for an unproven or contested
+pair whose merge could succeed. Operators can run the same passes on demand
+with `maintenance.convergeProductIdentity` (a dry run by default; opt-in
+backfill of empty Brand, model, color and size from agreeing order lines,
+never over a member's cleared or chosen value). The duplicate-Product Problem
+lists live Products that share a brand and exact model; the member merges them
+through the Product merge preview, which says why a merge is blocked.
 
 ```mermaid
 flowchart LR

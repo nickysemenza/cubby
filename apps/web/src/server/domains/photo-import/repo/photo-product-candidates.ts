@@ -1,6 +1,12 @@
 import type { OptionalAiUnavailable } from "@cubby/schemas/ai";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
+  GTIN_KIND,
+  normalizeGtin,
+  type ProductIdentityProofTier,
+  type ProductIdentityProvenBasis,
+} from "@cubby/schemas/external-id";
+import {
   parseEntityId,
   parseShortcodeFor,
   type ImageShortcode,
@@ -70,6 +76,10 @@ import {
   productIdentityWords,
 } from "~/server/domains/product/repo/product-identity-overlap";
 import { unknownProductVariantComparison } from "~/server/domains/product/repo/product-variant-comparison";
+import {
+  findProvenProducts,
+  loadVerifiedIdentifiers,
+} from "~/server/domains/product/repo/proven-identity";
 import { loadProductQuantitySummaries } from "~/server/domains/product/repo/quantity-ledger";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { vendorNamedSql } from "~/server/domains/vendor/repo/vendor-name-match";
@@ -205,8 +215,14 @@ type CandidateFact = {
   color?: string | null;
   fit?: string | null;
   aliases?: string[];
+  /** A shared identifier token (OCR or catalog): ranking signal, never proof. */
   exactIdentifier?: boolean;
   matchedIdentifiers?: string[];
+  /** Verified GTIN-14s the candidate owns (proof input). */
+  verifiedGtins?: readonly string[];
+  /** Proof `findProvenProducts` already established for this candidate. */
+  provenBasis?: ProductIdentityProvenBasis | null;
+  provenIdentifier?: string | null;
   visualSimilarity?: number;
   hasOwnPhoto: boolean;
   hasPhotoImport: boolean;
@@ -221,6 +237,8 @@ type RankedCandidate = CandidateFact & {
   score: number;
   factors: { label: string; points: number }[];
   convergenceTier: ConvergenceTier;
+  proofTier: ProductIdentityProofTier;
+  provenBasis: ProductIdentityProvenBasis | null;
 };
 
 export function rankPhotoProductCandidates(
@@ -231,6 +249,8 @@ export function rankPhotoProductCandidates(
     sizeSystem?: string | null;
     color?: string | null;
     fit?: string | null;
+    /** Verified (never OCR-read) GTIN-14s: the only identifiers that prove. */
+    verifiedGtins?: readonly string[];
   },
   candidates: readonly CandidateFact[],
   evidenceTexts: readonly string[] = [],
@@ -255,6 +275,9 @@ export function rankPhotoProductCandidates(
         color: wantedIdentity.color,
         fit: wantedIdentity.fit,
         evidenceTexts,
+        verifiedIdentifiers: wantedIdentity.verifiedGtins?.length
+          ? { gtins: wantedIdentity.verifiedGtins }
+          : undefined,
       },
       {
         id: candidate.id,
@@ -269,11 +292,16 @@ export function rankPhotoProductCandidates(
         sizeSystem: candidate.sizeSystem,
         color: candidate.color,
         fit: candidate.fit,
+        verifiedIdentifiers: candidate.verifiedGtins?.length
+          ? { gtins: candidate.verifiedGtins }
+          : undefined,
       },
       {
         exactIdentifierMatch: candidate.exactIdentifier,
         visualSimilarity: candidate.visualSimilarity,
         externalVariantComparison: explicitComparison ?? null,
+        provenBasis: candidate.provenBasis ?? null,
+        provenIdentifier: candidate.provenIdentifier ?? null,
       },
     );
     const strongVisual =
@@ -343,12 +371,22 @@ export function rankPhotoProductCandidates(
       (variant.color.relation === "different" ? 80 : 0) +
       (variant.size.relation === "different" ? 80 : 0);
     const identifierScore = candidate.exactIdentifier ? 200 : 0;
+    const convergenceTier: ConvergenceTier =
+      variant.color.relation === "different" ||
+      variant.size.relation === "different"
+        ? "distinct_variant"
+        : convergence.tier;
+    const proofTier: ProductIdentityProofTier =
+      convergenceTier === "distinct_variant" ? "none" : convergence.proofTier;
+    // A proven identity outranks every fuzzy signal combined.
+    const provenScore = proofTier === "proven" ? 400 : 0;
     const score =
       identityScore +
       categoryScore +
       visualScore +
       provenanceScore +
-      identifierScore -
+      identifierScore +
+      provenScore -
       variantPenalty;
     const factors = [
       {
@@ -359,14 +397,10 @@ export function rankPhotoProductCandidates(
       { label: "Category match", points: categoryScore },
       { label: "Visual photo similarity", points: visualScore },
       { label: "Exact external identifier", points: identifierScore },
+      { label: "Proven identity", points: provenScore },
       { label: "Purchase and photo history", points: provenanceScore },
       { label: "Explicit variant conflict", points: -variantPenalty },
     ].filter((factor) => factor.points !== 0);
-    const convergenceTier: ConvergenceTier =
-      variant.color.relation === "different" ||
-      variant.size.relation === "different"
-        ? "distinct_variant"
-        : convergence.tier;
     return [
       {
         candidate,
@@ -376,6 +410,8 @@ export function rankPhotoProductCandidates(
         brandMatch: effectiveBrandMatch,
         variant,
         convergenceTier,
+        proofTier,
+        provenBasis: proofTier === "proven" ? convergence.provenBasis : null,
       },
     ];
   });
@@ -395,6 +431,8 @@ export function rankPhotoProductCandidates(
         brandMatch,
         variant,
         convergenceTier,
+        proofTier,
+        provenBasis,
       }) => ({
         ...candidate,
         sharedNameTerms: sharedIdentity,
@@ -403,6 +441,8 @@ export function rankPhotoProductCandidates(
         score,
         factors,
         convergenceTier,
+        proofTier,
+        provenBasis,
       }),
     );
 }
@@ -484,10 +524,15 @@ export async function photoProductCandidates(
   const visual = findVisualMatches
     ? await findVisualMatches(proposal.images.map((entry) => entry.id))
     : undefined;
+  // A pre-bound group's identity is what the photos showed, not only the
+  // missing-only changes staged on its target.
   const fields =
     proposal.product.kind === "create"
       ? proposal.product.create
-      : proposal.review?.productChanges;
+      : {
+          ...proposal.review?.observedIdentity,
+          ...proposal.review?.productChanges,
+        };
   const candidates = await findPhotoProductCandidates(
     db,
     {
@@ -499,6 +544,8 @@ export async function photoProductCandidates(
       sizeSystem: fields?.sizeSystem ?? null,
       color: fields?.color ?? null,
       fit: fields?.fit ?? null,
+      externalIds:
+        fields?.externalIds ?? proposal.review?.observedIdentity?.externalIds,
       excludeId: proposal.committedProduct?.id,
       excludedProductIds,
       evidenceTexts,
@@ -579,6 +626,42 @@ export async function selectedPhotoProductComparison(
   };
 }
 
+/**
+ * Catalog lookup tokens: OCR-read identifiers plus the canonical GTIN-14 of
+ * any OCR-read barcode (a 12-digit UPC-A or 13-digit EAN-13 on a hangtag
+ * matches the stored GTIN-14), plus verified GTINs. A token found this way is
+ * a ranking signal (`inferred`); only `verifiedGtins` can prove a match.
+ */
+export function photoLookupIdentifiers(
+  ocrIdentifiers: readonly string[],
+  verifiedGtins: readonly string[] = [],
+): string[] {
+  return [
+    ...new Set([
+      ...ocrIdentifiers,
+      ...ocrIdentifiers.flatMap((id) =>
+        /^\d+$/u.test(id) ? (normalizeGtin(id) ?? []) : [],
+      ),
+      ...verifiedGtins,
+    ]),
+  ];
+}
+
+/** Canonical GTIN-14s from verified `gtin_14` identifiers. */
+export function verifiedGtinsOf(
+  externalIds: readonly { kind: string; externalId: string }[] | undefined,
+): string[] {
+  return [
+    ...new Set(
+      (externalIds ?? []).flatMap((id) =>
+        id.kind === GTIN_KIND
+          ? (normalizeGtin(id.externalId.trim()) ?? [])
+          : [],
+      ),
+    ),
+  ];
+}
+
 async function vendorNamedOnce(db: Database, name: string | null | undefined) {
   const trimmed = name?.trim();
   if (!trimmed) return null;
@@ -602,6 +685,8 @@ export async function findPhotoProductCandidates(
     sizeSystem?: string | null;
     color?: string | null;
     fit?: string | null;
+    /** Verified identifiers stated on the proposal (never OCR-read). */
+    externalIds?: readonly { kind: string; externalId: string }[];
     excludeId?: string;
     excludedProductIds?: readonly string[];
     evidenceTexts?: readonly {
@@ -647,7 +732,27 @@ export async function findPhotoProductCandidates(
       ? distinctive
       : words.slice(0, 2);
   const identifiers = photoCandidateIdentifiers(input.evidenceTexts ?? []);
-  const exactRows = identifiers.length
+  const verifiedGtins = verifiedGtinsOf(input.externalIds);
+  const lookupIdentifiers = photoLookupIdentifiers(identifiers, verifiedGtins);
+  // Zero-LLM proof over the whole catalog, so a proven Product is never
+  // truncated out of the bounded candidate pool below.
+  const proven = await findProvenProducts(db, {
+    name,
+    brandId,
+    brandName: brandName ?? null,
+    categoryId,
+    model: input.model ?? null,
+    color: input.color ?? null,
+    size: input.size ?? null,
+    sizeSystem: input.sizeSystem ?? null,
+    fit: input.fit ?? null,
+    gtins: verifiedGtins,
+  });
+  const provenById = new Map(
+    proven.matches.map((match) => [match.productId, match] as const),
+  );
+  const provenIds = [...provenById.keys()];
+  const exactRows = lookupIdentifiers.length
     ? await getDb(db)
         .select({
           productId: entityExternalId.entityId,
@@ -658,13 +763,16 @@ export async function findPhotoProductCandidates(
           and(
             notDeleted(entityExternalId),
             eq(entityExternalId.entityKind, "product"),
-            inArray(entityExternalId.externalId, identifiers),
+            inArray(entityExternalId.externalId, lookupIdentifiers),
           ),
         )
         .limit(50)
     : [];
   const exactIds = [
-    ...new Set(exactRows.map((row) => parseEntityId("product", row.productId))),
+    ...new Set([
+      ...provenIds,
+      ...exactRows.map((row) => parseEntityId("product", row.productId)),
+    ]),
   ];
   const visualIds = input.visualMatches ? [...input.visualMatches.keys()] : [];
   if (!terms.length && !exactIds.length && !visualIds.length && !brandId)
@@ -726,6 +834,13 @@ export async function findPhotoProductCandidates(
             ),
           ]
         : []),
+      ...(provenIds.length
+        ? [
+            desc(
+              sql<number>`CASE WHEN ${inArray(product.id, provenIds)} THEN 1 ELSE 0 END`,
+            ),
+          ]
+        : []),
       ...(visualIds.length
         ? [
             desc(
@@ -765,20 +880,30 @@ export async function findPhotoProductCandidates(
       hasInventory: hasInventorySql(matched.id),
     })
     .from(matched);
-  const candidateFacts = rows
-    .filter(
-      (row) =>
-        row.shortcode !== input.excludeId &&
-        !input.excludedProductIds?.includes(row.shortcode),
-    )
-    .map((row) => ({
+  const kept = rows.filter(
+    (row) =>
+      row.shortcode !== input.excludeId &&
+      !input.excludedProductIds?.includes(row.shortcode),
+  );
+  const candidateIdentifiers = await loadVerifiedIdentifiers(
+    getDb(db),
+    kept.map((row) => row.id),
+  );
+  const candidateFacts = kept.map((row) => {
+    const matchedIdentifiers = exactRows
+      .filter((entry) => entry.productId === row.id)
+      .map((entry) => entry.externalId);
+    const provenMatch = provenById.get(row.id);
+    return {
       ...row,
-      exactIdentifier: exactIds.includes(row.id),
-      matchedIdentifiers: exactRows
-        .filter((entry) => entry.productId === row.id)
-        .map((entry) => entry.externalId),
+      exactIdentifier: matchedIdentifiers.length > 0,
+      matchedIdentifiers,
+      verifiedGtins: candidateIdentifiers.get(row.id)?.gtins ?? [],
+      provenBasis: provenMatch?.basis ?? null,
+      provenIdentifier: provenMatch?.matchedIdentifier ?? null,
       visualSimilarity: input.visualMatches?.get(row.id),
-    }));
+    };
+  });
   const sourceTitle = [
     name,
     input.color ? `Color: ${input.color}` : null,
@@ -799,6 +924,7 @@ export async function findPhotoProductCandidates(
     sizeSystem: input.sizeSystem ?? null,
     color: input.color ?? null,
     fit: input.fit ?? null,
+    verifiedGtins,
   };
   const preliminary = rankPhotoProductCandidates(
     wantedIdentity,
@@ -867,22 +993,18 @@ export async function findPhotoProductCandidates(
       candidate.variant.color.relation === "different" ||
       candidate.variant.size.relation === "different"
         ? ("weak" as const)
-        : candidate.exactIdentifier ||
-            candidate.convergenceTier === "auto_merge" ||
+        : candidate.proofTier === "proven" ||
+            candidate.proofTier === "inferred" ||
             (brandId !== null &&
               candidate.brandId === brandId &&
-              ((Boolean(input.model?.trim()) &&
-                input.model?.trim().toLowerCase() ===
-                  candidate.model?.trim().toLowerCase()) ||
-                (candidate.sharedNameTerms.length >= 2 &&
-                  candidate.sharedNameTerms.length /
-                    Math.max(
-                      1,
-                      productDistinctiveWords(name, brandName).size,
-                    ) >=
-                    0.8)))
+              candidate.sharedNameTerms.length >= 2 &&
+              candidate.sharedNameTerms.length /
+                Math.max(1, productDistinctiveWords(name, brandName).size) >=
+                0.8)
           ? ("strong" as const)
           : ("weak" as const),
+    proofTier: candidate.proofTier,
+    provenBasis: candidate.provenBasis,
     crossCheck: photoFieldCrossCheck(
       evidence.get(candidate.id)!,
       (input.evidenceTexts ?? [])

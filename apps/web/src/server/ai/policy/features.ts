@@ -677,7 +677,7 @@ const PURCHASE_IMPORT_EXTRACTION_FEATURE = defineFeature({
   maxTokens: 4_000,
   effort: "low",
   cache: true,
-  promptVersion: "2026-10-22.1",
+  promptVersion: "2026-12-10.1",
   schema: importExtractionModelOutput,
 }) satisfies AiStructuredFeature<ImportExtractionModelOutput>;
 
@@ -688,7 +688,7 @@ const PURCHASE_IMPORT_RECEIPT_FEATURE = defineFeature({
   maxTokens: 4_000,
   effort: "low",
   cache: true,
-  promptVersion: "2026-12-04.1",
+  promptVersion: "2026-12-10.1",
   schema: importExtractionModelOutput,
 }) satisfies AiStructuredFeature<ImportExtractionModelOutput>;
 
@@ -707,7 +707,7 @@ export const PURCHASE_IMPORT_REPAIR_FEATURE = defineFeature({
   maxTokens: 4_000,
   effort: "high",
   cache: true,
-  promptVersion: "2026-10-22.1",
+  promptVersion: "2026-12-10.1",
   schema: importExtractionModelOutput,
 }) satisfies AiStructuredFeature<ImportExtractionModelOutput>;
 

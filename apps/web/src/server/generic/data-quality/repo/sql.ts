@@ -51,6 +51,9 @@ const group = (inner: SQL): SQL => sql`(${inner})`;
 /** The `NeedsYouQuestion.clusterKey` of an open Product or Vendor duplicate pair. */
 export const RESEARCH_DUPLICATE_CLUSTER = "researchDuplicate";
 
+/** Cluster of quiet review cards opened for inferred photo <-> purchase duplicate Products. */
+export const PHOTO_PURCHASE_DUPLICATE_CLUSTER = "photoPurchaseProductDuplicate";
+
 /** Both records of an open research duplicate pair are still live and unmerged. */
 const liveQuestionRecord = (entity: SQL, id: SQL) => sql`EXISTS (
   SELECT FROM "Entity" e WHERE e.id = ${id} AND e.kind = ${entity}

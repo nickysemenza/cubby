@@ -59,6 +59,10 @@ import {
 import { previewMergeProducts } from "~/server/domains/product/repo/merge";
 import { lookupProductIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
 import { loadProductIdentifierClaims } from "~/server/domains/product/repo/product-identity-claims";
+import {
+  loadSellerVendor,
+  proveOrderLine,
+} from "~/server/domains/purchase-import/repo/order-line-proof";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
 import { provenEmailSettlement } from "~/server/domains/purchase-money/repo/settlement-proof";
 import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/writer-decisions";
@@ -97,6 +101,64 @@ const requireAssigned = (ok: boolean, detail?: string) => {
 const requireProof = (ok: boolean, detail?: string) => {
   if (!ok) throw noProof(detail);
 };
+
+/** Whether `phrase` appears in `text` as a whole, case-insensitive phrase. */
+function printsPhrase(text: string, phrase: string) {
+  const pattern = new RegExp(
+    `(?:^|[^\\p{L}\\p{N}])${escapeRegExp(phrase.trim()).replaceAll(/\s+/gu, "\\s+")}(?:$|[^\\p{L}\\p{N}])`,
+    "iu",
+  );
+  return pattern.test(text);
+}
+
+/**
+ * A line's brand and model are proof inputs, so each must be printed in the
+ * claimed Email exactly as supplied (case-insensitive, whole phrase).
+ */
+export function verifyPrintedLineIdentity(
+  line: Pick<ExtractedPurchaseLine, "title" | "brand" | "model">,
+  printedText: string | null,
+) {
+  for (const [field, value] of [
+    ["brand", line.brand],
+    ["model", line.model],
+  ] as const) {
+    const wanted = value?.trim();
+    if (!wanted) continue;
+    requireProof(
+      printedText !== null && printsPhrase(printedText, wanted),
+      `line "${line.title}" ${field} "${wanted}" is not printed in the claimed Email; copy it exactly as printed or omit it.`,
+    );
+  }
+}
+
+/**
+ * A keyed line may commit to an existing Product its own external identifier
+ * uniquely names, or, when no Product owns any of its identifiers, the one
+ * Product live zero-LLM proof (GTIN, exact variant id, or brand + model +
+ * color + size) finds across the whole catalog.
+ */
+export function verifyKeyedLineProduct(input: {
+  productId: string;
+  identifierOwners: ReadonlySet<string>;
+  provenWinner: string | null;
+  identifierSource: string | null;
+}) {
+  const { productId, identifierOwners, provenWinner } = input;
+  if (identifierOwners.size === 1 && identifierOwners.has(productId)) return;
+  if (identifierOwners.size > 0)
+    throw noProof(
+      `keyed line Product ${productId} is not uniquely proven by its external identifier; ${[...identifierOwners].sort().join(", ")} already own it.`,
+    );
+  if (provenWinner === productId) return;
+  throw noProof(
+    provenWinner
+      ? `keyed line Product ${productId} is not proven; its identifiers and brand, model, color and size prove ${provenWinner} instead.`
+      : input.identifierSource
+        ? `keyed line Product ${productId} is not proven by its external identifier or by a unique brand, model, color and size match.`
+        : `keyed line Product ${productId} is not proven by a unique brand, model, color and size match, and the sender-proven Vendor has no configured product identifier source for keyed line matching.`,
+  );
+}
 
 const claimRead = mailReadOut.pick({ checksum: true, content: true });
 const mailClaim = z.object({
@@ -330,6 +392,7 @@ async function checkMailScope(
   const printed =
     claim?.read?.checksum === claimed.checksum ? claim.read.content : null;
   const verifyLine = (line: ExtractedPurchaseLine) => {
+    verifyPrintedLineIdentity(line, printed ? (printed.bodyText ?? "") : null);
     if (!line.sku && !line.productUrl) return;
     requireProof(!!known?.senderVendor && !!printed);
     if (line.sku) {
@@ -940,29 +1003,37 @@ async function checkCommit(
   const [issuer] = await lookupProductIdentifierSources(db, [
     { vendorId: first.vendorId },
   ]);
-  if (!issuer?.source)
-    throw noProof(
-      "the sender-proven Vendor has no configured product identifier source for keyed line matching.",
-    );
-  const source = issuer.source;
+  const source = issuer?.source || null;
   const targets = keyed.map(({ line, productId }) => ({
-    pairs: lineIdentifierRequests(source, line),
+    line,
+    pairs: source ? lineIdentifierRequests(source, line) : [],
     productId,
   }));
   const hits = await findProductsByExternalIds(
     db,
     targets.flatMap(({ pairs }) => pairs),
   );
-  for (const { pairs, productId } of targets) {
-    const eligible = new Set(
+  const seller = await loadSellerVendor(db, first.vendorId, source);
+  for (const { line, pairs, productId } of targets) {
+    const owners = new Set(
       pairs.flatMap((pair) =>
         (hits.get(externalIdKey(pair)) ?? []).map((hit) => hit.shortcode),
       ),
     );
-    requireProof(
-      eligible.size === 1 && eligible.has(productId),
-      `keyed line Product ${productId} is not uniquely proven by its external identifier.`,
-    );
+    // Live proof, never the prepare-time candidate snapshot, and only when
+    // no Product already owns one of the line's identifiers.
+    let provenWinner: string | null = null;
+    if (owners.size === 0) {
+      const { lookup } = await proveOrderLine(db, line, seller);
+      provenWinner =
+        lookup.status === "unique" ? (lookup.winner?.shortcode ?? null) : null;
+    }
+    verifyKeyedLineProduct({
+      productId,
+      identifierOwners: owners,
+      provenWinner,
+      identifierSource: source,
+    });
   }
   return;
 }

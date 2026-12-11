@@ -25,9 +25,17 @@ import { createPurchaseEventRecord } from "~/server/domains/financial-transactio
 import { convergePhysicalCopyAcquisitionLinks } from "~/server/domains/inventory/repo/acquisition-convergence";
 import { commitPhotoGroup } from "~/server/domains/photo-import/repo/run/writer";
 import { updateProduct } from "~/server/domains/product/repo/crud";
-import { memberImport } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import {
-  hasConflictingApparelVariant,
+  evaluateProvenIdentityMatch,
+  extractOrderLineStructuredFields,
+} from "~/server/domains/product/repo/proven-identity";
+import { commitPurchaseImport } from "~/server/domains/purchase-import/operations/import-orders";
+import {
+  memberImport,
+  prepareMemberImport,
+} from "~/server/domains/purchase-import/operations/order-import.fixtures";
+import {
+  reconsiderAllUnboundOrderLines,
   reconsiderRetainedImportProductsForProducts,
 } from "~/server/domains/purchase-import/repo/retained-product-reconsideration";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
@@ -165,7 +173,7 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       ctx.actor,
     );
 
-    // 2. Later, itemized purchase arrives initially unbound (`unresolved` automatic abstention) with retailer title containing brand + model + size + color.
+    // 2. Later, itemized purchase arrives initially unbound (`unresolved` automatic abstention): structured model RIDGE-AR, title-derived size M and color Slate.
     await memberImport(
       ctx.db,
       { ...ctx.actor, channel: "system" },
@@ -191,6 +199,7 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
                 lines: [
                   {
                     title: "Synthetic Alpine Co RIDGE-AR Shell - M Slate",
+                    model: "RIDGE-AR",
                     amount: 249.5,
                     quantity: 1,
                     lineKind: "principal",
@@ -207,7 +216,13 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       },
     );
 
-    // Reconsideration evaluates structured apparel variant (brand + model + size + color) and converges!
+    // A dry-run household sweep reports the proven binding without writing it.
+    const preview = await reconsiderAllUnboundOrderLines(ctx.db, {
+      dryRun: true,
+    });
+    expect(preview).toMatchObject({ scanned: 1, bound: 1, remaining: 0 });
+
+    // Reconsideration proves brand + model + color + size live and converges.
     const reconsidered = await reconsiderRetainedImportProductsForProducts(
       ctx.db,
       ctx.actor,
@@ -569,25 +584,214 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
     expect(liveBankTx[0]!.amount).toBe(moneyToMinor(189.0));
   });
 
-  it("safety guard: abstains on conflicting apparel variants and ambiguous multi-copy stock", async () => {
+  it("SKU-less line auto-binds on a unique proven Product despite a weaker rival", async () => {
+    await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Member D",
+      kind: "member" as const,
+      userId: ctx.actor.userId,
+    });
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Fjord Works",
+    });
+    const proven = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Fjord Works Pine Fleece",
+      brandId: brand.id,
+      model: "PF-200",
+      color: "Grey",
+      size: "Medium",
+      sizeSystem: "Alpha",
+    });
+    // Same Brand and model, no recorded color or size: reviewable, never proof.
+    await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Fjord Works Pine Fleece Classic",
+      brandId: brand.id,
+      model: "PF-200",
+    });
+
+    const preparation = await prepareMemberImport(
+      ctx.db,
+      { ...ctx.actor, channel: "system" },
+      {
+        key: "synthetic-order-4",
+        orders: [
+          {
+            stableOrderId: "synthetic-order-4",
+            vendorId: parseShortcodeFor("vendor", brand.shortcode),
+            source: {
+              kind: "receipt_photo",
+              externalKey: "synthetic:order-4",
+              checksum: "4".repeat(64),
+            },
+            extraction: importExtractionOutcome.parse({
+              status: "ready",
+              candidate: {
+                orderId: "SYN-ORD-4004",
+                orderedAt: "2026-05-01T12:00:00Z",
+                merchant: "Synthetic Fjord Works",
+                currency: "USD",
+                printedGrandTotal: 88,
+                lines: [
+                  {
+                    title: "Synthetic Fjord Works Pine Fleece - M Gray",
+                    model: "PF-200",
+                    amount: 88,
+                    quantity: 1,
+                    lineKind: "principal",
+                    costType: "materials",
+                  },
+                ],
+                payments: [],
+                allShipmentsDelivered: true,
+              },
+            }),
+          },
+        ],
+      },
+    );
+    const [line] = preparation.prepared.orders[0]!.lines;
+    expect(line!.requiresProductResolution).toBe(false);
     expect(
-      hasConflictingApparelVariant("Alpine Shell Jacket - Size L Slate", {
+      line!.candidates.filter((candidate) => candidate.proofTier === "proven"),
+    ).toEqual([
+      expect.objectContaining({
+        productId: proven.shortcode,
+        provenBasis: "brand_model_color_size",
+      }),
+    ]);
+
+    // Commit omits the line: live proof resolves it instead of refusing.
+    await commitPurchaseImport(
+      ctx.db,
+      { ...preparation.commitInput, resolutions: [] },
+      { ...ctx.actor, channel: "system" },
+    );
+
+    const liveProducts = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(notDeleted(product));
+    const bound = await getDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(and(eq(expense.productId, proven.id), notDeleted(expense)));
+    expect(liveProducts).toHaveLength(2);
+    expect(bound).toHaveLength(1);
+    expect(bound[0]!.cost).toBe(moneyToMinor(88));
+  });
+
+  it("a new order Product keeps its Brand off when (name, Brand) is already taken", async () => {
+    await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Member E",
+      kind: "member" as const,
+      userId: ctx.actor.userId,
+    });
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Cap Works",
+    });
+    const title = "Synthetic Cap Works Trail Cap";
+    const peer = await insertWithShortcode(ctx.db, "product", {
+      name: title,
+      brandId: seller.id,
+    });
+    const order = (suffix: string, resolution: unknown) => ({
+      stableOrderId: `synthetic-order-5${suffix}`,
+      vendorId: parseShortcodeFor("vendor", seller.shortcode),
+      source: {
+        kind: "receipt_photo" as const,
+        externalKey: `synthetic:order-5${suffix}`,
+        checksum: (suffix === "a" ? "5" : "6").repeat(64),
+      },
+      extraction: importExtractionOutcome.parse({
+        status: "ready",
+        candidate: {
+          orderId: `SYN-ORD-500${suffix}`,
+          orderedAt: "2026-06-01T12:00:00Z",
+          merchant: "Synthetic Cap Works",
+          currency: "USD",
+          printedGrandTotal: 24,
+          lines: [
+            {
+              title,
+              model: "TC-42",
+              amount: 24,
+              quantity: 1,
+              lineKind: "principal",
+              costType: "materials",
+            },
+          ],
+          payments: [],
+          allShipmentsDelivered: true,
+        },
+      }),
+      resolutions: [resolution as never],
+    });
+
+    // Creation: the seller names itself in the title, but a peer holds the pair.
+    await memberImport(ctx.db, ctx.actor, {
+      key: "synthetic-order-5a",
+      orders: [
+        order("a", {
+          kind: "new",
+          distinctFrom: [
+            {
+              productId: peer.shortcode,
+              url: "https://shop.example/trail-cap-tc-42",
+              quote: "Trail Cap style TC-42",
+            },
+          ],
+        }),
+      ],
+    });
+    const [created] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(and(eq(product.model, "TC-42"), notDeleted(product)));
+    expect(created).toMatchObject({ name: title, brandId: null });
+
+    // Backfill on a bound Product skips the taken Brand, not the commit.
+    await memberImport(ctx.db, ctx.actor, {
+      key: "synthetic-order-5b",
+      orders: [order("b", { kind: "existing", productId: created!.shortcode })],
+    });
+    const [after] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(eq(product.id, created!.id));
+    expect(after!.brandId).toBeNull();
+  });
+
+  it("safety guard: abstains on conflicting apparel variants and ambiguous multi-copy stock", async () => {
+    const brandId = crypto.randomUUID();
+    const proof = (title: string, candidate: { size: string; color: string }) =>
+      evaluateProvenIdentityMatch(
+        {
+          ...extractOrderLineStructuredFields({ title, model: "RIDGE-AR" }),
+          name: title,
+          brandId,
+        },
+        {
+          name: "Alpine Shell Jacket",
+          brandId,
+          model: "RIDGE-AR",
+          ...candidate,
+        },
+      );
+    expect(
+      proof("Alpine Shell Jacket - Size L Slate", {
         size: "M",
         color: "Slate",
       }),
-    ).toBe(true);
+    ).toMatchObject({ proven: false, variantConflict: true });
     expect(
-      hasConflictingApparelVariant("Alpine Shell Jacket - M Navy", {
-        size: "M",
-        color: "Black",
-      }),
-    ).toBe(true);
+      proof("Alpine Shell Jacket - M Navy", { size: "M", color: "Black" }),
+    ).toMatchObject({ proven: false, variantConflict: true });
     expect(
-      hasConflictingApparelVariant("Alpine Shell Jacket - M Black", {
-        size: "M",
-        color: "Black",
-      }),
-    ).toBe(false);
+      proof("Alpine Shell Jacket - M Black", { size: "M", color: "Black" }),
+    ).toMatchObject({ proven: true, basis: "brand_model_color_size" });
+    // Normalization, not substring search: Medium is M and grey is gray.
+    expect(
+      proof("Alpine Shell Jacket - Medium Grey", { size: "M", color: "Gray" }),
+    ).toMatchObject({ proven: true, basis: "brand_model_color_size" });
 
     // Ambiguous multi-expense Product must NOT auto-link sourceExpenseId.
     const home = await insertWithShortcode(ctx.db, "location", {

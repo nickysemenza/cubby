@@ -4,7 +4,11 @@ import { describe, expect, it } from "vitest";
 
 import { forgeWearEvidence } from "#web/tests/fixtures/product-identity-evidence.ts";
 
-import { rankPhotoProductCandidates } from "./photo-product-candidates";
+import {
+  photoLookupIdentifiers,
+  rankPhotoProductCandidates,
+  verifiedGtinsOf,
+} from "./photo-product-candidates";
 
 const brandId = parseEntityId("vendor", "00000000-0000-4000-8000-000000000041");
 
@@ -316,9 +320,115 @@ describe("photo product candidate ranking", () => {
     );
 
     expect(ranked[0]?.shortcode).toBe("PRD-5M1A");
-    expect(ranked[0]?.convergenceTier).toBe("auto_merge");
+    // A title-only match (no model, no verified identifier) is never proven.
+    expect(ranked[0]?.convergenceTier).toBe("review_queue");
+    expect(ranked[0]?.proofTier).toBe("inferred");
+    expect(ranked[0]?.provenBasis).toBeNull();
     expect(ranked[1]?.shortcode).toBe("PRD-5M1B");
     expect(ranked[1]?.convergenceTier).toBe("distinct_variant");
     expect(ranked[1]?.variant.color.relation).toBe("different");
+  });
+
+  describe("proof tiers", () => {
+    // Synthetic, check-digit-valid UPC-A and its canonical GTIN-14.
+    const upc = "036000291452";
+    const gtin14 = "00036000291452";
+    const categoryId = parseEntityId(
+      "productCategory",
+      "00000000-0000-4000-8000-000000000056",
+    );
+    const catalogTee = (overrides: Record<string, unknown> = {}) => ({
+      id: parseEntityId("product", crypto.randomUUID()),
+      shortcode: "PRD-7T1E",
+      name: "ForgeWear Ridge Tee",
+      brandName: "ForgeWear",
+      brandId,
+      categoryId,
+      model: "RT-200",
+      color: "Navy",
+      size: "M",
+      hasOwnPhoto: false,
+      hasPhotoImport: false,
+      hasPurchase: true,
+      hasInventory: false,
+      ...overrides,
+    });
+
+    it("proves a verified gtin_14 shared with the catalog Product", () => {
+      const verifiedGtins = verifiedGtinsOf([
+        { kind: "gtin_14", externalId: gtin14 },
+      ]);
+      expect(verifiedGtins).toEqual([gtin14]);
+      const [ranked] = rankPhotoProductCandidates(
+        { name: "Ridge tee", brandName: "ForgeWear", brandId, verifiedGtins },
+        [
+          catalogTee({
+            model: null,
+            color: null,
+            size: null,
+            verifiedGtins: [gtin14],
+            exactIdentifier: true,
+          }),
+        ],
+      );
+      expect(ranked?.proofTier).toBe("proven");
+      expect(ranked?.provenBasis).toBe("gtin");
+      expect(ranked?.convergenceTier).toBe("auto_merge");
+    });
+
+    it("matches an OCR-read 12-digit UPC to a stored GTIN-14 but never proves it", () => {
+      expect(photoLookupIdentifiers([upc])).toEqual([upc, gtin14]);
+      const [ranked] = rankPhotoProductCandidates(
+        { name: "Ridge tee", brandName: "ForgeWear", brandId },
+        [
+          catalogTee({
+            model: null,
+            color: null,
+            size: null,
+            verifiedGtins: [gtin14],
+            exactIdentifier: true,
+            matchedIdentifiers: [gtin14],
+          }),
+        ],
+        [`UPC ${upc}`],
+      );
+      expect(ranked?.proofTier).toBe("inferred");
+      expect(ranked?.provenBasis).toBeNull();
+      expect(ranked?.convergenceTier).not.toBe("auto_merge");
+    });
+
+    it("proves the same brand, model, color and size", () => {
+      const [ranked] = rankPhotoProductCandidates(
+        {
+          name: "Ridge tee navy medium",
+          brandName: "ForgeWear",
+          brandId,
+          categoryId,
+          model: "rt200",
+          color: "navy",
+          size: "Medium",
+        },
+        [catalogTee()],
+      );
+      expect(ranked?.proofTier).toBe("proven");
+      expect(ranked?.provenBasis).toBe("brand_model_color_size");
+    });
+
+    it("never proves a structured match whose size conflicts", () => {
+      const [ranked] = rankPhotoProductCandidates(
+        {
+          name: "Ridge tee navy large",
+          brandName: "ForgeWear",
+          brandId,
+          categoryId,
+          model: "RT-200",
+          color: "Navy",
+          size: "L",
+        },
+        [catalogTee()],
+      );
+      expect(ranked?.proofTier).toBe("none");
+      expect(ranked?.provenBasis).toBeNull();
+    });
   });
 });

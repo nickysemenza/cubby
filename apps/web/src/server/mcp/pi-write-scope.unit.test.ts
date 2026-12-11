@@ -9,6 +9,8 @@ import { describe, expect, it } from "vitest";
 import {
   verifyClaimedPackages,
   verifyCommitExistingProductCandidate,
+  verifyKeyedLineProduct,
+  verifyPrintedLineIdentity,
 } from "./pi-write-scope";
 
 const packet = (
@@ -107,5 +109,104 @@ describe("Mail import Run commit product candidate gate", () => {
         preparedCandidates: [{ productId: "PRD-SYN2" }],
       }),
     ).toThrow(/product PRD-SYN9 for line line-9 is not among/u);
+  });
+});
+
+describe("Mail import Run printed brand and model gate", () => {
+  const printed =
+    "Your order\nSynthetic Alpine Co RIDGE-AR Shell Jacket\nColor: Slate  Size: M";
+
+  it("accepts a brand and model printed in any case", () => {
+    expect(() =>
+      verifyPrintedLineIdentity(
+        {
+          title: "Ridge Shell Jacket",
+          brand: "synthetic alpine co",
+          model: "ridge-ar",
+        },
+        printed,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      verifyPrintedLineIdentity({ title: "Ridge Shell Jacket" }, null),
+    ).not.toThrow();
+  });
+
+  it("refuses a brand the claimed Email does not print", () => {
+    expect(() =>
+      verifyPrintedLineIdentity(
+        { title: "Ridge Shell Jacket", brand: "Synthetic Fjord Works" },
+        printed,
+      ),
+    ).toThrow(/brand "Synthetic Fjord Works" is not printed/u);
+  });
+
+  it("refuses a model fragment or an unread Email", () => {
+    expect(() =>
+      verifyPrintedLineIdentity(
+        { title: "Ridge Shell Jacket", model: "RIDGE-ARX" },
+        printed,
+      ),
+    ).toThrow(/model "RIDGE-ARX" is not printed/u);
+    expect(() =>
+      verifyPrintedLineIdentity(
+        { title: "Ridge Shell Jacket", model: "RIDGE-AR" },
+        null,
+      ),
+    ).toThrow(/model "RIDGE-AR" is not printed/u);
+  });
+});
+
+describe("Mail import Run keyed line Product gate", () => {
+  it("accepts the one Product owning the line's identifier", () => {
+    expect(() =>
+      verifyKeyedLineProduct({
+        productId: "PRD-SYN1",
+        identifierOwners: new Set(["PRD-SYN1"]),
+        provenWinner: null,
+        identifierSource: "synthetic-shop",
+      }),
+    ).not.toThrow();
+  });
+
+  it("accepts a live proven winner when no Product owns the identifier", () => {
+    expect(() =>
+      verifyKeyedLineProduct({
+        productId: "PRD-SYN2",
+        identifierOwners: new Set(),
+        provenWinner: "PRD-SYN2",
+        identifierSource: null,
+      }),
+    ).not.toThrow();
+  });
+
+  it("refuses live proof when another Product owns the identifier", () => {
+    expect(() =>
+      verifyKeyedLineProduct({
+        productId: "PRD-SYN2",
+        identifierOwners: new Set(["PRD-SYN3"]),
+        provenWinner: "PRD-SYN2",
+        identifierSource: "synthetic-shop",
+      }),
+    ).toThrow(/PRD-SYN3 already own it/u);
+  });
+
+  it("names the Product live proof chose instead, or the missing proof", () => {
+    expect(() =>
+      verifyKeyedLineProduct({
+        productId: "PRD-SYN2",
+        identifierOwners: new Set(),
+        provenWinner: "PRD-SYN4",
+        identifierSource: "synthetic-shop",
+      }),
+    ).toThrow(/prove PRD-SYN4 instead/u);
+    expect(() =>
+      verifyKeyedLineProduct({
+        productId: "PRD-SYN2",
+        identifierOwners: new Set(),
+        provenWinner: null,
+        identifierSource: null,
+      }),
+    ).toThrow(/no configured product identifier source/u);
   });
 });

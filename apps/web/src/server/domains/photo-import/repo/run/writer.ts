@@ -48,6 +48,7 @@ import {
 } from "~/server/domains/inventory/repo/crud";
 import { inventoryAmountSql } from "~/server/domains/inventory/repo/helpers";
 import { assertReceivable } from "~/server/domains/inventory/repo/receive";
+import { recordDistinctFromVetoedProducts } from "~/server/domains/photo-import/repo/run/converge-open-proposals";
 import {
   assertPhotoProductReviewCurrent,
   photoProductSuggestions,
@@ -843,6 +844,13 @@ async function doCommit(
       actor,
     );
     await attachImages(txDb, attaches, productShortcodeStr, actor);
+    // Products the member vetoed for these photos stay distinct from the
+    // one they committed, so duplicate convergence never merges them back.
+    await recordDistinctFromVetoedProducts(txDb, actor, {
+      runId: scope.public.runId,
+      imageIds: [...attaches, ...skips].map((entry) => entry.imageId),
+      productId,
+    });
     await convergePhysicalCopyAcquisitionLinks(tx, [productId], actor);
     await reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
       productId,

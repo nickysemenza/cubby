@@ -64,12 +64,14 @@ import {
 } from "~/server/db/schema";
 import { validateLiveInheritedPolicies } from "~/server/domains/expense/repo/inheritance-validation";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/server/domains/photo-import/repo/run/converge-open-proposals";
 import {
   getCategoryFeature,
   resolveProductCategory,
 } from "~/server/domains/product-category/repo/product-category";
 import { markProductConversionCoverageInputStale } from "~/server/domains/product/repo/conversion-coverage";
 import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
+import { normalizeProvenModel } from "~/server/domains/product/repo/proven-identity";
 import { unitMappingSides } from "~/server/domains/product/repo/unit-mappings";
 import {
   impact,
@@ -1058,13 +1060,33 @@ const admitMergedProductCategory = async (
   };
 };
 
-/** Evaluate all six merge blockers once so preview and atomic execution enforce the same rules. */
+/**
+ * Recorded models that name different variants of one line, compared by
+ * canonical key (`A-1234` and `A1234` are one model). Empty when at most one
+ * distinct model is recorded. Returns each distinct model's first spelling.
+ */
+export const distinctRecordedModels = (
+  models: readonly (string | null | undefined)[],
+): string[] => {
+  const byKey = new Map<string, string>();
+  for (const model of models) {
+    const key = normalizeProvenModel(model);
+    if (key && model && !byKey.has(key)) byKey.set(key, model.trim());
+  }
+  return byKey.size > 1 ? [...byKey.values()] : [];
+};
+
+/** Evaluate every merge blocker once so preview and atomic execution enforce the same rules. */
 const evaluateMergeBlockers = (
   plan: ProductMergePlan,
   admission: ProductMergeCategoryAdmission,
 ) => {
   const isbns = distinctIsbns(plan.externalIds.rows);
   return {
+    distinctModels: distinctRecordedModels([
+      plan.keeper.model,
+      ...plan.losers.map((row) => row.model),
+    ]),
     distinctIsbns: isbns.length > 1 ? isbns : [],
     inventoryMismatches: plan.inventory.mismatches,
     componentCycle: plan.components.cycle,
@@ -1083,6 +1105,12 @@ const validateProductMergePlan = async (
 ): Promise<ProductMergeCategoryAdmission> => {
   const admission = await admitMergedProductCategory(tx, plan);
   const blockers = evaluateMergeBlockers(plan, admission);
+  if (blockers.distinctModels.length > 0) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Cannot merge Products recorded with different models (${blockers.distinctModels.join(", ")}): they name different variants. Correct a model first.`,
+    );
+  }
   if (blockers.distinctIsbns.length > 0) {
     throw createAppError(
       "PRODUCT_MERGE_DISTINCT_ISBNS",
@@ -1263,20 +1291,6 @@ export const mergeProducts = async (
       })),
     );
 
-    // Two distinct recorded models name different variants of one line.
-    const models = await tx
-      .select({ model: product.model })
-      .from(product)
-      .where(inArray(product.id, [keepId, ...loserIds]));
-    if (
-      new Set(models.flatMap(({ model }) => (model === null ? [] : [model])))
-        .size > 1
-    )
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Confirmed variant conflict prevents Product merging",
-      );
-
     // Rebuild after the locks: preview is advisory, while this is the plan the
     // executor is allowed to trust.
     const plan = await buildProductMergePlan(tx, { keepId, loserIds });
@@ -1382,6 +1396,9 @@ export const mergeProducts = async (
     // the survivor must wait for the shared rebuild before it can match a
     // persisted conversion filter.
     await markProductConversionCoverageInputStale(tx, [keepId]);
+    // Open photo proposals pre-bound to a loser re-verify against the keeper
+    // once this (money-locked) transaction commits.
+    await convergeOpenPhotoProposalsForProductsAfterCommit(tx, [keepId]);
 
     return summary;
   });
@@ -1526,7 +1543,21 @@ const previewMergeProductsFromPlan = async (
       byTargetId,
     });
 
+  const modelRows = [plan.keeper, ...plan.losers].filter(
+    (row) => normalizeProvenModel(row.model) !== null,
+  );
   const blockers = present([
+    customImpact(
+      "block",
+      "block-distinct-models",
+      evaluated.distinctModels.length > 0
+        ? `different recorded models (${evaluated.distinctModels.join(", ")})`
+        : "different recorded models",
+      "Different recorded models name different variants of one line. Correct a model before merging these Products.",
+      evaluated.distinctModels.length > 0
+        ? byProduct(modelRows.map((row) => ({ productId: row.id })))
+        : {},
+    ),
     customImpact(
       "block",
       "block-distinct-isbn-editions",

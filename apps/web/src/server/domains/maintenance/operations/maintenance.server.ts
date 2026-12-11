@@ -10,6 +10,7 @@ import { getCoordinatorHostEnv, getRuntimeInfo } from "~/server/cf-env";
 import { repairImageDimensions } from "~/server/domains/image/service/image-dimension-repair.service";
 import { classifyImageProvenance } from "~/server/domains/image/service/image-provenance-classify.service";
 import { backfillImageSearchDocuments } from "~/server/domains/image/service/image-search-backfill.service";
+import { convergeProductIdentity } from "~/server/domains/maintenance/operations/converge-product-identity";
 import {
   launchMaintenanceRun,
   readMaintenanceStatus,
@@ -43,6 +44,8 @@ export const maintenanceHandlers = implementOperationDomain(
     backfillImageSearch: (context) => backfillImageSearchDocuments(context.db),
     recoverMailTracking: (context, input) =>
       recoverMailTracking(context.db, context.actorContext, input),
+    convergeProductIdentity: (context, input) =>
+      convergeProductIdentity(context.db, context.actorContext, input),
     doSqlRead: async (context, input): Promise<DoSqlOut> => {
       requireMemberControl(context.actorContext);
       return executeDoSql(

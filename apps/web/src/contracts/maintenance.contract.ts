@@ -12,6 +12,8 @@ import {
   doSqlOutSchema,
   recoverMailTrackingInputSchema,
   recoverMailTrackingOutSchema,
+  convergeProductIdentityInputSchema,
+  convergeProductIdentityOutSchema,
 } from "@cubby/schemas/maintenance";
 import { providerGateState } from "@cubby/schemas/provider-gate";
 import { z } from "zod";
@@ -80,6 +82,13 @@ export const maintenanceContract = defineContract(
       input: recoverMailTrackingInputSchema,
       output: recoverMailTrackingOutSchema,
       invalidates: ["maintenance", "email", "shipment"],
+    }),
+    convergeProductIdentity: mutation({
+      description:
+        "Converge duplicate Product identity using deterministic proof only (a shared verified GTIN, an exact variant identifier such as an ASIN or manufacturer part, or the same Brand with the same model, color and size). Steps: backfillStructuredIdentity (opt-in) fills missing Product brand/model/color/size from retained order lines; convergeOpenPhotoProposals pre-binds open photo proposals to a uniquely proven Product; reconsiderUnboundOrderLines binds retained order lines without a Product to a uniquely proven Product; convergeDuplicateProducts merges proven duplicate Products and opens a question for inferred pairs. Fuzzy title or visual similarity never acts on its own. dryRun (default true) only counts; rerun while any step reports remaining.",
+      input: convergeProductIdentityInputSchema,
+      output: convergeProductIdentityOutSchema,
+      invalidates: ["maintenance", "productMerge", "purchase", "runOnly"],
     }),
     doSqlRead: query({
       description:

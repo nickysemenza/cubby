@@ -743,6 +743,8 @@ it("keeps a weak candidate behind Compare instead of presenting a duplicate warn
       id: productShortcode.parse("PRD-4K7M"),
       name: "Synthetic related sweater",
       duplicateStrength: "weak",
+      proofTier: "candidate",
+      provenBasis: null,
       coverUrl: null,
       match: {
         source: "catalog_name",
@@ -828,6 +830,8 @@ it("shows exact-identifier evidence without hiding a conflicting size", async ()
       id: productShortcode.parse("PRD-4K7M"),
       name: "Synthetic work boots size 9",
       duplicateStrength: "strong",
+      proofTier: "inferred",
+      provenBasis: null,
       coverUrl: null,
       match: {
         source: "catalog_name",
@@ -862,7 +866,8 @@ it("shows exact-identifier evidence without hiding a conflicting size", async ()
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
   expect(await screen.findByText(/Possible duplicate:/)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Compare" }));
-  expect(screen.getByText("Exact identifier")).toBeVisible();
+  // An OCR-read identifier ranks a candidate but never proves it.
+  expect(screen.getByText("Identifier match")).toBeVisible();
   expect(screen.getByText("Titles conflict — check evidence")).toBeVisible();
   await userEvent.click(screen.getByText("Original comparison text"));
   // The disclosure fades in, so visibility settles a frame after it opens.
@@ -873,6 +878,141 @@ it("shows exact-identifier evidence without hiding a conflicting size", async ()
     screen.getByText("Product: Synthetic work boots size 9"),
   ).toBeVisible();
   expect(screen.getByRole("button", { name: "Choose Product" })).toBeEnabled();
+});
+
+it("shows a proven pre-bound Product, refreshes candidates on demand, and restores the observed draft", async () => {
+  const productId = productShortcode.parse("PRD-4K7M");
+  const gtin14 = "00036000291452";
+  const observedIdentity = {
+    name: "Synthetic ridge tee",
+    model: "RT-200",
+    color: "Navy",
+    size: "M",
+    notes: "Synthetic hangtag",
+    externalIds: [
+      { source: "gtin" as const, kind: "gtin_14" as const, externalId: gtin14 },
+    ],
+  };
+  let proposal: PhotoGroupProposal = {
+    ...proposedSweater,
+    origin: "coordinator",
+    product: {
+      kind: "existing",
+      existing: { id: productId, name: "Synthetic ridge tee", coverUrl: null },
+    },
+    review: {
+      observedName: "Synthetic ridge tee",
+      stockIntent: "evidence",
+      unresolvedReason: null,
+      observedIdentity,
+      provenMatch: {
+        productId,
+        basis: "gtin",
+        matchedAt: "2026-09-20T16:00:00.000Z",
+        matchedIdentifier: `gtin_14:${gtin14}`,
+      },
+    },
+  };
+  presentProposal(proposal);
+  const current = mock(photoProductEvidence, {
+    overrides: {
+      id: productId,
+      name: "Synthetic ridge tee",
+      model: "RT-200",
+      notes: null,
+      category: null,
+      identifiers: [gtin14],
+      externalIds: [],
+      ownPhotos: [],
+      purchaseLines: [],
+      purchaseLineCount: 0,
+      inventoryEntries: [],
+    },
+  });
+  harness.queryClient.setQueryData(
+    photoImport.productEvidence.queryKey({ runId: RUN_ID, productId }),
+    current,
+  );
+  const provenCandidate = mock(photoProductCandidate, {
+    overrides: {
+      id: productShortcode.parse("PRD-4K7P"),
+      name: "Synthetic ridge tee navy",
+      duplicateStrength: "strong",
+      proofTier: "proven",
+      provenBasis: "brand_model_color_size",
+      coverUrl: null,
+      match: {
+        source: "catalog_name",
+        sharedNameTerms: ["boots"],
+        brandMatches: true,
+        matchedIdentifiers: [],
+      },
+    },
+  });
+  let candidateReads = 0;
+  let saved: PhotoGroupProposal["product"] | undefined;
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "photoImport.candidatesBatch") {
+      candidateReads++;
+      return {
+        ok: true,
+        data: photoRunCandidatesResponse.parse({
+          groups: [
+            {
+              groupKey: proposal.groupKey,
+              status: "ready",
+              error: null,
+              candidates: [provenCandidate],
+              rejectedCandidates: [],
+              selectedComparison: null,
+            },
+          ],
+        }),
+      };
+    }
+    if (operation === "photoImport.productEvidence")
+      return { ok: true, data: current };
+    if (operation !== "photoImport.saveGroups")
+      throw new Error(`Unexpected operation ${operation}`);
+    const group =
+      photoImportContract.ops.saveGroups.input.parse(input).groups[0];
+    if (!group || group.product.kind !== "create")
+      throw new Error("Expected a new-Product draft");
+    saved = group.product;
+    proposal = { ...proposal, product: group.product, review: group.review };
+    return {
+      ok: true,
+      data: reviewPhotoGroupsOutput.parse({
+        ...review.review,
+        proposals: [proposal],
+        results: [],
+        frozenGroupKeys: [],
+      }),
+    };
+  });
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  expect(await screen.findByText("Proven · Barcode (GTIN)")).toBeVisible();
+  await waitFor(() => expect(candidateReads).toBeGreaterThan(0));
+  const reads = candidateReads;
+  await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(candidateReads).toBe(reads + 1));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Compare existing Products" }),
+  );
+  expect(
+    screen.getByText("Proven · Brand + Model + Color + Size"),
+  ).toBeVisible();
+
+  await userEvent.click(screen.getByText("Choose a different Product"));
+  await userEvent.click(
+    within(screen.getByRole("group", { name: "Product choice" })).getByRole(
+      "button",
+      { name: "New" },
+    ),
+  );
+  await waitFor(() =>
+    expect(saved).toEqual({ kind: "create", create: observedIdentity }),
+  );
 });
 
 // Dirty input must survive a background saved snapshot; approval's blur barrier

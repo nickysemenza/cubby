@@ -1,15 +1,25 @@
 import { systemActor } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, like } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
-import { decision } from "~/server/db/tables/field-provenance";
-import { mergeProducts } from "~/server/domains/product/repo/merge";
+import {
+  existingNeedsYouDedupeKeys,
+  upsertNeedsYouQuestion,
+} from "~/server/domains/needs-you/repo/needs-you";
+import {
+  mergeProducts,
+  previewMergeProducts,
+} from "~/server/domains/product/repo/merge";
 import {
   findPhotoPurchaseDuplicatePairs,
   loadEmbeddedSameBrandPhotoPurchaseCandidates,
+  type FindPhotoPurchaseDuplicatePairsResult,
 } from "~/server/domains/product/repo/product-identity-convergence";
+import {
+  currentPairDecision,
+  researchDuplicateKey,
+} from "~/server/generic/data-quality/repo/exceptions";
+import { PHOTO_PURCHASE_DUPLICATE_CLUSTER } from "~/server/generic/data-quality/repo/sql";
 import { photoVectorId } from "~/server/generic/embedding/repo/semantic/hash";
 import {
   productionVectorStore,
@@ -83,82 +93,258 @@ async function computePhotoPurchaseVisualSimilarities(
   return similarities;
 }
 
+type DuplicatePair = FindPhotoPurchaseDuplicatePairsResult["autoMerge"][number];
+type DuplicatePairProduct = DuplicatePair["photoProduct"];
+
+const MAX_SKIP_REASONS = 20;
+const DEDUPE_LOOKUP_CHUNK = 500;
+
 /**
- * Bounded catch-up pass that auto-merges high-confidence already-split
- * photo-first <-> purchase-second Product pairs (respecting member `distinct`
- * identity decisions and `mergeProducts` safety blockers).
+ * Which Product of a photo <-> purchase duplicate pair survives a merge. The
+ * photo Product wins only when it carries curated identity (a Brand, or a
+ * category with a model) the brandless purchase Product lacks; otherwise the
+ * purchase Product, which carries the money evidence, keeps the identity.
+ */
+export function chooseDuplicateKeeper<
+  T extends Pick<DuplicatePairProduct, "brandId" | "categoryId" | "model">,
+>(photoProduct: T, purchaseProduct: T): { keep: T; lose: T } {
+  const photoCurated =
+    Boolean(photoProduct.brandId) ||
+    (Boolean(photoProduct.categoryId) && Boolean(photoProduct.model));
+  return photoCurated && purchaseProduct.brandId === null
+    ? { keep: photoProduct, lose: purchaseProduct }
+    : { keep: purchaseProduct, lose: photoProduct };
+}
+
+/** The research-duplicate key one unordered Product pair is tracked by. */
+export const productPairDedupeKey = (a: string, b: string) =>
+  researchDuplicateKey(`product:${a}`, `product:${b}`);
+
+export type ConvergePhotoPurchaseDuplicatesOptions = {
+  /** Count what would happen without merging or opening questions. */
+  dryRun?: boolean;
+  /** Actual merges this page performs (blocked pairs never count). */
+  maxMerges?: number;
+  /** Never-asked review questions this page opens. */
+  maxQuestions?: number;
+  vectorStore?: Pick<VectorStorePort, "configured" | "getByIds">;
+};
+
+export type ConvergePhotoPurchaseDuplicatesResult = {
+  scanned: number;
+  merged: number;
+  questionsOpened: number;
+  /** Proven pairs a merge blocker refused. */
+  skippedBlocked: number;
+  /** Pairs a member already marked distinct. */
+  skippedDistinct: number;
+  /** Distinct blocker reasons, without entity identifiers. */
+  skipReasons: string[];
+  /** Pairs this page did not reach; rerun while positive. */
+  remaining: number;
+};
+
+async function unaskedDedupeKeys(
+  db: Database,
+  keys: readonly string[],
+): Promise<Set<string>> {
+  const unique = [...new Set(keys)];
+  const asked = new Set<string>();
+  for (let i = 0; i < unique.length; i += DEDUPE_LOOKUP_CHUNK) {
+    for (const key of await existingNeedsYouDedupeKeys(
+      db,
+      unique.slice(i, i + DEDUPE_LOOKUP_CHUNK),
+    ))
+      asked.add(key);
+  }
+  return new Set(unique.filter((key) => !asked.has(key)));
+}
+
+const errorMessage = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
+
+function describePair(pair: DuplicatePair): string {
+  const label = (item: DuplicatePairProduct) =>
+    item.brandName ? `${item.brandName} ${item.name}` : item.name;
+  return `A photographed item (${label(pair.photoProduct)}) may be the same Product as an ordered one (${label(pair.purchaseProduct)}). Are they the same?`;
+}
+
+/**
+ * Bounded catch-up pass over already-split photo <-> purchase Product pairs.
+ *
+ * Only `proven` 1:1 pairs (shared verified GTIN, exact variant identifier, or
+ * Brand + model + color + size) merge, richer identity surviving. A member's
+ * `distinct` Decision always wins, and a pair `mergeProducts` would refuse is
+ * skipped before it is attempted, so a blocked head-of-list pair never starves
+ * the mergeable pairs behind it. Inferred and multi-rival pairs open one quiet
+ * `NeedsYouQuestion` each, at most `maxQuestions` per page, and never twice.
  */
 export async function convergePhotoPurchaseDuplicatesPage(
   db: Database,
-  options: {
-    maxMerges?: number;
-    vectorStore?: Pick<VectorStorePort, "configured" | "getByIds">;
-  } = {},
-): Promise<{ merged: number; skipped: number; remaining: number }> {
-  const maxMerges = Math.max(1, Math.min(options.maxMerges ?? 20, 50));
+  options: ConvergePhotoPurchaseDuplicatesOptions = {},
+): Promise<ConvergePhotoPurchaseDuplicatesResult> {
+  const dryRun = options.dryRun ?? false;
+  const maxMerges = Math.max(1, Math.min(options.maxMerges ?? 20, 200));
+  const maxQuestions = Math.max(0, Math.min(options.maxQuestions ?? 20, 200));
   const visualSimilarities = await computePhotoPurchaseVisualSimilarities(
     db,
     options.vectorStore ?? productionVectorStore,
   );
-  const { autoMerge } = await findPhotoPurchaseDuplicatePairs(db, {
+  const { autoMerge, reviewQueue } = await findPhotoPurchaseDuplicatePairs(db, {
     limit: 15_000,
     visualSimilarities,
   });
-  if (autoMerge.length === 0) return { merged: 0, skipped: 0, remaining: 0 };
 
-  const distinctRows = await getDb(db)
-    .select({
-      subject: decision.subject,
-      field: decision.slot,
-      kind: decision.kind,
-    })
-    .from(decision)
-    .where(
-      and(
-        eq(decision.channel, "identity"),
-        eq(decision.kind, "distinct"),
-        like(decision.subject, "product:%"),
-      ),
-    );
-  const distinctPairs = new Set<string>();
-  for (const row of distinctRows) {
-    if (!row.field.startsWith("product:")) continue;
-    const a = row.subject.slice("product:".length);
-    const b = row.field.slice("product:".length);
-    distinctPairs.add(a < b ? `${a}|${b}` : `${b}|${a}`);
-  }
-
-  const eligible = autoMerge.filter((pair) => {
-    const a = pair.photoProduct.id;
-    const b = pair.purchaseProduct.id;
-    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
-    return !distinctPairs.has(key);
-  });
-
-  let merged = 0;
-  let skipped = 0;
-  const actor = systemActor();
-  for (const pair of eligible.slice(0, maxMerges)) {
-    const keep = pair.purchaseProduct;
-    const lose = pair.photoProduct;
-    try {
-      await mergeProducts(
-        db,
-        {
-          keepId: parseShortcodeFor("product", keep.shortcode),
-          mergeIds: [parseShortcodeFor("product", lose.shortcode)],
-        },
-        actor,
-      );
-      merged += 1;
-    } catch {
-      // SILENT: mergeProducts enforces variant/ISBN/kit blockers; skip non-mergeable pair and continue catch-up.
-      skipped += 1;
-    }
-  }
-  return {
-    merged,
-    skipped,
-    remaining: Math.max(0, eligible.length - maxMerges),
+  const result: ConvergePhotoPurchaseDuplicatesResult = {
+    scanned: 0,
+    merged: 0,
+    questionsOpened: 0,
+    skippedBlocked: 0,
+    skippedDistinct: 0,
+    skipReasons: [],
+    remaining: 0,
   };
+  const reasons = new Set<string>();
+  const noteReason = (reason: string) => {
+    if (reasons.size < MAX_SKIP_REASONS) reasons.add(reason);
+  };
+  // A Product merged (or about to be) this page is settled for this page.
+  const touched = new Set<string>();
+  const actor = systemActor();
+
+  let index = 0;
+  for (; index < autoMerge.length && result.merged < maxMerges; index += 1) {
+    const pair = autoMerge[index]!;
+    if (
+      touched.has(pair.photoProduct.id) ||
+      touched.has(pair.purchaseProduct.id)
+    )
+      continue;
+    result.scanned += 1;
+    const { keep, lose } = chooseDuplicateKeeper(
+      pair.photoProduct,
+      pair.purchaseProduct,
+    );
+    const answer = await currentPairDecision(db, "product", keep.id, lose.id);
+    if (answer?.kind === "distinct") {
+      result.skippedDistinct += 1;
+      continue;
+    }
+    let blockers: string[];
+    try {
+      const preview = await previewMergeProducts(db, {
+        keepId: keep.id,
+        mergeIds: [lose.id],
+      });
+      blockers = preview.blockers.map((item) => item.label);
+    } catch (error) {
+      blockers = [errorMessage(error)];
+    }
+    if (blockers.length > 0) {
+      result.skippedBlocked += 1;
+      blockers.forEach(noteReason);
+      continue;
+    }
+    if (!dryRun) {
+      try {
+        await mergeProducts(
+          db,
+          {
+            keepId: parseShortcodeFor("product", keep.shortcode),
+            mergeIds: [parseShortcodeFor("product", lose.shortcode)],
+          },
+          actor,
+        );
+      } catch (error) {
+        // A concurrent edit can still refuse a merge the preview admitted.
+        result.skippedBlocked += 1;
+        noteReason(errorMessage(error));
+        continue;
+      }
+    }
+    touched.add(keep.id);
+    touched.add(lose.id);
+    result.merged += 1;
+  }
+  result.remaining += autoMerge.length - index;
+
+  const keyOf = (pair: DuplicatePair) =>
+    productPairDedupeKey(pair.photoProduct.id, pair.purchaseProduct.id);
+  const unasked = await unaskedDedupeKeys(db, reviewQueue.map(keyOf));
+  const candidates = reviewQueue.filter((pair) => unasked.has(keyOf(pair)));
+  const opened = new Set<string>();
+  let reviewIndex = 0;
+  for (
+    ;
+    reviewIndex < candidates.length && result.questionsOpened < maxQuestions;
+    reviewIndex += 1
+  ) {
+    const pair = candidates[reviewIndex]!;
+    const dedupeKey = keyOf(pair);
+    if (
+      opened.has(dedupeKey) ||
+      touched.has(pair.photoProduct.id) ||
+      touched.has(pair.purchaseProduct.id)
+    )
+      continue;
+    result.scanned += 1;
+    const { keep, lose } = chooseDuplicateKeeper(
+      pair.photoProduct,
+      pair.purchaseProduct,
+    );
+    const answer = await currentPairDecision(db, "product", keep.id, lose.id);
+    if (answer?.kind === "distinct") {
+      result.skippedDistinct += 1;
+      continue;
+    }
+    if (answer?.kind === "same") continue;
+    // A card whose "Same" answer could never merge only adds noise.
+    const preview = await previewMergeProducts(db, {
+      keepId: keep.id,
+      mergeIds: [lose.id],
+    }).catch(() => null);
+    if (!preview || preview.blockers.length > 0) continue;
+    opened.add(dedupeKey);
+    if (!dryRun)
+      await upsertNeedsYouQuestion(db, {
+        dedupeKey,
+        kind: "duplicate_or_conflict",
+        urgency: "missing_fact",
+        clusterKey: PHOTO_PURCHASE_DUPLICATE_CLUSTER,
+        primaryEntity: "product",
+        primaryEntityId: keep.id,
+        primaryShortcode: keep.shortcode,
+        secondaryEntity: "product",
+        secondaryEntityId: lose.id,
+        secondaryShortcode: lose.shortcode,
+        prompt: describePair(pair),
+        actions: [
+          {
+            id: "same",
+            label: "Same, merge them",
+            kind: "merge_same",
+            payload: {
+              secondaryEntity: "product",
+              secondaryId: lose.id,
+              secondaryShortcode: lose.shortcode,
+            },
+          },
+          {
+            id: "distinct",
+            label: "Different products",
+            kind: "keep_distinct",
+            payload: {},
+          },
+        ],
+        metadata: {
+          duplicate: "photo_purchase_product",
+          score: pair.score,
+          reasons: pair.reasons.slice(0, 5),
+        },
+      });
+    result.questionsOpened += 1;
+  }
+  result.remaining += candidates.length - reviewIndex;
+  result.skipReasons = [...reasons];
+  return result;
 }

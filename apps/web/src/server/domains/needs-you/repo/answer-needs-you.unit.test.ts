@@ -8,6 +8,7 @@ import {
   financeRuleDraftForRecord,
   keepDistinctTargets,
   mergeSameTarget,
+  mergesProductsDirectly,
   resolveClusterAction,
   uploadEvidenceRecordIds,
 } from "~/server/domains/needs-you/repo/answer-needs-you";
@@ -70,6 +71,37 @@ describe("duplicate card targets", () => {
       shortcode: "FTX-TST01",
     });
     expect(mergeSameTarget(multiCandidateRow, {})).toBeNull();
+  });
+});
+
+describe("mergesProductsDirectly", () => {
+  const productPair = {
+    primaryEntity: "product",
+    secondaryEntity: "product",
+    secondaryShortcode: "PRD-TST02",
+  };
+
+  it("merges a photo <-> purchase Product card's Same answer", () => {
+    expect(
+      mergesProductsDirectly(productPair, {
+        secondaryEntity: "product",
+        secondaryShortcode: "PRD-TST02",
+      }),
+    ).toBe(true);
+  });
+
+  it("leaves a research card's Review merge to the merge dialog", () => {
+    expect(
+      mergesProductsDirectly(productPair, {
+        researchMerge: { entity: "product", records: [] },
+      }),
+    ).toBe(false);
+  });
+
+  it("ignores pairs that are not two Products", () => {
+    expect(
+      mergesProductsDirectly({ ...productPair, secondaryEntity: "vendor" }, {}),
+    ).toBe(false);
   });
 });
 

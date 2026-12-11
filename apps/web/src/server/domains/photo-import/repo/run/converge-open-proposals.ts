@@ -1,0 +1,1246 @@
+/**
+ * Zero-LLM convergence of open photo-inventory proposals onto proven catalog
+ * Products.
+ *
+ * A `create` proposal whose observed identity is *proven* (shared verified
+ * GTIN, exact variant identifier, or the same Brand + model + color + size)
+ * to be exactly one live Product is pre-bound to it: the original `create`
+ * payload is kept as `review.observedIdentity`, `review.provenMatch` records
+ * the proof, and only fields the target lacks are staged as optional
+ * `productChanges`. A pre-bound proposal whose target later changes is
+ * re-verified: still proven → its staged changes are refreshed; no longer
+ * proven → it returns to `create` with nothing lost.
+ *
+ * Never calls a model, title similarity or visual similarity, never touches a
+ * member-edited proposal (`origin = 'member'`), and honors photo-lineage
+ * candidate vetoes. Each proposal is written in its own short transaction
+ * that locks the Run row before reading Products (Run → Product), and the
+ * post-commit hook keeps this out of any Product or money transaction.
+ */
+import type { ActorContext } from "@cubby/schemas/context";
+import {
+  GTIN_KIND,
+  GTIN_SOURCE,
+  normalizeGtin,
+} from "@cubby/schemas/external-id";
+import {
+  parseShortcodeFor,
+  type ImageId,
+  type ProductCategoryId,
+  type ProductId,
+  type RunId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
+import {
+  commitPhotoGroupProduct,
+  photoGroupReview,
+  type PhotoGroupProposalGroup,
+  type PhotoGroupProposalOrigin,
+  type PhotoGroupReview,
+} from "@cubby/schemas/photo-import-run";
+import { createLogger } from "@cubby/worker-tracing";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  ne,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
+
+import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
+import {
+  getDb,
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  entityExternalId,
+  image,
+  photoGroupProposal,
+  photoRunImage,
+  product,
+  productCategory,
+  run as runTable,
+  vendor,
+} from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+import {
+  photoBrandCreateInputFingerprint,
+  photoProductSuggestions,
+} from "~/server/domains/photo-import/repo/run/photo-review-evidence";
+import {
+  evaluateProvenIdentityMatch,
+  findProvenProducts,
+  loadVerifiedIdentifiers,
+  type ProvenIdentityFields,
+  type ProvenProductMatch,
+} from "~/server/domains/product/repo/proven-identity";
+import { recordChange } from "~/server/generic/changes/repo/change";
+import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { canonicalJson } from "~/server/lib/canonical-json";
+
+const log = createLogger("photo-proposal-convergence");
+
+const OPEN_RUN_STATUSES = ["running", "needs_review"] as const;
+const RUN_PAGE_SIZE = 20;
+const DEFAULT_BATCH_SIZE = 100;
+
+type ProposalRow = typeof photoGroupProposal.$inferSelect;
+export type PhotoObservedIdentity = NonNullable<
+  PhotoGroupReview["observedIdentity"]
+>;
+export type PhotoProductChanges = NonNullable<
+  PhotoGroupReview["productChanges"]
+>;
+type ProvenMatch = NonNullable<PhotoGroupReview["provenMatch"]>;
+type PhotoCreateFields = Extract<
+  PhotoGroupProposalGroup["product"],
+  { kind: "create" }
+>["create"];
+
+const storedCreate = commitPhotoGroupProduct.options[1].shape.create;
+
+// ---------------------------------------------------------------------------
+// Shared proposal staging (also used by `upsertProposal`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Stage an `existing` proposal's review exactly as approval re-checks it
+ * (`assertPhotoProductReviewCurrent`): Brand-create fingerprint, explicit
+ * field revisions, and field Suggestion keys. Mutates `input.review`.
+ * `refreshSuggestions` recomputes every key instead of reusing retained ones.
+ */
+export async function stageExistingProductReview(
+  txDb: Database,
+  input: {
+    runId: RunId;
+    groupKey: string;
+    productCode: string;
+    review: PhotoGroupReview;
+    imageCodes: string[];
+    retained: PhotoGroupReview | null | undefined;
+    origin: PhotoGroupProposalOrigin | null;
+    refreshSuggestions?: boolean;
+  },
+): Promise<void> {
+  const { review, retained } = input;
+  review.brandCreateInputFingerprint = review.productChanges?.brandCreate
+    ? retained?.brandCreateInputFingerprint &&
+      retained.productChanges?.brandCreate &&
+      canonicalJson(retained.productChanges.brandCreate) ===
+        canonicalJson(review.productChanges.brandCreate)
+      ? retained.brandCreateInputFingerprint
+      : await photoBrandCreateInputFingerprint(
+          txDb,
+          input.productCode,
+          input.imageCodes,
+        )
+    : undefined;
+  review.fieldDecisionRevisions = Object.fromEntries(
+    Object.entries(review.productChanges ?? {}).flatMap(([field, value]) => {
+      if (
+        value === undefined ||
+        field === "brandCreate" ||
+        field === "externalIds"
+      )
+        return [];
+      const same = retained?.fieldSuggestions?.some(
+        (candidate) =>
+          candidate.field === field &&
+          canonicalJson(candidate.value) === canonicalJson(value),
+      );
+      const revision = same
+        ? retained?.fieldDecisionRevisions?.[field]
+        : input.origin === "member"
+          ? crypto.randomUUID()
+          : undefined;
+      return revision ? [[field, revision]] : [];
+    }),
+  );
+  review.fieldSuggestions = await photoProductSuggestions(txDb, {
+    runId: input.runId,
+    groupKey: input.groupKey,
+    productId: input.productCode,
+    review,
+    imageIds: input.imageCodes,
+    retained: input.refreshSuggestions ? undefined : retained?.fieldSuggestions,
+  });
+}
+
+/**
+ * The stored form of a proposal review: Brand and category live in FK
+ * columns, so their codes are nulled in `productChanges`.
+ */
+export function storedPhotoGroupReview(
+  review: PhotoGroupReview,
+): PhotoGroupReview {
+  const changes =
+    review.productChanges && Object.keys(review.productChanges).length
+      ? { ...review.productChanges }
+      : undefined;
+  if (changes && "brandId" in changes) changes.brandId = null;
+  if (changes && "categoryId" in changes) changes.categoryId = null;
+  return { ...review, confirmation: null, productChanges: changes };
+}
+
+// ---------------------------------------------------------------------------
+// Photo-lineage candidate vetoes
+// ---------------------------------------------------------------------------
+
+/**
+ * Live member vetoes of a Product for a run's photos, newest per slot:
+ * image UUID → vetoed Product UUIDs. A veto follows each photo through
+ * regrouping (`photo-candidate/<runId>/<imageId>`).
+ */
+export async function loadPhotoProductVetoes(
+  db: Database,
+  runId: RunId,
+  imageIds?: readonly ImageId[],
+): Promise<Map<ImageId, Set<ProductId>>> {
+  const out = new Map<ImageId, Set<ProductId>>();
+  if (imageIds && imageIds.length === 0) return out;
+  const subjects = imageIds?.map((id) => `photo-candidate/${runId}/${id}`);
+  const rows = await getDb(db).execute<{
+    imageId: string;
+    productId: string | null;
+  }>(sql`
+    SELECT split_part(d.subject, '/', 3) AS "imageId", d.value #>> '{}' AS "productId"
+    FROM (
+      SELECT DISTINCT ON (subject, slot) subject, kind, value FROM "Decision"
+      WHERE ${
+        subjects
+          ? sql`subject = ANY(${textArrayParam(subjects)})`
+          : sql`subject LIKE ${`photo-candidate/${runId}/%`}`
+      }
+        AND channel = ${"veto"} AND field = ${"product"}
+      ORDER BY subject, slot, at DESC, id DESC
+    ) d
+    WHERE d.kind = ${"veto"}`);
+  for (const row of rows.rows) {
+    if (!row.productId) continue;
+    // SAFETY: subjects are written as `photo-candidate/<runId>/<imageId>`.
+    const imageId = row.imageId as ImageId;
+    if (subjects && !imageIds?.includes(imageId)) continue;
+    const set = out.get(imageId) ?? new Set<ProductId>();
+    // SAFETY: veto values are Product UUIDs (`rejectPhotoProductCandidate`).
+    set.add(row.productId as ProductId);
+    out.set(imageId, set);
+  }
+  return out;
+}
+
+export function vetoedProductIdsFor(
+  vetoes: ReadonlyMap<ImageId, ReadonlySet<ProductId>>,
+  imageIds: Iterable<ImageId>,
+): ProductId[] {
+  const out = new Set<ProductId>();
+  for (const id of imageIds) for (const p of vetoes.get(id) ?? []) out.add(p);
+  return [...out];
+}
+
+/** Record a member's veto of a pre-bound Product across a group's photo lineage. */
+export async function recordPhotoProductVetoes(
+  txDb: Database,
+  actor: ActorContext,
+  input: {
+    runId: RunId;
+    imageIds: readonly ImageId[];
+    productId: ProductId;
+    proposalHash: string;
+  },
+): Promise<void> {
+  await appendDecisions(
+    txDb,
+    actor,
+    [...new Set(input.imageIds)].map((imageId) => ({
+      channel: "veto" as const,
+      kind: "veto" as const,
+      subject: `photo-candidate/${input.runId}/${imageId}`,
+      field: "product",
+      value: input.productId,
+      proposalHash: `${input.proposalHash}:${imageId}`,
+    })),
+  );
+}
+
+/**
+ * Canonical identity "distinct" Decisions between a committed Product and
+ * each Product the member vetoed for these photos, so duplicate convergence
+ * never merges them back together. Idempotent per pair.
+ */
+export async function recordDistinctFromVetoedProducts(
+  txDb: Database,
+  actor: ActorContext,
+  input: {
+    runId: RunId;
+    imageIds: readonly ImageId[];
+    productId: ProductId;
+  },
+): Promise<number> {
+  const vetoes = await loadPhotoProductVetoes(
+    txDb,
+    input.runId,
+    input.imageIds,
+  );
+  const others = vetoedProductIdsFor(vetoes, input.imageIds).filter(
+    (id) => id !== input.productId,
+  );
+  if (!others.length) return 0;
+  const q = repositoryQueries(txDb);
+  const live = await q
+    .select({ id: product.id })
+    .from(product)
+    .where(and(inArray(product.id, others), notDeleted(product)));
+  let written = 0;
+  for (const { id } of live) {
+    const mine = `product:${input.productId}`;
+    const theirs = `product:${id}`;
+    const [subject, other] = mine < theirs ? [mine, theirs] : [theirs, mine];
+    const [existing] = await q
+      .select({ kind: decision.kind })
+      .from(decision)
+      .where(
+        and(
+          eq(decision.channel, "identity"),
+          eq(decision.subject, subject),
+          eq(decision.slot, other),
+        ),
+      )
+      .orderBy(sql`${decision.at} DESC, ${decision.id} DESC`)
+      .limit(1);
+    if (existing?.kind === "distinct") continue;
+    await q.insert(decision).values({
+      channel: "identity",
+      subject,
+      slot: other,
+      field: other,
+      kind: "distinct",
+      value: other,
+      other,
+      actorKind:
+        actor.channel === "system"
+          ? "system"
+          : actor.agentId
+            ? "agent"
+            : "member",
+      actorId: actor.agentId ?? actor.userId,
+    });
+    written += 1;
+  }
+  return written;
+}
+
+// ---------------------------------------------------------------------------
+// Proven binding (pure helpers + one zero-LLM lookup)
+// ---------------------------------------------------------------------------
+
+const OBSERVED_FIELDS = [
+  "name",
+  "brandId",
+  "brandCreate",
+  "categoryId",
+  "model",
+  "size",
+  "sizeSystem",
+  "color",
+  "fit",
+  "materialComposition",
+  "notes",
+  "tags",
+  "externalIds",
+] as const satisfies readonly (keyof PhotoObservedIdentity)[];
+
+/** Snapshot a `create` payload so switching back to `create` loses nothing. */
+export function observedIdentityFromCreate(
+  create: Partial<PhotoCreateFields>,
+): PhotoObservedIdentity {
+  const out: Record<string, unknown> = {};
+  for (const field of OBSERVED_FIELDS) {
+    const value = create[field];
+    if (value !== undefined) out[field] = value;
+  }
+  // SAFETY: every key is copied from the same schema's fields.
+  return out as PhotoObservedIdentity;
+}
+
+/** Canonical GTIN-14s from verified `gtin_14` external ids. */
+function verifiedObservedGtins(
+  externalIds: PhotoObservedIdentity["externalIds"],
+): string[] {
+  return [
+    ...new Set(
+      (externalIds ?? []).flatMap((id) =>
+        id.kind === GTIN_KIND ? (normalizeGtin(id.externalId) ?? []) : [],
+      ),
+    ),
+  ];
+}
+
+export type LiveProductIdentity = {
+  id: ProductId;
+  shortcode: string;
+  brandId: string | null;
+  model: string | null;
+  size: string | null;
+  sizeSystem: string | null;
+  color: string | null;
+  fit: string | null;
+  materialComposition: string | null;
+  gtins: readonly string[];
+};
+
+const blank = (value: unknown) =>
+  value === null ||
+  value === undefined ||
+  (typeof value === "string" && value.trim() === "");
+
+const MISSING_ONLY_FIELDS = [
+  "model",
+  "size",
+  "sizeSystem",
+  "color",
+  "fit",
+  "materialComposition",
+] as const;
+
+/**
+ * Optional corrections a proven target lacks: never overwrites a value the
+ * target holds, never proposes a field a person holds, and never adds a
+ * barcode another Product owns.
+ */
+export function missingOnlyProductChanges(
+  observed: PhotoObservedIdentity,
+  target: LiveProductIdentity,
+  options: {
+    heldFields?: ReadonlySet<string>;
+    foreignGtins?: ReadonlySet<string>;
+  } = {},
+): PhotoProductChanges {
+  const held = options.heldFields ?? new Set<string>();
+  const changes: PhotoProductChanges = {};
+  if (observed.brandId && blank(target.brandId) && !held.has("brandId"))
+    changes.brandId = observed.brandId;
+  for (const field of MISSING_ONLY_FIELDS) {
+    const value = observed[field];
+    if (!blank(value) && blank(target[field]) && !held.has(field))
+      changes[field] = value;
+  }
+  if (!held.has("externalIds")) {
+    const owned = new Set(
+      target.gtins.flatMap((id) => normalizeGtin(id) ?? []),
+    );
+    const added = verifiedObservedGtins(observed.externalIds).filter(
+      (id) => !owned.has(id) && !options.foreignGtins?.has(id),
+    );
+    if (added.length)
+      changes.externalIds = added.map((externalId) => ({
+        source: GTIN_SOURCE,
+        kind: GTIN_KIND,
+        externalId,
+      }));
+  }
+  return changes;
+}
+
+/** Zero-LLM proof fields for an observed identity with resolved FK ids. */
+export function provenFieldsForObserved(
+  observed: PhotoObservedIdentity,
+  resolved: {
+    brandId: VendorId | null;
+    categoryId: ProductCategoryId | null;
+  },
+): ProvenIdentityFields {
+  return {
+    name: observed.name ?? null,
+    brandId: resolved.brandId,
+    categoryId: resolved.categoryId,
+    model: observed.model ?? null,
+    color: observed.color ?? null,
+    size: observed.size ?? null,
+    sizeSystem: observed.sizeSystem ?? null,
+    fit: observed.fit ?? null,
+    gtins: verifiedObservedGtins(observed.externalIds),
+  };
+}
+
+type ProvenPhotoBinding = {
+  winner: ProvenProductMatch;
+  observedIdentity: PhotoObservedIdentity;
+  provenMatch: ProvenMatch;
+  productChanges: PhotoProductChanges;
+  /** FK for `productChanges.brandId`, when one is staged. */
+  changeBrandId: VendorId | null;
+};
+
+async function loadLiveProductIdentity(
+  db: Database,
+  id: ProductId,
+): Promise<LiveProductIdentity | null> {
+  const [row] = await getDb(db)
+    .select({
+      id: product.id,
+      shortcode: product.shortcode,
+      brandId: product.brandId,
+      model: product.model,
+      size: product.size,
+      sizeSystem: product.sizeSystem,
+      color: product.color,
+      fit: product.fit,
+      materialComposition: product.materialComposition,
+    })
+    .from(product)
+    .where(and(eq(product.id, id), notDeleted(product)));
+  if (!row) return null;
+  const identifiers = await loadVerifiedIdentifiers(getDb(db), [row.id]);
+  return { ...row, gtins: identifiers.get(row.id)?.gtins ?? [] };
+}
+
+/** Fields a person holds on this Product (newest assignment is not a release). */
+async function heldProductFields(
+  db: Database,
+  id: ProductId,
+): Promise<Set<string>> {
+  const rows = await getDb(db).execute<{ field: string | null; kind: string }>(
+    sql`SELECT DISTINCT ON (d.slot) d.field, d.kind FROM "Decision" d
+      WHERE d.subject = ${`product:${id}`} AND d.channel = ${"assignment"}
+      ORDER BY d.slot, d.at DESC, d.id DESC`,
+  );
+  return new Set(
+    rows.rows.flatMap((row) =>
+      row.field && row.kind !== "release" ? [row.field] : [],
+    ),
+  );
+}
+
+async function foreignOwnedGtins(
+  db: Database,
+  gtins: readonly string[],
+  target: ProductId,
+): Promise<Set<string>> {
+  if (!gtins.length) return new Set();
+  const rows = await getDb(db)
+    .select({
+      entityId: entityExternalId.entityId,
+      externalId: entityExternalId.externalId,
+    })
+    .from(entityExternalId)
+    .innerJoin(
+      product,
+      and(eq(product.id, entityExternalId.entityId), notDeleted(product)),
+    )
+    .where(
+      and(
+        eq(entityExternalId.entityKind, "product"),
+        eq(entityExternalId.kind, GTIN_KIND),
+        inArray(entityExternalId.externalId, [...gtins]),
+        notDeleted(entityExternalId),
+      ),
+    );
+  return new Set(
+    rows.flatMap((row) => (row.entityId === target ? [] : [row.externalId])),
+  );
+}
+
+/**
+ * The unique live Product proven to be `observed`, with the missing-only
+ * changes to stage on it; null when none or several are proven.
+ */
+async function findProvenPhotoBinding(
+  db: Database,
+  input: {
+    observed: PhotoObservedIdentity;
+    brandId: VendorId | null;
+    categoryId: ProductCategoryId | null;
+    vetoedProductIds: readonly string[];
+    previous?: ProvenMatch | null;
+    now?: Date;
+  },
+): Promise<ProvenPhotoBinding | null> {
+  const fields = provenFieldsForObserved(input.observed, input);
+  const result = await findProvenProducts(db, {
+    ...fields,
+    excludeProductIds: input.vetoedProductIds,
+  });
+  if (result.status !== "unique" || !result.winner) return null;
+  const winner = result.winner;
+  const target = await loadLiveProductIdentity(db, winner.productId);
+  if (!target) return null;
+  const [heldFields, foreignGtins] = await Promise.all([
+    heldProductFields(db, winner.productId),
+    foreignOwnedGtins(db, fields.gtins ?? [], winner.productId),
+  ]);
+  const productChanges = missingOnlyProductChanges(input.observed, target, {
+    heldFields,
+    foreignGtins,
+  });
+  const productId = parseShortcodeFor("product", winner.shortcode);
+  const keepPrevious =
+    input.previous?.productId === productId &&
+    input.previous.basis === winner.basis;
+  return {
+    winner,
+    observedIdentity: input.observed,
+    provenMatch: {
+      productId,
+      basis: winner.basis,
+      matchedAt: keepPrevious
+        ? input.previous!.matchedAt
+        : (input.now ?? new Date()).toISOString(),
+      matchedIdentifier: winner.matchedIdentifier?.slice(0, 200) ?? null,
+    },
+    productChanges,
+    changeBrandId: productChanges.brandId ? input.brandId : null,
+  };
+}
+
+/**
+ * Inline pre-binding for a freshly proposed agent `create` group (runs inside
+ * the proposal transaction, after the Run row is locked). Mutates `group`
+ * into an `existing` choice when exactly one live Product is proven.
+ */
+export async function preBindProvenPhotoGroup(
+  txDb: Database,
+  group: PhotoGroupProposalGroup,
+  vetoedProductIds: readonly string[],
+): Promise<boolean> {
+  if (group.product.kind !== "create" || !group.review) return false;
+  const create = group.product.create;
+  const [brandId, categoryId] = await Promise.all([
+    create.brandId
+      ? resolveLiveShortcode(txDb, create.brandId, "vendor")
+      : Promise.resolve(null),
+    create.categoryId
+      ? resolveLiveShortcode(txDb, create.categoryId, "productCategory")
+      : Promise.resolve(null),
+  ]);
+  const binding = await findProvenPhotoBinding(txDb, {
+    observed: observedIdentityFromCreate(create),
+    brandId,
+    categoryId,
+    vetoedProductIds,
+  });
+  if (!binding) return false;
+  group.product = {
+    kind: "existing",
+    existingId: binding.provenMatch.productId,
+  };
+  group.review = {
+    ...group.review,
+    observedIdentity: binding.observedIdentity,
+    provenMatch: binding.provenMatch,
+    productChanges: Object.keys(binding.productChanges).length
+      ? binding.productChanges
+      : undefined,
+  };
+  if (group.inventory?.mode === "add")
+    group.inventory = {
+      ...group.inventory,
+      mode: "create",
+      existingEntryId: undefined,
+    };
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Open-proposal convergence
+// ---------------------------------------------------------------------------
+
+export type ConvergeOpenPhotoProposalsResult = {
+  scanned: number;
+  preBound: number;
+  restaged: number;
+  skipped: number;
+  remaining: number;
+};
+
+type RunContext = {
+  run: { id: RunId; shortcode: string };
+  imageCodeById: Map<ImageId, string>;
+  imageIdByCode: Map<string, ImageId>;
+  vetoes: Map<ImageId, Set<ProductId>>;
+};
+
+type Outcome = "preBound" | "restaged" | "skipped";
+
+const parseReview = (raw: unknown) => {
+  if (!raw) return null;
+  const parsed = photoGroupReview.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+};
+
+function liveImageCodes(row: ProposalRow, ctx: RunContext): string[] {
+  return row.images.flatMap(
+    (entry) => ctx.imageCodeById.get(entry.imageId) ?? [],
+  );
+}
+
+function lineageImageIds(
+  row: ProposalRow,
+  review: PhotoGroupReview | null,
+  ctx: RunContext,
+): ImageId[] {
+  return [
+    ...new Set([
+      ...row.images.map((entry) => entry.imageId),
+      ...row.skip.map((entry) => entry.imageId),
+      ...(review?.candidateScopeImageIds ?? []).flatMap(
+        (code) => ctx.imageIdByCode.get(code) ?? [],
+      ),
+    ]),
+  ];
+}
+
+async function brandCode(db: Database, id: VendorId | null) {
+  if (!id) return null;
+  const [row] = await getDb(db)
+    .select({ shortcode: vendor.shortcode })
+    .from(vendor)
+    .where(and(eq(vendor.id, id), notDeleted(vendor)));
+  return row ? parseShortcodeFor("vendor", row.shortcode) : null;
+}
+
+async function categoryCode(db: Database, id: ProductCategoryId | null) {
+  if (!id) return null;
+  const [row] = await getDb(db)
+    .select({ shortcode: productCategory.shortcode })
+    .from(productCategory)
+    .where(and(eq(productCategory.id, id), notDeleted(productCategory)));
+  return row ? parseShortcodeFor("productCategory", row.shortcode) : null;
+}
+
+/** The observed identity a row would be bound from, with resolved FK ids. */
+async function observedForRow(
+  db: Database,
+  row: ProposalRow,
+  review: PhotoGroupReview | null,
+): Promise<{
+  observed: PhotoObservedIdentity;
+  brandId: VendorId | null;
+  categoryId: ProductCategoryId | null;
+} | null> {
+  if (row.productKind === "create") {
+    const create = storedCreate.safeParse(row.productCreate);
+    if (!create.success) return null;
+    const [brand, category] = await Promise.all([
+      brandCode(db, row.productCreateBrandId),
+      categoryCode(db, row.productCreateCategoryId),
+    ]);
+    return {
+      observed: observedIdentityFromCreate({
+        ...create.data,
+        brandId: brand,
+        categoryId: category,
+      }),
+      brandId: brand ? row.productCreateBrandId : null,
+      categoryId: category ? row.productCreateCategoryId : null,
+    };
+  }
+  const observed = review?.observedIdentity;
+  if (!observed || !review?.provenMatch) return null;
+  const [brandId, categoryId] = await Promise.all([
+    observed.brandId
+      ? resolveLiveShortcode(db, observed.brandId, "vendor")
+      : Promise.resolve(null),
+    observed.categoryId
+      ? resolveLiveShortcode(db, observed.categoryId, "productCategory")
+      : Promise.resolve(null),
+  ]);
+  return { observed, brandId, categoryId };
+}
+
+type Plan =
+  | { kind: "skip" }
+  | {
+      kind: "bind";
+      binding: ProvenPhotoBinding;
+      review: PhotoGroupReview | null;
+    }
+  | { kind: "revert"; review: PhotoGroupReview };
+
+async function planRow(
+  db: Database,
+  row: ProposalRow,
+  ctx: RunContext,
+): Promise<Plan> {
+  if (row.state !== "proposed" || row.origin === "member")
+    return { kind: "skip" };
+  if (!liveImageCodes(row, ctx).length) return { kind: "skip" };
+  const review = parseReview(row.review);
+  if (row.productKind === "existing" && !review?.provenMatch)
+    return { kind: "skip" };
+  const identity = await observedForRow(db, row, review);
+  if (!identity) return { kind: "skip" };
+  const binding = await findProvenPhotoBinding(db, {
+    ...identity,
+    vetoedProductIds: vetoedProductIdsFor(
+      ctx.vetoes,
+      lineageImageIds(row, review, ctx),
+    ),
+    previous: review?.provenMatch,
+  });
+  if (binding) return { kind: "bind", binding, review };
+  return row.productKind === "existing" && review
+    ? { kind: "revert", review }
+    : { kind: "skip" };
+}
+
+const suggestionKey = (review: PhotoGroupReview | null | undefined) =>
+  canonicalJson(
+    (review?.fieldSuggestions ?? [])
+      .map((entry) => ({ id: entry.id, field: entry.field }))
+      .sort((a, b) => a.field.localeCompare(b.field)),
+  );
+
+async function writeBinding(
+  txDb: Database,
+  ctx: RunContext,
+  row: ProposalRow,
+  plan: Extract<Plan, { kind: "bind" }>,
+): Promise<Outcome> {
+  const { binding } = plan;
+  const previous = plan.review;
+  const productChanges = Object.keys(binding.productChanges).length
+    ? binding.productChanges
+    : undefined;
+  const next: PhotoGroupReview = {
+    ...(previous ?? {
+      observedName: binding.observedIdentity.name ?? row.groupKey,
+      unresolvedReason: null,
+      stockIntent: row.inventory ? "receive" : "evidence",
+    }),
+    observedIdentity: binding.observedIdentity,
+    provenMatch: binding.provenMatch,
+    productChanges,
+    confirmation: null,
+  };
+  const sameTarget =
+    row.productKind === "existing" &&
+    row.productId === binding.winner.productId;
+  await stageExistingProductReview(txDb, {
+    runId: ctx.run.id,
+    groupKey: row.groupKey,
+    productCode: binding.provenMatch.productId,
+    review: next,
+    imageCodes: liveImageCodes(row, ctx),
+    retained: sameTarget ? previous : null,
+    origin: row.origin ?? null,
+    refreshSuggestions: true,
+  });
+  const stored = storedPhotoGroupReview(next);
+  if (
+    sameTarget &&
+    canonicalJson(stored.productChanges ?? null) ===
+      canonicalJson(previous?.productChanges ?? null) &&
+    (row.productCreateBrandId ?? null) === binding.changeBrandId &&
+    suggestionKey(stored) === suggestionKey(previous) &&
+    previous?.provenMatch?.basis === binding.provenMatch.basis
+  )
+    return "skipped";
+  const inventory =
+    row.productKind === "create" && row.inventory?.mode === "add"
+      ? {
+          ...row.inventory,
+          mode: "create" as const,
+          existingEntryId: undefined,
+        }
+      : row.inventory;
+  await getDb(txDb)
+    .update(photoGroupProposal)
+    .set({
+      productKind: "existing",
+      productId: binding.winner.productId,
+      productCreate: null,
+      productCreateBrandId: binding.changeBrandId,
+      productCreateCategoryId: null,
+      inventory,
+      review: stored,
+      conflictProductIds: null,
+      lastError: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(photoGroupProposal.id, row.id),
+        eq(photoGroupProposal.state, "proposed"),
+      ),
+    );
+  return row.productKind === "create" ? "preBound" : "restaged";
+}
+
+async function writeRevert(
+  txDb: Database,
+  row: ProposalRow,
+  review: PhotoGroupReview,
+): Promise<Outcome> {
+  const observed = review.observedIdentity;
+  if (!observed) return "skipped";
+  const { brandId: brandCode, categoryId: categoryCode, ...rest } = observed;
+  const create = storedCreate.safeParse({
+    ...rest,
+    name: observed.name ?? review.observedName,
+  });
+  if (!create.success) return "skipped";
+  const [brandId, categoryId] = await Promise.all([
+    brandCode
+      ? resolveLiveShortcode(txDb, brandCode, "vendor")
+      : Promise.resolve(null),
+    categoryCode
+      ? resolveLiveShortcode(txDb, categoryCode, "productCategory")
+      : Promise.resolve(null),
+  ]);
+  const {
+    productChanges: _changes,
+    fieldSuggestions: _suggestions,
+    fieldDecisionRevisions: _revisions,
+    brandCreateInputFingerprint: _fingerprint,
+    observedIdentity: _observed,
+    ...kept
+  } = review;
+  const inventory =
+    row.inventory?.mode === "add"
+      ? {
+          ...row.inventory,
+          mode: "create" as const,
+          existingEntryId: undefined,
+        }
+      : row.inventory;
+  await getDb(txDb)
+    .update(photoGroupProposal)
+    .set({
+      productKind: "create",
+      productId: null,
+      productCreate: {
+        ...create.data,
+        brandId: undefined,
+        categoryId: undefined,
+      },
+      productCreateBrandId: brandId,
+      productCreateCategoryId: categoryId,
+      inventory,
+      review: { ...kept, provenMatch: null, confirmation: null },
+      conflictProductIds: null,
+      lastError: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(photoGroupProposal.id, row.id),
+        eq(photoGroupProposal.state, "proposed"),
+      ),
+    );
+  return "restaged";
+}
+
+/** One proposal, one short transaction: Run row first, then Products. */
+async function convergeRow(
+  db: Database,
+  ctx: RunContext,
+  rowId: string,
+): Promise<Outcome> {
+  return withTransactionDatabase(db, async (txDb) => {
+    const [locked] = await getDb(txDb)
+      .select({ status: runTable.status, purpose: runTable.purpose })
+      .from(runTable)
+      .where(and(eq(runTable.id, ctx.run.id), notDeleted(runTable)))
+      .for("update");
+    if (
+      !locked ||
+      locked.purpose !== "photo_inventory" ||
+      !OPEN_RUN_STATUSES.some((status) => status === locked.status)
+    )
+      return "skipped";
+    const [row] = await getDb(txDb)
+      .select()
+      .from(photoGroupProposal)
+      .where(eq(photoGroupProposal.id, rowId));
+    if (!row) return "skipped";
+    const plan = await planRow(txDb, row, ctx);
+    const outcome =
+      plan.kind === "bind"
+        ? await writeBinding(txDb, ctx, row, plan)
+        : plan.kind === "revert"
+          ? await writeRevert(txDb, row, plan.review)
+          : "skipped";
+    if (outcome !== "skipped")
+      await recordChange(txDb, {
+        kind: "source",
+        categories: ["run"],
+        ringFromBackground: true,
+      });
+    return outcome;
+  });
+}
+
+async function loadRunContexts(
+  db: Database,
+  runs: readonly { id: RunId; shortcode: string }[],
+): Promise<Map<RunId, RunContext>> {
+  const out = new Map<RunId, RunContext>();
+  if (!runs.length) return out;
+  const rows = await getDb(db)
+    .select({
+      runId: photoRunImage.runId,
+      imageId: photoRunImage.imageId,
+      shortcode: image.shortcode,
+    })
+    .from(photoRunImage)
+    .innerJoin(image, eq(image.id, photoRunImage.imageId))
+    .where(
+      inArray(
+        photoRunImage.runId,
+        runs.map((run) => run.id),
+      ),
+    );
+  for (const run of runs) {
+    out.set(run.id, {
+      run,
+      imageCodeById: new Map(),
+      imageIdByCode: new Map(),
+      vetoes: await loadPhotoProductVetoes(db, run.id),
+    });
+  }
+  for (const row of rows) {
+    const ctx = out.get(row.runId);
+    if (!ctx) continue;
+    ctx.imageCodeById.set(row.imageId, row.shortcode);
+    ctx.imageIdByCode.set(row.shortcode, row.imageId);
+  }
+  return out;
+}
+
+type TargetIdentity = ProvenIdentityFields & { id: ProductId };
+
+async function loadTargetIdentities(
+  db: Database,
+  productIds: readonly ProductId[],
+): Promise<TargetIdentity[]> {
+  if (!productIds.length) return [];
+  const rows = await getDb(db)
+    .select({
+      id: product.id,
+      name: product.name,
+      aliases: product.aliases,
+      brandId: product.brandId,
+      categoryId: product.categoryId,
+      model: product.model,
+      color: product.color,
+      size: product.size,
+      sizeSystem: product.sizeSystem,
+      fit: product.fit,
+    })
+    .from(product)
+    .where(and(inArray(product.id, [...productIds]), notDeleted(product)));
+  const identifiers = await loadVerifiedIdentifiers(
+    getDb(db),
+    rows.map((row) => row.id),
+  );
+  return rows.map((row) => ({ ...row, ...identifiers.get(row.id) }));
+}
+
+/** Cheap in-memory gate: could this create row be proven to any changed Product? */
+function mayProveAgainst(
+  row: ProposalRow,
+  targets: readonly TargetIdentity[],
+): boolean {
+  const create = storedCreate.safeParse(row.productCreate);
+  if (!create.success) return false;
+  const incoming = provenFieldsForObserved(
+    observedIdentityFromCreate(create.data),
+    {
+      brandId: row.productCreateBrandId,
+      categoryId: row.productCreateCategoryId,
+    },
+  );
+  return targets.some(
+    (target) => evaluateProvenIdentityMatch(incoming, target).proven,
+  );
+}
+
+/**
+ * Pre-bind and re-stage open photo proposals. With `productIds`, only
+ * proposals those Products can affect are considered: `create` rows that may
+ * now be proven to one of them, and pre-bound rows targeting one of them (or
+ * a since-deleted/merged Product).
+ */
+export async function convergeOpenPhotoProposalsForProducts(
+  db: Database,
+  options: {
+    productIds?: readonly ProductId[];
+    runIds?: readonly RunId[];
+    dryRun?: boolean;
+    batchSize?: number;
+  } = {},
+): Promise<ConvergeOpenPhotoProposalsResult> {
+  const result: ConvergeOpenPhotoProposalsResult = {
+    scanned: 0,
+    preBound: 0,
+    restaged: 0,
+    skipped: 0,
+    remaining: 0,
+  };
+  if (options.productIds && options.productIds.length === 0) return result;
+  if (options.runIds && options.runIds.length === 0) return result;
+  const batchSize = Math.max(
+    1,
+    Math.min(options.batchSize ?? DEFAULT_BATCH_SIZE, 500),
+  );
+  const productIds = options.productIds
+    ? [...new Set(options.productIds)]
+    : null;
+
+  const liveTarget = getDb(db)
+    .select({ id: product.id })
+    .from(product)
+    .where(
+      and(eq(product.id, photoGroupProposal.productId), notDeleted(product)),
+    );
+  const rows = await getDb(db)
+    .select({ row: photoGroupProposal, runShortcode: runTable.shortcode })
+    .from(photoGroupProposal)
+    .innerJoin(runTable, eq(runTable.id, photoGroupProposal.runId))
+    .where(
+      and(
+        eq(runTable.purpose, "photo_inventory"),
+        inArray(runTable.status, [...OPEN_RUN_STATUSES]),
+        notDeleted(runTable),
+        options.runIds ? inArray(runTable.id, [...options.runIds]) : undefined,
+        eq(photoGroupProposal.state, "proposed"),
+        or(
+          isNull(photoGroupProposal.origin),
+          ne(photoGroupProposal.origin, "member"),
+        ),
+        or(
+          eq(photoGroupProposal.productKind, "create"),
+          sql`${photoGroupProposal.review}->'provenMatch'->>'productId' IS NOT NULL`,
+        ),
+        productIds
+          ? or(
+              eq(photoGroupProposal.productKind, "create"),
+              inArray(photoGroupProposal.productId, productIds),
+              notExists(liveTarget),
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(
+      asc(photoGroupProposal.runId),
+      asc(photoGroupProposal.createdAt),
+      asc(photoGroupProposal.groupKey),
+    );
+
+  const targets = productIds ? await loadTargetIdentities(db, productIds) : [];
+  const candidates = rows.filter(({ row }) =>
+    productIds && row.productKind === "create"
+      ? mayProveAgainst(row, targets)
+      : true,
+  );
+  const runs = [
+    ...new Map(
+      candidates.map(({ row, runShortcode }) => [
+        row.runId,
+        { id: row.runId, shortcode: runShortcode },
+      ]),
+    ).values(),
+  ];
+  const contexts = await loadRunContexts(db, runs);
+  let changed = false;
+  let index = 0;
+  for (
+    ;
+    index < candidates.length && result.preBound + result.restaged < batchSize;
+    index += 1
+  ) {
+    const { row } = candidates[index]!;
+    result.scanned += 1;
+    const ctx = contexts.get(row.runId);
+    if (!ctx) {
+      result.skipped += 1;
+      continue;
+    }
+    try {
+      // A read-only plan first so a no-op never opens a write transaction.
+      const plan = await planRow(db, row, ctx);
+      if (plan.kind === "skip") {
+        result.skipped += 1;
+        continue;
+      }
+      if (options.dryRun) {
+        if (plan.kind === "bind" && row.productKind === "create")
+          result.preBound += 1;
+        else result.restaged += 1;
+        continue;
+      }
+      const outcome = await convergeRow(db, ctx, row.id);
+      result[outcome] += 1;
+      if (outcome !== "skipped") changed = true;
+    } catch (error) {
+      result.skipped += 1;
+      log.warn("Open photo proposal convergence skipped a proposal", {
+        runId: row.runId,
+        groupKey: row.groupKey,
+        error: String(error),
+      });
+    }
+  }
+  result.remaining = candidates.length - index;
+  if (changed) log.info("Converged open photo proposals", { ...result });
+  return result;
+}
+
+/** Converge after the enclosing Product transaction commits (never inside it). */
+export async function convergeOpenPhotoProposalsForProductsAfterCommit(
+  tx: DrizzleTransaction,
+  productIds: readonly ProductId[],
+): Promise<void> {
+  if (productIds.length === 0) return;
+  await runAfterCommit(tx, {
+    key: "converge-open-photo-proposals-for-products",
+    items: [...productIds],
+    flush: async (db, ids) => {
+      await convergeOpenPhotoProposalsForProducts(db, {
+        productIds: [...new Set(ids)],
+      }).catch((error) =>
+        log.warn("Open photo proposal convergence failed", {
+          error: String(error),
+        }),
+      );
+    },
+  });
+}
+
+/**
+ * One bounded page of open `photo_inventory` Runs (by id) for catch-up.
+ * Returns the cursor for the next page, or null when this was the last.
+ */
+export async function convergeOpenPhotoProposalsPage(
+  db: Database,
+  after?: RunId | null,
+): Promise<RunId | null> {
+  const runs = await getDb(db)
+    .select({ id: runTable.id })
+    .from(runTable)
+    .where(
+      and(
+        eq(runTable.purpose, "photo_inventory"),
+        inArray(runTable.status, [...OPEN_RUN_STATUSES]),
+        notDeleted(runTable),
+        after ? gt(runTable.id, after) : undefined,
+      ),
+    )
+    .orderBy(asc(runTable.id))
+    .limit(RUN_PAGE_SIZE);
+  if (!runs.length) return null;
+  await convergeOpenPhotoProposalsForProducts(db, {
+    runIds: runs.map((run) => run.id),
+  });
+  return runs.length === RUN_PAGE_SIZE ? runs.at(-1)!.id : null;
+}

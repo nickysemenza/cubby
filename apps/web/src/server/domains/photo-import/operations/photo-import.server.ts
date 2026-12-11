@@ -228,6 +228,7 @@ export const photoImportHandlers = implementOperationDomain(
         context.db,
         buildCrudServices,
         input,
+        context.actorContext,
       );
       return { ...saved, results: [] };
     },
@@ -257,6 +258,7 @@ export const photoImportHandlers = implementOperationDomain(
         context.db,
         buildCrudServices,
         input,
+        context.actorContext,
       );
       return { ...saved, results: [] };
     },
