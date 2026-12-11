@@ -598,9 +598,28 @@ struct CalendarDayList: View {
 
     var body: some View {
         let range = model.range.active
+        let running = window.running(in: range, model: model)
         List {
+            if !running.isEmpty {
+                Section {
+                    ForEach(running) { entry in
+                        Button {
+                            onOpen(
+                                entry,
+                                range.contains(model.today) ? model.today : max(entry.start, range.start))
+                        } label: {
+                            CalendarEntryRow(entry: entry, today: model.today)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text("Running").font(.cubbyTitle).foregroundStyle(CubbyTokens.foreground).textCase(nil)
+                }
+            }
             ForEach(Array(range.start..<range.end), id: \.self) { day in
-                let entries = window.entries(on: day, where: model.isVisible)
+                let entries = window.entries(on: day, where: model.isVisible).filter {
+                    !$0.isMultiDay || $0.lateDays(today: model.today) != nil
+                }
                 if !entries.isEmpty || day == model.today {
                     Section {
                         ForEach(entries) { entry in

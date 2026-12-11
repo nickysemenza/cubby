@@ -600,22 +600,30 @@ private struct CalendarPeriodMenu: View {
     }
 }
 
-/// A phone's one line under the bar: the period's totals, then ‹ Today ›.
+/// A phone's one line under the bar: the period's totals, then ‹ Today ›. At accessibility sizes
+/// the totals wrap on their own lines above the stepper.
 private struct CalendarCompactBar: View {
     let model: CalendarModel
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
-        HStack(spacing: CubbyTokens.Space.sm) {
+        let layout =
+            typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
+            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
+        layout {
             if let window = model.window {
                 CalendarTotals.text(window, model: model)
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.85)
             }
-            Spacer(minLength: 0)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
             CalendarStepper(model: model).controlSize(.small)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.bottom, CubbyTokens.Space.xs)
     }
