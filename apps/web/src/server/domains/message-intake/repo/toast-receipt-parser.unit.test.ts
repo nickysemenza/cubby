@@ -192,6 +192,83 @@ Check #12
     });
   });
 
+  it("reads a live split-check page: surcharges, unit prices and the card slip", () => {
+    // Title then address (no location line), a dish named like a summary
+    // row, a unit-priced line, surcharges above and below the subtotal, and
+    // the member's card slip below the total.
+    const receipt = parseToastReceiptMarkdown(
+      [
+        "Your Receipt for Synthetic Grill",
+        "|",
+        "123 Example St",
+        "Check #7 |",
+        "Ordered: |",
+        "7/18/26 7:30 PM |",
+        "1 Tri-Tip Sandwich |",
+        "$18.00 |",
+        "2 SYNTHETIC SODA $3.00 |",
+        "$6.00 |",
+        "Spicy |",
+        "SF Mandate (5.00%) |",
+        "$1.20 |",
+        "Subtotal |",
+        "$25.20 |",
+        "Large Party (20.00%) |",
+        "$4.80 |",
+        "Tax |",
+        "$2.00 |",
+        "Total |",
+        "$32.00 |",
+        "VISA CREDIT |",
+        "xxxxxxxxxxxx |",
+        "Amount |",
+        "$16.00 |",
+        "+ Tip: |",
+        "$3.00 |",
+        "= Total: |",
+        "$19.00 |",
+        "Suggested Tip 20% |",
+        "$6.40 |",
+      ].join("\n\n"),
+    )!;
+    expect(receipt).toMatchObject({
+      restaurantName: "Synthetic Grill",
+      lines: [
+        { title: "Tri-Tip Sandwich", amount: 18, quantity: 1 },
+        { title: "SYNTHETIC SODA $3.00", amount: 6, quantity: 2 },
+      ],
+      fees: [
+        { title: "SF Mandate (5.00%)", amount: 1.2 },
+        { title: "Large Party (20.00%)", amount: 4.8 },
+      ],
+      tax: 2,
+      tip: null,
+      grandTotal: 32,
+      cardSlip: { amount: 16, tip: 3, total: 19 },
+    });
+    expect(verifyCentConservation(receipt)).toEqual({
+      ok: true,
+      totalCents: 1900,
+    });
+    const lines = toastPurchaseLines(receipt);
+    expect(
+      lines.reduce((sum, line) => sum + Math.round(line.amount * 100), 0),
+    ).toBe(1900);
+    expect(lines.every((line) => line.amount !== 0)).toBe(true);
+  });
+
+  it("refuses a card slip with a negative tip", () => {
+    const receipt = parseToastReceiptMarkdown(`
+# Synthetic Pasta Bar
+| Synthetic Ravioli | $28.00 |
+| Total | $28.00 |
+| Amount | $30.00 |
+| + Tip: | -$2.00 |
+| = Total: | $28.00 |
+`)!;
+    expect(verifyCentConservation(receipt).ok).toBe(false);
+  });
+
   it("refuses a card slip that does not add up", () => {
     const receipt = parseToastReceiptMarkdown(`
 # Synthetic Pasta Bar

@@ -45,36 +45,56 @@ function amountOf(text: string): number {
 
 const toCents = (amount: number) => Math.round(amount * 100);
 
-/** Markdown table rows and list bullets read as plain lines, each row with its amount. */
+const ENTITIES: Record<string, string> = {
+  amp: "&",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  eacute: "é",
+  egrave: "è",
+  aacute: "á",
+  iacute: "í",
+  oacute: "ó",
+  uacute: "ú",
+  ntilde: "ñ",
+};
+
+/** Entities the page's Markdown left escaped ("Saut&eacute;"). */
+const decodeEntities = (text: string) =>
+  text.replace(/&(#\d+|[a-z]+);/giu, (whole, name: string) =>
+    name.startsWith("#")
+      ? String.fromCodePoint(Number(name.slice(1)))
+      : (ENTITIES[name.toLowerCase()] ?? whole),
+  );
+
+/**
+ * Markdown table rows and list bullets read as plain lines, each row with its
+ * amount. Toast's page reads as a label line then its amount line ("4 SALAD
+ * DAYS $14" / "$56.00", or "2 NEGRONI $12.00" / "$24.00" where the label
+ * prints a unit price): the amount line closes the row above it. A "+" opens
+ * the card slip's "+ Tip:", never a bullet.
+ */
 function plainLines(markdown: string): string[] {
-  return markdown
-    .split(/\r?\n/u)
-    .map((line) =>
-      line
-        // A bullet or heading marker, never the minus of a bare "- $4.00".
-        .replace(
-          /^\s*(?:[-*+]|#{1,6})\s+(?!\$?\s?[\d,]+\.\d{2}\s*\|?\s*$)/u,
-          "",
-        )
-        .replace(/\*\*|__/gu, "")
-        .replace(/\s*\|\s*/gu, " ")
-        .replace(/\s+/gu, " ")
-        .trim(),
-    )
-    .filter((line) => line.length > 0 && !/^[-:| ]+$/u.test(line))
-    .reduce<string[]>((joined, line) => {
-      // Toast's page reads as a label line then its amount line
-      // ("4 SALAD DAYS $14" / "$56.00"): one row, as the table showed it.
-      const previous = joined.at(-1);
-      if (
-        previous !== undefined &&
-        BARE_AMOUNT.test(line) &&
-        !AMOUNT_AT_END.test(previous)
-      )
-        joined[joined.length - 1] = `${previous} ${line}`;
-      else joined.push(line);
-      return joined;
-    }, []);
+  const rows: string[] = [];
+  let open = false;
+  for (const raw of markdown.split(/\r?\n/u)) {
+    const line = decodeEntities(raw)
+      // A bullet or heading marker, never the minus of a bare "- $4.00".
+      .replace(/^\s*(?:[-*]|#{1,6})\s+(?!\$?\s?[\d,]+\.\d{2}\s*\|?\s*$)/u, "")
+      .replace(/\*\*|__/gu, "")
+      .replace(/\s*\|\s*/gu, " ")
+      .replace(/\s+/gu, " ")
+      .trim();
+    if (!line || /^[-:| ]+$/u.test(line)) continue;
+    if (BARE_AMOUNT.test(line) && open) {
+      rows[rows.length - 1] = `${rows.at(-1)} ${line}`;
+      open = false;
+      continue;
+    }
+    rows.push(line);
+    open = !BARE_AMOUNT.test(line);
+  }
+  return rows;
 }
 
 const STREET =
@@ -99,44 +119,95 @@ type MoneyRowKind =
   | "payment"
   | "item";
 
-/** Rows that mark the end of the itemized dishes. */
-const TOTAL_ROWS = new Set<MoneyRowKind>(["subtotal", "total", "tax", "tip"]);
+/**
+ * Where a row sits: the dishes, the summary between the first subtotal and
+ * the total, or below the total (payment, card slip, suggested tips).
+ */
+type ReceiptSection = "items" | "summary" | "after";
 
-/** Label patterns in precedence order; the first match names the row. */
-const MONEY_ROWS: readonly [RegExp, MoneyRowKind][] = [
-  // Suggested-tip tables print hypothetical amounts.
-  [/suggest/u, "skip"],
-  // The card slip below the bill: "Amount", "+ Tip:", "= Total:".
-  [/^\+\s*(?:tip|gratuity)\b/u, "slip_tip"],
-  [/^=\s*total\b/u, "slip_total"],
-  // "Subtotal", "Pre-discount Subtotal": running totals, never lines.
-  [/\bsub ?total\b/u, "subtotal"],
-  [/^(?:total|grand total|amount due|check total)\b/u, "total"],
-  [/\btax\b/u, "tax"],
-  [/\b(?:tip|gratuity)\b/u, "tip"],
-  // The sum of the per-item discounts above it; used only when none were itemized.
-  [/^(?:discount total|total discounts?)\b/u, "discount_total"],
-  [/\b(?:discount|promo|coupon|comp|reward)\b/u, "discount"],
-  [/\b(?:service charge|fee|surcharge)\b/u, "fee"],
-  [
-    /\b(?:visa|mastercard|amex|american express|discover|card|cash|apple pay|google pay|payment|paid)\b/u,
-    "payment",
-  ],
-  [/\b(?:balance|change|tendered)\b/u, "skip"],
-];
+const SUBTOTAL = /\bsub ?total\b/u;
+const TOTAL = /^(?:total|grand total|amount due|check total)\b/u;
+const TAX = /^(?:sales |state |city |local )?tax\b/u;
+const TIP = /^(?:tip|gratuity)\b/u;
+const DISCOUNT_TOTAL = /^(?:discount total|total discounts?)\b/u;
+const DISCOUNT = /^(?:discount|promo|coupon|comp|reward)\b/u;
+/** A surcharge: "SF Mandate (6.50%)", "Large Party (20.00%)", a service charge. */
+const FEE = /\(\d{1,2}(?:\.\d+)?%\)|\b(?:service charge|surcharge|fee)\b/u;
+const PAYMENT =
+  /\b(?:visa|mastercard|amex|american express|discover|card|cash|apple pay|google pay|payment|paid)\b/u;
 
-/** What one priced receipt row is, from its label, sign and place on the page. */
+/**
+ * What one priced row is, from its label, sign and section. Labels match
+ * from their start, so a dish named "Tri-Tip" or "Tax Day Special" stays a
+ * dish; below the total only the card slip and payments count.
+ */
 function moneyRowKind(
   lower: string,
   amount: number,
-  afterTotals: boolean,
+  section: ReceiptSection,
 ): MoneyRowKind {
-  if (afterTotals && /^amount:?$/u.test(lower)) return "slip_amount";
-  const named = MONEY_ROWS.find(([pattern]) => pattern.test(lower))?.[1];
-  if (named) return named;
-  if (afterTotals || amount === 0) return "skip";
-  // A negative item row ("Happy Hour -$4.00") is that item's discount.
-  return amount < 0 ? "discount" : "item";
+  // Suggested-tip tables print hypothetical amounts.
+  if (/suggest/u.test(lower)) return "skip";
+  if (section === "after") {
+    if (/^amount:?$/u.test(lower)) return "slip_amount";
+    if (/^\+\s*(?:tip|gratuity)\b/u.test(lower)) return "slip_tip";
+    if (/^=\s*total\b/u.test(lower)) return "slip_total";
+    return PAYMENT.test(lower) ? "payment" : "skip";
+  }
+  if (SUBTOTAL.test(lower)) return "subtotal";
+  if (TOTAL.test(lower)) return "total";
+  if (TAX.test(lower)) return "tax";
+  if (TIP.test(lower)) return "tip";
+  if (DISCOUNT_TOTAL.test(lower)) return "discount_total";
+  if (amount < 0 || DISCOUNT.test(lower)) return "discount";
+  if (amount === 0) return "skip";
+  if (FEE.test(lower)) return "fee";
+  // Between the subtotal and the total, every other charge is a surcharge.
+  return section === "summary" ? "fee" : "item";
+}
+
+const SECTION_ORDER: readonly ReceiptSection[] = ["items", "summary", "after"];
+
+/** The section a row opens: sections only move down the page. */
+const SECTION_AFTER: Partial<Record<MoneyRowKind, ReceiptSection>> = {
+  subtotal: "summary",
+  tax: "summary",
+  tip: "summary",
+  total: "after",
+};
+
+const RECEIPT_TITLE = /^your receipt for (.{1,200})$/iu;
+
+/**
+ * The restaurant: the location line under Toast's "Your Receipt for …" title
+ * (a group's page names its account, "Flour+Water Pasta Shop", above the
+ * location, "Penny Roma"), or the title's own name when the address follows
+ * it directly ("ABV" over "3174 16th St"). Without a title, the first line
+ * that is neither money, address nor boilerplate.
+ */
+function restaurantNameOf(lines: readonly string[]): string | null {
+  const titleAt = lines.findIndex((line) => RECEIPT_TITLE.test(line));
+  if (titleAt >= 0) {
+    const titled = RECEIPT_TITLE.exec(lines[titleAt]!)![1]!.trim();
+    const below = lines[titleAt + 1];
+    return below &&
+      !STREET.test(below) &&
+      !/^\d/u.test(below) &&
+      !AMOUNT_AT_END.test(below) &&
+      !/receipt|toast|check #/iu.test(below) &&
+      below.length <= 120
+      ? below
+      : titled;
+  }
+  return (
+    lines.find(
+      (line) =>
+        !AMOUNT_AT_END.test(line) &&
+        !STREET.test(line) &&
+        !/receipt|toast|thank you|order|check/iu.test(line) &&
+        line.length <= 120,
+    ) ?? null
+  );
 }
 
 /**
@@ -149,13 +220,7 @@ export function parseToastReceiptMarkdown(
 ): ToastReceiptExtraction | null {
   const lines = plainLines(markdown);
   if (!lines.length) return null;
-  const restaurantName =
-    lines.find(
-      (line) =>
-        !AMOUNT_AT_END.test(line) &&
-        !/receipt|toast|thank you|order|check/iu.test(line) &&
-        line.length <= 120,
-    ) ?? null;
+  const restaurantName = restaurantNameOf(lines);
   if (!restaurantName) return null;
   const streetAddress = lines.find((line) => STREET.test(line)) ?? null;
 
@@ -194,7 +259,7 @@ export function parseToastReceiptMarkdown(
   let tax: number | null = null;
   let tip: number | null = null;
   let grandTotal: number | null = null;
-  let totals = false;
+  let section: ReceiptSection = "items";
   let discountTotal: number | null = null;
   const slip: { amount?: number; tip?: number; total?: number } = {};
   for (const line of lines) {
@@ -202,8 +267,10 @@ export function parseToastReceiptMarkdown(
     if (!amountMatch) continue;
     const amount = amountOf(amountMatch[1]!);
     const label = line.slice(0, amountMatch.index).trim();
-    const kind = moneyRowKind(label.toLowerCase(), amount, totals);
-    if (TOTAL_ROWS.has(kind)) totals = true;
+    const kind = moneyRowKind(label.toLowerCase(), amount, section);
+    const next = SECTION_AFTER[kind];
+    if (next && SECTION_ORDER.indexOf(next) > SECTION_ORDER.indexOf(section))
+      section = next;
     switch (kind) {
       case "slip_amount":
         slip.amount = amount;
@@ -313,7 +380,7 @@ export function verifyCentConservation(
   const slip = receipt.cardSlip;
   if (!slip) return { ok: true, totalCents: printed };
   const [amount, tip, total] = [slip.amount, slip.tip, slip.total].map(toCents);
-  if (amount! + tip! !== total)
+  if (tip! < 0 || amount! + tip! !== total)
     return {
       ok: false,
       detail: `The card slip's ${money(amount!)} plus ${money(tip!)} tip is not its ${money(total!)} total.`,
@@ -378,10 +445,13 @@ export function toastPurchaseLines(
   const scaled =
     share === check
       ? lines
-      : scaleToCents(lines, share, check).map((line) => ({
-          ...line,
-          title: `${line.title} (share)`.slice(0, 300),
-        }));
+      : scaleToCents(lines, share, check)
+          // A line too small to keep a cent of the share adds nothing.
+          .filter((line) => line.amount !== 0)
+          .map((line) => ({
+            ...line,
+            title: `${line.title} (share)`.slice(0, 300),
+          }));
   return slip.tip > 0
     ? [...scaled, { title: "Tip", amount: slip.tip, lineKind: "tip" }]
     : scaled;

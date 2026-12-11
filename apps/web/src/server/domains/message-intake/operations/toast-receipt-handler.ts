@@ -9,13 +9,18 @@ import {
 import type { MessageIntakeEntityRef } from "@cubby/schemas/message-intake";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { getErrorMessage } from "@cubby/shared";
+import { and, inArray } from "drizzle-orm";
 
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import { fetchPageMarkdownWithBrowserFallback } from "~/server/clients/scraper";
 import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { meal } from "~/server/db/schema";
 import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";
 import { readReceiptOrderObservation } from "~/server/domains/message-intake/repo/receipt-booking";
+import { receiptsReferencing } from "~/server/domains/message-intake/repo/receipt-queries";
 import {
   extractToastReceiptUrl,
   mealKindFor,
@@ -95,34 +100,44 @@ export async function importToastReceipt(
       summary: "Toast receipt page could not be read.",
     };
 
+  // The page reader first; the model when it reads nothing, or reads a
+  // receipt that does not add up. Only a receipt conserving to the cent books.
   let parserStage: ToastReceiptOutcome["parserStage"] = "receipt_fetch";
   let receipt = parseToastReceiptMarkdown(page.markdown);
-  if (!receipt) {
+  let conserved = receipt ? verifyCentConservation(receipt) : null;
+  if (!conserved?.ok) {
     parserStage = "llm";
     try {
-      receipt = await extractToastReceiptWithLlm(
+      const read = await extractToastReceiptWithLlm(
         db,
         actor,
         page.markdown,
         deps.extractors,
       );
+      if (read) {
+        receipt = read;
+        conserved = verifyCentConservation(read);
+      }
     } catch (error) {
-      return {
-        status: "failed",
-        parserStage,
-        error: `Model reading failed: ${getErrorMessage(error)}`.slice(0, 1000),
-        summary: "Toast receipt could not be read.",
-      };
+      if (!receipt)
+        return {
+          status: "failed",
+          parserStage,
+          error: `Model reading failed: ${getErrorMessage(error)}`.slice(
+            0,
+            1000,
+          ),
+          summary: "Toast receipt could not be read.",
+        };
     }
   }
-  if (!receipt)
+  if (!receipt || !conserved)
     return {
       status: "failed",
       parserStage,
       error: "The receipt page names no restaurant Cubby could verify.",
       summary: "Toast receipt could not be read.",
     };
-  const conserved = verifyCentConservation(receipt);
   if (!conserved.ok)
     return {
       status: "failed",
@@ -258,7 +273,11 @@ export async function importToastReceipt(
       summary: `${receipt.restaurantName} receipt did not book a Purchase.`,
     };
 
-  let mealRef = source.existingRefs.find((ref) => ref.entity === "meal");
+  // A link texted again (a re-send, or a second member) names the Meal the
+  // first text logged for this Purchase.
+  let mealRef =
+    source.existingRefs.find((ref) => ref.entity === "meal") ??
+    (await loggedMealFor(db, purchaseCode));
   if (!mealRef) {
     const meal = await createMealWithEntityId(
       db,
@@ -336,4 +355,33 @@ async function resolveToastVendor(
       candidates: (resolved?.candidates ?? []).map((candidate) => candidate.id),
     };
   }
+}
+
+/** The live Meal an earlier text's receipt logged for this Purchase. */
+async function loggedMealFor(
+  db: Database,
+  purchaseCode: string,
+): Promise<MessageIntakeEntityRef | undefined> {
+  const earlier = await receiptsReferencing(db, {
+    entity: "purchase",
+    id: purchaseCode,
+  });
+  const codes = earlier.flatMap((row) =>
+    (row.entityRefsJson ?? []).filter((ref) => ref.entity === "meal"),
+  );
+  if (!codes.length) return undefined;
+  const [live] = await getDb(db)
+    .select({ shortcode: meal.shortcode })
+    .from(meal)
+    .where(
+      and(
+        inArray(
+          meal.shortcode,
+          codes.map((ref) => ref.id),
+        ),
+        notDeleted(meal),
+      ),
+    )
+    .limit(1);
+  return live ? { entity: "meal", id: live.shortcode } : undefined;
 }
