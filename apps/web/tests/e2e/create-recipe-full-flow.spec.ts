@@ -4,6 +4,7 @@ import {
   fillInput,
   gotoAuthenticatedPage,
   selectComboboxItem,
+  showFullRecordLens,
   uniqueName,
   waitForFormHydration,
 } from "./support/e2e-helpers";
@@ -55,6 +56,8 @@ test.describe("Create Recipe - Full Flow", () => {
     await expect(
       page.getByRole("heading", { name: recipeName, level: 1 }),
     ).toBeVisible({ timeout: 10000 });
+
+    await showFullRecordLens(page);
 
     const ingredientLink = page
       .getByRole("table", { name: "Recipe Ingredients Table" })

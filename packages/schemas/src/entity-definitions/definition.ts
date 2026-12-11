@@ -180,6 +180,23 @@ export type CompiledRecordGlyph = {
   glyphs: Readonly<Record<string, { phosphor: string; sfSymbol: string }>>;
 };
 
+export const detailLensSchema = z.enum(["summary", "record"]);
+export type DetailLens = z.infer<typeof detailLensSchema>;
+
+const detailSummaryLayoutSchema = z.enum([
+  "editorial",
+  "passport",
+  "receipt",
+  "atlas",
+  "fieldNote",
+  "shelf",
+  "dossierBrief",
+  "recipe",
+  "project",
+  "meal",
+]);
+export type DetailSummaryLayout = z.infer<typeof detailSummaryLayoutSchema>;
+
 export type CompiledEntityPresentation = Omit<
   EntityPresentation,
   "detail" | "list" | "edit" | "recordGlyph"
@@ -189,7 +206,12 @@ export type CompiledEntityPresentation = Omit<
     /** Every controlled roster field, each in exactly one section. */
     sections: readonly CompiledEditSection[];
   };
-  detail: Omit<EntityPresentation["detail"], "hero" | "sections"> & {
+  detail: Omit<
+    EntityPresentation["detail"],
+    "hero" | "sections" | "defaultLens" | "summaryLayout"
+  > & {
+    defaultLens: DetailLens;
+    summaryLayout: DetailSummaryLayout;
     sections: Array<
       NonNullable<EntityPresentation["detail"]["sections"]>[number] & {
         plan?: import("./relation-plan").CompiledRelationSectionPlan;
@@ -1763,6 +1785,10 @@ const buildMetadataSchemas = () => {
           .enum(["standard", "journal"])
           .optional()
           .default("standard"),
+        /** Default lens when opening a detail page without `?lens=`. */
+        defaultLens: detailLensSchema.optional(),
+        /** Curated Summary presentation archetype shared across Web and Apple. */
+        summaryLayout: detailSummaryLayoutSchema.optional(),
         hero: z
           .strictObject({
             /** An enum or boolean field rendered as the title chip. */
@@ -1881,6 +1907,8 @@ const buildMetadataSchemas = () => {
           side,
           relationFilterOverrides,
           variantOverride,
+          defaultLens,
+          summaryLayout,
           hero,
           quickActions,
           quickFields,
@@ -1888,6 +1916,8 @@ const buildMetadataSchemas = () => {
           omitRelations,
         }) => ({
           variant: variantOverride,
+          defaultLens,
+          summaryLayout,
           summary,
           hero,
           quickActions,

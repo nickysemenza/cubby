@@ -1,0 +1,359 @@
+import CubbyAppCore
+import CubbyDesignSystem
+import CubbyKit
+import SwiftUI
+
+/// The Project Summary: Report | Financials over the server's own project reports
+/// (`project.budget`, `project.contribution`, `project.analytics`) and the record's photos, notes
+/// and dates. Report is the story (photos, money strip, narrative with decisions, the schedule
+/// arc, where the money went); Financials is the reconciliation (by phase or cost type, actual or
+/// with committed spend, and the sub-project rollup). The server owns every figure and label.
+struct ProjectSummaryView: View {
+    let descriptor: EntityDescriptor
+    let row: EntityRow
+    let facts: EntitySummaryFacts
+    var openFullRecord: (String?) -> Void = { _ in }
+    var onPhoto: (SummaryPhoto) -> Void = { _ in }
+
+    @Environment(AppModel.self) private var appModel
+    @State private var mode: Mode = .report
+    @State private var reports = ProjectSummaryReports()
+
+    enum Mode: Hashable { case report, financials }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+            ChoiceStrip(
+                "Project view", selection: $mode, options: [(.report, "Report"), (.financials, "Financials")]
+            )
+            .accessibilityIdentifier("project.summary.mode")
+            switch mode {
+            case .report:
+                ProjectReportLens(
+                    descriptor: descriptor, facts: facts, reports: reports, onPhoto: onPhoto, open: open)
+            case .financials:
+                ProjectFinancialsLens(reports: reports, open: open)
+            }
+            if let failure = reports.failure {
+                InlineLoadFailure(message: failure) { await reports.refresh() }
+            }
+        }
+        .task(id: row.id) {
+            reports.attach(id: row.id, client: appModel.client)
+            await reports.refresh()
+        }
+        .task(id: appModel.entityMutationRevision) {
+            guard reports.loaded, appModel.entityMutationRevision > 0 else { return }
+            await reports.refresh()
+        }
+    }
+
+    private func open(_ ref: ReportPresentation.Ref?) {
+        guard let ref, let key = EntityKey(rawValue: ref.entity) else {
+            openFullRecord(DetailBandID.relations)
+            return
+        }
+        appModel.navigator.push(.entityDetail(key, id: ref.id))
+    }
+}
+
+/// The three project reports one Summary reads, kept together so both lenses share one load.
+@MainActor @Observable
+final class ProjectSummaryReports {
+    private(set) var budget: ReportSlotModel?
+    private(set) var contribution: ReportSlotModel?
+    private(set) var analytics: ReportSlotModel?
+    private(set) var loaded = false
+
+    func attach(id: String, client: CubbyClient) {
+        guard budget?.id != id else { return }
+        budget = ReportSlotModel(slot: .projectBudget, id: id, service: client)
+        contribution = ReportSlotModel(slot: .projectContribution, id: id, service: client)
+        analytics = ReportSlotModel(slot: .projectAnalytics, id: id, service: client)
+        loaded = false
+    }
+
+    func refresh() async {
+        let models = [budget, contribution, analytics].compactMap { $0 }
+        await withTaskGroup(of: Void.self) { group in
+            for model in models {
+                group.addTask { await model.refresh() }
+            }
+        }
+        loaded = true
+    }
+
+    var failure: String? { budget?.failure ?? analytics?.failure }
+
+    func figure(_ label: String) -> ReportPresentation.Figure? { budget?.presentation?.figure(label) }
+    func chart(_ title: String) -> ReportPresentation.Chart? { analytics?.presentation?.chart(title) }
+    var subProjects: ReportPresentation.Table? { budget?.presentation?.table("Sub-projects") }
+    var budgetNotes: [String] { budget?.presentation?.notes ?? [] }
+    var funding: [SummarySplitSegment] {
+        guard let report = contribution?.presentation else { return [] }
+        let labels = ["Household initial exposure", "Guest initial funding", "Unattributed funding"]
+        return labels.enumerated().compactMap { index, label in
+            guard let figure = report.figure(label), let value = figure.value, value > 0 else { return nil }
+            let short = label.replacingOccurrences(of: " initial exposure", with: "")
+                .replacingOccurrences(of: " initial funding", with: "")
+                .replacingOccurrences(of: " funding", with: "")
+            return SummarySplitSegment(
+                short, value: value, valueText: figure.text,
+                tone: label.hasPrefix("Unattributed") ? .neutral : .category(index))
+        }
+    }
+}
+
+// MARK: - Report
+
+private struct ProjectReportLens: View {
+    let descriptor: EntityDescriptor
+    let facts: EntitySummaryFacts
+    let reports: ProjectSummaryReports
+    let onPhoto: (SummaryPhoto) -> Void
+    let open: (ReportPresentation.Ref?) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+            CompactPhotoGridView(photos: facts.photos, onSelect: onPhoto)
+            moneyStrip
+            if let notes = facts.notes { NarrativeBlockView(markdown: notes, title: "Story") }
+            if let arc = facts.arc {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    SummaryBlockHeader("Schedule")
+                    MilestoneArcView(
+                        start: arc.start, end: arc.end, milestones: arc.milestones,
+                        tint: descriptor.key.domain.color)
+                }
+            }
+            if let vendors = reports.chart("By vendor") {
+                StackedBreakdownView(title: "Where the money went", rows: vendors.breakdownRows) { _ in }
+            }
+            if let projects = reports.chart("By project"), projects.bars.count > 1 {
+                StackedBreakdownView(title: "Sub-projects", rows: projects.breakdownRows) { row in
+                    open(projects.bars.first { $0.label == row.id }?.ref)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var moneyStrip: some View {
+        if let actual = reports.figure("Actual") {
+            let estimate = reports.figure("Estimate")
+            HeroFigureStripView(
+                hero: SummaryFigure(
+                    "Spent", value: actual.text,
+                    context: estimate.map { "of \($0.text) estimate" }),
+                secondary: [estimate, reports.figure("Remaining"), reports.figure("Committed")]
+                    .compactMap { $0 }.map(\.summaryFigure),
+                split: reports.funding,
+                splitCaption: reports.funding.isEmpty ? nil : "Funded")
+        } else if reports.budget?.presentation == nil, reports.failure == nil {
+            LoadingIndicator(label: "Loading budget")
+        } else if let note = reports.budgetNotes.first {
+            Text(note).font(.subheadline).foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+}
+
+// MARK: - Financials
+
+private struct ProjectFinancialsLens: View {
+    let reports: ProjectSummaryReports
+    let open: (ReportPresentation.Ref?) -> Void
+    @State private var grouping: Grouping = .phase
+    @State private var basis: Basis = .actual
+
+    enum Grouping: Hashable { case phase, costType }
+    enum Basis: Hashable { case actual, committed }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.lg) {
+            HStack(spacing: CubbyTokens.Space.md) {
+                ChoiceStrip(
+                    "Group", selection: $grouping,
+                    options: [(.phase, "By phase"), (.costType, "By cost type")]
+                )
+                .fixedSize()
+                ChoiceStrip(
+                    "Basis", selection: $basis, options: [(.actual, "Actual"), (.committed, "+ Committed")]
+                )
+                .fixedSize()
+            }
+            budgetStrip
+            breakdown
+            subProjects
+            ForEach(reports.budgetNotes, id: \.self) { note in
+                Text(note).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var budgetStrip: some View {
+        if let actual = reports.figure("Actual") {
+            let committed = reports.figure("Committed")
+            let spent = (actual.value ?? 0) + (basis == .committed ? committed?.value ?? 0 : 0)
+            let remaining = reports.figure("Remaining")
+            HeroFigureStripView(
+                hero: SummaryFigure(
+                    basis == .committed ? "Actual + committed" : "Actual",
+                    value: basis == .committed ? ValueFormat.currency(spent) : actual.text),
+                secondary: [reports.figure("Estimate"), remaining, reports.figure("Credits")].compactMap {
+                    $0
+                }
+                .map(\.summaryFigure),
+                split: [
+                    SummarySplitSegment(
+                        "Actual", value: actual.value ?? 0, valueText: actual.text, tone: .positive),
+                    basis == .committed
+                        ? committed.map {
+                            SummarySplitSegment(
+                                "Committed", value: $0.value ?? 0, valueText: $0.text, tone: .warning)
+                        } : nil,
+                    remaining.flatMap { figure in
+                        (figure.value ?? 0) > 0
+                            ? SummarySplitSegment(
+                                "Remaining", value: figure.value ?? 0, valueText: figure.text, tone: .neutral)
+                            : nil
+                    },
+                ].compactMap { $0 })
+        } else {
+            LoadingIndicator(label: "Loading budget")
+        }
+    }
+
+    @ViewBuilder private var breakdown: some View {
+        let chart = reports.chart(grouping == .phase ? "By project" : "By cost type")
+        if let chart, !chart.bars.isEmpty {
+            StackedBreakdownView(
+                title: grouping == .phase ? "By phase" : "By cost type", rows: chart.breakdownRows,
+                totalLabel: "Net", totalText: reports.analytics?.presentation?.figure("Net")?.text
+            ) { row in
+                if grouping == .phase { open(chart.bars.first { $0.label == row.id }?.ref) }
+            }
+            if basis == .committed {
+                Text("Breakdowns count posted spend; committed spend shows in the strip above.")
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var subProjects: some View {
+        if let table = reports.subProjects, !table.rows.isEmpty {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                SummaryBlockHeader("Sub-projects") {
+                    Text("\(table.rows.count)").font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                ForEach(table.rows) { row in
+                    Button {
+                        open(row.ref)
+                    } label: {
+                        SubProjectRow(columns: table.columns, cells: row.cells, basis: basis)
+                    }
+                    .buttonStyle(.plain)
+                    SheetCardDivider(inset: 0)
+                }
+            }
+        }
+    }
+}
+
+/// One sub-project's rollup: its name, then estimate, actual (+ committed) and remaining in mono.
+private struct SubProjectRow: View {
+    let columns: [String]
+    let cells: [String]
+    let basis: ProjectFinancialsLens.Basis
+
+    private func cell(_ name: String) -> String? {
+        columns.firstIndex(of: name).flatMap { $0 < cells.count ? cells[$0] : nil }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(cells.first ?? "").font(.subheadline).foregroundStyle(CubbyTokens.interaction)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                Text(cell("Remaining") ?? "").font(.cubbyData)
+            }
+            HStack(spacing: CubbyTokens.Space.md) {
+                metric("Estimate")
+                metric("Actual")
+                if basis == .committed { metric("Committed") }
+            }
+        }
+        .padding(.vertical, CubbyTokens.Space.xs)
+        .frame(minHeight: CubbyTokens.hitTarget)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func metric(_ name: String) -> some View {
+        if let value = cell(name) {
+            Text("\(name) \(value)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+}
+
+// MARK: - Report reading
+
+extension ReportPresentation {
+    /// The stats figure the server labelled `label`.
+    func figure(_ label: String) -> Figure? {
+        for case .stats(_, let figures) in blocks {
+            if let figure = figures.first(where: { $0.label == label }) { return figure }
+        }
+        return nil
+    }
+
+    /// The chart the server titled `title`.
+    func chart(_ title: String) -> Chart? {
+        for case .chart(let chart) in blocks where chart.title == title { return chart }
+        return nil
+    }
+
+    /// The table the server titled `title`.
+    func table(_ title: String) -> Table? {
+        for case .table(let table) in blocks where table.title == title { return table }
+        return nil
+    }
+
+    /// The server's note sentences, in order.
+    var notes: [String] {
+        blocks.compactMap { block in
+            if case .note(let text, _, _) = block { return text }
+            return nil
+        }
+    }
+}
+
+extension ReportPresentation.Figure {
+    var summaryFigure: SummaryFigure {
+        SummaryFigure(label, value: text, tone: tone?.summaryTone)
+    }
+}
+
+extension ReportPresentation.Tone {
+    var summaryTone: SummaryTone {
+        switch self {
+        case .positive: .positive
+        case .warning: .warning
+        case .destructive: .destructive
+        case .muted: .neutral
+        }
+    }
+}
+
+extension ReportPresentation.Chart {
+    /// Bars as breakdown rows, in the server's order, each on its own category hue.
+    var breakdownRows: [SummaryBreakdownRow] {
+        bars.enumerated().map { index, bar in
+            SummaryBreakdownRow(
+                id: bar.label, label: bar.label, value: bar.value, valueText: bar.text,
+                tone: bar.tone?.summaryTone ?? .category(index))
+        }
+    }
+}

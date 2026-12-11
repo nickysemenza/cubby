@@ -3,7 +3,11 @@ import type {
   IngredientShortcode,
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
-import { hasKnownEstimate, nutrientKey } from "@cubby/schemas/nutrition";
+import {
+  hasKnownEstimate,
+  type MeasureEstimate,
+  nutrientKey,
+} from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import {
   TIER1_NUTRIENT_KEYS,
@@ -20,7 +24,7 @@ import { useId, useMemo, useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatNumberRange } from "~/lib/format-range";
 import { scaleNutrition } from "~/lib/nutrition-estimates";
-import { formatEstimate } from "~/lib/nutrition-format";
+import { type EstimateMeasure, formatEstimate } from "~/lib/nutrition-format";
 import {
   buildWeightPresentation,
   resolveQuantityDisplay,
@@ -57,6 +61,7 @@ import {
 } from "~/ui/data-ink/table/tree-node-cell";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { NoneValue } from "~/ui/primitives/none-value";
@@ -71,6 +76,7 @@ import RTable from "../../entity/table/table";
 import { UnitMappingDisplay } from "../units/unit-mapping-display";
 import { CopyCorpusButton } from "./copy-corpus-button";
 import { EstimateMarker } from "./estimate-marker";
+import { FloorGlyph, FloorLegend } from "./floor-glyph";
 import { MissingMeasureCell } from "./recipe-costing-coverage";
 import { RecipeLineChoiceControls } from "./recipe-line-choice-controls";
 import {
@@ -202,6 +208,50 @@ const NUTRIENT_OPTIONS: PickerOption[] = TIER1_NUTRIENT_KEYS.map((key) => ({
   label: TIER1_NUTRIENTS[key].displayName,
 }));
 
+/**
+ * An estimate's figure without the "known · partial" prose: a partial (floor)
+ * estimate renders its known subtotal followed by the quiet ◐ glyph.
+ */
+function EstimateFigure({
+  estimate,
+  measure,
+  unit,
+}: {
+  estimate: MeasureEstimate;
+  measure: EstimateMeasure;
+  unit?: string;
+}) {
+  if (estimate.status !== "partial") {
+    return <>{formatEstimate(estimate, measure, unit)}</>;
+  }
+  return (
+    <>
+      {formatEstimate({ ...estimate, status: "complete" }, measure, unit)}
+      <FloorGlyph />
+    </>
+  );
+}
+
+const normalizeSourceText = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * The raw source line adds nothing when, stripped of digits and punctuation,
+ * it is just the normalized ingredient name.
+ */
+const sourceLineAddsDetail = (
+  rawLine: string | null | undefined,
+  name: string,
+): rawLine is string => {
+  if (!rawLine) return false;
+  const raw = normalizeSourceText(rawLine);
+  return raw.length > 0 && raw !== normalizeSourceText(name);
+};
+
 export const RecipeIngredientList: React.FC<{
   ingredients: CostingRow[];
   ingMap: Record<string, RecipeCostingIngredient> | undefined;
@@ -289,10 +339,12 @@ export const RecipeIngredientList: React.FC<{
     const estimate = row.nutrition[key];
     const nutrient = TIER1_NUTRIENTS[key];
     if (estimate.status !== "unavailable")
-      return formatEstimate(
-        estimate,
-        key === "kcal" ? "kcal" : "macro",
-        nutrient.unit.toLowerCase(),
+      return (
+        <EstimateFigure
+          estimate={estimate}
+          measure={key === "kcal" ? "kcal" : "macro"}
+          unit={nutrient.unit.toLowerCase()}
+        />
       );
     const label = `Repair ${nutrient.displayName.toLowerCase()} data for ${row.resolved.name}`;
     return row.resolved.kind === "ingredient" ? (
@@ -396,6 +448,9 @@ export const RecipeIngredientList: React.FC<{
       substituteNames,
     ],
   );
+  const baseRowName =
+    (baseId ? displayData.find((row) => row.id === baseId) : undefined)
+      ?.resolved.name ?? null;
   const hasAnySubRows = useMemo(
     () => displayData.some((row) => (row.subRows?.length ?? 0) > 0),
     [displayData],
@@ -448,54 +503,62 @@ export const RecipeIngredientList: React.FC<{
           const name = row.resolved.name;
           const hoverTitle =
             rawLine && rawLine !== name ? `${name} — ${rawLine}` : name;
+          const showSource = sourceLineAddsDetail(rawLine, name);
           const content = (
             <div
-              className="flex min-w-0 items-center gap-1.5"
+              className="flex min-w-0 flex-col justify-center gap-0.5 leading-tight"
               title={hoverTitle}
             >
-              <div className="min-w-0 flex-1 truncate">
-                <RecipeLineChoiceControls
-                  row={row}
-                  linePath={row.linePath}
-                  ownerRecipeId={row.ownerRecipeId ?? rootRecipe?.id}
-                  resolved={row.resolved}
-                  rootRecipe={rootRecipe}
-                  recipeMap={recipeMap}
-                  decisions={decisions}
-                  onDecisionsChange={onDecisionsChange}
-                  onPromoteOption={
-                    (row.ownerRecipeId ?? rootRecipe?.id)
-                      ? onPromoteOption
-                      : undefined
-                  }
-                  onSetSubRecipeDefault={onSetSubRecipeDefault}
-                  isMutating={isMutating}
-                  renderPrimaryName={() =>
-                    row.resolved.kind === "ingredient" ? (
-                      <EntityRefLink
-                        entity="ingredient"
-                        id={row.resolved.targetId}
-                        name={name}
-                      />
-                    ) : (
-                      <EntityRefLink
-                        entity="recipe"
-                        id={row.resolved.targetId}
-                        name={name}
-                      />
-                    )
-                  }
-                />
+              <div className="flex min-w-0 items-center gap-1.5">
+                <div className="min-w-0 flex-1 overflow-hidden whitespace-nowrap">
+                  <RecipeLineChoiceControls
+                    row={row}
+                    linePath={row.linePath}
+                    ownerRecipeId={row.ownerRecipeId ?? rootRecipe?.id}
+                    resolved={row.resolved}
+                    rootRecipe={rootRecipe}
+                    recipeMap={recipeMap}
+                    decisions={decisions}
+                    onDecisionsChange={onDecisionsChange}
+                    onPromoteOption={
+                      (row.ownerRecipeId ?? rootRecipe?.id)
+                        ? onPromoteOption
+                        : undefined
+                    }
+                    onSetSubRecipeDefault={onSetSubRecipeDefault}
+                    isMutating={isMutating}
+                    renderPrimaryName={() =>
+                      row.resolved.kind === "ingredient" ? (
+                        <EntityRefLink
+                          entity="ingredient"
+                          id={row.resolved.targetId}
+                          name={name}
+                        />
+                      ) : (
+                        <EntityRefLink
+                          entity="recipe"
+                          id={row.resolved.targetId}
+                          name={name}
+                        />
+                      )
+                    }
+                  />
+                </div>
+                {rawLine && (
+                  <CopyCorpusButton
+                    label=""
+                    rawLine={rawLine}
+                    name={name}
+                    amounts={row.resolved.amounts}
+                    modifier={row.resolved.modifier}
+                  />
+                )}
               </div>
-              {rawLine && (
-                <CopyCorpusButton
-                  label=""
-                  rawLine={rawLine}
-                  name={name}
-                  amounts={row.resolved.amounts}
-                  modifier={row.resolved.modifier}
-                />
-              )}
+              {showSource ? (
+                <span className="truncate text-2xs leading-tight text-muted-foreground">
+                  {rawLine}
+                </span>
+              ) : null}
             </div>
           );
 
@@ -567,51 +630,6 @@ export const RecipeIngredientList: React.FC<{
     // Numeric columns are accessors (not display) so the sort key is the raw
     // number; the cell still renders the rich Result-aware view. Missing values
     // sink to the bottom in both directions via sortUndefined: "last".
-    add(
-      columnHelper.accessor(
-        (row) =>
-          !row.resolved.excluded && row.priceInfo?.price.isOk()
-            ? row.priceInfo.price.value.value
-            : undefined,
-        {
-          id: "dollars",
-          header: "Cost",
-          meta: { numeric: true, className: "w-20" },
-          sortUndefined: "last",
-          footer: () =>
-            totals ? (
-              <div className="text-right font-mono tabular-nums">
-                {formatEstimate(totals.estimates.cost, "cost")}
-              </div>
-            ) : null,
-          cell: (info) => {
-            const row = info.row.original;
-            if (row.resolved.excluded) return <NoneValue />;
-            const measure = row.priceInfo?.price;
-            if (!measure) return null;
-            return (
-              <span>
-                {measure.isOk() ? (
-                  <>
-                    {tryFormatAmount(measure.value)}
-                    {row.totalsMissing.price ? " known · partial" : null}
-                  </>
-                ) : (
-                  <MissingMeasureCell
-                    gap={gapForRow(row)}
-                    currentRecipeShortcode={recipeShortcode ?? ""}
-                    reason={`${measure.error}`}
-                  />
-                )}
-                {estimatedRows.has(row.id) && measure.isOk() && (
-                  <EstimateMarker />
-                )}
-              </span>
-            );
-          },
-        },
-      ),
-    );
     add(
       columnHelper.accessor(
         (row) =>
@@ -702,14 +720,73 @@ export const RecipeIngredientList: React.FC<{
                 type="button"
                 onClick={() => setPickedBaseId(row.id)}
                 aria-pressed={row.isScalingBase}
-                title="Set as 100% base"
+                aria-label={
+                  row.isScalingBase
+                    ? `${row.resolved.name} is the 100% scaling base`
+                    : `Set ${row.resolved.name} as the 100% scaling base (now ${formatScalingPct(pct)})`
+                }
+                title={
+                  row.isScalingBase ? "100% scaling base" : "Set as 100% base"
+                }
                 className={cn(
-                  "cursor-pointer tabular-nums hover:text-primary",
-                  row.isScalingBase && "font-semibold text-primary",
+                  "cursor-pointer rounded-chip border px-1.5 font-mono text-xs tabular-nums transition-colors duration-(--brand-motion-fast) ease-cozy",
+                  row.isScalingBase
+                    ? "border-primary/40 bg-primary/10 font-medium text-primary"
+                    : "border-transparent hover:border-hairline-strong hover:text-primary",
                 )}
               >
                 {formatScalingPct(pct)}
               </button>
+            );
+          },
+        },
+      ),
+    );
+    add(
+      columnHelper.accessor(
+        (row) =>
+          !row.resolved.excluded && row.priceInfo?.price.isOk()
+            ? row.priceInfo.price.value.value
+            : undefined,
+        {
+          id: "dollars",
+          header: "Cost",
+          meta: { numeric: true, className: "w-20" },
+          sortUndefined: "last",
+          footer: () =>
+            totals ? (
+              <div className="text-right font-mono whitespace-nowrap tabular-nums">
+                <EstimateFigure
+                  estimate={totals.estimates.cost}
+                  measure="cost"
+                />
+              </div>
+            ) : null,
+          cell: (info) => {
+            const row = info.row.original;
+            if (row.resolved.excluded) return <NoneValue />;
+            const measure = row.priceInfo?.price;
+            if (!measure) return null;
+            return (
+              <span>
+                {measure.isOk() ? (
+                  <>
+                    {tryFormatAmount(measure.value)}
+                    {row.totalsMissing.price ? (
+                      <FloorGlyph reason="Known subtotal only — part of this line has no price yet." />
+                    ) : null}
+                  </>
+                ) : (
+                  <MissingMeasureCell
+                    gap={gapForRow(row)}
+                    currentRecipeShortcode={recipeShortcode ?? ""}
+                    reason={`${measure.error}`}
+                  />
+                )}
+                {estimatedRows.has(row.id) && measure.isOk() && (
+                  <EstimateMarker />
+                )}
+              </span>
             );
           },
         },
@@ -735,16 +812,16 @@ export const RecipeIngredientList: React.FC<{
             sortUndefined: "last",
             footer: () =>
               displayedNutrition ? (
-                <div className="text-right font-mono text-xs whitespace-normal tabular-nums">
-                  {formatEstimate(
-                    displayedNutrition[key],
-                    key === "kcal" ? "kcal" : "macro",
-                    nutrient.unit.toLowerCase(),
-                  )}
+                <div className="text-right font-mono text-xs whitespace-nowrap tabular-nums">
+                  <EstimateFigure
+                    estimate={displayedNutrition[key]}
+                    measure={key === "kcal" ? "kcal" : "macro"}
+                    unit={nutrient.unit.toLowerCase()}
+                  />
                 </div>
               ) : null,
             cell: (info) => (
-              <span className="text-xs whitespace-normal">
+              <span className="text-xs whitespace-nowrap">
                 {renderNutrient(info.row.original, key)}
               </span>
             ),
@@ -799,14 +876,18 @@ export const RecipeIngredientList: React.FC<{
 
   const { columns: tableColumns, defaultLayout } = useTableColumnLayout({
     columns,
+    // The crisp six-column formula: Ingredient · Amounts · Weight · Scaling %
+    // · Cost · kcal. Every other nutrient, Unit Mappings and the image stay in
+    // the Columns menu, so nothing is lost and Totals never clip off the edge.
     initialColumnVisibility: {
+      image: false,
       grams: true,
-      scalingPct: false,
+      scalingPct: true,
       mappings: false,
       ...Object.fromEntries(
         TIER1_NUTRIENT_KEYS.map((key) => [
           `nutrient-${TIER1_NUTRIENTS[key].code}`,
-          DEFAULT_NUTRIENT_KEYS.has(key),
+          key === "kcal",
         ]),
       ),
     },
@@ -870,6 +951,28 @@ export const RecipeIngredientList: React.FC<{
               value={unitPreference}
               onValueChange={setUnitPreference}
             />
+            {baseRowName ? (
+              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <span className="font-mono tabular-nums">100%</span>
+                <span>=</span>
+                <span className="max-w-40 truncate text-foreground">
+                  {baseRowName}
+                </span>
+                {pickedBaseId !== null && pickedBaseId !== defaultBaseId ? (
+                  <>
+                    <span aria-hidden>·</span>
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="xs"
+                      onClick={() => setPickedBaseId(null)}
+                    >
+                      Reset
+                    </Button>
+                  </>
+                ) : null}
+              </span>
+            ) : null}
           </div>
         }
         getRowClassName={(row) =>
@@ -882,6 +985,7 @@ export const RecipeIngredientList: React.FC<{
               : undefined
         }
       />
+      {costing && costing.rows.length > 0 ? <FloorLegend /> : null}
       <Disclosure
         summary="Nutrition contributions"
         keepFolded
@@ -940,11 +1044,11 @@ export const RecipeIngredientList: React.FC<{
               <div className="col-span-full flex justify-between gap-3 border-t border-foreground pt-2 font-semibold">
                 <span>Known subtotal</span>
                 <span className="font-mono text-xs">
-                  {formatEstimate(
-                    displayedNutrition[focusedNutrient],
-                    focusedNutrient === "kcal" ? "kcal" : "macro",
-                    TIER1_NUTRIENTS[focusedNutrient].unit.toLowerCase(),
-                  )}
+                  <EstimateFigure
+                    estimate={displayedNutrition[focusedNutrient]}
+                    measure={focusedNutrient === "kcal" ? "kcal" : "macro"}
+                    unit={TIER1_NUTRIENTS[focusedNutrient].unit.toLowerCase()}
+                  />
                 </span>
               </div>
             ) : null}

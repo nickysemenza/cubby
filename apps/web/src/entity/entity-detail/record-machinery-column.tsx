@@ -10,8 +10,9 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { useId } from "react";
+import { useLocation, useNavigate } from "@tanstack/react-router";
+import { cn } from "cn";
+import { useEffect, useId, useState } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -29,7 +30,6 @@ import { formatCount } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { type Fact, Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { StateBadge } from "~/ui/domain/state-badge";
-import { Badge } from "~/ui/primitives/badge";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -61,10 +61,10 @@ const heading =
   "flex items-baseline justify-between gap-2 text-xs font-semibold text-foreground-strong";
 
 /**
- * The record's declared `presentation.state`. A reason the Needs you bar
- * already states is not repeated.
+ * The record's declared `presentation.state`, under its own heading. A reason
+ * the Needs you items already state is not repeated.
  */
-function DeclaredState<E extends GenericDetailEntity>({
+function RailState<E extends GenericDetailEntity>({
   entity,
   record,
 }: {
@@ -72,22 +72,32 @@ function DeclaredState<E extends GenericDetailEntity>({
   record: DetailRecordOf<E>;
 }) {
   const queryClient = useQueryClient();
+  const headingId = useId();
   const state = recordStateOf(queryClient, entity, record);
   if (!state) return null;
   const stated = declaredNeedsOf(queryClient, entity, record).some(
     (item) => item.title === state.reason || item.subtitle === state.reason,
   );
   return (
-    <div className="min-w-0">
-      <StateBadge
-        size="header"
-        option={state.option}
-        phase={state.phase}
-        reason={stated ? null : state.reason}
-        wait={state.wait}
-        stalled={state.stalled}
-      />
-    </div>
+    <section
+      aria-labelledby={headingId}
+      data-record-state
+      className="grid min-w-0 gap-1.5"
+    >
+      <h3 id={headingId} className={heading}>
+        State
+      </h3>
+      <div className="min-w-0">
+        <StateBadge
+          size="header"
+          option={state.option}
+          phase={state.phase}
+          reason={stated ? null : state.reason}
+          wait={state.wait}
+          stalled={state.stalled}
+        />
+      </div>
+    </section>
   );
 }
 
@@ -236,166 +246,252 @@ function RecordProvenance<E extends GenericDetailEntity>({
   );
 }
 
+/** Gaps the rail lists before folding the rest behind "+N more". */
+const RAIL_GAPS = 3;
+
+/** One numbered rail item the page's 1-9 keys reach. */
+const railItemClass =
+  "flex min-w-0 items-baseline gap-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+function ItemNumber({ index }: { index: number }) {
+  return index < 9 ? (
+    <span
+      aria-hidden
+      className="w-3 shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
+    >
+      {index + 1}
+    </span>
+  ) : (
+    <span aria-hidden className="w-3 shrink-0" />
+  );
+}
+
 /**
- * Single merged Gaps section in the flat right rail: combines declared needs,
- * open Needs you questions, the declared state, and open quality checks once
- * without duplicating across multiple cards.
+ * What waits on the member, first in the rail: the declared `side.needs`
+ * items, else the record's open Needs you questions, each numbered for the
+ * page's 1-9 keys. Null when nothing waits.
  */
-function RecordGapsSection<E extends GenericDetailEntity>({
+function RailNeeds<E extends GenericDetailEntity>({
   entity,
   record,
-  includeNeeds,
 }: {
   entity: E;
   record: DetailRecordOf<E>;
-  includeNeeds: boolean;
 }) {
   const headingId = useId();
-  const assessment = useQualityAssessment();
   const needs = useNeedsYou(entity, record);
-  const qualityChecks = assessment?.all ?? [];
-  const openQualityCount = qualityChecks.filter(
-    (check) => check.state === "gap",
-  ).length;
-  const totalGaps =
-    (includeNeeds ? needs.items.length + needs.rows.length : 0) +
-    openQualityCount;
-
-  const placed = new Set(assessment?.checks ?? []);
-  const anchoredHere = (check: (typeof qualityChecks)[number]) =>
-    !placed.has(check);
-
-  const hasContent =
-    assessment !== null || totalGaps > 0 || needs.error !== null;
-
+  const count = needs.items.length + needs.rows.length;
+  if (count === 0 && !needs.error) return null;
   return (
     <section
       aria-labelledby={headingId}
-      data-record-quality
-      className="grid min-w-0 gap-2"
+      data-record-needs-rail
+      className="grid min-w-0 gap-1.5"
     >
-      <div className="flex items-center justify-between gap-2">
-        <h3 id={headingId} className={heading}>
-          Gaps
-        </h3>
-        {totalGaps > 0 ? (
-          <Badge
-            variant="secondary"
-            className="h-5 px-1.5 font-mono text-2xs font-normal tabular-nums"
-          >
-            {formatCount(totalGaps)}
-          </Badge>
-        ) : hasContent ? (
-          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-            0
+      <h3 id={headingId} className={heading}>
+        Needs you
+        {count > 0 ? (
+          <span className="rounded-chip bg-signal px-1.5 font-mono text-2xs font-normal text-signal-ink tabular-nums">
+            {formatCount(count)}
           </span>
         ) : null}
-      </div>
-
-      <DeclaredState entity={entity} record={record} />
-
-      {includeNeeds && needs.error ? (
+      </h3>
+      {needs.error ? (
         <ErrorDisplay error={needs.error} title="Needs you" />
       ) : null}
-
-      {totalGaps > 0 || qualityChecks.length > 0 ? (
-        <ul className="grid min-w-0 gap-1.5">
-          {includeNeeds
-            ? needs.items.map((item) => {
-                const parsed = entitySchema.safeParse(item.entity);
-                return (
-                  <li
-                    key={`${item.entity}:${item.id}:${item.title}`}
-                    data-needs-item
-                    tabIndex={-1}
-                    className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {parsed.success &&
-                    item.id &&
-                    isBrowserRoutedEntity(parsed.data) ? (
-                      <EntityRefLink
-                        entity={parsed.data}
-                        id={item.id}
-                        name={item.title}
-                        bare
-                        className="min-w-0 text-link hover:underline"
-                      />
-                    ) : (
-                      <span className="min-w-0 text-foreground">
-                        {item.title}
-                      </span>
-                    )}
-                    {item.subtitle ? (
-                      <span className="min-w-0 text-muted-foreground">
-                        {item.subtitle}
-                      </span>
-                    ) : null}
-                  </li>
-                );
-              })
-            : null}
-          {includeNeeds
-            ? needs.rows.map((row) => (
-                <li
-                  key={row.id}
-                  data-needs-item
-                  tabIndex={-1}
-                  className="min-w-0 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <RecordNeedsYouQuestion item={row} recordId={record.id} />
-                </li>
-              ))
-            : null}
-          {qualityChecks.map((check) => (
+      {count > 0 ? (
+        <ol className="grid min-w-0 gap-1.5">
+          {needs.items.map((item, index) => {
+            const parsed = entitySchema.safeParse(item.entity);
+            return (
+              <li
+                key={`${item.entity}:${item.id}:${item.title}`}
+                data-needs-item
+                tabIndex={-1}
+                className={railItemClass}
+              >
+                <ItemNumber index={index} />
+                <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+                  {parsed.success &&
+                  item.id &&
+                  isBrowserRoutedEntity(parsed.data) ? (
+                    <EntityRefLink
+                      entity={parsed.data}
+                      id={item.id}
+                      name={item.title}
+                      bare
+                      className="min-w-0 text-link hover:underline"
+                    />
+                  ) : (
+                    <span className="min-w-0 text-foreground">
+                      {item.title}
+                    </span>
+                  )}
+                  {item.subtitle ? (
+                    <span className="min-w-0 text-muted-foreground">
+                      {item.subtitle}
+                    </span>
+                  ) : null}
+                </span>
+              </li>
+            );
+          })}
+          {needs.rows.map((row, index) => (
             <li
-              key={check.check}
-              id={anchoredHere(check) ? assessment?.anchor(check) : undefined}
-              data-needs-item={check.state === "gap" ? "" : undefined}
-              tabIndex={check.state === "gap" ? -1 : undefined}
-              className="min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              key={row.id}
+              data-needs-item
+              tabIndex={-1}
+              className={railItemClass}
             >
-              {check.state === "gap" && assessment ? (
-                <div className="flex min-w-0 items-baseline justify-between gap-2 text-xs">
-                  <QualityIssueLink
-                    check={check}
-                    anchor={assessment.anchor(check)}
-                    className="min-w-0 truncate text-foreground hover:text-link hover:underline"
-                  />
-                  <span className="shrink-0 text-2xs text-muted-foreground">
-                    {check.stateLabel}
-                  </span>
-                </div>
-              ) : (
-                <QualityResult check={check} aside />
-              )}
+              <ItemNumber index={needs.items.length + index} />
+              <span className="min-w-0 flex-1">
+                <RecordNeedsYouQuestion item={row} recordId={record.id} />
+              </span>
             </li>
           ))}
-        </ul>
-      ) : (
-        <p className="text-xs text-muted-foreground">No open gaps</p>
-      )}
-
-      {assessment ? (
-        <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-          <WhyValue
-            entity={assessment.entity}
-            id={assessment.id}
-            field="dataQuality"
-            label="Quality checks"
-            resolution={assessment.resolution}
-          />
-        </div>
+        </ol>
       ) : null}
     </section>
   );
 }
 
-/** Collapsed technical details: ID and timestamps. */
-function TechnicalDetailsSection<E extends GenericDetailEntity>({
+/**
+ * The record's open quality gaps: the first three, then a quiet "+N more"
+ * that lists the rest in place. Folded gaps keep their anchors, and a
+ * fragment that names one unfolds the list. Accepted exceptions and the
+ * checks' explanation live under Record machinery. Null on an entity whose
+ * records carry no checks.
+ */
+function RecordGapsSection() {
+  const headingId = useId();
+  const assessment = useQualityAssessment();
+  const hash = useLocation({ select: (location) => location.hash });
+  const [expanded, setExpanded] = useState(false);
+  const gaps = (assessment?.all ?? []).filter((check) => check.state === "gap");
+  const placed = new Set(assessment?.checks ?? []);
+  const anchorOf = (check: (typeof gaps)[number]) =>
+    assessment && !placed.has(check) ? assessment.anchor(check) : undefined;
+  const target = hash.replace(/^#/u, "");
+  const targeted =
+    target !== "" &&
+    gaps.slice(RAIL_GAPS).some((check) => anchorOf(check) === target);
+  useEffect(() => {
+    if (targeted) setExpanded(true);
+  }, [targeted]);
+  if (!assessment) return null;
+  const folded = Math.max(gaps.length - RAIL_GAPS, 0);
+  const open = expanded || folded === 0;
+  return (
+    <section
+      aria-labelledby={headingId}
+      data-record-quality
+      className="grid min-w-0 gap-1.5"
+    >
+      <h3 id={headingId} className={heading}>
+        Gaps
+        <span
+          className={cn(
+            "font-mono text-2xs font-normal tabular-nums",
+            gaps.length > 0 ? "text-foreground" : "text-muted-foreground",
+          )}
+        >
+          {formatCount(gaps.length)}
+        </span>
+      </h3>
+      {gaps.length > 0 ? (
+        <ul className="grid min-w-0 gap-1.5">
+          {gaps.map((check, index) => {
+            const hidden = !open && index >= RAIL_GAPS;
+            return (
+              <li
+                key={check.check}
+                id={anchorOf(check)}
+                data-needs-item={hidden ? undefined : ""}
+                tabIndex={-1}
+                hidden={hidden}
+                className="flex min-w-0 items-baseline justify-between gap-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <QualityIssueLink
+                  check={check}
+                  anchor={assessment.anchor(check)}
+                  className="min-w-0 truncate text-foreground hover:text-link hover:underline"
+                />
+                <span
+                  className={cn(
+                    "shrink-0 text-2xs",
+                    check.kind === "defect"
+                      ? "text-destructive"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {check.stateLabel}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="text-xs text-muted-foreground">No open gaps</p>
+      )}
+      {folded > 0 ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setExpanded((value) => !value)}
+          className="w-fit rounded-sm text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {open ? "Show fewer" : `+${formatCount(folded)} more`}
+        </button>
+      ) : null}
+    </section>
+  );
+}
+
+/** Accepted exceptions and how the checks are read. Null without checks. */
+function QualityBreakdown() {
+  const headingId = useId();
+  const assessment = useQualityAssessment();
+  if (!assessment) return null;
+  const settled = assessment.all.filter((check) => check.state !== "gap");
+  const placed = new Set(assessment.checks);
+  return (
+    <section aria-labelledby={headingId} className="grid min-w-0 gap-1">
+      <h4 id={headingId} className={heading}>
+        Quality
+      </h4>
+      {settled.length > 0 ? (
+        <ul className="grid min-w-0 gap-1">
+          {settled.map((check) => (
+            <li
+              key={check.check}
+              id={placed.has(check) ? undefined : assessment.anchor(check)}
+              className="min-w-0"
+            >
+              <QualityResult check={check} aside />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+        <WhyValue
+          entity={assessment.entity}
+          id={assessment.id}
+          field="dataQuality"
+          label="Quality checks"
+          resolution={assessment.resolution}
+        />
+      </div>
+    </section>
+  );
+}
+
+/** The record's id and last write: the technical bookkeeping. */
+function TechnicalFacts<E extends GenericDetailEntity>({
   record,
 }: {
   record: DetailRecordOf<E>;
 }) {
+  const headingId = useId();
   const updatedAt = readRecordField(record, "updatedAt", instant);
   const techFacts: Fact[] = [
     {
@@ -408,33 +504,26 @@ function TechnicalDetailsSection<E extends GenericDetailEntity>({
       value: updatedAt ? <DateDisplay timestamp={updatedAt} /> : undefined,
     },
   ].filter((fact) => fact.value != null);
-
   return (
-    <div className="border-t border-hairline-soft pt-3">
-      <Disclosure
-        trace
-        summary={
-          <span className="text-xs font-medium text-muted-foreground">
-            Technical details
-          </span>
-        }
-      >
-        <div className="mt-2 grid min-w-0 gap-3">
-          {techFacts.length > 0 ? (
-            <FactsDensityProvider density="compact">
-              <Facts layout="list" facts={techFacts} />
-            </FactsDensityProvider>
-          ) : null}
-        </div>
-      </Disclosure>
-    </div>
+    <section aria-labelledby={headingId} className="grid min-w-0 gap-1">
+      <h4 id={headingId} className={heading}>
+        Technical details
+      </h4>
+      <FactsDensityProvider density="compact">
+        <Facts layout="list" facts={techFacts} />
+      </FactsDensityProvider>
+    </section>
   );
 }
 
 /**
- * The flat 260px hairline right rail: Gaps, Connected, Provenance, optional
- * Activity (in inspector mode), and collapsed Technical details. Zero nested
- * cards or tray chrome.
+ * The flat 260px hairline rail, in the order a member reads it: Needs you
+ * (full dossier pages), State, the top Gaps, Connected, then one "Record
+ * machinery" disclosure holding the quality breakdown, provenance, trace,
+ * the compact Activity (when the page has no Activity tab) and technical
+ * details. The disclosure opens on its own only while the record is failing
+ * or its Needs you read errored. Warm hairlines between sections, no nested
+ * cards.
  */
 export function RecordMachineryColumn<E extends GenericDetailEntity>({
   entity,
@@ -446,7 +535,7 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
   record: DetailRecordOf<E>;
   /** False when the page draws the record's Activity as its own tab. */
   activity?: boolean;
-  /** True on full dossier pages where Gaps merges Needs you in the rail. */
+  /** True on full dossier pages, where the rail leads with Needs you. */
   includeNeeds?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -455,35 +544,52 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
     queryClient,
     entity,
   ).summary.detail;
+  const needs = useNeedsYou(entity, record);
   // Change history plus declared dated relations, merged into one timeline.
   const timeline =
     activity &&
     (entityMetadata(queryClient, entity).descriptor.auditable ||
       detail.activityRelations.length > 0);
+  const alert =
+    recordStateOf(queryClient, entity, record)?.failed === true ||
+    needs.error != null;
   return (
-    <div data-machinery-column className="flex min-w-0 flex-col gap-4">
-      <RecordGapsSection
-        entity={entity}
-        record={record}
-        includeNeeds={includeNeeds}
-      />
+    <div
+      data-machinery-column
+      className="flex min-w-0 flex-col divide-y divide-hairline-soft *:py-4 *:first:pt-0 *:last:pb-0"
+    >
+      {includeNeeds ? <RailNeeds entity={entity} record={record} /> : null}
+      <RailState entity={entity} record={record} />
+      <RecordGapsSection />
       <RecordConnectedPills entity={entity} recordId={record.id} />
-      <RecordProvenance entity={entity} record={record} />
-      <RecordTraceStrip entity={entity} id={record.id} />
-      {timeline ? (
-        <section
-          id="activity"
-          tabIndex={-1}
-          aria-labelledby={activityHeading}
-          className="grid min-w-0 gap-1.5 outline-none"
+      <div data-record-machinery-disclosure className="min-w-0">
+        <Disclosure
+          defaultOpen={alert}
+          summary={
+            <span className="text-xs font-semibold">Record machinery</span>
+          }
         >
-          <h3 id={activityHeading} className={heading}>
-            Activity
-          </h3>
-          <DetailActivity entity={entity} id={record.id} />
-        </section>
-      ) : null}
-      <TechnicalDetailsSection record={record} />
+          <div className="grid min-w-0 gap-4 pt-2">
+            <QualityBreakdown />
+            <RecordProvenance entity={entity} record={record} />
+            <RecordTraceStrip entity={entity} id={record.id} />
+            {timeline ? (
+              <section
+                id="activity"
+                tabIndex={-1}
+                aria-labelledby={activityHeading}
+                className="grid min-w-0 gap-1.5 outline-none"
+              >
+                <h4 id={activityHeading} className={heading}>
+                  Activity
+                </h4>
+                <DetailActivity entity={entity} id={record.id} />
+              </section>
+            ) : null}
+            <TechnicalFacts record={record} />
+          </div>
+        </Disclosure>
+      </div>
     </div>
   );
 }

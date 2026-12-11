@@ -221,6 +221,12 @@ package extension EntityKey {
 package extension Font {
     /// Dashboard and sign-in identity (Mac Today, Login), and a record title on Mac.
     static let cubbyDisplay = Font.largeTitle.weight(.semibold)
+    /// Editorial serif display title for curated Summary presentations (Apple New York).
+    static let cubbyEditorialDisplay = Font.system(.title, design: .serif).weight(.semibold)
+    /// Editorial serif section and card titles in curated Summary presentations.
+    static let cubbyEditorialHeadline = Font.system(.title3, design: .serif).weight(.semibold)
+    /// Editorial serif story prose and headnotes in curated Summary presentations.
+    static let cubbyEditorialBody = Font.system(.body, design: .serif)
     /// Page identity and major regions.
     static let cubbyHeadline = Font.title2.weight(.semibold)
     /// Trays, rows, and section titles.

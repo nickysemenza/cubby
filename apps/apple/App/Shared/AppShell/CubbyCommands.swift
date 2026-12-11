@@ -55,6 +55,9 @@ struct CubbyCommands: Commands {
                 }
                 .keyboardShortcut("d", modifiers: [.option, .command])
                 .disabled(detailVisibility?.isEnabled != true)
+                Button(record?.lensToggleTitle ?? "Show Full Record") { record?.toggleLens?() }
+                    .keyboardShortcut("l", modifiers: [.shift, .command])
+                    .disabled(record?.toggleLens == nil)
             }
             CommandGroup(after: .textEditing) {
                 Button(listSearch.map { "Find in \($0.plural)" } ?? "Find") {

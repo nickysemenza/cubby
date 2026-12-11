@@ -278,7 +278,7 @@ private struct RunPausedHandoff: View {
 }
 
 /// `meal.nutrition`: the per-person macro summary from `meal.nutrition` for one meal.
-private struct MealNutritionSlot: View {
+struct MealNutritionSlot: View {
     let mealID: String
     @Environment(AppModel.self) private var appModel
     @State private var nutrition: MealNutritionModel?

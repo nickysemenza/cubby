@@ -178,7 +178,8 @@ function useSectionReport(section: IndexedSection) {
 
 /**
  * One band. Its content sits on the band grid's single left edge beside the
- * gutter; below 47.5rem of pane the gutter is an inline heading. An empty band
+ * gutter; while the band column (`record-bands`, not the whole pane) is under
+ * 47.5rem the gutter is a stacked header over the content. An empty band
  * is a one-line dashed ghost cell holding its title and commands, so every
  * record of a type keeps the same shape. The element tree never changes with
  * state, so a band turning into a ghost keeps its content's state.

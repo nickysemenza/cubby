@@ -12,6 +12,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -38,6 +39,7 @@ import {
   PopoverTrigger,
 } from "~/ui/primitives/popover";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 
 import { readPathValue } from "../read-path";
@@ -56,6 +58,9 @@ type DeclaredSection = CompiledEntityPresentation["detail"]["sections"][number];
 
 /** A record's glance holds at most this many cells. */
 const GLANCE_CELLS = 6;
+
+/** The glance's hairline band: one hero figure and up to two beside it. */
+const GLANCE_LEAD = 3;
 
 /** The record's declared `side.needs` items, empty when undeclared or unset. */
 export function declaredNeedsOf<E extends GenericDetailEntity>(
@@ -401,12 +406,102 @@ function SpendFigure({
   return `${formatCurrency(total / 100 / months.length)} a month`;
 }
 
+interface GlanceStat {
+  id: string;
+  label: ReactNode;
+  labelText: string;
+  onSelect: (() => void) | undefined;
+  value: ReactNode;
+  spark?: ReactNode;
+  context?: ReactNode;
+}
+
+/** A glance figure's value: a jump to its section when it has one. */
+function GlanceValue({ item }: { item: GlanceStat }) {
+  return item.onSelect ? (
+    <button
+      type="button"
+      onClick={item.onSelect}
+      aria-label={item.labelText}
+      className="min-w-0 rounded-sm text-left text-inherit outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {item.value}
+    </button>
+  ) : (
+    <span className="min-w-0">{item.value}</span>
+  );
+}
+
 /**
- * The glance: the record's declared `detail.summary`, at most six cells across
- * the full width, each a label, one figure and one line of context. A chart
- * cell is its total beside a spark. A cell jumps to the section that holds its
- * whole story; a report the page draws nowhere else opens in place. Absent
- * when the entity declares no summary.
+ * One figure on the hairline band: the hero at 32px SF Mono regular, the
+ * others one step down, each ruled from its neighbour by a 1px hairline.
+ */
+function GlanceFigure({ item, hero }: { item: GlanceStat; hero: boolean }) {
+  return (
+    <div
+      data-glance-figure={hero ? "hero" : "secondary"}
+      className={cn(
+        "flex min-w-0 flex-col gap-1",
+        !hero && "border-s border-border ps-5",
+      )}
+    >
+      <dt className="text-xs text-muted-foreground">{item.label}</dt>
+      <dd
+        className={cn(
+          "flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono font-normal [overflow-wrap:anywhere] text-foreground-strong tabular-nums",
+          hero ? "text-hero tracking-[-0.02em]" : "text-lg tracking-[-0.01em]",
+        )}
+      >
+        <GlanceValue item={item} />
+        {item.spark ? (
+          <span aria-hidden="true" className="shrink-0 self-center">
+            {item.spark}
+          </span>
+        ) : null}
+        {item.context ? (
+          <span className="font-sans text-xs font-normal tracking-normal text-muted-foreground">
+            {item.context}
+          </span>
+        ) : null}
+      </dd>
+    </div>
+  );
+}
+
+/** A figure past the band: one hairline row of label and value. */
+function GlanceRow({ item }: { item: GlanceStat }) {
+  return (
+    <div
+      data-glance-figure="more"
+      className="flex min-w-0 items-baseline gap-3 border-t border-hairline-soft py-1.5 first:border-t-0"
+    >
+      <dt className="w-33 shrink-0 text-sm text-muted-foreground">
+        {item.label}
+      </dt>
+      <dd className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 font-mono text-base font-normal text-foreground tabular-nums">
+        <GlanceValue item={item} />
+        {item.spark ? (
+          <span aria-hidden="true" className="shrink-0 self-center">
+            {item.spark}
+          </span>
+        ) : null}
+        {item.context ? (
+          <span className="font-sans text-xs text-muted-foreground">
+            {item.context}
+          </span>
+        ) : null}
+      </dd>
+    </div>
+  );
+}
+
+/**
+ * The glance: the record's declared `detail.summary` as one hairline band. The
+ * first cell is the hero figure, up to two more sit beside it on hairline
+ * rules, and the rest wait under "More metrics" so no declared figure is
+ * lost. A chart cell is its total beside a spark. A cell jumps to the section
+ * that holds its whole story; a report the page draws nowhere else opens in
+ * place. Absent when the entity declares no summary.
  */
 export function RecordGlance<E extends GenericDetailEntity>({
   entity,
@@ -433,15 +528,6 @@ export function RecordGlance<E extends GenericDetailEntity>({
   const reportSlots = slots.flatMap((slot) =>
     slot.kind === "report" ? [slot.slot] : [],
   );
-  type GlanceStat = {
-    id: string;
-    label: ReactNode;
-    labelText: string;
-    onSelect: (() => void) | undefined;
-    value: ReactNode;
-    spark?: ReactNode;
-    context?: ReactNode;
-  };
   const items = slots.map((slot): GlanceStat => {
     const anchor = cellAnchor(queryClient, entity, record, slot);
     const labelNode: ReactNode =
@@ -572,43 +658,37 @@ export function RecordGlance<E extends GenericDetailEntity>({
       }
     }
   });
+  const lead = items.slice(0, GLANCE_LEAD);
+  const more = items.slice(GLANCE_LEAD);
   return (
     <section
       aria-label="Key figures"
       data-testid="record-glance"
-      className="px-3 py-2.5"
+      className="px-3 py-3"
     >
-      <dl className="flex min-w-0 flex-wrap items-baseline gap-x-6 gap-y-2">
-        {items.map((item) => (
-          <div key={item.id} className="flex min-w-0 flex-col-reverse gap-0.5">
-            <dt className="text-2xs/4 text-muted-foreground">{item.label}</dt>
-            <dd className="flex min-w-0 items-baseline gap-2 font-mono text-base/5 font-normal tracking-[-0.02em] text-foreground-strong tabular-nums">
-              {item.onSelect ? (
-                <button
-                  type="button"
-                  onClick={item.onSelect}
-                  aria-label={item.labelText}
-                  className="rounded-sm text-left text-inherit outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {item.value}
-                </button>
-              ) : (
-                <span className="min-w-0">{item.value}</span>
-              )}
-              {item.spark ? (
-                <span aria-hidden="true" className="shrink-0">
-                  {item.spark}
-                </span>
-              ) : null}
-              {item.context ? (
-                <span className="font-sans text-2xs font-normal tracking-normal text-muted-foreground">
-                  {item.context}
-                </span>
-              ) : null}
-            </dd>
-          </div>
+      <dl className="flex min-w-0 flex-wrap items-end gap-x-5 gap-y-3">
+        {lead.map((item, index) => (
+          <GlanceFigure key={item.id} item={item} hero={index === 0} />
         ))}
       </dl>
+      {more.length > 0 ? (
+        <Disclosure
+          keepFolded
+          className="mt-2"
+          summary={
+            <span className="text-xs font-normal text-muted-foreground">
+              More metrics
+            </span>
+          }
+          meta={formatCount(more.length)}
+        >
+          <dl data-glance-more className="min-w-0">
+            {more.map((item) => (
+              <GlanceRow key={item.id} item={item} />
+            ))}
+          </dl>
+        </Disclosure>
+      ) : null}
     </section>
   );
 }

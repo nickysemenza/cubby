@@ -4,10 +4,12 @@ import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
-/// The record's glance under the action bar: the first four declared summary cells, two across.
+/// The record's glance under the action bar: one hero figure (the first declared summary cell,
+/// full width at the display figure size) over up to two secondary figures parted by a hairline.
 /// Every cell kind fits a grid cell as a label, one figure and one context line, so the glance
-/// stays one screen-height regardless of what the declaration mixes. A cell that cannot be read
-/// as one figure (a report without a server figure, a multi-field cell) takes the full width.
+/// stays short regardless of what the declaration mixes. A cell that cannot be read as one figure
+/// (a report without a server figure, a multi-field cell) takes the full width. A quiet line
+/// beneath counts the summary facts the household has not confirmed yet.
 struct DetailGlanceGrid: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
@@ -15,7 +17,7 @@ struct DetailGlanceGrid: View {
     @State private var wide: Set<String> = []
 
     /// How many declared cells native reads as the glance.
-    static let cellCount = 4
+    static let cellCount = 3
 
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
 
@@ -43,13 +45,20 @@ struct DetailGlanceGrid: View {
     }
 
     var body: some View {
-        let cells = cells
+        VStack(alignment: .leading, spacing: Self.spacing) {
+            grid(cells)
+            GlanceUnconfirmedNote(
+                count: EntitySummaryFacts.unconfirmedCount(descriptor: descriptor, row: row))
+        }
+    }
+
+    @ViewBuilder private func grid(_ cells: [DetailSummarySlot]) -> some View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: Self.spacing) {
                     ForEach(Array(cells.enumerated()), id: \.element.id) { index, slot in
                         if index > 0 { Self.rowDivider }
-                        cell(slot)
+                        cell(slot, hero: index == 0)
                     }
                 }
             } else {
@@ -65,7 +74,7 @@ struct DetailGlanceGrid: View {
                                 cell(pair[1]).glanceColumnRule(spacing: Self.spacing)
                             }
                         } else if let only = pair.first {
-                            GridRow { cell(only).gridCellColumns(2) }
+                            GridRow { cell(only, hero: index == 0).gridCellColumns(2) }
                         }
                     }
                 }
@@ -90,10 +99,12 @@ struct DetailGlanceGrid: View {
         #endif
     }
 
-    /// Declared order never changes; only a cell that asked for the full width stands alone.
+    /// Declared order never changes. The hero stands alone; the secondary figures pair unless one
+    /// asked for the full width.
     private func rows(_ cells: [DetailSummarySlot]) -> [[DetailSummarySlot]] {
-        var rows: [[DetailSummarySlot]] = []
-        var index = 0
+        guard let hero = cells.first else { return [] }
+        var rows: [[DetailSummarySlot]] = [[hero]]
+        var index = 1
         while index < cells.count {
             if !isWide(cells[index]), index + 1 < cells.count, !isWide(cells[index + 1]) {
                 rows.append([cells[index], cells[index + 1]])
@@ -113,8 +124,9 @@ struct DetailGlanceGrid: View {
             || keys.contains { descriptor.field($0) == nil }
     }
 
-    private func cell(_ slot: DetailSummarySlot) -> some View {
+    private func cell(_ slot: DetailSummarySlot, hero: Bool = false) -> some View {
         content(slot)
+            .environment(\.glanceFigureIsHero, hero)
             .glanceTile()
             .id("\(descriptor.key.rawValue)|\(row.id)|\(slot.id)")
             .accessibilityIdentifier("detail.summary.\(slot.id)")
@@ -159,6 +171,30 @@ struct DetailGlanceGrid: View {
             GlanceSpendCell(label: slot.title, source: subject, viewKey: viewKey)
         }
     }
+}
+
+/// The quiet unconfirmed-facts line under the glance: a dashed circle and a count, never a banner.
+private struct GlanceUnconfirmedNote: View {
+    let count: Int
+
+    var body: some View {
+        if count > 0 {
+            Label {
+                Text(count == 1 ? "1 fact unconfirmed" : "\(ValueFormat.count(count)) facts unconfirmed")
+            } icon: {
+                Image(systemName: "circle.dashed")
+            }
+            .font(.caption)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            .help("Summary values the household has not confirmed yet; confirm them from Properties.")
+            .accessibilityIdentifier("detail.summary.unconfirmed")
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// The glance's first cell reads its figure at the display figure size.
+    @Entry var glanceFigureIsHero = false
 }
 
 /// Cells that cannot be read as one figure ask the grid for a full row.
@@ -215,10 +251,11 @@ struct GlanceFigure: View {
     var muted = false
     /// A figure that opens a record reads in the link colour.
     var linked = false
+    @Environment(\.glanceFigureIsHero) private var isHero
 
     var body: some View {
         Text(figure)
-            .font(Self.figureFont)
+            .font(isHero ? .cubbyFigure : Self.figureFont)
             .monospacedDigit()
             .foregroundStyle(
                 muted

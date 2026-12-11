@@ -63,9 +63,10 @@
 }
 
 @theme {
-  /* System SF Pro / SF Mono stacks — 0ms font load, 1:1 Web <-> Apple parity. */
+  /* System SF Pro / SF Mono + Iowan/New York editorial serif — 0ms font load, 1:1 Web <-> Apple parity. */
   --font-display: var(--brand-font-display);
   --font-heading: var(--brand-font-heading);
+  --font-editorial: var(--brand-font-editorial);
   --font-sans: var(--brand-font-sans);
   --font-mono: var(--brand-font-mono);
 

@@ -20,12 +20,27 @@ export const reportBindings = {
     "project.analytics": async (db: Database, input: EntityReportInput) =>
       projectPortfolioReport(db, input),
   },
-  "project.budget": reportDependency(async (execution) => ({
-    blocks: await projectBudgetReport(
-      await execution.read(projectContext),
-      await execution.read(projectSpend),
-    ),
-  })),
+  "project.budget": reportDependency(async (execution) => {
+    const context = await execution.read(projectContext);
+    // Per-child rollups need the grouped analytics read; leaf projects skip it.
+    const hasSubProjects =
+      (context.tree.childrenByParent.get(context.id)?.length ?? 0) > 0;
+    if (!hasSubProjects)
+      return {
+        blocks: await projectBudgetReport(
+          context,
+          await execution.read(projectSpend),
+        ),
+      };
+    const analytics = await execution.read(projectAnalytics);
+    return {
+      blocks: await projectBudgetReport(
+        context,
+        analytics.summary,
+        analytics.byProject,
+      ),
+    };
+  }),
   "project.contribution": reportDependency(async (execution) => ({
     blocks: await projectContributionReport(
       execution.request.db,

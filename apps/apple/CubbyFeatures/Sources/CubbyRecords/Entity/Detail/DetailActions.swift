@@ -429,6 +429,10 @@ package struct RecordCommandActions {
     package let delete: PlacedAction?
     package let actions: [PlacedAction]
     package let perform: (PlacedAction) -> Void
+    /// Switches the record between Summary and Full Record (View menu, ⇧⌘L).
+    package var toggleLens: (() -> Void)? = nil
+    /// The menu item's title for the lens the record is not showing.
+    package var lensToggleTitle: String? = nil
 }
 
 package extension FocusedValues {

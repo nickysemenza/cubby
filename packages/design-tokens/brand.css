@@ -95,6 +95,8 @@
     -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
   --brand-font-heading:
     -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+  --brand-font-editorial:
+    "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
   --brand-font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --brand-font-mono:

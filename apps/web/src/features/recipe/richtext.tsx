@@ -1,4 +1,5 @@
 import type { WRichItem } from "@cubby/recipebridge";
+import { Fragment, type ReactNode } from "react";
 import { match } from "ts-pattern";
 import type { ReadonlyDeep } from "type-fest";
 
@@ -23,20 +24,45 @@ export function parseRichTextSafe(
   }
 }
 
-export const formatRichText = (text: ReadonlyDeep<WRichItem[]>) => {
+/** The ingredient names a parsed step mentions, in order, deduplicated. */
+export const richTextIngredientNames = (
+  text: ReadonlyDeep<WRichItem[]>,
+): string[] => {
+  const names: string[] = [];
+  for (const token of text) {
+    if (token.kind === "Ing" && !names.includes(token.value)) {
+      names.push(token.value);
+    }
+  }
+  return names;
+};
+
+/**
+ * Render parsed step tokens. `renderIngredient` lets a caller swap the default
+ * underlined name for a richer pill (scaled amount, cross-highlighting).
+ */
+export const formatRichText = (
+  text: ReadonlyDeep<WRichItem[]>,
+  renderIngredient?: (name: string, index: number) => ReactNode,
+) => {
   return text.map((t, index) =>
     match(t)
       .with({ kind: "Text" }, (t) => t.value)
-      .with({ kind: "Ing" }, (t) => (
-        <span
-          className="border-b-2 box-decoration-clone pb-px font-medium"
-          style={{ borderBottomColor: INGREDIENT_PART_COLOR.name }}
+      .with({ kind: "Ing" }, (t) =>
+        renderIngredient ? (
           // oxlint-disable-next-line react/no-array-index-key -- Rich-text tokens are positional, can repeat identical content, and carry no stable id.
-          key={index}
-        >
-          {t.value}
-        </span>
-      ))
+          <Fragment key={index}>{renderIngredient(t.value, index)}</Fragment>
+        ) : (
+          <span
+            className="border-b-2 box-decoration-clone pb-px font-medium"
+            style={{ borderBottomColor: INGREDIENT_PART_COLOR.name }}
+            // oxlint-disable-next-line react/no-array-index-key -- Rich-text tokens are positional, can repeat identical content, and carry no stable id.
+            key={index}
+          >
+            {t.value}
+          </span>
+        ),
+      )
       .with({ kind: "Measure" }, (t) => {
         // Read the last amount without mutating t.value — wasm.parse_rich_text
         // results are cached/shared and must be treated as immutable.

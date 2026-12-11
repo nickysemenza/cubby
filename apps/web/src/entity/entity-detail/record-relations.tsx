@@ -477,7 +477,7 @@ export function connectionMapBand(
 }
 
 /** Maximum linked records shown inline in the right rail before "All N →". */
-const RAIL_CONNECTED_LIMIT = 6;
+const RAIL_CONNECTED_LIMIT = 4;
 
 /**
  * The rail's Connected section: top 6 linked records as pills from the same
