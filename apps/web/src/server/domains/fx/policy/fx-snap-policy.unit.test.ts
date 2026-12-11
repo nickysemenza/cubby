@@ -421,6 +421,30 @@ describe("planForeignPurchaseFxSnap", () => {
     expect(result!.fxRate).toBeCloseTo(105 / 90, 10);
   });
 
+  it("keeps a same-day receipt credit on the charge side when there is no refund", () => {
+    const result = plan({
+      purchase: purchase({ sourceStatedTotalMinor: 9000 }),
+      expenses: [
+        foreignLine("room", 10000),
+        foreignLine("deposit", -1000, "EUR", {
+          lineKind: "other_adjustment",
+        }),
+      ],
+      allocations: [charge(10500n)],
+      ecbReference: ecb(1.16),
+    });
+
+    expect(result).toMatchObject({
+      statedTotalMinor: 10500n,
+      fxStatus: "settled",
+      expenseUpdates: [
+        { id: "room", costMinor: 11667n },
+        { id: "deposit", costMinor: -1167n },
+      ],
+      retireExpenseIds: [],
+    });
+  });
+
   it("prices refund-side lines at the charge rate when no refund allocation exists yet", () => {
     const result = plan({
       purchase: purchase({

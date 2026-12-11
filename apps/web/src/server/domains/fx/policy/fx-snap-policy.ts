@@ -11,10 +11,13 @@ import { allocateProportionalMinor, sourceMinorToMajor } from "@cubby/shared";
  *   - A line linked to a FinancialTransaction (`bookingTransactionKind`)
  *     follows that transaction's kind (`"refund"` -> refund-side;
  *     `"purchase" | "adjustment" | "fee"` -> charge-side; others excluded).
- *   - Otherwise sign + `lineKind` decides: negative lines are refund-side
- *     except receipt discounts (`lineKind === "discount"`), which stay
- *     charge-side; positive `lineKind === "discount"` (a discount clawback on
- *     a return) is refund-side.
+ *   - Otherwise sign + `lineKind` decides: receipt discounts
+ *     (`lineKind === "discount"`) stay charge-side; another negative line is
+ *     refund-side only when the Purchase has a `refund` allocation, the line
+ *     is dated after `purchase.date`, or it is a foreign line outside
+ *     `purchase.sourceStatedTotalMinor` (else it is a credit netted into the
+ *     charge); positive `lineKind === "discount"` (a discount clawback on a
+ *     return) is refund-side.
  *   - An unlinked positive `fee` is refund-side only when the Purchase has a
  *     refund (a refund-side line or a `refund` allocation) AND either (a) the
  *     fee is dated after `purchase.date` and on/after the earliest refund line
@@ -176,7 +179,7 @@ function partitionExpensesBySide(
   expenses: readonly FxSnapExpense[],
   allocations: readonly FxSnapAllocation[],
 ): { charge: FxSnapExpense[]; refund: FxSnapExpense[] } {
-  type PendingSide = "charge" | "refund" | "deferred_fee";
+  type PendingSide = "charge" | "refund" | "deferred_negative" | "deferred_fee";
   const initial = new Map<FxSnapExpense, PendingSide>();
 
   for (const expense of expenses) {
@@ -193,7 +196,7 @@ function partitionExpensesBySide(
     if (amount !== null && amount < 0n) {
       initial.set(
         expense,
-        expense.lineKind === "discount" ? "charge" : "refund",
+        expense.lineKind === "discount" ? "charge" : "deferred_negative",
       );
     } else if (
       amount !== null &&
@@ -208,25 +211,51 @@ function partitionExpensesBySide(
     }
   }
 
-  let hasRefundLine = false;
-  let earliestRefundDate: string | null = null;
+  // The non-fee charge-side foreign lines already cover the stated order total,
+  // so a further foreign line sits outside the order the charge paid for.
   let nonFeeChargeForeignTotal = 0;
-  for (const [expense, side] of initial) {
-    if (side === "refund") {
-      hasRefundLine = true;
-      if (
-        expense.date !== null &&
-        (earliestRefundDate === null || expense.date < earliestRefundDate)
-      )
-        earliestRefundDate = expense.date;
-    } else if (side === "charge" && isForeignIn(expense, currency)) {
+  for (const [expense, side] of initial)
+    if (side === "charge" && isForeignIn(expense, currency))
       nonFeeChargeForeignTotal += expense.sourceCostMinor;
-    }
+  const chargeLinesCoverStatedTotal =
+    purchase.sourceStatedTotalMinor !== null &&
+    nonFeeChargeForeignTotal === purchase.sourceStatedTotalMinor;
+  const hasRefundAllocation = allocations.some(
+    (row) => row.transactionKind === "refund",
+  );
+  const datedAfterPurchase = (expense: FxSnapExpense) =>
+    purchase.date !== null &&
+    expense.date !== null &&
+    expense.date > purchase.date;
+
+  // A negative non-discount line printed on the original receipt (a deposit
+  // or credit applied) is already netted into the charge; only one that a
+  // refund, a later date, or the stated order total places after the sale
+  // belongs to the refund side.
+  for (const [expense, side] of initial) {
+    if (side !== "deferred_negative") continue;
+    const afterSale =
+      hasRefundAllocation ||
+      datedAfterPurchase(expense) ||
+      (isForeignIn(expense, currency) && chargeLinesCoverStatedTotal);
+    initial.set(expense, afterSale ? "refund" : "charge");
+    if (!afterSale && isForeignIn(expense, currency))
+      nonFeeChargeForeignTotal += expense.sourceCostMinor;
   }
 
-  const hasRefund =
-    hasRefundLine ||
-    allocations.some((row) => row.transactionKind === "refund");
+  let hasRefundLine = false;
+  let earliestRefundDate: string | null = null;
+  for (const [expense, side] of initial) {
+    if (side !== "refund") continue;
+    hasRefundLine = true;
+    if (
+      expense.date !== null &&
+      (earliestRefundDate === null || expense.date < earliestRefundDate)
+    )
+      earliestRefundDate = expense.date;
+  }
+
+  const hasRefund = hasRefundLine || hasRefundAllocation;
   const charge: FxSnapExpense[] = [];
   const refund: FxSnapExpense[] = [];
 
@@ -239,10 +268,8 @@ function partitionExpensesBySide(
       refund.push(expense);
     } else {
       const datedWithRefund =
-        purchase.date !== null &&
-        expense.date !== null &&
-        expense.date > purchase.date &&
-        (earliestRefundDate === null || expense.date >= earliestRefundDate);
+        datedAfterPurchase(expense) &&
+        (earliestRefundDate === null || expense.date! >= earliestRefundDate);
       const foreignOutsideStatedTotal =
         isForeignIn(expense, currency) &&
         purchase.sourceStatedTotalMinor !== null &&
