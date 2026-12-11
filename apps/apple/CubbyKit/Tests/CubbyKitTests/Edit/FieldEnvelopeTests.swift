@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// The canonical envelope: stored intent S, current controls, a possibly cached result V and
 /// refresh work. Controls and ownership are current; a cached decision is never re-attributed.

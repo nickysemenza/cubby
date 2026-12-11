@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// Shared with `apps/web/src/lib/display-format.unit.test.ts`: both clients render a field's
 /// display format identically (`packages/shared/golden-vectors/display-format.json`).

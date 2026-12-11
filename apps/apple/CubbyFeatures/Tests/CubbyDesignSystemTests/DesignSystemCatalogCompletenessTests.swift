@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CubbyDesignSystem
+@testable import CubbyDesignSystemKitchenSink
 
 @Suite("Design system catalog completeness")
 struct DesignSystemCatalogCompletenessTests {
@@ -34,7 +35,6 @@ struct DesignSystemCatalogCompletenessTests {
             let prefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
             guard resolvedPath.hasPrefix(prefix) else { continue }
             let relativePath = String(resolvedPath.dropFirst(prefix.count))
-            if relativePath.hasPrefix("KitchenSink/") { continue }
             files.append(relativePath)
         }
         return files.sorted()

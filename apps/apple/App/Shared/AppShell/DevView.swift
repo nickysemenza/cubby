@@ -1,5 +1,6 @@
 import CubbyAppCore
 import CubbyDesignSystem
+import CubbyDesignSystemKitchenSink
 import CubbyKit
 import Sentry
 import SwiftUI

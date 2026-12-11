@@ -10,8 +10,10 @@ extension HTTPField.Name {
 }
 
 /// Shared authentication and identity headers for HTTP and socket handshakes.
-enum NativeRequestHeaders {
-    static func apply(_ credential: CubbyCredential?, identity: ClientIdentity, to fields: inout HTTPFields) {
+package enum NativeRequestHeaders {
+    package static func apply(
+        _ credential: CubbyCredential?, identity: ClientIdentity, to fields: inout HTTPFields
+    ) {
         switch credential {
         case .bearer(let token): fields[.authorization] = "Bearer \(token)"
         case .apiKey(let key): fields[.xAPIKey] = key
@@ -20,7 +22,7 @@ enum NativeRequestHeaders {
         apply(identity, to: &fields)
     }
 
-    static func apply(
+    package static func apply(
         _ state: CredentialProvider.RequestState, identity: ClientIdentity, to fields: inout HTTPFields
     ) {
         apply(state.credential, identity: identity, to: &fields)

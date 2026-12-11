@@ -3,6 +3,7 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 // Failure modes this guards (web's `commitPreparedInput` has the same cases in
 // `report-choice.unit.test.ts`): an existing-Product decision with no Product, or an unresolved one

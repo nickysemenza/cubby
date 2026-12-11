@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 /// Over the fixture tree:
 /// Home > Garage > Shelf A > Bin 1 > Bin 2; Home > Kitchen > Bin 9; Unknown (a second root).

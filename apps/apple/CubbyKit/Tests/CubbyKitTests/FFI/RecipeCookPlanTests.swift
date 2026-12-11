@@ -1,6 +1,7 @@
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// Failure modes this guards: Swift re-implementing the scale rule (a 9-inch pan doubling), an
 /// anchor compounding on the displayed amount, a recipe with no instructions producing an empty

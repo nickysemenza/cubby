@@ -1,6 +1,9 @@
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
+@testable import CubbyKitWorkflows
 
 /// `display.labelPath` and `display.readPath` share one grammar with the web reader
 /// (`apps/web/src/entity/read-path.ts`): dotted keys, `[n]`, and a `[]` projection.

@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// `EntityCatalog.all` decodes the bundled `entity-manifest.json` on first use and traps when it
 /// cannot, so a manifest the descriptor types in `Manifest/EntityManifest.swift` do not decode

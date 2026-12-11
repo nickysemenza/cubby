@@ -30,7 +30,7 @@ public actor CredentialProvider {
 
     /// The session token the hand-built socket and browser-bridge requests carry; an API key
     /// cannot open them.
-    func bearerToken() throws -> String {
+    package func bearerToken() throws -> String {
         guard case .bearer(let token) = current(), !token.isEmpty else {
             throw URLError(.userAuthenticationRequired)
         }
@@ -39,9 +39,9 @@ public actor CredentialProvider {
 
     /// A replayable snapshot captured immediately before a request leaves the client.
     /// A response may change stored authentication only while this snapshot is current.
-    struct RequestState: Sendable {
-        let credential: CubbyCredential?
-        let sessionDataCookies: [String: String]
+    package struct RequestState: Sendable {
+        package let credential: CubbyCredential?
+        package let sessionDataCookies: [String: String]
         fileprivate let revision: Int
     }
 
@@ -52,7 +52,7 @@ public actor CredentialProvider {
         return loaded
     }
 
-    func requestState() -> RequestState {
+    package func requestState() -> RequestState {
         let state = currentState()
         return RequestState(
             credential: state?.credential,

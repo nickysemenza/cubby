@@ -3,6 +3,8 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 /// `PhotoImportTransaction` never has two in-flight network calls at once (stage, commit, and
 /// reconcile are each a single sequential `await`), so a FIFO queue of canned responses is enough

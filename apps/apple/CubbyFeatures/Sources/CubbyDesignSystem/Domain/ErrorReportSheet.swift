@@ -1,4 +1,4 @@
-import CubbyKit
+import CubbyKitCore
 import SwiftUI
 
 package struct ErrorReportSheet: View {

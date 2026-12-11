@@ -1,9 +1,9 @@
 import Foundation
 
-enum AuthenticatedSocketSupport {
+package enum AuthenticatedSocketSupport {
     private static let localDevelopmentHosts = ["localhost", "127.0.0.1", "::1"]
 
-    static func isSecureOrLocalDevelopment(_ url: URL) -> Bool {
+    package static func isSecureOrLocalDevelopment(_ url: URL) -> Bool {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
             let host = components.host?.lowercased()
@@ -11,7 +11,8 @@ enum AuthenticatedSocketSupport {
         return scheme == "wss" || (scheme == "ws" && localDevelopmentHosts.contains(host))
     }
 
-    static func socketURL(baseURL: URL, path: String, queryItems: [URLQueryItem]? = nil) throws -> URL {
+    package static func socketURL(baseURL: URL, path: String, queryItems: [URLQueryItem]? = nil) throws -> URL
+    {
         var components = try endpoint(baseURL, path: path, queryItems: queryItems)
         guard let host = components.host?.lowercased() else { throw URLError(.badURL) }
         switch components.scheme?.lowercased() {
@@ -35,7 +36,7 @@ enum AuthenticatedSocketSupport {
         return components
     }
 
-    static func request(url: URL, bearerToken: String, userAgent: String) throws -> URLRequest {
+    package static func request(url: URL, bearerToken: String, userAgent: String) throws -> URLRequest {
         guard isSecureOrLocalDevelopment(url) else { throw URLError(.secureConnectionFailed) }
         guard !bearerToken.isEmpty else { throw URLError(.userAuthenticationRequired) }
         var request = URLRequest(url: url)
@@ -45,11 +46,11 @@ enum AuthenticatedSocketSupport {
         return request
     }
 
-    static func reconnectDelay(attempt: Int) -> Duration {
+    package static func reconnectDelay(attempt: Int) -> Duration {
         .seconds(min(30, 1 << min(max(0, attempt - 1), 5)))
     }
 
-    static func isExpectedReconnectFailure(_ error: any Error) -> Bool {
+    package static func isExpectedReconnectFailure(_ error: any Error) -> Bool {
         isExpectedReconnectFailure(error, depth: 0)
     }
 
@@ -78,7 +79,7 @@ enum AuthenticatedSocketSupport {
         return isExpectedReconnectFailure(underlying, depth: depth + 1)
     }
 
-    static func data(from message: URLSessionWebSocketTask.Message) -> Data? {
+    package static func data(from message: URLSessionWebSocketTask.Message) -> Data? {
         switch message {
         case .data(let data): data
         case .string(let string): Data(string.utf8)
@@ -87,8 +88,8 @@ enum AuthenticatedSocketSupport {
     }
 }
 
-enum AtomicCodableReplayFile {
-    static func applicationSupportURL(
+package enum AtomicCodableReplayFile {
+    package static func applicationSupportURL(
         directory: String, namespace: String, fileName: String, supportDirectory: URL? = nil
     ) throws -> URL {
         let support =
@@ -106,7 +107,7 @@ enum AtomicCodableReplayFile {
         return destination.appendingPathComponent(fileName)
     }
 
-    static func load<Value: Decodable>(
+    package static func load<Value: Decodable>(
         _ type: Value.Type, from fileURL: URL, decoder: JSONDecoder
     ) throws -> Value? {
         guard FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)) else {
@@ -115,7 +116,7 @@ enum AtomicCodableReplayFile {
         return try decoder.decode(type, from: Data(contentsOf: fileURL))
     }
 
-    static func save<Value: Encodable>(
+    package static func save<Value: Encodable>(
         _ value: Value, to fileURL: URL, encoder: JSONEncoder, allowLockedDevice: Bool = false
     ) throws {
         let data = try encoder.encode(value)

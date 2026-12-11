@@ -1,4 +1,4 @@
-import CubbyKit
+import CubbyKitCore
 import SwiftUI
 
 /// How far work has come, drawn from a `ProgressValue`'s counts alone: a total of 12 or fewer as

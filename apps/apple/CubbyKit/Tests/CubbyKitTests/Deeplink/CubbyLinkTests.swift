@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 @Suite("CubbyLink")
 struct CubbyLinkTests {

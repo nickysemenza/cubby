@@ -4,6 +4,8 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 /// A solid-colour canvas with an optional dark square in the middle: the simplest picture that
 /// has an unambiguous foreground for Vision, or none at all.

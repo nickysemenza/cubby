@@ -3,6 +3,7 @@
     import Foundation
     import Testing
     @testable import CubbyKit
+    @testable import CubbyKitCore
 
     @Suite("ChatGPT local sign-in", .timeLimit(.minutes(1)))
     struct ChatGptSignInTests {

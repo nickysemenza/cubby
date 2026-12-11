@@ -1,4 +1,4 @@
-import CubbyKit
+import CubbyKitCore
 import Nuke
 import NukeUI
 import SwiftUI

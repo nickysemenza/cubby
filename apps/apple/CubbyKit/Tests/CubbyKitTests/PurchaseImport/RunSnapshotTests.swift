@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 // The generic snapshot must retain raw errors, reject malformed required metadata, and never let
 // an older or cancelled refresh replace what the Run console shows.

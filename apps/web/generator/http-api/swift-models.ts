@@ -11,12 +11,74 @@ interface NullableSchema {
   schema: Schema;
   nullable: boolean;
 }
+export type SwiftModelBucket = "Shared" | "Domains1" | "Domains2" | "Domains3";
+
+export const SWIFT_MODEL_BUCKETS: readonly SwiftModelBucket[] = [
+  "Shared",
+  "Domains1",
+  "Domains2",
+  "Domains3",
+];
+
+// Stable, LOC-balanced assignment of single-domain model groups across three
+// parallel SwiftPM targets so edits to one domain never shuffle other buckets
+// or invalidate their CAS entries. Unknown future domains hash deterministically.
+const DOMAIN_BUCKETS: Readonly<Record<string, SwiftModelBucket>> = {
+  photoImport: "Domains1",
+  calendar: "Domains1",
+  machinery: "Domains1",
+  inventory: "Domains1",
+  observability: "Domains1",
+  dataQuality: "Domains1",
+  "usda-food": "Domains1",
+  imports: "Domains1",
+  device: "Domains1",
+  chatgpt: "Domains1",
+  entityMedia: "Domains1",
+  run: "Domains2",
+  imageProcessing: "Domains2",
+  entityReport: "Domains2",
+  image: "Domains2",
+  ai: "Domains2",
+  auditLog: "Domains2",
+  product: "Domains2",
+  relatedness: "Domains2",
+  location: "Domains2",
+  upc: "Domains2",
+  fieldAuthority: "Domains2",
+  entity: "Domains3",
+  fieldExplanation: "Domains3",
+  recipe: "Domains3",
+  meal: "Domains3",
+  search: "Domains3",
+  standingRules: "Domains3",
+  purchaseImport: "Domains3",
+  dashboard: "Domains3",
+  task: "Domains3",
+  financialTransaction: "Domains3",
+  devicePush: "Domains3",
+};
+
+const bucketForDomain = (domain: string): SwiftModelBucket => {
+  if (domain === "shared") return "Shared";
+  const assigned = DOMAIN_BUCKETS[domain];
+  if (assigned) return assigned;
+  let hash = 2166136261;
+  for (let i = 0; i < domain.length; i += 1) {
+    hash ^= domain.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (["Domains1", "Domains2", "Domains3"] as const)[(hash >>> 0) % 3]!;
+};
+
 export interface SwiftModels {
   artifacts: EntityArtifacts[];
   types: ReadonlyMap<string, string>;
   names: readonly string[];
   /** The declaration a deduplicated alias names; any other name is its own. */
   canonical: (name: string) => string;
+  /** The SwiftPM sub-target bucket that defines this model declaration. */
+  bucketOf: (name: string) => SwiftModelBucket;
   /** The same models, limited to these roots and every model they name. */
   prune: (roots: Iterable<string>) => SwiftModels;
 }
@@ -655,29 +717,53 @@ export function renderSwiftModels(
   }
   for (const key of contract.records)
     mark(refType(`native://${key}`), "shared");
+  // Any declaration with 0 or >1 domain uses lands in `shared`; propagate
+  // `shared` to every declaration its source text names so `CubbyAPIShared`
+  // is self-contained and never references a type in a domain sub-target.
+  const markSharedClosure = (name: string) => {
+    const used = domains.get(name) ?? new Set<string>();
+    if (used.has("shared")) return;
+    used.add("shared");
+    domains.set(name, used);
+    const source = declarations.get(name);
+    if (source === undefined) return;
+    for (const [token] of source.matchAll(/[A-Za-z_][A-Za-z0-9_]*/gu)) {
+      if (declarations.has(token)) markSharedClosure(token);
+    }
+  };
+  for (const name of declarations.keys()) {
+    if (domains.get(name)?.size !== 1) markSharedClosure(name);
+  }
   const groups = new Map<string, [string, string][]>();
+  const modelBucket = new Map<string, SwiftModelBucket>();
   for (const [name, source] of [...declarations].sort(([left], [right]) =>
     left.localeCompare(right),
   )) {
     const uses = domains.get(name);
     const domain = uses?.size === 1 ? [...uses][0]! : "shared";
+    modelBucket.set(name, bucketForDomain(domain));
     const group = groups.get(domain) ?? [];
     group.push([name, source]);
     groups.set(domain, group);
   }
   const emitModels = (kept: ReadonlySet<string>): SwiftModels => {
     const artifacts = [...groups].flatMap(([domain, entries]) => {
+      const bucket = bucketForDomain(domain);
       const chunks = chunkSources(
         entries.filter(([name]) => kept.has(name)).map(([, source]) => source),
       );
+      const imports =
+        bucket === "Shared"
+          ? "import Foundation\nimport CubbyAPISupport"
+          : "import Foundation\nimport CubbyAPISupport\nimport CubbyAPIShared";
       return chunks.map((sources, index) => ({
-        relativePath: `apps/apple/CubbyKit/Sources/CubbyAPI/Models/${domain}${chunks.length === 1 ? "" : `-${String(index + 1).padStart(2, "0")}`}.gen.swift`,
-        source: `${generatedHeader}// swift-format-ignore-file\nimport Foundation\nimport CubbyAPISupport\n\n${sources.join("\n\n")}\n`,
+        relativePath: `apps/apple/CubbyKit/Sources/CubbyAPI/Models/${bucket}/${domain}${chunks.length === 1 ? "" : `-${String(index + 1).padStart(2, "0")}`}.gen.swift`,
+        source: `${generatedHeader}// swift-format-ignore-file\n${imports}\n\n${sources.join("\n\n")}\n`,
       }));
     });
     artifacts.push({
       relativePath:
-        "apps/apple/CubbyKit/Sources/CubbyAPI/Models/native-wire.gen.swift",
+        "apps/apple/CubbyKit/Sources/CubbyAPI/Models/Shared/native-wire.gen.swift",
       source: `${generatedHeader}// swift-format-ignore-file\nimport Foundation\nimport CubbyAPISupport\n\n${matcher.source(
         [...declarations]
           .filter(([name]) => kept.has(name))
@@ -689,6 +775,8 @@ export function renderSwiftModels(
       types: references,
       names: [...kept].sort(),
       canonical: (name) => canonical.get(name) ?? name,
+      bucketOf: (name) =>
+        modelBucket.get(canonical.get(name) ?? name) ?? "Shared",
       // Declaration text is the authority: anything a kept model names must exist.
       prune: (roots) => {
         const reached = new Set<string>();

@@ -115,7 +115,7 @@ export function swiftWireMatcher(
     }
     functions.set(
       name,
-      `    static func ${name}(_ value: JSONValue) -> Bool {\n${lines.join("\n")}\n        return true\n    }`,
+      `    package static func ${name}(_ value: JSONValue) -> Bool {\n${lines.join("\n")}\n        return true\n    }`,
     );
     return name;
   };
@@ -136,7 +136,7 @@ export function swiftWireMatcher(
       const emitted = [...functions]
         .filter(([name]) => kept.has(name))
         .map(([, source]) => source);
-      return `enum NativeWireShapes {\n${emitted.join("\n\n")}\n}`;
+      return `package enum NativeWireShapes {\n${emitted.join("\n\n")}\n}`;
     },
   };
 }

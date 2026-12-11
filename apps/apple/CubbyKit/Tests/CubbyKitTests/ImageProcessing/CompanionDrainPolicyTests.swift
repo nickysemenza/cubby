@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 /// `cubby companion --once` exits on this policy. Ways it could go wrong: exiting before the
 /// socket ever connected, exiting while a command is queued, executing, or being recorded,

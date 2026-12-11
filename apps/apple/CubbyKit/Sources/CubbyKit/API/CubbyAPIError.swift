@@ -305,7 +305,7 @@ extension Error {
 }
 
 /// URLSession may report cancellation through either the Swift task or its NSError.
-func normalizingTransportCancellation<T: Sendable>(
+package func normalizingTransportCancellation<T: Sendable>(
     isolation: isolated (any Actor)? = #isolation, _ operation: () async throws -> T
 ) async throws -> T {
     do {

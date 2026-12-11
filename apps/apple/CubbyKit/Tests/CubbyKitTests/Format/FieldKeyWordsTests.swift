@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// Failure modes: dropping the boundary the regex inserted, spacing an all-caps run, or losing
 /// the underscore-to-space rewrite the labels relied on.

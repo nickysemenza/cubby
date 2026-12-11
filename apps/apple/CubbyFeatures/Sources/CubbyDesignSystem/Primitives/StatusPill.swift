@@ -1,4 +1,4 @@
-import CubbyKit
+import CubbyKitCore
 import SwiftUI
 
 /// The one compact status primitive. It always spells its meaning in words as well as colour, in

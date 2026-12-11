@@ -3,6 +3,8 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 /// A lookup service each test scripts; records which barcodes reached the server so a label
 /// can be shown to resolve with no request at all.

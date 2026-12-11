@@ -1,5 +1,6 @@
 import CoreSpotlight
 import CubbyAppCore
+import CubbyCalendar
 import CubbyDesignSystem
 import CubbyKit
 import CubbyPhoto
@@ -176,6 +177,9 @@ struct CubbyApp: App {
         }
         AppHooks.photoSourceButtons = { maxSelectionCount, onSelection in
             AnyView(PhotoSourceButtons(maxSelectionCount: maxSelectionCount, onSelection: onSelection))
+        }
+        AppHooks.calendarSlot = { request, filters in
+            AnyView(CalendarScreen(request: request, host: .slot(filters)))
         }
         #if os(iOS)
             AppHooks.cookActivity = CookLiveActivity.shared

@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// A `URLProtocol` stub scoped to this file, distinct from `RawClientTests.StubURLProtocol`.
 /// `AuthFlow` needs a response header (`set-auth-token`) that the fixed `Content-Type`-only stub

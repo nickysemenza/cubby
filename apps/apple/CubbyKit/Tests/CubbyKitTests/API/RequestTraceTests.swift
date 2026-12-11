@@ -1,6 +1,9 @@
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
+@testable import CubbyKitWorkflows
 
 @Suite("RequestTrace")
 struct RequestTraceTests {

@@ -191,10 +191,14 @@ package struct SummaryProportionBar: View {
 }
 
 /// A small square colour key beside a legend label.
-struct SummarySwatch: View {
-    let color: Color
+package struct SummarySwatch: View {
+    package let color: Color
 
-    var body: some View {
+    package init(color: Color) {
+        self.color = color
+    }
+
+    package var body: some View {
         RoundedRectangle(cornerRadius: 2, style: .continuous)
             .fill(color)
             .frame(width: 8, height: 8)

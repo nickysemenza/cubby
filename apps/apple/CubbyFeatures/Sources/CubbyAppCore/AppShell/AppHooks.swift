@@ -22,6 +22,11 @@ package enum AppHooks {
             AnyView(EmptyView())
         }
 
+    /// An entity list's calendar slot (`CalendarScreen`), hosted from `CubbyCalendar`.
+    package static var calendarSlot: (CalendarRequest, EntityFilterState) -> AnyView = { _, _ in
+        AnyView(EmptyView())
+    }
+
     #if os(iOS)
         /// The cook-mode Live Activity (`CookLiveActivity`).
         package static var cookActivity: (any CookStepActivity)?

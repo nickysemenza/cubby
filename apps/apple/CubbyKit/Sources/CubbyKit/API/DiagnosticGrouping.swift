@@ -1,5 +1,17 @@
 import Foundation
 
+/// Errors from sibling CubbyKit modules that supply custom crash-reporter grouping or
+/// expected-control-flow classification without coupling `CubbyKitCore` back to them.
+public protocol DiagnosticGroupableError: Error {
+    var diagnosticFingerprint: [String]? { get }
+    var isExpectedDiagnosticFailure: Bool { get }
+}
+
+extension DiagnosticGroupableError {
+    public var diagnosticFingerprint: [String]? { nil }
+    public var isExpectedDiagnosticFailure: Bool { false }
+}
+
 /// How the app's crash reporter groups and filters a failure. SDK-free so the `cubby` CLI and
 /// CubbyKit's host tests share it; the app's `Diagnostics.report` applies it.
 public enum DiagnosticGrouping {
@@ -11,10 +23,8 @@ public enum DiagnosticGrouping {
             // CUBBY-APPLE-7 held every status and operation in one issue.
             return ["CubbyAPIError", api.operationID, String(api.status), api.detail?.code ?? "no-code"]
         }
-        if let failure = error as? CompanionConnectionFailure {
-            // The attempt number split one reconnect streak into an issue per attempt.
-            let underlying = failure.underlying as NSError
-            return ["CompanionConnectionFailure", failure.step, underlying.domain, String(underlying.code)]
+        if let custom = error as? any DiagnosticGroupableError {
+            return custom.diagnosticFingerprint
         }
         return nil
     }
@@ -22,11 +32,9 @@ public enum DiagnosticGrouping {
     /// Expected control flow or a transient network condition: worth a breadcrumb beside a later
     /// error, not an error of its own.
     public static func isExpected(_ error: any Error) -> Bool {
-        // The server retired the attempt; the companion stops it, as designed.
-        if let refusal = error as? CompanionLeaseRefused, refusal.reason == "job_obsolete" { return true }
-        // A stable doorbell subscription ended (server eviction, network change, suspension);
-        // the worker reconnects at once.
-        if let failure = error as? CompanionConnectionFailure, failure.routine { return true }
+        if let custom = error as? any DiagnosticGroupableError, custom.isExpectedDiagnosticFailure {
+            return true
+        }
         let nsError = error as NSError
         return nsError.domain == NSURLErrorDomain && transientURLErrorCodes.contains(nsError.code)
     }

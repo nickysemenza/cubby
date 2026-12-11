@@ -1,6 +1,7 @@
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 @Suite("ActionPlacement")
 struct ActionPlacementTests {

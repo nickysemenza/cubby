@@ -1,7 +1,7 @@
 // Generated from packages/design-tokens/tokens.json. Do not edit.
 import SwiftUI
 
-enum CubbyMetrics {
+package enum CubbyMetrics {
     static let radiusTray: CGFloat = 10
     static let radiusSheet: CGFloat = 8
     static let radiusWell: CGFloat = 6
@@ -91,24 +91,24 @@ enum CubbyMetrics {
         }
     }
 
-    struct ColorRoleDescriptor: Identifiable, Sendable {
-        let id: String
-        let assetName: String
+    package struct ColorRoleDescriptor: Identifiable, Sendable {
+        package let id: String
+        package let assetName: String
     }
 
-    struct ColorGroupDescriptor: Identifiable, Sendable {
-        let id: String
-        let label: String
-        let rule: String
-        let roles: [ColorRoleDescriptor]
+    package struct ColorGroupDescriptor: Identifiable, Sendable {
+        package let id: String
+        package let label: String
+        package let rule: String
+        package let roles: [ColorRoleDescriptor]
     }
 
-    struct MetricStep: Identifiable, Sendable {
-        let id: String
-        let value: CGFloat
+    package struct MetricStep: Identifiable, Sendable {
+        package let id: String
+        package let value: CGFloat
     }
 
-    static let colorGroups: [ColorGroupDescriptor] = [
+    package static let colorGroups: [ColorGroupDescriptor] = [
         ColorGroupDescriptor(
             id: "surfaces",
             label: "Surface ladder",
@@ -242,7 +242,7 @@ enum CubbyMetrics {
         ),
     ]
 
-    static let spaceSteps: [MetricStep] = [
+    package static let spaceSteps: [MetricStep] = [
         MetricStep(id: "xs", value: space1),
         MetricStep(id: "sm", value: space2),
         MetricStep(id: "md", value: space3),
@@ -251,7 +251,7 @@ enum CubbyMetrics {
         MetricStep(id: "xxl", value: space6),
     ]
 
-    static let radiusSteps: [MetricStep] = [
+    package static let radiusSteps: [MetricStep] = [
         MetricStep(id: "tray", value: radiusTray),
         MetricStep(id: "sheet", value: radiusSheet),
         MetricStep(id: "well", value: radiusWell),

@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 @Suite("EntityListSearchModel", .timeLimit(.minutes(1)))
 @MainActor

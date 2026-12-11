@@ -16,7 +16,11 @@ import { CLIENT_PASSTHROUGH_METHODS } from "./native-methods.ts";
 import { renderNativeOperations, swiftId } from "./native-operations.ts";
 import { registerSchemaNames } from "./schema-names.ts";
 import { scanSwiftCallers } from "./swift-callers.ts";
-import { renderSwiftModels } from "./swift-models.ts";
+import {
+  SWIFT_MODEL_BUCKETS,
+  type SwiftModelBucket,
+  renderSwiftModels,
+} from "./swift-models.ts";
 import { NATIVE_TYPED_RECORDS } from "./type-overrides.ts";
 
 type EntityOutputs = ReadonlyMap<string, string | null>;
@@ -122,14 +126,20 @@ export async function renderDirectNativeArtifacts(
       ...fullModels.names.filter((name) => callers.tokens.has(name)),
     ].filter((name) => name !== undefined),
   );
-  const identifiable = [...models.types].flatMap(([ref, name]) => {
-    if (!ref.startsWith("native://output/") || ref.includes("#")) return [];
+  const identifiableByBucket = new Map<SwiftModelBucket, Set<string>>(
+    SWIFT_MODEL_BUCKETS.map((bucket) => [bucket, new Set()]),
+  );
+  for (const [ref, name] of models.types) {
+    if (!ref.startsWith("native://output/") || ref.includes("#")) continue;
     const schema = contract.models[ref.slice("native://".length)];
     // Deduplicated aliases share one conformance with their canonical model.
-    return schema?.properties?.id && models.names.includes(name)
-      ? [`extension ${models.canonical(name)}: Identifiable {}`]
-      : [];
-  });
+    if (schema?.properties?.id && models.names.includes(name)) {
+      const target = models.canonical(name);
+      identifiableByBucket
+        .get(models.bucketOf(target))!
+        .add(`extension ${target}: Identifiable {}`);
+    }
+  }
   return [
     ...models.artifacts,
     ...renderNativeOperations(
@@ -139,10 +149,9 @@ export async function renderDirectNativeArtifacts(
     ),
     renderNativeCommands(contract),
     ...renderEntityKernelArtifacts(actions, operationIds, entities),
-    {
-      relativePath:
-        "apps/apple/CubbyKit/Sources/CubbyAPI/Models/native-identifiable.gen.swift",
-      source: `${generatedHeader}// swift-format-ignore-file\n${[...new Set(identifiable)].join("\n")}\n`,
-    },
+    ...SWIFT_MODEL_BUCKETS.map((bucket) => ({
+      relativePath: `apps/apple/CubbyKit/Sources/CubbyAPI/Models/${bucket}/native-identifiable.gen.swift`,
+      source: `${generatedHeader}// swift-format-ignore-file\n${[...identifiableByBucket.get(bucket)!].join("\n")}\n`,
+    })),
   ];
 }

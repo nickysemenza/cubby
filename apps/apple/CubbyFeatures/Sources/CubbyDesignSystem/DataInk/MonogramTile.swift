@@ -1,4 +1,4 @@
-import CubbyKit
+import CubbyKitCore
 import SwiftUI
 
 /// A record's identity tile when it has no photo: up to two letters of its title on a

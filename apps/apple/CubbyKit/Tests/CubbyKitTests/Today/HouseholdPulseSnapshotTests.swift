@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 /// Synthetic pulses only: shortcodes, vendors and carriers are placeholders.
 @Suite("Household pulse snapshot")

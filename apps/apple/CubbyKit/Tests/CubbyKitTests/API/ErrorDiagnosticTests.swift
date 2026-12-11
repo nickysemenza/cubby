@@ -2,6 +2,9 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
+@testable import CubbyKitWorkflows
 
 struct ErrorDiagnosticTests {
     private let serverID = "0123456789abcdef0123456789abcdef"

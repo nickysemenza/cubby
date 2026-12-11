@@ -1,4 +1,4 @@
-import CubbyKit
+import CubbyKitCore
 import SwiftUI
 
 /// One date surface for full dates and compact tables; exact seconds and zone remain in help.

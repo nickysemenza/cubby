@@ -4,6 +4,8 @@ import ImageIO
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 /// Synthetic images: a flat colour and a two-tone split. Different enough that the identical
 /// image must rank first, which is all the closed-set matcher promises.

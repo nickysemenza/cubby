@@ -89,8 +89,7 @@ enum ListSlotRegistry {
     /// the records the list's filters match. It opens on the month.
     @MainActor
     private static func calendar(_ kind: CalendarEntryKind, filters: EntityFilterState) -> AnyView {
-        AnyView(
-            CalendarScreen(request: CalendarRequest(period: .month, lockedKind: kind), host: .slot(filters)))
+        AppHooks.calendarSlot(CalendarRequest(period: .month, lockedKind: kind), filters)
     }
 }
 

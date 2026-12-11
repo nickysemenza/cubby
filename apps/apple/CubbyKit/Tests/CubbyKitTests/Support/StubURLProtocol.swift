@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// Shared plumbing for a per-suite network stub: a handler installed per test answers every
 /// request, on a private session configuration that never touches the real network.
