@@ -2,8 +2,8 @@ import {
   shipmentEventKind,
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { alias, type PgColumn } from "drizzle-orm/pg-core";
 
 import {
   HOUSEHOLD_TIMEZONE,
@@ -12,39 +12,68 @@ import {
 } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase, shipment, vendor } from "~/server/db/schema";
 import { carrierFamilyName } from "~/server/domains/shipment/repo/carrier-recognition";
 
 const ACTIVE_WINDOW_DAYS = 60;
 /** A Shipment whose first evidence lands this long after a text can still be the one it announced. */
 const LATE_EVIDENCE_DAYS = 14;
+/** How far before a text the Purchase it announces may have been placed. */
+const PURCHASE_WINDOW_DAYS = 45;
+/** Carriers print the shipper's name cut to this many characters. */
+const PRINTED_NAME_LIMIT = 15;
+
+type TrackinglessNotice = {
+  carrierName: string | null;
+  vendorName: string | null;
+  orderId: string | null;
+};
+
+const printedName = (name: string | null) =>
+  name?.trim().replace(/\s+/gu, " ").toLowerCase() || null;
+
+/**
+ * True when a seller's name or alias is the name a carrier printed: equal,
+ * the start of it ("Sephora" for "SEPHORA WDC 3"), or, for a name cut at the
+ * carrier's limit, starting with it ("ZWILLING J.A. H" for "Zwilling J.A.
+ * Henckels"). Whole words only, three characters or more.
+ */
+function sellerNamed(name: PgColumn, aliases: PgColumn, printed: string): SQL {
+  const truncated = printed.length >= PRINTED_NAME_LIMIT;
+  return sql`EXISTS (
+    SELECT 1 FROM unnest(array_append(${aliases}, ${name})) AS n(v)
+    CROSS JOIN LATERAL (SELECT lower(regexp_replace(btrim(n.v), '\\s+', ' ', 'g')) AS k) s
+    WHERE length(s.k) >= 3 AND (
+      s.k = ${printed}
+      OR starts_with(${printed}, s.k || ' ')
+      OR (${truncated} AND starts_with(s.k, ${printed}))
+    )
+  )`;
+}
 
 /**
  * Incoming Shipments a trackingless carrier text could mean, as they stood
  * when the phone received it (`asOf`): first evidenced around then (its
- * record time when it has no dated evidence), not already
- * finished before that day, with the same order number or a Purchase from the
- * named seller, carried by the named carrier family when both sides name one.
- * Judging by the text's own time keeps a replayed old text from missing a
- * Shipment delivered since, or matching one recorded long after.
+ * record time when it has no dated evidence), not already finished before
+ * that day, with the same order number or a Purchase from the named seller,
+ * carried by the named carrier family when both sides name one. Judging by
+ * the text's own time keeps a replayed old text from missing a Shipment
+ * delivered since, or matching one recorded long after.
  */
 export async function trackinglessShipmentCandidates(
   db: Database,
-  input: {
-    carrierName: string | null;
-    vendorName: string | null;
-    orderId: string | null;
-  },
+  input: TrackinglessNotice,
   asOf: Date,
 ): Promise<string[]> {
-  if (!input.vendorName && !input.orderId) return [];
+  const printed = printedName(input.vendorName);
+  if (!printed && !input.orderId) return [];
   const carrier = alias(vendor, "carrier");
   const seller = alias(vendor, "seller");
   const event = shipmentEventKind.enum;
   const day = householdLocalDate(asOf);
   const since = shiftPlainDate(day, -ACTIVE_WINDOW_DAYS);
   const until = shiftPlainDate(day, LATE_EVIDENCE_DAYS);
-  const vendorName = input.vendorName?.trim().toLowerCase() ?? null;
   const rows = await getDb(db)
     .select({
       shortcode: shipment.shortcode,
@@ -74,11 +103,8 @@ export async function trackinglessShipmentCandidates(
         )`,
         or(
           input.orderId ? eq(shipment.orderId, input.orderId) : undefined,
-          vendorName
-            ? or(
-                sql`lower(btrim(${seller.name})) = ${vendorName}`,
-                sql`${vendorName} = ANY (SELECT lower(btrim(a)) FROM unnest(${seller.aliases}) a)`,
-              )
+          printed
+            ? sellerNamed(seller.name, seller.aliases, printed)
             : undefined,
         ),
       ),
@@ -99,4 +125,42 @@ export async function trackinglessShipmentCandidates(
         .map((row) => row.shortcode),
     ),
   ];
+}
+
+/**
+ * Purchases a trackingless carrier text could announce when no Shipment
+ * matches it: placed in the weeks up to the text, with the same order number
+ * or from the named seller, and with no Shipment of their own yet.
+ */
+export async function trackinglessPurchaseCandidates(
+  db: Database,
+  input: TrackinglessNotice,
+  asOf: Date,
+): Promise<string[]> {
+  const printed = printedName(input.vendorName);
+  if (!printed && !input.orderId) return [];
+  const seller = alias(vendor, "seller");
+  const day = householdLocalDate(asOf);
+  const rows = await getDb(db)
+    .select({ shortcode: purchase.shortcode })
+    .from(purchase)
+    .leftJoin(seller, eq(seller.id, purchase.vendorId))
+    .where(
+      and(
+        isNull(purchase.deletedAt),
+        sql`${purchase.date} BETWEEN ${shiftPlainDate(day, -PURCHASE_WINDOW_DAYS)}::date AND ${day}::date`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM "Shipment" s
+          WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
+        )`,
+        or(
+          input.orderId ? eq(purchase.orderId, input.orderId) : undefined,
+          printed
+            ? sellerNamed(seller.name, seller.aliases, printed)
+            : undefined,
+        ),
+      ),
+    )
+    .limit(20);
+  return [...new Set(rows.map((row) => row.shortcode))];
 }

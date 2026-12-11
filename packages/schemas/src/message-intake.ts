@@ -281,5 +281,15 @@ export const toastReceiptExtraction = z.object({
       }),
     )
     .max(10),
+  cardSlip: z
+    .object({
+      amount: receiptAmount.describe("The slip's Amount, before its tip."),
+      tip: receiptAmount.describe("The tip written on the slip."),
+      total: receiptAmount.describe("The slip's Total: what the card paid."),
+    })
+    .nullable()
+    .describe(
+      "The card slip printed below the bill (Amount, + Tip, = Total), when the tip was added on the card rather than in the bill. Its Amount is below the bill's total when the check was split.",
+    ),
 });
 export type ToastReceiptExtraction = z.infer<typeof toastReceiptExtraction>;
