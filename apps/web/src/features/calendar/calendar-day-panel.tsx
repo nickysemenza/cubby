@@ -7,7 +7,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { cn } from "cn";
-import { type CSSProperties, useState } from "react";
+import { type CSSProperties, type RefObject, useRef, useState } from "react";
 
 import { EntityCover } from "~/entity/components/entity-cover";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
@@ -15,6 +15,7 @@ import { MemberAvatar } from "~/entity/components/member-avatar";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { InheritedMarker } from "~/entity/fields/field-resolution";
 import { formatCalendarDay } from "~/lib/date-format";
+import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import { compactEstimateText } from "~/lib/nutrition-format";
@@ -24,6 +25,7 @@ import { SidePanel, SidePanelSection } from "~/ui/surfaces/side-panel";
 
 import { isOngoingItem } from "./calendar-day-list";
 import { KIND_ICONS } from "./calendar-icons";
+import { CalendarItemPresentation } from "./calendar-item-row";
 import {
   type CalendarMoneyTone,
   calendarItemPresentation,
@@ -231,7 +233,7 @@ const DAY_CARD_TENTATIVE_CLASS = {
   future: "border-dashed bg-transparent",
 } as const;
 
-/** Rich 3-line card for the docked Day Panel: identity+amount, substance/detail, attribution/status. */
+/** Rich 3-line card for the day inspector: identity+amount, substance/detail, attribution/status. */
 function CalendarDayCard({
   item,
   today,
@@ -289,12 +291,11 @@ function CalendarDayCard({
     <button
       type="button"
       onClick={() => onInspect(item)}
-      // SAFETY: custom CSS property for the kind accent rail.
+      // SAFETY: custom CSS property; the kind's colour tints the record's glyph tile.
       style={{ "--cal-rail": event.color } as CSSProperties}
       className={cn(
-        "group flex w-full min-w-0 flex-col gap-1 rounded-sm border border-l-2 border-border/80 border-l-(--cal-rail) bg-card px-2.5 py-2 text-left transition-colors outline-none hover:bg-well/65 focus-visible:ring-2 focus-visible:ring-primary",
+        "group flex w-full min-w-0 flex-col gap-1 rounded-sm border border-border/80 bg-card px-2.5 py-2 text-left transition-colors outline-none hover:bg-well/65 focus-visible:ring-2 focus-visible:ring-primary",
         card.tentative && DAY_CARD_TENTATIVE_CLASS[card.tentative],
-        event.dashed && "border-l-dashed",
       )}
     >
       {/* Line 1: Identity mark + Title + Hero figure/status */}
@@ -399,11 +400,151 @@ function CalendarDayCard({
   );
 }
 
+/** ←/→ step the day while focus is in the day's panel (J/K work anywhere). */
+function useStepKeys(
+  scope: RefObject<HTMLElement | null>,
+  onStep: (delta: -1 | 1) => void,
+) {
+  useScopedHotkeys(
+    (event) => {
+      if (event.shiftKey) return false;
+      const delta =
+        event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+      if (delta === 0) return false;
+      // The resize grip and tab lists keep their own arrows.
+      if (
+        event.target instanceof Element &&
+        event.target.closest("[role=separator], [role=tablist], [role=slider]")
+      )
+        return false;
+      onStep(delta);
+      return true;
+    },
+    { scopeRef: scope },
+  );
+}
+
+function DayGroups({
+  items,
+  today,
+  onInspect,
+}: {
+  items: readonly CalendarItem[];
+  today: string;
+  onInspect: (item: CalendarItem) => void;
+}) {
+  const [ongoingOpen, setOngoingOpen] = useState(false);
+  const { groups, ongoing } = groupDayItems(items);
+  return (
+    <div>
+      {groups.map((group) => (
+        <SidePanelSection
+          key={group.id}
+          title={
+            <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              <span>{group.label}</span>
+              <span className="font-mono font-normal tabular-nums">
+                {group.items.length}
+              </span>
+            </span>
+          }
+          action={
+            group.trailing ? (
+              <span className="font-mono text-xs font-medium text-foreground tabular-nums">
+                {group.trailing}
+              </span>
+            ) : undefined
+          }
+        >
+          <div className="flex flex-col gap-1.5 px-3 pb-3">
+            {group.items.map((item) => (
+              <CalendarDayCard
+                key={calendarItemKey(item)}
+                item={item}
+                today={today}
+                onInspect={onInspect}
+              />
+            ))}
+          </div>
+        </SidePanelSection>
+      ))}
+      {ongoing.length > 0 ? (
+        <SidePanelSection
+          title={
+            <span className="text-xs font-medium text-muted-foreground">
+              {ongoing.length} ongoing
+            </span>
+          }
+          open={ongoingOpen}
+          onOpenChange={setOngoingOpen}
+        >
+          <div className="flex flex-col gap-1.5 px-3 pb-3">
+            {ongoing.map((item) => (
+              <CalendarDayCard
+                key={calendarItemKey(item)}
+                item={item}
+                today={today}
+                onInspect={onInspect}
+              />
+            ))}
+          </div>
+        </SidePanelSection>
+      ) : null}
+    </div>
+  );
+}
+
+/** What the panel says while its day reads, or when the read fails. */
+export type CalendarPanelStatus =
+  | { kind: "ready" }
+  | { kind: "loading" }
+  | { kind: "error"; onRetry: () => void };
+
+function PanelStatus({
+  status,
+  empty,
+}: {
+  status: CalendarPanelStatus;
+  empty: string;
+}) {
+  if (status.kind === "loading")
+    return (
+      <output className="block px-4 py-8 text-center text-xs text-muted-foreground">
+        Loading…
+      </output>
+    );
+  if (status.kind === "error")
+    return (
+      <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-muted-foreground">
+        <p>This day could not be read.</p>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={status.onRetry}
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  return (
+    <div className="px-4 py-8 text-center text-xs text-muted-foreground">
+      {empty}
+    </div>
+  );
+}
+
+/**
+ * The inspector's root for one day: what the day holds, grouped, with Add
+ * actions. A record opens as the next level (`Dec 11 › Meal`); J/K and ←/→
+ * step the day.
+ */
 export function CalendarDayPanel({
   day,
   items,
   summary,
   today,
+  status = { kind: "ready" },
   onDayChange,
   onClose,
   onCreate,
@@ -413,128 +554,179 @@ export function CalendarDayPanel({
   items: readonly CalendarItem[];
   summary: CalendarDaySummary;
   today: string;
+  status?: CalendarPanelStatus;
   onDayChange: (day: string) => void;
   onClose: () => void;
   onCreate: (kind: CalendarCreatableKind) => void;
   onInspect: (item: CalendarItem) => void;
 }) {
-  const [ongoingOpen, setOngoingOpen] = useState(false);
-  const { groups, ongoing } = groupDayItems(items);
   const stepDay = (delta: -1 | 1) => onDayChange(shiftPlainDate(day, delta));
+  const dayLabel = formatCalendarDay(
+    householdCalendarDate(day),
+    "weekdayLongMonthDay",
+  );
+  const scope = useRef<HTMLDivElement>(null);
+  useStepKeys(scope, stepDay);
 
   return (
+    <div ref={scope} className="contents">
+      <SidePanel
+        label={dayLabel}
+        eyebrow={
+          status.kind === "ready" ? daySummaryLine(items, summary) : undefined
+        }
+        title={dayLabel}
+        actions={
+          <PrevNextButtons
+            previous={{
+              label: "Previous day",
+              onClick: () => stepDay(-1),
+              shortcut: "K",
+            }}
+            next={{
+              label: "Next day",
+              onClick: () => stepDay(1),
+              shortcut: "J",
+            }}
+            compact
+          />
+        }
+        headerRow={
+          <div className="mt-2 flex flex-wrap items-center gap-1">
+            {CREATE_KINDS.map((kind) => {
+              const Icon = KIND_ICONS[kind];
+              return (
+                <Button
+                  key={kind}
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="h-6 gap-1 px-2 text-xs"
+                  onClick={() => onCreate(kind)}
+                >
+                  <PlusIcon className="size-3" />
+                  <Icon className="size-3" />
+                  {CREATE_LABELS[kind]}
+                </Button>
+              );
+            })}
+          </div>
+        }
+        onPrev={() => stepDay(-1)}
+        onNext={() => stepDay(1)}
+        onClose={onClose}
+        closeLabel="Close day panel"
+      >
+        {status.kind !== "ready" || items.length === 0 ? (
+          <PanelStatus
+            status={status}
+            empty="Nothing planned or recorded for this day."
+          />
+        ) : (
+          <DayGroups items={items} today={today} onInspect={onInspect} />
+        )}
+      </SidePanel>
+    </div>
+  );
+}
+
+/**
+ * A dragged range opened as a list: each day that holds anything, in order,
+ * under its date. Records open as the next level, as from a day.
+ */
+export function CalendarRangePanel({
+  title,
+  summaryLine,
+  days,
+  today,
+  status = { kind: "ready" },
+  onClose,
+  onInspect,
+}: {
+  title: string;
+  summaryLine?: string;
+  days: readonly { day: string; items: readonly CalendarItem[] }[];
+  today: string;
+  status?: CalendarPanelStatus;
+  onClose: () => void;
+  onInspect: (item: CalendarItem) => void;
+}) {
+  const filled = days.filter((entry) => entry.items.length > 0);
+  return (
     <SidePanel
-      label={formatCalendarDay(
-        householdCalendarDate(day),
-        "weekdayLongMonthDay",
-      )}
-      eyebrow={daySummaryLine(items, summary)}
-      title={formatCalendarDay(
-        householdCalendarDate(day),
-        "weekdayLongMonthDay",
-      )}
-      actions={
-        <PrevNextButtons
-          previous={{
-            label: "Previous day",
-            onClick: () => stepDay(-1),
-            shortcut: "K",
-          }}
-          next={{
-            label: "Next day",
-            onClick: () => stepDay(1),
-            shortcut: "J",
-          }}
-          compact
-        />
-      }
-      headerRow={
-        <div className="mt-2 flex flex-wrap items-center gap-1">
-          {CREATE_KINDS.map((kind) => {
-            const Icon = KIND_ICONS[kind];
-            return (
-              <Button
-                key={kind}
-                type="button"
-                size="xs"
-                variant="outline"
-                className="h-6 gap-1 px-2 text-xs"
-                onClick={() => onCreate(kind)}
-              >
-                <PlusIcon className="size-3" />
-                <Icon className="size-3" />
-                {CREATE_LABELS[kind]}
-              </Button>
-            );
-          })}
-        </div>
-      }
-      onPrev={() => stepDay(-1)}
-      onNext={() => stepDay(1)}
+      label={`${title} list`}
+      eyebrow={status.kind === "ready" ? summaryLine : undefined}
+      title={title}
       onClose={onClose}
-      closeLabel="Close day panel"
+      closeLabel="Close range"
     >
-      {groups.length === 0 && ongoing.length === 0 ? (
-        <div className="px-4 py-8 text-center text-xs text-muted-foreground">
-          Nothing planned or recorded for this day.
-        </div>
+      {status.kind !== "ready" || filled.length === 0 ? (
+        <PanelStatus
+          status={status}
+          empty="Nothing planned or recorded on these days."
+        />
       ) : (
-        <div>
-          {groups.map((group) => (
-            <SidePanelSection
-              key={group.id}
-              title={
-                <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                  <span>{group.label}</span>
-                  <span className="font-mono font-normal tabular-nums">
-                    {group.items.length}
-                  </span>
-                </span>
-              }
-              action={
-                group.trailing ? (
-                  <span className="font-mono text-xs font-medium text-foreground tabular-nums">
-                    {group.trailing}
-                  </span>
-                ) : undefined
-              }
-            >
-              <div className="flex flex-col gap-1.5 px-3 pb-3">
-                {group.items.map((item) => (
-                  <CalendarDayCard
-                    key={calendarItemKey(item)}
-                    item={item}
-                    today={today}
-                    onInspect={onInspect}
-                  />
-                ))}
-              </div>
-            </SidePanelSection>
-          ))}
-          {ongoing.length > 0 ? (
-            <SidePanelSection
-              title={
-                <span className="text-xs font-medium text-muted-foreground">
-                  {ongoing.length} ongoing
-                </span>
-              }
-              open={ongoingOpen}
-              onOpenChange={setOngoingOpen}
-            >
-              <div className="flex flex-col gap-1.5 px-3 pb-3">
-                {ongoing.map((item) => (
-                  <CalendarDayCard
-                    key={calendarItemKey(item)}
-                    item={item}
-                    today={today}
-                    onInspect={onInspect}
-                  />
-                ))}
-              </div>
-            </SidePanelSection>
-          ) : null}
-        </div>
+        filled.map(({ day, items }) => (
+          <SidePanelSection
+            key={day}
+            title={
+              <span className="text-xs font-semibold text-foreground-strong">
+                {formatCalendarDay(
+                  householdCalendarDate(day),
+                  "weekdayMonthDay",
+                )}
+              </span>
+            }
+          >
+            <div className="flex flex-col gap-1.5 px-3 pb-3">
+              {items.map((item) => (
+                <CalendarDayCard
+                  key={calendarItemKey(item)}
+                  item={item}
+                  today={today}
+                  onInspect={onInspect}
+                />
+              ))}
+            </div>
+          </SidePanelSection>
+        ))
       )}
     </SidePanel>
+  );
+}
+
+/**
+ * A day's Space peek: its summary line and every record on one line each,
+ * read-only. Enter in the peek opens the day itself.
+ */
+export function CalendarDayPeekBody({
+  items,
+  summary,
+}: {
+  items: readonly CalendarItem[];
+  summary: CalendarDaySummary;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <p className="text-xs text-muted-foreground">
+        {daySummaryLine(items, summary)}
+      </p>
+      {items.length > 0 ? (
+        <ul className="flex min-w-0 flex-col" aria-label="On this day">
+          {items.map((item) => (
+            <li
+              key={calendarItemKey(item)}
+              className="flex min-h-7 min-w-0 items-center border-t border-border/60 text-xs first:border-t-0"
+            >
+              <CalendarItemPresentation
+                item={item}
+                variant="row"
+                edge={false}
+              />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }

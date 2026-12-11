@@ -3,7 +3,7 @@ import { seedTaskPrerequisite } from "./fixtures/catalog";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
-test("calendar events open the floating inspector, edit through the dialog, and close on Escape", async ({
+test("calendar events open under their day in the floating inspector, edit through the dialog, and step back on Escape", async ({
   page,
 }, testInfo) => {
   const name = `e2e inline calendar task ${Date.now()}-${testInfo.workerIndex}-${testInfo.repeatEachIndex}`;
@@ -16,8 +16,16 @@ test("calendar events open the floating inspector, edit through the dialog, and 
 
   const event = page.getByRole("button", { name: `${name}, All day` }).first();
   await event.click();
-  const inspector = page.getByRole("complementary", { name: "Task inspector" });
+  // The record opens as a level under its day: `Thursday, July 16 › task`.
+  const inspector = page.getByRole("complementary", {
+    name: "Thursday, July 16",
+  });
   await expect(inspector).toBeVisible();
+  await expect(
+    inspector.getByRole("navigation", { name: "Panel path" }),
+  ).toContainText(name);
+  await expect(page).toHaveURL(/day=2026-07-16/);
+  await expect(page).toHaveURL(/record=task(:|%3A)/);
   await inspector.getByRole("button", { name: "Edit record" }).click();
 
   const editor = page.getByRole("dialog", { name: "Edit Task" });
@@ -31,6 +39,12 @@ test("calendar events open the floating inspector, edit through the dialog, and 
     .getByRole("button", { name: `${updatedName}, All day` })
     .first();
   await expect(updatedEvent).toBeVisible();
+  // Esc steps back one level to the day, then closes.
+  await page.keyboard.press("Escape");
+  await expect(
+    inspector.getByRole("navigation", { name: "Panel path" }),
+  ).toHaveCount(0);
+  await expect(page).not.toHaveURL(/record=/);
   await page.keyboard.press("Escape");
   await expect(inspector).toHaveCount(0);
 });

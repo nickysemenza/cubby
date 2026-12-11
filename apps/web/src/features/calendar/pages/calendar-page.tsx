@@ -1,7 +1,8 @@
 import type { CalendarSourceKind } from "@cubby/schemas/calendar";
+import { ArrowsClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowsClockwise";
 import { useQueryClient } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { listChromePage } from "~/entity/routing/list-page";
 import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dialog";
@@ -9,14 +10,20 @@ import { CalendarFilterBar } from "~/features/calendar/calendar-filter-bar";
 import { useCalendarMetadata } from "~/features/calendar/calendar-filter-specs";
 import { buildCalendarFilters } from "~/features/calendar/calendar-filters";
 import { DEFAULT_CALENDAR_PERIOD } from "~/features/calendar/calendar-period";
-import { UnifiedCalendar } from "~/features/calendar/unified-calendar";
+import {
+  formatCalendarRecord,
+  parseCalendarRecord,
+} from "~/features/calendar/calendar-search";
+import {
+  type CalendarSelection,
+  UnifiedCalendar,
+} from "~/features/calendar/unified-calendar";
 
 const route = getRouteApi("/_authenticated/calendar");
 
 export const CalendarPage = listChromePage({
   title: "Calendar",
   layout: "full",
-  actions: () => <CalendarConnectDialog />,
   bodyGutter: () => "standard",
   page: CalendarBody,
 });
@@ -62,52 +69,85 @@ function ReadyCalendarBody() {
     [navigate],
   );
 
+  const selection = useMemo<CalendarSelection>(
+    () => ({ day: search.day, record: parseCalendarRecord(search.record) }),
+    [search.day, search.record],
+  );
+  // One navigation per change, merged into the latest URL, so a day and its
+  // record land together.
+  const onSelectionChange = useCallback(
+    (patch: CalendarSelection) =>
+      void navigate({
+        search: (previous) => ({
+          ...previous,
+          ...("day" in patch ? { day: patch.day } : {}),
+          ...("record" in patch
+            ? {
+                record: patch.record
+                  ? formatCalendarRecord(patch.record)
+                  : undefined,
+              }
+            : {}),
+        }),
+        replace: true,
+        resetScroll: false,
+      }),
+    [navigate],
+  );
+  const [connectOpen, setConnectOpen] = useState(false);
+
   return (
-    <UnifiedCalendar
-      period={search.period ?? DEFAULT_CALENDAR_PERIOD}
-      date={search.date}
-      day={search.day}
-      filters={filters}
-      onShowAllKinds={() =>
-        onSearchChange({
-          kinds: undefined,
-          kindsExclude: undefined,
-          members: undefined,
-          membersExclude: undefined,
-        })
-      }
-      filterBar={
-        <CalendarFilterBar
-          search={filterBarSearch}
-          onSearchChange={onSearchChange}
-          mode={search.period === "schedule" ? "schedule" : "calendar"}
-        />
-      }
-      onPeriodChange={(period) =>
-        void navigate({
-          search: (previous) => ({
-            ...previous,
-            period: period === DEFAULT_CALENDAR_PERIOD ? undefined : period,
-            day: period === "schedule" ? undefined : previous.day,
-          }),
-          replace: true,
-          resetScroll: false,
-        })
-      }
-      onDateChange={(date) =>
-        void navigate({
-          search: (previous) => ({ ...previous, date }),
-          replace: true,
-          resetScroll: false,
-        })
-      }
-      onDayChange={(day) =>
-        void navigate({
-          search: (previous) => ({ ...previous, day }),
-          replace: true,
-          resetScroll: false,
-        })
-      }
-    />
+    <>
+      <UnifiedCalendar
+        period={search.period ?? DEFAULT_CALENDAR_PERIOD}
+        date={search.date}
+        selection={selection}
+        onSelectionChange={onSelectionChange}
+        filters={filters}
+        onShowAllKinds={() =>
+          onSearchChange({
+            kinds: undefined,
+            kindsExclude: undefined,
+            members: undefined,
+            membersExclude: undefined,
+          })
+        }
+        filterBar={({ kindCounts }) => (
+          <CalendarFilterBar
+            search={filterBarSearch}
+            onSearchChange={onSearchChange}
+            mode={search.period === "schedule" ? "schedule" : "calendar"}
+            kindCounts={kindCounts}
+          />
+        )}
+        menuItems={() => [
+          {
+            key: "connect",
+            label: "Connect Calendar…",
+            icon: ArrowsClockwiseIcon,
+            onSelect: () => setConnectOpen(true),
+          },
+        ]}
+        onPeriodChange={(period) =>
+          void navigate({
+            search: (previous) => ({
+              ...previous,
+              period: period === DEFAULT_CALENDAR_PERIOD ? undefined : period,
+              day: period === "schedule" ? undefined : previous.day,
+            }),
+            replace: true,
+            resetScroll: false,
+          })
+        }
+        onDateChange={(date) =>
+          void navigate({
+            search: (previous) => ({ ...previous, date }),
+            replace: true,
+            resetScroll: false,
+          })
+        }
+      />
+      <CalendarConnectDialog open={connectOpen} onOpenChange={setConnectOpen} />
+    </>
   );
 }

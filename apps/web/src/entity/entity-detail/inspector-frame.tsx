@@ -83,7 +83,6 @@ export function EntityInspectorFrame({
   headerActions,
   activeTab,
   onTabChange,
-  back,
   onClose,
   onPrev,
   onNext,
@@ -102,8 +101,6 @@ export function EntityInspectorFrame({
   headerActions?: ReactNode;
   activeTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
-  /** A crumb back to the panel this was opened from (e.g. Calendar Day). */
-  back?: { label: string; onBack: () => void };
   onClose?: () => void;
   /**
    * J/K; at an inspector's root they default to stepping the inspected
@@ -148,7 +145,6 @@ export function EntityInspectorFrame({
     <SidePanel
       label={`${label} inspector`}
       code={id}
-      back={back}
       // Never "Product / Product": a loading record says so rather than
       // printing its type as its name.
       title={

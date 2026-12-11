@@ -3,6 +3,7 @@ import type {
   CalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import { calendarSourceEntity } from "@cubby/schemas/calendar";
+import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
@@ -14,7 +15,7 @@ import {
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { useEntityMetadata } from "~/entity/metadata";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
-import { CopyLastWeekButton } from "~/features/meal/copy-meals";
+import { useCopyLastWeek } from "~/features/meal/copy-meals";
 
 import { calendarEntityFilterSpecs } from "./calendar-filter-specs";
 import { DEFAULT_CALENDAR_PERIOD } from "./calendar-period";
@@ -54,23 +55,32 @@ export function entityCalendar(kind: CalendarItemKind) {
       (patch: Record<string, string | undefined>) => navigate(patch, REPLACE),
       [navigate],
     );
+    const copyLastWeek = useCopyLastWeek();
     return (
       <UnifiedCalendar
         period={period}
         date={calendarDateParam.parse(search.calendarDate)}
         lockedKinds={kinds}
         filters={filters}
-        filterBar={
+        filterBar={() => (
           <ManifestFilterBar
             specs={specs}
             search={search}
             filterOptions={filterOptions}
             onSearchChange={onSearchChange}
           />
-        }
-        periodActions={
+        )}
+        menuItems={
           kind === "meal" && period === "week"
-            ? (range) => <CopyLastWeekButton weekStart={range.startDate} />
+            ? (range) => [
+                {
+                  key: "copy-last-week",
+                  label: "Copy last week's meals",
+                  icon: CopyIcon,
+                  disabled: copyLastWeek.pending,
+                  onSelect: () => copyLastWeek.copy(range.startDate),
+                },
+              ]
             : undefined
         }
         onPeriodChange={(next) =>
