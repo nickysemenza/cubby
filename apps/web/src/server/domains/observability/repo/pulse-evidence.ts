@@ -33,6 +33,7 @@ import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-att
 import {
   etaCandidateSchema,
   resolveEtaWindow,
+  shipmentEventKindPrecedenceSql,
   shipmentObservationDaySql,
   shipmentObservationEtaCandidatesSql,
   shipmentObservationEtaDaySql,
@@ -190,8 +191,8 @@ export async function readArrivals(
       coalesce(t.status=${event.out_for_delivery} AND t."statusDay">=${today}-2,false) AS "outForDelivery"
     FROM "Shipment" s
     CROSS JOIN LATERAL (
-      SELECT (array_agg(kind ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS status,
-        (array_agg(coalesce(day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS "statusDay",
+      SELECT (array_agg(kind ORDER BY day DESC NULLS LAST,${shipmentEventKindPrecedenceSql(sql`kind`)} DESC,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS status,
+        (array_agg(coalesce(day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ORDER BY day DESC NULLS LAST,${shipmentEventKindPrecedenceSql(sql`kind`)} DESC,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS "statusDay",
         ${shipmentObservationEtaDaySql} AS eta,
         ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
         min(day) FILTER (WHERE forecast AND kind=${event.delivered} AND day>=${today}-3) AS "etaFrom",
