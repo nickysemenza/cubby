@@ -14,6 +14,7 @@ import {
   financialTransaction,
   financialTransactionAllocation,
   purchase as purchaseTable,
+  sourceOrderObservation,
 } from "~/server/db/schema";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
 import { updateSeedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
@@ -24,6 +25,7 @@ import { createLedgerTransfer } from "~/server/domains/ledger-transfer/repo/ledg
 import { readPurchaseById } from "~/server/domains/purchase/repo/purchase";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
 import { merchantVendorInferenceFor } from "~/server/domains/vendor/repo/merchant-vendor-inference";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { createMcpServer } from "~/server/mcp/server";
 import {
   callMcpTool,
@@ -724,6 +726,158 @@ describe("finance.book_transaction", () => {
       code: "BAD_REQUEST",
       message:
         "Classify this incoming credit explicitly as a reimbursement before booking it.",
+    });
+  });
+
+  it("links an unallocated charge to an itemized Purchase when bound order settlement allocates it first", async () => {
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Bistro",
+    });
+    const member = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Diner",
+      kind: "member",
+    });
+    const memberUuid = await resolveOrThrow(
+      ctx.db,
+      "ledgerParty",
+      member.output.id,
+    );
+    const household = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Household",
+      kind: "household",
+    });
+    const account = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Household Card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: household.output.id,
+    });
+    const savedPurchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-01",
+      defaultTrade: "other",
+      statedTotal: 5000n,
+      displayLabel: "Synthetic Bistro",
+    });
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      purchaseId: savedPurchase.id,
+      name: "Synthetic Entree",
+      cost: 4200n,
+      date: "2026-09-01",
+      costType: "services",
+      trade: "other",
+      lineKind: "principal",
+      lineBasis: "item_line",
+      economicRole: "vendor",
+    });
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      purchaseId: savedPurchase.id,
+      name: "Synthetic Tip",
+      cost: 800n,
+      date: "2026-09-01",
+      costType: "services",
+      trade: "other",
+      lineKind: "tip",
+      lineBasis: "item_line",
+      economicRole: "vendor",
+    });
+    await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values({
+        orderKey: `${vendor.id}/receipt/synthetic-bistro-001`,
+        purchaseId: savedPurchase.id,
+        vendorId: vendor.id,
+        ledgerPartyId: memberUuid,
+        sourceKind: "vendor_export",
+        sourceExternalKey: "synthetic:bistro-001",
+        checksum: "a".repeat(64),
+        contentFingerprint: "b".repeat(64),
+        extraction: {
+          status: "ready",
+          candidate: {
+            orderId: null,
+            currency: "USD",
+            merchant: "Synthetic Bistro",
+            orderedAt: "2026-09-01",
+            printedGrandTotal: 50,
+            lines: [
+              {
+                title: "Synthetic Entree",
+                amount: 42,
+                costType: "services",
+                lineKind: "principal",
+              },
+              {
+                title: "Synthetic Tip",
+                amount: 8,
+                lineKind: "tip",
+              },
+            ],
+            payments: [{ amount: 50, tender: "unknown" }],
+          },
+        },
+        productBindings: [
+          {
+            lineIndex: 0,
+            productId: null,
+            stableLineId: "synthetic-line-0",
+            createProduct: false,
+          },
+          {
+            lineIndex: 1,
+            productId: null,
+            stableLineId: "synthetic-line-1",
+            createProduct: false,
+          },
+        ],
+      });
+    const tx = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: account.output.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 50,
+      postedDate: "2026-09-03",
+      merchant: "Synthetic Bistro",
+      rawDescription: "Synthetic Bistro",
+    });
+
+    const preview = await previewFinancialBooking(
+      ctx.db,
+      financialBookingInput.parse({
+        transactionId: tx.output.id,
+        purchaseId: savedPurchase.shortcode,
+      }),
+    );
+    expect(preview).toMatchObject({
+      action: "link_existing",
+      amount: 50,
+      existingBookedAmount: 50,
+    });
+
+    const booked = await commitFinancialBooking(ctx.db, preview, ctx.actor);
+    expect(booked).toMatchObject({
+      purchaseId: savedPurchase.shortcode,
+      expenseId: null,
+      replayed: false,
+    });
+
+    const txUuid = await resolveOrThrow(
+      ctx.db,
+      "financialTransaction",
+      tx.output.id,
+    );
+    const allocs = await getDb(ctx.db)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, txUuid),
+          isNull(financialTransactionAllocation.deletedAt),
+        ),
+      );
+    expect(allocs).toHaveLength(1);
+    expect(allocs[0]).toMatchObject({
+      purchaseId: savedPurchase.id,
+      amountMinor: 5000n,
     });
   });
 });

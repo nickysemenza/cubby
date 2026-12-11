@@ -63,6 +63,7 @@ import { readSettlementBooking } from "~/server/domains/financial-transaction/re
 import {
   createPurchaseEventRecord,
   createPurchaseEventRecords,
+  updatePurchaseEventRecords,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { loadLiveEnrichedAccounts } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import type { FinancialTransactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
@@ -1374,17 +1375,43 @@ export async function commitFinancialBooking(
       next: [{ purchaseId: purchaseUuid, amountMinor: ft.amount }],
     });
     if (violation) return constraintViolation(violation);
-    await createPurchaseEventRecord(
-      database,
-      "FinancialTransactionAllocation",
-      {
-        transactionId: ft.id,
-        purchaseId: purchaseUuid,
-        amountMinor: ft.amount,
-        confirmsMerchant: review.confirmsMerchant ?? true,
-      },
-      actor,
-    );
+    const existingAllocations = await getDb(database)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, ft.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    const confirmsMerchant = review.confirmsMerchant ?? true;
+    const settledHere =
+      existingAllocations.length === 1 &&
+      existingAllocations[0]!.purchaseId === purchaseUuid &&
+      existingAllocations[0]!.amountMinor === ft.amount;
+    if (settledHere) {
+      const existing = existingAllocations[0]!;
+      if (existing.confirmsMerchant !== confirmsMerchant) {
+        await updatePurchaseEventRecords(
+          database,
+          "FinancialTransactionAllocation",
+          [{ id: existing.id, values: { confirmsMerchant } }],
+          actor,
+        );
+      }
+    } else {
+      await createPurchaseEventRecord(
+        database,
+        "FinancialTransactionAllocation",
+        {
+          transactionId: ft.id,
+          purchaseId: purchaseUuid,
+          amountMinor: ft.amount,
+          confirmsMerchant,
+        },
+        actor,
+      );
+    }
     if (review.action === "create_aggregate") {
       const categoryUuid = review.categoryOverride
         ? await resolveOrThrow(
