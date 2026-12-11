@@ -1065,6 +1065,211 @@ describe("evaluateBankDedup deterministic upgrades", () => {
     ).toMatchObject({ kind: "ambiguous" });
   });
 
+  it("pairs N identical same-day rows across overlapping same-source CSV exports in order", () => {
+    const fileA = "00000000-0000-4000-8000-00000000a001";
+    const fileB = "00000000-0000-4000-8000-00000000b002";
+    const batchA = "00000000-0000-4000-8000-00000000a101";
+    const batchB = "00000000-0000-4000-8000-00000000b102";
+    const tx = (suffix: string): BankDedupCandidate => ({
+      ...tap(suffix),
+      owners: [
+        {
+          source: "copilot",
+          identityKind: "positioned",
+          batchId: batchA,
+          physicalImportId: fileA,
+        },
+      ],
+    });
+    const [tx1, tx2, tx3] = [tx("01"), tx("02"), tx("03")];
+    const csvPeer = (
+      suffix: string,
+      batchId: string,
+      physicalImportId: string,
+      transactionId: string | null,
+    ): BankDedupPeer => ({
+      ...peer(suffix, "copilot", transactionId),
+      identityKind: "positioned",
+      batchId,
+      physicalImportId,
+    });
+    const input = tapInput(
+      [tx1, tx2, tx3],
+      [
+        csvPeer("02", batchB, fileB, null),
+        csvPeer("03", batchB, fileB, null),
+        csvPeer("11", batchA, fileA, tx1.id),
+        csvPeer("12", batchA, fileA, tx2.id),
+        csvPeer("13", batchA, fileA, tx3.id),
+      ],
+    );
+    input.owner = { ...input.owner, identityKind: "positioned" };
+    input.observation = {
+      ...input.observation,
+      batchId: batchB,
+      physicalImportId: fileB,
+    };
+    input.sameSourceTargetIds = new Set([tx1.id, tx2.id, tx3.id]);
+
+    expect(evaluateBankDedup(input)).toEqual({
+      kind: "attach",
+      candidate: tx1,
+      rule: "bipartite_copy",
+    });
+
+    // Once the first row of file B attaches to tx1, the second pairs to tx2.
+    const secondInput: BankDedupInput = {
+      ...input,
+      owner: {
+        ...input.owner,
+        id: "00000000-0000-4000-8000-000000000702",
+      },
+      peers: [
+        csvPeer("01", batchB, fileB, tx1.id),
+        csvPeer("03", batchB, fileB, null),
+        csvPeer("11", batchA, fileA, tx1.id),
+        csvPeer("12", batchA, fileA, tx2.id),
+        csvPeer("13", batchA, fileA, tx3.id),
+      ],
+      candidates: [
+        {
+          ...tx1,
+          owners: [
+            ...tx1.owners,
+            {
+              source: "copilot",
+              identityKind: "positioned",
+              batchId: batchB,
+              physicalImportId: fileB,
+            },
+          ],
+        },
+        tx2,
+        tx3,
+      ],
+    };
+    expect(evaluateBankDedup(secondInput)).toEqual({
+      kind: "attach",
+      candidate: tx2,
+      rule: "bipartite_copy",
+    });
+  });
+
+  it("keeps two identical same-day rows in the same physical file as separate charges", () => {
+    const sameFile = "00000000-0000-4000-8000-00000000a001";
+    const sameBatch = "00000000-0000-4000-8000-00000000a101";
+    const tx1: BankDedupCandidate = {
+      ...tap("01"),
+      owners: [
+        {
+          source: "copilot",
+          identityKind: "positioned",
+          batchId: sameBatch,
+          physicalImportId: sameFile,
+        },
+      ],
+    };
+    const input = tapInput(
+      [tx1],
+      [
+        {
+          ...peer("11", "copilot", tx1.id),
+          identityKind: "positioned",
+          batchId: sameBatch,
+          physicalImportId: sameFile,
+        },
+      ],
+    );
+    input.owner = { ...input.owner, identityKind: "positioned" };
+    input.observation = {
+      ...input.observation,
+      batchId: sameBatch,
+      physicalImportId: sameFile,
+    };
+    input.sameSourceTargetIds = new Set([tx1.id]);
+    input.independentTargetIds = new Set([tx1.id]);
+
+    expect(evaluateBankDedup(input)).toEqual({ kind: "create_new" });
+  });
+
+  it("links a positioned re-import to an older legacy row from the same file", () => {
+    const sameFile = "00000000-0000-4000-8000-00000000a001";
+    const legacyBatch = "00000000-0000-4000-8000-00000000a101";
+    const positionedBatch = "00000000-0000-4000-8000-00000000b102";
+    const legacyTx = (suffix: string): BankDedupCandidate => ({
+      ...tap(suffix),
+      owners: [
+        {
+          source: "mint",
+          identityKind: "legacy",
+          batchId: legacyBatch,
+          physicalImportId: sameFile,
+        },
+      ],
+    });
+    const [tx1, tx2] = [legacyTx("01"), legacyTx("02")];
+    const input = tapInput(
+      [tx1, tx2],
+      [
+        {
+          ...peer("02", "mint", null),
+          identityKind: "positioned",
+          batchId: positionedBatch,
+          physicalImportId: sameFile,
+        },
+        {
+          ...peer("11", "mint", tx1.id),
+          identityKind: "legacy",
+          batchId: legacyBatch,
+          physicalImportId: sameFile,
+        },
+        {
+          ...peer("12", "mint", tx2.id),
+          identityKind: "legacy",
+          batchId: legacyBatch,
+          physicalImportId: sameFile,
+        },
+      ],
+    );
+    input.owner = {
+      ...input.owner,
+      source: "mint",
+      identityKind: "positioned",
+    };
+    input.observation = {
+      ...input.observation,
+      batchId: positionedBatch,
+      physicalImportId: sameFile,
+    };
+    input.sameSourceTargetIds = new Set([tx1.id, tx2.id]);
+
+    expect(evaluateBankDedup(input)).toEqual({
+      kind: "attach",
+      candidate: tx1,
+      rule: "bipartite_copy",
+    });
+
+    // Also works when falling through to fungible snapshot matching.
+    expect(
+      settleFungibleDuplicate({
+        row: {
+          id: input.owner.id,
+          source: "mint",
+          identityKind: "positioned",
+          batchId: positionedBatch,
+          physicalImportId: sameFile,
+          statementDate: "2026-03-04",
+          providerAmount: -290n,
+          merchant: "Metro Transit",
+          rawDescription: "METRO TRANSIT TAP",
+        },
+        ownerId: input.owner.id,
+        candidates: [tx1, tx2],
+        peers: input.peers,
+      }),
+    ).toEqual({ kind: "attach", candidate: tx1 });
+  });
+
   it("matches a raw wallet descriptor to a cleaned merchant as an exact twin", () => {
     const twin: BankDedupCandidate = {
       id: "00000000-0000-4000-8000-000000000611",

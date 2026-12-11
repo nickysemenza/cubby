@@ -1924,7 +1924,7 @@ const validatePurchaseItemInheritance = async (
 const preservePurchaseItemAttribution = async (
   tx: DrizzleTransaction,
   from: PurchaseId[],
-  to: PurchaseId | null,
+  to: PurchaseId,
 ) => {
   const rows = await tx
     .select({
@@ -1945,11 +1945,6 @@ const preservePurchaseItemAttribution = async (
       continue;
     }
     if (row.lineKind !== "principal") {
-      if (to === null)
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          `Purchase adjustment ${row.shortcode} cannot be detached. Delete it or move it to another purchase first.`,
-        );
       await validateExpenseInheritance(tx, { ...row, purchaseId: to });
       continue;
     }
@@ -2704,15 +2699,14 @@ export const mergePurchases = async (
 };
 
 /**
- * Soft-delete charges through the declared policy.
+ * Soft-delete Purchases through the declared policy.
  *
- * Removal-path invariant (root AGENTS.md, guard-enforced): the same
- * transaction soft-deletes the Purchase's attachments and NULLS `purchaseId`
- * on its expenses (audited). Nulling rather than cascading is the point — an
- * expense is the money, and deleting a charge must never delete spend.
+ * Deleting a Purchase with live Expenses is blocked by policy so spend is
+ * never orphaned or silently deleted. One transaction removes attachments and
+ * settlement allocations.
  *
- * Returns the detached expenses and every transaction that held a slice, for
- * the caller to refresh after the commit.
+ * Returns every transaction that held a slice, for the caller to refresh
+ * after the commit.
  */
 export const deletePurchases = (
   db: Database,
@@ -2739,10 +2733,6 @@ export const removePurchases = (
   actor: ActorContext,
 ) =>
   withTransactionOn(db, async (tx) => {
-    const detaching = await tx
-      .select({ id: expense.id })
-      .from(expense)
-      .where(and(inArray(expense.purchaseId, ids), notDeleted(expense)));
     // Every transaction holding a slice of any purchase being deleted — the
     // mirror alone would miss a split one, whose mirror is NULL.
     const affectedTransactionIds = await transactionIdsAllocatedTo(tx, ids);
@@ -2758,7 +2748,6 @@ export const removePurchases = (
       })),
     });
     return {
-      expenseIds: detaching.map((row) => row.id),
       financialTransactionIds: affectedTransactionIds,
       detachedImageKeys: removed.detachedImageKeys,
       deletedImageShortcodes: removed.deletedImageShortcodes,
@@ -2810,8 +2799,6 @@ export const purchaseDeleteEdgeHandlers = (
 ) => {
   const { ids, affectedTransactionIds, actor } = context;
   return {
-    preserveItemAttribution: (tx: DrizzleTransaction) =>
-      preservePurchaseItemAttribution(tx, ids, null),
     detachSourceOrders: async (inner: DrizzleTransaction) => {
       const orders = inner
         .select({ id: importSourceOrder.id })

@@ -1099,6 +1099,14 @@ describe("public mail tool", () => {
     if (!predecessor) throw new Error("Synthetic predecessor missing");
     const { removePurchases } =
       await import("~/server/domains/purchase/repo/purchase");
+    // Detach live spend before deleting the Purchase (Purchase delete blocks while live expenses remain).
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { purchaseId: null },
+      eq(expense.purchaseId, predecessor.id),
+      ctx.actor,
+    );
     // Persisted predecessor deletions ran the policy without recording rejection.
     await withMoneyLock(ctx.db, (database) =>
       removePurchases(database, [predecessor.id], ctx.actor),
@@ -1168,6 +1176,13 @@ describe("public mail tool", () => {
     expect(await getDb(ctx.db).select().from(sourceOrderObservation)).toEqual([
       beforeRemoval,
     ]);
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { purchaseId: null },
+      eq(expense.id, spending[0]!.id),
+      ctx.actor,
+    );
     await deletePurchases(ctx.db, [replacement], ctx.actor);
     await settleOrderEvidence(ctx.db, [beforeRemoval], { actor: ctx.actor });
     const again = await importOrder("deleted-import-third");
@@ -1176,6 +1191,13 @@ describe("public mail tool", () => {
     expect(
       (await readMail(ctx.db, readInput, ctx.actor)).acceptedSourceOrders,
     ).toHaveLength(3);
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { purchaseId: null },
+      eq(expense.id, spending[0]!.id),
+      ctx.actor,
+    );
     await deletePurchases(ctx.db, [again], ctx.actor);
     const other = await createPurchaseEventRecord(
       ctx.db,
