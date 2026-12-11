@@ -743,6 +743,14 @@ const derivedRecomputeStatus = z.object({
       target: z.string(),
       requests: z.number().int().nonnegative(),
       oldestAgeMs: z.number().nonnegative(),
+      /** The chain sweeping this target now, null when none holds its slot. */
+      chain: z
+        .object({
+          pages: z.number().int().nonnegative(),
+          processed: z.number().int().nonnegative().nullable(),
+          runningMs: z.number().nonnegative(),
+        })
+        .nullable(),
     }),
   ),
   drains: derivedDrainStats.nullable(),

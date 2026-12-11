@@ -741,6 +741,16 @@ function DerivedRecompute({
                 cellClassName: NUM,
                 cell: (row) => waited(row.oldestAgeMs),
               },
+              {
+                id: "chain",
+                header: "Chain",
+                cell: (row) =>
+                  row.chain ? (
+                    `page ${formatCount(row.chain.pages)} · ${waited(row.chain.runningMs)}`
+                  ) : (
+                    <Badge variant="warning">Not running</Badge>
+                  ),
+              },
             ]}
           />
         </div>

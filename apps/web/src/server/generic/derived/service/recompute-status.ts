@@ -17,6 +17,7 @@ import {
   overdueSweepTargets,
   readDerivedQueue,
 } from "~/server/generic/derived/repo/write-capture";
+import { getCronGateStub } from "~/server/machinery/cron-gate/client";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -40,15 +41,39 @@ export async function readDerivedRecomputeStatus(
   db: Database,
   drains: DerivedDrainStats | null,
 ): Promise<DerivedRecomputeStatus> {
-  const queue = await readDerivedQueue(db);
+  const [queue, gate] = await Promise.all([
+    readDerivedQueue(db),
+    getCronGateStub()
+      ?.status()
+      .catch(() => null) ?? null,
+  ]);
+  const chains = new Map(
+    (gate?.sweeps ?? []).map((sweep) => [sweep.pool, sweep]),
+  );
+  const sweeps = queue.sweeps.map((sweep) => {
+    const chain = chains.get(`derived_target:${sweep.target}`);
+    return {
+      ...sweep,
+      chain: chain
+        ? {
+            pages: chain.pages,
+            processed: chain.processed,
+            runningMs: Math.max(
+              0,
+              (gate?.nowMs ?? Date.now()) - chain.startedAtMs,
+            ),
+          }
+        : null,
+    };
+  });
   const oldestWrite = Math.max(
     0,
     ...queue.pending.map((row) => row.oldestAgeMs),
   );
-  const oldestSweep = Math.max(
-    0,
-    ...queue.sweeps.map((row) => row.oldestAgeMs),
-  );
+  // A target whose chain is paging through its records is progressing, however
+  // long a full sweep takes; only a request nothing is sweeping can be stuck.
+  const idle = sweeps.filter((sweep) => !sweep.chain);
+  const oldestSweep = Math.max(0, ...idle.map((row) => row.oldestAgeMs));
   const writes = queue.pending.reduce((sum, row) => sum + row.rows, 0);
   let health: Health = "ok";
   const lines: string[] = [];
@@ -63,15 +88,16 @@ export async function readDerivedRecomputeStatus(
       `${writes} captured ${writes === 1 ? "write" : "writes"} waiting, oldest ${formatWait(oldestWrite)}`,
     );
   }
-  if (queue.sweeps.length) {
-    const sweepHealth = ageHealth(
-      oldestSweep,
-      SWEEP_WARNING_MS,
-      SWEEP_ERROR_MS,
+  const running = sweeps.length - idle.length;
+  if (running)
+    lines.push(`${running} ${running === 1 ? "sweep" : "sweeps"} running`);
+  if (idle.length) {
+    health = worse(
+      health,
+      ageHealth(oldestSweep, SWEEP_WARNING_MS, SWEEP_ERROR_MS),
     );
-    health = worse(health, sweepHealth);
     lines.push(
-      `${queue.sweeps.length} ${queue.sweeps.length === 1 ? "sweep" : "sweeps"} pending, oldest ${formatWait(oldestSweep)}`,
+      `${idle.length} ${idle.length === 1 ? "sweep" : "sweeps"} waiting to start, oldest ${formatWait(oldestSweep)}`,
     );
   }
   if (drains?.failures) {
@@ -87,7 +113,7 @@ export async function readDerivedRecomputeStatus(
     summary: lines.join(" · "),
     draining: queue.draining,
     pending: queue.pending,
-    sweeps: queue.sweeps,
+    sweeps,
     drains,
   };
 }
