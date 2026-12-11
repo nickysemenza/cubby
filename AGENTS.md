@@ -7,6 +7,8 @@
 - Use bounded `rg` and file reads, absolute paths, `git -C`, and `pnpm --dir`; never `cd`.
 - A pipeline that writes records reports its health through that entity's `<entity>.operator` slot, bound in the domain's `repo/report-bindings.ts` (`docs/guide/operator-inspector.md`).
 - Run `pnpm generate` after schema or contract edits, then verify with `pnpm check` and targeted `pnpm --dir apps/web exec vitest run --project <unit|ui|mcp-contract>` (plus `pnpm apple check lint` for Apple edits).
+- Apple changes: trigger `.github/workflows/apple-testflight.yaml` on `main` after merge only for user-meaningful Apple changes (skip tiny polish right after a build or pure CI/refactor PRs); let CI verify Release builds, and never run a local Xcode Release build solely to verify a CI leg.
+- iOS simulator: run with `simslim` to keep memory and CPU low (exact commands in `.agents/skills/verify-cubby/SKILL.md`).
 
 | Rule                                                  | Enforcer                                                                      |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------- |
