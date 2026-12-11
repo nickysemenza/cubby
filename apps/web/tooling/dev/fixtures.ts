@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { ensureDevUser, seedFixturePack } from "./fixture-pack";
 
-export const LOCAL_FIXTURE_PACKS = [
+const LOCAL_FIXTURE_PACKS = [
   "core",
   "recipes",
   "images",

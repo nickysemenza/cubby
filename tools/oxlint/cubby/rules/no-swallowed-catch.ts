@@ -158,7 +158,7 @@ function isNonReferencingIdentifier(node: ESTree.Node): boolean {
   );
 }
 
-/** Port of the `anti-slop/require-safety-comment-for-type-assertion` climb:
+/** Port of the `cubby/require-safety-comment-for-type-assertion` climb:
  * check the node's own leading comment, then its enclosing statement's, and
  * so on outward, stopping at the first statement/declaration boundary. */
 function hasLeadingSilentComment(

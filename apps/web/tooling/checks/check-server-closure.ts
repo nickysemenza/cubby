@@ -51,7 +51,7 @@ function listJs(root: string, directory = ""): string[] {
   });
 }
 
-export function measureServerClosure(root: string) {
+function measureServerClosure(root: string) {
   const sources = new Map(
     listJs(root).map((file) => [
       file,
@@ -129,7 +129,7 @@ export function measureServerClosure(root: string) {
  * production code. The markers are method names Faker's `helpers` module
  * defines and minification preserves as property keys.
  */
-export function findBundledFaker(root: string): string[] {
+function findBundledFaker(root: string): string[] {
   return listJs(root).filter((file) => {
     const source = readFileSync(path.join(root, file), "utf8");
     return (
@@ -144,7 +144,7 @@ export function findBundledFaker(root: string): string[] {
  * which bundles ~1.1 MB of CommonJS Sentry code the Worker never runs (tracing
  * is sampled to 0 and `db-pg-tracing` traces queries itself).
  */
-export function findSentryOrchestrionInjection(root: string): string[] {
+function findSentryOrchestrionInjection(root: string): string[] {
   return listJs(root).filter((file) =>
     readFileSync(path.join(root, file), "utf8").includes(
       "__SENTRY_ORCHESTRION_INJECT__",
@@ -232,7 +232,7 @@ function readMapSources(root: string, file: string): string[] {
     .map((source) => source.replaceAll("\\", "/"));
 }
 
-export function findClosureViolations(
+function findClosureViolations(
   root: string,
   report: ReturnType<typeof measureServerClosure>,
 ): string[] {

@@ -28,16 +28,12 @@
     }
   ],
   "ignorePatterns": [
-    "**/.output/**",
-    "**/.vinxi/**",
     "**/build/**",
     "**/coverage/**",
     "**/dist/**",
     "**/drizzle/**",
     "pnpm-lock.yaml",
-    "packages/schemas/src/generated/entity-list-fields.gen.ts",
     "**/node_modules/**",
-    "apps/web/src/ui/reui/**",
     "apps/web/src/ui/primitives/**",
     "apps/web/wasm/**",
     "**/.cloudflare/**",
@@ -46,7 +42,6 @@
     "apps/apple/**/*.tsx",
     "apps/apple/**/*.js",
     "apps/apple/**/*.jsx",
-    "!apps/apple/tooling/**",
-    "!apps/apple/scripts/*.test.ts"
+    "!apps/apple/tooling/**"
   ]
 }

@@ -1,7 +1,7 @@
 import { derivedCaptureTables } from "../../src/server/db/derived-capture";
 
 /** Past this many rows one statement records its table broadly instead of by ID. */
-export const DERIVED_CAPTURE_MAX_IDS = 1000;
+const DERIVED_CAPTURE_MAX_IDS = 1000;
 
 /**
  * Statement-level capture of writes to declared derived inputs. Each

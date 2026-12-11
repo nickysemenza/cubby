@@ -129,7 +129,7 @@ export function meteredStructuredPorts(
 type PricingSource = Pick<ReturnType<typeof createAiModelPricing>, "current">;
 
 /** Costs a candidate's calls from `pricing`; tests pass a fixed projection. */
-export function evalCostEstimator(pricing: PricingSource) {
+function evalCostEstimator(pricing: PricingSource) {
   /** USD, or `null` when the catalog cannot price the calls. */
   return async (
     model: EvalCandidate["model"],
@@ -156,31 +156,6 @@ const evalPricing = createAiModelPricing({
     console.warn("[eval] models.dev pricing unavailable", error),
 });
 export const evalCostUsd = evalCostEstimator(evalPricing);
-
-/** Subscription output caps are stripped; reserve the exact catalog maximum. */
-export async function evalSubscriptionOutputTokens(
-  model: EvalCandidate["model"],
-) {
-  const catalog = await evalPricing.current();
-  const maximum = catalog?.[model]?.limit?.output;
-  if (!Number.isSafeInteger(maximum) || !maximum || maximum < 1)
-    throw new Error(
-      `Subscription evaluation lacks a finite output bound for ${model}`,
-    );
-  return maximum;
-}
-
-export const subscriptionEvalModelWorker = (origin: string) => ({
-  fixedModel: true as const,
-  main: "tooling/ai/agent-eval-model.ts",
-  vars: {
-    ACCOUNT_ID: CF_ACCOUNT_ID,
-    AI_GATEWAY_API_KEY: "",
-    GATEWAY_ENVIRONMENT: testAiGatewayEnvironment(process.env.CI),
-    SUBSCRIPTION_REQUIRED: "true",
-    SUBSCRIPTION_PROVIDER_URL: origin,
-  },
-});
 
 /** A candidate's mean cost; one unpriced run leaves the mean unpriced. */
 export function meanEvalCostUsd(costs: readonly (number | null)[]) {

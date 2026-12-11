@@ -4,7 +4,7 @@ import path from "node:path";
 import { pollUntil } from "@cubby/shared/retry";
 import { z } from "zod";
 import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
-import { withKitPackageResolution } from "cubby/tooling/apple-package-resolution";
+import { withKitPackageResolution } from "./apple-package-resolution";
 import { scrubErrorMessage } from "../../src/lib/error-diagnostics";
 import { localTestEnvironment } from "../e2e/e2e-process-env";
 import { writeE2ERunBundle } from "../e2e/e2e-run-bundle";

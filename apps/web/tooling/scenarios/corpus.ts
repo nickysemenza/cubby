@@ -77,7 +77,7 @@ const storageOptions = z.object({
 });
 export type HouseholdStorage = z.infer<typeof storageOptions>;
 
-export type FixtureImageLabel = "shirt" | "boots" | "label";
+type FixtureImageLabel = "shirt" | "boots" | "label";
 /**
  * Synthetic wardrobe PNG bytes. Node callers read the checkout's e2e fixtures;
  * the dev Worker passes bundled bytes because workerd has no checkout files.

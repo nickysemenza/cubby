@@ -224,7 +224,10 @@ export async function registerSchemaNames(
     }
   }
   claimRegistryIds();
-  const { listEntities, getEntityListItemSchema } = await import(
+  const { listEntities } = await import(
+    new URL("entity/generated/entity-read-keys.gen.ts", srcUrl).href
+  );
+  const { getEntityListItemSchema } = await import(
     new URL("server/entity-reads/list-contracts.ts", srcUrl).href
   );
   for (const entity of listEntities) {

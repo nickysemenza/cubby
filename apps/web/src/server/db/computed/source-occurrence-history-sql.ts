@@ -28,7 +28,7 @@ export const sourceOccurrenceHasUnresolvedHistory = (
 )`;
 
 // occurrenceIds is already a SQL array expression, not an interpolated JavaScript array.
-/* oxlint-disable anti-slop/no-unsafe-sql-array-interpolation */
+/* oxlint-disable cubby/no-unsafe-sql-array-interpolation */
 /** Presentation/review closure includes weakly related sibling history, never accepted ownership. */
 export const sourceHistoricalTransactionRows = (
   observationId: SQL,
@@ -46,7 +46,7 @@ export const sourceHistoricalTransactionRows = (
   JOIN "FinancialTransaction" historical ON historical.id=binding."historicalTransactionId" AND ${notDeleted("historical")}
   WHERE observed."observationId"=${observationId} OR observed."eventId" = ANY(${occurrenceIds})`;
 
-/* oxlint-enable anti-slop/no-unsafe-sql-array-interpolation */
+/* oxlint-enable cubby/no-unsafe-sql-array-interpolation */
 
 const ALIASES = sql`"FinancialEvidenceAlias"`;
 

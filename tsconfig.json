@@ -27,7 +27,6 @@
     "scripts/**/*.ts",
     "tools/oxlint/**/*.test.ts",
     "apps/apple/tooling/**/*.ts",
-    "apps/apple/scripts/*.test.ts",
     "apps/web/tooling/dev-services/**/*.ts",
     "apps/web/tooling/dev/dev-session.test.ts"
   ]

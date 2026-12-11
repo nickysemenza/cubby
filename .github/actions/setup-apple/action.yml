@@ -116,7 +116,7 @@ runs:
       env:
         TOOLCHAIN_HASH: ${{ steps.toolchain.outputs.hash }}
         RUSTC_HASH: ${{ steps.rust-compiler.outputs.hash }}
-        FILES_HASH: ${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'crates/cubby-ffi/**', 'crates/cubby-media/**', 'crates/recipebridge/**', 'apps/apple/scripts/build-rust.sh', 'scripts/apple-ffi.ts', 'scripts/ensure.ts', 'scripts/rust-fingerprint.ts', 'scripts/lib/tree-digest.ts') }}
+        FILES_HASH: ${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'crates/cubby-ffi/**', 'crates/cubby-media/**', 'crates/recipebridge/**', 'apps/apple/tooling/build-rust.sh', 'scripts/apple-ffi.ts', 'scripts/ensure.ts', 'scripts/rust-fingerprint.ts', 'scripts/lib/tree-digest.ts') }}
       run: |
         set -euo pipefail
         digest="$(printf '%s\0%s\0%s\0%s\0%s' "$TOOLCHAIN_HASH" "$RUSTC_HASH" "$FILES_HASH" "$CUBBY_FFI_TARGETS" "$CUBBY_FFI_PROFILE" | shasum -a 256 | cut -d' ' -f1)"

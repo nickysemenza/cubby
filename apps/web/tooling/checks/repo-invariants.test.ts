@@ -9,13 +9,15 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { parseSync } from "oxc-parser";
 import { test } from "vitest";
 import { z } from "zod";
+import { SKILLS_ROOT } from "../../generator/playbook-skills.ts";
 
 const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -436,4 +438,153 @@ test("apps/web/src non-server modules have no static import cycles", () => {
     [],
     `Found static import cycles in apps/web/src (non-server): ${JSON.stringify(cycles)}`,
   );
+});
+
+const DOC_WORD_BUDGETS = new Map(
+  Object.entries({
+    ".agents/skills/audit-ledger-data/SKILL.md": 650,
+    ".agents/skills/cubby-meal-logging/SKILL.md": 550,
+    ".agents/skills/cubby-triage/SKILL.md": 750,
+    ".agents/skills/diagnose-silent-feed/SKILL.md": 240,
+    ".agents/skills/financial-evidence-import/SKILL.md": 2800,
+    ".agents/skills/garden-plan-import/SKILL.md": 1150,
+    ".agents/skills/log-household-maintenance/SKILL.md": 400,
+    ".agents/skills/photo-inventory-import/SKILL.md": 2050,
+    ".agents/skills/product-enrichment/SKILL.md": 1900,
+    ".agents/skills/purchase-import/SKILL.md": 800,
+    ".agents/skills/record-work/SKILL.md": 300,
+    ".agents/skills/verify-cubby/SKILL.md": 1600,
+    "AGENTS.md": 300,
+  }),
+);
+
+test("documentation and skills stay within word budgets and avoid dated or duplicate prose", () => {
+  const errors: string[] = [];
+  const budgetedFiles = globSync(
+    [
+      "AGENTS.md",
+      "apps/*/AGENTS.md",
+      "docs/agents/*.md",
+      ".agents/skills/*/SKILL.md",
+    ],
+    { cwd: repoRoot },
+  ).sort();
+  const segmenter = new Intl.Segmenter("en", { granularity: "sentence" });
+  const sentences = new Map<string, string>();
+  const words = (text: string) => text.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const historical =
+    /\b(?:no\s+longer|previously|cutover)\b|(?<![\w&])#\d+\b/giu;
+  const date = /\b\d{4}-\d{2}-\d{2}\b/gu;
+  const fence = /^\s*(?:```|~~~)[^\n]*\n[\s\S]*?^\s*(?:```|~~~)[^\n]*$/gmu;
+
+  for (const path of budgetedFiles) {
+    const size = words(read(path)).length;
+    const budget = DOC_WORD_BUDGETS.get(path);
+    if (budget === undefined || size > budget)
+      errors.push(`${path}: ${size} words, budget ${budget ?? "missing"}`);
+  }
+  for (const path of DOC_WORD_BUDGETS.keys()) {
+    if (!budgetedFiles.includes(path))
+      errors.push(`${path}: obsolete word budget`);
+  }
+  for (const path of globSync(
+    ["{docs,.agents}/**/*.{md,mdx,py,yaml,yml,sh,ts,js}"],
+    { cwd: repoRoot },
+  ).sort()) {
+    const source = read(path);
+    const markdown = /\.mdx?$/u.test(path);
+    const text = markdown
+      ? source
+          .replaceAll(/\]\((?:[^()\n]|\([^()\n]*\))*\)/gu, "]")
+          .replaceAll(/^(\s*\[[^\]\n]+\]:)\s*\S+/gmu, "$1")
+          .replaceAll(/<https?:[^>\n]+>/gu, "")
+      : source
+          .split("\n")
+          .map(
+            (line) => line.match(/^\s*(?:#|\/\/|\/\*|\*)\s+(.*)$/u)?.[1] ?? "",
+          )
+          .join("\n");
+    const prose = text.replaceAll(fence, (block) =>
+      block.replaceAll(/[^\n]/gu, " "),
+    );
+    for (const match of [...text.matchAll(historical), ...prose.matchAll(date)])
+      errors.push(
+        `${path}:${text.slice(0, match.index).split("\n").length}: ${match[0]}`,
+      );
+
+    if (!markdown) continue;
+    const paragraphs = prose
+      .replaceAll(/^---\n[\s\S]*?\n---\n/gu, "")
+      .replaceAll(/^\s*(?:#|\|).*$/gmu, "");
+    for (const paragraph of paragraphs.split(/\n\s*\n/u)) {
+      for (const { segment } of segmenter.segment(
+        paragraph.replaceAll(/\s+/gu, " "),
+      )) {
+        const tokens = words(segment.toLowerCase());
+        if (tokens.length < 12) continue;
+        const sentence = tokens.join(" ");
+        const owner = sentences.get(sentence);
+        if (owner && owner !== path)
+          errors.push(`${path}: duplicates ${owner}: ${segment.trim()}`);
+        else sentences.set(sentence, path);
+      }
+    }
+  }
+  assert.deepEqual(errors, [], errors.join("\n"));
+});
+
+test("Pi workflow prompts stay within character budgets", async () => {
+  const rootUrl = pathToFileURL(`${repoRoot}/`);
+  const workflowUrl = new URL(
+    "apps/web/src/server/domains/purchase-agent/service/import-run-workflows.ts",
+    rootUrl,
+  );
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      const match = /^cubby\/agent-skills\/(.+\.md)\?raw$/u.exec(specifier);
+      return match
+        ? {
+            url: new URL(`${SKILLS_ROOT}/${match[1]}`, rootUrl).href,
+            shortCircuit: true,
+          }
+        : next(specifier, context);
+    },
+    load(url, context, next) {
+      return url.startsWith(new URL(`${SKILLS_ROOT}/`, rootUrl).href) &&
+        url.endsWith(".md")
+        ? {
+            format: "module",
+            source: `export default ${JSON.stringify(readFileSync(new URL(url), "utf8"))};`,
+            shortCircuit: true,
+          }
+        : next(url, context);
+    },
+  });
+  try {
+    const { workflowForRun } = (await import(workflowUrl.href)) as {
+      workflowForRun: (
+        purpose: "mail_import" | "photo_inventory",
+        runId: string,
+        options: { escalation: boolean },
+      ) => { instructions: string };
+    };
+    const budgets = {
+      mail_import: 61_000,
+      photo_inventory: 3_600,
+    } as const;
+    const errors: string[] = [];
+    for (const purpose of ["mail_import", "photo_inventory"] as const) {
+      const budget = budgets[purpose];
+      const prompt = workflowForRun(purpose, "RUN-XXXXXXXX", {
+        escalation: true,
+      }).instructions;
+      if (prompt.length > budget)
+        errors.push(
+          `Pi ${purpose}: ${prompt.length} characters, budget ${budget}`,
+        );
+    }
+    assert.deepEqual(errors, [], errors.join("\n"));
+  } finally {
+    hooks.deregister();
+  }
 });

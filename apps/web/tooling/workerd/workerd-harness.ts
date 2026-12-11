@@ -126,7 +126,7 @@ export const WORKERD_PROFILES = {
 export type WorkerdProfile = keyof typeof WORKERD_PROFILES;
 
 /** A model or gateway peer Worker that answers in place of the AI Gateway. */
-export type WorkerdModelWorker = {
+type WorkerdModelWorker = {
   main: string;
   /** Responses-only model comparison; ordinary live peers retain production routing. */
   fixedModel?: true;
@@ -310,7 +310,7 @@ function peerWorkers(
 }
 
 /** The harness options for one profile: the built web Worker, then its peers. */
-export async function workerdHarnessOptions(
+async function workerdHarnessOptions(
   options: WorkerdHarnessOptions,
 ): Promise<TestHarnessOptions> {
   const profile: WorkerdProfileDefinition = WORKERD_PROFILES[options.profile];

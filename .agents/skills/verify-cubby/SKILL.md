@@ -39,7 +39,7 @@ Production runs at `https://cubby.nickysemenza.com`. Nothing launches locally. T
 
 - Interactive session: call T3 `device_list`, then `device_open` with `hostId` and `deviceId` so the simulator appears in the Device panel. Use the returned `agent-device` command for launches, taps, text entry, and screenshots, and call `device_screenshot` to inspect the screen.
 - Against a running local web instance: run `CUBBY_DEV_INSTANCE=verify pnpm dev sim` (or `pnpm apple sim --server <local-origin>`).
-- Scripted iOS E2E: export `CUBBY_E2E_AGENT_DEVICE` with the JSON `{ "command": ..., "targetArgs": [...] }` from `device_open`, then run `pnpm test:e2e:sim` (modes: default smoke, `--extended-journey`, `--product-clarity`, `--input-journey`, `--qa [--hold] [--journey ids]`, `--headless [--photo [--purchase]]`). `apps/apple/tooling/lib/shared-device-command.ts` routes simulator commands through the open T3 session without closing it.
+- Scripted iOS E2E: export `CUBBY_E2E_AGENT_DEVICE` with the JSON `{ "command": ..., "targetArgs": [...] }` from `device_open`, then run `pnpm test:e2e:sim` (modes: default smoke, `--extended-journey`, `--product-clarity`, `--input-journey`, `--qa [--hold] [--journey ids]`, `--headless [--photo [--purchase]]`). `apps/web/tooling/native/shared-device-command.ts` routes simulator commands through the open T3 session without closing it.
 - Keep simulator memory and CPU low with `simslim`: run `simslim list --booted`, slim a booted device with `simslim on <udid> --no-reboot` (or persist disables with `simslim on <udid>`), and check required daemons with `simslim doctor <udid>`.
 
 ### Isolation rules

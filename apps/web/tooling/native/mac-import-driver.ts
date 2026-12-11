@@ -6,7 +6,7 @@ import path from "node:path";
 import { pollUntil } from "@cubby/shared/retry";
 import { setTimeout } from "node:timers/promises";
 import { z } from "zod";
-import { ensureMacPresentationHelper } from "cubby/tooling/mac-presentation-helper";
+import { ensureMacPresentationHelper } from "./mac-presentation-helper";
 import {
   macFixtureBundleID,
   macFixturePaths,

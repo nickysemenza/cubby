@@ -41,33 +41,6 @@ function isStringLiteral(node: ESTree.Node): boolean {
   return node.raw.startsWith('"') || node.raw.startsWith("'");
 }
 
-/** `console.log(...)` and friends. */
-export const noRawConsoleRule = defineRule({
-  meta: {
-    type: "suggestion",
-    docs: { description: "Use createLogger instead of raw console calls." },
-    messages: {
-      rawConsole:
-        'Use createLogger("<scope>") from @cubby/worker-tracing instead of console.{{method}}.',
-    },
-  },
-  createOnce(context) {
-    return {
-      CallExpression(node) {
-        const callee = node.callee;
-        if (callee.type !== "MemberExpression") return;
-        if (callee.object.type !== "Identifier") return;
-        if (callee.object.name !== "console") return;
-        context.report({
-          node,
-          messageId: "rawConsole",
-          data: { method: memberPropertyName(callee) ?? "?" },
-        });
-      },
-    };
-  },
-});
-
 /** `new Intl.NumberFormat(...)` and `x.toFixed(n)` outside the shared formatters. */
 export const noAdHocNumberFormatRule = defineRule({
   meta: {
@@ -228,59 +201,6 @@ export const noRawTableRule = defineRule({
       JSXOpeningElement(node) {
         if (node.name.type === "JSXIdentifier" && node.name.name === "table")
           context.report({ node, messageId: "rawTable" });
-      },
-    };
-  },
-});
-
-const VALUE_CONTROL_PARTS = new Set([
-  "Combobox",
-  "Select",
-  "Autocomplete",
-  "ToggleGroup",
-]);
-const VALUE_CONTROL_MODULES =
-  /^@base-ui\/react\/(combobox|select|autocomplete|toggle-group)$|^~\/ui\/primitives\/toggle-group$/u;
-
-/** A value control built outside `Picker`: Base UI's combobox, select,
- * autocomplete, or toggle group, or the toggle-group primitive. */
-export const noRawValueControlRule = defineRule({
-  meta: {
-    type: "suggestion",
-    docs: {
-      description: "Choose values through Picker, not a raw value primitive.",
-    },
-    messages: {
-      rawValueControl:
-        'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of {{name}}; it owns rows, pictures, and keyboard behavior.',
-    },
-  },
-  createOnce(context) {
-    return {
-      ImportDeclaration(node) {
-        const source = node.source.value;
-        if (typeof source !== "string") return;
-        if (VALUE_CONTROL_MODULES.test(source)) {
-          context.report({
-            node,
-            messageId: "rawValueControl",
-            data: { name: source },
-          });
-          return;
-        }
-        if (source !== "@base-ui/react") return;
-        for (const specifier of node.specifiers) {
-          if (
-            specifier.type === "ImportSpecifier" &&
-            specifier.imported.type === "Identifier" &&
-            VALUE_CONTROL_PARTS.has(specifier.imported.name)
-          )
-            context.report({
-              node: specifier,
-              messageId: "rawValueControl",
-              data: { name: `Base UI ${specifier.imported.name}` },
-            });
-        }
       },
     };
   },
@@ -1466,62 +1386,6 @@ export const noDirectClipboardWriteRule = defineRule({
         const inner = identifierMember(node.callee.object);
         if (inner?.object === "navigator" && inner.property === "clipboard")
           context.report({ node, messageId: "directClipboard" });
-      },
-    };
-  },
-});
-
-/** `setInterval` in server/Worker code: lease renewals use `leased`. */
-export const noServerSetIntervalRule = defineRule({
-  meta: {
-    type: "problem",
-    docs: {
-      description:
-        "Use leased() from effect-runtime instead of setInterval in server code.",
-    },
-    messages: {
-      setInterval:
-        "Use `leased` from `~/server/lib/effect-runtime` instead of `setInterval` in server code.",
-    },
-  },
-  createOnce(context) {
-    return {
-      CallExpression(node) {
-        const isDirect =
-          node.callee.type === "Identifier" &&
-          node.callee.name === "setInterval";
-        const isGlobal =
-          identifierMember(node.callee)?.object === "globalThis" &&
-          identifierMember(node.callee)?.property === "setInterval";
-        if (isDirect || isGlobal)
-          context.report({ node, messageId: "setInterval" });
-      },
-    };
-  },
-});
-
-/** Direct inserts into `suggestion`: reviewable work uses kernel gaps or Decisions. */
-export const noSuggestionTableInsertRule = defineRule({
-  meta: {
-    type: "problem",
-    docs: {
-      description: "Disallow direct inserts into the retired Suggestion queue.",
-    },
-    messages: {
-      suggestionInsert:
-        "Do not insert `suggestion` rows; publish reviewable work as a kernel gap, Decision, or domain scope (`insertSuggestionFixture` in tests).",
-    },
-  },
-  createOnce(context) {
-    return {
-      CallExpression(node) {
-        if (memberPropertyName(node.callee) !== "insert") return;
-        const target = node.arguments[0];
-        if (
-          (target?.type === "Identifier" && target.name === "suggestion") ||
-          (target && identifierMember(target)?.property === "suggestion")
-        )
-          context.report({ node, messageId: "suggestionInsert" });
       },
     };
   },

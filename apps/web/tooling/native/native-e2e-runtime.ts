@@ -9,7 +9,7 @@ import { buildWebWorker } from "../workerd/build-cf";
 import { localTestEnvironment } from "../e2e/e2e-process-env";
 import { leaseNamedDatabase } from "../test/test-database-lease";
 import { openWorkerdRuntime } from "../workerd/workerd-runtime";
-import { sharedDeviceCommand } from "cubby/tooling/shared-device-command";
+import { sharedDeviceCommand } from "./shared-device-command";
 
 export const webRoot = path.resolve(import.meta.dirname, "../..");
 export const repoRoot = path.resolve(webRoot, "../..");

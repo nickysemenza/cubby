@@ -34,7 +34,7 @@ export function appleFfiFingerprint(
     ["cubby-ffi", "cubby-ffi-bindgen"],
     [
       readFileSync(fileURLToPath(import.meta.url), "utf8"),
-      readFileSync(join(ROOT, "apps/apple/scripts/build-rust.sh"), "utf8"),
+      readFileSync(join(ROOT, "apps/apple/tooling/build-rust.sh"), "utf8"),
       command("xcodebuild", ["-version"]),
       command("uname", ["-m"]),
       `profile=${profile}`,
@@ -56,7 +56,7 @@ const uniffiBindgenFingerprint = () =>
     ["cubby-ffi-bindgen"],
     [
       readFileSync(fileURLToPath(import.meta.url), "utf8"),
-      readFileSync(join(ROOT, "apps/apple/scripts/build-rust.sh"), "utf8"),
+      readFileSync(join(ROOT, "apps/apple/tooling/build-rust.sh"), "utf8"),
       command("uname", ["-m"]),
     ],
     [],
@@ -81,7 +81,7 @@ export function prepareAppleFfi(
   if (mode === "--fingerprint") console.log(key);
   else if (mode === "--build") {
     execFileSync(
-      join(ROOT, "apps/apple/scripts/build-rust.sh"),
+      join(ROOT, "apps/apple/tooling/build-rust.sh"),
       ["--profile", profile, "--targets", targets],
       { cwd: ROOT, stdio: "inherit" },
     );

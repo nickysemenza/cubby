@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import type { macFixtureSigningIdentity } from "../../web/tooling/native/mac-fixture-identity.ts";
+import type { macFixtureSigningIdentity } from "./mac-fixture-identity.ts";
 
 const cacheSchema = z.object({ key: z.string(), binarySHA256: z.string() });
 const sha = (bytes: string | Buffer) =>

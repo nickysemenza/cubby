@@ -86,7 +86,7 @@ export async function assertNoDevRoutes(directory: string): Promise<void> {
   }
 }
 
-export function assertNoSourcemapsInClient(clientDirectory: string): void {
+function assertNoSourcemapsInClient(clientDirectory: string): void {
   const leaked = walkFiles(clientDirectory, { includeSymlinks: true }).filter(
     (file) => file.endsWith(".map"),
   );

@@ -42,10 +42,24 @@
         "src/server/worker-bindings.ts!",
         // Opt-in `live-eval` vitest project (billed model evals).
         "src/**/*.live-eval.ts!",
-        // Scripts and specs run by path from nx targets and Playwright.
+        // Scripts and specs run by path from Playwright, Miniflare, Vite, or Vitest.
         "tests/**/*.{ts,tsx}!",
-        "tooling/**/*.{ts,tsx}!",
+        "tooling/ai/agent-eval-model.ts!",
+        "tooling/ai/live-gateway.ts!",
+        "tooling/ai/mail-prompt.live-eval.ts!",
+        "tooling/checks/migration-contraction.ts!",
+        "tooling/db/db-check.ts!",
+        "tooling/dev/corpus-template.ts!",
+        "tooling/dev/preview/main.tsx!",
+        "tooling/dev/worker.ts!",
         "tooling/e2e/e2e-db-watchdog.mjs!",
+        "tooling/local-providers/local-offline-peers.ts!",
+        "tooling/native/mac-import-e2e.ts!",
+        "tooling/test/integration-teardown.ts!",
+        "tooling/test/preview-start-storage.fixtures.ts!",
+        "tooling/test/test-setup.ts!",
+        "tooling/workerd/calendar-test-worker.ts!",
+        "tooling/workerd/workers-test.cloudflare.config.ts!",
         "drizzle*.config.ts!"
       ],
       // Production mode drops every pattern without `!`, so dev-only trees
@@ -61,8 +75,6 @@
         "!src/server/entity-reads/{list,detail}-contracts.ts!"
       ],
       "ignoreDependencies": [
-        // Spawned by test-services.ts after `--` in `test:e2e:watch`.
-        "concurrently",
         // The registry CLI behind `shadcn add` for src/ui/primitives.
         "shadcn"
       ],

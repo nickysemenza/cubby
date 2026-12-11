@@ -112,7 +112,9 @@ const interceptedErrorStore = new AsyncLocalStorage<{
   error: Error | null;
 }>();
 
+// oxlint-disable-next-line eslint/no-console -- Intercepts console.error to capture logged errors per request.
 const _origError = console.error;
+// oxlint-disable-next-line eslint/no-console -- Intercepts console.error to capture logged errors per request.
 console.error = (...args: unknown[]) => {
   const holder = interceptedErrorStore.getStore();
   if (holder) {

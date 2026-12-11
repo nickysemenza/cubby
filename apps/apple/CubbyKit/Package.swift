@@ -31,7 +31,7 @@ let package = Package(
     ],
     targets: [
         // Rust FFI: the xcframework and the Swift shim in Sources/CubbyFFI are both produced by
-        // apps/apple/scripts/build-rust.sh (gitignored). Build order in apps/apple/README.md.
+        // apps/apple/tooling/build-rust.sh (gitignored). Build order in apps/apple/README.md.
         .binaryTarget(
             name: "CubbyFFIBinary",
             path: "Frameworks/CubbyFFI.xcframework"
