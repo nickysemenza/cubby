@@ -379,10 +379,9 @@ test("imports saved order mail from its Email page and follows the live Run to t
     `/purchases/${purchase.shortcode}`,
     page.getByRole("heading", { level: 1 }),
   );
-  await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "SYN-CONFIRM-1",
-  );
-  await expect(page.getByText("$5.00").first()).toBeVisible();
+  // The order number is the Purchase's qualifier, shown beside its title.
+  await expect(page.getByText("SYN-CONFIRM-1").first()).toBeVisible();
+  await expect(page.getByText("$5", { exact: true }).first()).toBeVisible();
   const expenses = await showDetailSection(page, "expenses");
   await expect(expenses.getByText(seed.itemTitle).first()).toBeVisible();
   // The imported confirmation is the Purchase's linked Email.
