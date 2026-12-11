@@ -133,6 +133,7 @@ export async function loadCalendarShipmentItems(
           : null,
         productNames,
         statusLabel: STATUS_LABELS[meta.status],
+        etaWindow: meta.etaWindow,
         startDate: meta.date,
         endDateExclusive: shiftPlainDate(meta.date, 1),
         interaction: "read-only",

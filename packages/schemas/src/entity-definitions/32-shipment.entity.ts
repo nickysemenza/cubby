@@ -14,6 +14,51 @@ import {
 } from "../shipment-fields";
 import { defineEntity, defineEntityModel } from "./definition";
 
+const SHIPMENT_DELIVERY_STATUS_OPTIONS = [
+  {
+    value: "pending",
+    label: "Label created",
+    phase: "active" as const,
+    stage: "waiting" as const,
+    color: "neutral-status" as const,
+  },
+  {
+    value: "in_transit",
+    label: "In transit",
+    phase: "active" as const,
+    stage: "working" as const,
+    color: "info" as const,
+  },
+  {
+    value: "out_for_delivery",
+    label: "Out for delivery",
+    phase: "active" as const,
+    stage: "working" as const,
+    color: "info" as const,
+  },
+  {
+    value: "delayed",
+    label: "Delayed",
+    phase: "needs" as const,
+    stage: "stuck" as const,
+    color: "warning" as const,
+  },
+  {
+    value: "exception",
+    label: "Delivery exception",
+    phase: "needs" as const,
+    stage: "stuck" as const,
+    color: "destructive" as const,
+  },
+  {
+    value: "delivered",
+    label: "Delivered",
+    phase: "finished" as const,
+    stage: "done" as const,
+    color: "positive" as const,
+  },
+];
+
 const SHIPMENT_PURPOSE_PRESENTATION = {
   incoming: {
     color: "category-1",
@@ -195,12 +240,6 @@ const { definition, readSchemas } = defineEntityModel({
           viewKey: "relation:purchase",
         },
         {
-          kind: "fields",
-          id: "seller",
-          title: "Seller",
-          fields: ["vendorName"],
-        },
-        {
           kind: "records",
           id: "carrier",
           title: "Carrier",
@@ -208,15 +247,21 @@ const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "tracking",
-          title: "Tracking",
-          fields: ["trackingNumber"],
+          id: "delivery-status",
+          title: "Status",
+          fields: ["deliveryStatus"],
         },
         {
           kind: "fields",
-          id: "last-event",
-          title: "Last event",
-          fields: ["lastEventDate"],
+          id: "expected-delivery",
+          title: "Expected delivery",
+          fields: ["expectedDeliveryDate"],
+        },
+        {
+          kind: "fields",
+          id: "delivery-window",
+          title: "Delivery window",
+          fields: ["expectedDeliveryWindow"],
         },
         {
           kind: "report",
@@ -238,6 +283,9 @@ const { definition, readSchemas } = defineEntityModel({
           id: "coverage",
           title: "Coverage and summaries",
           fields: [
+            "deliveryStatus",
+            "expectedDeliveryDate",
+            "expectedDeliveryWindow",
             "id",
             "name",
             "purchaseId",
@@ -444,6 +492,47 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.string().nullable()),
       },
+      readField("deliveryStatus", "text", z.string().nullable(), {
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Tracking events" }],
+        },
+        display: {
+          columnGroup: "Tracking",
+          columnLabel: "Status",
+          optionRole: "status",
+          optionColor: "neutral-status",
+          valueOptions: SHIPMENT_DELIVERY_STATUS_OPTIONS,
+          preview: true,
+        },
+      }),
+      readField("expectedDeliveryDate", "date", z.string().nullable(), {
+        nullable: true,
+        label: "Expected delivery",
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Tracking events" }],
+        },
+        display: {
+          columnGroup: "Tracking",
+          columnLabel: "Expected",
+          format: "plainDate",
+          preview: true,
+        },
+      }),
+      readField("expectedDeliveryWindow", "text", z.string().nullable(), {
+        nullable: true,
+        label: "Delivery window",
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Tracking events" }],
+        },
+        display: {
+          list: false,
+          columnGroup: "Tracking",
+        },
+      }),
       {
         key: "firstEventDate",
         kind: "date",

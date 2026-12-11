@@ -69,6 +69,61 @@ describe("shipment evidence reconciliation", () => {
     ]);
   });
 
+  it("sorts mixed instant, date, and local observations chronologically with future estimates last", () => {
+    const smsEstimate: ShipmentObservationInput = {
+      ...event("delivered", "2026-12-11T18:45:00Z"),
+      time: {
+        kind: "local",
+        value: "2026-12-11T10:45",
+        timezone: "America/Los_Angeles",
+      },
+      timeBasis: "estimate",
+      rawStatus:
+        "UPS: 1Z999AA10123456784 delivering tomorrow 10:45 AM - 2:45 PM.",
+    };
+    const facilityScan: ShipmentObservationInput = {
+      ...event("in_transit", "2026-12-11T02:17:00Z"),
+      time: { kind: "local", value: "2026-12-10T18:17", timezone: null },
+      timeBasis: "stated_event",
+      rawStatus: "Arrived at Facility",
+    };
+    const parcelEstimate: ShipmentObservationInput = {
+      ...event("delivered", "2026-12-11T22:45:00Z"),
+      time: { kind: "local", value: "2026-12-11T14:45:00", timezone: null },
+      timeBasis: "estimate",
+      rawStatus: "Expected delivery 2026-12-11 14:45:00",
+    };
+    const shopTransit: ShipmentObservationInput = {
+      ...event("in_transit", "2026-12-10T17:41:58Z"),
+      timeBasis: "stated_event",
+    };
+    const labelScan: ShipmentObservationInput = {
+      ...event("label_created", "2026-12-10T16:01:00Z"),
+      time: { kind: "local", value: "2026-12-10T08:01", timezone: null },
+      timeBasis: "stated_event",
+    };
+    const undated: ShipmentObservationInput = {
+      ...event("unknown", "2026-12-10T00:00:00Z"),
+      time: { kind: "unknown" },
+    };
+    const timeline = reconcileShipmentTimeline([
+      { id: "undated", event: undated, superseded: false },
+      { id: "parcel-eta", event: parcelEstimate, superseded: false },
+      { id: "sms-eta", event: smsEstimate, superseded: false },
+      { id: "facility", event: facilityScan, superseded: false },
+      { id: "shop", event: shopTransit, superseded: false },
+      { id: "label", event: labelScan, superseded: false },
+    ]);
+    expect(timeline.map((item) => item.observationIds[0])).toEqual([
+      "label",
+      "shop",
+      "facility",
+      "sms-eta",
+      "parcel-eta",
+      "undated",
+    ]);
+  });
+
   it("retains repeated scans with unknown times as separate occurrences", () => {
     const scan: ShipmentObservationInput = {
       ...event("in_transit", "2026-06-03T09:00:00Z"),
