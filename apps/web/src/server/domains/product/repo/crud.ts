@@ -1860,6 +1860,10 @@ export function updateProduct<TOutput>(
     tx: DrizzleTransaction,
     row: typeof product.$inferSelect,
   ) => Promise<TOutput>,
+  options?: {
+    /** Skip per-row post-commit convergence sweeps during bulk maintenance batches. */
+    deferConvergence?: boolean;
+  },
 ): Promise<{ product: TOutput; detachedImageKeys: string[] }>;
 export async function updateProduct<TOutput>(
   db: Database,
@@ -1870,6 +1874,7 @@ export async function updateProduct<TOutput>(
     tx: DrizzleTransaction,
     row: typeof product.$inferSelect,
   ) => Promise<TOutput>,
+  options?: { deferConvergence?: boolean },
 ): Promise<{
   product: RawProductOutput | TOutput;
   detachedImageKeys: string[];
@@ -2153,7 +2158,10 @@ export async function updateProduct<TOutput>(
         data.size !== undefined ||
         data.color !== undefined ||
         data.fit !== undefined;
-      if (identifiersRequested || changedIdentityFields) {
+      if (
+        !options?.deferConvergence &&
+        (identifiersRequested || changedIdentityFields)
+      ) {
         const beforeIds = new Set(
           beforeExternalIds.map(
             ({ kind, source, externalId }) =>
@@ -2176,10 +2184,11 @@ export async function updateProduct<TOutput>(
       // Open photo proposals pre-bound to this Product stage only the fields
       // it lacks, so any identity or missing-only field change re-stages them.
       if (
-        identifiersRequested ||
-        changedIdentityFields ||
-        data.materialComposition !== undefined ||
-        data.categoryId !== undefined
+        !options?.deferConvergence &&
+        (identifiersRequested ||
+          changedIdentityFields ||
+          data.materialComposition !== undefined ||
+          data.categoryId !== undefined)
       )
         await convergeOpenPhotoProposalsForProductsAfterCommit(tx, [
           updated.id,

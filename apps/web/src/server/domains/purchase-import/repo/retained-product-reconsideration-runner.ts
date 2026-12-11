@@ -39,7 +39,10 @@ import {
   type ProvenIdentityFields,
   type ProvenProductMatch,
 } from "~/server/domains/product/repo/proven-identity";
-import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import {
+  acceptedOrderLinesBoundToSql,
+  acceptedOrderLinesForObservationsSql,
+} from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { orderScopeSubjectsOfObservationSql } from "~/server/domains/purchase-money/repo/order-observation-keys";
 import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/writer-decisions";
 import { expenseProductExpectedSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
@@ -114,13 +117,20 @@ const lineExpr = sql`line.extraction->'candidate'->'lines'->line."lineIndex"`;
  * member-held Expense Product. A member's own `unresolved` is never revisited.
  */
 function eligibleUnboundLinesSql(extra: SQL) {
-  const acceptedLines = acceptedOrderLinesForObservationsSql(sql`
-    observation."ledgerPartyId" IN (SELECT id FROM "LedgerParty" party
-      WHERE party.kind IN (${"member"}, ${"household"}) AND ${notDeleted("party")})
-  `);
+  const acceptedLines = acceptedOrderLinesBoundToSql(
+    (purchaseId) => sql`${purchaseId} IN (
+      SELECT e."purchaseId" FROM "Expense" e
+      WHERE e."purchaseId" IS NOT NULL
+        AND e."productId" IS NULL
+        AND ${notDeleted("e")}
+        AND ${expenseProductExpectedSql("e")}
+    )`,
+  );
   return sql`
     FROM ${acceptedLines} line
     JOIN "SourceOrderObservation" observation ON observation.id=line."sourceOrderId"
+      AND observation."ledgerPartyId" IN (SELECT id FROM "LedgerParty" party
+        WHERE party.kind IN (${"member"}, ${"household"}) AND ${notDeleted("party")})
     JOIN "Purchase" target ON target.id=line."purchaseId"
       AND target."vendorId"=observation."vendorId"
       AND ${notDeleted("target")}
