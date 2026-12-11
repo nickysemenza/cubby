@@ -381,6 +381,7 @@ export const renderFieldSchemaArtifacts = (
           bindings: [
             {
               name: `${prefix}FieldSchemas`,
+              exported: wantWrites,
               factory: "fieldSchemasOf",
               args: [tsReference("definition")],
             },

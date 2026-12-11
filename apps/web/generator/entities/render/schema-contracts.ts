@@ -6,7 +6,28 @@ import {
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 import { kernelEntitiesFor } from "./shared.ts";
 import { entityProjectionMaps, kernelActionsFor } from "./capabilities.ts";
-import { bulkFieldSpecsFor } from "./edit-validation.ts";
+
+const bulkFieldSpecsFor = (entity: CompiledEntity) => {
+  if (entity.bulkUpdateFields === null) return null;
+  if (!entity.contract?.update)
+    throw new EntityDeclarationError(
+      `${entity.key}.bulkUpdate requires an update contract.`,
+    );
+  return entity.bulkUpdateFields.map((key) => {
+    const field = entity.fieldModel.fields.find(
+      (candidate) => candidate.key === key,
+    );
+    return field?.collection || field?.reference?.multiple === true
+      ? {
+          key,
+          collection: {
+            key: field?.collection?.key ?? "value",
+            id: `${entity.key}${key}BulkCollection`,
+          },
+        }
+      : { key };
+  });
+};
 
 const GALLERY_WRITE_KEYS = new Set([
   "pendingImageIds",
@@ -23,7 +44,7 @@ const ordinaryGalleryWrite = (
   entity.fieldModel[operation].some((key) => GALLERY_WRITE_KEYS.has(key));
 
 /** Direct stored values supported by the existing ordinary writer. */
-export const ordinaryWriteFields = (
+const ordinaryWriteFields = (
   entity: CompiledEntity,
   operation: "create" | "update",
 ) => {
@@ -292,8 +313,58 @@ export const renderEntitySchemaArtifacts = (
     .filter((entity) => entity.inspector.list.tree !== null)
     .map(({ key }) => key);
 
+  const editableEntities = entities.filter(
+    (entity) => entity.fieldModel.intents !== null,
+  );
+  for (const entity of editableEntities) {
+    if (!entity.contract) {
+      throw new EntityDeclarationError(
+        `${entity.key} editing requires a contract.`,
+      );
+    }
+  }
+
   return [
     ...entitySchemaArtifacts,
+    {
+      relativePath:
+        "apps/web/src/entity/generated/entity-edit-validation-types.gen.ts",
+      source: tsModule({
+        imports: [
+          {
+            from: "@cubby/schemas/entity-collection",
+            typeOnly: true,
+            names: ["EditValidationOutputsMap"],
+          },
+          ...editableEntities.map(({ key }) => ({
+            from: `./entity-schema-bindings.${key}.gen`,
+            typeOnly: true,
+            names: [`${key}SchemaBindings`],
+          })),
+        ],
+        consts: [
+          {
+            name: "generatedEditableEntities",
+            value: editableEntities.map(({ key }) => key),
+          },
+          {
+            name: "generatedBulkEditEntities",
+            value: entities
+              .filter(
+                (entity) =>
+                  entity.shortcode !== null && entity.bulkUpdateFields !== null,
+              )
+              .map(({ key }) => key),
+          },
+        ],
+        types: [
+          {
+            name: "EntityEditValidationInputs",
+            target: `EditValidationOutputsMap<{ ${editableEntities.map(({ key }) => `readonly ${key}: typeof ${key}SchemaBindings`).join("; ")} }>`,
+          },
+        ],
+      }),
+    },
     {
       relativePath:
         "apps/web/src/server/generated/entity-write-bindings.gen.ts",

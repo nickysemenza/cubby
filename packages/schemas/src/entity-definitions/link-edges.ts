@@ -353,4 +353,4 @@ export const declaredLinkEdges = [
       },
     },
   }),
-];
+] as const;

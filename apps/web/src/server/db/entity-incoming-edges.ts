@@ -9,9 +9,9 @@ import {
 import { type AnyColumn, eq, type SQL } from "drizzle-orm";
 
 import { ENTITY_EDGE_OVERRIDES } from "~/server/generated/declared-edges.gen";
-import { ENTITY_EDGES } from "~/server/generated/entity-edges.gen";
 
 import type { EdgeScope, EntityEdge } from "./entity-edge-types";
+import { ENTITY_EDGES } from "./entity-edges";
 
 export interface IncomingEdge {
   /** The FK column, on the referencing table, that points at this entity's `id`. */

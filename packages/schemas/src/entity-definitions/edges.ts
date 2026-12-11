@@ -365,10 +365,14 @@ type LinkEndPoliciesInput = {
   merge?: EdgePolicyInput;
 };
 
-type LinkEdgeInput = {
-  linkKind: string;
-  from: EntityKey;
-  to: EntityKey;
+type LinkEdgeInput<
+  K extends string = string,
+  From extends EntityKey = EntityKey,
+  To extends EntityKey = EntityKey,
+> = {
+  linkKind: K;
+  from: From;
+  to: To;
   key?: string;
   cardinality?: EdgeCardinality;
   inverse?: EdgeInverseInput;
@@ -387,7 +391,13 @@ type LinkEdgeInput = {
 };
 
 /** Declares a generic `EntityLink` kind with mechanical defaults for key, inverse, storage and ownership. */
-export const linkEdge = (input: LinkEdgeInput): EdgeDefinition => {
+export const linkEdge = <
+  const K extends string,
+  const From extends EntityKey,
+  const To extends EntityKey,
+>(
+  input: LinkEdgeInput<K, From, To>,
+) => {
   const { linkKind, from, to, note } = input;
   const key = input.key ?? `EntityLink[${linkKind}]`;
   const inverseKey =

@@ -201,17 +201,17 @@ export type EditValidationOutputsMap<
     Record<
       string,
       Readonly<{
-        create: z.ZodType | null;
-        update: z.ZodType | null;
-        bulkUpdate: z.ZodType | null;
+        createInput: z.ZodType | null;
+        updateInput: z.ZodType | null;
+        bulkUpdateInput: z.ZodType | null;
       }>
     >
   >,
 > = {
   [E in keyof Map]: {
-    create: EditValidationOutput<Map[E]["create"]>;
-    update: EditValidationOutput<Map[E]["update"]>;
-    bulkUpdate: EditValidationOutput<Map[E]["bulkUpdate"]>;
+    create: EditValidationOutput<Map[E]["createInput"]>;
+    update: EditValidationOutput<Map[E]["updateInput"]>;
+    bulkUpdate: EditValidationOutput<Map[E]["bulkUpdateInput"]>;
   };
 };
 

@@ -14,6 +14,11 @@
         // declarations and contracts import, and the web app (contracts,
         // routes, list sources). Handwritten Swift is never read here.
         "{workspaceRoot}/apps/web/generator/**/*",
+        "!{workspaceRoot}/apps/web/generator/gen-content.ts",
+        "!{workspaceRoot}/apps/web/generator/playbooks.ts",
+        "!{workspaceRoot}/apps/web/generator/playbook-skills.ts",
+        "!{workspaceRoot}/apps/web/generator/agent-prompts.ts",
+        "!{workspaceRoot}/apps/web/generator/claude-plugin.ts",
         "!{workspaceRoot}/apps/web/generator/http-api/gen-apple.ts",
         "!{workspaceRoot}/apps/web/generator/http-api/swift-models.ts",
         "!{workspaceRoot}/apps/web/generator/http-api/swift-wire-match.ts",
@@ -24,11 +29,6 @@
         "{workspaceRoot}/apps/web/src/**/*",
         "!{workspaceRoot}/apps/web/src/**/*.test.{ts,tsx}",
         "!{workspaceRoot}/apps/web/src/**/*.spec.{ts,tsx}",
-        // Purchase-import prompt sources (apps/web/generator/agent-prompts.ts)
-        // and the playbooks with the Markdown they link to (playbooks.ts).
-        "{workspaceRoot}/.agents/skills/**/*.md",
-        "{workspaceRoot}/docs/**/*.md",
-        "{workspaceRoot}/README.md",
         // The R2 public origin generated into `SharedConstants.swift`.
         "{workspaceRoot}/apps/web/cloudflare.config.ts",
         "{workspaceRoot}/apps/web/tooling/workerd/cloudflare-public-config.ts",
@@ -42,15 +42,16 @@
         "{workspaceRoot}/pnpm-lock.yaml",
         { "runtime": "node --version" }
       ],
-      // The hand-written routes beside the generated ones are inputs too, so
-      // a cache hit restores them byte-for-byte.
       "outputs": [
         "{workspaceRoot}/apps/web/src/**/*.gen.{ts,json}",
         "!{workspaceRoot}/apps/web/src/lib/generated/apple-artifacts.gen.json",
-        "{workspaceRoot}/apps/web/src/routes/_authenticated/.gitignore",
-        "{workspaceRoot}/apps/web/src/routes/_authenticated/*.tsx",
+        "!{workspaceRoot}/apps/web/src/lib/generated/content-artifacts.gen.json",
+        "!{workspaceRoot}/apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
+        "!{workspaceRoot}/apps/web/src/server/generated/playbooks.gen.ts",
+        // Escape `(generated)` via wildcards: Nx parses literal `(...)` in
+        // output paths as a glob group and skips caching the directory.
+        "{workspaceRoot}/apps/web/src/routes/_authenticated/*generated*/*.tsx",
         "{workspaceRoot}/packages/schemas/src/generated",
-        "{workspaceRoot}/packages/schemas/src/entity-link-catalog.gen.ts",
         "{workspaceRoot}/packages/schemas/src/entity-definitions/definition-catalog.gen.ts",
         "{workspaceRoot}/packages/schemas/src/entity-definitions/image-association-storage.gen.ts",
         "{workspaceRoot}/packages/schemas/src/entity-definitions/child-edges.gen.ts",
@@ -62,6 +63,29 @@
         "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/WorkflowCommands.swift",
         "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyAPISupport/Generated",
         "{workspaceRoot}/docs/guide/how-values-are-determined.md"
+      ]
+    },
+    // Pure Node Markdown -> TS codegen for playbooks and agent prompts.
+    // Separated from `generate` so docs/README/skill edits never invalidate entity/Swift codegen.
+    "gen-content": {
+      "command": "node apps/web/generator/gen-content.ts",
+      "cache": true,
+      "inputs": [
+        "{workspaceRoot}/.agents/skills/**/*.md",
+        "{workspaceRoot}/docs/**/*.md",
+        "{workspaceRoot}/README.md",
+        "{workspaceRoot}/apps/web/generator/artifacts.ts",
+        "{workspaceRoot}/apps/web/generator/gen-content.ts",
+        "{workspaceRoot}/apps/web/generator/playbooks.ts",
+        "{workspaceRoot}/apps/web/generator/playbook-skills.ts",
+        "{workspaceRoot}/apps/web/generator/agent-prompts.ts",
+        { "runtime": "node --version" },
+        { "externalDependencies": [] }
+      ],
+      "outputs": [
+        "{workspaceRoot}/apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
+        "{workspaceRoot}/apps/web/src/server/generated/playbooks.gen.ts",
+        "{workspaceRoot}/apps/web/src/lib/generated/content-artifacts.gen.json"
       ]
     },
     // Pure JSON IR -> Swift codegen. Runs in native Node (no tsx/Zod/Drizzle)
@@ -95,7 +119,7 @@
     "types": {
       "command": "pnpm typecheck",
       "cache": true,
-      "dependsOn": ["wasm", "generate"],
+      "dependsOn": ["wasm", "generate", "gen-content"],
       "inputs": [
         "repo",
         {
@@ -130,7 +154,7 @@
       // so stale knip.json entries are removed when they stop matching.
       "command": "knip --no-gitignore --treat-config-hints-as-errors --cache && pnpm knip:production",
       // Knip loads vitest.config.ts, whose ensures defer to this graph.
-      "dependsOn": ["wasm", "generate"],
+      "dependsOn": ["wasm", "generate", "gen-content"],
       "cache": true,
       "inputs": ["repo"]
     },
@@ -146,7 +170,7 @@
       // and output restoration, so an outer replay can never bypass them.
       "command": "nx run-many -t test --exclude=cubby-checks --output-style=static-failures-only",
       "cache": false,
-      "dependsOn": ["wasm", "generate"]
+      "dependsOn": ["wasm", "generate", "gen-content"]
     },
     "wasm": {
       "command": "node scripts/ensure.ts wasm --build",

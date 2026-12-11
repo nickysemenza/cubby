@@ -112,25 +112,23 @@ describe("entity manifest", () => {
         continue;
       }
 
-      // Every entity has a `generated/entity-field-schemas.<entity>.gen.ts`
-      // exporting exactly one `generated*FieldSchemas` map, whose `.read` is
-      // keyed by readKey (external field name) — see `readFieldSchemas` in
-      // `entity-definitions/definition.ts`.
-      const genModuleNamespace: unknown = await import(
-        /* @vite-ignore */ `./generated/entity-field-schemas.${entity}.gen`
+      // Every entity has a `generated/entity-contracts.<entity>.gen.ts`
+      // exporting `<name>RawOut`, whose `.shape` is keyed by readKey.
+      const contractModuleNamespace: unknown = await import(
+        /* @vite-ignore */ `./generated/entity-contracts.${entity}.gen`
       );
-      const genModule = genModuleNamespace as Record<string, unknown>;
-      const [fieldSchemasExportName] = Object.keys(genModule).filter((key) =>
-        /^generated.*FieldSchemas$/.test(key),
+      const contractModule = contractModuleNamespace as Record<string, unknown>;
+      const [rawOutExportName] = Object.keys(contractModule).filter((key) =>
+        key.endsWith("RawOut"),
       );
       expect(
-        fieldSchemasExportName,
-        `entity "${entity}" -> no generated*FieldSchemas export found in entity-field-schemas.${entity}.gen.ts`,
+        rawOutExportName,
+        `entity "${entity}" -> no *RawOut export found in entity-contracts.${entity}.gen.ts`,
       ).toBeDefined();
-      const generatedFieldSchemas = genModule[fieldSchemasExportName!] as {
-        read: Record<string, z.ZodTypeAny>;
-      };
-      const titleSchema = generatedFieldSchemas.read[titleField];
+      const rawOut = contractModule[rawOutExportName!] as z.ZodObject<
+        Record<string, z.ZodTypeAny>
+      >;
+      const titleSchema = rawOut.shape[titleField];
       expect(
         titleSchema,
         `entity "${entity}" -> no read schema for titleField "${titleField}"`,

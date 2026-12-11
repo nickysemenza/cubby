@@ -101,13 +101,7 @@ export const kernelHttpActionsFor = (
   );
 };
 
-/** Entity key -> output schema export name, for the native contract stage's Swift aliases. */
-export const entityOutputsFor = (
-  entities: readonly CompiledEntity[],
-): ReadonlyMap<string, string | null> =>
-  new Map(
-    entities.map(({ key, contract }) => [key, contract?.output.export ?? null]),
-  );
+/** Kernel actions exposed over HTTP for each entity. */
 
 export const kernelActionsFor = (entity: CompiledEntity) => {
   const lifecycle = entity.lifecycle;

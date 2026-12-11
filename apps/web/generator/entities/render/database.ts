@@ -5,7 +5,6 @@ import {
   renderEntityTableDefinitionsArtifact,
   renderIdentityStorageTablesArtifact,
 } from "./tables.ts";
-import { renderEntityEdgesArtifact } from "./physical-edges.ts";
 import { lowerCamelCase } from "./routes.ts";
 
 export const renderEntityDatabaseArtifacts = (
@@ -35,7 +34,6 @@ export const renderEntityDatabaseArtifacts = (
     ),
   ].sort((left, right) => left.localeCompare(right));
   return [
-    renderEntityEdgesArtifact(entities),
     {
       relativePath:
         "apps/web/src/server/generated/entity-table-definitions.gen.ts",

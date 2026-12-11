@@ -1,8 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { tsModule } from "./artifacts.ts";
-import type { EntityArtifacts } from "./entities/declarations.ts";
+import { type EntityArtifacts, tsModule } from "./artifacts.ts";
 
 const sources = {
   extraction: ".agents/skills/purchase-import/references/extraction.md",

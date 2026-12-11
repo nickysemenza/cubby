@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -61,8 +61,26 @@ If the Cubby connector is not connected, ask the member to connect it
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-  for (const file of await renderClaudePlugin(root)) {
-    await mkdir(dirname(resolve(root, file.path)), { recursive: true });
-    await writeFile(resolve(root, file.path), file.content);
+  const check = process.argv.includes("--check");
+  const files = await renderClaudePlugin(root);
+  if (check) {
+    const drifted: string[] = [];
+    for (const file of files) {
+      const existing = await readFile(resolve(root, file.path), "utf8").catch(
+        () => null,
+      );
+      if (existing !== file.content) drifted.push(file.path);
+    }
+    if (drifted.length > 0) {
+      console.error(
+        `Committed Claude plugin drifted (${drifted.join(", ")}). Run pnpm --dir apps/web generate:claude-plugin`,
+      );
+      process.exitCode = 1;
+    }
+  } else {
+    for (const file of files) {
+      await mkdir(dirname(resolve(root, file.path)), { recursive: true });
+      await writeFile(resolve(root, file.path), file.content);
+    }
   }
 }

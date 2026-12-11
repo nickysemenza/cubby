@@ -1,5 +1,4 @@
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
-import { renderEntityEditValidationArtifacts } from "./edit-validation.ts";
 import { renderFieldSchemaArtifacts } from "./field-schemas.ts";
 import { renderFieldEnvelopeArtifacts } from "./field-envelopes.ts";
 import { renderEntityMetadataArtifacts } from "./metadata.ts";
@@ -18,11 +17,7 @@ import { renderImagePolicyArtifacts } from "./image-policy.ts";
 import { renderRelatedViewArtifacts } from "./related-views.ts";
 import { renderSchemaWrapperArtifacts } from "./schema-wrappers.ts";
 
-export {
-  kernelHttpActionsFor,
-  entityOutputsFor,
-  type KernelActions,
-} from "./capabilities.ts";
+export { kernelHttpActionsFor, type KernelActions } from "./capabilities.ts";
 
 /** One compiled declaration spine, projected by each artifact's owner. */
 export const renderEntityArtifacts = (
@@ -40,7 +35,6 @@ export const renderEntityArtifacts = (
   ...renderFieldEnvelopeArtifacts(entities),
   ...renderEntityReadArtifacts(entities),
   ...renderEntitySchemaArtifacts(entities),
-  ...renderEntityEditValidationArtifacts(entities),
   renderOptionGlyphs(entities),
   ...renderSwiftEntityCatalog(entities),
   ...renderStructuredValueSchemas(entities),

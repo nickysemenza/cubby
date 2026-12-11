@@ -18,16 +18,9 @@ import { NATIVE_CONTRACT_PATH } from "./native-ir.ts";
 import { checkHeroActionPlans } from "./native-plan-validation.ts";
 import { registerSchemaNames } from "./schema-names.ts";
 
-type EntityOutputs = ReadonlyMap<string, string | null>;
-
-/**
- * Emits the intermediate `native-contract.gen.json` IR plus entity-kernel
- * manifests from declarations. Swift source emission runs in `gen-apple.ts`.
- */
 export async function renderDirectNativeArtifacts(
   actions: KernelActions,
   operationIds: readonly string[],
-  _entityOutputs: EntityOutputs,
   entities: readonly CompiledEntity[],
 ): Promise<EntityArtifacts[]> {
   const named = await registerSchemaNames(
