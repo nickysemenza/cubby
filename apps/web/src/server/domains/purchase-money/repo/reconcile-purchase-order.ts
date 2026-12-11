@@ -2516,11 +2516,18 @@ async function loadOrderScopeDecisions(
     observation.sourceKind === "receipt_photo"
       ? latestAssignment.get(receiptPhotoTargetField(observation.id))
       : undefined;
+  const eventPurchaseChoice = latestAssignment.get("purchaseId");
+  const eventChoiceIsNewer =
+    eventPurchaseChoice !== undefined &&
+    receiptChoice !== undefined &&
+    rows.indexOf(eventPurchaseChoice) < rows.indexOf(receiptChoice);
   const hasExplicitReceiptTarget =
-    receiptChoice?.kind === "set" && typeof receiptChoice.value === "string";
+    !eventChoiceIsNewer &&
+    receiptChoice?.kind === "set" &&
+    typeof receiptChoice.value === "string";
   const purchaseChoice = hasExplicitReceiptTarget
     ? receiptChoice
-    : latestAssignment.get("purchaseId");
+    : eventPurchaseChoice;
   if (purchaseChoice?.kind === "none") {
     explicitPurchaseNone = true;
   } else if (
