@@ -34,6 +34,7 @@ import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { readPendingDerived } from "~/server/generic/derived/repo/read";
 import {
+  DRAIN_LAG_WARNING_MS,
   formatWait,
   SWEEP_WARNING_MS,
 } from "~/server/generic/derived/repo/recompute-thresholds";
@@ -550,14 +551,16 @@ export async function buildOperatorBaseline(
   }
   health = worseOperatorHealth(health, quality.health);
   if (quality.line) lines.push(quality.line);
-  // Captured writes not yet drained: these values on records of this kind may still be stale.
-  const slowDerived = pendingDerived.filter(
-    (pending) => pending.oldestAgeMs >= SWEEP_WARNING_MS,
-  );
+  // Values of this kind still waiting to recompute: a sweep pages every record,
+  // so it gets longer than a captured write, which drains in seconds.
+  const slow = (pending: (typeof pendingDerived)[number]) =>
+    pending.oldestAgeMs >=
+    (pending.sweep ? SWEEP_WARNING_MS : DRAIN_LAG_WARNING_MS);
+  const slowDerived = pendingDerived.filter(slow);
   if (slowDerived.length) {
     health = worseOperatorHealth(health, "warning");
     lines.push(
-      `${countLabel(slowDerived.length, "derived value")} waiting over ${formatWait(SWEEP_WARNING_MS)} to recompute`,
+      `${countLabel(slowDerived.length, "derived value")} slow to recompute`,
     );
   }
   if (!lines.length)
@@ -603,11 +606,12 @@ export async function buildOperatorBaseline(
         id: null,
         key: `derived:${pending.key}`,
         title: pending.key,
-        trailing: `waiting ${formatWait(pending.oldestAgeMs)}`,
-        state:
-          pending.oldestAgeMs >= SWEEP_WARNING_MS
-            ? { kind: "warning", label: "Slow" }
-            : { kind: "running", label: "Pending" },
+        trailing: pending.sweep
+          ? `full recompute of every ${entity} waiting ${formatWait(pending.oldestAgeMs)}`
+          : `recent writes draining, ${formatWait(pending.oldestAgeMs)}`,
+        state: slow(pending)
+          ? { kind: "warning", label: "Slow" }
+          : { kind: "running", label: "Pending" },
         badges: [],
       })),
     });

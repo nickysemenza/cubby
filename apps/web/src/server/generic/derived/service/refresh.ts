@@ -219,8 +219,10 @@ const targetSweepCursor = z
     afterId: z.uuid().nullable().default(null),
     /** The newest sweep marker pending when this sweep started. */
     upTo: z.number().int().nullable().default(null),
+    /** Records refreshed so far, for the chain's progress. */
+    processed: z.number().int().nonnegative().default(0),
   })
-  .catch({ afterId: null, upTo: null });
+  .catch({ afterId: null, upTo: null, processed: 0 });
 
 /**
  * One keyset page of a single declaration: the bounded fallback for a write
@@ -248,8 +250,9 @@ export async function sweepDerivedTargetPage(
   );
   if (ids.length) await refreshDeclaration(db, computes, declaration, ids);
   const last = ids.at(-1);
+  const processed = cursor.processed + ids.length;
   if (ids.length === size && last)
-    return { cursor: { afterId: last, upTo }, done: false };
+    return { cursor: { afterId: last, upTo, processed }, done: false };
   // A sweep publishes without capture, so the values that depend on this one
   // sweep after it; their markers land before this one settles, so they never
   // read fresh in between.

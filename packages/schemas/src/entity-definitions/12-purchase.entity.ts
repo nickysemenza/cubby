@@ -53,6 +53,43 @@ import {
   purchaseSpendingCategoryOrigin,
 } from "@cubby/schemas/purchase-fields";
 import { z } from "zod";
+
+/** A merged-away Purchase reaches its survivor too (quality binds the live owner). */
+const MERGED_PURCHASE = {
+  table: "Entity",
+  from: "id",
+  to: "mergedIntoId",
+  recursive: { maxDepth: 1 },
+};
+/** A mail-link Decision from one OrderMailEvent to the Purchase it supplies. */
+const LINKED_BY_EVENT = {
+  table: "Decision",
+  from: "value",
+  fromJsonKey: "eventId",
+  to: "value",
+  jsonKey: "purchaseId",
+  where: { channel: "assignment" },
+  prefix: { field: "link:" },
+};
+/** A mail-link Decision by its original OrderMail, which member links keep without an event. */
+const LINKED_BY_ORIGINAL = {
+  table: "Decision",
+  from: "value",
+  fromJsonKey: "originalId",
+  to: "value",
+  jsonKey: "purchaseId",
+  where: { channel: "assignment" },
+  prefix: { field: "link:", subject: "email:" },
+};
+/** A reimport Decision rebinds an accepted observation to another Purchase. */
+const REIMPORTED_PURCHASE = {
+  table: "Decision",
+  from: "value",
+  fromJsonKey: "observationId",
+  to: "value",
+  jsonKey: "purchaseId",
+  where: { channel: "assignment", field: "reimport-purchase", kind: "set" },
+};
 import { TRADE_SUGGEST_RULE, tradeSchema } from "@cubby/schemas/task-fields";
 export const { definition, readSchemas } = defineEntityModel({
   key: "purchase",
@@ -2191,6 +2228,21 @@ export const { definition, readSchemas } = defineEntityModel({
     dataQuality: {
       // Rows the stored evaluator reads beyond its own row (ADR 0021).
       inputs: [
+        // Mail-link Decisions name their original; its holder is whichever
+        // Email carries it now, so a repointed Email reaches both originals'
+        // links (the trigger records the prior orderMailId).
+        {
+          table: "Email",
+          match: { orderMailId: "id" },
+          columns: ["orderMailId", "ledgerPartyId", "deletedAt"],
+          path: [LINKED_BY_ORIGINAL, MERGED_PURCHASE],
+        },
+        {
+          table: "OrderMail",
+          match: { id: "id" },
+          columns: ["ledgerPartyId"],
+          path: [LINKED_BY_ORIGINAL, MERGED_PURCHASE],
+        },
         {
           table: "Email",
           match: { id: "id" },
@@ -2198,14 +2250,8 @@ export const { definition, readSchemas } = defineEntityModel({
           path: [
             { table: "Email", from: "id", to: "orderMailId" },
             { table: "OrderMailEvent", from: "orderMailId", to: "id" },
-            {
-              table: "Decision",
-              from: "value",
-              fromJsonKey: "eventId",
-              to: "value",
-              jsonKey: "purchaseId",
-              where: { channel: "assignment" },
-            },
+            LINKED_BY_EVENT,
+            MERGED_PURCHASE,
           ],
         },
         {
@@ -2213,43 +2259,22 @@ export const { definition, readSchemas } = defineEntityModel({
           match: { id: "id" },
           path: [
             { table: "OrderMailEvent", from: "orderMailId", to: "id" },
-            {
-              table: "Decision",
-              from: "value",
-              fromJsonKey: "eventId",
-              to: "value",
-              jsonKey: "purchaseId",
-              where: { channel: "assignment" },
-            },
+            LINKED_BY_EVENT,
+            MERGED_PURCHASE,
           ],
         },
         {
           table: "OrderMailEvent",
           match: { id: "id" },
-          path: [
-            {
-              table: "Decision",
-              from: "value",
-              fromJsonKey: "eventId",
-              to: "value",
-              jsonKey: "purchaseId",
-              where: { channel: "assignment" },
-            },
-          ],
+          path: [LINKED_BY_EVENT, MERGED_PURCHASE],
         },
         {
           table: "OrderMailAttachment",
           match: { orderMailId: "id" },
           path: [
             { table: "OrderMailEvent", from: "orderMailId", to: "id" },
-            {
-              table: "Decision",
-              from: "value",
-              fromJsonKey: "eventId",
-              to: "value",
-              jsonKey: "purchaseId",
-              where: { channel: "assignment" },
-            },
+            LINKED_BY_EVENT,
+            MERGED_PURCHASE,
           ],
         },
         {
@@ -2278,7 +2303,7 @@ export const { definition, readSchemas } = defineEntityModel({
           match: { value: "id" },
           json: { key: "purchaseId" },
           where: { channel: "assignment" },
-          path: [{ table: "Purchase", from: "id", to: "id" }],
+          path: [{ table: "Purchase", from: "id", to: "id" }, MERGED_PURCHASE],
         },
 
         {
@@ -2433,86 +2458,53 @@ export const { definition, readSchemas } = defineEntityModel({
             { table: "Expense", from: "productId", to: "purchaseId" },
           ],
         },
+        // Accepted import evidence binds an Email to its Purchase through the
+        // observation (or a reimport Decision naming it), and quality reads the
+        // Email's ledger party only on that row: never every order of the party.
         {
           table: "Email",
-          match: { ledgerPartyId: "id" },
-          path: [
-            { table: "ImportSourceClaim", from: "ledgerPartyId", to: "id" },
-            {
-              table: "ImportSourceOrder",
-              from: "sourceClaimId",
-              to: "purchaseId",
-            },
+          match: { id: "id" },
+          columns: ["ledgerPartyId", "deletedAt"],
+          paths: [
+            [
+              {
+                table: "SourceOrderObservation",
+                from: "emailId",
+                to: "purchaseId",
+              },
+              MERGED_PURCHASE,
+            ],
+            [
+              { table: "SourceOrderObservation", from: "emailId", to: "id" },
+              REIMPORTED_PURCHASE,
+              MERGED_PURCHASE,
+            ],
           ],
         },
         {
-          table: "ImportSourceClaim",
-          match: { ledgerPartyId: "id" },
-          path: [
-            { table: "ImportSourceClaim", from: "ledgerPartyId", to: "id" },
-            {
-              table: "ImportSourceOrder",
-              from: "sourceClaimId",
-              to: "purchaseId",
-            },
-          ],
+          table: "SourceOrderObservation",
+          match: { purchaseId: "id" },
+          path: [MERGED_PURCHASE],
         },
         {
-          table: "OrderMail",
-          match: { ledgerPartyId: "id" },
-          path: [
-            { table: "ImportSourceClaim", from: "ledgerPartyId", to: "id" },
-            {
-              table: "ImportSourceOrder",
-              from: "sourceClaimId",
-              to: "purchaseId",
-            },
-          ],
+          table: "SourceOrderObservation",
+          match: { id: "id" },
+          path: [REIMPORTED_PURCHASE, MERGED_PURCHASE],
         },
+        // Member admission reads a party's kind and shortcode through accounts
+        // and allocation JSON keyed by shortcode, which no path can invert; the
+        // household has a handful of parties, so such a change sweeps.
         {
           table: "LedgerParty",
           match: { id: "id" },
-          path: [
-            { table: "ImportSourceClaim", from: "ledgerPartyId", to: "id" },
-            {
-              table: "ImportSourceOrder",
-              from: "sourceClaimId",
-              to: "purchaseId",
-            },
-          ],
+          columns: ["kind", "shortcode", "deletedAt"],
+          targetWhere: { deletedAt: null },
         },
         {
           table: "LedgerParty",
           match: { id: "id" },
           path: [{ table: "Purchase", from: "purchaserOverrideId", to: "id" }],
         },
-        {
-          table: "OrderMailEvent",
-          match: { orderMailId: "id" },
-          path: [
-            { table: "Email", from: "orderMailId", to: "ledgerPartyId" },
-            { table: "ImportSourceClaim", from: "ledgerPartyId", to: "id" },
-            {
-              table: "ImportSourceOrder",
-              from: "sourceClaimId",
-              to: "purchaseId",
-            },
-          ],
-        },
-        {
-          table: "OrderMailAttachment",
-          match: { orderMailId: "id" },
-          path: [
-            { table: "Email", from: "orderMailId", to: "ledgerPartyId" },
-            { table: "ImportSourceClaim", from: "ledgerPartyId", to: "id" },
-            {
-              table: "ImportSourceOrder",
-              from: "sourceClaimId",
-              to: "purchaseId",
-            },
-          ],
-        },
-
         { table: "Expense", match: { purchaseId: "id" } },
         { table: "Vendor", match: { id: "vendorId" } },
         {

@@ -70,6 +70,13 @@ const equalities = (alias: string, where: Record<string, string> = {}) =>
       sql`${sql.identifier(alias)}.${sql.identifier(column)}::text = ${value}`,
   );
 
+/** `column LIKE 'prefix%'`, the shape a partial index predicate on the prefix proves. */
+const prefixes = (alias: string, prefix: Record<string, string> = {}) =>
+  Object.entries(prefix).map(
+    ([column, value]) =>
+      sql`${sql.identifier(alias)}.${sql.identifier(column)} LIKE ${`${value.replace(/[\\%_]/g, "\\$&")}%`}`,
+  );
+
 const and = (conditions: SQL[]) =>
   conditions.length ? sql` AND ${sql.join(conditions, sql` AND `)}` : sql``;
 
@@ -110,7 +117,7 @@ async function hop(
   const reached = distinctValues(
     db,
     sql`SELECT DISTINCT ${to} AS value FROM ${sql.identifier(step.table)} hop
-      WHERE ${from}${and(equalities("hop", step.where))}`,
+      WHERE ${from}${and([...equalities("hop", step.where), ...prefixes("hop", step.prefix)])}`,
   );
   return step.jsonKey ? jsonUuids(reached) : reached;
 }

@@ -746,7 +746,15 @@ function DerivedRecompute({
                 header: "Chain",
                 cell: (row) =>
                   row.chain ? (
-                    `page ${formatCount(row.chain.pages)} · ${waited(row.chain.runningMs)}`
+                    [
+                      `page ${formatCount(row.chain.pages)}`,
+                      row.chain.processed === null
+                        ? null
+                        : `${formatCount(row.chain.processed)} records`,
+                      waited(row.chain.runningMs),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
                   ) : (
                     <Badge variant="warning">Not running</Badge>
                   ),
