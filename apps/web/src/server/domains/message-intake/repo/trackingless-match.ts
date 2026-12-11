@@ -13,6 +13,7 @@ import {
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { purchase, shipment, vendor } from "~/server/db/schema";
 import { carrierFamilyName } from "~/server/domains/shipment/repo/carrier-recognition";
 
@@ -106,7 +107,13 @@ export async function trackinglessShipmentCandidates(
           input.orderId ? eq(shipment.orderId, input.orderId) : undefined,
           input.orderId ? eq(purchase.orderId, input.orderId) : undefined,
           printed
-            ? sellerNamed(seller.name, seller.aliases, printed)
+            ? input.orderId
+              ? and(
+                  sellerNamed(seller.name, seller.aliases, printed),
+                  isNull(shipment.orderId),
+                  isNull(purchase.orderId),
+                )
+              : sellerNamed(seller.name, seller.aliases, printed)
             : undefined,
         ),
       ),
@@ -158,11 +165,28 @@ export async function trackinglessPurchaseCandidates(
         or(
           input.orderId ? eq(purchase.orderId, input.orderId) : undefined,
           printed
-            ? sellerNamed(seller.name, seller.aliases, printed)
+            ? input.orderId
+              ? and(
+                  sellerNamed(seller.name, seller.aliases, printed),
+                  isNull(purchase.orderId),
+                )
+              : sellerNamed(seller.name, seller.aliases, printed)
             : undefined,
         ),
       ),
     )
     .limit(20);
   return [...new Set(rows.map((row) => row.shortcode))];
+}
+
+/**
+ * Serializes trackingless candidate selection with Shipment writes under the
+ * money lock so concurrent texts for the same Purchase cannot each mint a
+ * Shipment.
+ */
+export function withTrackinglessShipmentLock<T>(
+  db: Database,
+  fn: (tx: Database) => Promise<T>,
+): Promise<T> {
+  return withMoneyLock(db, fn);
 }

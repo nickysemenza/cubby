@@ -10,6 +10,7 @@ import type { SmsShipmentParse } from "~/server/domains/message-intake/repo/sms-
 import {
   trackinglessPurchaseCandidates,
   trackinglessShipmentCandidates,
+  withTrackinglessShipmentLock,
 } from "~/server/domains/message-intake/repo/trackingless-match";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -106,58 +107,101 @@ export async function recordSmsShipment(
   deps: ShipmentHandlerDeps = {},
   now = new Date(),
 ): Promise<HandlerOutcome> {
-  let shipmentId: string | null = null;
-  let purchaseId: string | null = null;
-  if (!parse.trackingNumber) {
-    const notice = {
-      carrierName: parse.carrierName,
-      vendorName: parse.vendorName,
-      orderId: parse.orderId,
-    };
-    const asOf = new Date(source.receivedAt);
-    const candidates = await trackinglessShipmentCandidates(db, notice, asOf);
-    if (candidates.length > 1)
-      return {
-        status: "unmatched",
-        candidates: candidates.map((id) => ({ entity: "shipment", id })),
-        summary: `${candidates.length} active Shipments match ${describe(parse)}; not guessing.`,
-      };
-    shipmentId = candidates[0] ?? null;
-    if (!shipmentId) {
-      const purchases = await trackinglessPurchaseCandidates(db, notice, asOf);
-      if (purchases.length !== 1)
-        return {
-          status: "unmatched",
-          candidates: purchases.map((id) => ({ entity: "purchase", id })),
-          summary:
-            purchases.length === 0
-              ? `No active Shipment or recent Purchase matches ${describe(parse)}.`
-              : `${purchases.length} recent Purchases match ${describe(parse)}; not guessing.`,
-        };
-      purchaseId = purchases[0]!;
-    }
-  }
   // SAFETY: the receipt row stores the authenticated member's user id, written by imports.ingestMessage.
   const actor = buildActorContext(source.userId as UserId, "system");
   let result: Awaited<ReturnType<typeof recordShipmentEvidence>>;
-  try {
-    result = await recordShipmentEvidence(
-      db,
-      smsShipmentEvidence(
-        source,
-        parse,
-        shipmentId,
-        now.toISOString(),
-        purchaseId,
-      ),
-      actor,
-    );
-  } catch (error) {
-    return {
-      status: "failed",
-      error: getErrorMessage(error).slice(0, 1000),
-      summary: `Shipment evidence for ${describe(parse)} was refused.`,
-    };
+  if (!parse.trackingNumber) {
+    try {
+      // Serialize trackingless candidate selection with Shipment writes under
+      // the money lock so concurrent texts for the same Purchase cannot each
+      // mint a Shipment.
+      const matched = await withTrackinglessShipmentLock(db, async (tdb) => {
+        const notice = {
+          carrierName: parse.carrierName,
+          vendorName: parse.vendorName,
+          orderId: parse.orderId,
+        };
+        const asOf = new Date(source.receivedAt);
+        const candidates = await trackinglessShipmentCandidates(
+          tdb,
+          notice,
+          asOf,
+        );
+        if (candidates.length > 1)
+          return {
+            kind: "unmatched" as const,
+            outcome: {
+              status: "unmatched" as const,
+              candidates: candidates.map((id) => ({
+                entity: "shipment" as const,
+                id,
+              })),
+              summary: `${candidates.length} active Shipments match ${describe(parse)}; not guessing.`,
+            },
+          };
+        const shipmentId = candidates[0] ?? null;
+        let purchaseId: string | null = null;
+        if (!shipmentId) {
+          const purchases = await trackinglessPurchaseCandidates(
+            tdb,
+            notice,
+            asOf,
+          );
+          if (purchases.length !== 1)
+            return {
+              kind: "unmatched" as const,
+              outcome: {
+                status: "unmatched" as const,
+                candidates: purchases.map((id) => ({
+                  entity: "purchase" as const,
+                  id,
+                })),
+                summary:
+                  purchases.length === 0
+                    ? `No active Shipment or recent Purchase matches ${describe(parse)}.`
+                    : `${purchases.length} recent Purchases match ${describe(parse)}; not guessing.`,
+              },
+            };
+          purchaseId = purchases[0]!;
+        }
+        return {
+          kind: "recorded" as const,
+          result: await recordShipmentEvidence(
+            tdb,
+            smsShipmentEvidence(
+              source,
+              parse,
+              shipmentId,
+              now.toISOString(),
+              purchaseId,
+            ),
+            actor,
+          ),
+        };
+      });
+      if (matched.kind === "unmatched") return matched.outcome;
+      result = matched.result;
+    } catch (error) {
+      return {
+        status: "failed",
+        error: getErrorMessage(error).slice(0, 1000),
+        summary: `Shipment evidence for ${describe(parse)} was refused.`,
+      };
+    }
+  } else {
+    try {
+      result = await recordShipmentEvidence(
+        db,
+        smsShipmentEvidence(source, parse, null, now.toISOString(), null),
+        actor,
+      );
+    } catch (error) {
+      return {
+        status: "failed",
+        error: getErrorMessage(error).slice(0, 1000),
+        summary: `Shipment evidence for ${describe(parse)} was refused.`,
+      };
+    }
   }
   if (!result.shipmentIds.length)
     return {

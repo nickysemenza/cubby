@@ -64,6 +64,19 @@ describe("message intake safety filter", () => {
     ).toEqual({ kind: "shipment" });
   });
 
+  it("keeps delivery texts with a tracking number even when they match untrackable patterns", () => {
+    expect(
+      classifyMessage(
+        "UPS: Your package 1Z999AA10123456784 from Thrive Grocery Co was delivered.",
+      ),
+    ).toEqual({ kind: "shipment" });
+    expect(
+      classifyMessage(
+        "Your Amazon order has been delivered. Tracking 1Z999AA10123456784.",
+      ),
+    ).toEqual({ kind: "shipment" });
+  });
+
   it("publishes compilable rules for the phone", () => {
     const rules = messageIntakeRules();
     expect(rules.automatedSenderMaxLength).toBe(8);
