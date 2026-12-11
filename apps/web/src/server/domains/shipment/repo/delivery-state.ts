@@ -244,6 +244,25 @@ export const shipmentObservationEtaDaySql = sql`(array_agg(e.day ORDER BY e."las
 
 export const shipmentObservationEtaCandidatesSql = sql`coalesce(jsonb_agg(jsonb_build_object('day', e.day::text, 'rawStatus', e."rawStatus", 'timeKind', e."timeKind", 'timeValue', e."timeValue") ORDER BY e."lastSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL), '[]'::jsonb)`;
 
+/**
+ * Same-day event precedence when one carrier poll records multiple scans on the
+ * same day (e.g. "Processing at Facility" + "Loaded on Delivery Vehicle" at the
+ * same `lastSeenAt`): higher progression wins over UUID order.
+ */
+export const shipmentEventKindPrecedenceSql = (kindSql: SQL): SQL => sql`
+  CASE ${kindSql}
+    WHEN ${shipmentEventKind.enum.delivered} THEN 8
+    WHEN ${shipmentEventKind.enum.out_for_delivery} THEN 7
+    WHEN ${shipmentEventKind.enum.exception} THEN 6
+    WHEN ${shipmentEventKind.enum.delayed} THEN 5
+    WHEN ${shipmentEventKind.enum.delivery_attempt} THEN 4
+    WHEN ${shipmentEventKind.enum.in_transit} THEN 3
+    WHEN ${shipmentEventKind.enum.carrier_possession} THEN 2
+    WHEN ${shipmentEventKind.enum.vendor_shipped} THEN 1
+    WHEN ${shipmentEventKind.enum.label_created} THEN 0
+    ELSE -1
+  END`;
+
 export type CalendarShipmentDateRow = {
   id: string;
   shortcode: string;
@@ -280,18 +299,7 @@ export async function loadCalendarShipmentDates(
     FROM "Shipment"
     CROSS JOIN LATERAL (
       SELECT (array_agg(e.kind ORDER BY e.day DESC NULLS LAST,
-        CASE e.kind
-          WHEN ${shipmentEventKind.enum.delivered} THEN 8
-          WHEN ${shipmentEventKind.enum.out_for_delivery} THEN 7
-          WHEN ${shipmentEventKind.enum.exception} THEN 6
-          WHEN ${shipmentEventKind.enum.delayed} THEN 5
-          WHEN ${shipmentEventKind.enum.delivery_attempt} THEN 4
-          WHEN ${shipmentEventKind.enum.in_transit} THEN 3
-          WHEN ${shipmentEventKind.enum.carrier_possession} THEN 2
-          WHEN ${shipmentEventKind.enum.vendor_shipped} THEN 1
-          WHEN ${shipmentEventKind.enum.label_created} THEN 0
-          ELSE -1
-        END DESC,
+        ${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,
         e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
         max(e.day) FILTER (WHERE NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveredDay",
@@ -372,18 +380,7 @@ export async function loadShipmentDeliveryStates(
     FROM "Shipment" s
     CROSS JOIN LATERAL (
       SELECT (array_agg(e.kind ORDER BY e.day DESC NULLS LAST,
-        CASE e.kind
-          WHEN ${shipmentEventKind.enum.delivered} THEN 8
-          WHEN ${shipmentEventKind.enum.out_for_delivery} THEN 7
-          WHEN ${shipmentEventKind.enum.exception} THEN 6
-          WHEN ${shipmentEventKind.enum.delayed} THEN 5
-          WHEN ${shipmentEventKind.enum.delivery_attempt} THEN 4
-          WHEN ${shipmentEventKind.enum.in_transit} THEN 3
-          WHEN ${shipmentEventKind.enum.carrier_possession} THEN 2
-          WHEN ${shipmentEventKind.enum.vendor_shipped} THEN 1
-          WHEN ${shipmentEventKind.enum.label_created} THEN 0
-          ELSE -1
-        END DESC,
+        ${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,
         e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
         ${shipmentObservationEtaDaySql} AS "etaDay",
