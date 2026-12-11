@@ -551,18 +551,22 @@ export async function mergeFinancialTransactionsCore(
           );
         } else if (plan.kind === "fold_purchases") {
           const { survivingPurchase, foldedPurchase } = plan;
-          // When neither Purchase is itemized, retire a matching replaceable
-          // bank lump on the folded Purchase so folding doesn't double-count
-          // lump spend; itemized survivors already run this inside mergePurchases.
-          if (!survivingPurchase.itemized) {
-            await retireMatchingBankLumpBeforeFold(
-              tx,
-              survivingPurchase.id,
-              foldedPurchase.id,
-              actor,
-              { allowUnitemizedSurvivor: true },
-            );
-          }
+          // A replaceable bank lump on the folded Purchase that holds just this
+          // charge (or the survivor's whole total) is money the survivor
+          // already counts through the twin: retire it before folding.
+          const foldedChargeMinor = [...keeperAllocs, ...loserAllocs]
+            .filter((a) => a.purchaseId === foldedPurchase.id)
+            .reduce((sum, a) => sum + a.amountMinor, 0n);
+          await retireMatchingBankLumpBeforeFold(
+            tx,
+            survivingPurchase.id,
+            foldedPurchase.id,
+            actor,
+            {
+              allowUnitemizedSurvivor: true,
+              matchTotalMinor: foldedChargeMinor,
+            },
+          );
 
           await mergePurchases(
             tx,
