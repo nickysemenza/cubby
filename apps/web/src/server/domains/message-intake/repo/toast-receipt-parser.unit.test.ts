@@ -5,6 +5,7 @@ import {
   mealKindFor,
   mealTypeFor,
   parseToastReceiptMarkdown,
+  toastPurchaseLines,
   verifyCentConservation,
 } from "./toast-receipt-parser";
 
@@ -87,6 +88,50 @@ describe("Toast receipt parser", () => {
       RECEIPT.replace("| Total | $37.26 |", "| Total | $38.26 |"),
     );
     expect(verifyCentConservation(parsed!)).toMatchObject({ ok: false });
+  });
+
+  it("books only the member's share of a split check, plus their slip tip", () => {
+    const receipt = parseToastReceiptMarkdown(`
+# Synthetic Pasta Bar
+Check #12
+7/18/2026 6:46 PM
+| Synthetic Ravioli | $28.00 |
+| Synthetic Spritz | $13.00 |
+| Synthetic Mandate (6.50%) | $2.67 |
+| Subtotal | $43.67 |
+| Tax | $3.77 |
+| Total | $47.44 |
+| Amount | $23.72 |
+| + Tip: | $5.00 |
+| = Total: | $28.72 |
+`)!;
+    expect(receipt.tip).toBeNull();
+    expect(receipt.cardSlip).toEqual({ amount: 23.72, tip: 5, total: 28.72 });
+    expect(verifyCentConservation(receipt)).toEqual({
+      ok: true,
+      totalCents: 2872,
+    });
+    const lines = toastPurchaseLines(receipt);
+    expect(lines.at(-1)).toEqual({ title: "Tip", amount: 5, lineKind: "tip" });
+    expect(
+      Math.round(lines.reduce((total, line) => total + line.amount * 100, 0)),
+    ).toBe(2872);
+    expect(lines[0]).toMatchObject({
+      title: "Synthetic Ravioli (share)",
+      amount: 14,
+    });
+  });
+
+  it("refuses a card slip that does not add up", () => {
+    const receipt = parseToastReceiptMarkdown(`
+# Synthetic Pasta Bar
+| Synthetic Ravioli | $28.00 |
+| Total | $28.00 |
+| Amount | $28.00 |
+| + Tip: | $5.00 |
+| = Total: | $34.00 |
+`)!;
+    expect(verifyCentConservation(receipt).ok).toBe(false);
   });
 
   it("returns null for a page without a total", () => {

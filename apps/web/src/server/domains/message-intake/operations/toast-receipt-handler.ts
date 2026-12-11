@@ -5,10 +5,7 @@ import {
   type LedgerPartyId,
   type UserId,
 } from "@cubby/schemas/identifiers";
-import type {
-  MessageIntakeEntityRef,
-  ToastReceiptExtraction,
-} from "@cubby/schemas/message-intake";
+import type { MessageIntakeEntityRef } from "@cubby/schemas/message-intake";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { getErrorMessage } from "@cubby/shared";
 
@@ -23,6 +20,7 @@ import {
   mealKindFor,
   mealTypeFor,
   parseToastReceiptMarkdown,
+  toastPurchaseLines,
   verifyCentConservation,
 } from "~/server/domains/message-intake/repo/toast-receipt-parser";
 import {
@@ -52,35 +50,6 @@ export type ToastReceiptDeps = {
 export type ToastReceiptOutcome = HandlerOutcome & {
   parserStage: "receipt_fetch" | "llm";
 };
-
-/** Every printed money line as a Purchase line: dishes are services, discounts negative. */
-function receiptPurchaseLines(receipt: ToastReceiptExtraction) {
-  return [
-    ...receipt.lines.map((line) => ({
-      title: line.title,
-      amount: line.amount,
-      lineKind: "principal" as const,
-      costType: "services" as const,
-      ...(line.quantity ? { quantity: line.quantity } : {}),
-    })),
-    ...(receipt.tax
-      ? [{ title: "Tax", amount: receipt.tax, lineKind: "tax" as const }]
-      : []),
-    ...(receipt.tip
-      ? [{ title: "Tip", amount: receipt.tip, lineKind: "tip" as const }]
-      : []),
-    ...receipt.fees.map((fee) => ({
-      title: fee.title,
-      amount: fee.amount,
-      lineKind: "fee" as const,
-    })),
-    ...receipt.discounts.map((discount) => ({
-      title: discount.title,
-      amount: -Math.abs(discount.amount),
-      lineKind: "discount" as const,
-    })),
-  ];
-}
 
 /**
  * Fetch a Toast receipt a text linked, book it as a Purchase and log the Meal.
@@ -233,15 +202,25 @@ export async function importToastReceipt(
           orderedAt,
           merchant: receipt.restaurantName,
           currency: "USD",
-          printedGrandTotal: receipt.grandTotal,
-          lines: receiptPurchaseLines(receipt),
-          payments: receipt.payments.map((payment) => ({
-            amount: payment.amount,
-            tender: payment.cardLastFour ? "card" : "unknown",
-            ...(payment.cardLastFour
-              ? { cardLastFour: payment.cardLastFour }
-              : {}),
-          })),
+          printedGrandTotal: conserved.totalCents / 100,
+          lines: toastPurchaseLines(receipt),
+          payments: receipt.cardSlip
+            ? [
+                {
+                  amount: receipt.cardSlip.total,
+                  tender: "card",
+                  ...(receipt.payments[0]?.cardLastFour
+                    ? { cardLastFour: receipt.payments[0].cardLastFour }
+                    : {}),
+                },
+              ]
+            : receipt.payments.map((payment) => ({
+                amount: payment.amount,
+                tender: payment.cardLastFour ? "card" : "unknown",
+                ...(payment.cardLastFour
+                  ? { cardLastFour: payment.cardLastFour }
+                  : {}),
+              })),
         },
       ],
     }),

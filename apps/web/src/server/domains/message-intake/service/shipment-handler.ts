@@ -7,7 +7,10 @@ import { getErrorMessage } from "@cubby/shared";
 
 import type { Database } from "~/server/db";
 import type { SmsShipmentParse } from "~/server/domains/message-intake/repo/sms-shipment-parser";
-import { trackinglessShipmentCandidates } from "~/server/domains/message-intake/repo/trackingless-match";
+import {
+  trackinglessPurchaseCandidates,
+  trackinglessShipmentCandidates,
+} from "~/server/domains/message-intake/repo/trackingless-match";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
@@ -38,13 +41,19 @@ export type ShipmentHandlerDeps = {
   enqueue?: typeof enqueueBackgroundJob;
 };
 
-/** Evidence packet for one parsed text; `shipmentId` stands in for a missing tracking number. */
+/**
+ * Evidence packet for one parsed text. A missing tracking number is stood in
+ * for by the matched `shipmentId`, or by the one `purchaseId` the text
+ * announces, which keys a new trackingless Shipment on that Purchase.
+ */
 export function smsShipmentEvidence(
   source: MessageSource,
   parse: SmsShipmentParse,
   shipmentId: string | null,
   capturedAt: string,
+  purchaseId: string | null = null,
 ): RecordShipmentEvidenceInput {
+  const onPurchase = !shipmentId && !parse.trackingNumber && purchaseId;
   return {
     source: {
       kind: "sms_message",
@@ -54,14 +63,16 @@ export function smsShipmentEvidence(
       capturedAt,
       content: source.content,
     },
-    purchaseId: null,
+    purchaseId: onPurchase ? parseShortcodeFor("purchase", purchaseId) : null,
     shipments: [
       {
         shipmentId: shipmentId
           ? parseShortcodeFor("shipment", shipmentId)
           : null,
-        sourceShipmentKey: null,
-        distinctPackageEvidence: null,
+        sourceShipmentKey: onPurchase ? `sms:purchase:${purchaseId}` : null,
+        distinctPackageEvidence: onPurchase
+          ? (parse.observations[0]?.rawStatus ?? source.content).slice(0, 2000)
+          : null,
         carrierId: null,
         carrierName: parse.carrierName,
         trackingNumber: parse.trackingNumber,
@@ -81,9 +92,10 @@ export function smsShipmentEvidence(
 
 /**
  * Record a parsed carrier text as `sms_message` Shipment evidence. A text
- * without a tracking number lands only on the one active Shipment it
- * matches; none or several leave it `unmatched` with the candidates, and no
- * trackingless Shipment is ever created from a text. The write runs as the
+ * without a tracking number lands on the one active Shipment it matches;
+ * with none, on a new trackingless Shipment under the one recent Purchase it
+ * announces that has no Shipment yet. Several candidates, or none at all,
+ * leave it `unmatched` with the candidates. The write runs as the
  * member's system actor with no Run, so interactive-capture checks accept it.
  * Push and Live Activity updates come from the Shipment writer itself.
  */
@@ -95,26 +107,35 @@ export async function recordSmsShipment(
   now = new Date(),
 ): Promise<HandlerOutcome> {
   let shipmentId: string | null = null;
+  let purchaseId: string | null = null;
   if (!parse.trackingNumber) {
-    const candidates = await trackinglessShipmentCandidates(
-      db,
-      {
-        carrierName: parse.carrierName,
-        vendorName: parse.vendorName,
-        orderId: parse.orderId,
-      },
-      new Date(source.receivedAt),
-    );
-    if (candidates.length !== 1)
+    const notice = {
+      carrierName: parse.carrierName,
+      vendorName: parse.vendorName,
+      orderId: parse.orderId,
+    };
+    const asOf = new Date(source.receivedAt);
+    const candidates = await trackinglessShipmentCandidates(db, notice, asOf);
+    if (candidates.length > 1)
       return {
         status: "unmatched",
         candidates: candidates.map((id) => ({ entity: "shipment", id })),
-        summary:
-          candidates.length === 0
-            ? `No active Shipment matches ${describe(parse)}.`
-            : `${candidates.length} active Shipments match ${describe(parse)}; not guessing.`,
+        summary: `${candidates.length} active Shipments match ${describe(parse)}; not guessing.`,
       };
-    shipmentId = candidates[0]!;
+    shipmentId = candidates[0] ?? null;
+    if (!shipmentId) {
+      const purchases = await trackinglessPurchaseCandidates(db, notice, asOf);
+      if (purchases.length !== 1)
+        return {
+          status: "unmatched",
+          candidates: purchases.map((id) => ({ entity: "purchase", id })),
+          summary:
+            purchases.length === 0
+              ? `No active Shipment or recent Purchase matches ${describe(parse)}.`
+              : `${purchases.length} recent Purchases match ${describe(parse)}; not guessing.`,
+        };
+      purchaseId = purchases[0]!;
+    }
   }
   // SAFETY: the receipt row stores the authenticated member's user id, written by imports.ingestMessage.
   const actor = buildActorContext(source.userId as UserId, "system");
@@ -122,7 +143,13 @@ export async function recordSmsShipment(
   try {
     result = await recordShipmentEvidence(
       db,
-      smsShipmentEvidence(source, parse, shipmentId, now.toISOString()),
+      smsShipmentEvidence(
+        source,
+        parse,
+        shipmentId,
+        now.toISOString(),
+        purchaseId,
+      ),
       actor,
     );
   } catch (error) {

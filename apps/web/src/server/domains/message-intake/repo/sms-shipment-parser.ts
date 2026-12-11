@@ -140,7 +140,7 @@ function statusOf(text: string): Status | null {
   if (/\b(?:delayed|running late|is late|delay)\b/u.test(t))
     return { kind: "delayed", estimate: false };
   if (
-    /\b(?:delivering|arriving|arrives|expected|estimated delivery|scheduled (?:for )?delivery|delivery (?:is )?scheduled|will arrive)\b/u.test(
+    /\b(?:delivering|arriving|arrives|expect|expected|estimated delivery|scheduled (?:for )?delivery|delivery (?:is )?scheduled|will arrive)\b/u.test(
       t,
     )
   )
@@ -274,6 +274,9 @@ export function statedClock(text: string): string | null {
 
 const VENDOR_FROM =
   /\b(?:package|parcel|shipment|order|delivery|item)s?\s+from\s+([A-Z0-9][\w&'.\- ]{0,58}?[\w&'.])(?=\s+(?:is|was|has|will|are|were|arriv|scheduled|should|out|delivered|on)\b|[.,!:;]|$)/u;
+/** UPS's "Expect your SEPHORA WDC 3 package": the shipper in capitals, as the carrier prints it. */
+const YOUR_SHIPPER_PACKAGE =
+  /\byour\s+([A-Z0-9][A-Z0-9&'.-]*(?:\s[A-Z0-9&'.-]+){0,5})\s+package\b/u;
 const ORDER_ID =
   /\border\s*(?:#|number|no\.?|num)\s*:?\s*([A-Z0-9][A-Z0-9-]{3,39})\b/iu;
 
@@ -302,7 +305,9 @@ export function parseSmsShipment(input: {
   const numbers = trackingNumbersInText(text);
   const primary = numbers[0] ?? null;
   const carrierName = primary?.carrier ?? namedCarrier(text);
-  const vendorName = VENDOR_FROM.exec(text)?.[1]?.trim() ?? null;
+  const vendorName =
+    (VENDOR_FROM.exec(text) ?? YOUR_SHIPPER_PACKAGE.exec(text))?.[1]?.trim() ??
+    null;
   const orderId = ORDER_ID.exec(text)?.[1] ?? null;
   if (!primary && !vendorName && !orderId) return null;
 

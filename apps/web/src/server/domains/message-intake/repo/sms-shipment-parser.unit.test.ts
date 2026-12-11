@@ -102,6 +102,26 @@ describe("SMS shipment parser", () => {
     ]);
   });
 
+  it("reads the shipper UPS prints in capitals and its delivery window", () => {
+    const parsed = parseSmsShipment({
+      content:
+        "UPS: Delivery Update. ups.com/su/Synth01 Expect your SYNTHETIC CO WH 3 package on 07/18/2026 between 10:30 AM and 1:30 PM. Reply STOP to cancel msgs",
+      receivedAt,
+    });
+    expect(parsed).toMatchObject({
+      carrierName: "UPS",
+      trackingNumber: null,
+      vendorName: "SYNTHETIC CO WH 3",
+    });
+    expect(parsed?.observations).toEqual([
+      expect.objectContaining({
+        kind: "delivered",
+        timeBasis: "estimate",
+        time: expect.objectContaining({ value: "2026-07-18T10:30" }),
+      }),
+    ]);
+  });
+
   it("keeps a trackingless notice's seller and order number", () => {
     const parsed = parseSmsShipment({
       content:

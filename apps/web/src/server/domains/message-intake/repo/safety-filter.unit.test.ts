@@ -52,6 +52,18 @@ describe("message intake safety filter", () => {
     expect(hasDeliveryCue("Your Walmart order was delivered")).toBe(true);
   });
 
+  it("ignores delivery texts that never name a package", () => {
+    for (const text of [
+      "Your Whole Foods order for 9:00 AM - 10:00 AM is out for delivery. https://a.co/d/synthetic",
+      "Safeway: Your order was delivered at 8:31AM.",
+      "Your Amazon order has been delivered. https://a.co/d/synthetic",
+    ])
+      expect(classifyMessage(text)).toEqual({ kind: "none" });
+    expect(
+      classifyMessage("Your Amazon package from Synthetic Co was delivered."),
+    ).toEqual({ kind: "shipment" });
+  });
+
   it("publishes compilable rules for the phone", () => {
     const rules = messageIntakeRules();
     expect(rules.automatedSenderMaxLength).toBe(8);

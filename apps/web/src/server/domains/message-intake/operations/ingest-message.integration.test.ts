@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
   meal,
@@ -337,6 +338,42 @@ describe("imports.ingestMessage", () => {
       entity: "shipment",
       id: later,
     });
+
+    // No Shipment yet: the one recent Purchase from the printed shipper gets one.
+    const printed = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Outfitters",
+    });
+    const ordered = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: printed.id,
+      date: "2026-07-10",
+    });
+    const announced = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "UPS: On the Way. ups.com/su/Synth02 Expect your SYNTHETIC OUTFITTERS WH 2 package on 07/17/2026 between 10:30 AM and 1:30 PM.",
+      ),
+      deps(),
+    );
+    expect(announced.status).toBe("recorded");
+    const created = announced.entityRefs.find(
+      (ref) => ref.entity === "shipment",
+    );
+    const [onPurchase] = await getDb(ctx.db)
+      .select({ purchaseId: shipment.purchaseId })
+      .from(shipment)
+      .where(eq(shipment.shortcode, created!.id));
+    expect(onPurchase?.purchaseId).toBe(ordered.id);
+    const delivered = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "UPS: Delivered your SYNTHETIC OUTFITTERS WH 2 package on 07/17/2026 at 11:05 AM.",
+        { receivedAt: "2026-07-17T11:10:00-07:00" },
+      ),
+      deps(),
+    );
+    expect(delivered.entityRefs).toContainEqual(created);
 
     const kept = (await receipts()).filter((row) => row.status === "unmatched");
     expect(kept).toHaveLength(2);

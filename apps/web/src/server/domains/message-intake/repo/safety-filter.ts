@@ -115,6 +115,15 @@ export function hasDeliveryCue(content: string): boolean {
   );
 }
 
+/**
+ * Delivery texts that never name a package: grocery runs, and Amazon's bare
+ * "order delivered" with only a short link. Kept out of the unmatched queue.
+ */
+const UNTRACKABLE_DELIVERY = [
+  /\b(?:whole foods|safeway|instacart|amazon fresh|grocery|groceries)\b/iu,
+  /^\s*your amazon order has been delivered\b/iu,
+];
+
 export type MessageClassification =
   | { kind: "verification_code" }
   | { kind: "receipt" }
@@ -130,6 +139,11 @@ export function classifyMessage(
   if (TOAST_RECEIPT_URL.test(content) && hint !== "shipment")
     return { kind: "receipt" };
   if (hint === "receipt") return { kind: "none" };
+  if (
+    hint === "auto" &&
+    UNTRACKABLE_DELIVERY.some((pattern) => pattern.test(content))
+  )
+    return { kind: "none" };
   const domains = messageCueDomains(content);
   if (domains.includes("shipment") || hint === "shipment")
     return { kind: "shipment" };

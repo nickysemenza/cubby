@@ -121,6 +121,7 @@ export function parseToastReceiptMarkdown(
   let tip: number | null = null;
   let grandTotal: number | null = null;
   let totals = false;
+  const slip: { amount?: number; tip?: number; total?: number } = {};
   for (const line of lines) {
     const amountMatch = AMOUNT_AT_END.exec(line);
     if (!amountMatch) continue;
@@ -129,6 +130,19 @@ export function parseToastReceiptMarkdown(
     const lower = label.toLowerCase();
     // Suggested-tip tables print hypothetical amounts.
     if (/suggest/u.test(lower)) continue;
+    // The card slip below the bill: "Amount", "+ Tip:", "= Total:".
+    if (totals && /^amount:?$/u.test(lower)) {
+      slip.amount = amount;
+      continue;
+    }
+    if (/^\+\s*(?:tip|gratuity)\b/u.test(lower)) {
+      slip.tip = amount;
+      continue;
+    }
+    if (/^=\s*total\b/u.test(lower)) {
+      slip.total = amount;
+      continue;
+    }
     if (/^sub ?total\b/u.test(lower)) {
       totals = true;
       continue;
@@ -191,6 +205,10 @@ export function parseToastReceiptMarkdown(
     discounts,
     grandTotal,
     payments,
+    cardSlip:
+      slip.amount !== undefined && slip.total !== undefined
+        ? { amount: slip.amount, tip: slip.tip ?? 0, total: slip.total }
+        : null,
   };
 }
 
@@ -200,7 +218,9 @@ export type CentConservation =
 
 /**
  * Items, tax, tip and fees less discounts must equal the printed grand total
- * to the cent; otherwise the receipt is failed, never ingested as a mismatch.
+ * to the cent, and a card slip's Amount plus tip its Total; otherwise the
+ * receipt is failed, never ingested as a mismatch. The conserved total is
+ * what the member paid: the slip's Total when there is one.
  */
 export function verifyCentConservation(
   receipt: ToastReceiptExtraction,
@@ -217,12 +237,113 @@ export function verifyCentConservation(
       0,
     );
   const printed = toCents(receipt.grandTotal);
-  return sum === printed
-    ? { ok: true, totalCents: printed }
-    : {
-        ok: false,
-        detail: `Lines sum to ${formatCurrency(sum / 100, 2, { fixedCents: true })} but the receipt total is ${formatCurrency(printed / 100, 2, { fixedCents: true })}.`,
-      };
+  if (sum !== printed)
+    return {
+      ok: false,
+      detail: `Lines sum to ${money(sum)} but the receipt total is ${money(printed)}.`,
+    };
+  const slip = receipt.cardSlip;
+  if (!slip) return { ok: true, totalCents: printed };
+  const [amount, tip, total] = [slip.amount, slip.tip, slip.total].map(toCents);
+  if (amount! + tip! !== total)
+    return {
+      ok: false,
+      detail: `The card slip's ${money(amount!)} plus ${money(tip!)} tip is not its ${money(total!)} total.`,
+    };
+  if (amount! <= 0 || amount! > printed)
+    return {
+      ok: false,
+      detail: `The card slip's ${money(amount!)} is not a share of the ${money(printed)} check.`,
+    };
+  return { ok: true, totalCents: total! };
+}
+
+const money = (cents: number) =>
+  formatCurrency(cents / 100, 2, { fixedCents: true });
+
+export type ToastPurchaseLine = {
+  title: string;
+  amount: number;
+  lineKind: "principal" | "tax" | "tip" | "fee" | "discount";
+  costType?: "services";
+  quantity?: number;
+};
+
+/**
+ * The Purchase lines for what the member paid: every printed money line, or,
+ * when the card slip paid only part of the check, each line scaled to that
+ * share (rounded so the cents sum to the slip's Amount exactly), plus the
+ * slip's own tip. Dishes are services; discounts are negative.
+ */
+export function toastPurchaseLines(
+  receipt: ToastReceiptExtraction,
+): ToastPurchaseLine[] {
+  const lines: ToastPurchaseLine[] = [
+    ...receipt.lines.map((line) => ({
+      title: line.title,
+      amount: line.amount,
+      lineKind: "principal" as const,
+      costType: "services" as const,
+      ...(line.quantity ? { quantity: line.quantity } : {}),
+    })),
+    ...(receipt.tax
+      ? [{ title: "Tax", amount: receipt.tax, lineKind: "tax" as const }]
+      : []),
+    ...(receipt.tip
+      ? [{ title: "Tip", amount: receipt.tip, lineKind: "tip" as const }]
+      : []),
+    ...receipt.fees.map((fee) => ({
+      title: fee.title,
+      amount: fee.amount,
+      lineKind: "fee" as const,
+    })),
+    ...receipt.discounts.map((discount) => ({
+      title: discount.title,
+      amount: -Math.abs(discount.amount),
+      lineKind: "discount" as const,
+    })),
+  ];
+  const slip = receipt.cardSlip;
+  if (!slip || receipt.grandTotal === null) return lines;
+  const check = toCents(receipt.grandTotal);
+  const share = toCents(slip.amount);
+  const scaled =
+    share === check
+      ? lines
+      : scaleToCents(lines, share, check).map((line) => ({
+          ...line,
+          title: `${line.title} (share)`.slice(0, 300),
+        }));
+  return slip.tip > 0
+    ? [...scaled, { title: "Tip", amount: slip.tip, lineKind: "tip" }]
+    : scaled;
+}
+
+/**
+ * Each line times share/check in whole cents by largest remainder: floor
+ * every line, then give the leftover cents to the largest fractions. The
+ * lines sum to the check, so the result sums to the share exactly.
+ */
+function scaleToCents(
+  lines: ToastPurchaseLine[],
+  share: number,
+  check: number,
+): ToastPurchaseLine[] {
+  const exact = lines.map((line) => (toCents(line.amount) * share) / check);
+  const cents = exact.map(Math.floor);
+  let leftover = share - cents.reduce((total, value) => total + value, 0);
+  for (const index of exact
+    .map((value, index) => ({ index, fraction: value - Math.floor(value) }))
+    .sort((a, b) => b.fraction - a.fraction)
+    .map(({ index }) => index)) {
+    if (leftover <= 0) break;
+    cents[index]! += 1;
+    leftover -= 1;
+  }
+  return lines.map((line, index) => {
+    const { quantity: _quantity, ...rest } = line;
+    return { ...rest, amount: cents[index]! / 100 };
+  });
 }
 
 export type ReceiptMealType =
