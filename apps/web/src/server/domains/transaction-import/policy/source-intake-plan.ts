@@ -447,6 +447,7 @@ type HeadState = Pick<
   Owner,
   | "identityScope"
   | "accountId"
+  | "acceptedTransactionId"
   | "currentObservationId"
   | "reviewState"
   | "withdrawnAt"
@@ -474,6 +475,7 @@ function planHeads(
       id: ownerRefKey(ownerRef)!,
       identityScope: row.incoming.identity!.scope,
       accountId: resolvedAccountId,
+      acceptedTransactionId: null,
       currentObservationId: null,
       reviewState: "ready",
       withdrawnAt: null,
@@ -516,19 +518,54 @@ function planHeads(
                   .accounts,
               ].some((id) => id != null && id !== account),
           )));
-    const annotationsOnly =
+    const sameAmount =
+      current !== undefined &&
+      String(current.amount) ===
+        String(moneyToMinor(-row.incoming.row.providerAmount));
+    const sameFinancialFacts =
       row.incoming.identity?.kind === "provider" &&
       current &&
-      String(current.amount) ===
-        String(moneyToMinor(-row.incoming.row.providerAmount)) &&
+      sameAmount &&
       current.statementDate === row.incoming.row.statementDate &&
       current.rawDescription === row.incoming.row.rawDescription &&
       current.accountDescriptor === row.incoming.row.accountDescriptor &&
       (current.providerAccountId == null ||
         account == null ||
         current.providerAccountId === account);
+    const stalePendingReplay =
+      row.incoming.identity?.kind === "provider" &&
+      !identityConflict &&
+      owner.reviewState === "ready" &&
+      owner.withdrawnAt === null &&
+      current &&
+      current.providerStatus === "posted" &&
+      row.incoming.row.providerStatus === "pending" &&
+      (row.observation !== undefined ||
+        Boolean(sameFinancialFacts) ||
+        observedAt < owner.lastObservedAt) &&
+      current.accountDescriptor === row.incoming.row.accountDescriptor &&
+      (current.providerAccountId == null ||
+        account == null ||
+        current.providerAccountId === account);
+    const annotationsOnly = Boolean(sameFinancialFacts) && !stalePendingReplay;
+    const pendingToPosted =
+      row.incoming.identity?.kind === "provider" &&
+      !identityConflict &&
+      owner.reviewState === "ready" &&
+      owner.withdrawnAt === null &&
+      observedAt > owner.lastObservedAt &&
+      current &&
+      current.providerStatus === "pending" &&
+      row.incoming.row.providerStatus === "posted" &&
+      (owner.acceptedTransactionId === null || sameAmount) &&
+      current.accountDescriptor === row.incoming.row.accountDescriptor &&
+      (current.providerAccountId == null ||
+        account == null ||
+        current.providerAccountId === account);
     const orderedRevision =
-      differentFacts && annotationsOnly && observedAt > owner.lastObservedAt;
+      differentFacts &&
+      ((annotationsOnly && observedAt > owner.lastObservedAt) ||
+        pendingToPosted);
     const head: ObservationRef | null = !row.owner
       ? observation
       : orderedRevision ||
@@ -538,6 +575,8 @@ function planHeads(
         ? observation
         : differentFacts &&
             !annotationsOnly &&
+            !pendingToPosted &&
+            !stalePendingReplay &&
             owner.withdrawnAt === null &&
             owner.reviewState === "ready"
           ? null
@@ -554,6 +593,8 @@ function planHeads(
             ? "reappeared"
             : differentFacts &&
                 !annotationsOnly &&
+                !pendingToPosted &&
+                !stalePendingReplay &&
                 owner.reviewState === "ready"
               ? "revision_order_unknown"
               : owner.reviewState;
@@ -563,7 +604,9 @@ function planHeads(
       (headId !== owner.currentObservationId ||
         reviewState !== owner.reviewState);
     const lastObservedAt =
-      owner.lastObservedAt < observedAt ? observedAt : owner.lastObservedAt;
+      stalePendingReplay || owner.lastObservedAt >= observedAt
+        ? owner.lastObservedAt
+        : observedAt;
     if (
       row.owner &&
       !semantic &&

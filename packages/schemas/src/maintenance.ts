@@ -351,3 +351,39 @@ export type ConvergeProductIdentityInput = z.infer<
 export type ConvergeProductIdentityOut = z.infer<
   typeof convergeProductIdentityOutSchema
 >;
+
+/**
+ * Operator repair for referential-liveness violations whose owning entity's
+ * declared delete policy cascades (`soft-delete` or `hard-delete`) those child
+ * rows without custom delete hooks. Runs `removeDeclaredChildren` for already
+ * soft-deleted parents while leaving `block`, `detach`, `preserve`, and
+ * custom-hook entities untouched as `manualRequired`. A dry run (the default)
+ * only counts.
+ */
+export const repairReferentialLivenessInputSchema = z.object({
+  dryRun: z.boolean().default(true),
+});
+export const repairReferentialLivenessOutSchema = z.object({
+  dryRun: z.boolean(),
+  scanned: count,
+  repairable: count,
+  repairedParents: count,
+  resolvedViolations: count,
+  manualRequired: count,
+  remaining: count,
+  remainingRepairable: count,
+  byEntity: z.array(
+    z.object({
+      entity: z.string(),
+      edgeKeys: z.array(z.string()),
+      parentCount: count,
+      rowCount: count,
+    }),
+  ),
+});
+export type RepairReferentialLivenessInput = z.infer<
+  typeof repairReferentialLivenessInputSchema
+>;
+export type RepairReferentialLivenessOut = z.infer<
+  typeof repairReferentialLivenessOutSchema
+>;

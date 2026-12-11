@@ -395,6 +395,154 @@ export const countReferentialLivenessViolations = async (
   return Number(result.rows[0]?.count ?? 0);
 };
 
+export type ReferentialLivenessRepairPlan = {
+  totalViolations: number;
+  eligibleTotal: number;
+  eligibleBatch: Array<{
+    targetEntity: string;
+    edgeKey: string;
+    targetId: string;
+  }>;
+};
+
+const REPAIR_BATCH_LIMIT = 500;
+
+/**
+ * Queries referential-liveness violations eligible for automated cascade repair,
+ * excluding any soft-deleted parent that also carries a live non-repairable
+ * (`must-target-live`) violation *before* applying the batch limit.
+ */
+export const findEligibleReferentialLivenessRepairs = async (
+  db: Database,
+  isRepairable: (
+    targetEntity: string,
+    sourceTable: string,
+    edgeKey: string,
+  ) => boolean,
+): Promise<ReferentialLivenessRepairPlan> => {
+  const specs = buildEdgeAuditSpecs();
+  if (specs.length === 0) {
+    return { totalViolations: 0, eligibleTotal: 0, eligibleBatch: [] };
+  }
+  const repairableSpecs = specs.filter((spec) =>
+    isRepairable(spec.targetEntity, spec.sourceTableName, spec.edgeKey),
+  );
+  const nonRepairableSpecs = specs.filter(
+    (spec) =>
+      !isRepairable(spec.targetEntity, spec.sourceTableName, spec.edgeKey),
+  );
+
+  const totalViolations = await countReferentialLivenessViolations(db);
+  if (repairableSpecs.length === 0 || totalViolations === 0) {
+    return { totalViolations, eligibleTotal: 0, eligibleBatch: [] };
+  }
+
+  const allCtes = deletedTargetCtes(specs, sql`id`);
+  const repairableUnion = sql.join(
+    repairableSpecs.map((spec) =>
+      edgeArm(
+        spec,
+        sql`${spec.targetEntity}::text AS "targetEntity", ${spec.edgeKey}::text AS "edgeKey", t.id::text AS "targetId"`,
+      ),
+    ),
+    sql` UNION ALL `,
+  );
+  const blockedCte =
+    nonRepairableSpecs.length > 0
+      ? sql`
+          blocked_targets AS (
+            SELECT DISTINCT "targetEntity", "targetId"
+            FROM (${sql.join(
+              nonRepairableSpecs.map((spec) =>
+                edgeArm(
+                  spec,
+                  sql`${spec.targetEntity}::text AS "targetEntity", t.id::text AS "targetId"`,
+                ),
+              ),
+              sql` UNION ALL `,
+            )}) blocked_edges
+          ),
+        `
+      : sql`
+          blocked_targets AS (
+            SELECT NULL::text AS "targetEntity", NULL::text AS "targetId" WHERE false
+          ),
+        `;
+
+  const rows = await getDb(db).execute<{
+    targetEntity: string;
+    edgeKey: string;
+    targetId: string;
+    eligibleTotal: number;
+  }>(
+    sql`
+      WITH ${allCtes},
+      ${blockedCte}
+      eligible AS (
+        SELECT r."targetEntity", r."edgeKey", r."targetId"
+        FROM (${repairableUnion}) r
+        WHERE NOT EXISTS (
+          SELECT 1 FROM blocked_targets b
+          WHERE b."targetEntity" = r."targetEntity"
+            AND b."targetId" = r."targetId"
+        )
+      ),
+      counted AS (
+        SELECT "targetEntity", "edgeKey", "targetId",
+               count(*) OVER ()::int AS "eligibleTotal"
+        FROM eligible
+        ORDER BY "targetEntity", "targetId", "edgeKey"
+        LIMIT ${REPAIR_BATCH_LIMIT}
+      )
+      SELECT "targetEntity", "edgeKey", "targetId", "eligibleTotal"
+      FROM counted
+    `,
+    "objects",
+  );
+
+  const eligibleTotal = Number(rows[0]?.eligibleTotal ?? 0);
+  return {
+    totalViolations,
+    eligibleTotal,
+    eligibleBatch: rows.map((row) => ({
+      targetEntity: row.targetEntity,
+      edgeKey: row.edgeKey,
+      targetId: row.targetId,
+    })),
+  };
+};
+
+export const findViolatingTargetIdsForEdges = async (
+  db: Database,
+  targetEntity: string,
+  edgeKeys: readonly string[],
+  targetIds: readonly string[],
+): Promise<Set<string>> => {
+  if (edgeKeys.length === 0 || targetIds.length === 0) return new Set();
+  const keySet = new Set(edgeKeys);
+  const specs = buildEdgeAuditSpecs().filter(
+    (spec) => spec.targetEntity === targetEntity && keySet.has(spec.edgeKey),
+  );
+  if (specs.length === 0) return new Set();
+  const idList = sql.join(
+    targetIds.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  );
+  const rows = await getDb(db).execute<{ targetId: string }>(
+    sql`
+      WITH ${deletedTargetCtes(specs, sql`id`)}
+      SELECT DISTINCT violation."targetId"::text AS "targetId"
+      FROM (${sql.join(
+        specs.map((spec) => edgeArm(spec, sql`t.id AS "targetId"`)),
+        sql` UNION ALL `,
+      )}) violation
+      WHERE violation."targetId" IN (${idList})
+    `,
+    "objects",
+  );
+  return new Set(rows.map((row) => row.targetId));
+};
+
 /**
  * Every live row whose FK points at a soft-deleted target, across every
  * `must-target-live` incoming edge. See the file-level doc comment for the

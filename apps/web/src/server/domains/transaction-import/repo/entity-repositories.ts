@@ -86,6 +86,8 @@ const sourceRead = {
           string,
           {
             matchState: unknown;
+            reviewState: unknown;
+            version: unknown;
             transactionId: unknown;
             historicalTransactionIds: unknown;
           }
@@ -94,6 +96,8 @@ const sourceRead = {
         .select({
           id: sourceObservationColumns.id,
           matchState: sourceObservationColumns.matchState,
+          reviewState: sourceObservationColumns.reviewState,
+          version: sourceObservationColumns.occurrenceVersion,
           transactionId: sourceObservationColumns.transactionShortcode,
           historicalTransactionIds:
             sourceObservationColumns.historicalTransactionIds,
@@ -153,6 +157,8 @@ const sourceRead = {
       state.fields(
         rawSourceTransactionRecordOut.pick({
           matchState: true,
+          reviewState: true,
+          version: true,
           transactionId: true,
           historicalTransactionIds: true,
         }),
@@ -163,6 +169,12 @@ const sourceRead = {
             ),
           matchState: rawSourceTransactionRecordOut.shape.matchState.parse(
             loaded.get(row.id)?.matchState,
+          ),
+          reviewState: rawSourceTransactionRecordOut.shape.reviewState.parse(
+            loaded.get(row.id)?.reviewState,
+          ),
+          version: rawSourceTransactionRecordOut.shape.version.parse(
+            loaded.get(row.id)?.version,
           ),
           transactionId:
             rawSourceTransactionRecordOut.shape.transactionId.parse(
@@ -261,6 +273,7 @@ export const sourceTransactionRecordScaffold = listScaffold<
           disposition: sql`source_read_facts."disposition"`,
           dispositionReason: sql`source_read_facts."dispositionReason"`,
           withdrawalImportId: sql`source_read_facts."withdrawalImportId"`,
+          version: sql`source_read_facts."occurrenceVersion"`,
           ...reconciliationShortcodes(
             (key) => sql`source_read_facts.${sql.identifier(key)}`,
           ),

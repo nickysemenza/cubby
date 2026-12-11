@@ -11,6 +11,7 @@ import { repairImageDimensions } from "~/server/domains/image/service/image-dime
 import { classifyImageProvenance } from "~/server/domains/image/service/image-provenance-classify.service";
 import { backfillImageSearchDocuments } from "~/server/domains/image/service/image-search-backfill.service";
 import { convergeProductIdentity } from "~/server/domains/maintenance/operations/converge-product-identity";
+import { repairReferentialLiveness } from "~/server/domains/maintenance/operations/repair-referential-liveness";
 import {
   launchMaintenanceRun,
   readMaintenanceStatus,
@@ -46,6 +47,8 @@ export const maintenanceHandlers = implementOperationDomain(
       recoverMailTracking(context.db, context.actorContext, input),
     convergeProductIdentity: (context, input) =>
       convergeProductIdentity(context.db, context.actorContext, input),
+    repairReferentialLiveness: (context, input) =>
+      repairReferentialLiveness(context.db, context.actorContext, input),
     doSqlRead: async (context, input): Promise<DoSqlOut> => {
       requireMemberControl(context.actorContext);
       return executeDoSql(

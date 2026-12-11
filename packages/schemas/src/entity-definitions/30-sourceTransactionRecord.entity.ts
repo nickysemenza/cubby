@@ -314,6 +314,8 @@ export const { definition, readSchemas } = defineEntityModel({
             "id",
             "displayName",
             "eventId",
+            "reviewState",
+            "version",
             "factFingerprint",
             "batchId",
             "source",
@@ -468,12 +470,16 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         key: "reviewState",
         kind: "enum",
-        output: false,
         ...enumPresentation(sourceOccurrenceReviewState.options, "ready"),
+        display: {
+          ...enumPresentation(sourceOccurrenceReviewState.options, "ready")
+            .display,
+          list: false,
+        },
         validation: readOnly(sourceOccurrenceReviewState),
       },
       readField("version", "number", z.number().int().positive(), {
-        output: false,
+        display: { list: false },
       }),
       readField("identityProof", "json", z.json().nullable(), {
         output: false,
