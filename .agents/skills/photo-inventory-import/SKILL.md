@@ -64,7 +64,7 @@ attach as extra `item` images on the same group, never as a second Product or
 a quantity increase. Videos are unsupported: flag them as a skip; never treat
 one as imported.
 
-Name and match per [product identity](../product-enrichment/references/product-identity.md): `Brand Model — Color, Size`, one Product per exact variant. Prefetch page matches once via `product_enrichment_read.bulk_product_candidates` (deduplicating repeated titles and label IDs), then call `run_read.product_candidates` when purchase, own-photo, or inventory evidence is needed. Compare exact variant facts yourself; rank and missing own photos are leads, not proof. Use `entity_read` (`action: "resolve"`, `entity: "product"`) or `search_read.similar` only for concrete unanswered questions. Inspect purchase-created Products without own photos closely. A matching exact-variant UPC or per-variant SKU supports `existingId`; shared style/model numbers only rank candidates. Visible brand, features, color, and size can establish a variant together. Record competing variants as unresolved; create a Product when nothing fits.
+Name and match per [product identity](../product-enrichment/references/product-identity.md): `Brand Model — Color, Size`, one Product per exact variant. Prefetch page matches once via `product_enrichment_read.bulk_product_candidates` (deduplicating repeated titles and label IDs), then call `run_read.product_candidates` when purchase, own-photo, or inventory evidence is needed — it searches the full catalog for exact matches and tags each candidate with `proofTier` (`proven | inferred | candidate | none`) and `provenBasis`. Compare exact variant facts yourself; rank, visual similarity, and missing own photos are leads, not proof. Use `entity_read` (`action: "resolve"`, `entity: "product"`) or `search_read.similar` only for unanswered questions. A `proven` candidate or exact-variant UPC/SKU supports `existingId`; shared style/model numbers only rank candidates. Record competing variants as unresolved; create a Product when nothing fits.
 
 For apparel, use existing types under root `Apparel` (never create a new root,
 group, or type; report unlisted types as gaps):
@@ -73,12 +73,7 @@ group, or type; report unlisted types as gaps):
 - **Clothes**: Tops, Shirts, Pants, Shorts, Jackets, Skirts, Sweaters, Dresses, Vests, Activewear, Underwear, Socks, Sleepwear, Swimwear, Hoodies & sweatshirts.
 - **Accessories**: Bags, Jewelry, Scarves, Sunglasses, Belts, Hats.
 
-Transcribe legible garment tag facts verbatim into `notes` (brand line, size,
-fit such as "Slim"/"Relaxed", fabric composition, origin), separate from the
-human-facing name (`Brand Model — Color, Size`, or `Gray crew-neck t-shirt — M`
-when the tag is missing/illegible; never use a vaguer placeholder than visible
-evidence supports). One exact variant (color + size) per Product; identical
-copies share one Product with inventory quantity >= 2.
+Populate structured fields on `product.create` (`brandId`, `model`, `color`, `size`, `sizeSystem`, `fit`, `materialComposition`) from legible tags/labels alongside verified `gtin_14` `externalIds` so zero-LLM convergence matches purchase lines in either order. Transcribe legible tag text verbatim into `notes`, separate from the name (`Brand Model — Color, Size`, or `Gray crew-neck t-shirt — M` when the tag is illegible). One Product per exact variant; identical copies share one Product with quantity >= 2.
 
 ## Propose the groups
 
@@ -96,23 +91,22 @@ records confirmation provenance and settles the proposal inside the same
 Product/Inventory transaction, with independent outcomes for each batch group.
 
 Each group: `product` is `{ kind: "existing", existingId }` or
-`{ kind: "create", create: {...} }`; `images` lists every attached image with
-`purpose: "item"` or `"label"`; `skip` lists every rejected image (duplicate
-file, unusable frame, video) with a reason — every image must appear in
-exactly one of `images` or `skip`, across all proposed groups of the run.
-Include `review` with the independent `observedName`, `unresolvedReason` (null
-when there is no concern), and `stockIntent`: `evidence`, `counted`, `historical`, or
-`receive`. An unresolved variant has an explicit reason; prose uncertainty
-alone does not block approval. Choosing a catalog Product must not replace the
-observed identity. Unknown brand/model alone need not block a distinct new item.
-Record the evidence that resolves a concern with
-`run.resolve_concern` `{ runId, groupKey, reply? }`: the original concern
-and resolution provenance remain in `review.resolvedConcerns`. Product/draft
-edits preserve concerns. To record a member's rejected candidate, use
-`run.reject_candidate` `{ runId, groupKey, productId, operationId }`;
-that Wrong Feedback suppresses the candidate for those photos through regrouping.
-Read the server's `steps` and `blockedReason`; inference failure is retryable
-and never blocks apply.
+`{ kind: "create", create: {...} }`; `images` (`purpose: "item" | "label"`) and
+`skip` (with reason) partition every image in the run exactly once. When a
+`create` group proves one live Product (and no photo-lineage veto excludes it),
+the server pre-binds it to `existing`, saves the draft in
+`review.observedIdentity`, sets `review.provenMatch`, and stages missing-only
+`review.productChanges` (refreshing or reverting to `create` as catalog
+Products change while the Run stays open); omit `provenMatch` and
+`observedIdentity` (server-owned). Include `review` (`observedName`,
+`unresolvedReason`, and `stockIntent`: `evidence | counted | historical | receive`).
+Choosing a catalog Product preserves the observed identity; unknown brand/model
+alone does not block a new item. Resolve concerns with `run.resolve_concern`
+`{ runId, groupKey, reply? }`. Reject candidates with `run.reject_candidate`
+`{ runId, groupKey, productId, operationId }`: photo-lineage vetoes follow
+regrouping and become durable `distinct` Decisions on commit (following merged
+Products) so duplicate convergence keeps them separate. Read `steps` and
+`blockedReason`; inference failure is retryable and never blocks apply.
 
 Only `receive` includes `inventory`: a whole-number quantity, real location,
 and ownership. Omit both ownership fields to use the Run member, or pass
@@ -188,13 +182,9 @@ Purchase-to-Product relationship; the statement can settle that Purchase but
 cannot identify the garment. Record uncertain Product matches with label,
 color, size and source-image evidence under [open work](../../../docs/guide/work-queue.md#open-work).
 
-Candidate purchase lines and eligible unlinked Expenses expose
-`acceptedSourceLines` selectors containing `sourceOrderId` and `lineIndex`.
-Use only a known selector owned by the authenticated member; an empty array
-means the historical accepted extraction is unknown and cannot authorize a
-link. Prepare the shared source-order reconciliation with that `sourceOrderId`
-and an `attach_only` resolution naming the existing Expense and approved
-Product. Review the resulting ledger preview, then commit the accepted-source
-review. This changes the existing line's Product attribution without creating
-an Expense or receiving Inventory, and replay preserves that result. Follow
-the [purchase-import skill](../purchase-import/SKILL.md) for the review workflow.
+Unique `proven` unbound order lines auto-bind on photo commit/update (and link
+`sourceExpenseId`). For inferred matches, use `acceptedSourceLines`
+(`sourceOrderId`, `lineIndex`) owned by the member to prepare and commit an
+`attach_only` reconciliation (changing Product attribution without altering
+Expenses or Inventory; empty means historical extraction is unknown). Follow
+[purchase-import](../purchase-import/SKILL.md).
