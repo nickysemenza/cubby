@@ -1,25 +1,23 @@
 import type { DecisionCatalogRow } from "@cubby/schemas/ai";
 import { entityRoster } from "@cubby/schemas/entity-roster";
-import type { ListGroupSummary } from "@cubby/schemas/pagination";
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { CatchBoundary } from "@tanstack/react-router";
-import { Suspense, useMemo, useState } from "react";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { EntityIcon } from "~/entity/entities";
 import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { formatCount } from "~/lib/number-format";
-import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-  useCubbyTable,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
-import type { GroupConfig } from "~/ui/data-ink/table/use-grouped-list";
+import {
+  type LocalGroupOption,
+  useLocalGrouping,
+} from "~/ui/data-ink/table/use-local-grouping";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { Facts } from "~/ui/domain/facts";
-import { Picker } from "~/ui/forms/picker";
-import { SearchField } from "~/ui/forms/search-field";
 import { Badge } from "~/ui/primitives/badge";
 import { PayloadBlock } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
@@ -29,49 +27,25 @@ import { SidePanel, SidePanelLayout } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
 
 const helper = createCubbyColumnHelper<DecisionCatalogRow>();
+const decisionRowId = (row: DecisionCatalogRow) => row.key;
 const decisionScope = (row: DecisionCatalogRow) =>
   row.entity ? entityRoster[row.entity].singular : "Feature";
 
-const ENTITY_CHOICE: GroupConfig["choice"] = {
-  key: "entity",
-  listed: true,
-  multiple: false,
-  dateKind: null,
-  buckets: [],
-  label: "Entity",
-  noValueLabel: "Feature",
-  reason: null,
-  value: { kind: "derived", options: null },
-  filter: null,
-  levels: 0,
-  levelReason: "Entity is a catalog section, not a hierarchy.",
-};
-
 const catalogQuery = () => ai.decisionCatalog.queryOptions(undefined);
 
-/** Rows whose label, key, scope, model or feature contains the search. */
-function matchingDecisions(
-  rows: readonly DecisionCatalogRow[],
-  query: string,
-): DecisionCatalogRow[] {
-  const needle = query.trim().toLowerCase();
-  return rows.filter(
-    (row) =>
-      !needle ||
-      [row.label, row.key, decisionScope(row), row.model, row.feature].some(
-        (text) => text.toLowerCase().includes(needle),
-      ),
-  );
-}
+const decisionSearch = {
+  text: (row: DecisionCatalogRow) =>
+    `${row.label} ${row.key} ${decisionScope(row)} ${row.model} ${row.feature}`,
+  placeholder: "Search decisions, entities, models…",
+};
 
-function catalogColumns() {
-  return createCubbyColumnCollection<DecisionCatalogRow>((add) => {
+const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
+  (add) => {
     add(
       helper.accessor((row) => row.label, {
         id: "decision",
         header: "Decision",
         size: 220,
-        enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
           entityColumnRole: "identity",
         }),
@@ -85,9 +59,9 @@ function catalogColumns() {
         id: "scope",
         header: "Entity",
         size: 128,
-        enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
           menuLabel: "Entity",
+          valueKind: "enum",
         }),
         cell: ({ row }) => (
           <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -107,10 +81,10 @@ function catalogColumns() {
       helper.accessor((row) => row.choiceKind, {
         id: "choiceKind",
         header: "Mode",
-        size: 96,
-        enableSorting: false,
+        size: 110,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
           menuLabel: "Mode",
+          valueKind: "enum",
         }),
         cell: ({ row }) => (
           <Badge variant="outline" className="font-normal">
@@ -126,9 +100,9 @@ function catalogColumns() {
         id: "basis",
         header: "Basis",
         size: 220,
-        enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
           menuLabel: "Basis",
+          prose: true,
         }),
       }),
     );
@@ -137,9 +111,10 @@ function catalogColumns() {
         id: "options",
         header: "Options",
         size: 80,
-        enableSorting: false,
+        sortDescFirst: true,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
           menuLabel: "Options",
+          numeric: true,
         }),
         cell: ({ row }) =>
           row.original.roster
@@ -152,9 +127,9 @@ function catalogColumns() {
         id: "model",
         header: "Model",
         size: 160,
-        enableSorting: false,
         meta: attachCubbyColumnMeta<DecisionCatalogRow>({
           menuLabel: "Model",
+          prose: true,
         }),
         cell: ({ row }) => (
           <span className="truncate font-mono text-xs text-muted-foreground">
@@ -163,8 +138,44 @@ function catalogColumns() {
         ),
       }),
     );
-  });
-}
+  },
+);
+
+const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogRow>[] =
+  [
+    {
+      key: "entity",
+      label: "Entity",
+      value: (row) => row.entity ?? "feature",
+      groupLabel: (_value, row) => decisionScope(row),
+      noValueLabel: "Feature",
+      header: (_group, groupRows) => {
+        const entity = groupRows[0]?.entity;
+        return entity
+          ? {
+              aside: (
+                <EntityIcon
+                  entity={entity}
+                  aria-hidden="true"
+                  className="size-3.5"
+                />
+              ),
+            }
+          : {};
+      },
+    },
+    {
+      key: "mode",
+      label: "Mode",
+      value: (row) =>
+        row.roster ? `${row.choiceKind} · roster` : row.choiceKind,
+    },
+    {
+      key: "model",
+      label: "Model",
+      value: (row) => row.model,
+    },
+  ];
 
 function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
   return (
@@ -232,30 +243,8 @@ export function DecisionsCatalog({
   selected: string | undefined;
   onSelect: (key: string | undefined) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const [grouped, setGrouped] = useState(true);
   return (
     <Stack gap="sm">
-      <div className="flex flex-wrap items-center gap-2">
-        <SearchField
-          label="Search decisions"
-          placeholder="Search decisions, entities, models"
-          value={query}
-          onChange={setQuery}
-          className="w-64 max-sm:w-full"
-        />
-        <Picker
-          mode="segmented"
-          label="Group"
-          options={[
-            { value: "entity", label: "By entity" },
-            { value: "none", label: "No groups" },
-          ]}
-          value={grouped ? "entity" : "none"}
-          onValueChange={(value) => setGrouped(value === "entity")}
-        />
-        <DecisionTotals query={query} />
-      </div>
       <Description size="xs" className="text-muted-foreground">
         Jev and Clef return no reasoning, so each decision shows what the model
         reads.
@@ -264,129 +253,41 @@ export function DecisionsCatalog({
         title="AI decisions"
         fallback={<ListLoadingSkeleton label="Loading decisions…" />}
       >
-        <DecisionsTable
-          query={query}
-          grouped={grouped}
-          selected={selected}
-          onSelect={onSelect}
-        />
+        <DecisionsTable selected={selected} onSelect={onSelect} />
       </QuerySection>
     </Stack>
   );
 }
 
-/**
- * The toolbar's totals stream beside the table; a failed read shows once, in
- * the table's section, and a successful retry re-arms them.
- */
-function DecisionTotals({ query }: { query: string }) {
-  const { dataUpdatedAt } = useQuery({ ...catalogQuery(), enabled: false });
-  return (
-    <CatchBoundary getResetKey={() => dataUpdatedAt} errorComponent={NoTotals}>
-      <Suspense fallback={null}>
-        <Totals query={query} />
-      </Suspense>
-    </CatchBoundary>
-  );
-}
-
-const NoTotals = () => null;
-
-function Totals({ query }: { query: string }) {
-  const { data } = useSuspenseQuery(catalogQuery());
-  const shown = matchingDecisions(data, query).length;
-  return (
-    <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-      {formatCount(shown)} decisions
-    </span>
-  );
-}
-
 function DecisionsTable({
-  query,
-  grouped,
   selected,
   onSelect,
 }: {
-  query: string;
-  grouped: boolean;
   selected: string | undefined;
   onSelect: (key: string | undefined) => void;
 }) {
   const catalog = useSuspenseQuery(catalogQuery());
-  const rows = useMemo(() => {
-    const matching = matchingDecisions(catalog.data, query);
-    // Sections take consecutive rows, so grouping orders by entity first.
-    return grouped
-      ? matching.sort((a, b) =>
-          decisionScope(a).localeCompare(decisionScope(b)),
-        )
-      : matching;
-  }, [catalog.data, query, grouped]);
-  const groupConfig = useMemo<GroupConfig | undefined>(() => {
-    if (!grouped) return undefined;
-    const groups: ListGroupSummary[] = [];
-    for (const row of rows) {
-      const label = decisionScope(row);
-      const last = groups.at(-1);
-      if (last?.label === label) last.count += 1;
-      else
-        groups.push({
-          key: JSON.stringify([row.entity ?? "feature"]),
-          path: [row.entity ?? "feature"],
-          label,
-          count: 1,
-          parentCount: rows.length,
-          fraction: null,
-          overlapping: false,
-        });
-    }
-    return {
-      choice: ENTITY_CHOICE,
-      groups,
-      memberships: rows.map((row) => ({
-        id: row.key,
-        path: [row.entity ?? "feature"],
-      })),
-      header: (group) => {
-        const entity = rows.find(
-          (row) => (row.entity ?? "feature") === group.path[0],
-        )?.entity;
-        return entity
-          ? {
-              aside: (
-                <EntityIcon
-                  entity={entity}
-                  aria-hidden="true"
-                  className="size-3.5"
-                />
-              ),
-            }
-          : {};
-      },
-    };
-  }, [grouped, rows]);
-  const columns = useMemo(() => catalogColumns(), []);
-  const { columns: tableColumns, defaultLayout } = useTableColumnLayout({
-    columns,
+  const rows = useMemo(
+    () => catalog.data.toSorted((a, b) => a.label.localeCompare(b.label)),
+    [catalog.data],
+  );
+  const table = useLocalTable({
+    rows,
+    columns: decisionColumns,
+    getRowId: decisionRowId,
+    search: decisionSearch,
   });
-  const table = useCubbyTable({
-    data: rows,
-    columns: tableColumns,
-    meta: { defaultLayout },
-    getRowId: (row) => row.key,
-    enableSorting: false,
-    enableFilters: false,
-    initialState: {
-      columnOrder: defaultLayout.columnOrder,
-      columnPinning: defaultLayout.columnPinning,
-      columnVisibility: defaultLayout.columnVisibility,
-    },
+  const grouping = useLocalGrouping({
+    table,
+    getRowId: decisionRowId,
+    options: DECISION_GROUP_OPTIONS,
+    defaultGroupBy: "entity",
   });
+  const visibleRows = table.getRowModel().rows.map((row) => row.original);
   const current = rows.find((row) => row.key === selected);
   const step = (direction: -1 | 1) => {
-    const index = rows.findIndex((row) => row.key === selected);
-    const next = rows[index + direction];
+    const index = visibleRows.findIndex((row) => row.key === selected);
+    const next = visibleRows[index + direction];
     if (index >= 0 && next) onSelect(next.key);
   };
   return (
@@ -413,18 +314,15 @@ function DecisionsTable({
     >
       <RTable
         table={table}
+        embedded
         ariaLabel="Decisions"
         withoutImages="Rows are decision families, not records."
         error={catalog.error}
-        toolbarMode="none"
-        groupConfig={groupConfig}
+        groupConfig={grouping.groupConfig}
+        additionalToolbarContent={grouping.control}
         onRowClick={(row) => onSelect(row.original.key)}
         currentRowId={selected}
-        emptyState={
-          query
-            ? "No decision matches that search."
-            : "No decisions are declared."
-        }
+        emptyState="No decision matches that search."
       />
     </SidePanelLayout>
   );

@@ -1,4 +1,3 @@
-import type { ListGroupSummary } from "@cubby/schemas/pagination";
 import { useMemo, useState } from "react";
 
 import RTable from "~/entity/table/table";
@@ -10,7 +9,10 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
-import type { GroupConfig } from "~/ui/data-ink/table/use-grouped-list";
+import {
+  type LocalGroupOption,
+  useLocalGrouping,
+} from "~/ui/data-ink/table/use-local-grouping";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { FilterChipGroup } from "~/ui/domain/filter-chips";
 import { KindTag } from "~/ui/domain/kind-tag";
@@ -62,20 +64,6 @@ function Coverage({
 }
 
 const matrixHelper = createCubbyColumnHelper<MatrixRow>();
-const ENTITY_GROUP_CHOICE: GroupConfig["choice"] = {
-  key: "entityType",
-  listed: true,
-  multiple: false,
-  dateKind: null,
-  buckets: [],
-  label: "Entity",
-  noValueLabel: "Other",
-  reason: null,
-  value: { kind: "derived", options: null },
-  filter: null,
-  levels: 0,
-  levelReason: "Entity type is a flat grouping.",
-};
 
 const matrixRowId = (row: MatrixRow) =>
   `${row.entityType}/${row.kind}/${row.source}/${row.issuerVendorName ?? ""}`;
@@ -138,6 +126,8 @@ function IdMatrix({
             id: "source",
             header: "Source",
             size: 180,
+            minSize: 160,
+            meta: attachCubbyColumnMeta<MatrixRow>({ prose: true }),
             cell: ({ row }) => (
               <MiddleTruncate
                 text={row.original.source}
@@ -164,7 +154,9 @@ function IdMatrix({
             id: "coverage",
             header: "Coverage",
             size: 210,
+            minSize: 190,
             sortDescFirst: true,
+            meta: attachCubbyColumnMeta<MatrixRow>({ widthKind: "progress" }),
             cell: ({ row }) => (
               <Coverage
                 covered={row.original.coveredEntities}
@@ -241,35 +233,34 @@ function IdMatrix({
     search,
   });
 
-  const sorting = table.state.sorting;
-  const visibleRows = table.getRowModel().rows.map((row) => row.original);
-  const groupConfig = useMemo<GroupConfig | undefined>(() => {
-    if (sorting.length > 0 || visibleRows.length === 0) return undefined;
-    const groups: ListGroupSummary[] = [];
-    for (const row of visibleRows) {
-      const label = labelFor(row.entityType);
-      const last = groups.at(-1);
-      if (last?.label === label) last.count += 1;
-      else
-        groups.push({
-          key: JSON.stringify([row.entityType]),
-          path: [row.entityType],
-          label,
-          count: 1,
-          parentCount: visibleRows.length,
-          fraction: null,
-          overlapping: false,
-        });
-    }
-    return {
-      choice: ENTITY_GROUP_CHOICE,
-      groups,
-      memberships: visibleRows.map((row) => ({
-        id: matrixRowId(row),
-        path: [row.entityType],
-      })),
-    };
-  }, [sorting.length, visibleRows, labelFor]);
+  const groupOptions = useMemo<readonly LocalGroupOption<MatrixRow>[]>(
+    () => [
+      {
+        key: "entityType",
+        label: "Entity",
+        value: (row) => row.entityType,
+        groupLabel: (value) => labelFor(value),
+      },
+      {
+        key: "kind",
+        label: "Kind",
+        value: (row) => row.kind,
+      },
+      {
+        key: "source",
+        label: "Source",
+        value: (row) => row.source,
+      },
+    ],
+    [labelFor],
+  );
+
+  const grouping = useLocalGrouping({
+    table,
+    getRowId: matrixRowId,
+    options: groupOptions,
+    defaultGroupBy: "entityType",
+  });
 
   const kinds = new Set(rows.map((row) => row.kind)).size;
   return (
@@ -295,7 +286,8 @@ function IdMatrix({
         <RTable
           table={table}
           embedded
-          groupConfig={groupConfig}
+          groupConfig={grouping.groupConfig}
+          additionalToolbarContent={grouping.control}
           ariaLabel="External ID coverage"
           withoutImages="External ID rows summarize identifier sources, not household records."
         />

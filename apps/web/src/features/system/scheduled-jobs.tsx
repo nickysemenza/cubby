@@ -1,6 +1,5 @@
 import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition";
 import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
-import type { ListGroupSummary } from "@cubby/schemas/pagination";
 import { runStatus } from "@cubby/schemas/run-fields";
 import type {
   ScheduledJob,
@@ -25,7 +24,10 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
-import type { GroupConfig } from "~/ui/data-ink/table/use-grouped-list";
+import {
+  type LocalGroupOption,
+  useLocalGrouping,
+} from "~/ui/data-ink/table/use-local-grouping";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordPillHost } from "~/ui/domain/record-pill";
@@ -50,31 +52,12 @@ const CADENCE_ORDER: readonly ScheduledJobCadence[] = [
   "event_driven",
 ];
 
-const CADENCE_INDEX = new Map<ScheduledJobCadence, number>(
-  CADENCE_ORDER.map((cadence, index) => [cadence, index]),
-);
-
 const CADENCE_TITLE = {
   hourly: "Hourly",
   twice_daily: "Twice daily",
   daily_upkeep: "Daily upkeep",
   event_driven: "Event-driven",
 } as const satisfies Record<ScheduledJobCadence, string>;
-
-const CADENCE_CHOICE: GroupConfig["choice"] = {
-  key: "cadence",
-  listed: true,
-  multiple: false,
-  dateKind: null,
-  buckets: [],
-  label: "Cadence",
-  noValueLabel: "Other",
-  reason: null,
-  value: { kind: "derived", options: null },
-  filter: null,
-  levels: 0,
-  levelReason: "Cadence is a flat schedule section.",
-};
 
 const OUTCOME_STATE = {
   done: { option: { label: "Done", stage: "done" }, phase: "finished" },
@@ -93,6 +76,31 @@ const OUTCOME_STATE = {
     phase: "active" | "finished";
   }
 >;
+
+const JOB_GROUP_OPTIONS: readonly LocalGroupOption<ScheduledJob>[] = [
+  {
+    key: "cadence",
+    label: "Cadence",
+    value: (job) => job.cadence,
+    groupLabel: (_value, job) => CADENCE_TITLE[job.cadence],
+    order: CADENCE_ORDER,
+  },
+  {
+    key: "gate",
+    label: "Gate",
+    value: (job) => (job.quietHoursGated ? "quiet_hours" : "ungated"),
+    groupLabel: (_value, job) =>
+      job.quietHoursGated ? "Quiet hours" : "Ungated",
+    order: ["quiet_hours", "ungated"],
+  },
+  {
+    key: "outcome",
+    label: "Outcome",
+    value: (job) => job.outcome,
+    groupLabel: (_value, job) => OUTCOME_STATE[job.outcome].option.label,
+    order: ["failed", "running", "waiting", "done", "never", "unobserved"],
+  },
+];
 
 const MAINTENANCE_STATUS_STATE = {
   running: { option: { label: "Running", stage: "working" }, phase: "active" },
@@ -196,6 +204,7 @@ function JobProgress({
 }
 
 const jobHelper = createCubbyColumnHelper<ScheduledJob>();
+const jobRowId = (job: ScheduledJob) => job.key;
 
 const jobSearch = {
   text: (job: ScheduledJob) =>
@@ -270,7 +279,7 @@ function ScheduleSummary({
   );
 }
 
-/** One aligned, cadence-grouped RTable for every scheduled and recurring job. */
+/** One aligned, groupable RTable for every scheduled and recurring job. */
 function ScheduledJobsTable({
   data,
   now,
@@ -283,13 +292,7 @@ function ScheduledJobsTable({
   pendingJobKey: string | null;
 }) {
   const orderedJobs = useMemo(
-    () =>
-      data.jobs.toSorted(
-        (a, b) =>
-          (CADENCE_INDEX.get(a.cadence) ?? 99) -
-            (CADENCE_INDEX.get(b.cadence) ?? 99) ||
-          a.label.localeCompare(b.label),
-      ),
+    () => data.jobs.toSorted((a, b) => a.label.localeCompare(b.label)),
     [data.jobs],
   );
 
@@ -315,7 +318,9 @@ function ScheduledJobsTable({
           jobHelper.accessor("schedule", {
             id: "schedule",
             header: "Cadence",
-            size: 190,
+            size: 220,
+            minSize: 210,
+            meta: attachCubbyColumnMeta<ScheduledJob>({ prose: true }),
             cell: ({ row }) => (
               <span className="text-muted-foreground">
                 <Cadence job={row.original} />
@@ -328,6 +333,7 @@ function ScheduledJobsTable({
             id: "gate",
             header: "Gate",
             size: 110,
+            meta: attachCubbyColumnMeta<ScheduledJob>({ valueKind: "enum" }),
             cell: ({ row }) => (
               <span className="text-muted-foreground">
                 {row.original.quietHoursGated ? "Quiet hours" : "—"}
@@ -375,6 +381,7 @@ function ScheduledJobsTable({
             id: "outcome",
             header: "Outcome",
             size: 170,
+            meta: attachCubbyColumnMeta<ScheduledJob>({ widthKind: "state" }),
             cell: ({ row }) => {
               const job = row.original;
               const state = OUTCOME_STATE[job.outcome];
@@ -443,40 +450,16 @@ function ScheduledJobsTable({
   const table = useLocalTable({
     rows: orderedJobs,
     columns,
-    getRowId: (job) => job.key,
+    getRowId: jobRowId,
     search: jobSearch,
   });
 
-  // Group when using the default order (no active column sort); sorting flattens cleanly.
-  const sorting = table.state.sorting;
-  const visibleRows = table.getRowModel().rows.map((row) => row.original);
-  const groupConfig = useMemo<GroupConfig | undefined>(() => {
-    if (sorting.length > 0 || visibleRows.length === 0) return undefined;
-    const groups: ListGroupSummary[] = [];
-    for (const job of visibleRows) {
-      const label = CADENCE_TITLE[job.cadence];
-      const last = groups.at(-1);
-      if (last?.label === label) last.count += 1;
-      else
-        groups.push({
-          key: JSON.stringify([job.cadence]),
-          path: [job.cadence],
-          label,
-          count: 1,
-          parentCount: visibleRows.length,
-          fraction: null,
-          overlapping: false,
-        });
-    }
-    return {
-      choice: CADENCE_CHOICE,
-      groups,
-      memberships: visibleRows.map((job) => ({
-        id: job.key,
-        path: [job.cadence],
-      })),
-    };
-  }, [sorting.length, visibleRows]);
+  const grouping = useLocalGrouping({
+    table,
+    getRowId: jobRowId,
+    options: JOB_GROUP_OPTIONS,
+    defaultGroupBy: "cadence",
+  });
 
   return (
     <Stack gap="md">
@@ -484,7 +467,8 @@ function ScheduledJobsTable({
       <RTable
         table={table}
         embedded
-        groupConfig={groupConfig}
+        groupConfig={grouping.groupConfig}
+        additionalToolbarContent={grouping.control}
         ariaLabel="Scheduled & recurring jobs"
         withoutImages="Scheduled jobs are background routines, not household records."
       />

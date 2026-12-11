@@ -452,6 +452,9 @@ function AttemptLogTable({
             id: "outcome",
             header: "Outcome",
             size: 115,
+            meta: attachCubbyColumnMeta<WebFetchAttemptSummary>({
+              widthKind: "state",
+            }),
             cell: ({ row }) => <OutcomeBadge outcome={row.original.outcome} />,
           }),
         );
@@ -460,6 +463,9 @@ function AttemptLogTable({
             id: "caller",
             header: "Caller",
             size: 140,
+            meta: attachCubbyColumnMeta<WebFetchAttemptSummary>({
+              valueKind: "enum",
+            }),
             cell: ({ row }) => label(row.original.caller),
           }),
         );
@@ -468,6 +474,9 @@ function AttemptLogTable({
             id: "host",
             header: "Host",
             size: 200,
+            meta: attachCubbyColumnMeta<WebFetchAttemptSummary>({
+              prose: true,
+            }),
             cell: ({ row }) => (
               <MiddleTruncate
                 text={row.original.host}

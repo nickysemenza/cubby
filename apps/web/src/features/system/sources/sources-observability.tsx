@@ -82,6 +82,7 @@ const sourceColumns = createCubbyColumnCollection<SourceSummaryRow>((add) => {
       id: "status",
       header: "Status",
       size: 130,
+      meta: attachCubbyColumnMeta<SourceSummaryRow>({ widthKind: "state" }),
       cell: ({ row }) => (
         <Badge variant={row.original.tone} size="sm">
           {row.original.status}
@@ -94,6 +95,7 @@ const sourceColumns = createCubbyColumnCollection<SourceSummaryRow>((add) => {
       id: "metric",
       header: "Coverage / activity",
       size: 230,
+      meta: attachCubbyColumnMeta<SourceSummaryRow>({ prose: true }),
       cell: ({ getValue }) => (
         <span className="font-mono text-xs tabular-nums">{getValue()}</span>
       ),
@@ -104,6 +106,7 @@ const sourceColumns = createCubbyColumnCollection<SourceSummaryRow>((add) => {
       id: "detail",
       header: "Notes",
       size: 320,
+      meta: attachCubbyColumnMeta<SourceSummaryRow>({ prose: true }),
       cell: ({ getValue }) => (
         <span className="text-xs text-muted-foreground">{getValue()}</span>
       ),
