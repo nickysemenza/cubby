@@ -6,8 +6,12 @@ import { validateExternalHttpUrl } from "@cubby/shared/external-fetch";
 
 import { formatCurrency } from "~/lib/number-format";
 
+/**
+ * A receipt link is `/receipts/<restaurant>/<check>`: the restaurant segment
+ * alone is a 404 and repeats across visits, so the token keeps both.
+ */
 const TOAST_RECEIPT =
-  /https:\/\/(?:www\.)?toasttab\.com\/receipts\/([A-Za-z0-9_-]{6,200})(?![A-Za-z0-9_-])/u;
+  /https:\/\/(?:www\.)?toasttab\.com\/receipts\/([A-Za-z0-9_-]{6,200}(?:\/[A-Za-z0-9_-]{4,200})?)(?![A-Za-z0-9_/-])/u;
 const TOAST_HOSTS = new Set(["toasttab.com", "www.toasttab.com"]);
 
 /** The Toast digital receipt a text links to, on Toast's own host only. */

@@ -37,6 +37,15 @@ describe("Toast receipt parser", () => {
       url: "https://www.toasttab.com/receipts/synthetic-token-1",
       token: "synthetic-token-1",
     });
+    // Restaurant and check segments both: the same restaurant reappears across visits.
+    expect(
+      extractToastReceiptUrl(
+        "Receipt for Order #12 at Synthetic Cafe: https://www.toasttab.com/receipts/SyntheticPlace01/SyntheticCheck1",
+      ),
+    ).toEqual({
+      url: "https://www.toasttab.com/receipts/SyntheticPlace01/SyntheticCheck1",
+      token: "SyntheticPlace01/SyntheticCheck1",
+    });
     expect(
       extractToastReceiptUrl(
         "https://toasttab.com.example.com/receipts/synthetic-token-1",

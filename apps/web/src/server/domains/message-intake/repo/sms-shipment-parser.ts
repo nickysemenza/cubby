@@ -140,14 +140,15 @@ function statusOf(text: string): Status | null {
   if (/\b(?:delayed|running late|is late|delay)\b/u.test(t))
     return { kind: "delayed", estimate: false };
   if (
-    /\b(?:delivering|arriving|arrives|expected|estimated delivery|scheduled (?:for )?delivery|delivery (?:is )?scheduled|will arrive|on (?:its|the) way)\b/u.test(
+    /\b(?:delivering|arriving|arrives|expected|estimated delivery|scheduled (?:for )?delivery|delivery (?:is )?scheduled|will arrive)\b/u.test(
       t,
     )
   )
     return { kind: "in_transit", estimate: true };
   if (/\b(?:has shipped|have shipped|was shipped|shipped)\b/u.test(t))
     return { kind: "vendor_shipped", estimate: false };
-  if (/\bin transit\b/u.test(t)) return { kind: "in_transit", estimate: false };
+  if (/\b(?:in transit|on (?:its|the) way|cleared customs)\b/u.test(t))
+    return { kind: "in_transit", estimate: false };
   if (
     /\b(?:picked up|dropped off|received by|received your (?:package|parcel|shipment))\b/u.test(
       t,

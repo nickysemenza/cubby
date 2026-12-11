@@ -88,6 +88,20 @@ describe("SMS shipment parser", () => {
     ]);
   });
 
+  it("reads on-the-way and customs wording as in transit now, not an ETA", () => {
+    const parsed = parseSmsShipment({
+      content: `UPS: ${TRACKING} from SYNTHETIC CO cleared customs and is on the way.`,
+      receivedAt,
+    });
+    expect(parsed?.observations).toEqual([
+      expect.objectContaining({
+        kind: "in_transit",
+        timeBasis: "notification_received",
+        time: { kind: "date", value: "2026-07-15" },
+      }),
+    ]);
+  });
+
   it("keeps a trackingless notice's seller and order number", () => {
     const parsed = parseSmsShipment({
       content:
