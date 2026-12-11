@@ -27,6 +27,7 @@ import {
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { useIsInspected } from "~/entity/preview/inspected-record";
+import { useInspectorRecordClick } from "~/entity/preview/inspector-record-drill";
 import {
   hoverPreviewEntities,
   type HoverPreviewEntity,
@@ -83,6 +84,8 @@ type PreviewRefLinkProps = {
   className?: string;
   /** Replaces the drawn text as the link's name (a leaf-first path). */
   ariaLabel?: string;
+  /** Runs before navigation; `preventDefault()` keeps the page. */
+  onClick?: (event: React.MouseEvent<HTMLAnchorElement>) => void;
 };
 
 /** Hover intent, as the Base UI preview card trigger had it. */
@@ -198,6 +201,7 @@ function PreviewRefLink({
   openInNewTab,
   className,
   ariaLabel,
+  onClick,
 }: PreviewRefLinkProps) {
   const linkClass = cn(
     showIdentityMark && "inline-flex items-center gap-1",
@@ -216,7 +220,10 @@ function PreviewRefLink({
         state={recordOpeningState(id, { title, image: displayImage })}
         className={linkClass}
         aria-label={ariaLabel}
-        onClick={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          onClick?.(event);
+        }}
         {...triggerProps}
         {...newTab}
       >
@@ -374,6 +381,8 @@ type TableLinkBase = {
   title?: string;
   ariaLabel?: string;
   state?: LinkProps["state"];
+  /** Runs before navigation; `preventDefault()` keeps the page. */
+  onClick?: (event: React.MouseEvent<HTMLAnchorElement>) => void;
 } & (USDALookupRoute | EntityRoute);
 
 /**
@@ -390,6 +399,7 @@ export function TableRefLink({
   ariaLabel,
   tone,
   state,
+  onClick,
 }: { tone?: TableLinkRole } & TableLinkBase) {
   return (
     <Link
@@ -399,7 +409,10 @@ export function TableRefLink({
       state={state}
       title={title}
       aria-label={ariaLabel}
-      onClick={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick?.(event);
+      }}
     >
       {children}
     </Link>
@@ -460,6 +473,12 @@ export function ChipRefLink({
   const identityCell = useIdentityCell();
   const identity = bare ?? identityCell;
   const leaf = name ?? id;
+  // Inside the floating inspector a plain click opens the record as a crumb.
+  const inspectorClick = useInspectorRecordClick();
+  const onClick = inspectorClick
+    ? (event: React.MouseEvent<HTMLAnchorElement>) =>
+        inspectorClick(event, { entity, id, name: leaf })
+    : undefined;
   const label = parent ? `${parent} / ${leaf}` : leaf;
   // The page's own record is named, not linked: the hop would lead nowhere.
   const current =
@@ -510,6 +529,7 @@ export function ChipRefLink({
       )}
       openInNewTab={openInNewTab}
       ariaLabel={!identity && (parent || qualifier) ? label : undefined}
+      onClick={openInNewTab ? undefined : onClick}
     >
       {content}
     </PreviewRefLink>
@@ -526,6 +546,7 @@ export function ChipRefLink({
         !identity && "hover:no-underline",
         className,
       )}
+      onClick={openInNewTab ? undefined : onClick}
     >
       {content}
     </TableRefLink>
