@@ -39,20 +39,10 @@ import {
   type PhotoGroupReview,
 } from "@cubby/schemas/photo-import-run";
 import { createLogger } from "@cubby/worker-tracing";
-import {
-  and,
-  asc,
-  eq,
-  gt,
-  inArray,
-  isNull,
-  ne,
-  notExists,
-  or,
-  sql,
-} from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
+import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
@@ -61,6 +51,7 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityExternalId,
@@ -296,12 +287,25 @@ export async function recordDistinctFromVetoedProducts(
   );
   if (!others.length) return 0;
   const q = repositoryQueries(txDb);
-  const live = await q
-    .select({ id: product.id })
-    .from(product)
-    .where(and(inArray(product.id, others), notDeleted(product)));
+  // Follow `Entity.mergedIntoId` chains so a vetoed Product that was later
+  // merged into a survivor still stays distinct from the committed Product.
+  const { rows: liveRows } = await q.execute<{ id: ProductId }>(sql`
+    WITH RECURSIVE resolved(current_id, depth) AS (
+      SELECT unnest(${uuidArrayParam(others)}), 0
+      UNION
+      SELECT e."mergedIntoId", r.depth + 1
+      FROM resolved r
+      JOIN "Entity" e ON e.id = r.current_id
+      WHERE e."mergedIntoId" IS NOT NULL
+        AND e."mergedIntoId" <> r.current_id
+        AND r.depth < 8
+    )
+    SELECT DISTINCT p.id
+    FROM resolved r
+    JOIN "Product" p ON p.id = r.current_id
+    WHERE ${notDeleted("p")} AND p.id <> ${input.productId}::uuid`);
   let written = 0;
-  for (const { id } of live) {
+  for (const { id } of liveRows) {
     const mine = `product:${input.productId}`;
     const theirs = `product:${id}`;
     const [subject, other] = mine < theirs ? [mine, theirs] : [theirs, mine];
@@ -504,21 +508,29 @@ async function loadLiveProductIdentity(
   return { ...row, gtins: identifiers.get(row.id)?.gtins ?? [] };
 }
 
+const STAGED_PRODUCT_FIELDS = [
+  "brandId",
+  "model",
+  "size",
+  "sizeSystem",
+  "color",
+  "fit",
+  "materialComposition",
+  "externalIds",
+] as const;
+
 /** Fields a person holds on this Product (newest assignment is not a release). */
 async function heldProductFields(
   db: Database,
   id: ProductId,
 ): Promise<Set<string>> {
-  const rows = await getDb(db).execute<{ field: string | null; kind: string }>(
-    sql`SELECT DISTINCT ON (d.slot) d.field, d.kind FROM "Decision" d
-      WHERE d.subject = ${`product:${id}`} AND d.channel = ${"assignment"}
-      ORDER BY d.slot, d.at DESC, d.id DESC`,
+  const held = await assignmentsInForce(
+    db,
+    "product",
+    id,
+    STAGED_PRODUCT_FIELDS,
   );
-  return new Set(
-    rows.rows.flatMap((row) =>
-      row.field && row.kind !== "release" ? [row.field] : [],
-    ),
-  );
+  return new Set(held.keys());
 }
 
 async function foreignOwnedGtins(
@@ -574,10 +586,12 @@ async function findProvenPhotoBinding(
   const winner = result.winner;
   const target = await loadLiveProductIdentity(db, winner.productId);
   if (!target) return null;
-  const [heldFields, foreignGtins] = await Promise.all([
-    heldProductFields(db, winner.productId),
-    foreignOwnedGtins(db, fields.gtins ?? [], winner.productId),
-  ]);
+  const heldFields = await heldProductFields(db, winner.productId);
+  const foreignGtins = await foreignOwnedGtins(
+    db,
+    fields.gtins ?? [],
+    winner.productId,
+  );
   const productChanges = missingOnlyProductChanges(input.observed, target, {
     heldFields,
     foreignGtins,
@@ -614,14 +628,12 @@ export async function preBindProvenPhotoGroup(
 ): Promise<boolean> {
   if (group.product.kind !== "create" || !group.review) return false;
   const create = group.product.create;
-  const [brandId, categoryId] = await Promise.all([
-    create.brandId
-      ? resolveLiveShortcode(txDb, create.brandId, "vendor")
-      : Promise.resolve(null),
-    create.categoryId
-      ? resolveLiveShortcode(txDb, create.categoryId, "productCategory")
-      : Promise.resolve(null),
-  ]);
+  const brandId = create.brandId
+    ? await resolveLiveShortcode(txDb, create.brandId, "vendor")
+    : null;
+  const categoryId = create.categoryId
+    ? await resolveLiveShortcode(txDb, create.categoryId, "productCategory")
+    : null;
   const binding = await findProvenPhotoBinding(txDb, {
     observed: observedIdentityFromCreate(create),
     brandId,
@@ -730,10 +742,8 @@ async function observedForRow(
   if (row.productKind === "create") {
     const create = storedCreate.safeParse(row.productCreate);
     if (!create.success) return null;
-    const [brand, category] = await Promise.all([
-      brandCode(db, row.productCreateBrandId),
-      categoryCode(db, row.productCreateCategoryId),
-    ]);
+    const brand = await brandCode(db, row.productCreateBrandId);
+    const category = await categoryCode(db, row.productCreateCategoryId);
     return {
       observed: observedIdentityFromCreate({
         ...create.data,
@@ -746,14 +756,12 @@ async function observedForRow(
   }
   const observed = review?.observedIdentity;
   if (!observed || !review?.provenMatch) return null;
-  const [brandId, categoryId] = await Promise.all([
-    observed.brandId
-      ? resolveLiveShortcode(db, observed.brandId, "vendor")
-      : Promise.resolve(null),
-    observed.categoryId
-      ? resolveLiveShortcode(db, observed.categoryId, "productCategory")
-      : Promise.resolve(null),
-  ]);
+  const brandId = observed.brandId
+    ? await resolveLiveShortcode(db, observed.brandId, "vendor")
+    : null;
+  const categoryId = observed.categoryId
+    ? await resolveLiveShortcode(db, observed.categoryId, "productCategory")
+    : null;
   return { observed, brandId, categoryId };
 }
 
@@ -800,12 +808,12 @@ const suggestionKey = (review: PhotoGroupReview | null | undefined) =>
       .sort((a, b) => a.field.localeCompare(b.field)),
   );
 
-async function writeBinding(
-  txDb: Database,
+async function prepareBindingReview(
+  db: Database,
   ctx: RunContext,
   row: ProposalRow,
   plan: Extract<Plan, { kind: "bind" }>,
-): Promise<Outcome> {
+): Promise<{ stored: PhotoGroupReview; changed: boolean }> {
   const { binding } = plan;
   const previous = plan.review;
   const productChanges = Object.keys(binding.productChanges).length
@@ -825,7 +833,7 @@ async function writeBinding(
   const sameTarget =
     row.productKind === "existing" &&
     row.productId === binding.winner.productId;
-  await stageExistingProductReview(txDb, {
+  await stageExistingProductReview(db, {
     runId: ctx.run.id,
     groupKey: row.groupKey,
     productCode: binding.provenMatch.productId,
@@ -836,15 +844,25 @@ async function writeBinding(
     refreshSuggestions: true,
   });
   const stored = storedPhotoGroupReview(next);
-  if (
+  const unchanged =
     sameTarget &&
     canonicalJson(stored.productChanges ?? null) ===
       canonicalJson(previous?.productChanges ?? null) &&
     (row.productCreateBrandId ?? null) === binding.changeBrandId &&
     suggestionKey(stored) === suggestionKey(previous) &&
-    previous?.provenMatch?.basis === binding.provenMatch.basis
-  )
-    return "skipped";
+    previous?.provenMatch?.basis === binding.provenMatch.basis;
+  return { stored, changed: !unchanged };
+}
+
+async function writeBinding(
+  txDb: Database,
+  ctx: RunContext,
+  row: ProposalRow,
+  plan: Extract<Plan, { kind: "bind" }>,
+): Promise<Outcome> {
+  const { binding } = plan;
+  const { stored, changed } = await prepareBindingReview(txDb, ctx, row, plan);
+  if (!changed) return "skipped";
   const inventory =
     row.productKind === "create" && row.inventory?.mode === "add"
       ? {
@@ -889,14 +907,12 @@ async function writeRevert(
     name: observed.name ?? review.observedName,
   });
   if (!create.success) return "skipped";
-  const [brandId, categoryId] = await Promise.all([
-    brandCode
-      ? resolveLiveShortcode(txDb, brandCode, "vendor")
-      : Promise.resolve(null),
-    categoryCode
-      ? resolveLiveShortcode(txDb, categoryCode, "productCategory")
-      : Promise.resolve(null),
-  ]);
+  const brandId = brandCode
+    ? await resolveLiveShortcode(txDb, brandCode, "vendor")
+    : null;
+  const categoryId = categoryCode
+    ? await resolveLiveShortcode(txDb, categoryCode, "productCategory")
+    : null;
   const {
     productChanges: _changes,
     fieldSuggestions: _suggestions,
@@ -963,10 +979,16 @@ async function convergeRow(
       .from(photoGroupProposal)
       .where(eq(photoGroupProposal.id, rowId));
     if (!row) return "skipped";
-    const plan = await planRow(txDb, row, ctx);
+    // Reload vetoes inside the locked transaction so a concurrent member veto
+    // recorded after the read-only pre-plan cannot be bypassed.
+    const freshCtx: RunContext = {
+      ...ctx,
+      vetoes: await loadPhotoProductVetoes(txDb, ctx.run.id),
+    };
+    const plan = await planRow(txDb, row, freshCtx);
     const outcome =
       plan.kind === "bind"
-        ? await writeBinding(txDb, ctx, row, plan)
+        ? await writeBinding(txDb, freshCtx, row, plan)
         : plan.kind === "revert"
           ? await writeRevert(txDb, row, plan.review)
           : "skipped";
@@ -1097,12 +1119,10 @@ export async function convergeOpenPhotoProposalsForProducts(
     ? [...new Set(options.productIds)]
     : null;
 
-  const liveTarget = getDb(db)
-    .select({ id: product.id })
-    .from(product)
-    .where(
-      and(eq(product.id, photoGroupProposal.productId), notDeleted(product)),
-    );
+  // Always load all pre-bound proposals alongside `create` rows when
+  // `productIds` is supplied: a newly created or edited rival Product B can
+  // make a pre-bound proposal targeting live Product A ambiguous and require
+  // reverting it back to `create`.
   const rows = await getDb(db)
     .select({ row: photoGroupProposal, runShortcode: runTable.shortcode })
     .from(photoGroupProposal)
@@ -1122,13 +1142,6 @@ export async function convergeOpenPhotoProposalsForProducts(
           eq(photoGroupProposal.productKind, "create"),
           sql`${photoGroupProposal.review}->'provenMatch'->>'productId' IS NOT NULL`,
         ),
-        productIds
-          ? or(
-              eq(photoGroupProposal.productKind, "create"),
-              inArray(photoGroupProposal.productId, productIds),
-              notExists(liveTarget),
-            )
-          : undefined,
       ),
     )
     .orderBy(
@@ -1172,6 +1185,13 @@ export async function convergeOpenPhotoProposalsForProducts(
       if (plan.kind === "skip") {
         result.skipped += 1;
         continue;
+      }
+      if (plan.kind === "bind") {
+        const preview = await prepareBindingReview(db, ctx, row, plan);
+        if (!preview.changed) {
+          result.skipped += 1;
+          continue;
+        }
       }
       if (options.dryRun) {
         if (plan.kind === "bind" && row.productKind === "create")
@@ -1239,8 +1259,13 @@ export async function convergeOpenPhotoProposalsPage(
     .orderBy(asc(runTable.id))
     .limit(RUN_PAGE_SIZE);
   if (!runs.length) return null;
-  await convergeOpenPhotoProposalsForProducts(db, {
-    runIds: runs.map((run) => run.id),
-  });
+  const runIds = runs.map((run) => run.id);
+  for (let pass = 0; pass < 4; pass += 1) {
+    const res = await convergeOpenPhotoProposalsForProducts(db, {
+      runIds,
+      batchSize: 500,
+    });
+    if (res.remaining === 0 || res.preBound + res.restaged === 0) break;
+  }
   return runs.length === RUN_PAGE_SIZE ? runs.at(-1)!.id : null;
 }

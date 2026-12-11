@@ -34,8 +34,10 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   run as runTable,
+  image as imageTable,
   photoRunImage,
   inventoryEntry,
   photoGroupProposal,
@@ -764,11 +766,12 @@ async function doCommit(
     reason: image.reason,
   }));
 
-  // Run row first, then targets: `proposePhotoGroups` takes the same run lock
-  // before it validates that proposed images are still reviewable, so a proposal
-  // save cannot interleave with a commit. Every writer locks in this order
-  // (and `completeRunIfDone` only re-touches the row already held), so no
-  // run/target lock cycle exists.
+  // Lock order: moneyLock (when touching Products/Inventory) -> Run row ->
+  // targets -> Products. Acquiring `moneyLock` before locking the Run row
+  // avoids a lock-order inversion with Product/Inventory mutations that take
+  // `moneyLock` first. `proposePhotoGroups` also locks the Run row before
+  // validating targets, so proposal saves cannot interleave with a commit.
+  if (groupTouchesProduct(input)) await acquireMoneyLock(tx);
   const [lockedRun] = await getDb(txDb)
     .select({ status: runTable.status })
     .from(runTable)
@@ -797,11 +800,20 @@ async function doCommit(
       `Photo-inventory run ${scope.public.shortcode} is not open for review (status: ${runStatus})`,
     );
   }
+  const reviewScopeSchema = z.object({
+    candidateScopeImageIds: z.array(z.string()).optional(),
+  });
+  const extractScopeCodes = (review: unknown): string[] => {
+    const parsed = reviewScopeSchema.safeParse(review);
+    return parsed.success ? (parsed.data.candidateScopeImageIds ?? []) : [];
+  };
+  let storedProposalScopeCodes: string[] = [];
   if (proposalRevision) {
     const [current] = await getDb(txDb)
       .select({
         updatedAt: photoGroupProposal.updatedAt,
         state: photoGroupProposal.state,
+        review: photoGroupProposal.review,
       })
       .from(photoGroupProposal)
       .where(
@@ -819,6 +831,19 @@ async function doCommit(
       throw new Error(
         "Photo group review changed; reload before approving this group",
       );
+    storedProposalScopeCodes = extractScopeCodes(current.review);
+  } else {
+    const [existingProposal] = await getDb(txDb)
+      .select({ review: photoGroupProposal.review })
+      .from(photoGroupProposal)
+      .where(
+        and(
+          eq(photoGroupProposal.runId, scope.public.runId),
+          eq(photoGroupProposal.groupKey, input.groupKey),
+        ),
+      )
+      .limit(1);
+    storedProposalScopeCodes = extractScopeCodes(existingProposal?.review);
   }
 
   // A skip-only group (e.g. a discarded proposal) touches no Product: it must
@@ -844,11 +869,36 @@ async function doCommit(
       actor,
     );
     await attachImages(txDb, attaches, productShortcodeStr, actor);
-    // Products the member vetoed for these photos stay distinct from the
-    // one they committed, so duplicate convergence never merges them back.
+    // Products the member vetoed for these photos — including any earlier
+    // lineage photos carried in `candidateScopeImageIds` across regrouping —
+    // stay distinct from the committed Product, so duplicate convergence never
+    // merges them back.
+    const lineageCodes = [
+      ...new Set([
+        ...storedProposalScopeCodes,
+        ...(input.review?.candidateScopeImageIds ?? []),
+      ]),
+    ];
+    const lineageRows = lineageCodes.length
+      ? await getDb(txDb)
+          .select({ imageId: photoRunImage.imageId })
+          .from(photoRunImage)
+          .innerJoin(imageTable, eq(imageTable.id, photoRunImage.imageId))
+          .where(
+            and(
+              eq(photoRunImage.runId, scope.public.runId),
+              inArray(imageTable.shortcode, lineageCodes),
+            ),
+          )
+      : [];
     await recordDistinctFromVetoedProducts(txDb, actor, {
       runId: scope.public.runId,
-      imageIds: [...attaches, ...skips].map((entry) => entry.imageId),
+      imageIds: [
+        ...new Set([
+          ...[...attaches, ...skips].map((entry) => entry.imageId),
+          ...lineageRows.map((entry) => entry.imageId),
+        ]),
+      ],
       productId,
     });
     await convergePhysicalCopyAcquisitionLinks(tx, [productId], actor);

@@ -63,6 +63,7 @@ import {
 import { updateSourceObservationJudgments } from "~/server/domains/transaction-import/repo/source-occurrence";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { PHOTO_PURCHASE_DUPLICATE_CLUSTER } from "~/server/generic/data-quality/repo/sql";
 
 const accountPayloadSchema = z.object({
   accountId: z.string().min(1),
@@ -567,11 +568,12 @@ async function applyKeepDistinctAction(
 export function mergesProductsDirectly(
   row: Pick<
     NeedsYouQuestionRow,
-    "primaryEntity" | "secondaryEntity" | "secondaryShortcode"
+    "clusterKey" | "primaryEntity" | "secondaryEntity" | "secondaryShortcode"
   >,
   payload: unknown,
 ): boolean {
   return (
+    row.clusterKey === PHOTO_PURCHASE_DUPLICATE_CLUSTER &&
     row.primaryEntity === "product" &&
     row.secondaryEntity === "product" &&
     Boolean(row.secondaryShortcode) &&

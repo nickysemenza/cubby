@@ -5,8 +5,10 @@ import {
   evaluateProvenIdentityMatch,
   extractOrderLineStructuredFields,
   extractUnambiguousTitleModel,
+  normalizeExactColor,
   normalizeProvenModel,
   provenStructuredKey,
+  stripBrandFromText,
   type ProvenIdentityFields,
 } from "./proven-identity";
 
@@ -164,23 +166,84 @@ describe("extractOrderLineStructuredFields", () => {
     expect(plainSku.issuerSkus).toEqual([
       { source: "wide-retail", externalId: "WR-778" },
     ]);
+    // A retailer SKU is never blindly promoted to a manufacturer part number.
+    expect(plainSku.manufacturerParts).toEqual([]);
+  });
+
+  it("strips brand names only on whole-word boundaries", () => {
+    expect(stripBrandFromText("Alo Yoga Legging", "Alo")).toBe("Yoga Legging");
+    expect(stripBrandFromText("Analog Halo Watch", "Alo")).toBe(
+      "Analog Halo Watch",
+    );
   });
 });
 
 describe("evaluateProvenIdentityMatch", () => {
   it("proves brand + model + color + size with normalized spellings", () => {
     const match = evaluateProvenIdentityMatch(
-      jacket(),
+      jacket({ color: "Heather Grey" }),
       jacket({
         name: "Ridge AR Jacket",
         model: "ridge ar",
-        color: "Midnight Black",
+        color: "heather gray",
         size: "Medium",
       }),
     );
     expect(match).toMatchObject({
       proven: true,
       basis: "brand_model_color_size",
+      variantConflict: false,
+    });
+  });
+
+  it("refuses shade, compound-color order, fit, and size-system mismatches", () => {
+    expect(normalizeExactColor("Light Blue")).not.toBe(
+      normalizeExactColor("Dark Blue"),
+    );
+    expect(normalizeExactColor("Black/White")).not.toBe(
+      normalizeExactColor("White/Black"),
+    );
+    expect(normalizeExactColor("Off-White")).toBe(
+      normalizeExactColor("off white"),
+    );
+
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ color: "Light Blue" }),
+        jacket({ color: "Dark Blue" }),
+      ),
+    ).toMatchObject({ proven: false, variantConflict: true });
+
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ color: "Black/White" }),
+        jacket({ color: "White/Black" }),
+      ),
+    ).toMatchObject({ proven: false, variantConflict: true });
+
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ fit: "Slim" }),
+        jacket({ fit: "Relaxed" }),
+      ),
+    ).toMatchObject({ proven: false, variantConflict: true });
+
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ size: "8", sizeSystem: "US" }),
+        jacket({ size: "8", sizeSystem: "UK" }),
+      ),
+    ).toMatchObject({ proven: false, variantConflict: true });
+  });
+
+  it("lets a verified GTIN ignore noisy title-scraped color/size words when structured fields are empty", () => {
+    const match = evaluateProvenIdentityMatch(
+      { name: "365 Spicy Black Beans 15 oz", gtins: [GTIN] },
+      { name: "365 Organic Beans 15 oz", gtins: [GTIN] },
+    );
+    expect(match).toMatchObject({
+      proven: true,
+      basis: "gtin",
       variantConflict: false,
     });
   });

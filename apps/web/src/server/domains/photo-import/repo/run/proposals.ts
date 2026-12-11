@@ -1422,6 +1422,61 @@ function checkMutableGroups(
 }
 
 /**
+ * Sanitize incoming group review: `provenMatch` and `observedIdentity` are
+ * server-owned so callers cannot forge a Proven badge or spoof the observed
+ * draft. Member edits inherit the stored server values (and
+ * `releaseProvenMatch` clears them + vetoes the Product on move-off).
+ */
+function buildSanitizedGroupReview(
+  run: LoadedRun,
+  group: PhotoGroupProposalGroup,
+  previous: ProposalRow | undefined,
+  predecessors: readonly ProposalRow[],
+  lineage: ReadonlySet<ImageShortcode>,
+  concerns: readonly string[],
+  resolvedConcerns: PhotoGroupReview["resolvedConcerns"],
+  origin: PhotoGroupProposalOrigin | null,
+): PhotoGroupReview {
+  const {
+    provenMatch: _incomingProvenMatch,
+    observedIdentity: _incomingObservedIdentity,
+    ...sanitizedIncomingReview
+  } = group.review ?? {
+    observedName:
+      group.product.kind === "create"
+        ? group.product.create.name
+        : group.groupKey,
+    stockIntent: group.inventory
+      ? "receive"
+      : (run.input?.defaults?.stockIntent ?? "evidence"),
+  };
+  const serverOwned =
+    origin === "member" && previous?.state === "proposed"
+      ? {
+          provenMatch: previous.review?.provenMatch ?? null,
+          observedIdentity: previous.review?.observedIdentity,
+        }
+      : {
+          provenMatch: null,
+          observedIdentity: undefined,
+        };
+  return {
+    ...sanitizedIncomingReview,
+    ...serverOwned,
+    rejectedBrandNames: [
+      ...new Set([
+        ...predecessors.flatMap((row) => row.review?.rejectedBrandNames ?? []),
+        ...(group.review?.rejectedBrandNames ?? []),
+      ]),
+    ],
+    unresolvedReason: concerns.join("\n") || null,
+    candidateScopeImageIds: [...lineage],
+    resolvedConcerns,
+    confirmation: null,
+  };
+}
+
+/**
  * Create or replace `proposed` groups by groupKey and drop `removeGroupKeys`,
  * atomically, then re-check that every image sits in at most one live
  * proposed group. Serialized per run by locking the run row.
@@ -1599,29 +1654,16 @@ export async function proposePhotoGroups(
             .map((concern) => [JSON.stringify(concern), concern]),
         ).values(),
       ];
-      group.review = {
-        ...(group.review ?? {
-          observedName:
-            group.product.kind === "create"
-              ? group.product.create.name
-              : group.groupKey,
-          stockIntent: group.inventory
-            ? "receive"
-            : (run.input?.defaults?.stockIntent ?? "evidence"),
-        }),
-        rejectedBrandNames: [
-          ...new Set([
-            ...predecessors.flatMap(
-              (row) => row.review?.rejectedBrandNames ?? [],
-            ),
-            ...(group.review?.rejectedBrandNames ?? []),
-          ]),
-        ],
-        unresolvedReason: concerns.join("\n") || null,
-        candidateScopeImageIds: [...lineage],
+      group.review = buildSanitizedGroupReview(
+        run,
+        group,
+        existingByKey.get(group.groupKey),
+        predecessors,
+        lineage,
+        concerns,
         resolvedConcerns,
-        confirmation: null,
-      };
+        origin,
+      );
       if (
         group.review.stockIntent === "receive" &&
         group.images.length > 0 &&

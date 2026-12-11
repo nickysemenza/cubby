@@ -15,6 +15,7 @@ import { operationCommandRequest } from "~/contracts/define";
 import { productContract } from "~/contracts/product.contract";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { PHOTO_PURCHASE_DUPLICATE_CLUSTER } from "~/server/generic/data-quality/repo/sql";
 import {
   httpLink,
   isoText,
@@ -56,6 +57,20 @@ const attachedImageSchema = z.object({
   height: z.number().nullable(),
 });
 export type AttachedImage = z.infer<typeof attachedImageSchema>;
+
+const duplicateQuestionRow = z.object({
+  id: z.string(),
+  peerShortcode: z.string().nullable(),
+  prompt: z.string(),
+  createdAt: z.string().nullable(),
+});
+
+const preBoundProposalRow = z.object({
+  runShortcode: z.string(),
+  groupKey: z.string(),
+  basis: z.string().nullable(),
+  matchedAt: z.string().nullable(),
+});
 
 /** One record's live attached files with their R2 integrity state, primary first. */
 export const readAttachedImages = (
@@ -161,17 +176,45 @@ export async function productOperatorReport(
         { kind: "note", text: "This product is deleted.", tone: "muted" },
       ],
     };
-  const [[cover], images] = await Promise.all([
-    operatorRows(
-      db,
-      coverRow,
-      sql`SELECT c.status, c.gtin, c.attempts, c."lastError", c."sourceUrl",
-        ${isoText(sql`c."requestedAt"`)} AS "requestedAt", ${isoText(sql`c."completedAt"`)} AS "completedAt", i.shortcode AS image
-      FROM "ProductCoverLookup" c LEFT JOIN "Image" i ON i.id = c."imageId"
-      WHERE c."productId" = ${product.id}::uuid`,
-    ),
-    readAttachedImages(db, "product", product.id),
-  ]);
+  const [[cover], images, duplicateQuestions, preBoundProposals] =
+    await Promise.all([
+      operatorRows(
+        db,
+        coverRow,
+        sql`SELECT c.status, c.gtin, c.attempts, c."lastError", c."sourceUrl",
+          ${isoText(sql`c."requestedAt"`)} AS "requestedAt", ${isoText(sql`c."completedAt"`)} AS "completedAt", i.shortcode AS image
+        FROM "ProductCoverLookup" c LEFT JOIN "Image" i ON i.id = c."imageId"
+        WHERE c."productId" = ${product.id}::uuid`,
+      ),
+      readAttachedImages(db, "product", product.id),
+      operatorRows(
+        db,
+        duplicateQuestionRow,
+        sql`SELECT q.id::text AS id,
+          CASE WHEN q."primaryEntityId" = ${product.id}::uuid THEN q."secondaryShortcode" ELSE q."primaryShortcode" END AS "peerShortcode",
+          q.prompt, ${isoText(sql`q."createdAt"`)} AS "createdAt"
+        FROM "NeedsYouQuestion" q
+        WHERE q."clusterKey" = ${PHOTO_PURCHASE_DUPLICATE_CLUSTER}
+          AND q.status = ${"open"}
+          AND (q."primaryEntityId" = ${product.id}::uuid OR q."secondaryEntityId" = ${product.id}::uuid)
+        ORDER BY q."createdAt" DESC LIMIT 10`,
+      ),
+      operatorRows(
+        db,
+        preBoundProposalRow,
+        sql`SELECT r.shortcode AS "runShortcode", p."groupKey",
+          p.review->'provenMatch'->>'basis' AS basis,
+          p.review->'provenMatch'->>'matchedAt' AS "matchedAt"
+        FROM "PhotoGroupProposal" p
+        JOIN "Run" r ON r.id = p."runId"
+        WHERE p."productId" = ${product.id}::uuid
+          AND p.state = ${"proposed"}
+          AND p.review->'provenMatch'->>'productId' IS NOT NULL
+          AND r.status IN (${"running"}, ${"needs_review"})
+          AND ${notDeleted("r")}
+        ORDER BY p."updatedAt" DESC LIMIT 10`,
+      ),
+    ]);
 
   const integrity = attachedImageHealth(images);
   let health = integrity.health;
@@ -185,6 +228,16 @@ export async function productOperatorReport(
     health = worseOperatorHealth(health, "warning");
     notes.push("No food identity");
   }
+  if (duplicateQuestions.length) {
+    health = worseOperatorHealth(health, "warning");
+    notes.push(
+      `${countLabel(duplicateQuestions.length, "possible duplicate")} to review`,
+    );
+  }
+  if (preBoundProposals.length)
+    notes.push(
+      `${countLabel(preBoundProposals.length, "open photo proposal")} pre-bound`,
+    );
   if (!images.length) notes.push("No images");
 
   const foodRows: ReportRecordRow[] = food
@@ -272,6 +325,34 @@ export async function productOperatorReport(
       ]
     : [];
 
+  const convergenceRows: ReportRecordRow[] = [
+    ...duplicateQuestions.map((question): ReportRecordRow => ({
+      entity: question.peerShortcode ? "product" : null,
+      id: question.peerShortcode,
+      key: `duplicate:${question.id}`,
+      title: question.prompt,
+      trailing: null,
+      state: { kind: "warning", label: "Review duplicate" },
+      lines: question.createdAt
+        ? [{ text: `Opened ${question.createdAt}`, tone: "muted" as const }]
+        : [],
+    })),
+    ...preBoundProposals.map((proposal): ReportRecordRow => ({
+      entity: "run",
+      id: proposal.runShortcode,
+      key: `proposal:${proposal.runShortcode}:${proposal.groupKey}`,
+      title: `Photo proposal ${proposal.groupKey}`,
+      trailing: null,
+      state: { kind: "running", label: "Pre-bound" },
+      badges: proposal.basis
+        ? [{ label: proposal.basis.replaceAll("_", " ") }]
+        : [],
+      lines: proposal.matchedAt
+        ? [{ text: `Matched ${proposal.matchedAt}`, tone: "muted" as const }]
+        : [],
+    })),
+  ];
+
   const blocks: ReportBlock[] = [
     ...(foodRows.length
       ? [
@@ -281,6 +362,17 @@ export async function productOperatorReport(
             title: "Food identity",
             empty: "",
             rows: foodRows,
+          },
+        ]
+      : []),
+    ...(convergenceRows.length
+      ? [
+          {
+            kind: "records" as const,
+            key: "operator:convergence",
+            title: "Identity convergence",
+            empty: "",
+            rows: convergenceRows,
           },
         ]
       : []),

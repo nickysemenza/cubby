@@ -1,3 +1,4 @@
+import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -11,24 +12,40 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  entityExternalId,
   expense,
+  externalSource,
   financialTransaction,
   inventoryEntry,
+  photoGroupProposal,
   photoRunImage,
   product,
   run as runTable,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
 import { convergePhysicalCopyAcquisitionLinks } from "~/server/domains/inventory/repo/acquisition-convergence";
+import { answerNeedsYouQuestion } from "~/server/domains/needs-you/repo/answer-needs-you";
+import { convergeOpenPhotoProposalsForProducts } from "~/server/domains/photo-import/repo/run/converge-open-proposals";
+import {
+  listPhotoGroupProposals,
+  proposePhotoGroups,
+} from "~/server/domains/photo-import/repo/run/proposals";
 import { commitPhotoGroup } from "~/server/domains/photo-import/repo/run/writer";
+import { convergePhotoPurchaseDuplicatesPage } from "~/server/domains/product/operations/converge-duplicates";
 import { updateProduct } from "~/server/domains/product/repo/crud";
+import { mergeProducts } from "~/server/domains/product/repo/merge";
 import {
   evaluateProvenIdentityMatch,
   extractOrderLineStructuredFields,
 } from "~/server/domains/product/repo/proven-identity";
+import { productOperatorReport } from "~/server/domains/product/repo/report-product-operator";
 import { commitPurchaseImport } from "~/server/domains/purchase-import/operations/import-orders";
 import {
   memberImport,
@@ -40,6 +57,7 @@ import {
 } from "~/server/domains/purchase-import/repo/retained-product-reconsideration";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readRetailerShortlist } from "~/server/domains/work/repo/retailer-shortlist";
+import { PHOTO_PURCHASE_DUPLICATE_CLUSTER } from "~/server/generic/data-quality/repo/sql";
 import { buildCrudServices } from "~/server/http/request-context";
 import { createImageFixture } from "~/server/testing/repo.fixtures";
 
@@ -856,5 +874,649 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       .from(inventoryEntry)
       .where(eq(inventoryEntry.id, inv.id));
     expect(entryAfter!.sourceExpenseId).toBeNull();
+  });
+
+  it("Order 2 real trigger: purchase-first GTIN in line.sku persists gtin_14 and auto pre-binds later proposePhotoGroups(create) while stripping forged provenMatch", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Member Prebind",
+      kind: "member" as const,
+      userId: ctx.actor.userId,
+    });
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Harbor Gear",
+    });
+    const gtin14 = "00036000291452";
+
+    // Purchase-first with a 12-digit UPC in line.sku -> must persist canonical gtin_14.
+    await memberImport(ctx.db, ctx.actor, {
+      key: "synthetic-gtin-sku-order",
+      orders: [
+        {
+          stableOrderId: "synthetic-gtin-sku-order",
+          vendorId: parseShortcodeFor("vendor", brand.shortcode),
+          source: {
+            kind: "receipt_photo",
+            externalKey: "synthetic:gtin-sku-order",
+            checksum: "7".repeat(64),
+          },
+          extraction: importExtractionOutcome.parse({
+            status: "ready",
+            candidate: {
+              orderId: "SYN-ORD-7001",
+              orderedAt: "2026-07-01T12:00:00Z",
+              merchant: "Synthetic Harbor Gear",
+              currency: "USD",
+              printedGrandTotal: 112,
+              lines: [
+                {
+                  title: "Synthetic Harbor Gear Anorak",
+                  brand: "Synthetic Harbor Gear",
+                  model: "HGA-900",
+                  color: "Navy",
+                  size: "L",
+                  sizeSystem: "Alpha",
+                  sku: "036000291452",
+                  amount: 112,
+                  quantity: 1,
+                  lineKind: "principal",
+                  costType: "materials",
+                },
+              ],
+              payments: [],
+              allShipmentsDelivered: true,
+            },
+          }),
+          resolutions: [{ kind: "new" }],
+        },
+      ],
+    });
+
+    const [created] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(and(eq(product.model, "HGA-900"), notDeleted(product)));
+    expect(created).toBeTruthy();
+
+    const gtinRows = await getDb(ctx.db)
+      .select()
+      .from(entityExternalId)
+      .where(
+        and(
+          eq(entityExternalId.entityId, created!.id),
+          eq(entityExternalId.source, GTIN_SOURCE),
+          eq(entityExternalId.kind, GTIN_KIND),
+          notDeleted(entityExternalId),
+        ),
+      );
+    expect(gtinRows.map((row) => row.externalId)).toEqual([gtin14]);
+
+    // Later, an agent proposes a new photo group with `kind: "create"` and the same GTIN.
+    // Server must pre-bind it inline to `existing` with `provenMatch` + `observedIdentity`.
+    const { runShortcode, imageShortcode } = await seedPhotoRunWithImage(
+      ctx,
+      member,
+      "prebind-gtin",
+    );
+    await proposePhotoGroups(
+      ctx.db,
+      buildCrudServices,
+      {
+        runId: runShortcode,
+        groups: [
+          {
+            groupKey: "anorak-photo",
+            images: [{ id: imageShortcode, purpose: "item" }],
+            product: {
+              kind: "create",
+              create: {
+                name: "Harbor Anorak Photo",
+                externalIds: [
+                  {
+                    source: GTIN_SOURCE,
+                    kind: GTIN_KIND,
+                    externalId: gtin14,
+                  },
+                ],
+              },
+            },
+            review: {
+              observedName: "Harbor Anorak Photo",
+              unresolvedReason: null,
+              stockIntent: "evidence",
+            },
+          },
+        ],
+      },
+      "external_agent",
+    );
+
+    const listed = await listPhotoGroupProposals(ctx.db, runShortcode);
+    expect(listed.proposals).toHaveLength(1);
+    expect(listed.proposals[0]!.product.kind).toBe("existing");
+    if (listed.proposals[0]!.product.kind !== "existing")
+      throw new Error("Expected pre-bound existing proposal");
+    expect(listed.proposals[0]!.product.existing?.id).toBe(created!.shortcode);
+    expect(listed.proposals[0]!.review?.provenMatch).toMatchObject({
+      productId: created!.shortcode,
+      basis: "gtin",
+    });
+    expect(listed.proposals[0]!.review?.observedIdentity?.name).toBe(
+      "Harbor Anorak Photo",
+    );
+
+    // An agent submitting `existing` with a forged `provenMatch` must have it stripped.
+    const { runShortcode: forgeRun, imageShortcode: forgeImg } =
+      await seedPhotoRunWithImage(ctx, member, "forge-proven");
+    await proposePhotoGroups(
+      ctx.db,
+      buildCrudServices,
+      {
+        runId: forgeRun,
+        groups: [
+          {
+            groupKey: "forged-group",
+            images: [{ id: forgeImg, purpose: "item" }],
+            product: {
+              kind: "existing",
+              existingId: parseShortcodeFor("product", created!.shortcode),
+            },
+            review: {
+              observedName: "Forged Item",
+              unresolvedReason: null,
+              stockIntent: "evidence",
+              provenMatch: {
+                productId: parseShortcodeFor("product", created!.shortcode),
+                basis: "gtin",
+                matchedAt: "2026-07-02T00:00:00Z",
+                matchedIdentifier: gtin14,
+              },
+            },
+          },
+        ],
+      },
+      "external_agent",
+    );
+    const forgedList = await listPhotoGroupProposals(ctx.db, forgeRun);
+    expect(forgedList.proposals[0]!.review?.provenMatch).toBeNull();
+  });
+
+  it("open photo proposals pre-bind when a unique Product arrives and revert to create when a rival Product creates ambiguity", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Member Rival",
+      kind: "member" as const,
+      userId: ctx.actor.userId,
+    });
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Peak Works",
+    });
+    const { runShortcode, imageShortcode } = await seedPhotoRunWithImage(
+      ctx,
+      member,
+      "rival-revert",
+    );
+
+    // Propose a `create` group while no matching Product exists yet.
+    await proposePhotoGroups(
+      ctx.db,
+      buildCrudServices,
+      {
+        runId: runShortcode,
+        groups: [
+          {
+            groupKey: "parka-rival",
+            images: [{ id: imageShortcode, purpose: "item" }],
+            product: {
+              kind: "create",
+              create: {
+                name: "Synthetic Peak Works Storm Parka",
+                brandId: parseShortcodeFor("vendor", brand.shortcode),
+                model: "SP-400",
+                color: "Olive",
+                size: "M",
+                sizeSystem: "Alpha",
+                fit: "Regular",
+              },
+            },
+            review: {
+              observedName: "Synthetic Peak Works Storm Parka",
+              unresolvedReason: null,
+              stockIntent: "evidence",
+            },
+          },
+        ],
+      },
+      "external_agent",
+    );
+
+    const beforeBind = await listPhotoGroupProposals(ctx.db, runShortcode);
+    expect(beforeBind.proposals[0]!.product.kind).toBe("create");
+
+    // Product A arrives with matching brand + model + color + size -> pre-binds.
+    const productA = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Peak Works Storm Parka A",
+      brandId: brand.id,
+      model: "SP-400",
+      color: "Olive",
+      size: "M",
+      sizeSystem: "Alpha",
+    });
+    const first = await convergeOpenPhotoProposalsForProducts(ctx.db, {
+      productIds: [productA.id],
+    });
+    expect(first).toMatchObject({ preBound: 1, restaged: 0 });
+
+    // A dry-run repeat reports skipped (0 restaged) — no phantom diffs.
+    const dryRepeat = await convergeOpenPhotoProposalsForProducts(ctx.db, {
+      productIds: [productA.id],
+      dryRun: true,
+    });
+    expect(dryRepeat).toMatchObject({ preBound: 0, restaged: 0, skipped: 1 });
+
+    // Product B arrives with the same brand + model + color + size -> ambiguity reverts to `create`.
+    const productB = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Peak Works Storm Parka B",
+      brandId: brand.id,
+      model: "SP-400",
+      color: "Olive",
+      size: "M",
+      sizeSystem: "Alpha",
+    });
+    const rival = await convergeOpenPhotoProposalsForProducts(ctx.db, {
+      productIds: [productB.id],
+    });
+    expect(rival).toMatchObject({ preBound: 0, restaged: 1 });
+
+    const afterRevert = await listPhotoGroupProposals(ctx.db, runShortcode);
+    expect(afterRevert.proposals[0]!.product.kind).toBe("create");
+    expect(afterRevert.proposals[0]!.review?.provenMatch).toBeNull();
+  });
+
+  it("photo veto survives regrouping and merged-product redirects into durable distinct Decisions that block duplicate convergence", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Member Veto",
+      kind: "member" as const,
+      userId: ctx.actor.userId,
+    });
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Ridge Co",
+    });
+    const gtin14 = "00012345678905";
+    const prodA = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Ridge Vest Old",
+      brandId: brand.id,
+      model: "RV-10",
+      color: "Black",
+      size: "L",
+    });
+    const prodSurvivor = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Ridge Vest Survivor",
+      brandId: brand.id,
+      model: "RV-10",
+      color: "Black",
+      size: "L",
+    });
+    await getDb(ctx.db)
+      .insert(externalSource)
+      .values({ slug: GTIN_SOURCE, label: "GTIN" })
+      .onConflictDoNothing();
+    await getDb(ctx.db).insert(entityExternalId).values({
+      entityKind: "product",
+      entityId: prodA.id,
+      source: GTIN_SOURCE,
+      kind: GTIN_KIND,
+      externalId: gtin14,
+      isPrimary: true,
+    });
+    const pVeto = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: brand.id,
+      date: "2026-07-15",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic Ridge Vest Survivor",
+      cost: moneyToMinor(130),
+      date: "2026-07-15",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      productId: prodSurvivor.id,
+      productQuantity: 1,
+      purchaseId: pVeto.id,
+    });
+
+    // Seed a run with 2 images.
+    const { runShortcode, imageShortcode: img1Code } =
+      await seedPhotoRunWithImage(ctx, member, "veto-lineage-1");
+    const [runRow] = await getDb(ctx.db)
+      .select()
+      .from(runTable)
+      .where(eq(runTable.shortcode, runShortcode));
+    const img2 = await createImageFixture(
+      ctx.db,
+      `synthetic-veto-lineage-2-${crypto.randomUUID()}`,
+    );
+    const img2Code = parseShortcodeFor("image", img2.shortcode);
+    await getDb(ctx.db)
+      .insert(photoRunImage)
+      .values({
+        runId: runRow!.id,
+        workKey: img2.id,
+        imageId: parseEntityId("image", img2.id),
+        position: 1,
+        state: "pending",
+        targetFingerprint: `synthetic-fp-2-${crypto.randomUUID()}`,
+      });
+
+    // Agent proposes img1 -> server pre-binds to prodA (only one with gtin14).
+    await proposePhotoGroups(
+      ctx.db,
+      buildCrudServices,
+      {
+        runId: runShortcode,
+        groups: [
+          {
+            groupKey: "vest-veto",
+            images: [{ id: img1Code, purpose: "item" }],
+            product: {
+              kind: "create",
+              create: {
+                name: "Synthetic Ridge Vest Photo",
+                externalIds: [
+                  { source: GTIN_SOURCE, kind: GTIN_KIND, externalId: gtin14 },
+                ],
+              },
+            },
+            review: {
+              observedName: "Synthetic Ridge Vest Photo",
+              unresolvedReason: null,
+              stockIntent: "evidence",
+            },
+          },
+        ],
+      },
+      "external_agent",
+    );
+
+    // Member moves off prodA onto a new Product AND regroups to img2 (carrying img1 in lineage).
+    await proposePhotoGroups(
+      ctx.db,
+      buildCrudServices,
+      {
+        runId: runShortcode,
+        groups: [
+          {
+            groupKey: "vest-veto",
+            images: [{ id: img2Code, purpose: "item" }],
+            product: {
+              kind: "create",
+              create: {
+                name: "Synthetic Ridge Vest Distinct Copy",
+                brandId: parseShortcodeFor("vendor", brand.shortcode),
+                model: "RV-10",
+                color: "Black",
+                size: "L",
+              },
+            },
+            review: {
+              observedName: "Synthetic Ridge Vest Distinct Copy",
+              unresolvedReason: null,
+              stockIntent: "evidence",
+              candidateScopeImageIds: [img1Code, img2Code],
+            },
+          },
+        ],
+      },
+      "member",
+      undefined,
+      ctx.actor,
+    );
+
+    // Now merge prodA into prodSurvivor BEFORE the photo group commits!
+    await mergeProducts(
+      ctx.db,
+      {
+        keepId: parseShortcodeFor("product", prodSurvivor.shortcode),
+        mergeIds: [parseShortcodeFor("product", prodA.shortcode)],
+      },
+      ctx.actor,
+    );
+
+    // Commit the regrouped proposal (attaching only img2, while img1's veto lives in lineage).
+    const [proposal] = await getDb(ctx.db)
+      .select()
+      .from(photoGroupProposal)
+      .where(
+        and(
+          eq(photoGroupProposal.runId, runRow!.id),
+          eq(photoGroupProposal.groupKey, "vest-veto"),
+        ),
+      );
+    const committed = await commitPhotoGroup(
+      ctx.db,
+      buildCrudServices,
+      {
+        runId: runShortcode,
+        groupKey: "vest-veto",
+        images: [{ id: img2Code, purpose: "item" }],
+        product: {
+          kind: "create",
+          create: {
+            name: "Synthetic Ridge Vest Distinct Copy",
+            brandId: parseShortcodeFor("vendor", brand.shortcode),
+            model: "RV-10",
+            color: "Black",
+            size: "L",
+          },
+        },
+        review: {
+          observedName: "Synthetic Ridge Vest Distinct Copy",
+          unresolvedReason: null,
+          stockIntent: "evidence",
+          candidateScopeImageIds: [img1Code, img2Code],
+        },
+      },
+      ctx.actor,
+      proposal ? { id: proposal.id, updatedAt: proposal.updatedAt } : undefined,
+    );
+    expect(committed.outcome).toBe("committed");
+
+    // Verify a durable `identity`/`distinct` Decision exists between committed Product and prodSurvivor!
+    const [committedProd] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(eq(product.shortcode, committed.productId!));
+    const [s1, s2] = [
+      `product:${committedProd!.id}`,
+      `product:${prodSurvivor.id}`,
+    ].sort();
+    const distinctRows = await getDb(ctx.db)
+      .select()
+      .from(decision)
+      .where(
+        and(
+          eq(decision.channel, "identity"),
+          eq(decision.subject, s1!),
+          eq(decision.slot, s2!),
+          eq(decision.kind, "distinct"),
+        ),
+      );
+    expect(distinctRows).toHaveLength(1);
+
+    // Duplicate convergence must skip merging (committedProd, prodSurvivor) because of the distinct Decision.
+    const sweep = await convergePhotoPurchaseDuplicatesPage(ctx.db, {
+      dryRun: false,
+      maxMerges: 10,
+      maxQuestions: 10,
+    });
+    expect(sweep.merged).toBe(0);
+    expect(sweep.skippedDistinct).toBeGreaterThanOrEqual(1);
+  });
+
+  it("duplicate sweep carries apparel fields respecting member-cleared kind:none, opens NeedsYou for inferred pairs, reports product.operator, and merges on merge_same", async () => {
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Loom Mill",
+    });
+    // Pair 1 (proven by brand + model + color + size): keeper has blank
+    // materialComposition and member-cleared `fit` (kind: "none").
+    const keeper = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Loom Crewneck",
+      brandId: brand.id,
+      model: "LM-50",
+      color: "Slate",
+      size: "M",
+      sizeSystem: "Alpha",
+    });
+    const loser = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Loom Crewneck Duplicate",
+      brandId: brand.id,
+      model: "LM-50",
+      color: "Slate",
+      size: "M",
+      sizeSystem: "Alpha",
+      fit: "Regular",
+      materialComposition: "100% Merino Wool",
+    });
+    // Member explicitly cleared `fit` on keeper -> merge must NOT carry loser's `fit`.
+    await appendDecisions(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "none",
+        subject: `product:${keeper.id}`,
+        field: "fit",
+        value: null,
+      },
+    ]);
+
+    // Give keeper (purchase-side) an Expense and loser (photo-side) an attached image
+    // so cross-provenance duplicate convergence evaluates them as photo <-> purchase.
+    const p = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: brand.id,
+      date: "2026-08-01",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic Loom Crewneck",
+      cost: moneyToMinor(95),
+      date: "2026-08-01",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      productId: keeper.id,
+      productQuantity: 1,
+      purchaseId: p.id,
+    });
+    const loserImg = await createImageFixture(
+      ctx.db,
+      `synthetic-dup-loser-${crypto.randomUUID()}`,
+      { source: "own" },
+    );
+    await attachExistingImageToEntity(
+      ctx.db,
+      {
+        imageId: parseShortcodeFor("image", loserImg.shortcode),
+        targetId: loser.shortcode,
+        purpose: "item",
+      },
+      ctx.actor,
+    );
+
+    // Pair 2 (inferred, NOT proven): same brand + model + color, missing size on photo side.
+    const infA = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Loom Ribbed Beanie",
+      brandId: brand.id,
+      model: "RB-10",
+      color: "Charcoal",
+      size: "OS",
+      kind: "durable",
+      stockTracked: true,
+      usdaUnavailable: false,
+    });
+    const infB = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Loom Ribbed Beanie Hat",
+      brandId: brand.id,
+      model: "RB-10",
+      color: "Charcoal",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic Loom Ribbed Beanie",
+      cost: moneyToMinor(35),
+      date: "2026-08-01",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      productId: infA.id,
+      productQuantity: 1,
+      purchaseId: p.id,
+    });
+    const infBImg = await createImageFixture(
+      ctx.db,
+      `synthetic-dup-infb-${crypto.randomUUID()}`,
+      { source: "own" },
+    );
+    await attachExistingImageToEntity(
+      ctx.db,
+      {
+        imageId: parseShortcodeFor("image", infBImg.shortcode),
+        targetId: infB.shortcode,
+        purpose: "item",
+      },
+      ctx.actor,
+    );
+
+    const sweep = await convergePhotoPurchaseDuplicatesPage(ctx.db, {
+      dryRun: false,
+      maxMerges: 10,
+      maxQuestions: 10,
+    });
+    expect(sweep.merged).toBe(1);
+    expect(sweep.questionsOpened).toBe(1);
+
+    // Pair 1 merged cleanly, carrying color/size/material from loser while honoring cleared `fit`.
+    const [keeperAfter] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(eq(product.id, keeper.id));
+    expect(keeperAfter).toMatchObject({
+      color: "Slate",
+      size: "M",
+      sizeSystem: "Alpha",
+      fit: null,
+      materialComposition: "100% Merino Wool",
+    });
+    const [loserAfter] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(eq(product.id, loser.id));
+    expect(loserAfter!.deletedAt).not.toBeNull();
+
+    // Pair 2 opened a quiet NeedsYouQuestion and shows up in `product.operator`.
+    const [question] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.clusterKey, PHOTO_PURCHASE_DUPLICATE_CLUSTER));
+    expect(question).toBeTruthy();
+
+    const operatorReport = await productOperatorReport(ctx.db, infA.shortcode);
+    expect(
+      operatorReport.blocks.some(
+        (b) => b.kind === "records" && b.key === "operator:convergence",
+      ),
+    ).toBe(true);
+
+    // Answering `same` (`merge_same`) on the NeedsYou card merges infA and infB directly!
+    const answered = await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+      questionId: question!.id,
+      actionId: "same",
+    });
+    expect(answered.notice).toMatch(/Merged duplicate product/u);
+
+    const remainingBeanies = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(and(eq(product.brandId, brand.id), notDeleted(product)));
+    // Keeper + 1 surviving beanie = 2 live products under this brand.
+    expect(
+      remainingBeanies.filter(
+        (row) => row.id === infA.id || row.id === infB.id,
+      ),
+    ).toHaveLength(1);
   });
 });

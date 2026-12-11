@@ -112,16 +112,23 @@ function printsPhrase(text: string, phrase: string) {
 }
 
 /**
- * A line's brand and model are proof inputs, so each must be printed in the
- * claimed Email exactly as supplied (case-insensitive, whole phrase).
+ * Explicit structured proof fields on a line must be printed in the claimed
+ * Email exactly as supplied (case-insensitive, whole phrase) so a delegated
+ * agent cannot steer live catalog proof with unprinted attributes.
  */
 export function verifyPrintedLineIdentity(
-  line: Pick<ExtractedPurchaseLine, "title" | "brand" | "model">,
+  line: Pick<
+    ExtractedPurchaseLine,
+    "title" | "brand" | "model" | "color" | "size" | "fit"
+  >,
   printedText: string | null,
 ) {
   for (const [field, value] of [
     ["brand", line.brand],
     ["model", line.model],
+    ["color", line.color],
+    ["size", line.size],
+    ["fit", line.fit],
   ] as const) {
     const wanted = value?.trim();
     if (!wanted) continue;
@@ -486,6 +493,7 @@ async function checkMailScope(
       externalKey,
       candidateProducts,
       known?.senderVendor?.id,
+      printed ? (printed.bodyText ?? "") : null,
       verifyLine,
       permittedOrderTarget,
     );
@@ -916,6 +924,7 @@ async function checkCommit(
   externalKey: string,
   candidateProducts: ReadonlySet<string>,
   senderVendor: string | undefined,
+  printedBody: string | null,
   verifyLine: (line: ExtractedPurchaseLine) => void,
   permittedOrderTarget: (code: string) => boolean,
 ) {
@@ -1021,9 +1030,17 @@ async function checkCommit(
       ),
     );
     // Live proof, never the prepare-time candidate snapshot, and only when
-    // no Product already owns one of the line's identifiers.
+    // no Product already owns one of the line's identifiers. Require the line
+    // title to be printed in the Email too (a URL-only keyed line skips the
+    // SKU title check above, so without this a forged title could steer proof).
     let provenWinner: string | null = null;
     if (owners.size === 0) {
+      requireProof(
+        printedBody !== null &&
+          (printedBody.includes(line.title) ||
+            printsPhrase(printedBody, line.title)),
+        `line "${line.title}" title is not printed in the claimed Email; copy the printed title to prove an existing Product.`,
+      );
       const { lookup } = await proveOrderLine(db, line, seller);
       provenWinner =
         lookup.status === "unique" ? (lookup.winner?.shortcode ?? null) : null;

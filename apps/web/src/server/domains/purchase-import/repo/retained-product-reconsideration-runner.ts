@@ -1,8 +1,14 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { dataCheck } from "@cubby/schemas/data-quality";
 import { entitySchema } from "@cubby/schemas/entity";
-import { costTypeSchema } from "@cubby/schemas/expense-fields";
-import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import {
+  costTypeSchema,
+  expenseEconomicRoleSchema,
+} from "@cubby/schemas/expense-fields";
+import {
+  expenseLineBasisSchema,
+  expenseLineKindSchema,
+} from "@cubby/schemas/expense-line-kind";
 import { externalIdKind } from "@cubby/schemas/external-id";
 import {
   parseShortcodeFor,
@@ -15,17 +21,18 @@ import {
   type preparedProductResolution,
 } from "@cubby/schemas/purchase-import";
 import { createLogger } from "@cubby/worker-tracing";
-import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { runAfterCommit, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { product, vendor } from "~/server/db/schema";
+import { inventoryEntry, product, vendor } from "~/server/db/schema";
 import { convergePhysicalCopyAcquisitionLinks } from "~/server/domains/inventory/repo/acquisition-convergence";
 import {
   externalIdKey,
@@ -79,6 +86,7 @@ function resolveCommitAcceptedReconciliation(): CommitAcceptedSourceOrderReconci
 const affectedSkuLine = z.object({
   sourceOrderId: z.uuid(),
   lineIndex: z.number().int().nonnegative(),
+  vendorId: z.uuid(),
   productCode: z.string(),
   productId,
   expenseCode: z.string(),
@@ -114,60 +122,93 @@ const lineExpr = sql`line.extraction->'candidate'->'lines'->line."lineIndex"`;
  * Eligible unbound accepted order lines across every live household member
  * (never one actor): a principal goods line whose newest line decision is a
  * system/agent `unresolved` abstention, with no `DataException` waiver and no
- * member-held Expense Product. A member's own `unresolved` is never revisited.
+ * active member hold on the Expense's `productId`. A member's own `unresolved`
+ * is never revisited.
+ *
+ * Pre-filters `acceptedOrderLinesBoundToSql` with a single MATERIALIZED CTE of
+ * cheap indexed `Expense` columns (avoiding running `expenseProductExpectedSql`
+ * four times inside `acceptedOrdersBoundToSql`); `expenseProductExpectedSql`
+ * runs once on the outer `Expense` join. When `keys` are given (the in-lock
+ * re-read), restricts directly by `SourceOrderObservation.id` instead.
  */
-function eligibleUnboundLinesSql(extra: SQL) {
-  const acceptedLines = acceptedOrderLinesBoundToSql(
-    (purchaseId) => sql`${purchaseId} IN (
-      SELECT e."purchaseId" FROM "Expense" e
+function eligibleUnboundLinesQuery(
+  window: { after: LineKey | null } | { keys: readonly LineKey[] },
+) {
+  const isKeyed = "keys" in window;
+  const acceptedLines = isKeyed
+    ? acceptedOrderLinesForObservationsSql(
+        sql`observation.id = ANY(${uuidArrayParam([...new Set(window.keys.map((key) => key.sourceOrderId))])})`,
+      )
+    : acceptedOrderLinesBoundToSql(
+        (purchaseId) =>
+          sql`${purchaseId} IN (SELECT "purchaseId" FROM unbound_purchases)`,
+      );
+  const cte = isKeyed
+    ? sql``
+    : sql`WITH unbound_purchases AS MATERIALIZED (
+      SELECT DISTINCT e."purchaseId"
+      FROM "Expense" e
       WHERE e."purchaseId" IS NOT NULL
         AND e."productId" IS NULL
         AND ${notDeleted("e")}
-        AND ${expenseProductExpectedSql("e")}
-    )`,
-  );
-  return sql`
-    FROM ${acceptedLines} line
-    JOIN "SourceOrderObservation" observation ON observation.id=line."sourceOrderId"
-      AND observation."ledgerPartyId" IN (SELECT id FROM "LedgerParty" party
-        WHERE party.kind IN (${"member"}, ${"household"}) AND ${notDeleted("party")})
-    JOIN "Purchase" target ON target.id=line."purchaseId"
-      AND target."vendorId"=observation."vendorId"
-      AND ${notDeleted("target")}
-    JOIN "Expense" expense ON expense.id=line."expenseId"
-      AND expense."purchaseId"=line."purchaseId"
-      AND expense."productId" IS NULL
-      AND ${notDeleted("expense")}
-      AND ${expenseProductExpectedSql("expense")}
-    LEFT JOIN "ExternalSource" issuer ON issuer."vendorId"=observation."vendorId" AND issuer.issuer = true
-    JOIN LATERAL (
-      SELECT d."actorKind", d.kind, d.value FROM "Decision" d
-      WHERE d.channel=${"assignment"}
-        AND (d.subject='purchase:'||line."purchaseId"::text OR d.subject IN ${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
-        AND d.field='line:'||line."lineKey"
-      ORDER BY d.at DESC, d.id DESC LIMIT 1
-    ) choice ON choice."actorKind" IN (
-        ${"system"},
-        ${"agent"}
-      )
-      AND choice.kind=${"set"}
-      AND choice.value->>'kind'=${"unresolved" satisfies z.infer<typeof preparedProductResolution>["kind"]}
-    WHERE line."productId" IS NULL
-      AND ${lineExpr}->>'lineKind'=${expenseLineKindSchema.enum.principal}
-      AND ${lineExpr}->>'costType' IN (${costTypeSchema.enum.tools},${costTypeSchema.enum.materials})
-      AND coalesce((${lineExpr}->>'amount')::numeric,0) >= 0
-      AND NOT EXISTS (
-        SELECT 1 FROM "DataException" waiver WHERE waiver."entityId"=expense.id
-          AND waiver."check"=${dataCheck.enum.expense_product_resolution}
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM "Decision" held
-        WHERE held.subject='expense:'||expense.id::text
-          AND held.channel=${"assignment"}
-          AND held.field='productId'
-          AND held."actorKind"=${"member"}
-      )
-      AND ${extra}`;
+        AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
+        AND e."lineKind" = ${expenseLineKindSchema.enum.principal}
+        AND e."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
+        AND (e."costType" IS NULL OR e."costType" <> ${costTypeSchema.enum.services})
+    ) `;
+  const extra = isKeyed ? amongKeys(window.keys) : afterKey(window.after);
+  return {
+    cte,
+    body: sql`
+      FROM ${acceptedLines} line
+      JOIN "SourceOrderObservation" observation ON observation.id=line."sourceOrderId"
+        AND observation."ledgerPartyId" IN (SELECT id FROM "LedgerParty" party
+          WHERE party.kind IN (${"member"}, ${"household"}) AND ${notDeleted("party")})
+      JOIN "Purchase" target ON target.id=line."purchaseId"
+        AND target."vendorId"=observation."vendorId"
+        AND ${notDeleted("target")}
+      JOIN "Expense" expense ON expense.id=line."expenseId"
+        AND expense."purchaseId"=line."purchaseId"
+        AND expense."productId" IS NULL
+        AND ${notDeleted("expense")}
+        AND ${expenseProductExpectedSql("expense")}
+      LEFT JOIN LATERAL (
+        SELECT s.slug FROM "ExternalSource" s
+        WHERE s."vendorId"=observation."vendorId" AND s.issuer = true
+        ORDER BY s.slug LIMIT 1
+      ) issuer ON true
+      JOIN LATERAL (
+        SELECT d."actorKind", d.kind, d.value FROM "Decision" d
+        WHERE d.channel=${"assignment"}
+          AND (d.subject='purchase:'||line."purchaseId"::text OR d.subject IN ${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
+          AND d.field='line:'||line."lineKey"
+        ORDER BY d.at DESC, d.id DESC LIMIT 1
+      ) choice ON choice."actorKind" IN (
+          ${"system"},
+          ${"agent"}
+        )
+        AND choice.kind=${"set"}
+        AND choice.value->>'kind'=${"unresolved" satisfies z.infer<typeof preparedProductResolution>["kind"]}
+      WHERE line."productId" IS NULL
+        AND ${lineExpr}->>'lineKind'=${expenseLineKindSchema.enum.principal}
+        AND ${lineExpr}->>'costType' IN (${costTypeSchema.enum.tools},${costTypeSchema.enum.materials})
+        AND coalesce((${lineExpr}->>'amount')::numeric,0) >= 0
+        AND NOT EXISTS (
+          SELECT 1 FROM "DataException" waiver WHERE waiver."entityId"=expense.id
+            AND waiver."check"=${dataCheck.enum.expense_product_resolution}
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM (
+            SELECT d."actorKind", d.kind FROM "Decision" d
+            WHERE d.subject='expense:'||expense.id::text
+              AND d.channel=${"assignment"}
+              AND d.slot='productId'
+            ORDER BY d.at DESC, d.id DESC LIMIT 1
+          ) held
+          WHERE held."actorKind"=${"member"} AND held.kind <> ${"release"}
+        )
+        AND ${extra}`,
+  };
 }
 
 const afterKey = (cursor: LineKey | null) =>
@@ -192,7 +233,9 @@ async function loadEligibleUnboundLines(
   window: { after: LineKey | null; limit: number } | { keys: LineKey[] },
 ): Promise<UnboundAcceptedLine[]> {
   if ("keys" in window && window.keys.length === 0) return [];
+  const query = eligibleUnboundLinesQuery(window);
   const { rows } = await repositoryQueries(db).execute<UnboundAcceptedLine>(sql`
+    ${query.cte}
     SELECT DISTINCT
       line."sourceOrderId",
       line."lineIndex",
@@ -200,7 +243,7 @@ async function loadEligibleUnboundLines(
       issuer.slug AS "issuerSource",
       expense.shortcode AS "expenseCode",
       ${lineExpr} AS "retainedLine"
-    ${eligibleUnboundLinesSql("keys" in window ? amongKeys(window.keys) : afterKey(window.after))}
+    ${query.body}
     ORDER BY line."sourceOrderId", line."lineIndex"
     ${"keys" in window ? sql`` : sql`LIMIT ${window.limit}`}
   `);
@@ -211,13 +254,33 @@ async function countEligibleUnboundLines(
   db: Database,
   after: LineKey | null,
 ): Promise<number> {
+  const query = eligibleUnboundLinesQuery({ after });
   const { rows } = await repositoryQueries(db).execute<{ count: number }>(sql`
+    ${query.cte}
     SELECT count(*)::int AS count FROM (
       SELECT DISTINCT line."sourceOrderId", line."lineIndex"
-      ${eligibleUnboundLinesSql(afterKey(after))}
+      ${query.body}
     ) eligible
   `);
   return z.object({ count: z.number().int() }).parse(rows[0]).count;
+}
+
+async function countLinkedPhysicalCopies(
+  db: Database,
+  productIds: readonly ProductId[],
+): Promise<number> {
+  if (productIds.length === 0) return 0;
+  const rows = await unwrapDb(db)
+    .select({ count: sql<number>`count(*)::int` })
+    .from(inventoryEntry)
+    .where(
+      and(
+        inArray(inventoryEntry.productId, [...productIds]),
+        sql`${inventoryEntry.sourceExpenseId} IS NOT NULL`,
+        notDeleted(inventoryEntry),
+      ),
+    );
+  return rows[0]?.count ?? 0;
 }
 
 type TargetProfile = ProvenIdentityFields & { id: ProductId };
@@ -350,19 +413,29 @@ async function sweepUnboundLines(
   );
   const commitActor: ActorContext = { ...options.actor, channel: "system" };
   let cursor: LineKey | null = null;
+  let reachedEnd = false;
   while (result.scanned < MAX_SWEEP_LINES) {
+    const pageLimit = Math.min(batchSize, MAX_SWEEP_LINES - result.scanned);
     const page = await loadEligibleUnboundLines(db, {
       after: cursor,
-      limit: Math.min(batchSize, MAX_SWEEP_LINES - result.scanned),
+      limit: pageLimit,
     });
-    if (!page.length) break;
+    if (!page.length) {
+      reachedEnd = true;
+      break;
+    }
     const last: UnboundAcceptedLine = page[page.length - 1]!;
     cursor = { sourceOrderId: last.sourceOrderId, lineIndex: last.lineIndex };
     result.scanned += page.length;
+    const shortPage = page.length < pageLimit;
     const staged = await provenBindings(db, page, targets);
     if (options.dryRun || !staged.length) {
       result.bound += options.dryRun ? staged.length : 0;
       result.skipped += page.length - (options.dryRun ? staged.length : 0);
+      if (shortPage) {
+        reachedEnd = true;
+        break;
+      }
       continue;
     }
     const commit = resolveCommitAcceptedReconciliation();
@@ -375,6 +448,13 @@ async function sweepUnboundLines(
         })),
       });
       const confirmed = await provenBindings(database, current, targets);
+      const confirmedProductIds = [
+        ...new Set(confirmed.map(({ winner }) => winner.productId)),
+      ];
+      const linkedBefore = await countLinkedPhysicalCopies(
+        database,
+        confirmedProductIds,
+      );
       const newlyBound: ProductId[] = [];
       for (const { line, winner } of confirmed) {
         try {
@@ -406,21 +486,36 @@ async function sweepUnboundLines(
         }
       }
       if (newlyBound.length) {
+        // `commit` (`attach_only`) already invokes `convergePhysicalCopyLinksForPurchases`;
+        // measure newly linked copies directly and run `convergePhysicalCopyAcquisitionLinks`
+        // only as a fallback for any non-standard registered commit handler.
         const converged = await convergePhysicalCopyAcquisitionLinks(
           database,
           [...new Set(newlyBound)],
           commitActor,
         );
-        result.linkedCopies += converged.linkedCount;
+        const linkedAfter = await countLinkedPhysicalCopies(
+          database,
+          confirmedProductIds,
+        );
+        result.linkedCopies += Math.max(
+          converged.linkedCount,
+          linkedAfter - linkedBefore,
+        );
       }
     });
     result.bound += boundInPage;
     result.skipped += page.length - boundInPage;
+    if (shortPage) {
+      reachedEnd = true;
+      break;
+    }
     if (!options.dryRun && result.bound >= batchSize) break;
   }
   if (
-    result.scanned >= MAX_SWEEP_LINES ||
-    (!options.dryRun && result.bound >= batchSize)
+    !reachedEnd &&
+    (result.scanned >= MAX_SWEEP_LINES ||
+      (!options.dryRun && result.bound >= batchSize))
   )
     result.remaining = await countEligibleUnboundLines(db, cursor);
   return result;
@@ -504,7 +599,7 @@ async function affectedLinesForLearnedSkus(
             AND ${notDeleted("conflict")}
         )
     )
-    SELECT DISTINCT line."sourceOrderId", line."lineIndex", item.shortcode AS "productCode",
+    SELECT DISTINCT line."sourceOrderId", line."lineIndex", observation."vendorId", item.shortcode AS "productCode",
       item.id AS "productId", item.source, expense.shortcode AS "expenseCode",
       line.extraction->'candidate'->'lines'->line."lineIndex" AS "retainedLine"
     FROM ${acceptedLines} line
@@ -537,9 +632,14 @@ async function affectedLinesForLearnedSkus(
           AND waiver."check"=${dataCheck.enum.expense_product_resolution}
       )
       AND NOT EXISTS (
-        SELECT 1 FROM "Decision" held
-        WHERE held.subject='expense:'||expense.id::text AND held.channel=${"assignment"}
-          AND held.field='productId' AND held."actorKind"=${"member"}
+        SELECT 1 FROM (
+          SELECT d."actorKind", d.kind FROM "Decision" d
+          WHERE d.subject='expense:'||expense.id::text
+            AND d.channel=${"assignment"}
+            AND d.slot='productId'
+          ORDER BY d.at DESC, d.id DESC LIMIT 1
+        ) held
+        WHERE held."actorKind"=${"member"} AND held.kind <> ${"release"}
       )
   `);
   return z.array(affectedSkuLine).parse(rows);
@@ -569,6 +669,18 @@ async function reconsiderRetainedImportProducts(
       database,
       candidates.flatMap(({ requests }) => requests),
     );
+    const profiles = new Map(
+      (
+        await loadTargetProfiles(
+          database,
+          candidates.map(({ line }) => line.productId),
+        )
+      ).map((profile) => [profile.id, profile]),
+    );
+    const sellers = await loadSellerVendors(
+      database,
+      candidates.map(({ line }) => line.vendorId),
+    );
     const newlyBoundProducts: ProductId[] = [];
     for (const { line, requests } of candidates) {
       if (
@@ -579,6 +691,16 @@ async function reconsiderRetainedImportProducts(
         )
       )
         continue;
+      const targetProfile = profiles.get(line.productId);
+      if (!targetProfile) continue;
+      const seller = sellers.get(line.vendorId);
+      const identity = await extractOrderLineStructuredIdentity(
+        database,
+        line.retainedLine,
+        seller ? { ...seller, issuerSource: line.source } : null,
+      );
+      const query = orderLineProvenQuery(line.retainedLine, identity);
+      if (!evaluateProvenIdentityMatch(query, targetProfile).proven) continue;
       try {
         await commitAcceptedSourceOrderReconciliation(
           database,

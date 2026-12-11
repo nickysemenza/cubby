@@ -141,13 +141,31 @@ describe("Mail import Run printed brand and model gate", () => {
     ).toThrow(/brand "Synthetic Fjord Works" is not printed/u);
   });
 
-  it("refuses a model fragment or an unread Email", () => {
+  it("refuses a model fragment, unprinted apparel proof fields, or an unread Email", () => {
     expect(() =>
       verifyPrintedLineIdentity(
         { title: "Ridge Shell Jacket", model: "RIDGE-ARX" },
         printed,
       ),
     ).toThrow(/model "RIDGE-ARX" is not printed/u);
+    expect(() =>
+      verifyPrintedLineIdentity(
+        { title: "Ridge Shell Jacket", color: "Crimson" },
+        printed,
+      ),
+    ).toThrow(/color "Crimson" is not printed/u);
+    expect(() =>
+      verifyPrintedLineIdentity(
+        { title: "Ridge Shell Jacket", size: "XL" },
+        printed,
+      ),
+    ).toThrow(/size "XL" is not printed/u);
+    expect(() =>
+      verifyPrintedLineIdentity(
+        { title: "Ridge Shell Jacket", fit: "Relaxed" },
+        printed,
+      ),
+    ).toThrow(/fit "Relaxed" is not printed/u);
     expect(() =>
       verifyPrintedLineIdentity(
         { title: "Ridge Shell Jacket", model: "RIDGE-AR" },

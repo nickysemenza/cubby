@@ -7,7 +7,11 @@ import { describe, expect, it } from "vitest";
 import { buildPurchaseImportPlan } from "~/server/domains/purchase-money/policy/import-plan";
 import { lineExternalIdentity } from "~/server/domains/purchase-money/repo/writer-decisions";
 
-import { extractApparelFields, missingApparelFieldsPatch } from "./writer";
+import {
+  extractApparelFields,
+  missingApparelFieldsPatch,
+  orderLineProductFields,
+} from "./writer";
 
 describe("purchase import line identity", () => {
   it("groups duplicate vendor SKUs before independent identity decisions", () => {
@@ -178,5 +182,13 @@ describe("purchase import structured apparel fields", () => {
       fit: "Regular",
       materialComposition: "100% Recycled Nylon",
     });
+  });
+
+  it("never writes title-regex guesses to Product columns when explicit fields are absent", () => {
+    const noisyLine = extractedPurchaseLine.parse({
+      title: "365 Small Parts Organizer Black 750 ml 3rd Edition",
+      amount: 19.99,
+    });
+    expect(orderLineProductFields(noisyLine, { brandId: null })).toEqual({});
   });
 });
