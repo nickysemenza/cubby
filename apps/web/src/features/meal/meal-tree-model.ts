@@ -19,6 +19,7 @@ import type {
 } from "@cubby/schemas/meal";
 import type { NutritionTotals } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import { sumBy } from "es-toolkit";
 
 import { formatAmount, haveText, shortText } from "./meal-format";
 import {
@@ -297,15 +298,22 @@ function populateRecipeSubRows({
     const haveLabel = haveText(syntheticRow);
     const shortLabel = isTapWater ? "Tap water" : shortText(syntheticRow);
 
+    // Co-product contributions overlap (zest and juice of the same limes), so
+    // they can sum past the item's need. Prorating against the larger of the
+    // two keeps the shares from adding up to more than the item costs.
+    const contributionTotal = sumBy(item.perMeal, (c) => c.needValue ?? 0);
+    const shareBasis =
+      item.needValue != null
+        ? Math.max(item.needValue, contributionTotal)
+        : null;
+
     for (const contribution of item.perMeal) {
       if (contribution.mealRecipeId !== mealRecipeId) continue;
       // Prorate fractional consumption cost to this specific contribution so a
       // shared pantry item like oil never stamps its whole-week total onto each recipe.
       const share =
-        contribution.needValue != null &&
-        item.needValue != null &&
-        item.needValue > 0
-          ? contribution.needValue / item.needValue
+        contribution.needValue != null && shareBasis != null && shareBasis > 0
+          ? contribution.needValue / shareBasis
           : item.perMeal.length === 1
             ? 1
             : null;

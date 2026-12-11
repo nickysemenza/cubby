@@ -89,3 +89,25 @@ export type IngredientApplicabilityKey = z.infer<
 
 export const derivedNutritionMode = z.enum(["conserved", "override"]);
 export type DerivedNutritionMode = z.infer<typeof derivedNutritionMode>;
+
+/**
+ * Which part of its source a derived ingredient is. Disjoint parts of one
+ * source (zest and juice of the same lime) share that source when sourcing, so
+ * shopping takes the largest part demand instead of summing them. `whole` (and
+ * an unset part) consumes the source outright and always sums.
+ */
+export const derivedPart = z.enum([
+  "whole",
+  "zest",
+  "juice",
+  "flesh",
+  "peel",
+  "yolk",
+  "white",
+  "seed",
+  "leaf",
+  "stem",
+  "skin",
+  "bone",
+]);
+export type DerivedPart = z.infer<typeof derivedPart>;

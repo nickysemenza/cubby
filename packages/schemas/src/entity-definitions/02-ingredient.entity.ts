@@ -19,7 +19,11 @@ import {
 import { ingredientReadSchemas } from "../ingredient-read-fields";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { ingredientShortcode, productShortcode } from "../identifier-fields.js";
-import { derivedNutritionMode, ingredientApplicabilityKey } from "../codec.js";
+import {
+  derivedNutritionMode,
+  derivedPart,
+  ingredientApplicabilityKey,
+} from "../codec.js";
 import { z } from "zod";
 
 export const { definition, readSchemas } = defineEntityModel(
@@ -296,6 +300,7 @@ export const { definition, readSchemas } = defineEntityModel(
               "derivedFromIngredientId",
               "yieldFactor",
               "nutritionMode",
+              "derivedPart",
             ],
           },
           {
@@ -513,6 +518,31 @@ export const { definition, readSchemas } = defineEntityModel(
             update: derivedNutritionMode.nullable().optional(),
           },
         },
+        {
+          key: "derivedPart",
+          description:
+            "Which part of the source ingredient this derived ingredient is. Different parts of one source (lime zest and lime juice) come from the same fruit, so shopping buys enough source for the largest part instead of adding them up. Leave empty (or whole) when it uses the source outright, like cooked rice.",
+          kind: "enum",
+          nullable: true,
+          control: {
+            kind: "select",
+            options: derivedPart.options.map((value) => ({
+              value,
+              label: value.charAt(0).toUpperCase() + value.slice(1),
+            })),
+          },
+          display: {
+            list: false,
+            optionRole: "category",
+            optionColor: "neutral-status",
+            optionGlyph: { phosphor: "ChartPieSlice", sfSymbol: "chart.pie" },
+          },
+          validation: {
+            read: derivedPart.nullable(),
+            create: derivedPart.nullable().optional(),
+            update: derivedPart.nullable().optional(),
+          },
+        },
         idField(ingredientShortcode),
         timestampField("createdAt"),
         timestampField("updatedAt"),
@@ -558,6 +588,11 @@ export const { definition, readSchemas } = defineEntityModel(
           specialized: "enum:nutritionMode",
           enum: { values: [...derivedNutritionMode.options] },
         },
+        {
+          key: "derivedPart",
+          specialized: "enum:derivedPart",
+          enum: { values: [...derivedPart.options] },
+        },
         { key: "createdAt" },
         { key: "updatedAt", specialized: "updated-at" },
         "deletedAt",
@@ -598,6 +633,7 @@ export const { definition, readSchemas } = defineEntityModel(
             "derivedFromIngredientId",
             "yieldFactor",
             "nutritionMode",
+            "derivedPart",
           ],
           identity: ["name", "aliases"],
         },
@@ -655,7 +691,7 @@ export const { definition, readSchemas } = defineEntityModel(
       checks: [
         {
           name: "Ingredient_derived_transform_check",
-          sql: "({derivedFromIngredientId} IS NULL AND {yieldFactor} IS NULL AND {nutritionMode} IS NULL) OR ({derivedFromIngredientId} IS NOT NULL AND {derivedFromIngredientId} <> {id} AND {recipeId} IS NULL AND {yieldFactor} IS NOT NULL AND {yieldFactor} > 0 AND {yieldFactor} < 'Infinity'::double precision AND {nutritionMode} IN ('conserved', 'override'))",
+          sql: "({derivedFromIngredientId} IS NULL AND {yieldFactor} IS NULL AND {nutritionMode} IS NULL AND {derivedPart} IS NULL) OR ({derivedFromIngredientId} IS NOT NULL AND {derivedFromIngredientId} <> {id} AND {recipeId} IS NULL AND {yieldFactor} IS NOT NULL AND {yieldFactor} > 0 AND {yieldFactor} < 'Infinity'::double precision AND {nutritionMode} IN ('conserved', 'override') AND ({derivedPart} IS NULL OR {derivedPart} IN ('whole', 'zest', 'juice', 'flesh', 'peel', 'yolk', 'white', 'seed', 'leaf', 'stem', 'skin', 'bone')))",
         },
       ],
       relations: {

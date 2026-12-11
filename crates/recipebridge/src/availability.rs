@@ -56,6 +56,14 @@ pub struct WAvailabilityNeed {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "DensityQualifier | null"))]
     pub density_qualifier: Option<DensityQualifier>,
+    /// The part of this group's ingredient the need consumes, when the need was
+    /// rewritten from a derived co-product (`zest`, `juice`, `yolk`, `white`).
+    /// Disjoint parts come out of the same source, so the group needs the
+    /// largest part total, not their sum: see [`combine_co_products`]. Absent
+    /// or `whole` consumes the ingredient outright and always sums.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub co_product_part: Option<String>,
 }
 
 /// One product backing an ingredient: its synthesis input (mappings derived
@@ -134,6 +142,9 @@ pub enum WAvailabilityStatus {
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
 pub struct WAvailabilitySource {
     pub line_index: u32,
+    /// What this need takes on its own. Co-product needs overlap, so these can
+    /// sum past the group's `need_value`.
+    ///
     /// Null when the group needs cannot be expressed in one comparable unit.
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
@@ -153,6 +164,9 @@ pub enum WAvailabilitySourceKind {
 pub struct WAvailabilityGroupResult {
     pub key: String,
     pub basis_unit: String,
+    /// The whole group's need: whole-ingredient needs summed, plus the largest
+    /// co-product part total ([`combine_co_products`]).
+    ///
     /// Null when authored needs use incompatible units. This is deliberately
     /// distinct from `have_value: null`, which means stock cannot be compared.
     #[serde(default)]
@@ -1053,6 +1067,52 @@ fn compute_quantity_presentation(
     })
 }
 
+/// The part a need consumes, or `None` when it consumes the ingredient whole.
+fn co_product_part(need: &WAvailabilityNeed) -> Option<&str> {
+    need.co_product_part
+        .as_deref()
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && !part.eq_ignore_ascii_case("whole"))
+}
+
+/// A group's total need from its per-need values (already in the basis unit).
+///
+/// Whole-ingredient needs sum. Needs for the same part sum too: two recipes'
+/// lime juice both squeeze limes. Different parts come out of the same source
+/// (one lime gives its zest and its juice), so across parts the group needs
+/// only the largest part total:
+///
+/// `whole_sum + max over parts(part_sum)`
+///
+/// With no co-product parts this is the plain sum.
+fn combine_co_products(needs: &[&WAvailabilityNeed], sources: &[WAvailabilitySource]) -> f64 {
+    let mut whole_sum = 0.0_f64;
+    // A handful of parts at most; first-appearance order keeps the fold stable.
+    let mut part_sums: Vec<(&str, f64)> = Vec::new();
+    for (need, source) in needs.iter().zip(sources) {
+        let Some(value) = source.need_value else {
+            continue;
+        };
+        match co_product_part(need) {
+            None => whole_sum += value,
+            Some(part) => {
+                match part_sums
+                    .iter_mut()
+                    .find(|(seen, _)| seen.eq_ignore_ascii_case(part))
+                {
+                    Some((_, sum)) => *sum += value,
+                    None => part_sums.push((part, value)),
+                }
+            }
+        }
+    }
+    let parts_max = part_sums
+        .iter()
+        .map(|(_, sum)| *sum)
+        .fold(0.0_f64, f64::max);
+    whole_sum + parts_max
+}
+
 fn evaluate_against(
     key: &str,
     needs: &[&WAvailabilityNeed],
@@ -1114,7 +1174,7 @@ fn evaluate_against(
             }
         })
         .collect();
-    let need_total: f64 = sources.iter().filter_map(|s| s.need_value).sum();
+    let need_total = combine_co_products(needs, &sources);
 
     let any_entries = products.iter().any(|p| !p.on_hand.is_empty());
     let mut have_total = 0.0_f64;
@@ -1208,19 +1268,45 @@ fn evaluate_against(
     }
 }
 
+fn is_required_need(n: &WAvailabilityNeed) -> bool {
+    if n.optional {
+        return false;
+    }
+    if n.usage == Some(IngredientUsage::Seasoning)
+        && !(n.amount.value.is_finite() && n.amount.value > 0.0)
+    {
+        return false;
+    }
+    true
+}
+
 fn filter_required_needs(needs: &[WAvailabilityNeed]) -> Vec<&WAvailabilityNeed> {
-    needs
+    needs.iter().filter(|n| is_required_need(n)).collect()
+}
+
+/// Align `evaluated_sources` (one per required need in `source_needs`) back to
+/// `source_needs` 1:1 so filtered-out optional or zero-seasoning needs keep a
+/// `None` entry at their exact original index instead of shifting later
+/// required needs.
+fn align_sources_to_needs(
+    source_needs: &[WAvailabilityNeed],
+    evaluated_sources: Vec<WAvailabilitySource>,
+) -> Vec<WAvailabilitySource> {
+    let mut iter = evaluated_sources.into_iter();
+    source_needs
         .iter()
-        .filter(|n| {
-            if n.optional {
-                return false;
+        .map(|n| {
+            if is_required_need(n) {
+                iter.next().unwrap_or(WAvailabilitySource {
+                    line_index: n.line_index,
+                    need_value: None,
+                })
+            } else {
+                WAvailabilitySource {
+                    line_index: n.line_index,
+                    need_value: None,
+                }
             }
-            if n.usage == Some(IngredientUsage::Seasoning)
-                && !(n.amount.value.is_finite() && n.amount.value > 0.0)
-            {
-                return false;
-            }
-            true
         })
         .collect()
 }
@@ -1244,7 +1330,14 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
             estimated_cost: None,
             checkout_cost: None,
             presentation: None,
-            sources: Vec::new(),
+            sources: group
+                .needs
+                .iter()
+                .map(|n| WAvailabilitySource {
+                    line_index: n.line_index,
+                    need_value: None,
+                })
+                .collect(),
             satisfied_by_alternate_id: None,
             satisfied_by_option_index: None,
         };
@@ -1258,15 +1351,17 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
         None,
         None,
     );
+    best.sources = align_sources_to_needs(&group.needs, best.sources);
 
     if best.status != WAvailabilityStatus::Ok {
         for alt in &group.alternates {
             let alt_filtered = alt.needs.as_deref().map(filter_required_needs);
-            let alt_needs = match alt_filtered.as_deref() {
-                Some(needs) if !needs.is_empty() => needs,
-                _ => &required_needs,
-            };
-            let candidate = evaluate_against(
+            let (alt_source_needs, alt_needs) =
+                match (alt.needs.as_deref(), alt_filtered.as_deref()) {
+                    (Some(raw), Some(filtered)) if !filtered.is_empty() => (raw, filtered),
+                    _ => (group.needs.as_slice(), required_needs.as_slice()),
+                };
+            let mut candidate = evaluate_against(
                 &group.key,
                 alt_needs,
                 &alt.products,
@@ -1274,6 +1369,7 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
                 Some(alt.ingredient_id.clone()),
                 Some(alt.option_index),
             );
+            candidate.sources = align_sources_to_needs(alt_source_needs, candidate.sources);
             if is_better_candidate(&candidate, &best) {
                 best = candidate;
                 if best.status == WAvailabilityStatus::Ok {
@@ -1455,6 +1551,15 @@ mod tests {
             optional: false,
             usage: None,
             density_qualifier: None,
+            co_product_part: None,
+        }
+    }
+
+    /// A need for one part of the group's ingredient (`zest`, `juice`).
+    fn part_need(value: f64, unit: &str, line_index: u32, part: &str) -> WAvailabilityNeed {
+        WAvailabilityNeed {
+            co_product_part: Some(part.to_string()),
+            ..need(value, unit, line_index)
         }
     }
 
@@ -2186,6 +2291,227 @@ mod tests {
         assert_eq!(g.sources[1].need_value, Some(100.0));
     }
 
+    /// A lime product: 1 lime = 67 g, with `on_hand` on the shelf.
+    fn limes(on_hand: Vec<WAmount>) -> WAvailabilityProduct {
+        product("limes", vec![mapping(1.0, "lime", 67.0, "g")], on_hand)
+    }
+
+    #[test]
+    fn disjoint_co_products_share_one_source() {
+        // Zest needing 400 g of limes and juice needing 520 g come out of the
+        // same fruit: 520 g of limes, not 920.
+        let g = eval(group(
+            "limes",
+            false,
+            vec![
+                part_need(400.0, "g", 0, "zest"),
+                part_need(520.0, "g", 1, "juice"),
+            ],
+            vec![limes(vec![amt(500.0, "g")])],
+        ));
+        assert_eq!(g.need_value, Some(520.0));
+        assert_eq!(g.status, WAvailabilityStatus::Short);
+        assert_eq!(g.shortfall, Some(20.0));
+        // Each line still reports what it takes on its own.
+        assert_eq!(g.sources[0].need_value, Some(400.0));
+        assert_eq!(g.sources[1].need_value, Some(520.0));
+
+        // Yolks and whites of the same eggs, in an authored count basis.
+        let eggs = eval(group(
+            "eggs",
+            false,
+            vec![
+                part_need(4.0, "egg", 0, "yolk"),
+                part_need(6.0, "egg", 1, "white"),
+            ],
+            vec![product("eggs", vec![], vec![amt(6.0, "egg")])],
+        ));
+        assert_eq!(eggs.basis_unit, "egg");
+        assert_eq!(eggs.need_value, Some(6.0));
+        assert_eq!(eggs.status, WAvailabilityStatus::Ok);
+    }
+
+    #[test]
+    fn same_co_product_part_sums_across_lines() {
+        // Two recipes both squeeze limes: 200 g + 300 g of limes for juice.
+        let g = eval(group(
+            "limes",
+            false,
+            vec![
+                part_need(200.0, "g", 0, "juice"),
+                part_need(300.0, "g", 1, "juice"),
+            ],
+            vec![limes(vec![])],
+        ));
+        assert_eq!(g.need_value, Some(500.0));
+        assert_eq!(g.shortfall, Some(500.0));
+    }
+
+    #[test]
+    fn whole_needs_add_to_the_largest_co_product_part() {
+        // Wedges eat whole limes (250 g); juice (400 g) and zest (150 g) share
+        // the rest: 250 + max(400, 150) = 650 g.
+        let g = eval(group(
+            "limes",
+            false,
+            vec![
+                need(250.0, "g", 0),
+                part_need(400.0, "g", 1, "juice"),
+                part_need(150.0, "g", 2, "zest"),
+            ],
+            vec![limes(vec![amt(650.0, "g")])],
+        ));
+        assert_eq!(g.need_value, Some(650.0));
+        assert_eq!(g.have_value, Some(650.0));
+        assert_eq!(g.status, WAvailabilityStatus::Ok);
+
+        // Needs convert to the gram basis before they combine: 3 limes of
+        // wedges (201 g) + max(juice 2 limes = 134 g, zest 150 g).
+        let mixed_units = eval(group(
+            "limes",
+            false,
+            vec![
+                need(3.0, "lime", 0),
+                part_need(2.0, "lime", 1, "juice"),
+                part_need(150.0, "g", 2, "zest"),
+            ],
+            vec![limes(vec![])],
+        ));
+        assert_eq!(mixed_units.basis_unit, "g");
+        assert!(close(mixed_units.need_value, 351.0));
+    }
+
+    #[rstest]
+    #[case::unset(None)]
+    #[case::whole(Some("whole"))]
+    #[case::blank(Some(" "))]
+    fn whole_and_unset_parts_stay_additive(#[case] part: Option<&str>) {
+        // Cooked rice rewritten onto raw rice next to a raw-rice line: both
+        // consume the rice outright, exactly as before co-product parts.
+        let tagged = |value: f64, line_index: u32| WAvailabilityNeed {
+            co_product_part: part.map(str::to_string),
+            ..need(value, "g", line_index)
+        };
+        let g = eval(group(
+            "rice",
+            false,
+            vec![tagged(400.0, 0), need(520.0, "g", 1), tagged(80.0, 2)],
+            vec![product("rice", vec![], vec![])],
+        ));
+        assert_eq!(g.need_value, Some(1000.0));
+    }
+
+    #[test]
+    fn co_product_ranges_combine_on_the_low_bound() {
+        // The evaluator scores a ranged need by its low bound; parts combine on
+        // that same bound.
+        let ranged = |lo: f64, hi: f64, line_index: u32, part: &str| WAvailabilityNeed {
+            amount: WAmount {
+                value: lo,
+                upper_value: Some(hi),
+                unit: "g".to_string(),
+            },
+            ..part_need(lo, "g", line_index, part)
+        };
+        let g = eval(group(
+            "limes",
+            false,
+            vec![
+                ranged(100.0, 600.0, 0, "zest"),
+                ranged(300.0, 350.0, 1, "juice"),
+            ],
+            vec![limes(vec![])],
+        ));
+        assert_eq!(g.need_value, Some(300.0));
+    }
+
+    #[test]
+    fn co_products_keep_incoherent_and_optional_semantics() {
+        // No weight path and two authored units: still unconvertible, never a
+        // max over values in different units.
+        let incoherent = eval(group(
+            "limes",
+            false,
+            vec![
+                part_need(2.0, "cup", 0, "juice"),
+                part_need(300.0, "g", 1, "zest"),
+            ],
+            vec![product("p", vec![], vec![amt(5.0, "cup")])],
+        ));
+        assert_eq!(incoherent.status, WAvailabilityStatus::Unconvertible);
+        assert_eq!(incoherent.need_value, None);
+
+        // An optional part never raises the requirement.
+        let optional = eval(group(
+            "limes",
+            false,
+            vec![
+                part_need(200.0, "g", 0, "juice"),
+                WAvailabilityNeed {
+                    optional: true,
+                    ..part_need(900.0, "g", 1, "zest")
+                },
+            ],
+            vec![limes(vec![])],
+        ));
+        assert_eq!(optional.need_value, Some(200.0));
+        // Sources stay 1:1 with input needs even when optional needs are skipped.
+        assert_eq!(optional.sources.len(), 2);
+        assert_eq!(optional.sources[0].need_value, Some(200.0));
+        assert_eq!(optional.sources[1].need_value, None);
+    }
+
+    #[test]
+    fn optional_need_before_required_need_preserves_source_alignment() {
+        let mut opt = need(50.0, "g", 0);
+        opt.optional = true;
+        let req = need(100.0, "g", 1);
+        let g = eval(group(
+            "ing",
+            false,
+            vec![opt, req],
+            vec![product("p", vec![], vec![])],
+        ));
+        assert_eq!(g.need_value, Some(100.0));
+        assert_eq!(g.sources.len(), 2);
+        assert_eq!(g.sources[0].line_index, 0);
+        assert_eq!(g.sources[0].need_value, None);
+        assert_eq!(g.sources[1].line_index, 1);
+        assert_eq!(g.sources[1].need_value, Some(100.0));
+
+        // All-optional group still aligns 1:1 with input needs.
+        let mut only_opt = need(30.0, "g", 2);
+        only_opt.optional = true;
+        let g_opt = eval(group(
+            "ing",
+            false,
+            vec![only_opt],
+            vec![product("p", vec![], vec![])],
+        ));
+        assert_eq!(g_opt.need_value, Some(0.0));
+        assert_eq!(g_opt.sources.len(), 1);
+        assert_eq!(g_opt.sources[0].line_index, 2);
+        assert_eq!(g_opt.sources[0].need_value, None);
+    }
+
+    #[test]
+    fn co_product_part_serde_is_optional_on_the_wire() {
+        let bare: WAvailabilityNeed =
+            serde_json::from_str(r#"{"amount":{"value":1,"unit":"g"},"line_index":0}"#).unwrap();
+        assert_eq!(bare.co_product_part, None);
+        assert!(
+            serde_json::to_value(&bare)
+                .unwrap()
+                .get("co_product_part")
+                .is_none()
+        );
+        let tagged: WAvailabilityNeed = serde_json::from_str(
+            r#"{"amount":{"value":1,"unit":"g"},"line_index":0,"co_product_part":"zest"}"#,
+        )
+        .unwrap();
+        assert_eq!(tagged.co_product_part.as_deref(), Some("zest"));
+    }
+
     #[test]
     fn inventory_counted_once_across_lines_not_per_line() {
         // Two lines needing 60 g each (120 total), 120 g on hand → exactly ok.
@@ -2409,6 +2735,7 @@ mod tests {
                 optional: true,
                 usage: None,
                 density_qualifier: None,
+                co_product_part: None,
             }],
             vec![],
         ));
@@ -2428,6 +2755,7 @@ mod tests {
                     optional: true,
                     usage: None,
                     density_qualifier: None,
+                    co_product_part: None,
                 },
             ],
             vec![product("p", vec![], vec![amt(100.0, "g")])],
@@ -2448,6 +2776,7 @@ mod tests {
                     optional: false,
                     usage: Some(IngredientUsage::Seasoning),
                     density_qualifier: None,
+                    co_product_part: None,
                 },
             ],
             vec![product("p", vec![], vec![amt(50.0, "g")])],
