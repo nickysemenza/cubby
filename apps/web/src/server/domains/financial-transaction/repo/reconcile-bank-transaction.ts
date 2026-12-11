@@ -509,6 +509,7 @@ export function resolveDeterministicBankAccount<
 /** A live statement event that already books a candidate transaction. */
 type BankDedupOwner = {
   source: string;
+  identityKind?: string | null;
   /** The import of its current observation; null when that head is gone. */
   batchId: string | null;
   physicalImportId: string | null;
@@ -539,6 +540,7 @@ export type BankDedupPeer = {
   merchant: string | null;
   accountDescriptor: string | null;
   batchId: string;
+  physicalImportId?: string | null;
   transactionId: string | null;
   onSameAccount: boolean;
   deferredToProviderId: string | null;
@@ -617,23 +619,47 @@ function asStatementCopy(
 
 type ExportOf = {
   source: string;
+  identityKind?: string | null;
   batchId: string | null;
   physicalImportId: string | null;
 };
 
 /**
  * Two rows of one source that one import (or one physical file) may list as
- * separate charges. An unknown import counts as the same one.
+ * separate charges. An unknown import counts as the same one. A `legacy` row
+ * (no position) and a `positioned` row are never from the same export even
+ * when they share a `physicalImportId`, so the positioned re-import links to
+ * the legacy transaction instead of minting a duplicate.
  */
 function sameExport(left: ExportOf, right: ExportOf): boolean {
+  if (left.source !== right.source) return false;
+  const legacyVsPositioned =
+    (left.identityKind === "legacy" && right.identityKind === "positioned") ||
+    (left.identityKind === "positioned" && right.identityKind === "legacy");
+  if (legacyVsPositioned) return false;
+  if (left.batchId === null || right.batchId === null) return true;
+  if (left.batchId === right.batchId) return true;
   return (
-    left.source === right.source &&
-    (left.batchId === null ||
-      right.batchId === null ||
-      left.batchId === right.batchId ||
-      (left.physicalImportId !== null &&
-        left.physicalImportId === right.physicalImportId))
+    left.identityKind !== "legacy" &&
+    left.physicalImportId !== null &&
+    left.physicalImportId === right.physicalImportId
   );
+}
+
+/**
+ * Export grouping key for bipartite n-to-n matching of identical same-day
+ * charges. Live `provider` feeds group by source; `positioned` file exports
+ * group by physical import (or batch) so overlapping exports of the same
+ * source pair 1:1 while rows at different positions in one file stay separate;
+ * `legacy` rows group separately from `positioned` rows so a positioned
+ * re-import of the same file links to its legacy transactions.
+ */
+function bipartiteExportKeyOf(row: ExportOf): string {
+  if (row.identityKind === "provider") return row.source;
+  if (row.identityKind === "legacy") {
+    return `${row.source}:legacy:${row.batchId ?? row.source}`;
+  }
+  return `${row.source}:positioned:${row.physicalImportId ?? row.batchId ?? row.source}`;
 }
 
 /**
@@ -656,7 +682,11 @@ function soleStatementCopyRule(
   }
   const partner = input.legacyProviderPartner;
   if (partner?.transactionId && partner.transactionId !== row.id) return null;
-  const self = { ...observation, source: owner.source };
+  const self = {
+    ...observation,
+    source: owner.source,
+    identityKind: owner.identityKind,
+  };
   if (
     row.owners.some(
       (booked, index) =>
@@ -804,10 +834,16 @@ export function evaluateBankDedup(
 
   // 2b. n-to-n identical charges (same account, day and amount) that every
   // export lists equally often pair 1:1 instead of asking n² questions.
+  const selfExport: ExportOf = {
+    source: owner.source,
+    identityKind: owner.identityKind,
+    batchId: observation.batchId,
+    physicalImportId: observation.physicalImportId,
+  };
   const bipartite = computeBipartiteCopyMatches(
     {
       occurrenceId: owner.id,
-      source: owner.source,
+      source: bipartiteExportKeyOf(selfExport),
       statementDate: observation.statementDate,
       providerAmount: observation.providerAmount,
       transactionId: null,
@@ -817,7 +853,12 @@ export function evaluateBankDedup(
         ? [
             {
               occurrenceId: p.occurrenceId,
-              source: p.source,
+              source: bipartiteExportKeyOf({
+                source: p.source,
+                identityKind: p.identityKind,
+                batchId: p.batchId,
+                physicalImportId: p.physicalImportId ?? null,
+              }),
               statementDate: p.statementDate,
               providerAmount: p.providerAmount,
               transactionId: p.transactionId,
@@ -831,7 +872,7 @@ export function evaluateBankDedup(
       ? open.find(
           (row) =>
             row.id === bipartite.transactionId &&
-            !input.sameSourceTargetIds.has(row.id) &&
+            !row.owners.some((booked) => sameExport(booked, selfExport)) &&
             matchesCopyDateAndDescriptor(observation, row),
         )
       : undefined;
@@ -2545,6 +2586,7 @@ async function loadBankDedupContext(
       const booked = ownersByTxId.get(accOwner.acceptedTransactionId) ?? [];
       booked.push({
         source: accOwner.source,
+        identityKind: accOwner.identityKind,
         batchId: head?.batchId ?? null,
         physicalImportId: head?.physicalImportId ?? null,
       });
@@ -2603,6 +2645,7 @@ async function loadBankDedupContext(
       merchant: peerObs.merchant,
       accountDescriptor: peerObs.accountDescriptor,
       batchId: peerObs.batchId,
+      physicalImportId: peerObs.physicalImportId,
       transactionId: peerOwner.acceptedTransactionId,
       onSameAccount,
       deferredToProviderId: null,
@@ -3506,17 +3549,25 @@ export async function openBookingSignals(
   for (const signal of signals) await upsertNeedsYouQuestion(tx, signal);
 }
 
-/** A statement row's snapshot: its physical import, else its batch, else its source. */
+/**
+ * A statement row's snapshot: `source:legacy:<batchId>` for unpositioned
+ * legacy rows, else `source:<physicalImportId ?? batchId ?? source>`.
+ */
 const snapshotKeyOf = (row: {
+  source: string;
+  identityKind?: string | null;
   physicalImportId: string | null;
   batchId: string | null;
-  source: string;
-}) => row.physicalImportId ?? row.batchId ?? row.source;
+}) =>
+  row.identityKind === "legacy"
+    ? `${row.source}:legacy:${row.batchId ?? row.physicalImportId ?? row.source}`
+    : `${row.source}:${row.physicalImportId ?? row.batchId ?? row.source}`;
 
 /** The statement row a Tier 1 fungible match reads. */
 export type FungibleDuplicateRow = {
   id: string;
   source: string;
+  identityKind?: string | null;
   batchId: string;
   physicalImportId: string | null;
   statementDate: string;
@@ -3562,6 +3613,7 @@ export function settleFungibleDuplicate(input: {
       bookedBySources: candidate.owners.map((owner) => owner.source),
     });
   }
+  const rowSnapshot = snapshotKeyOf(row);
   const sameSnapshotPeerCount = input.peers.filter(
     (peer) =>
       peer.occurrenceId !== input.ownerId &&
@@ -3569,8 +3621,12 @@ export function settleFungibleDuplicate(input: {
       peer.disposition === "open" &&
       peer.reviewState === "ready" &&
       peer.onSameAccount &&
-      peer.source === row.source &&
-      peer.batchId === row.batchId &&
+      snapshotKeyOf({
+        source: peer.source,
+        identityKind: peer.identityKind,
+        batchId: peer.batchId,
+        physicalImportId: peer.physicalImportId ?? null,
+      }) === rowSnapshot &&
       peer.providerAmount === row.providerAmount &&
       fungibleMerchantKey(peer.merchant, peer.rawDescription) === merchantKey,
   ).length;
@@ -4287,7 +4343,11 @@ async function routeAttachOrCreate(
   let ambiguous = dedup.kind === "ambiguous" ? dedup.candidates : null;
   if (ambiguous) {
     const fungible = settleFungibleDuplicate({
-      row: { ...record, rawDescription: input.observationDescription },
+      row: {
+        ...record,
+        identityKind: owner.identityKind,
+        rawDescription: input.observationDescription,
+      },
       ownerId: owner.id,
       candidates: ambiguous,
       peers: dedupContext.peers,

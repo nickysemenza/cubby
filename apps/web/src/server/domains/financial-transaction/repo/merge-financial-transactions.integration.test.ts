@@ -532,6 +532,134 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
     expect(live).toHaveLength(2);
   });
 
+  it("allows deduping a copy when the Purchase already had a pre-existing shortfall", async () => {
+    const account = await mkAccount("Synthetic Card Shortfall");
+    const order = await mkPurchase(
+      "Synthetic Hardware",
+      "2026-08-12",
+      "SYN-SHORT-1",
+    );
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: order.entityId,
+      name: "Synthetic Hardware Order",
+      date: "2026-08-12",
+      cost: moneyToMinor(100.01),
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    // Existing funding is $99.08 + $0.92 = $100.00 (1¢ short of $100.01 lines).
+    await mkTx(account.output.id, {
+      amount: 99.08,
+      allocations: [{ purchaseId: order.output.id, amount: 99.08 }],
+    });
+    const keeper = await mkTx(account.output.id, {
+      amount: 0.92,
+      allocations: [{ purchaseId: order.output.id, amount: 0.92 }],
+    });
+    const copy = await mkTx(account.output.id, {
+      amount: 0.92,
+      allocations: [{ purchaseId: order.output.id, amount: 0.92 }],
+    });
+
+    const preview = await previewFinancialTransactionMerge(ctx.db, {
+      keepId: keeper.output.id,
+      mergeIds: [copy.output.id],
+    });
+    expect(preview.canProceed).toBe(true);
+    expect(preview.blockers).toEqual([]);
+
+    await mergeViaKernel(keeper.output.id, [copy.output.id]);
+
+    const live = await unwrapDb(ctx.db)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, order.entityId),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(live).toHaveLength(2);
+    expect(live.reduce((sum, row) => sum + row.amountMinor, 0n)).toBe(
+      moneyToMinor(100),
+    );
+  });
+
+  it("retires the copy's reimbursement lump when folding a duplicate negative inflow", async () => {
+    const account = await mkAccount("Synthetic Cash Inflow");
+    const keeperPurchase = await mkPurchase("Synthetic Peer", "2026-08-14");
+    const copyPurchase = await mkPurchase("Synthetic Peer", "2026-08-14");
+    const keeper = await mkTx(account.output.id, {
+      amount: -500,
+      kind: "refund",
+      allocations: [{ purchaseId: keeperPurchase.output.id, amount: -500 }],
+    });
+    const copy = await mkTx(account.output.id, {
+      amount: -500,
+      kind: "refund",
+      allocations: [{ purchaseId: copyPurchase.output.id, amount: -500 }],
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: keeperPurchase.entityId,
+      name: "Synthetic Peer",
+      date: "2026-08-14",
+      cost: moneyToMinor(-500),
+      costType: "services",
+      lineBasis: "allocation",
+      lineKind: "principal",
+      economicRole: "reimbursement",
+      bookingTransactionCode: keeper.output.id,
+    });
+    const copyLump = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: copyPurchase.entityId,
+      name: "Synthetic Peer",
+      date: "2026-08-14",
+      cost: moneyToMinor(-500),
+      costType: "services",
+      lineBasis: "allocation",
+      lineKind: "principal",
+      economicRole: "reimbursement",
+      bookingTransactionCode: copy.output.id,
+    });
+
+    await mergeViaKernel(keeper.output.id, [copy.output.id]);
+
+    const liveLines = await unwrapDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(
+        and(
+          eq(expense.purchaseId, keeperPurchase.entityId),
+          notDeleted(expense),
+        ),
+      );
+    expect(liveLines).toHaveLength(1);
+    expect(liveLines[0]?.cost).toBe(moneyToMinor(-500));
+
+    const retiredCopyLump = await unwrapDb(ctx.db)
+      .select({ deletedAt: expense.deletedAt })
+      .from(expense)
+      .where(eq(expense.id, copyLump.id));
+    expect(retiredCopyLump[0]?.deletedAt).not.toBeNull();
+
+    const liveAllocs = await unwrapDb(ctx.db)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(
+            financialTransactionAllocation.purchaseId,
+            keeperPurchase.entityId,
+          ),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(liveAllocs).toHaveLength(1);
+    expect(liveAllocs[0]?.amountMinor).toBe(moneyToMinor(-500));
+  });
+
   it("retires a copy's own lump when folding it into a multi-charge order", async () => {
     const account = await mkAccount("Synthetic Card CopyLump");
     const order = await mkPurchase(

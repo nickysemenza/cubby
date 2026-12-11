@@ -689,50 +689,21 @@ describe("purchase inheritance lifecycle", () => {
     ).toMatchObject({ projectId: null, purchaseId: source.shortcode });
   });
 
-  it("detaches an unresolved signed Expense without inventing inherited attribution", async () => {
-    const { source } = await fixture();
-    const unresolved = await createPurchaseEventRecord(ctx.db, "expense", {
-      name: "Unresolved receipt adjustment",
-      date: fixtureDate,
-      cost: -213n,
-      costType: "materials",
-      lineKind: "unclassified",
-      trade: null,
-      purchaseId: source.id,
-    });
-    await deletePurchases(
-      ctx.db,
-      [parseShortcodeFor("purchase", source.shortcode)],
-      ctx.actor,
-    );
-    expect(
-      await readExpense(
+  it("blocks deleting a Purchase while any live Expense remains attached", async () => {
+    const { source, keeper, item } = await fixture();
+    await expect(
+      deletePurchases(
         ctx.db,
-        parseShortcodeFor("expense", unresolved.shortcode),
+        [parseShortcodeFor("purchase", source.shortcode)],
+        ctx.actor,
       ),
-    ).toMatchObject({
-      cost: -2.13,
-      lineKind: "unclassified",
-      purchaseId: null,
-      projectId: null,
-      trade: null,
-    });
-  });
-
-  it("materializes inherited attribution on detach and never orphans a charge", async () => {
-    const { first, source, keeper, item } = await fixture();
-    await deletePurchases(
-      ctx.db,
-      [parseShortcodeFor("purchase", source.shortcode)],
-      ctx.actor,
-    );
+    ).rejects.toMatchObject({ reason: "ENTITY_DELETE_BLOCKED" });
     expect(
       await readExpense(ctx.db, parseShortcodeFor("expense", item.shortcode)),
     ).toMatchObject({
-      projectId: first.shortcode,
-      trade: "building",
-      purchaseId: null,
+      purchaseId: source.shortcode,
     });
+
     await createPurchaseEventRecord(ctx.db, "expense", {
       name: "Shared fee",
       date: fixtureDate,
@@ -748,7 +719,7 @@ describe("purchase inheritance lifecycle", () => {
         [parseShortcodeFor("purchase", keeper.shortcode)],
         ctx.actor,
       ),
-    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+    ).rejects.toMatchObject({ reason: "ENTITY_DELETE_BLOCKED" });
     expect(
       (
         await getDb(ctx.db)

@@ -430,7 +430,7 @@ export function isReplaceableBankLumpPurchase(
   if (!lump) return false;
   return (
     lump.lineBasis === "allocation" &&
-    lump.economicRole === "vendor" &&
+    (lump.economicRole === "vendor" || lump.economicRole === "reimbursement") &&
     lump.lineKind === "principal" &&
     lump.productId === null &&
     lump.projectId === null &&
@@ -7172,10 +7172,11 @@ async function retireMatchingBankLumpFromLoaded(
   );
   if (!loserIsLump) return;
 
+  const loserRole = loserExpenses[0]!.economicRole;
   const keeperTotal = sumMinor(
     keeperExpenses
       .filter(
-        (e) => !e.future && e.economicRole === "vendor" && e.cost !== null,
+        (e) => !e.future && e.economicRole === loserRole && e.cost !== null,
       )
       .map((e) => e.cost!),
   );

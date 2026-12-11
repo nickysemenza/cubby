@@ -328,12 +328,16 @@ async function loadTransferShortcodes(
   return map;
 }
 
+const absBigInt = (n: bigint): bigint => (n < 0n ? -n : n);
+
 /**
- * The copy's allocation can only go when its Purchase stays funded for its own
- * lines without it. Two real charges on one order (two tickets, each charged
- * separately) look like copies by account, amount and date; the Purchase whose
- * lines add up to both is the proof that they are not. Returns the refusal, or
- * null when every Purchase the copy funds is double-funded.
+ * The copy's allocation can only go when removing it does not leave its
+ * Purchase further from its lines than before the merge. Two real charges on
+ * one order (two tickets, each charged separately) look like copies by account,
+ * amount and date; the Purchase whose lines add up to both is the proof that
+ * they are not. A pre-existing shortfall (e.g. a deliberate 1¢ gap) still
+ * allows removing a duplicate when the copy made the Purchase over-funded by
+ * more than the shortfall without it.
  */
 async function copyAllocationStillNeeded(
   db: Database,
@@ -360,8 +364,9 @@ async function copyAllocationStillNeeded(
   `);
   for (const row of rows.rows) {
     const lines = BigInt(row.lines);
-    const remaining = BigInt(row.funded) - BigInt(row.copy);
-    if (remaining < lines) {
+    const funded = BigInt(row.funded);
+    const remaining = funded - BigInt(row.copy);
+    if (absBigInt(remaining - lines) > absBigInt(funded - lines)) {
       return `Cannot merge ${loserShortcode} into ${keeperShortcode}: ${row.shortcode}'s lines total ${formatCurrency(minorToMoney(lines))}, and without ${loserShortcode} it would be funded ${formatCurrency(minorToMoney(remaining))}. Both charges look real.`;
     }
   }

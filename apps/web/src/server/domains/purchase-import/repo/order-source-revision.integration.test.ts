@@ -2,6 +2,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
+import { eq } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -378,6 +379,10 @@ describe("order source retraction and revision", () => {
     const w = await world(35);
     await w.mail("confirm", confirmation);
     const [booked] = (await w.state()).purchases;
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ deletedAt: new Date() })
+      .where(eq(expense.purchaseId, booked!.id));
     await deletePurchases(
       ctx.db,
       [parseShortcodeFor("purchase", booked!.shortcode)],
