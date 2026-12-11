@@ -191,10 +191,28 @@ export type SubRecipeDecisionMode = z.infer<typeof subRecipeDecisionMode>;
 
 /** Per-line cook/plan decision keyed by transitive line path (`<lineId>` or `<parentLineId>/<childLineId>`). */
 const recipeLineDecision = z.strictObject({
-  optionIndex: z.number().int().nonnegative().optional(),
-  excluded: z.boolean().optional(),
-  subRecipeMode: subRecipeDecisionMode.optional(),
-  substituteIngredientId: ingredientShortcode.optional(),
+  optionIndex: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe(
+      "Selected option index (0 = authored primary row, 1..N = line options). Explicit 0 overrides a sub-recipe's defaultSubstituteIngredientId.",
+    ),
+  excluded: z
+    .boolean()
+    .optional()
+    .describe(
+      "Explicitly skip (true) or include (false) this line; overrides optional: true defaults.",
+    ),
+  subRecipeMode: subRecipeDecisionMode
+    .optional()
+    .describe(
+      "How to handle a sub-recipe line: 'expand' child ingredients (default) or 'on_hand' (already made; skip shopping expansion).",
+    ),
+  substituteIngredientId: ingredientShortcode
+    .optional()
+    .describe("Ad-hoc store-bought ingredient override for this line."),
   amountsOverride: z.array(amount).min(1).optional(),
   retainedFraction: z.number().gt(0).lte(1).optional(),
 });
@@ -421,8 +439,13 @@ export const rawRecipeTopLevelFields = {
   // Derived from the joined parent recipe's name, same "<ref>Id" +
   // "<ref>Name" pairing as Task.parentTaskId/parentTaskName.
   forkedFromRecipeName: z.string().nullable(),
-  // Optional household default store-bought substitute when this recipe is used as a sub-recipe.
-  defaultSubstituteIngredientId: ingredientShortcode.nullable().optional(),
+  // Store-bought ingredient used BY DEFAULT whenever this recipe is referenced as a sub-recipe.
+  defaultSubstituteIngredientId: ingredientShortcode
+    .nullable()
+    .optional()
+    .describe(
+      "Store-bought ingredient used BY DEFAULT whenever another recipe references this recipe as a sub-recipe (overrides homemade in costing, nutrition, availability, and shopping lists unless a meal explicitly selects optionIndex: 0). Leave null to default to homemade.",
+    ),
   defaultSubstituteIngredientName: z.string().nullable().optional(),
   // Batch-cooked household staple (e.g. steamed rice, chicken stock).
   isStaple: z.boolean().default(false),

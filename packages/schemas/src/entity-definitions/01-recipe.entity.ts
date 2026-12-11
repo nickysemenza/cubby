@@ -732,16 +732,28 @@ export const { definition, readSchemas } = defineEntityModel(
         ),
         {
           key: "defaultSubstituteIngredientId",
-          label: "Default substitute",
+          label: "Default store-bought substitute",
           kind: "identifier",
           nullable: true,
+          description:
+            "Store-bought ingredient used BY DEFAULT whenever another recipe references this recipe as a sub-recipe (overrides homemade in costing, nutrition, availability, and shopping lists unless a meal explicitly selects optionIndex: 0). Leave null to default to homemade; use line options for an alternate that does not override by default.",
           reference: { entity: "ingredient" },
           control: entitySelect(),
           display: { list: false },
           validation: {
             read: rawRecipeTopLevelFields.defaultSubstituteIngredientId,
-            create: ingredientShortcode.nullable().optional(),
-            update: ingredientShortcode.nullable().optional(),
+            create: ingredientShortcode
+              .nullable()
+              .optional()
+              .describe(
+                "Store-bought ingredient used BY DEFAULT whenever another recipe references this recipe as a sub-recipe (overrides homemade in costing, nutrition, availability, and shopping lists unless a meal explicitly selects optionIndex: 0). Leave null to default to homemade; use line options for an alternate that does not override by default.",
+              ),
+            update: ingredientShortcode
+              .nullable()
+              .optional()
+              .describe(
+                "Store-bought ingredient used BY DEFAULT whenever another recipe references this recipe as a sub-recipe (overrides homemade in costing, nutrition, availability, and shopping lists unless a meal explicitly selects optionIndex: 0). Set null to default to homemade.",
+              ),
           },
         },
         hiddenField(
@@ -937,6 +949,26 @@ export const { definition, readSchemas } = defineEntityModel(
               where: { entityKind: "product" },
             },
             {
+              table: "EntityExternalId",
+              match: { entityId: "id" },
+              path: [
+                { table: "Product", from: "id", to: "ingredientId" },
+                {
+                  table: "Recipe",
+                  from: "defaultSubstituteIngredientId",
+                  to: "id",
+                },
+                { table: "Ingredient", from: "recipeId", to: "id" },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "ingredientId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+              where: { entityKind: "product" },
+            },
+            {
               table: "Ingredient",
               match: { id: "id" },
               path: [
@@ -957,6 +989,24 @@ export const { definition, readSchemas } = defineEntityModel(
                   from: "derivedFromIngredientId",
                   to: "id",
                 },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "ingredientId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              table: "Ingredient",
+              match: { id: "id" },
+              path: [
+                {
+                  table: "Recipe",
+                  from: "defaultSubstituteIngredientId",
+                  to: "id",
+                },
+                { table: "Ingredient", from: "recipeId", to: "id" },
                 {
                   table: "RecipeSectionIngredient",
                   from: "ingredientId",
@@ -1008,6 +1058,35 @@ export const { definition, readSchemas } = defineEntityModel(
                   from: "derivedFromIngredientId",
                   to: "id",
                 },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "ingredientId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              table: "Product",
+              match: { ingredientId: "id" },
+              columns: [
+                "name",
+                "shortcode",
+                "ingredientId",
+                "categoryId",
+                "fdc_id",
+                "labelNutrition",
+                "usdaUnavailable",
+                "price",
+                "deletedAt",
+              ],
+              path: [
+                {
+                  table: "Recipe",
+                  from: "defaultSubstituteIngredientId",
+                  to: "id",
+                },
+                { table: "Ingredient", from: "recipeId", to: "id" },
                 {
                   table: "RecipeSectionIngredient",
                   from: "ingredientId",
@@ -1023,11 +1102,13 @@ export const { definition, readSchemas } = defineEntityModel(
               // Its own output: publishing totals must not re-mark them.
               except: ["totals", "totalsComputedAt", "totalsPublishedAt"],
             },
-            // A deleted sub-recipe publishes no totals, so mark its parents from the source row.
+            // A deleted sub-recipe publishes no totals, and changing a sub-recipe's
+            // defaultSubstituteIngredientId leaves its own totals unchanged while
+            // changing every parent's default costing — mark parents from the source row.
             {
               table: "Recipe",
               match: { id: "id" },
-              columns: ["deletedAt"],
+              columns: ["deletedAt", "defaultSubstituteIngredientId"],
               path: [
                 { table: "Ingredient", from: "recipeId", to: "id" },
                 {
@@ -1087,6 +1168,25 @@ export const { definition, readSchemas } = defineEntityModel(
                 { table: "RecipeSection", from: "id", to: "recipeId" },
               ],
             },
+            {
+              table: "ProductUnitMapping",
+              match: { productId: "id" },
+              path: [
+                { table: "Product", from: "id", to: "ingredientId" },
+                {
+                  table: "Recipe",
+                  from: "defaultSubstituteIngredientId",
+                  to: "id",
+                },
+                { table: "Ingredient", from: "recipeId", to: "id" },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "ingredientId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
           ],
           dependsOn: [
             {
@@ -1112,6 +1212,25 @@ export const { definition, readSchemas } = defineEntityModel(
                   from: "derivedFromIngredientId",
                   to: "id",
                 },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "ingredientId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              entity: "product",
+              key: "price",
+              path: [
+                { table: "Product", from: "id", to: "ingredientId" },
+                {
+                  table: "Recipe",
+                  from: "defaultSubstituteIngredientId",
+                  to: "id",
+                },
+                { table: "Ingredient", from: "recipeId", to: "id" },
                 {
                   table: "RecipeSectionIngredient",
                   from: "ingredientId",

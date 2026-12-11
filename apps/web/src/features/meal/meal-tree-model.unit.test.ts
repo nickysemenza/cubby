@@ -127,6 +127,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
             name: "Synthetic stock",
             modifier: "",
             amount: { value: 700, unit: "g" },
+            isRecipeDefault: false,
           },
         ],
         currentDecisions: stockOnHand
@@ -193,5 +194,69 @@ describe("meal-tree-model", () => {
     if (sub?.kind !== "subrecipe") return;
     expect(sub.isOnHand).toBe(true);
     expect(sub.subRows).toHaveLength(0);
+  });
+
+  it("renders a synthetic recipe_default decision node as an interactive decision row with the default amount", () => {
+    const shopping = shoppingListOut.parse({
+      ...syntheticShopping({ stockOnHand: true }),
+      decisionNodes: [
+        shoppingListDecisionNode.parse({
+          mealId: MEL_1,
+          mealName: "Synthetic dinner",
+          date: "2026-06-15",
+          mealRecipeId: MR_1,
+          recipeId: RCP_MAIN,
+          recipeName: "Synthetic soup",
+          linePath: "line-stock",
+          lineId: "line-stock",
+          via: [],
+          name: "Store-bought stock",
+          optional: false,
+          excluded: false,
+          subRecipeId: RCP_STOCK,
+          subRecipeMode: "expand",
+          activeOptionIndex: null,
+          decisionSource: "recipe_default",
+          options: [
+            {
+              optionIndex: 0,
+              kind: "recipe",
+              targetId: RCP_STOCK,
+              name: "Synthetic stock",
+              modifier: null,
+              amount: { value: 700, unit: "g" },
+              isRecipeDefault: false,
+            },
+            {
+              optionIndex: null,
+              kind: "ingredient",
+              targetId: testShortcode("ingredient", "ING-3"),
+              name: "Store-bought stock",
+              modifier: null,
+              amount: { value: 700, unit: "g" },
+              isRecipeDefault: true,
+            },
+          ],
+          currentDecisions: {},
+        }),
+      ],
+    });
+
+    const [mealRow] = buildShoppingByMealTree({
+      data: shopping,
+      excluded: new Set(),
+      checked: new Set(),
+    });
+    expect(mealRow?.kind).toBe("meal");
+    if (mealRow?.kind !== "meal") return;
+    const recipe = mealRow.subRows[0]!;
+    expect(recipe.kind).toBe("recipe");
+    if (recipe.kind !== "recipe") return;
+    const decision = recipe.subRows.find((r) => r.kind === "decision");
+    expect(decision).toBeDefined();
+    if (decision?.kind !== "decision") return;
+    expect(decision.node.decisionSource).toBe("recipe_default");
+    expect(decision.node.activeOptionIndex).toBeNull();
+    expect(decision.amountLabel).toBe("700 g");
   });
 });

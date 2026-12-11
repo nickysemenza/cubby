@@ -267,18 +267,64 @@ export const siblingSubRecipeLinePaths = (
   return paths.length > 0 ? paths : [node.linePath];
 };
 
+/** True when `option` is the currently active selection on `node`. */
+export const isDecisionNodeOptionActive = (
+  node: Pick<
+    ShoppingListDecisionNode,
+    "excluded" | "activeOptionIndex" | "decisionSource"
+  >,
+  option: Pick<
+    ShoppingListDecisionNode["options"][number],
+    "optionIndex" | "isRecipeDefault"
+  >,
+): boolean => {
+  if (node.excluded) return false;
+  if (option.optionIndex !== null) {
+    return node.activeOptionIndex === option.optionIndex;
+  }
+  return (
+    option.isRecipeDefault &&
+    node.activeOptionIndex === null &&
+    node.decisionSource === "recipe_default"
+  );
+};
+
+/** The currently active option on `node`, or `null` when excluded / ad-hoc substituted. */
+export const activeDecisionNodeOption = (
+  node: Pick<
+    ShoppingListDecisionNode,
+    "excluded" | "activeOptionIndex" | "decisionSource" | "options"
+  >,
+): ShoppingListDecisionNode["options"][number] | null =>
+  node.options.find((option) => isDecisionNodeOptionActive(node, option)) ??
+  null;
+
 /** Compute updated `RecipeDecisions` after picking an option chip on a decision node. */
 export const buildDecisionUpdateForOption = (
   node: ShoppingListDecisionNode,
-  optionIndex: number,
+  optionIndex: number | null,
   siblingPaths: readonly string[],
   scope: "all" | "single",
 ): RecipeDecisions => {
-  const selectedOption = node.options.find(
-    (option) => option.optionIndex === optionIndex,
+  const selectedOption =
+    optionIndex === null
+      ? node.options.find(
+          (option) => option.optionIndex === null && option.isRecipeDefault,
+        )
+      : node.options.find((option) => option.optionIndex === optionIndex);
+  const hasRecipeDefault = node.options.some(
+    (option) => option.isRecipeDefault,
   );
+  const nextOptionIndex = selectedOption?.isRecipeDefault
+    ? undefined
+    : optionIndex === 0
+      ? hasRecipeDefault
+        ? 0
+        : undefined
+      : (optionIndex ?? undefined);
   const patch: RecipeLineDecisionPatch = {
-    optionIndex,
+    optionIndex: nextOptionIndex,
+    substituteIngredientId: undefined,
     ...(selectedOption?.kind === "ingredient"
       ? { subRecipeMode: undefined }
       : {}),
@@ -299,24 +345,34 @@ export const buildDecisionUpdateForSubRecipeOnHand = (
   siblingPaths: readonly string[],
   scope: "all" | "single",
 ): RecipeDecisions => {
-  if (!onHand) {
-    return applySubRecipeDecision(
-      node.currentDecisions,
-      siblingPaths,
-      node.linePath,
-      { subRecipeMode: "expand" },
-      scope,
-    );
-  }
+  const hasRecipeDefault = node.options.some(
+    (option) => option.isRecipeDefault,
+  );
   const recipeOption = node.options.find(
     (option) =>
       option.kind === "recipe" &&
       (node.subRecipeId == null || option.targetId === node.subRecipeId),
   );
+  if (!onHand) {
+    return applySubRecipeDecision(
+      node.currentDecisions,
+      siblingPaths,
+      node.linePath,
+      {
+        subRecipeMode: "expand",
+        ...(hasRecipeDefault && recipeOption?.optionIndex === 0
+          ? { optionIndex: 0 }
+          : {}),
+      },
+      scope,
+    );
+  }
   const patch: RecipeLineDecisionPatch = {
     subRecipeMode: "on_hand",
     optionIndex:
-      recipeOption && recipeOption.optionIndex > 0
+      recipeOption &&
+      recipeOption.optionIndex !== null &&
+      (recipeOption.optionIndex > 0 || hasRecipeDefault)
         ? recipeOption.optionIndex
         : undefined,
   };

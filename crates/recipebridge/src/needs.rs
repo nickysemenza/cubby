@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use ingredient::unit::{Measure, MeasureKind};
-use ingredient::{DensityQualifier, IngredientUsage, yield_ratio};
+use ingredient::{DensityQualifier, IngredientUsage, classify_usage, yield_ratio};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
@@ -23,7 +23,7 @@ use tsify_next::Tsify;
 use wasm_bindgen::prelude::*;
 
 use crate::WAmount;
-use crate::costing::WRowKind;
+use crate::costing::{ComponentSource, WRowKind, plan_for};
 use crate::decisions::{
     PrimaryLine, WDecisionSource, WLineOption, WRecipeDecisions, WSubRecipeDecisionMode,
     has_scoped_decisions, join_path, option_amounts_or_primary, resolve_line,
@@ -54,6 +54,12 @@ pub struct WNeedsRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub modifier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub raw_line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub section_name: Option<String>,
     /// Optional ingredient lines do not trigger required shortfalls.
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional))]
@@ -173,11 +179,14 @@ pub struct WExpandedNeed {
     pub alternate_options: Vec<WExpandedNeedOption>,
 }
 
-/// One selectable option rendered on a [`WDecisionNode`] (Option 0 + Options 1..N).
+/// One selectable option rendered on a [`WDecisionNode`] (Option 0 + Options 1..N,
+/// plus an optional synthetic store-bought option for `Recipe.default_substitute_ingredient_id`).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WDecisionNodeOption {
-    pub option_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "number | null"))]
+    pub option_index: Option<u32>,
     pub kind: WRowKind,
     pub target_id: String,
     pub name: String,
@@ -187,6 +196,11 @@ pub struct WDecisionNodeOption {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub modifier: Option<String>,
+    /// True when this option represents the target sub-recipe's
+    /// `Recipe.default_substitute_ingredient_id` (authored or synthetic).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub is_recipe_default: bool,
 }
 
 /// One interactive decision point discovered during recipe expansion (rows with
@@ -205,7 +219,9 @@ pub struct WDecisionNode {
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub sub_recipe_id: Option<String>,
     pub sub_recipe_mode: WSubRecipeDecisionMode,
-    pub active_option_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "number | null"))]
+    pub active_option_index: Option<u32>,
     pub decision_source: WDecisionSource,
     pub options: Vec<WDecisionNodeOption>,
 }
@@ -409,7 +425,7 @@ struct PartialDecisionNode {
     excluded: bool,
     sub_recipe_id: Option<String>,
     sub_recipe_mode: WSubRecipeDecisionMode,
-    active_option_index: u32,
+    active_option_index: Option<u32>,
     decision_source: WDecisionSource,
     options: Vec<WDecisionNodeOption>,
 }
@@ -571,26 +587,56 @@ impl<'a> Expander<'a> {
                 || resolved.decision_source != WDecisionSource::Primary;
 
             if should_emit_node {
-                let mut node_options = Vec::with_capacity(row.options.len() + 1);
+                let default_sub_clean = default_sub.and_then(|(id, name)| {
+                    let clean_id = id.trim();
+                    (!clean_id.is_empty()).then_some((
+                        clean_id,
+                        name.map(str::trim).filter(|value| !value.is_empty()),
+                    ))
+                });
+                let mut node_options = Vec::with_capacity(row.options.len() + 2);
                 node_options.push(WDecisionNodeOption {
-                    option_index: 0,
+                    option_index: Some(0),
                     kind: row.kind,
                     target_id: row.target_id.clone(),
                     name: row.name.clone(),
                     amount: canonical_w_amount(&primary_amounts),
                     modifier: row.modifier.clone(),
+                    is_recipe_default: false,
                 });
+                let mut matched_default_option = false;
                 for (i, opt) in row.options.iter().enumerate() {
                     let (raw_amts, raw_qty) =
                         option_amounts_or_primary(opt, row.quantity.as_ref(), &row.amounts);
                     let opt_amts = resolve_row_amounts(raw_qty.as_ref(), &raw_amts);
+                    let is_recipe_default = default_sub_clean.is_some_and(|(sub_id, _)| {
+                        opt.kind == WRowKind::Ingredient && opt.target_id == sub_id
+                    });
+                    if is_recipe_default {
+                        matched_default_option = true;
+                    }
                     node_options.push(WDecisionNodeOption {
-                        option_index: u32::try_from(i + 1).unwrap_or(u32::MAX),
+                        option_index: Some(u32::try_from(i + 1).unwrap_or(u32::MAX)),
                         kind: opt.kind,
                         target_id: opt.target_id.clone(),
                         name: opt.name.clone(),
                         amount: canonical_w_amount(&opt_amts),
                         modifier: opt.modifier.clone().or_else(|| row.modifier.clone()),
+                        is_recipe_default,
+                    });
+                }
+                if row.kind == WRowKind::Recipe
+                    && let Some((sub_id, sub_name)) = default_sub_clean
+                    && !matched_default_option
+                {
+                    node_options.push(WDecisionNodeOption {
+                        option_index: None,
+                        kind: WRowKind::Ingredient,
+                        target_id: sub_id.to_string(),
+                        name: sub_name.unwrap_or(&row.name).to_string(),
+                        amount: canonical_w_amount(&primary_amounts),
+                        modifier: row.modifier.clone(),
+                        is_recipe_default: true,
                     });
                 }
                 let sub_recipe_id = if resolved.kind == WRowKind::Recipe {
@@ -609,7 +655,7 @@ impl<'a> Expander<'a> {
                     excluded: resolved.excluded,
                     sub_recipe_id,
                     sub_recipe_mode: resolved.sub_recipe_mode,
-                    active_option_index: resolved.active_option_index.unwrap_or(0),
+                    active_option_index: resolved.active_option_index,
                     decision_source: resolved.decision_source,
                     options: node_options,
                 });
@@ -621,13 +667,40 @@ impl<'a> Expander<'a> {
 
             match resolved.kind {
                 WRowKind::Ingredient => {
+                    let kept_primary_ingredient =
+                        row.kind == WRowKind::Ingredient && resolved.active_option_index == Some(0);
+                    let effective_usage = match row.usage {
+                        Some(u) if kept_primary_ingredient && u != IngredientUsage::Normal => u,
+                        _ => classify_usage(
+                            &resolved.name,
+                            resolved.modifier.as_deref(),
+                            row.raw_line.as_deref(),
+                            row.section_name.as_deref(),
+                        ),
+                    };
                     // Unmeasured seasonings ("salt to taste", `usage = Seasoning`
                     // with no amount) must not poison salt groups with a
                     // missing-amount entry.
-                    if resolved_amounts.is_empty() && row.usage == Some(IngredientUsage::Seasoning)
+                    if resolved_amounts.is_empty() && effective_usage == IngredientUsage::Seasoning
                     {
                         continue;
                     }
+                    // Unmeasured garnish / pan-grease lines reuse the costing
+                    // consumption model's flat gram estimate (e.g. 5 g garnish,
+                    // 10 g pan grease) instead of poisoning measured groups with
+                    // `missingAmount`.
+                    let need_amount = if resolved_amounts.is_empty() {
+                        match plan_for(effective_usage, false).cost {
+                            ComponentSource::FlatGrams { grams } => Some(WAmount {
+                                value: grams,
+                                unit: "g".to_string(),
+                                upper_value: None,
+                            }),
+                            _ => None,
+                        }
+                    } else {
+                        canonical_w_amount(&resolved_amounts)
+                    };
                     let mut alternate_options = Vec::new();
                     if row.kind == WRowKind::Ingredient && resolved.active_option_index != Some(0) {
                         alternate_options.push(WExpandedNeedOption {
@@ -656,12 +729,12 @@ impl<'a> Expander<'a> {
                     out.needs.push(PartialNeed {
                         ingredient_id: resolved.target_id,
                         name: resolved.name,
-                        amount: canonical_w_amount(&resolved_amounts),
+                        amount: need_amount,
                         line_path: row.id.clone(),
                         active_option_index: resolved.active_option_index.unwrap_or(0),
                         via: Vec::new(),
                         optional: effective_optional,
-                        usage: row.usage,
+                        usage: Some(effective_usage),
                         density_qualifier: resolved.density_qualifier,
                         alternate_options,
                     });
