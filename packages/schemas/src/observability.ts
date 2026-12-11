@@ -393,6 +393,7 @@ export const householdPulseData = pulseSummary.extend({
         }),
       ),
       imageUrl: textOrNull,
+      carrierImageUrl: textOrNull,
       convergence: z.object({
         hasEmail: z.boolean(),
         hasShop: z.boolean(),

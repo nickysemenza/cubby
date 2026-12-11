@@ -11,20 +11,25 @@ struct DeliveryLiveActivityWidget: Widget {
         ActivityConfiguration(for: DeliveryActivityAttributes.self) { context in
             let thumbnails = HouseholdPulseThumbnailStore.shared.load()
             DeliveryLockScreenView(state: context.state, thumbnails: thumbnails)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
                 .widgetURL(context.state.primaryDestination)
         } dynamicIsland: { context in
             let state = context.state
             let thumbnails = HouseholdPulseThumbnailStore.shared.load()
+            let outCount = state.outForDeliveryCount ?? state.totalCount
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     Label(
-                        state.allDelivered ? "Delivered" : "Out for delivery",
-                        systemImage: state.allDelivered ? "checkmark.circle.fill" : "shippingbox.fill"
+                        state.allDelivered
+                            ? "Delivered" : (outCount > 0 ? "Out for delivery" : "Delayed"),
+                        systemImage: state.allDelivered
+                            ? "checkmark.circle.fill"
+                            : (outCount > 0 ? "shippingbox.fill" : "clock.badge.exclamationmark")
                     )
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(state.allDelivered ? .green : Color("Interaction"))
+                    .foregroundStyle(
+                        state.allDelivered ? .green : (outCount > 0 ? Color("Interaction") : .orange))
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Text("\(state.totalCount)")
@@ -33,7 +38,7 @@ struct DeliveryLiveActivityWidget: Widget {
                         .foregroundStyle(.secondary)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
                         ForEach(state.items) { item in
                             DeliveryRowLink(
                                 item: item,
@@ -42,7 +47,7 @@ struct DeliveryLiveActivityWidget: Widget {
                                 singleLine: true)
                         }
                         if state.overflowCount > 0 {
-                            Text("+\(state.overflowCount) more arriving")
+                            Text("+\(state.overflowCount) more today")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -50,19 +55,32 @@ struct DeliveryLiveActivityWidget: Widget {
                     .padding(.top, 4)
                 }
             } compactLeading: {
-                Image(systemName: state.allDelivered ? "checkmark.circle.fill" : "shippingbox.fill")
-                    .foregroundStyle(state.allDelivered ? .green : Color("Interaction"))
-                    .accessibilityLabel(state.allDelivered ? "Delivered" : "Out for delivery")
+                compactMark(state: state, thumbnails: thumbnails)
             } compactTrailing: {
                 Text("\(state.totalCount)")
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
             } minimal: {
-                Image(systemName: state.allDelivered ? "checkmark.circle.fill" : "shippingbox.fill")
-                    .foregroundStyle(state.allDelivered ? .green : Color("Interaction"))
-                    .accessibilityLabel(state.allDelivered ? "Delivered" : "Out for delivery")
+                compactMark(state: state, thumbnails: thumbnails)
             }
             .widgetURL(state.primaryDestination)
+        }
+    }
+
+    @ViewBuilder
+    private func compactMark(
+        state: DeliveryActivityAttributes.ContentState, thumbnails: [String: Data]
+    ) -> some View {
+        if state.items.count == 1, state.overflowCount == 0, let item = state.items.first,
+            let thumbData = item.thumbnailKey.flatMap({ thumbnails[$0] })
+        {
+            DeliveryThumbnailView(
+                data: thumbData, delivered: item.delivered,
+                isLogo: item.isLogoThumbnail == true, size: 20)
+        } else {
+            Image(systemName: state.allDelivered ? "checkmark.circle.fill" : "shippingbox.fill")
+                .foregroundStyle(state.allDelivered ? .green : Color("Interaction"))
+                .accessibilityLabel(state.allDelivered ? "Delivered" : "Out for delivery")
         }
     }
 }
@@ -86,7 +104,9 @@ private struct DeliveryLockScreenView: View {
                 HStack(alignment: .center, spacing: 12) {
                     DeliveryThumbnailView(
                         data: item.thumbnailKey.flatMap { thumbnails[$0] },
-                        delivered: item.delivered, size: 44)
+                        delivered: item.delivered,
+                        isLogo: item.isLogoThumbnail == true,
+                        size: 44)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title)
                             .font(.subheadline.weight(.semibold))
@@ -108,7 +128,7 @@ private struct DeliveryLockScreenView: View {
                 }
             }
         } else {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
                     Label(
                         headerTitle,
@@ -121,17 +141,17 @@ private struct DeliveryLockScreenView: View {
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.tertiary)
                 }
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(state.items) { item in
                         DeliveryRowLink(
                             item: item,
                             thumbnail: item.thumbnailKey.flatMap { thumbnails[$0] },
-                            thumbSize: 32,
+                            thumbSize: 28,
                             singleLine: true)
                     }
                 }
                 if state.overflowCount > 0 {
-                    Text("+\(state.overflowCount) more arriving")
+                    Text("+\(state.overflowCount) more today")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -141,10 +161,17 @@ private struct DeliveryLockScreenView: View {
 
     private var headerTitle: String {
         if state.allDelivered {
-            return state.totalCount == 1 ? "1 package delivered" : "\(state.totalCount) packages delivered"
+            return state.totalCount == 1 ? "1 package delivered" : "All \(state.totalCount) delivered"
         }
-        return state.totalCount == 1
-            ? "1 package out for delivery" : "\(state.totalCount) packages out for delivery"
+        let outCount = state.outForDeliveryCount ?? state.totalCount
+        if outCount > 0, outCount < state.totalCount {
+            return "\(outCount) out for delivery · \(state.totalCount) today"
+        }
+        if outCount > 0 {
+            return state.totalCount == 1
+                ? "1 package out for delivery" : "\(state.totalCount) out for delivery"
+        }
+        return state.totalCount == 1 ? "1 package delayed" : "Delayed · \(state.totalCount) today"
     }
 }
 
@@ -163,11 +190,13 @@ private struct DeliveryRowLink: View {
     }
 
     private var row: some View {
-        HStack(alignment: .center, spacing: 10) {
-            DeliveryThumbnailView(data: thumbnail, delivered: item.delivered, size: thumbSize)
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(alignment: .center, spacing: 8) {
+            DeliveryThumbnailView(
+                data: thumbnail, delivered: item.delivered,
+                isLogo: item.isLogoThumbnail == true, size: thumbSize)
+            VStack(alignment: .leading, spacing: 0) {
                 Text(item.title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.footnote.weight(.semibold))
                     .lineLimit(singleLine ? 1 : 2)
                 if let subtitle = item.subtitle {
                     Text(subtitle)
@@ -183,9 +212,10 @@ private struct DeliveryRowLink: View {
                     .foregroundStyle(.green)
                     .accessibilityLabel("Delivered")
             } else if item.delayed == true {
-                Text("Delayed")
-                    .font(.caption2.weight(.semibold))
+                Image(systemName: "clock.badge.exclamationmark")
+                    .font(.caption)
                     .foregroundStyle(.orange)
+                    .accessibilityLabel("Delayed")
             }
         }
     }
@@ -210,25 +240,41 @@ extension DeliveryActivityAttributes.Item {
 struct DeliveryThumbnailView: View {
     let data: Data?
     let delivered: Bool
+    var isLogo: Bool = false
     let size: CGFloat
+
+    private var cornerRadius: CGFloat {
+        size <= 22 ? size / 2 : (size <= 28 ? 6 : 8)
+    }
 
     var body: some View {
         ZStack {
-            Color.secondary.opacity(0.14)
             if let data, let image = UIImage(data: data) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
+                if isLogo {
+                    Color.white
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(max(2, size * 0.14))
+                } else {
+                    Color.secondary.opacity(0.14)
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipped()
+                }
             } else {
+                Color.secondary.opacity(0.14)
                 Image(systemName: delivered ? "checkmark.circle.fill" : "shippingbox.fill")
                     .font(.system(size: size * 0.42))
                     .foregroundStyle(delivered ? Color.green : Color("Interaction"))
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
         .accessibilityHidden(true)

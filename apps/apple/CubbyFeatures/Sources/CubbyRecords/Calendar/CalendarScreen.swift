@@ -117,14 +117,25 @@ private struct CalendarContent: View {
         isRegular ? [.week, .fortnight, .fourWeeks, .month, .quarter, .year] : [.week, .month, .year]
     }
 
+    /// A phone's pushed calendar puts its title and period in the navigation bar and keeps one
+    /// line for the totals and ‹ Today ›; every other host draws the full header.
+    private var usesBarHeader: Bool {
+        if case .pushed = host { return !isRegular }
+        return false
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            CalendarHeader(
-                model: model, periods: periods, isRegular: isRegular,
-                showsCardToggle: usesCard, isCardShown: detail != nil,
-                onPeriod: { show(period: $0) }, onToggleCard: toggleCard
-            )
-            .padding(.top, floatingTabBarClearance)
+            if usesBarHeader {
+                CalendarCompactBar(model: model)
+            } else {
+                CalendarHeader(
+                    model: model, periods: periods, isRegular: isRegular,
+                    showsCardToggle: usesCard, isCardShown: detail != nil,
+                    onPeriod: { show(period: $0) }, onToggleCard: toggleCard
+                )
+                .padding(.top, floatingTabBarClearance)
+            }
             Rectangle().fill(CubbyTokens.hairline).frame(height: 1)
             ZStack(alignment: cardAlignment) {
                 // Keyboard focus only where a hardware keyboard drives the grid (iPad, Mac).
@@ -148,9 +159,19 @@ private struct CalendarContent: View {
             .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: cardAlignment)
         }
         .background(CubbyTokens.canvas)
-        .navigationTitle("Calendar")
+        .navigationTitle(usesBarHeader ? CalendarStyle.title(model.range, period: model.period) : "Calendar")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if usesBarHeader {
+                    ToolbarItem(placement: .principal) {
+                        CalendarPeriodMenu(model: model, periods: periods, onPeriod: { show(period: $0) })
+                    }
+                    if model.lockedKinds == nil {
+                        ToolbarItem(placement: .topBarTrailing) { CalendarKindsMenu(model: model) }
+                    }
+                }
+            }
         #endif
         .sheet(isPresented: sheetPresented) { sheet }
         .task(id: model.range.visible) { await model.load() }
@@ -226,10 +247,7 @@ private struct CalendarContent: View {
         } else if !isRegular && model.period == .week {
             CalendarAgenda(model: model, window: window, onSelectDay: { select($0) }, onOpen: open)
         } else if !isRegular {
-            ScrollView {
-                CalendarMonthDots(model: model, window: window, onSelect: { select($0) })
-                    .padding(.horizontal, CubbyTokens.Space.sm)
-            }
+            CalendarMonthDots(model: model, window: window, onOpen: open)
         } else {
             CalendarWeekGrid(model: model, window: window, onSelect: { select($0) })
         }
@@ -456,7 +474,7 @@ private struct CalendarHeader: View {
                 .foregroundStyle(CubbyTokens.foreground)
                 .accessibilityAddTraits(.isHeader)
             if let window = model.window {
-                Text(totalsLine(window))
+                Text(CalendarTotals.line(window, model: model))
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .lineLimit(2)
@@ -465,41 +483,7 @@ private struct CalendarHeader: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// "$412 spent · $180 planned · Dinners 5/7 · 2 unslotted". Dinners are household-wide, so a
-    /// calendar with meals hidden or locked to one entity leaves them out.
-    private func totalsLine(_ window: CalendarWindow) -> String {
-        let range = model.range.active
-        let totals = window.totals(range)
-        var parts = ["\(CalendarStyle.money(totals.actualSpend)) spent"]
-        if totals.plannedSpend > 0 { parts.append("\(CalendarStyle.money(totals.plannedSpend)) planned") }
-        // Dinners x/n plans ahead (Week → Month); the long periods look back, so they count meals instead.
-        let looksBack = [.quarter, .halfYear, .year].contains(model.period)
-        if model.showsDinners && !looksBack {
-            parts.append("Dinners \(totals.dinnerDays)/\(range.count)")
-            if totals.unslottedMealCount > 0 { parts.append("\(totals.unslottedMealCount) unslotted") }
-        } else if model.showsDinners && totals.mealCount > 0 {
-            parts.append(totals.mealCount == 1 ? "1 meal" : "\(totals.mealCount) meals")
-        }
-        if totals.openTaskCount > 0 {
-            parts.append(totals.openTaskCount == 1 ? "1 open task" : "\(totals.openTaskCount) open tasks")
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private var stepper: some View {
-        HStack(spacing: CubbyTokens.Space.xs) {
-            Button("Previous", systemImage: "chevron.left") { model.step(-1) }
-                .labelStyle(.iconOnly)
-                .help("Previous \(model.period.title.lowercased())")
-            Button("Today") { model.goToToday() }
-                .help("Go to today")
-            Button("Next", systemImage: "chevron.right") { model.step(1) }
-                .labelStyle(.iconOnly)
-                .help("Next \(model.period.title.lowercased())")
-        }
-        .buttonStyle(.bordered)
-        .frame(minHeight: CubbyTokens.touchTarget)
-    }
+    private var stepper: some View { CalendarStepper(model: model) }
 
     private var periodPicker: some View {
         Picker(
@@ -518,37 +502,7 @@ private struct CalendarHeader: View {
     @ViewBuilder
     private var tools: some View {
         HStack(spacing: CubbyTokens.Space.xs) {
-            if model.lockedKinds == nil {
-                Menu {
-                    ForEach(CalendarEntryKind.allCases, id: \.self) { kind in
-                        Toggle(
-                            isOn: Binding(
-                                get: { !model.hiddenKinds.contains(kind) },
-                                set: { shown in
-                                    if shown {
-                                        model.hiddenKinds.remove(kind)
-                                    } else {
-                                        model.hiddenKinds.insert(kind)
-                                    }
-                                })
-                        ) {
-                            Label(CalendarStyle.label(kind), systemImage: CalendarStyle.symbol(kind))
-                        }
-                    }
-                    if !model.hiddenKinds.isEmpty {
-                        Divider()
-                        Button("Show All") { model.hiddenKinds = [] }
-                    }
-                } label: {
-                    Label(
-                        "Kinds",
-                        systemImage: model.hiddenKinds.isEmpty
-                            ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                }
-                .labelStyle(.iconOnly)
-                .help("Choose which kinds show")
-                .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
-            }
+            if model.lockedKinds == nil { CalendarKindsMenu(model: model) }
             if showsCardToggle {
                 Button(
                     isCardShown ? "Hide Day Details" : "Show Day Details",
@@ -560,5 +514,163 @@ private struct CalendarHeader: View {
                 .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
             }
         }
+    }
+}
+
+/// ‹ Today ›: steps by the period.
+private struct CalendarStepper: View {
+    let model: CalendarModel
+
+    var body: some View {
+        HStack(spacing: CubbyTokens.Space.xs) {
+            Button("Previous", systemImage: "chevron.left") { model.step(-1) }
+                .labelStyle(.iconOnly)
+                .help("Previous \(model.period.title.lowercased())")
+            Button("Today") { model.goToToday() }
+                .help("Go to today")
+            Button("Next", systemImage: "chevron.right") { model.step(1) }
+                .labelStyle(.iconOnly)
+                .help("Next \(model.period.title.lowercased())")
+        }
+        .buttonStyle(.bordered)
+        .frame(minHeight: CubbyTokens.touchTarget)
+    }
+}
+
+/// Which kinds show: one toggle per kind, and Show All once any is hidden.
+private struct CalendarKindsMenu: View {
+    @Bindable var model: CalendarModel
+
+    var body: some View {
+        Menu {
+            ForEach(CalendarEntryKind.allCases, id: \.self) { kind in
+                Toggle(
+                    isOn: Binding(
+                        get: { !model.hiddenKinds.contains(kind) },
+                        set: { shown in
+                            if shown {
+                                model.hiddenKinds.remove(kind)
+                            } else {
+                                model.hiddenKinds.insert(kind)
+                            }
+                        })
+                ) {
+                    Label(CalendarStyle.label(kind), systemImage: CalendarStyle.symbol(kind))
+                }
+            }
+            if !model.hiddenKinds.isEmpty {
+                Divider()
+                Button("Show All") { model.hiddenKinds = [] }
+            }
+        } label: {
+            Label(
+                "Kinds",
+                systemImage: model.hiddenKinds.isEmpty
+                    ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+        }
+        .labelStyle(.iconOnly)
+        .help("Choose which kinds show")
+        .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+    }
+}
+
+/// The navigation bar's title on a phone: the period's dates, opening Week · Month · Year.
+private struct CalendarPeriodMenu: View {
+    let model: CalendarModel
+    let periods: [CalendarViewPeriod]
+    let onPeriod: (CalendarViewPeriod) -> Void
+
+    var body: some View {
+        let title = CalendarStyle.title(model.range, period: model.period)
+        Menu {
+            Picker("Period", selection: Binding(get: { model.period }, set: { onPeriod($0) })) {
+                ForEach(periods, id: \.self) { Text($0.title).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(title).font(.headline).monospacedDigit()
+                Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(CubbyTokens.foreground)
+            .frame(minHeight: CubbyTokens.touchTarget)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("\(title), \(model.period.title)")
+        .accessibilityHint("Chooses Week, Month or Year")
+    }
+}
+
+/// A phone's one line under the bar: the period's totals, then ‹ Today ›. At accessibility sizes
+/// the totals wrap on their own lines above the stepper.
+private struct CalendarCompactBar: View {
+    let model: CalendarModel
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout =
+            typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
+            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
+        layout {
+            if let window = model.window {
+                CalendarTotals.text(window, model: model)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.85)
+            }
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            CalendarStepper(model: model).controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.bottom, CubbyTokens.Space.xs)
+    }
+}
+
+/// The period's totals: "$412 spent · $180 planned · Dinners 5/7 · 2 unslotted · 3 late".
+private enum CalendarTotals {
+    /// Dinners are household-wide, so a calendar with meals hidden or locked to one kind leaves
+    /// them out. Week → Month plan ahead (Dinners x/n); the long periods look back and count
+    /// meals instead. Late items say how many; otherwise the open tasks.
+    static func parts(
+        _ window: CalendarWindow, model: CalendarModel, compact: Bool = false
+    ) -> (plain: [String], late: Int) {
+        let range = model.range.active
+        let totals = window.totals(range)
+        var parts = ["\(CalendarStyle.money(totals.actualSpend)) spent"]
+        if totals.plannedSpend > 0 { parts.append("\(CalendarStyle.money(totals.plannedSpend)) planned") }
+        let looksBack = [.quarter, .halfYear, .year].contains(model.period)
+        if model.showsDinners && !looksBack {
+            parts.append("Dinners \(totals.dinnerDays)/\(range.count)")
+            if !compact, totals.unslottedMealCount > 0 {
+                parts.append("\(totals.unslottedMealCount) unslotted")
+            }
+        } else if model.showsDinners && totals.mealCount > 0 {
+            parts.append(totals.mealCount == 1 ? "1 meal" : "\(totals.mealCount) meals")
+        }
+        let late =
+            range.contains(model.today)
+            ? window.entries(on: model.today, where: model.isVisible)
+                .filter { $0.lateDays(today: model.today) != nil }.count
+            : 0
+        if late == 0, totals.openTaskCount > 0 {
+            parts.append(totals.openTaskCount == 1 ? "1 open task" : "\(totals.openTaskCount) open tasks")
+        }
+        return (parts, late)
+    }
+
+    static func line(_ window: CalendarWindow, model: CalendarModel) -> String {
+        let (plain, late) = parts(window, model: model)
+        return (plain + (late > 0 ? ["\(late) late"] : [])).joined(separator: " · ")
+    }
+
+    /// The phone bar's line, without unslotted meals, the late count in urgency.
+    static func text(_ window: CalendarWindow, model: CalendarModel) -> Text {
+        let (plain, late) = parts(window, model: model, compact: true)
+        let base = Text(plain.joined(separator: " · "))
+        guard late > 0 else { return base }
+        return Text("\(base) · \(Text("\(late) late").foregroundStyle(CubbyTokens.urgency))")
     }
 }

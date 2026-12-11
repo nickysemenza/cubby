@@ -154,8 +154,8 @@ final class HouseholdPulseCoordinator {
             await Self.endActivity(duplicate.id, state: nil)
         }
         let primary = running.first
-        let plan = DeliveryActivityPlan.plan(for: snapshot, hasRunningActivity: primary != nil)
         let now = Date.now
+        let plan = DeliveryActivityPlan.plan(for: snapshot, hasRunningActivity: primary != nil, now: now)
 
         switch plan {
         case .none:
@@ -255,7 +255,7 @@ final class HouseholdPulseCoordinator {
         var next: [String: Data] = [:]
         var keysByShipment: [String: String] = [:]
         for item in items {
-            guard let raw = item.imageURL, !raw.isEmpty,
+            guard let raw = item.resolvedThumbnailURL, !raw.isEmpty,
                 let url = URL(string: raw),
                 let cacheKey = item.thumbnailKey
             else { continue }
@@ -302,6 +302,13 @@ final class HouseholdPulseCoordinator {
         ]
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { return nil }
+        let alpha = cgImage.alphaInfo
+        let hasAlpha =
+            alpha == .first || alpha == .last || alpha == .premultipliedFirst
+            || alpha == .premultipliedLast
+        if hasAlpha, let png = UIImage(cgImage: cgImage).pngData() {
+            return png
+        }
         return UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.72)
     }
 
@@ -366,30 +373,49 @@ nonisolated extension DeliveryActivityAttributes.ContentState {
                     item, thumbnailKey: thumbnailKeys[item.shipmentShortcode], now: now)
             },
             totalCount: summary.totalCount,
+            outForDeliveryCount: summary.outForDeliveryCount,
             allDelivered: summary.allDelivered)
     }
 }
 
 nonisolated extension DeliveryActivityAttributes.Item {
-    /// Out for delivery means today, so only a different expected day is worth a label; sources
-    /// that disagree show the window they span.
+    /// Secondary line: vendor (when distinct from title), carrier (omitted when its logo is drawn),
+    /// and status ("Out for delivery", "In transit", "Label created", "Delayed", or the ETA window
+    /// when it isn't today).
     init(_ item: HouseholdPulseSnapshot.Delivery, thumbnailKey: String?, now: Date) {
         var style = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day()
         style.timeZone = HouseholdDay.timeZone
         let day = { (value: String) in HouseholdDay.date(from: value)?.formatted(style) }
-        let eta = item.etaDate.flatMap { until -> String? in
-            guard !item.delivered, until != HouseholdDay.string(for: now), let last = day(until) else {
-                return nil
+        let today = HouseholdDay.string(for: now)
+        let eta: String? =
+            if !item.delivered, !item.delayed, !item.outForDelivery,
+                let until = item.etaDate, until != today, let last = day(until)
+            {
+                if let from = item.etaFrom, let first = day(from) {
+                    "Due \(first) – \(last)"
+                } else {
+                    "Due \(last)"
+                }
+            } else {
+                nil
             }
-            if let from = item.etaFrom, let first = day(from) { return "Due \(first) – \(last)" }
-            return "Due \(last)"
-        }
-        let parts = [
-            item.displayVendorContext,
-            item.carrier,
-            eta,
-            item.convergenceLine,
-        ].compactMap { $0 }.filter { !$0.isEmpty }
+        let isLogo = thumbnailKey != nil && item.thumbnailIsLogo
+        let vendor = item.displayVendorContext
+        let carrier: String? =
+            if isLogo {
+                nil
+            } else if let rawCarrier = item.carrier?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !rawCarrier.isEmpty,
+                rawCarrier.caseInsensitiveCompare(item.displayTitle) != .orderedSame,
+                vendor.map({ rawCarrier.caseInsensitiveCompare($0) != .orderedSame }) ?? true
+            {
+                rawCarrier
+            } else {
+                nil
+            }
+        let statusText = eta ?? item.statusDisplayLabel
+        let parts = [vendor, carrier, statusText]
+            .compactMap { $0 }.filter { !$0.isEmpty }
         self.init(
             shipmentShortcode: item.shipmentShortcode,
             title: item.displayTitle,
@@ -398,6 +424,7 @@ nonisolated extension DeliveryActivityAttributes.Item {
             delayed: item.delayed,
             contents: item.boxContentsLine,
             thumbnailKey: thumbnailKey,
+            isLogoThumbnail: isLogo,
             destination: CubbyLink.entity(.shipment, id: item.shipmentShortcode).url.absoluteString)
     }
 }

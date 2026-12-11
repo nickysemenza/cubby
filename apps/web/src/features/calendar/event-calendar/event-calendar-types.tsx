@@ -2,7 +2,7 @@ type EventCalendarEventId = string;
 type CalendarPeriod = "4-weeks" | "month" | "week" | "fortnight";
 
 /** A single-day record's height in its cell: a title and a detail line, or one line. */
-type EventCalendarDensity = "brief" | "line";
+type EventCalendarDensity = "card" | "line";
 
 interface EventCalendarDateRange {
   /** Inclusive instant. */

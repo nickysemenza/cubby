@@ -368,7 +368,7 @@ function buildEventIndex<TData>(
  * Week-row geometry in px: the day-number row, and one line, the pitch both a
  * span's lane and a one-line record take. A two-line record is `brief` tall.
  */
-const WEEK_ROW = { header: 24, line: 20, brief: 36, pad: 4 } as const;
+const WEEK_ROW = { header: 24, line: 20, card: 52, pad: 4 } as const;
 
 /**
  * Each week row's height floor when rows grow to fit (Week, 2 weeks): a row

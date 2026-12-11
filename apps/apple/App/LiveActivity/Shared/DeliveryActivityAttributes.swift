@@ -13,7 +13,8 @@
             let shipmentShortcode: String
             /// Leading item summary when known, otherwise vendor or shipment name.
             let title: String
-            /// Secondary context: vendor (when distinct from title), carrier, ETA, convergence.
+            /// Secondary context: vendor (when distinct from title), carrier (when its logo is not drawn),
+            /// and status or ETA window.
             let subtitle: String?
             let delivered: Bool
             /// The carrier reported a delay. Optional so an Activity started by an earlier build
@@ -24,6 +25,9 @@
             /// Key in `HouseholdPulseThumbnailStore` combining shipment shortcode and cover URL
             /// revision; changes on cover add/replace/remove so ActivityKit always redraws.
             let thumbnailKey: String?
+            /// True when `thumbnailKey` points to a carrier logo rather than a product photo so
+            /// the widget draws it `scaledToFit` on a light plate with padding.
+            var isLogoThumbnail: Bool? = nil
             /// A `cubby://` link built by the app, which owns the URL scheme.
             let destination: String
 
@@ -32,10 +36,12 @@
         }
 
         nonisolated struct ContentState: Codable, Hashable, Sendable {
-            /// Up to three visible packages, ordered as the pulse returned them.
+            /// Up to four visible packages arriving today, ordered by urgency.
             let items: [Item]
-            /// Total out-for-delivery (or just-delivered) packages across the household.
+            /// Total packages arriving today (or delivered today) across the household.
             let totalCount: Int
+            /// Count currently out for delivery today. Optional so earlier Activities still decode.
+            var outForDeliveryCount: Int? = nil
             let allDelivered: Bool
 
             var overflowCount: Int { max(0, totalCount - items.count) }

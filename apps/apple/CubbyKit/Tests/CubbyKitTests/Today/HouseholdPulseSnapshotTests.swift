@@ -9,18 +9,26 @@ struct HouseholdPulseSnapshotTests {
     private static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private static func arriving(
-        _ code: String, out: Bool, delivered: Bool = false, delayed: Bool = false, eta: String? = nil,
-        itemSummary: String? = nil, itemCount: Int = 0, imageURL: String? = nil
+        _ code: String, out: Bool, delivered: Bool = false, delayed: Bool = false,
+        status: String? = nil, statusDay: String? = nil, eta: String? = nil,
+        etaFrom: String? = nil, itemSummary: String? = nil, itemCount: Int = 0,
+        imageURL: String? = nil, carrierImageURL: String? = nil
     ) -> String {
-        """
-        {"shipmentShortcode":"\(code)","purchaseShortcode":"PUR-0001","vendorName":"Vendor \(code)",
-         "carrier":"Carrier","status":"\(out ? "out_for_delivery" : "in_transit")",
-         "outForDelivery":\(out),"delayed":\(delayed),"etaFrom":null,
-         "etaDate":\(eta.map { "\"\($0)\"" } ?? "null"),"items":[],"receivable":[],
-         "itemSummary":\(itemSummary.map { "\"\($0)\"" } ?? "null"),"itemCount":\(itemCount),
-         "imageUrl":\(imageURL.map { "\"\($0)\"" } ?? "null"),
-         "convergence":{"hasEmail":true,"hasShop":false,"hasCharge":true,"delivered":\(delivered)}}
-        """
+        let resolvedStatus =
+            status
+            ?? (delivered ? "delivered" : delayed ? "delayed" : out ? "out_for_delivery" : "in_transit")
+        return """
+            {"shipmentShortcode":"\(code)","purchaseShortcode":"PUR-0001","vendorName":"Vendor \(code)",
+             "carrier":"Carrier","status":"\(resolvedStatus)",
+             "statusDay":\(statusDay.map { "\"\($0)\"" } ?? "null"),
+             "outForDelivery":\(out),"delayed":\(delayed),
+             "etaFrom":\(etaFrom.map { "\"\($0)\"" } ?? "null"),
+             "etaDate":\(eta.map { "\"\($0)\"" } ?? "null"),"items":[],"receivable":[],
+             "itemSummary":\(itemSummary.map { "\"\($0)\"" } ?? "null"),"itemCount":\(itemCount),
+             "imageUrl":\(imageURL.map { "\"\($0)\"" } ?? "null"),
+             "carrierImageUrl":\(carrierImageURL.map { "\"\($0)\"" } ?? "null"),
+             "convergence":{"hasEmail":true,"hasShop":false,"hasCharge":true,"delivered":\(delivered)}}
+            """
     }
 
     private static func pulse(
@@ -53,14 +61,17 @@ struct HouseholdPulseSnapshotTests {
         arrivingCount: 1, outForDeliveryItems: [], quietHoursActive: false, quietHoursUntil: nil,
         updatedAt: now.addingTimeInterval(-3600))
 
-    @Test func mapsCountsToneAndOnlyActiveShipments() throws {
+    @Test func mapsCountsToneAndArrivingShipments() throws {
         let pulse = try Self.pulse(
             needsYou: 3,
             arriving: [
                 Self.arriving(
                     "SHIP-0001", out: true, itemSummary: "Air Filter Pack + 1 more", itemCount: 2,
-                    imageURL: "https://media.example.invalid/filter.jpg"),
-                Self.arriving("SHIP-0002", out: false),
+                    imageURL: "https://media.example.invalid/filter.jpg",
+                    carrierImageURL: "https://media.example.invalid/carrier.png"),
+                Self.arriving(
+                    "SHIP-0002", out: false, eta: "2027-01-15",
+                    carrierImageURL: "https://media.example.invalid/carrier.png"),
                 Self.arriving("SHIP-0003", out: true, eta: "2027-01-15"),
                 Self.arriving("SHIP-0004", out: false, delayed: true),
             ])
@@ -69,14 +80,24 @@ struct HouseholdPulseSnapshotTests {
         #expect(snapshot.arrivingCount == 4)
         #expect(snapshot.statusTone == .warn)
         #expect(
-            snapshot.outForDeliveryItems.map(\.shipmentShortcode) == ["SHIP-0001", "SHIP-0003", "SHIP-0004"])
-        #expect(snapshot.outForDeliveryItems[2].delayed)
+            snapshot.outForDeliveryItems.map(\.shipmentShortcode) == [
+                "SHIP-0001", "SHIP-0002", "SHIP-0003", "SHIP-0004",
+            ])
+        #expect(snapshot.outForDeliveryItems[3].delayed)
         #expect(snapshot.outForDeliveryItems[0].displayTitle == "Air Filter Pack + 1 more")
         #expect(snapshot.outForDeliveryItems[0].displayVendorContext == "Vendor SHIP-0001")
         #expect(snapshot.outForDeliveryItems[0].imageURL == "https://media.example.invalid/filter.jpg")
-        #expect(snapshot.outForDeliveryItems[1].displayTitle == "Vendor SHIP-0003")
-        #expect(snapshot.outForDeliveryItems[1].displayVendorContext == nil)
-        #expect(snapshot.outForDeliveryItems[1].etaDate == "2027-01-15")
+        #expect(
+            snapshot.outForDeliveryItems[0].resolvedThumbnailURL
+                == "https://media.example.invalid/filter.jpg")
+        #expect(!snapshot.outForDeliveryItems[0].thumbnailIsLogo)
+        #expect(
+            snapshot.outForDeliveryItems[1].resolvedThumbnailURL
+                == "https://media.example.invalid/carrier.png")
+        #expect(snapshot.outForDeliveryItems[1].thumbnailIsLogo)
+        #expect(snapshot.outForDeliveryItems[2].displayTitle == "Vendor SHIP-0003")
+        #expect(snapshot.outForDeliveryItems[2].displayVendorContext == nil)
+        #expect(snapshot.outForDeliveryItems[2].etaDate == "2027-01-15")
         #expect(snapshot.outForDeliveryItems[0].convergenceLine == "Email ✓ · Charge ✓")
         #expect(snapshot.headline(at: Self.now) == "Caught up")
         #expect(!snapshot.isQuiet(at: Self.now))
@@ -133,8 +154,10 @@ struct HouseholdPulseSnapshotTests {
             Issue.record("expected .start")
             return
         }
-        #expect(started.items.map(\.shipmentShortcode) == ["SHIP-0001", "SHIP-0002", "SHIP-0003"])
+        #expect(
+            started.items.map(\.shipmentShortcode) == ["SHIP-0001", "SHIP-0002", "SHIP-0003", "SHIP-0004"])
         #expect(started.totalCount == 5)
+        #expect(started.outForDeliveryCount == 5)
         #expect(!started.allDelivered)
 
         guard
@@ -170,5 +193,70 @@ struct HouseholdPulseSnapshotTests {
         #expect(DeliveryActivityPlan.plan(for: emptySnapshot, hasRunningActivity: false) == .none)
         #expect(
             DeliveryActivityPlan.plan(for: emptySnapshot, hasRunningActivity: true) == .endImmediate)
+    }
+
+    @Test func deliveryPlanSelectsAndOrdersTodaysPackages() throws {
+        // Pulse computedAt is 2027-01-15T08:00:00Z -> household local day 2027-01-15.
+        let pulse = try Self.pulse(arriving: [
+            Self.arriving("SHIP-YEST", out: false, delivered: true, statusDay: "2027-01-14"),
+            Self.arriving("SHIP-NEXT", out: false, status: "in_transit", eta: "2027-01-18"),
+            Self.arriving("SHIP-DELV", out: false, delivered: true, statusDay: "2027-01-15"),
+            Self.arriving("SHIP-LABL", out: false, status: "label_created", eta: "2027-01-15"),
+            Self.arriving(
+                "SHIP-TRNS", out: false, status: "in_transit", eta: "2027-01-16", etaFrom: "2027-01-14"),
+            Self.arriving("SHIP-DELY", out: false, delayed: true, eta: "2027-01-16"),
+            Self.arriving("SHIP-OUT1", out: true),
+        ])
+        let snapshot = try #require(HouseholdPulseSnapshot(pulse, readAt: Self.now))
+
+        guard
+            case .start(let summary) = DeliveryActivityPlan.plan(
+                for: snapshot, hasRunningActivity: false, limit: 10)
+        else {
+            Issue.record("expected .start")
+            return
+        }
+        #expect(
+            summary.items.map(\.shipmentShortcode) == [
+                "SHIP-OUT1", "SHIP-DELY", "SHIP-LABL", "SHIP-TRNS", "SHIP-DELV",
+            ])
+        #expect(summary.totalCount == 5)
+        #expect(summary.outForDeliveryCount == 1)
+        #expect(!summary.allDelivered)
+
+        // Default cap keeps the top 4 while preserving totalCount and outForDeliveryCount.
+        guard
+            case .update(let capped) = DeliveryActivityPlan.plan(
+                for: snapshot, hasRunningActivity: true)
+        else {
+            Issue.record("expected .update")
+            return
+        }
+        #expect(
+            capped.items.map(\.shipmentShortcode) == [
+                "SHIP-OUT1", "SHIP-DELY", "SHIP-LABL", "SHIP-TRNS",
+            ])
+        #expect(capped.totalCount == 5)
+        #expect(capped.outForDeliveryCount == 1)
+
+        // Delay alone never starts an Activity, but keeps an already-running Activity alive.
+        let delayedOnly = try #require(
+            HouseholdPulseSnapshot(
+                try Self.pulse(arriving: [
+                    Self.arriving("SHIP-DELY", out: false, delayed: true),
+                    Self.arriving("SHIP-DELV", out: false, delivered: true, statusDay: "2027-01-15"),
+                ]),
+                readAt: Self.now))
+        #expect(DeliveryActivityPlan.plan(for: delayedOnly, hasRunningActivity: false) == .none)
+        guard
+            case .update(let kept) = DeliveryActivityPlan.plan(
+                for: delayedOnly, hasRunningActivity: true)
+        else {
+            Issue.record("expected .update for running delayed Activity")
+            return
+        }
+        #expect(kept.items.map(\.shipmentShortcode) == ["SHIP-DELY", "SHIP-DELV"])
+        #expect(kept.outForDeliveryCount == 0)
+        #expect(kept.totalCount == 2)
     }
 }

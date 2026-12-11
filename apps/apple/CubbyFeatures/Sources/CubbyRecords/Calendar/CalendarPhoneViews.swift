@@ -3,13 +3,13 @@ import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
-/// The week strip: seven days, Sunday first, with a dot per kind on each. Used by the iPhone Week
-/// agenda and by Today, where tapping a day opens the calendar there.
+/// The week strip: seven days, Sunday first, with what each day holds marked under it. Used by
+/// the iPhone Week agenda and by Today, where tapping a day opens the calendar there.
 package struct CalendarWeekStrip: View {
     let days: [EpochDay]
     let today: EpochDay
     let selected: EpochDay?
-    let marks: (EpochDay) -> [Color]
+    let marks: (EpochDay) -> [CalendarDayMark]
     let onSelect: (EpochDay) -> Void
 
     package var body: some View {
@@ -35,7 +35,7 @@ package struct CalendarWeekStrip: View {
                                     Circle().strokeBorder(CubbyTokens.interaction, lineWidth: 2)
                                 }
                             }
-                        CalendarDots(colors: marks(day))
+                        CalendarMarks(marks: marks(day))
                     }
                     .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
                     .contentShape(Rectangle())
@@ -48,42 +48,292 @@ package struct CalendarWeekStrip: View {
     }
 }
 
-/// Up to three kind dots under a day.
-struct CalendarDots: View {
-    let colors: [Color]
+/// One mark under a day. The strip and Month say what the day holds (a meal, money, open tasks,
+/// a delivery, something late) rather than one dot per kind.
+package enum CalendarDayMark: Hashable {
+    /// A meal is on the day.
+    case meal
+    /// No dinner yet on a day still ahead: the plan's open slot.
+    case dinnerOpen
+    /// Money moved, or only planned money (drawn dashed).
+    case spend(planned: Bool)
+    /// Open tasks fall due.
+    case tasks
+    /// A package is due or arrived.
+    case delivery
+    /// Something is late.
+    case late
+}
+
+/// A day's marks: dots, and a short bar for money.
+struct CalendarMarks: View {
+    let marks: [CalendarDayMark]
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Array(colors.prefix(3).enumerated()), id: \.offset) { _, color in
-                Circle().fill(color).frame(width: 5, height: 5)
+        HStack(spacing: 3) {
+            ForEach(marks, id: \.self) { mark in
+                switch mark {
+                case .meal: dot(CalendarStyle.color(.meal))
+                case .dinnerOpen:
+                    Circle().strokeBorder(CalendarStyle.color(.meal), lineWidth: 1).frame(width: 5, height: 5)
+                case .spend(let planned):
+                    if planned {
+                        Capsule()
+                            .strokeBorder(
+                                CalendarStyle.color(.purchase),
+                                style: StrokeStyle(lineWidth: 1, dash: [2, 1.5])
+                            )
+                            .frame(width: 10, height: 4)
+                    } else {
+                        Capsule().fill(CalendarStyle.color(.purchase)).frame(width: 10, height: 4)
+                    }
+                case .tasks: dot(CalendarStyle.color(.task))
+                case .delivery: dot(CalendarStyle.color(.shipment))
+                case .late: dot(CubbyTokens.urgency)
+                }
             }
         }
         .frame(height: 5)
         .accessibilityHidden(true)
     }
-}
 
-extension CalendarWindow {
-    /// One colour per kind on the day, in kind order; late items in terracotta.
-    func marks(on day: EpochDay, model: CalendarModel) -> [Color] {
-        let entries = self.entries(on: day, where: model.isVisible)
-        var colors: [Color] = []
-        if entries.contains(where: { $0.lateDays(today: model.today) != nil }) {
-            colors.append(CubbyTokens.urgency)
-        }
-        let kinds = Set(entries.map(\.kind))
-        for kind in CalendarEntryKind.allCases.sorted(by: {
-            ($0.spec?.sectionOrder ?? 0) < ($1.spec?.sectionOrder ?? 0)
-        })
-        where kinds.contains(kind) {
-            colors.append(CalendarStyle.color(kind))
-        }
-        return colors
+    private func dot(_ color: Color) -> some View {
+        Circle().fill(color).frame(width: 5, height: 5)
     }
 }
 
-/// The iPhone Week: the strip, then an agenda of the week. Days before today fold into Earlier;
-/// today and later days hold fixed Lunch and Dinner slots; late items lead Today with "Nd late".
+extension CalendarWindow {
+    /// What a day holds, in reading order. Spans running through the day are left out: the
+    /// Running strip carries them once. `plansAhead` marks a day still ahead with no dinner.
+    func marks(on day: EpochDay, model: CalendarModel, plansAhead: Bool = false) -> [CalendarDayMark] {
+        let today = model.today
+        let entries = self.entries(on: day, where: model.isVisible).filter {
+            !$0.isMultiDay || $0.lateDays(today: today) != nil
+        }
+        var marks: [CalendarDayMark] = []
+        if entries.contains(where: { $0.kind == .meal }) {
+            marks.append(.meal)
+        } else if plansAhead, model.showsDinners, day >= today {
+            marks.append(.dinnerOpen)
+        }
+        let money = entries.filter { $0.kind == .purchase || $0.kind == .expense }
+        if money.contains(where: { !$0.isPlanned }) {
+            marks.append(.spend(planned: false))
+        } else if !money.isEmpty {
+            marks.append(.spend(planned: true))
+        }
+        if entries.contains(where: { $0.kind == .task && !$0.isDone && $0.lateDays(today: today) == nil }) {
+            marks.append(.tasks)
+        }
+        if entries.contains(where: { $0.kind == .shipment }) { marks.append(.delivery) }
+        if entries.contains(where: { $0.lateDays(today: today) != nil }) { marks.append(.late) }
+        return marks
+    }
+
+    /// Multi-day records crossing `range`, each once, ending soonest first. Late ones stay on
+    /// Today with the rest of what is late.
+    func running(in range: DayRange, model: CalendarModel) -> [CalendarEntry] {
+        entries.values
+            .filter {
+                $0.isMultiDay && model.isVisible($0) && $0.start < range.end && $0.end > range.start
+                    && $0.lateDays(today: model.today) == nil
+            }
+            .sorted { ($0.end, $0.title) < ($1.end, $1.title) }
+    }
+}
+
+/// Multi-day records (projects, plantings, windows) drawn once for the whole period instead of
+/// under every day they cross: a horizontal run of capsules, each ending on its last day.
+struct CalendarRunningStrip: View {
+    let entries: [CalendarEntry]
+    let today: EpochDay
+    let onOpen: (CalendarEntry) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                ForEach(entries) { entry in
+                    let card = entry.card(today: today)
+                    let ends = CalendarStyle.monthDay(entry.end - 1)
+                    Button {
+                        onOpen(entry)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: card.statusSymbol ?? CalendarStyle.symbol(entry, today: today))
+                                .foregroundStyle(CalendarStyle.color(entry.kind))
+                            Text(entry.title)
+                                .foregroundStyle(
+                                    entry.isDone ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground
+                                )
+                                .lineLimit(1)
+                            Text("to \(ends)")
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .monospacedDigit()
+                        }
+                        .font(.subheadline)
+                        .padding(.horizontal, CubbyTokens.Space.md)
+                        .frame(minHeight: 36)
+                        .background(
+                            CalendarStyle.color(entry.kind).opacity(0.14),
+                            in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
+                        )
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        [entry.title, card.statusLabel, "to \(ends)"].compactMap { $0 }.joined(
+                            separator: ", "))
+                }
+            }
+            .padding(.horizontal, CubbyTokens.Space.md)
+        }
+        .scrollIndicators(.hidden)
+    }
+}
+
+/// One day's records for a phone list: Lunch and Dinner side by side, late items folded into one
+/// group, then the rest. Spans are left to the Running strip.
+struct CalendarDayRows: View {
+    let day: EpochDay
+    let window: CalendarWindow
+    let model: CalendarModel
+    /// Fixed Lunch and Dinner slots, for today and the days ahead.
+    let slots: Bool
+    let onOpen: (CalendarEntry, EpochDay) -> Void
+
+    @State private var showsAllLate = false
+    private static let lateShown = 2
+
+    var body: some View {
+        let today = model.today
+        let entries = window.entries(on: day, where: model.isVisible)
+        let late = entries.filter { $0.lateDays(today: today) != nil }
+        let single = entries.filter { !$0.isMultiDay && $0.lateDays(today: today) == nil }
+        let meals = single.filter { $0.kind == .meal }
+        let others = single.filter { $0.kind != .meal }
+        let slotted = slots && model.visibleKinds.contains(.meal)
+        if slotted {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                slotCell("Lunch", meals.filter { $0.mealSlot == .lunch })
+                slotCell("Dinner", meals.filter { $0.mealSlot == .dinner })
+            }
+            .listRowSeparator(.hidden, edges: .top)
+        }
+        ForEach(slotted ? meals.filter { $0.mealSlot != .lunch && $0.mealSlot != .dinner } : meals) {
+            row($0)
+        }
+        if !late.isEmpty {
+            lateHeader(late, today: today)
+            ForEach(showsAllLate ? late : Array(late.prefix(Self.lateShown))) { row($0) }
+            if !showsAllLate && late.count > Self.lateShown {
+                Button("\(late.count - Self.lateShown) more late") { showsAllLate = true }
+                    .font(.footnote)
+                    .foregroundStyle(CubbyTokens.interaction)
+                    .frame(minHeight: CubbyTokens.touchTarget)
+                    .buttonStyle(.plain)
+            }
+        }
+        ForEach(others) { row($0) }
+        if entries.allSatisfy({ $0.isMultiDay && $0.lateDays(today: today) == nil }) && !slotted {
+            Text(day < today ? "Nothing recorded" : "Nothing planned")
+                .font(.footnote)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+
+    private func row(_ entry: CalendarEntry) -> some View {
+        Button {
+            onOpen(entry, day)
+        } label: {
+            CalendarEntryRow(entry: entry, today: model.today)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// "6 late · oldest 8d": the fold's handle. Tapping it shows or hides the rest.
+    private func lateHeader(_ late: [CalendarEntry], today: EpochDay) -> some View {
+        let oldest = late.compactMap { $0.lateDays(today: today) }.max() ?? 0
+        let folds = late.count > Self.lateShown
+        return Button {
+            if folds { showsAllLate.toggle() }
+        } label: {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(CubbyTokens.urgency)
+                Text("\(late.count) late").font(.subheadline.weight(.semibold))
+                Text(oldest == 1 ? "· oldest 1 day" : "· oldest \(oldest) days")
+                    .font(.subheadline)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                Spacer(minLength: 0)
+                if folds {
+                    Image(systemName: showsAllLate ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+            .frame(minHeight: CubbyTokens.touchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(late.count) late, oldest \(oldest) days")
+        .accessibilityValue(folds ? (showsAllLate ? "Expanded" : "Collapsed") : "")
+    }
+
+    /// A meal slot: the meal when planned, else a dashed "Not planned".
+    @ViewBuilder
+    private func slotCell(_ label: String, _ meals: [CalendarEntry]) -> some View {
+        let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
+        if let meal = meals.first {
+            let card = meal.card(today: model.today)
+            Button {
+                onOpen(meal, day)
+            } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(label.uppercased())
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    Text(meal.title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(CubbyTokens.foreground)
+                        .lineLimit(1)
+                    Text(
+                        [card.context, meals.count > 1 ? "+\(meals.count - 1) more" : nil]
+                            .compactMap { $0 }.joined(separator: " · ")
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(1)
+                }
+                .padding(CubbyTokens.Space.sm)
+                .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                .background(CubbyTokens.well, in: shape)
+                .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(label), \(meal.title)")
+        } else {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label.uppercased())
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                Text("Not planned")
+                    .font(.footnote)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            .padding(CubbyTokens.Space.sm)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .overlay {
+                shape.strokeBorder(
+                    CubbyTokens.hairlineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// The iPhone Week: the strip, what runs all week, then the days. Days before today fold into
+/// Earlier; today and later days hold Lunch and Dinner slots; late items fold on Today.
 struct CalendarAgenda: View {
     let model: CalendarModel
     let window: CalendarWindow
@@ -98,12 +348,13 @@ struct CalendarAgenda: View {
         let today = model.today
         let earlier = days.filter { $0 < today }
         let ahead = days.filter { $0 >= today }
+        let running = window.running(in: range, model: model)
         ScrollViewReader { proxy in
             List {
                 Section {
                     CalendarWeekStrip(
                         days: days, today: today, selected: model.selectedDay,
-                        marks: { window.marks(on: $0, model: model) },
+                        marks: { window.marks(on: $0, model: model, plansAhead: true) },
                         onSelect: { day in
                             if day < today { showsEarlier = true }
                             withAnimation { proxy.scrollTo(day, anchor: .top) }
@@ -112,17 +363,35 @@ struct CalendarAgenda: View {
                 .listRowInsets(
                     EdgeInsets(
                         top: 0, leading: CubbyTokens.Space.sm, bottom: 0, trailing: CubbyTokens.Space.sm))
+                if !running.isEmpty {
+                    Section {
+                        CalendarRunningStrip(entries: running, today: today) { entry in
+                            onOpen(entry, range.contains(today) ? today : max(entry.start, range.start))
+                        }
+                        .listRowInsets(EdgeInsets())
+                    } header: {
+                        sectionHeader("Running", trailing: "\(running.count)")
+                    }
+                }
                 if !earlier.isEmpty {
                     Section {
                         earlierRow(earlier)
                         if showsEarlier || ahead.isEmpty {
-                            ForEach(earlier, id: \.self) { day in dayRows(day, slots: false) }
+                            ForEach(earlier, id: \.self) { day in
+                                Button(CalendarStyle.shortDay(day)) { onSelectDay(day) }
+                                    .font(.cubbyTitle)
+                                    .buttonStyle(.plain)
+                                    .frame(minHeight: CubbyTokens.touchTarget)
+                                    .id(day)
+                                CalendarDayRows(
+                                    day: day, window: window, model: model, slots: false, onOpen: onOpen)
+                            }
                         }
                     }
                 }
                 ForEach(ahead, id: \.self) { day in
                     Section {
-                        dayRows(day, slots: true)
+                        CalendarDayRows(day: day, window: window, model: model, slots: true, onOpen: onOpen)
                     } header: {
                         dayHeader(day)
                     }
@@ -131,6 +400,14 @@ struct CalendarAgenda: View {
             }
             .listStyle(.plain)
         }
+    }
+
+    private func sectionHeader(_ title: String, trailing: String) -> some View {
+        HStack(spacing: CubbyTokens.Space.xs) {
+            Text(title).font(.cubbyTitle).foregroundStyle(CubbyTokens.foreground)
+            Text(trailing).font(.footnote.monospacedDigit()).foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+        .textCase(nil)
     }
 
     private func earlierRow(_ days: [EpochDay]) -> some View {
@@ -163,119 +440,92 @@ struct CalendarAgenda: View {
         Button {
             onSelectDay(day)
         } label: {
-            HStack(spacing: CubbyTokens.Space.sm) {
-                if day == model.today {
-                    Text("Today")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(CubbyTokens.onAccent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(CubbyTokens.cta))
-                }
-                Text(CalendarStyle.shortDay(day)).font(.cubbyTitle).foregroundStyle(CubbyTokens.foreground)
-                Spacer()
-                CalendarDots(colors: window.marks(on: day, model: model))
-            }
-            .frame(minHeight: CubbyTokens.touchTarget)
-            .contentShape(Rectangle())
+            CalendarDayHeading(day: day, today: model.today)
         }
         .buttonStyle(.plain)
         .textCase(nil)
         .accessibilityHint("Shows the day")
     }
+}
 
-    @ViewBuilder
-    private func dayRows(_ day: EpochDay, slots: Bool) -> some View {
-        let today = model.today
-        let entries = window.entries(on: day, where: model.isVisible)
-        let meals = entries.filter { $0.kind == .meal }
-        let late = entries.filter { $0.lateDays(today: today) != nil }
-        let others = entries.filter { $0.kind != .meal && $0.lateDays(today: today) == nil }
-        if !slots {
-            Button(CalendarStyle.shortDay(day)) { onSelectDay(day) }
-                .font(.cubbyTitle)
-                .buttonStyle(.plain)
-                .frame(minHeight: CubbyTokens.touchTarget)
-                .id(day)
-        }
-        if slots && model.visibleKinds.contains(.meal) {
-            slotRow("Lunch", meals.filter { $0.mealSlot == .lunch }, day: day)
-            slotRow("Dinner", meals.filter { $0.mealSlot == .dinner }, day: day)
-            ForEach(meals.filter { $0.mealSlot != .lunch && $0.mealSlot != .dinner }) {
-                entryRow($0, day: day)
-            }
-        } else {
-            ForEach(meals) { entryRow($0, day: day) }
-        }
-        ForEach(late) { entry in
-            entryRow(entry, day: day).listRowBackground(CubbyTokens.urgencySurface)
-        }
-        ForEach(others) { entryRow($0, day: day) }
-        if entries.isEmpty && !slots {
-            Text("Nothing recorded").font(.footnote).foregroundStyle(CubbyTokens.graphiteSecondary)
-        }
-    }
+/// "Today  Fri, Dec 11": a day's section heading in the phone lists.
+struct CalendarDayHeading: View {
+    let day: EpochDay
+    let today: EpochDay
+    var trailing: String? = nil
 
-    @ViewBuilder
-    private func slotRow(_ label: String, _ meals: [CalendarEntry], day: EpochDay) -> some View {
-        if meals.isEmpty {
-            HStack(spacing: CubbyTokens.Space.md) {
-                Text(label.uppercased())
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .frame(width: 56, alignment: .leading)
-                Text("Not planned")
-                    .font(.footnote)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .padding(.horizontal, CubbyTokens.Space.sm)
-                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.control)
-                            .strokeBorder(
-                                CubbyTokens.hairlineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    }
+    var body: some View {
+        HStack(spacing: CubbyTokens.Space.sm) {
+            if day == today {
+                Text("Today")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(CubbyTokens.onAccent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(CubbyTokens.cta))
             }
-            .frame(minHeight: CubbyTokens.touchTarget)
-            .accessibilityElement(children: .combine)
-        } else {
-            ForEach(meals) { meal in
-                Button {
-                    onOpen(meal, day)
-                } label: {
-                    HStack(spacing: CubbyTokens.Space.md) {
-                        Text(label.uppercased())
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                            .frame(width: 56, alignment: .leading)
-                        CalendarEntryRow(entry: meal, today: model.today, showsDetail: false)
-                    }
-                }
-                .buttonStyle(.plain)
+            Text(CalendarStyle.shortDay(day)).font(.cubbyTitle).foregroundStyle(CubbyTokens.foreground)
+            Spacer()
+            if let trailing {
+                Text(trailing).font(.footnote.monospacedDigit()).foregroundStyle(
+                    CubbyTokens.graphiteSecondary)
             }
         }
-    }
-
-    private func entryRow(_ entry: CalendarEntry, day: EpochDay) -> some View {
-        Button {
-            onOpen(entry, day)
-        } label: {
-            CalendarEntryRow(entry: entry, today: model.today)
-        }
-        .buttonStyle(.plain)
+        .frame(minHeight: CubbyTokens.touchTarget)
+        .contentShape(Rectangle())
     }
 }
 
-/// The iPhone Month: a dot grid. Tapping a day opens the non-modal day sheet over it.
+/// The iPhone Month: a marked grid over the selected day's records. Tapping a day lists it under
+/// the grid; tapping a record opens it in the day sheet.
 struct CalendarMonthDots: View {
     let model: CalendarModel
     let window: CalendarWindow
-    let onSelect: (EpochDay) -> Void
+    let onOpen: (CalendarEntry, EpochDay) -> Void
 
     @ScaledMetric(relativeTo: .body) private var cellHeight: CGFloat = 52
 
     var body: some View {
+        let day = shownDay
+        List {
+            Section {
+                grid
+            }
+            .listRowInsets(
+                EdgeInsets(top: 0, leading: CubbyTokens.Space.sm, bottom: 0, trailing: CubbyTokens.Space.sm)
+            )
+            .listRowSeparator(.hidden)
+            let running = window.running(in: DayRange(start: day, end: day + 1), model: model)
+            Section {
+                CalendarDayRows(
+                    day: day, window: window, model: model, slots: day >= model.today, onOpen: onOpen)
+                if !running.isEmpty {
+                    CalendarRunningStrip(entries: running, today: model.today) { onOpen($0, day) }
+                        .listRowInsets(EdgeInsets())
+                }
+            } header: {
+                CalendarDayHeading(day: day, today: model.today, trailing: openLabel(day)).textCase(nil)
+            }
+            .id(day)
+        }
+        .listStyle(.plain)
+    }
+
+    /// The selected day while it sits in this month, else today in it, else the month's first.
+    private var shownDay: EpochDay {
+        let active = model.range.active
+        if let selected = model.selectedDay, active.contains(selected) { return selected }
+        return active.contains(model.today) ? model.today : active.start
+    }
+
+    private func openLabel(_ day: EpochDay) -> String? {
+        let open = window.day(day).openTaskCount
+        return open > 0 ? "\(open) open" : nil
+    }
+
+    private var grid: some View {
         let placement = CalendarLayout.placeWeeks(model.range.visible, weeksPerRow: 1)
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 ForEach(Array(CalendarStyle.weekdaySymbols(short: true).enumerated()), id: \.offset) {
                     _, name in
@@ -293,7 +543,7 @@ struct CalendarMonthDots: View {
                         dayCell(cell.day ?? 0)
                     }
                 }
-                .overlay(alignment: .bottom) { Rectangle().fill(CubbyTokens.hairline).frame(height: 1) }
+                .overlay(alignment: .top) { Rectangle().fill(CubbyTokens.hairline).frame(height: 1) }
             }
         }
     }
@@ -301,10 +551,10 @@ struct CalendarMonthDots: View {
     private func dayCell(_ day: EpochDay) -> some View {
         let inMonth = model.range.active.contains(day)
         let isToday = day == model.today
-        let selected = model.selectedDay == day
+        let selected = shownDay == day
         let summary = window.day(day)
         return Button {
-            onSelect(day)
+            model.jump(to: day)
         } label: {
             VStack(spacing: 4) {
                 Text("\(CalendarDays.civil(day).day)")
@@ -323,7 +573,7 @@ struct CalendarMonthDots: View {
                             Circle().strokeBorder(CubbyTokens.interaction, lineWidth: 2).padding(-3)
                         }
                     }
-                CalendarDots(colors: window.marks(on: day, model: model))
+                CalendarMarks(marks: window.marks(on: day, model: model))
             }
             .frame(maxWidth: .infinity, minHeight: cellHeight)
             .contentShape(Rectangle())
@@ -348,9 +598,28 @@ struct CalendarDayList: View {
 
     var body: some View {
         let range = model.range.active
+        let running = window.running(in: range, model: model)
         List {
+            if !running.isEmpty {
+                Section {
+                    ForEach(running) { entry in
+                        Button {
+                            onOpen(
+                                entry,
+                                range.contains(model.today) ? model.today : max(entry.start, range.start))
+                        } label: {
+                            CalendarEntryRow(entry: entry, today: model.today)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text("Running").font(.cubbyTitle).foregroundStyle(CubbyTokens.foreground).textCase(nil)
+                }
+            }
             ForEach(Array(range.start..<range.end), id: \.self) { day in
-                let entries = window.entries(on: day, where: model.isVisible)
+                let entries = window.entries(on: day, where: model.isVisible).filter {
+                    !$0.isMultiDay || $0.lateDays(today: model.today) != nil
+                }
                 if !entries.isEmpty || day == model.today {
                     Section {
                         ForEach(entries) { entry in
@@ -420,7 +689,7 @@ struct CalendarDayList: View {
                     let active = model.range.active
                     CalendarWeekStrip(
                         days: Array(active.start..<active.end), today: model.today, selected: nil,
-                        marks: { model.window?.marks(on: $0, model: model) ?? [] },
+                        marks: { model.window?.marks(on: $0, model: model, plansAhead: true) ?? [] },
                         onSelect: { open($0) }
                     )
                     .padding(.vertical, CubbyTokens.Space.xs)
