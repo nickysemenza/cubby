@@ -34,6 +34,7 @@ export function extractToastReceiptUrl(
 // "$4.00", "-$4.00", "- $4.00" (Toast's discount rows), "$-4.00", "($4.00)".
 const AMOUNT = String.raw`\(?-?\s?\$?\s?-?\d{1,5}(?:,\d{3})*\.\d{2}\)?`;
 const AMOUNT_AT_END = new RegExp(`(${AMOUNT})\\s*$`, "u");
+const BARE_AMOUNT = new RegExp(`^${AMOUNT}$`, "u");
 
 /** "$1,234.50", "-$2.00" and "($2.00)" as signed dollars. */
 function amountOf(text: string): number {
@@ -44,19 +45,36 @@ function amountOf(text: string): number {
 
 const toCents = (amount: number) => Math.round(amount * 100);
 
-/** Markdown table rows and list bullets read as plain lines. */
+/** Markdown table rows and list bullets read as plain lines, each row with its amount. */
 function plainLines(markdown: string): string[] {
   return markdown
     .split(/\r?\n/u)
     .map((line) =>
       line
-        .replace(/^\s*(?:[-*+]|#{1,6})\s+/u, "")
+        // A bullet or heading marker, never the minus of a bare "- $4.00".
+        .replace(
+          /^\s*(?:[-*+]|#{1,6})\s+(?!\$?\s?[\d,]+\.\d{2}\s*\|?\s*$)/u,
+          "",
+        )
         .replace(/\*\*|__/gu, "")
         .replace(/\s*\|\s*/gu, " ")
         .replace(/\s+/gu, " ")
         .trim(),
     )
-    .filter((line) => line.length > 0 && !/^[-:| ]+$/u.test(line));
+    .filter((line) => line.length > 0 && !/^[-:| ]+$/u.test(line))
+    .reduce<string[]>((joined, line) => {
+      // Toast's page reads as a label line then its amount line
+      // ("4 SALAD DAYS $14" / "$56.00"): one row, as the table showed it.
+      const previous = joined.at(-1);
+      if (
+        previous !== undefined &&
+        BARE_AMOUNT.test(line) &&
+        !AMOUNT_AT_END.test(previous)
+      )
+        joined[joined.length - 1] = `${previous} ${line}`;
+      else joined.push(line);
+      return joined;
+    }, []);
 }
 
 const STREET =

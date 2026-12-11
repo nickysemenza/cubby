@@ -143,6 +143,55 @@ Check #12
     });
   });
 
+  it("reads the receipt page's label-then-amount rows", () => {
+    // The page as the direct fetch renders it: each cell on its own line.
+    const receipt = parseToastReceiptMarkdown(
+      [
+        "Your Receipt for Synthetic Wine Bar",
+        "|",
+        "Synthetic Wine Bar",
+        "123 Example St",
+        "Check #13 |",
+        "Ordered: |",
+        "8/21/25 4:15 PM |",
+        "4 SYNTHETIC SPRITZ $14 |",
+        "$56.00 |",
+        "Happy Hour |",
+        "- $4.00 |",
+        "1 SYNTHETIC BOTTLE $78 |",
+        "$78.00 |",
+        "|",
+        "|",
+        "Pre-discount Subtotal |",
+        "$134.00 |",
+        "Discount Total |",
+        "- $4.00 |",
+        "Subtotal |",
+        "$130.00 |",
+        "Tax |",
+        "$11.21 |",
+        "Tip |",
+        "$26.00 |",
+        "Total |",
+        "$167.21 |",
+        "Credit Card |",
+        "Incremental pre-authorization |",
+        "Visa |",
+        "xxxxxxxxxxxx |",
+      ].join("\n\n"),
+    )!;
+    expect(receipt.restaurantName).toBe("Synthetic Wine Bar");
+    expect(receipt.orderDate).toBe("2025-08-21");
+    expect(receipt.lines).toEqual([
+      { title: "SYNTHETIC SPRITZ $14", amount: 56, quantity: 4 },
+      { title: "SYNTHETIC BOTTLE $78", amount: 78, quantity: 1 },
+    ]);
+    expect(verifyCentConservation(receipt)).toEqual({
+      ok: true,
+      totalCents: 16721,
+    });
+  });
+
   it("refuses a card slip that does not add up", () => {
     const receipt = parseToastReceiptMarkdown(`
 # Synthetic Pasta Bar
