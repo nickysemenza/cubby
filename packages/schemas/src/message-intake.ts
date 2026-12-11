@@ -201,9 +201,10 @@ export const smsShipmentExtraction = z.object({
   statusText: z
     .string()
     .trim()
-    .min(1)
     .max(500)
-    .describe("The status sentence copied from the message."),
+    .describe(
+      "The status sentence copied from the message; empty when it states none.",
+    ),
   eventDate: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
