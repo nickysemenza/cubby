@@ -116,7 +116,7 @@ struct HouseholdPulseWidgetView: View {
                 Text(snapshot.headline(at: entry.date))
                     .font(.subheadline.weight(.medium))
                     .lineLimit(3)
-                ForEach(snapshot.outForDeliveryItems.prefix(2)) { item in
+                ForEach(snapshot.today(on: Self.day(entry.date)).ordered.prefix(2)) { item in
                     if let url = URL(string: "cubby://entity/\(item.shipmentShortcode)") {
                         Link(destination: url) { delivery(item) }
                     }
@@ -157,8 +157,13 @@ struct HouseholdPulseWidgetView: View {
         }
     }
 
+    /// The device's `yyyy-MM-dd`: the widget doesn't link CubbyKit's household time zone.
+    private static func day(_ date: Date) -> String {
+        date.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+    }
+
     private func delivery(_ item: HouseholdPulseSnapshot.Delivery) -> some View {
-        let subtitle = [item.displayVendorContext, item.convergenceLine]
+        let subtitle = [item.displayVendorContext, item.statusDisplayLabel]
             .compactMap { $0 }.joined(separator: " · ")
         return HStack(alignment: .center, spacing: 6) {
             DeliveryThumbnailView(
@@ -187,12 +192,12 @@ extension HouseholdPulseSnapshot {
         statusTone: .ok,
         needsYouCount: 0,
         arrivingCount: 2,
-        outForDeliveryItems: [
+        deliveries: [
             .init(
                 shipmentShortcode: "SHIP-0000", purchaseShortcode: "PUR-0000",
                 vendorName: "Example Store", carrier: "Carrier", etaDate: nil,
                 itemSummary: "Air Filter Pack + 1 more", itemCount: 2,
-                hasEmail: true, hasShop: true, hasCharge: false, delivered: false)
+                delivered: false)
         ],
         quietHoursActive: false,
         quietHoursUntil: nil,

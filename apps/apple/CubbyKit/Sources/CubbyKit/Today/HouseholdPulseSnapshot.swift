@@ -23,8 +23,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         case quiet
     }
 
-    /// One shipment the carrier reports as out for delivery, and which records already
-    /// confirm its order.
+    /// One arriving shipment from the pulse.
     public struct Delivery: Codable, Hashable, Sendable, Identifiable {
         public var shipmentShortcode: String
         public var purchaseShortcode: String?
@@ -43,9 +42,6 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         public var status: String
         /// Household calendar day (`yyyy-MM-dd`) of the latest status observation, when known.
         public var statusDay: String?
-        public var hasEmail: Bool
-        public var hasShop: Bool
-        public var hasCharge: Bool
         public var delivered: Bool
         /// The carrier has it out for delivery today.
         public var outForDelivery: Bool
@@ -64,8 +60,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             shipmentShortcode: String, purchaseShortcode: String?, vendorName: String,
             carrier: String?, etaDate: String?, itemSummary: String? = nil, itemCount: Int = 0,
             imageURL: String? = nil, carrierImageURL: String? = nil, status: String? = nil,
-            statusDay: String? = nil, hasEmail: Bool, hasShop: Bool, hasCharge: Bool,
-            delivered: Bool, outForDelivery: Bool = true, delayed: Bool = false,
+            statusDay: String? = nil, delivered: Bool, outForDelivery: Bool = true, delayed: Bool = false,
             etaFrom: String? = nil, itemNames: [String] = [], receivableCount: Int = 0
         ) {
             self.shipmentShortcode = shipmentShortcode
@@ -82,9 +77,6 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
                 ?? (delivered
                     ? "delivered" : delayed ? "delayed" : outForDelivery ? "out_for_delivery" : "in_transit")
             self.statusDay = statusDay
-            self.hasEmail = hasEmail
-            self.hasShop = hasShop
-            self.hasCharge = hasCharge
             self.delivered = delivered
             self.outForDelivery = outForDelivery
             self.delayed = delayed
@@ -96,7 +88,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         private enum CodingKeys: String, CodingKey {
             case shipmentShortcode, purchaseShortcode, vendorName, carrier, etaDate
             case itemSummary, itemCount, imageURL, carrierImageURL, status, statusDay
-            case hasEmail, hasShop, hasCharge, delivered
+            case delivered
             case outForDelivery, delayed, etaFrom, itemNames, receivableCount
         }
 
@@ -111,9 +103,6 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             itemCount = try container.decodeIfPresent(Int.self, forKey: .itemCount) ?? 0
             imageURL = try container.decodeIfPresent(String.self, forKey: .imageURL)
             carrierImageURL = try container.decodeIfPresent(String.self, forKey: .carrierImageURL)
-            hasEmail = try container.decode(Bool.self, forKey: .hasEmail)
-            hasShop = try container.decode(Bool.self, forKey: .hasShop)
-            hasCharge = try container.decode(Bool.self, forKey: .hasCharge)
             delivered = try container.decode(Bool.self, forKey: .delivered)
             // A snapshot stored before these fields held only out-for-delivery packages.
             outForDelivery = try container.decodeIfPresent(Bool.self, forKey: .outForDelivery) ?? true
@@ -197,13 +186,6 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             }
             return "\(shipmentShortcode)#\(String(hash, radix: 16))"
         }
-
-        /// `Email ✓ · Shop ✓ · Charge ✓`, naming only the records that already confirm the order.
-        public var convergenceLine: String? {
-            let ticks = [(hasEmail, "Email"), (hasShop, "Shop"), (hasCharge, "Charge")]
-                .filter(\.0).map { "\($0.1) ✓" }
-            return ticks.isEmpty ? nil : ticks.joined(separator: " · ")
-        }
     }
 
     /// The server's one-line summary ("Caught up · 2 packages arriving").
@@ -211,9 +193,8 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
     public var statusTone: Tone
     public var needsYouCount: Int
     public var arrivingCount: Int
-    /// Arriving shipments from the pulse so the Home Screen widget and Live Activity can render
-    /// today's deliveries without dropping in-transit or label-created boxes due today.
-    public var outForDeliveryItems: [Delivery]
+    /// Every arriving shipment, in server order; `today(on:)` picks and orders today's.
+    public var deliveries: [Delivery]
     public var quietHoursActive: Bool
     public var quietHoursUntil: Date?
     /// When the server computed this pulse (or, without one, when the app read it).
@@ -221,14 +202,14 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
 
     public init(
         caughtUpSentence: String, statusTone: Tone, needsYouCount: Int, arrivingCount: Int,
-        outForDeliveryItems: [Delivery], quietHoursActive: Bool, quietHoursUntil: Date?,
+        deliveries: [Delivery], quietHoursActive: Bool, quietHoursUntil: Date?,
         updatedAt: Date
     ) {
         self.caughtUpSentence = caughtUpSentence
         self.statusTone = statusTone
         self.needsYouCount = needsYouCount
         self.arrivingCount = arrivingCount
-        self.outForDeliveryItems = outForDeliveryItems
+        self.deliveries = deliveries
         self.quietHoursActive = quietHoursActive
         self.quietHoursUntil = quietHoursUntil
         self.updatedAt = updatedAt
@@ -257,6 +238,45 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
     public func nextReload(after now: Date) -> Date {
         if isQuiet(at: now), let quietHoursUntil { return quietHoursUntil }
         return now.addingTimeInterval(30 * 60)
+    }
+}
+
+extension HouseholdPulseSnapshot {
+    /// Today's packages, bucketed the way the Live Activity and Home Screen widget list them.
+    public struct Today: Equatable, Sendable {
+        public var outForDelivery: [Delivery] = []
+        public var delayed: [Delivery] = []
+        /// Still in transit with an estimate (or estimate window) covering today.
+        public var dueToday: [Delivery] = []
+        public var deliveredToday: [Delivery] = []
+
+        /// Out for delivery, then delayed, due today and delivered today.
+        public var ordered: [Delivery] { outForDelivery + delayed + dueToday + deliveredToday }
+    }
+
+    /// Buckets `deliveries` (one row per shipment) for `day` (`yyyy-MM-dd`).
+    public func today(on day: String) -> Today {
+        var seen: Set<String> = []
+        var today = Today()
+        for item in deliveries where seen.insert(item.shipmentShortcode).inserted {
+            if item.delivered {
+                if item.statusDay == nil || item.statusDay == day { today.deliveredToday.append(item) }
+            } else if item.outForDelivery {
+                today.outForDelivery.append(item)
+            } else if item.delayed {
+                today.delayed.append(item)
+            } else if Self.isDue(item, on: day) {
+                today.dueToday.append(item)
+            }
+        }
+        return today
+    }
+
+    private static func isDue(_ item: Delivery, on day: String) -> Bool {
+        guard let etaDate = item.etaDate else { return false }
+        if etaDate == day { return true }
+        if let etaFrom = item.etaFrom, etaFrom <= day, day <= etaDate { return true }
+        return false
     }
 }
 

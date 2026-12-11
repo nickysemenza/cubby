@@ -149,20 +149,20 @@ struct DeviceWorkLiveActivitySelectionTests {
                     itemSummary: "Synthetic Item 1", itemCount: 1,
                     imageURL: "https://media.example.invalid/item-1.jpg",
                     carrierImageURL: "https://media.example.invalid/carrier.png",
-                    hasEmail: true, hasShop: false, hasCharge: true, delivered: false),
+                    delivered: false),
                 HouseholdPulseSnapshot.Delivery(
                     shipmentShortcode: "SHIP-0002", purchaseShortcode: "PUR-0002",
                     vendorName: "Synthetic Vendor 2", carrier: "Carrier", etaDate: nil,
                     itemSummary: "Synthetic Item 2", itemCount: 1,
                     imageURL: nil,
                     carrierImageURL: "https://media.example.invalid/carrier.png",
-                    hasEmail: true, hasShop: true, hasCharge: true, delivered: false),
+                    delivered: false),
                 HouseholdPulseSnapshot.Delivery(
                     shipmentShortcode: "SHIP-0003", purchaseShortcode: "PUR-0003",
                     vendorName: "Synthetic Vendor 3", carrier: "Carrier", etaDate: nil,
                     itemSummary: "Synthetic Item 3", itemCount: 1,
                     imageURL: "https://media.example.invalid/item-3.jpg",
-                    hasEmail: true, hasShop: false, hasCharge: true, delivered: false),
+                    delivered: false),
             ]
             let firstKey = try #require(items[0].thumbnailKey)
             let thumbStore = HouseholdPulseThumbnailStore.inMemory([
