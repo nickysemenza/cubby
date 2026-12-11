@@ -67,7 +67,7 @@ function verifiedSmsShipment(
     };
 
   const notificationDay = householdLocalDate(new Date(input.receivedAt));
-  const rawStatus = extraction.statusText.slice(0, 4000);
+  const rawStatus = (extraction.statusText || input.content).slice(0, 4000);
   const time =
     extraction.eventDate && extraction.eventTime
       ? {
