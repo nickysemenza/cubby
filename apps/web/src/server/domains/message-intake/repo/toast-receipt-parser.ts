@@ -31,7 +31,8 @@ export function extractToastReceiptUrl(
   }
 }
 
-const AMOUNT = String.raw`\(?-?\$?\s?-?\d{1,5}(?:,\d{3})*\.\d{2}\)?`;
+// "$4.00", "-$4.00", "- $4.00" (Toast's discount rows), "$-4.00", "($4.00)".
+const AMOUNT = String.raw`\(?-?\s?\$?\s?-?\d{1,5}(?:,\d{3})*\.\d{2}\)?`;
 const AMOUNT_AT_END = new RegExp(`(${AMOUNT})\\s*$`, "u");
 
 /** "$1,234.50", "-$2.00" and "($2.00)" as signed dollars. */
@@ -64,6 +65,61 @@ const DATE_TIME =
   /\b(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\b(?:[ ,]+(\d{1,2}):(\d{2})\s*([AP])M)?/iu;
 
 const pad = (value: number) => String(value).padStart(2, "0");
+
+type MoneyRowKind =
+  | "skip"
+  | "slip_amount"
+  | "slip_tip"
+  | "slip_total"
+  | "subtotal"
+  | "total"
+  | "tax"
+  | "tip"
+  | "discount_total"
+  | "discount"
+  | "fee"
+  | "payment"
+  | "item";
+
+/** Rows that mark the end of the itemized dishes. */
+const TOTAL_ROWS = new Set<MoneyRowKind>(["subtotal", "total", "tax", "tip"]);
+
+/** Label patterns in precedence order; the first match names the row. */
+const MONEY_ROWS: readonly [RegExp, MoneyRowKind][] = [
+  // Suggested-tip tables print hypothetical amounts.
+  [/suggest/u, "skip"],
+  // The card slip below the bill: "Amount", "+ Tip:", "= Total:".
+  [/^\+\s*(?:tip|gratuity)\b/u, "slip_tip"],
+  [/^=\s*total\b/u, "slip_total"],
+  // "Subtotal", "Pre-discount Subtotal": running totals, never lines.
+  [/\bsub ?total\b/u, "subtotal"],
+  [/^(?:total|grand total|amount due|check total)\b/u, "total"],
+  [/\btax\b/u, "tax"],
+  [/\b(?:tip|gratuity)\b/u, "tip"],
+  // The sum of the per-item discounts above it; used only when none were itemized.
+  [/^(?:discount total|total discounts?)\b/u, "discount_total"],
+  [/\b(?:discount|promo|coupon|comp|reward)\b/u, "discount"],
+  [/\b(?:service charge|fee|surcharge)\b/u, "fee"],
+  [
+    /\b(?:visa|mastercard|amex|american express|discover|card|cash|apple pay|google pay|payment|paid)\b/u,
+    "payment",
+  ],
+  [/\b(?:balance|change|tendered)\b/u, "skip"],
+];
+
+/** What one priced receipt row is, from its label, sign and place on the page. */
+function moneyRowKind(
+  lower: string,
+  amount: number,
+  afterTotals: boolean,
+): MoneyRowKind {
+  if (afterTotals && /^amount:?$/u.test(lower)) return "slip_amount";
+  const named = MONEY_ROWS.find(([pattern]) => pattern.test(lower))?.[1];
+  if (named) return named;
+  if (afterTotals || amount === 0) return "skip";
+  // A negative item row ("Happy Hour -$4.00") is that item's discount.
+  return amount < 0 ? "discount" : "item";
+}
 
 /**
  * Read a Toast receipt page (as Markdown) into restaurant, date, lines and
@@ -121,76 +177,70 @@ export function parseToastReceiptMarkdown(
   let tip: number | null = null;
   let grandTotal: number | null = null;
   let totals = false;
+  let discountTotal: number | null = null;
   const slip: { amount?: number; tip?: number; total?: number } = {};
   for (const line of lines) {
     const amountMatch = AMOUNT_AT_END.exec(line);
     if (!amountMatch) continue;
     const amount = amountOf(amountMatch[1]!);
     const label = line.slice(0, amountMatch.index).trim();
-    const lower = label.toLowerCase();
-    // Suggested-tip tables print hypothetical amounts.
-    if (/suggest/u.test(lower)) continue;
-    // The card slip below the bill: "Amount", "+ Tip:", "= Total:".
-    if (totals && /^amount:?$/u.test(lower)) {
-      slip.amount = amount;
-      continue;
+    const kind = moneyRowKind(label.toLowerCase(), amount, totals);
+    if (TOTAL_ROWS.has(kind)) totals = true;
+    switch (kind) {
+      case "slip_amount":
+        slip.amount = amount;
+        break;
+      case "slip_tip":
+        slip.tip = amount;
+        break;
+      case "slip_total":
+        slip.total = amount;
+        break;
+      case "total":
+        grandTotal = amount;
+        break;
+      case "tax":
+        tax = (tax ?? 0) + amount;
+        break;
+      case "tip":
+        tip = (tip ?? 0) + amount;
+        break;
+      case "discount_total":
+        discountTotal = Math.abs(amount);
+        break;
+      case "discount":
+        discounts.push({
+          title: label || "Discount",
+          amount: Math.abs(amount),
+        });
+        break;
+      case "fee":
+        fees.push({ title: label, amount });
+        break;
+      case "payment":
+        payments.push({
+          amount: Math.abs(amount),
+          cardLastFour: /(\d{4})\b(?!.*\d{4})/u.exec(label)?.[1] ?? null,
+        });
+        break;
+      case "item": {
+        if (!label) break;
+        const quantity = /^(\d{1,3})\s*x?\s+(.+)$/iu.exec(label);
+        items.push({
+          title: (quantity?.[2] ?? label).trim().slice(0, 300),
+          amount,
+          quantity: quantity ? Number(quantity[1]) : null,
+        });
+        break;
+      }
+      case "subtotal":
+      case "skip":
+        break;
     }
-    if (/^\+\s*(?:tip|gratuity)\b/u.test(lower)) {
-      slip.tip = amount;
-      continue;
-    }
-    if (/^=\s*total\b/u.test(lower)) {
-      slip.total = amount;
-      continue;
-    }
-    if (/^sub ?total\b/u.test(lower)) {
-      totals = true;
-      continue;
-    }
-    if (/^(?:total|grand total|amount due|check total)\b/u.test(lower)) {
-      grandTotal = amount;
-      totals = true;
-      continue;
-    }
-    if (/\btax\b/u.test(lower)) {
-      tax = (tax ?? 0) + amount;
-      totals = true;
-      continue;
-    }
-    if (/\b(?:tip|gratuity)\b/u.test(lower)) {
-      tip = (tip ?? 0) + amount;
-      totals = true;
-      continue;
-    }
-    if (/\b(?:discount|promo|coupon|comp|reward)\b/u.test(lower)) {
-      discounts.push({ title: label || "Discount", amount: Math.abs(amount) });
-      continue;
-    }
-    if (/\b(?:service charge|fee|surcharge)\b/u.test(lower)) {
-      fees.push({ title: label, amount });
-      continue;
-    }
-    if (
-      /\b(?:visa|mastercard|amex|american express|discover|card|cash|apple pay|google pay|payment|paid)\b/u.test(
-        lower,
-      )
-    ) {
-      payments.push({
-        amount: Math.abs(amount),
-        cardLastFour: /(\d{4})\b(?!.*\d{4})/u.exec(label)?.[1] ?? null,
-      });
-      continue;
-    }
-    if (/\b(?:balance|change|tendered)\b/u.test(lower)) continue;
-    if (totals || amount === 0 || !label) continue;
-    const quantity = /^(\d{1,3})\s*x?\s+(.+)$/iu.exec(label);
-    items.push({
-      title: (quantity?.[2] ?? label).trim().slice(0, 300),
-      amount,
-      quantity: quantity ? Number(quantity[1]) : null,
-    });
   }
   if (grandTotal === null || items.length === 0) return null;
+  if (discountTotal && discounts.length === 0)
+    discounts.push({ title: "Discount", amount: discountTotal });
   return {
     restaurantName: restaurantName.slice(0, 200),
     streetAddress,

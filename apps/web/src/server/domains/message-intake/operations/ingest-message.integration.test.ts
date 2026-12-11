@@ -375,6 +375,39 @@ describe("imports.ingestMessage", () => {
     );
     expect(delivered.entityRefs).toContainEqual(created);
 
+    // A store's order-number texts: the first makes the Shipment on the
+    // Purchase, the later ones find it through that Purchase's order number.
+    const store = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Hardware",
+    });
+    await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: store.id,
+      date: "2026-07-15",
+      orderId: "SYNORD7788",
+    });
+    const confirmed = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "Your Synthetic Hardware Order # SYNORD7788 has been picked up by a local driver and is now out for delivery.",
+      ),
+      deps(),
+    );
+    expect(confirmed.status).toBe("recorded");
+    const dropped = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "Your Synthetic Hardware Order # SYNORD7788 has been delivered.",
+        { receivedAt: "2026-07-15T19:45:00-07:00" },
+      ),
+      deps(),
+    );
+    expect(dropped.status).toBe("recorded");
+    expect(dropped.entityRefs).toEqual(
+      confirmed.entityRefs.filter((ref) => ref.entity === "shipment"),
+    );
+
     const kept = (await receipts()).filter((row) => row.status === "unmatched");
     expect(kept).toHaveLength(2);
     for (const row of kept) {
@@ -422,6 +455,48 @@ describe("imports.ingestMessage", () => {
     const mealRef = result.entityRefs.find((ref) => ref.entity === "meal")!;
     const report = await messageIntakeOperatorReport(ctx.db, mealRef);
     expect(report.blocks).not.toHaveLength(0);
+  });
+
+  it("books a Toast receipt under the Vendor already holding its bank charge", async () => {
+    const who = await member();
+    // The statement named the restaurant without Toast's location or accent.
+    const known = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Nóodle",
+    });
+    const charge = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: known.id,
+      date: "2026-07-16",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: charge.id,
+      name: "Synthetic Noodle charge",
+      date: "2026-07-16",
+      cost: 3_826n,
+      economicRole: "vendor",
+      lineKind: "principal",
+      costType: "services",
+      lineBasis: "allocation",
+    });
+    const result = await ingestMessage(
+      ctx.db,
+      who,
+      message("Receipt: https://www.toasttab.com/receipts/synthetic-token-3"),
+      deps({
+        fetchPage: fetchPage(
+          TOAST_PAGE.replace(
+            "# Synthetic Noodle House",
+            "# Synthetic Noodle - Example Street",
+          ),
+        ),
+      }),
+    );
+    expect(result.status).toBe("recorded");
+    const restaurants = await getDb(ctx.db).select().from(vendor);
+    expect(restaurants.map((row) => row.name)).not.toContain(
+      "Synthetic Noodle - Example Street",
+    );
+    const booked = await getDb(ctx.db).select().from(purchase);
+    expect(booked.map((row) => row.id)).toEqual([charge.id]);
   });
 
   it("fails a Toast receipt whose totals do not conserve cents", async () => {

@@ -122,6 +122,27 @@ Check #12
     });
   });
 
+  it("reads per-item discounts once, not again from their total", () => {
+    const receipt = parseToastReceiptMarkdown(`
+# Synthetic Wine Bar
+| 4 SYNTHETIC SPRITZ $14 | $56.00 |
+| Happy Hour | - $4.00 |
+| 1 SYNTHETIC BOTTLE $78 | $78.00 |
+| Pre-discount Subtotal | $134.00 |
+| Discount Total | - $4.00 |
+| Subtotal | $130.00 |
+| Tax | $11.21 |
+| Tip | $26.00 |
+| Total | $167.21 |
+`)!;
+    expect(receipt.lines).toHaveLength(2);
+    expect(receipt.discounts).toEqual([{ title: "Happy Hour", amount: 4 }]);
+    expect(verifyCentConservation(receipt)).toEqual({
+      ok: true,
+      totalCents: 16721,
+    });
+  });
+
   it("refuses a card slip that does not add up", () => {
     const receipt = parseToastReceiptMarkdown(`
 # Synthetic Pasta Bar

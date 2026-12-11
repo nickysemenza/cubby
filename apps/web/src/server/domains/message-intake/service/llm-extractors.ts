@@ -28,7 +28,9 @@ function appearsVerbatim(value: string, content: string): boolean {
 
 export type LlmShipmentReading =
   | { outcome: "parsed"; parse: SmsShipmentParse }
-  | { outcome: "not_shipment"; detail: string }
+  /** Nothing to record: not a shipment notice, no package named, or an ETA without a day. */
+  | { outcome: "ignored"; detail: string }
+  /** The model claimed a reference the text does not print. */
   | { outcome: "rejected"; detail: string };
 
 /**
@@ -41,7 +43,7 @@ function verifiedSmsShipment(
   input: { content: string; receivedAt: string },
 ): LlmShipmentReading {
   if (!extraction.isShipmentNotice)
-    return { outcome: "not_shipment", detail: "Not a shipment notice." };
+    return { outcome: "ignored", detail: "Not a shipment notice." };
   for (const [field, value] of [
     ["trackingNumber", extraction.trackingNumber],
     ["orderId", extraction.orderId],
@@ -60,7 +62,7 @@ function verifiedSmsShipment(
   const trackingNumber = extraction.trackingNumber ?? fromLink?.number ?? null;
   if (!trackingNumber && !extraction.vendorName && !extraction.orderId)
     return {
-      outcome: "rejected",
+      outcome: "ignored",
       detail: "The message names no tracking number, seller or order.",
     };
 
@@ -80,7 +82,7 @@ function verifiedSmsShipment(
   if (extraction.isEstimate) {
     if (!time)
       return {
-        outcome: "rejected",
+        outcome: "ignored",
         detail: "The estimate names no delivery day.",
       };
     observations.push({

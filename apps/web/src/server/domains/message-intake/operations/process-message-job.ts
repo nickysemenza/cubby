@@ -100,7 +100,7 @@ async function shipmentByModel(
     { content, receivedAt: receipt.receivedAt.toISOString() },
     deps.extractors,
   );
-  if (reading.outcome === "not_shipment")
+  if (reading.outcome === "ignored")
     return { status: "ignored", summary: reading.detail };
   if (reading.outcome === "rejected")
     return {

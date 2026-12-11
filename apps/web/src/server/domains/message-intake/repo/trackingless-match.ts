@@ -56,8 +56,9 @@ function sellerNamed(name: PgColumn, aliases: PgColumn, printed: string): SQL {
  * Incoming Shipments a trackingless carrier text could mean, as they stood
  * when the phone received it (`asOf`): first evidenced around then (its
  * record time when it has no dated evidence), not already finished before
- * that day, with the same order number or a Purchase from the named seller,
- * carried by the named carrier family when both sides name one. Judging by
+ * that day, with the same order number (its own or its Purchase's) or a
+ * Purchase from the named seller, carried by the named carrier family when
+ * both sides name one. Judging by
  * the text's own time keeps a replayed old text from missing a Shipment
  * delivered since, or matching one recorded long after.
  */
@@ -103,6 +104,7 @@ export async function trackinglessShipmentCandidates(
         )`,
         or(
           input.orderId ? eq(shipment.orderId, input.orderId) : undefined,
+          input.orderId ? eq(purchase.orderId, input.orderId) : undefined,
           printed
             ? sellerNamed(seller.name, seller.aliases, printed)
             : undefined,
