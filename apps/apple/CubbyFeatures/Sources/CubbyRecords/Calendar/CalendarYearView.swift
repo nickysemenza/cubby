@@ -221,8 +221,13 @@ struct CalendarYearGrid: View {
             }
             .padding(2)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(cell.out ? CubbyTokens.well : CubbyTokens.surface)
-            .background { if !cell.out { heat.fill(summary, colorScheme: colorScheme) } }
+            // Heat over the opaque Sheet: a second `.background` would sit beneath it and never show.
+            .background {
+                ZStack {
+                    cell.out ? CubbyTokens.well : CubbyTokens.surface
+                    if !cell.out { heat.fill(summary, colorScheme: colorScheme) }
+                }
+            }
             .overlay(alignment: .leading) {
                 if civil.day == 1 { Rectangle().fill(CubbyTokens.urgency).frame(width: 2) }
             }

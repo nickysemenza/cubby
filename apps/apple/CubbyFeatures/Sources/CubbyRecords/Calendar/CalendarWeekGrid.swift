@@ -37,7 +37,13 @@ struct CalendarGridLayout {
         let overflow: [Int]
         let lanes: Int
         let height: Double
+        /// Spans left out of the bars under `maxSpanLanes`; the gutter counts them, the day card lists them.
+        let hiddenSpans: Int
     }
+
+    /// Ongoing spans never take more than three lanes, so a busy household's projects can't push a
+    /// day's own items out of the cell. Web keeps the same cap.
+    static let maxSpanLanes = 3
 
     let placement: CalendarLayout.Placement
     let rows: [Row]
@@ -79,13 +85,19 @@ struct CalendarGridLayout {
             let runs: [CalendarLayout.RowRun]
             let chips: [CalendarLayout.RowChip]
             let entries: [String: CalendarEntry]
+            let hiddenSpans: Int
         }
         var stacks: [Stack] = []
         for row in 0..<placement.rows {
             let cells = Array(placement.cells(inRow: row))
-            let rowRuns = (runsByRow[row] ?? []).map {
+            let allRuns = (runsByRow[row] ?? []).map {
                 CalendarLayout.RowRun(id: $0.id, from: $0.from, to: $0.to, priority: priority($0.id))
             }
+            let spanFit = CalendarLayout.stackRow(
+                runs: allRuns, chips: [], cols: placement.cols, cap: Self.maxSpanLanes)
+            let kept = Set(spanFit.runs.filter { $0.lane >= 0 }.map { "\($0.run.id)@\($0.run.from)" })
+            let rowRuns = allRuns.filter { kept.contains("\($0.id)@\($0.from)") }
+            let hiddenSpans = Set(allRuns.map(\.id)).subtracting(rowRuns.map(\.id)).count
             var chips: [CalendarLayout.RowChip] = []
             var entries: [String: CalendarEntry] = [:]
             for cell in cells where includesChips && !cell.out {
@@ -99,7 +111,10 @@ struct CalendarGridLayout {
                     entries["\(entry.key)@\(cell.col)"] = entry
                 }
             }
-            stacks.append(Stack(row: row, cells: cells, runs: rowRuns, chips: chips, entries: entries))
+            stacks.append(
+                Stack(
+                    row: row, cells: cells, runs: rowRuns, chips: chips, entries: entries,
+                    hiddenSpans: hiddenSpans))
         }
 
         let needs = stacks.map { stack in
@@ -149,7 +164,8 @@ struct CalendarGridLayout {
             return Row(
                 id: stack.row, days: stack.cells, bars: bars, chips: chips, overflow: stacked.overflow,
                 lanes: cap,
-                height: fitted.heights.indices.contains(index) ? fitted.heights[index] : header)
+                height: fitted.heights.indices.contains(index) ? fitted.heights[index] : header,
+                hiddenSpans: stack.hiddenSpans)
         }
     }
 }
@@ -323,6 +339,9 @@ struct CalendarWeekGrid: View {
             }
             if totals.openTaskCount > 0 {
                 Text("\(totals.openTaskCount) open").foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            if row.hiddenSpans > 0 {
+                Text("+\(row.hiddenSpans) ongoing").foregroundStyle(CubbyTokens.graphiteSecondary)
             }
         }
         .font(.caption2.monospacedDigit())

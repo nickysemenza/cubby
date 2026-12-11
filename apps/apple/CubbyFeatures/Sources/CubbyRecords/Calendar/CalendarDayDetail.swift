@@ -199,6 +199,12 @@ struct CalendarDetailStack: View {
         @Environment(\.openWindow) private var openWindow
     #endif
 
+    private var closeButton: some View {
+        Button("Close", systemImage: "xmark", action: onClose)
+            .labelStyle(.iconOnly)
+            .help("Close day details (Esc)")
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             Group {
@@ -210,11 +216,7 @@ struct CalendarDetailStack: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark", action: onClose)
-                        .labelStyle(.iconOnly)
-                        .help("Close day details (Esc)")
-                }
+                ToolbarItem(placement: .cancellationAction) { closeButton }
             }
             .navigationDestination(for: Route.self) { route in
                 RouteDestinationView(route: route)

@@ -103,6 +103,16 @@ private struct CalendarContent: View {
         return false
     }
 
+    /// iPad's floating tab bar reserves room only for a navigation bar, and the section calendar has
+    /// no enclosing stack (the card owns one), so its header steps below the bar itself.
+    @ScaledMetric(relativeTo: .body) private var tabBarHeight: CGFloat = 56
+    private var floatingTabBarClearance: CGFloat {
+        #if os(iOS)
+            if case .section = host, isRegular { return tabBarHeight }
+        #endif
+        return 0
+    }
+
     private var periods: [CalendarViewPeriod] {
         isRegular ? [.week, .fortnight, .fourWeeks, .month, .quarter, .year] : [.week, .month, .year]
     }
@@ -113,6 +123,7 @@ private struct CalendarContent: View {
                 model: model, periods: periods, isRegular: isRegular,
                 showsCardToggle: usesCard, isCardShown: detail != nil,
                 onPeriod: { show(period: $0) }, onToggleCard: toggleCard)
+                .padding(.top, floatingTabBarClearance)
             Rectangle().fill(CubbyTokens.hairline).frame(height: 1)
             ZStack(alignment: cardAlignment) {
                 // Keyboard focus only where a hardware keyboard drives the grid (iPad, Mac).
