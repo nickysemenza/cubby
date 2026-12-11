@@ -115,6 +115,15 @@ describe("household change invalidation", () => {
     expect(matchesDatabaseChanges({ imageJob: ["IPR-A3F2"] })(reportB)).toBe(
       false,
     );
+    const calendarRange = cached(
+      client,
+      "calendar.range",
+      { startDate: "2026-12-07", endDateExclusive: "2026-12-15" },
+      [["calendar", "range"]],
+    );
+    expect(matchesDatabaseChanges({ shipment: null })(calendarRange)).toBe(
+      true,
+    );
     const list = cached(client, "entity.list", {}, [["imageJob"]]);
     const counts = cached(client, "dashboard.counts", {}, [["dashboard"]]);
     const narrowed = matchesDatabaseChanges({

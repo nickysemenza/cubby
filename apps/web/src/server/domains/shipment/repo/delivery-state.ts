@@ -56,7 +56,16 @@ export type ShipmentDeliveryState = {
   lifecycle: "active" | "stale" | "closed";
   lastEventDay: string | null;
   etaDay: string | null;
+  etaWindow: string | null;
 };
+
+const etaCandidateSchema = z.object({
+  day: z.string(),
+  rawStatus: z.string().nullable().optional(),
+  timeKind: z.string().nullable().optional(),
+  timeValue: z.string().nullable().optional(),
+});
+export type EtaCandidate = z.infer<typeof etaCandidateSchema>;
 
 const stateRow = z.object({
   id: z.string(),
@@ -67,9 +76,95 @@ const stateRow = z.object({
   latestKind: z.string().nullable(),
   lastEventDay: z.string().nullable(),
   etaDay: z.string().nullable(),
+  etaCandidates: z.array(etaCandidateSchema).nullable().optional(),
   delivered: z.boolean().nullable(),
   closed: z.boolean().nullable(),
 });
+
+function formatTwelveHour(hour24: number, minute: number): string {
+  const period = hour24 >= 12 ? "PM" : "AM";
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${hour12}:${String(minute).padStart(2, "0")} ${period}`;
+}
+
+function normalizeClockToken(
+  hourRaw: string,
+  minuteRaw: string | undefined,
+  meridiemRaw: string,
+): string | null {
+  const hour = Number(hourRaw);
+  const minute = Number(minuteRaw ?? "0");
+  if (hour < 1 || hour > 12 || minute < 0 || minute > 59) return null;
+  const period = meridiemRaw.toLowerCase().startsWith("p") ? "PM" : "AM";
+  return `${hour}:${String(minute).padStart(2, "0")} ${period}`;
+}
+
+const CLOCK_PART = String.raw`(\d{1,2})(?::(\d{2}))?\s*([ap](?:\.?\s?m\.?)?)`;
+const EXPLICIT_RANGE_PATTERN = new RegExp(
+  String.raw`(?:between\s+)?\b${CLOCK_PART}\s*(?:[-–—]|\bto\b|\band\b)\s*${CLOCK_PART}\b`,
+  "iu",
+);
+const DEADLINE_CLOCK_PATTERN = new RegExp(
+  String.raw`\b(by|before)\s+${CLOCK_PART}\b`,
+  "iu",
+);
+const LOCAL_CLOCK_PATTERN =
+  /^\d{4}-\d{2}-\d{2}[T ](\d{2}):(\d{2})(?::\d{2})?$/u;
+
+/**
+ * Extract a displayable delivery time window from an estimate observation's
+ * wording or clock time. Explicit ranges ("10:45 AM - 2:45 PM", "between
+ * 10:30 AM and 1:30 PM") outrank deadline phrases ("by 8:00 PM") and bare
+ * local timestamps ("2026-12-11T14:45:00"), so hourly carrier polls with a
+ * single timestamp do not erase an SMS delivery window for the same day.
+ */
+export function resolveEtaWindow(
+  etaDay: string | null,
+  candidates: readonly EtaCandidate[] | null | undefined,
+): string | null {
+  if (!etaDay || !candidates?.length) return null;
+  const sameDay = candidates.filter((candidate) => candidate.day === etaDay);
+  if (!sameDay.length) return null;
+
+  for (const candidate of sameDay) {
+    const raw = candidate.rawStatus;
+    if (!raw) continue;
+    const range = EXPLICIT_RANGE_PATTERN.exec(raw);
+    if (range) {
+      const start = normalizeClockToken(range[1]!, range[2], range[3]!);
+      const end = normalizeClockToken(range[4]!, range[5], range[6]!);
+      if (start && end) return `${start} – ${end}`;
+    }
+  }
+
+  for (const candidate of sameDay) {
+    const raw = candidate.rawStatus;
+    if (!raw) continue;
+    const deadline = DEADLINE_CLOCK_PATTERN.exec(raw);
+    if (deadline) {
+      const clock = normalizeClockToken(
+        deadline[2]!,
+        deadline[3],
+        deadline[4]!,
+      );
+      if (clock) return `${deadline[1]!.toLowerCase()} ${clock}`;
+    }
+  }
+
+  for (const candidate of sameDay) {
+    if (candidate.timeKind !== "local" || !candidate.timeValue) continue;
+    const match = LOCAL_CLOCK_PATTERN.exec(candidate.timeValue);
+    if (!match) continue;
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (hour > 23 || minute > 59) continue;
+    if ((hour === 0 && minute === 0) || (hour === 23 && minute === 59))
+      continue;
+    return formatTwelveHour(hour, minute);
+  }
+
+  return null;
+}
 
 const kindStatus: Record<string, ShipmentDeliveryStatus> = {
   out_for_delivery: "out_for_delivery",
@@ -94,6 +189,10 @@ export function deriveShipmentDeliveryState(
     trackingNumber: row.trackingNumber,
     lastEventDay: row.lastEventDay,
     etaDay: row.etaDay,
+    etaWindow:
+      row.delivered || row.closed
+        ? null
+        : resolveEtaWindow(row.etaDay, row.etaCandidates),
   };
   if (row.delivered)
     return { ...base, status: "delivered", lifecycle: "closed" };
@@ -143,12 +242,15 @@ export const shipmentObservationDaySql = eventDay;
 /** Latest forecast delivery day for a LATERAL observation subquery `e(id, lastSeenAt, kind, forecast, day)`. */
 export const shipmentObservationEtaDaySql = sql`(array_agg(e.day ORDER BY e."lastSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL))[1]`;
 
+const shipmentObservationEtaCandidatesSql = sql`coalesce(jsonb_agg(jsonb_build_object('day', e.day::text, 'rawStatus', e."rawStatus", 'timeKind', e."timeKind", 'timeValue', e."timeValue") ORDER BY e."lastSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL), '[]'::jsonb)`;
+
 export type CalendarShipmentDateRow = {
   id: string;
   shortcode: string;
   stage: "delivered" | "eta";
   date: string;
   status: ShipmentDeliveryStatus;
+  etaWindow: string | null;
 };
 
 const calendarStateRow = stateRow.extend({
@@ -172,6 +274,7 @@ export async function loadCalendarShipmentDates(
       t."lastEventDay"::text AS "lastEventDay",
       t."deliveredDay"::text AS "deliveredDay",
       t."etaDay"::text AS "etaDay",
+      t."etaCandidates",
       t.delivered,
       t.closed
     FROM "Shipment"
@@ -193,10 +296,14 @@ export async function loadCalendarShipmentDates(
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
         max(e.day) FILTER (WHERE NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveredDay",
         ${shipmentObservationEtaDaySql} AS "etaDay",
+        ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
         bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
         bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
       FROM (
         SELECT o.id, o."lastSeenAt", o.event->>'kind' AS kind,
+          o.event->>'rawStatus' AS "rawStatus",
+          o.event->'time'->>'kind' AS "timeKind",
+          o.event->'time'->>'value' AS "timeValue",
           coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.estimate} AS forecast,
           ${eventDay} AS day
         FROM "ShipmentObservation" o
@@ -227,6 +334,7 @@ export async function loadCalendarShipmentDates(
           stage: "delivered",
           date,
           status: "delivered",
+          etaWindow: null,
         });
       }
     } else if (
@@ -242,6 +350,7 @@ export async function loadCalendarShipmentDates(
         stage: "eta",
         date: state.etaDay,
         status: state.status,
+        etaWindow: state.etaWindow,
       });
     }
   }
@@ -259,7 +368,7 @@ export async function loadShipmentDeliveryStates(
   const rows = await getDb(db).execute(
     sql`SELECT s.id::text AS id, s.shortcode, s."purchaseId"::text AS "purchaseId", s."trackingNumber",
       ((s."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date::text AS "createdDay",
-      t."latestKind", t."lastEventDay"::text AS "lastEventDay", t."etaDay"::text AS "etaDay", t.delivered, t.closed
+      t."latestKind", t."lastEventDay"::text AS "lastEventDay", t."etaDay"::text AS "etaDay", t."etaCandidates", t.delivered, t.closed
     FROM "Shipment" s
     CROSS JOIN LATERAL (
       SELECT (array_agg(e.kind ORDER BY e.day DESC NULLS LAST,
@@ -278,10 +387,14 @@ export async function loadShipmentDeliveryStates(
         e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
         ${shipmentObservationEtaDaySql} AS "etaDay",
+        ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
         bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
         bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
       FROM (
         SELECT o.id, o."lastSeenAt", o.event->>'kind' AS kind,
+          o.event->>'rawStatus' AS "rawStatus",
+          o.event->'time'->>'kind' AS "timeKind",
+          o.event->'time'->>'value' AS "timeValue",
           coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.estimate} AS forecast,
           ${eventDay} AS day
         FROM "ShipmentObservation" o

@@ -455,6 +455,7 @@ export const ripple = {
     ["purchase"],
     ["vendor"],
     ["shipment.timeline"],
+    ["calendar"],
     ["dashboard"],
   ]),
 

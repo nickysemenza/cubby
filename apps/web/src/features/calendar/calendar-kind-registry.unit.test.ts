@@ -105,6 +105,7 @@ describe("Calendar Shipment card presentation", () => {
         purchaseId: null,
         productNames: ["Widget", "Gadget"],
         statusLabel: "Delivered",
+        etaWindow: null,
         startDate: "2026-10-10",
         endDateExclusive: "2026-10-11",
         source,
@@ -126,11 +127,13 @@ describe("Calendar Shipment card presentation", () => {
       ...delivered,
       stage: "eta" as const,
       statusLabel: "In transit",
+      etaWindow: "10:45 AM – 2:45 PM",
       startDate: "2026-10-14",
       endDateExclusive: "2026-10-15",
     };
     const futurePres = calendarItemPresentation(futureEta, "2026-10-10");
     expect(futurePres.card.money).toEqual({ text: "Expected", tone: "muted" });
+    expect(futurePres.card.detail).toBe("10:45 AM – 2:45 PM");
     expect(futurePres.card.tentative).toBe("future");
     expect(futurePres.event.dashed).toBe(true);
 

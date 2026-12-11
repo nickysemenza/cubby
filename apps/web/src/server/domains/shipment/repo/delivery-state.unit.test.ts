@@ -4,6 +4,7 @@ import {
   chooseOrderShipment,
   deriveEffectiveDeliveryStatus,
   deriveShipmentDeliveryState,
+  resolveEtaWindow,
 } from "./delivery-state";
 
 const row = (
@@ -43,10 +44,80 @@ describe("deriveShipmentDeliveryState", () => {
   it("closes delivered and cancelled parcels", () => {
     expect(
       deriveShipmentDeliveryState(row({ delivered: true }), "2027-06-01"),
-    ).toMatchObject({ status: "delivered", lifecycle: "closed" });
+    ).toMatchObject({
+      status: "delivered",
+      lifecycle: "closed",
+      etaWindow: null,
+    });
     expect(
       deriveShipmentDeliveryState(row({ closed: true }), "2026-11-20"),
-    ).toMatchObject({ status: null, lifecycle: "closed" });
+    ).toMatchObject({ status: null, lifecycle: "closed", etaWindow: null });
+  });
+});
+
+describe("resolveEtaWindow", () => {
+  it("keeps an SMS delivery range even when a newer carrier poll has only one clock time", () => {
+    expect(
+      resolveEtaWindow("2026-12-11", [
+        {
+          day: "2026-12-11",
+          rawStatus: "Expected delivery 2026-12-11 14:45:00",
+          timeKind: "local",
+          timeValue: "2026-12-11T14:45:00",
+        },
+        {
+          day: "2026-12-11",
+          rawStatus:
+            "UPS: 1Z999AA10123456784 delivering tomorrow 10:45 AM - 2:45 PM.",
+          timeKind: "local",
+          timeValue: "2026-12-11T10:45",
+        },
+      ]),
+    ).toBe("10:45 AM – 2:45 PM");
+  });
+
+  it("extracts between/and ranges, deadline wording, and local clock fallbacks", () => {
+    expect(
+      resolveEtaWindow("2026-12-12", [
+        {
+          day: "2026-12-12",
+          rawStatus:
+            "Expect your SYNTHETIC CO package on 12/12/2026 between 2:00 PM and 6:00 PM.",
+          timeKind: "local",
+          timeValue: "2026-12-12T14:00",
+        },
+      ]),
+    ).toBe("2:00 PM – 6:00 PM");
+    expect(
+      resolveEtaWindow("2026-12-12", [
+        {
+          day: "2026-12-12",
+          rawStatus: "Scheduled delivery by 8:00 PM",
+          timeKind: "local",
+          timeValue: "2026-12-12T20:00",
+        },
+      ]),
+    ).toBe("by 8:00 PM");
+    expect(
+      resolveEtaWindow("2026-12-12", [
+        {
+          day: "2026-12-12",
+          rawStatus: "Expected delivery 2026-12-12 14:45:00",
+          timeKind: "local",
+          timeValue: "2026-12-12T14:45:00",
+        },
+      ]),
+    ).toBe("2:45 PM");
+    expect(
+      resolveEtaWindow("2026-12-12", [
+        {
+          day: "2026-12-12",
+          rawStatus: "Expected delivery",
+          timeKind: "local",
+          timeValue: "2026-12-12T23:59:00",
+        },
+      ]),
+    ).toBeNull();
   });
 });
 

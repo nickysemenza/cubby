@@ -280,9 +280,27 @@ const YOUR_SHIPPER_PACKAGE =
 const ORDER_ID =
   /\border\s*(?:#|number|no\.?|num)\s*:?\s*([A-Z0-9][A-Z0-9-]{3,39})\b/iu;
 
-/** Message text without links, collapsed, as the observation's verbatim status. */
+const SMS_OPTOUT_BOILERPLATE =
+  /\b(?:reply|text)\s+stop\b[^.!?\n]*(?:[.!?]|$)|\b(?:msg|message)\s*(?:&|and)\s*data\s+rates\s+may\s+apply\.?/giu;
+const DANGLING_LINK_INTRO =
+  /\b(?:change|manage)\s+delivery\s*:|\b(?:track(?:\s+(?:your\s+)?(?:package|parcel|order|shipment)|(?:\s+here))?|more\s+info|view\s+details|details)\s*:/giu;
+
+/** Message text without links or SMS opt-out boilerplate, collapsed, as the observation's status. */
 function rawStatusOf(text: string): string {
-  const stripped = text.replace(URL_PATTERN, " ").replace(/\s+/gu, " ").trim();
+  const withoutUrls = text.replace(URL_PATTERN, " ");
+  const withoutOptOut = withoutUrls.replace(SMS_OPTOUT_BOILERPLATE, " ");
+  const withoutDanglingIntros = withoutOptOut.replace(
+    new RegExp(
+      String.raw`(?:^|[.!?]\s+|\s+)(?:${DANGLING_LINK_INTRO.source})\s*(?=[.!?]|\s*$)`,
+      "giu",
+    ),
+    (match) => (/^[.!?]/u.test(match) ? match[0]! : " "),
+  );
+  const stripped = withoutDanglingIntros
+    .replace(/\s+([.,!?;:])/gu, "$1")
+    .replace(/([.!?])\s*\./gu, "$1")
+    .replace(/\s+/gu, " ")
+    .trim();
   return (stripped || text.trim()).slice(0, 4000);
 }
 

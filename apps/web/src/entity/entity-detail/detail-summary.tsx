@@ -21,7 +21,8 @@ import { ConnectionPaths } from "~/entity/relationships/connection-paths";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { DateDisplay } from "~/ui/data-ink/date-display";
-import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { RecordDetail, RecordList, RecordRow } from "~/ui/domain/record-list";
+import { Badge } from "~/ui/primitives/badge";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -228,8 +229,8 @@ export function CompactSummaryReport({
               (row) => row.entity === null && row.listLink,
             );
             const rows = block.rows.filter((row) => !more.includes(row));
-            return (
-              <div key={JSON.stringify(block)}>
+            const list = (
+              <div>
                 {block.title && block.title !== title ? (
                   <p className="mb-1 text-muted-foreground">{block.title}</p>
                 ) : null}
@@ -261,7 +262,29 @@ export function CompactSummaryReport({
                           row.title
                         )
                       }
-                      trailing={row.trailing}
+                      trailing={
+                        row.trailing ??
+                        (row.badges?.length ? (
+                          <span className="flex flex-wrap justify-end gap-1">
+                            {row.badges.map((badge) => (
+                              <Badge
+                                key={`${badge.label}:${badge.tone ?? "muted"}`}
+                                variant={
+                                  badge.tone === "positive"
+                                    ? "positive"
+                                    : badge.tone === "warning"
+                                      ? "warning"
+                                      : badge.tone === "destructive"
+                                        ? "destructive"
+                                        : "outline"
+                                }
+                              >
+                                {badge.label}
+                              </Badge>
+                            ))}
+                          </span>
+                        ) : null)
+                      }
                       secondary={
                         row.time ||
                         row.at ||
@@ -332,6 +355,16 @@ export function CompactSummaryReport({
                   ) : null;
                 })}
               </div>
+            );
+            return block.disclosureLabel ? (
+              <RecordDetail
+                key={JSON.stringify(block)}
+                summary={block.disclosureLabel}
+              >
+                {list}
+              </RecordDetail>
+            ) : (
+              <div key={JSON.stringify(block)}>{list}</div>
             );
           }
           // Informational report renderers retain labelled table cells, references, charts and

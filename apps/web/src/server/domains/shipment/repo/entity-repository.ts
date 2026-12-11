@@ -33,6 +33,7 @@ import {
   loadProductsByPurchaseIds,
   type ProductPill,
 } from "~/server/domains/purchase/repo/purchase-product-pills";
+import { loadShipmentDeliveryStates } from "~/server/domains/shipment/repo/delivery-state";
 import { editShipmentReferences } from "~/server/domains/shipment/repo/evidence";
 import { shipmentSearch } from "~/server/domains/shipment/repo/search-read-shipment";
 import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
@@ -212,6 +213,9 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
           ids.map((id) => parseEntityId("shipment", id)),
         ),
       );
+      const delivery = bind.ids(({ db, ids }) =>
+        loadShipmentDeliveryStates(db, ids),
+      );
       return [
         displayNames.fields(
           rawShipmentOut.pick({ displayName: true }),
@@ -229,6 +233,29 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
         emails.fields(rawShipmentOut.pick({ emails: true }), (row, loaded) => ({
           emails: loaded.get(row.id) ?? [],
         })),
+        delivery.fields(
+          rawShipmentOut.pick({
+            deliveryStatus: true,
+            expectedDeliveryDate: true,
+            expectedDeliveryWindow: true,
+          }),
+          (row, loaded) => {
+            const state = loaded.get(row.id);
+            const activeEta =
+              state &&
+              state.status !== "delivered" &&
+              state.lifecycle === "active"
+                ? state.etaDay
+                : null;
+            return {
+              deliveryStatus: state?.status ?? null,
+              expectedDeliveryDate: activeEta,
+              expectedDeliveryWindow: activeEta
+                ? (state?.etaWindow ?? null)
+                : null,
+            };
+          },
+        ),
       ];
     },
   },
