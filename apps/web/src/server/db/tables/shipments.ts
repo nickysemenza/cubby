@@ -9,6 +9,7 @@ import {
   type TrackingApiProvider,
 } from "@cubby/schemas/parcel";
 import {
+  type ExtractedCaptureEvidence,
   type ShipmentEvidenceSource,
   type ShipmentObservationInput,
   shipmentTrackingLinkOutcome,
@@ -82,7 +83,15 @@ export const shipmentSourceCapture = pgTable(
     id: pkUuid(),
     sourceKey: text("sourceKey").notNull(),
     checksum: text("checksum").notNull(),
+    /** Legacy inline raw email content; new captures offload to `contentObjectKey` in R2. */
     originalContent: jsonb("originalContent").$type<RetainedMailContent>(),
+    /** Content-addressed R2 key (`shipment-source-capture/<checksum>.json.gz`) for raw email captures. */
+    contentObjectKey: text("contentObjectKey"),
+    /** Compact `{ texts, links }` digest extracted from email captures so hot reads stay pure Postgres. */
+    extractedEvidence:
+      jsonb("extractedEvidence").$type<ExtractedCaptureEvidence>(),
+    /** Normalized uppercase whitespace-stripped text + links indexed by `ShipmentSourceCapture_searchText_gin_idx`. */
+    searchText: text("searchText"),
     source: jsonb("source").notNull().$type<ShipmentEvidenceSource>(),
     emailId: uuid("emailId").$type<EntityId<"email">>(),
     shopOrderId: uuid("shopOrderId").$type<EntityId<"shopOrder">>(),
@@ -137,12 +146,15 @@ export const shipmentSourceCapture = pgTable(
       table.sourceKey,
       table.checksum,
     ),
-    index("ShipmentSourceCapture_text_gin_idx")
-      .using(
-        "gin",
-        sql`(upper(regexp_replace(coalesce(${table.originalContent}->>'bodyText', '') || ' ' || coalesce(${table.originalContent}->>'bodyHtml', '') || ' ' || coalesce(${table.source}->>'content', '') || ' ' || coalesce(${table.source}->>'url', ''), '[[:space:]]', '', 'g'))) gin_trgm_ops`,
-      )
+    index("ShipmentSourceCapture_searchText_gin_idx")
+      .using("gin", sql`${table.searchText} gin_trgm_ops`)
       .with({ fastupdate: "off" }),
+    // Shrinks to 0 bytes once legacy rows have offloaded `originalContent` and populated `searchText`.
+    index("ShipmentSourceCapture_pending_offload_idx")
+      .on(table.createdAt, table.id)
+      .where(
+        sql`${table.originalContent} IS NOT NULL OR ${table.searchText} IS NULL`,
+      ),
   ],
 );
 

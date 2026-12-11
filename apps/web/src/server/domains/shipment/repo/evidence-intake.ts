@@ -68,6 +68,11 @@ import {
 import { closePacketReview } from "~/server/domains/run/repo/import-review-gaps";
 import { runPurposePolicy } from "~/server/domains/run/repo/purpose-policy";
 import {
+  buildCaptureSearchText,
+  extractEmailCaptureEvidence,
+  putShipmentCaptureContent,
+} from "~/server/domains/shipment/repo/capture-content-storage";
+import {
   assessCarrierPacket,
   carrierCaptureEvidence,
   carrierClaimsConflict,
@@ -395,6 +400,72 @@ async function carrierApiCaptureKey(
   };
 }
 
+async function insertOrLoadSourceCapture(
+  db: Database,
+  input: {
+    sourceKey: string;
+    checksum: string;
+    source: ShipmentWriterInput["source"];
+    originalContent: RetainedMail["content"] | null;
+    emailId: EmailId | null;
+    shopOrderId: ShopOrderId | null;
+    actorUserId: string;
+  },
+) {
+  const [existing] = await getDb(db)
+    .select()
+    .from(shipmentSourceCapture)
+    .where(
+      and(
+        eq(shipmentSourceCapture.sourceKey, input.sourceKey),
+        eq(shipmentSourceCapture.checksum, input.checksum),
+      ),
+    );
+  if (existing) return existing;
+
+  let extractedEvidence = null;
+  let contentObjectKey: string | null = null;
+  if (input.originalContent) {
+    extractedEvidence = extractEmailCaptureEvidence(input.originalContent);
+    contentObjectKey = await putShipmentCaptureContent(input.originalContent);
+  }
+  const searchText = buildCaptureSearchText(
+    {
+      content: "content" in input.source ? input.source.content : null,
+      url: "url" in input.source ? input.source.url : null,
+    },
+    extractedEvidence,
+  );
+  await getDb(db)
+    .insert(shipmentSourceCapture)
+    .values({
+      sourceKey: input.sourceKey,
+      checksum: input.checksum,
+      source: input.source,
+      originalContent: null,
+      contentObjectKey,
+      extractedEvidence,
+      searchText,
+      emailId: input.emailId,
+      shopOrderId: input.shopOrderId,
+      actorUserId: input.actorUserId,
+    })
+    .onConflictDoNothing({
+      target: [shipmentSourceCapture.sourceKey, shipmentSourceCapture.checksum],
+    });
+  const [capture] = await getDb(db)
+    .select()
+    .from(shipmentSourceCapture)
+    .where(
+      and(
+        eq(shipmentSourceCapture.sourceKey, input.sourceKey),
+        eq(shipmentSourceCapture.checksum, input.checksum),
+      ),
+    );
+  if (!capture) throw new Error("Shipment source capture was not retained.");
+  return capture;
+}
+
 /** Retain the verified source capture and return its owner and notification date facts. */
 export async function retainSourceCapture(
   db: Database,
@@ -583,30 +654,15 @@ export async function retainSourceCapture(
         );
     }
   }
-  await getDb(db)
-    .insert(shipmentSourceCapture)
-    .values({
-      sourceKey,
-      checksum,
-      source,
-      originalContent,
-      emailId,
-      shopOrderId,
-      actorUserId: actor.userId,
-    })
-    .onConflictDoNothing({
-      target: [shipmentSourceCapture.sourceKey, shipmentSourceCapture.checksum],
-    });
-  const [capture] = await getDb(db)
-    .select()
-    .from(shipmentSourceCapture)
-    .where(
-      and(
-        eq(shipmentSourceCapture.sourceKey, sourceKey),
-        eq(shipmentSourceCapture.checksum, checksum),
-      ),
-    );
-  if (!capture) throw new Error("Shipment source capture was not retained.");
+  const capture = await insertOrLoadSourceCapture(db, {
+    sourceKey,
+    checksum,
+    source,
+    originalContent,
+    emailId,
+    shopOrderId,
+    actorUserId: actor.userId,
+  });
   if (capture.source.kind === "shop_order") {
     // A replay of an undated snapshot retains the day Cubby first received it.
     notificationDate = householdLocalDate(new Date(capture.source.capturedAt));
@@ -765,6 +821,7 @@ async function retainedPackageShipment(
       packageKey: shipmentSourcePackage.packageKey,
       source: shipmentSourceCapture.source,
       originalContent: shipmentSourceCapture.originalContent,
+      extractedEvidence: shipmentSourceCapture.extractedEvidence,
     })
     .from(shipmentSourcePackage)
     .innerJoin(shipment, eq(shipment.id, shipmentSourcePackage.shipmentId))

@@ -9,6 +9,7 @@ import {
   type TrackingApiProvider,
 } from "@cubby/schemas/parcel";
 import {
+  extractedCaptureEvidenceSchema,
   shipmentEventKind,
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
@@ -749,14 +750,15 @@ async function knownAmazonShipmentIds(
         packageKey: z.string(),
         source: z.json(),
         originalContent: z.json().nullable(),
+        extractedEvidence: z.json().nullable(),
       }),
     )
     .parse(
       await getDb(db).execute(
-        sql`SELECT sp."shipmentId"::text AS "shipmentId", sp."packageKey", c.source, c."originalContent"
+        sql`SELECT sp."shipmentId"::text AS "shipmentId", sp."packageKey", c.source, c."originalContent", c."extractedEvidence"
         FROM "ShipmentSourcePackage" sp
         LEFT JOIN LATERAL (
-          SELECT c.source, c."originalContent" FROM "ShipmentSourceCapture" c
+          SELECT c.source, c."originalContent", c."extractedEvidence" FROM "ShipmentSourceCapture" c
           WHERE c."sourceKey" = sp."sourceKey" ORDER BY c."createdAt" DESC LIMIT 1
         ) c ON true
         WHERE sp."shipmentId" = ANY(${uuidArrayParam(shipmentIds)})
@@ -782,12 +784,19 @@ async function knownAmazonShipmentIds(
 }
 
 /** The Amazon progress-tracker parcels a retained capture links. */
-function retainedLinks(row: { source: unknown; originalContent: unknown }) {
+function retainedLinks(row: {
+  source: unknown;
+  originalContent: unknown;
+  extractedEvidence?: unknown;
+}) {
   const source = z
     .object({ kind: z.string() })
     .catchall(z.unknown())
     .safeParse(row.source).data;
   if (!source) return [];
+  const extractedEvidence =
+    extractedCaptureEvidenceSchema.nullable().safeParse(row.extractedEvidence)
+      .data ?? null;
   const original =
     z
       .object({
@@ -801,6 +810,7 @@ function retainedLinks(row: { source: unknown; originalContent: unknown }) {
       kind: source.kind,
       content: typeof source.content === "string" ? source.content : null,
     },
+    extractedEvidence,
     originalContent: original,
   }).links.flatMap(({ href }) => {
     const linked = vendorPackageLink(href);
@@ -906,11 +916,12 @@ async function linkedShipments(
         sourceKey: z.string(),
         source: z.json(),
         originalContent: z.json().nullable(),
+        extractedEvidence: z.json().nullable(),
       }),
     )
     .parse(
       await getDb(db).execute(
-        sql`SELECT c."sourceKey", c.source, c."originalContent"
+        sql`SELECT c."sourceKey", c.source, c."originalContent", c."extractedEvidence"
         FROM "ShipmentSourceCapture" c
         WHERE c."sourceKey" = ANY(${textArrayParam(sourceKeys)})
         LIMIT 200`,

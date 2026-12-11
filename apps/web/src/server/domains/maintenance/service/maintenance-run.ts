@@ -316,10 +316,12 @@ const RETENTION_ACTIONS = {
   aiUsage: "Rolling up old AI usage",
   runInputs: "Stripping old Run inputs",
   runProgress: "Compacting finished mail discovery progress",
+  runLiveProgress: "Clearing old Run live progress",
   runOperations: "Compacting ended Run operations",
   mailHandlingReceipts: "Pruning old mail handling receipts",
   emailClassificationObservations:
     "Pruning superseded classification observations",
+  shipmentSourceCaptures: "Offloading legacy shipment capture HTML to R2",
 } as const satisfies Record<MachineryRetentionPhase, string>;
 
 const retentionCursor = z.object({
@@ -329,9 +331,11 @@ const retentionCursor = z.object({
     "aiUsage",
     "runInputs",
     "runProgress",
+    "runLiveProgress",
     "runOperations",
     "mailHandlingReceipts",
     "emailClassificationObservations",
+    "shipmentSourceCaptures",
   ] satisfies MachineryRetentionPhase[]),
 }) satisfies z.ZodType<MachineryRetentionCursor>;
 
@@ -347,10 +351,12 @@ const runsStepCursor = z
     aiUsageRolledUp: z.number().int().nonnegative().default(0),
     runInputsStripped: z.number().int().nonnegative().default(0),
     runProgressCompacted: z.number().int().nonnegative().default(0),
+    runLiveProgressCleared: z.number().int().nonnegative().default(0),
     answerRawCleared: z.number().int().nonnegative().default(0),
     runOperationsCompacted: z.number().int().nonnegative().default(0),
     mailHandlingReceiptsPruned: z.number().int().nonnegative().default(0),
     classificationObservationsPruned: z.number().int().nonnegative().default(0),
+    shipmentCapturesOffloaded: z.number().int().nonnegative().default(0),
     gateRetries: z.number().int().nonnegative().default(0),
   })
   .nullable();
@@ -363,9 +369,11 @@ const RETENTION_COUNT_KEYS = [
   "aiUsageRolledUp",
   "runInputsStripped",
   "runProgressCompacted",
+  "runLiveProgressCleared",
   "runOperationsCompacted",
   "mailHandlingReceiptsPruned",
   "classificationObservationsPruned",
+  "shipmentCapturesOffloaded",
 ] as const satisfies readonly (keyof RunsStepState)[];
 
 function runsStepMeta(state: RunsStepState) {
@@ -377,10 +385,12 @@ function runsStepMeta(state: RunsStepState) {
     aiUsageRolledUp: state.aiUsageRolledUp,
     runInputsStripped: state.runInputsStripped,
     runProgressCompacted: state.runProgressCompacted,
+    runLiveProgressCleared: state.runLiveProgressCleared,
     answerRawCleared: state.answerRawCleared,
     runOperationsCompacted: state.runOperationsCompacted,
     mailHandlingReceiptsPruned: state.mailHandlingReceiptsPruned,
     classificationObservationsPruned: state.classificationObservationsPruned,
+    shipmentCapturesOffloaded: state.shipmentCapturesOffloaded,
   });
 }
 
@@ -526,10 +536,12 @@ function runsStep(): StepDriver {
         aiUsageRolledUp: 0,
         runInputsStripped: 0,
         runProgressCompacted: 0,
+        runLiveProgressCleared: 0,
         answerRawCleared: 0,
         runOperationsCompacted: 0,
         mailHandlingReceiptsPruned: 0,
         classificationObservationsPruned: 0,
+        shipmentCapturesOffloaded: 0,
         gateRetries: 0,
       };
       if (state.phase === "expire" || state.phase === "reconcile") {
