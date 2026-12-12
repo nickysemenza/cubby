@@ -4,7 +4,7 @@ import type {
 } from "@cubby/schemas/entity-report";
 
 import type { Database } from "~/server/db";
-import { ENTITY_REPORT_BINDINGS } from "~/server/generated/entity-kernel-bindings.gen";
+import { ENTITY_REPORT_BINDINGS } from "~/server/entity-kernel/plugins";
 
 /** Collection builders own their supported scope and filter validation. */
 export async function buildCollectionReport(

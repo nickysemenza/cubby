@@ -1,0 +1,478 @@
+import type { Entity } from "@cubby/schemas/entity";
+import { sql } from "drizzle-orm";
+
+import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
+
+import {
+  defineEntityServerPlugin,
+  type EntityReadBindingEntry,
+  type EntityReportBindingRecord,
+  type EntityServerPlugin,
+  type EntityServerPluginLoader,
+  type LoadedKernelBinding,
+} from "./plugin-types";
+
+type PluginLoaderMap = {
+  readonly [E in EntityKernelEntity]: EntityServerPluginLoader<E>;
+};
+
+const pluginFromBinding = <const E extends EntityKernelEntity>(
+  entity: E,
+  binding: LoadedKernelBinding,
+): EntityServerPlugin<E> =>
+  defineEntityServerPlugin({
+    entity,
+    binding,
+    scaffold: binding.repository.scaffold,
+  });
+
+/**
+ * Sanctioned lazy server plugin registry for all kernel entities.
+ *
+ * Every domain module is loaded behind `() => import(...)` so importing this
+ * module pulls zero domain repositories and zero Drizzle schemas into the
+ * Cloudflare Worker entry, browser-dispatch, or first-request closures.
+ */
+const ENTITY_SERVER_PLUGIN_LOADERS = {
+  product: {
+    titleSql: '"Product"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "product",
+        (await import("~/server/domains/product/repo/repository"))
+          .productRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/product/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  recipe: {
+    titleSql: '"Recipe"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "recipe",
+        (await import("~/server/domains/recipe/repo/repository"))
+          .recipeRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/recipe/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  ingredient: {
+    titleSql: '"Ingredient"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "ingredient",
+        (await import("~/server/domains/ingredient/repo/repository"))
+          .ingredientRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/ingredient/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  cookbook: {
+    titleSql: '"Cookbook"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "cookbook",
+        (await import("~/server/domains/cookbook/repo/cookbook.repository"))
+          .cookbookRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/cookbook/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  location: {
+    titleSql: '"Location"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "location",
+        (await import("~/server/domains/location/repo/repository"))
+          .locationRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/location/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  inventory: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "inventory",
+        (await import("~/server/domains/inventory/repo/repository"))
+          .inventoryRepository,
+      ),
+  },
+  meal: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "meal",
+        (await import("~/server/domains/meal/repo/repository")).mealRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/meal/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  ledgerParty: {
+    titleSql: '"LedgerParty"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "ledgerParty",
+        (
+          await import("~/server/domains/ledger-party/repo/ledger-party.repository")
+        ).ledgerPartyRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/ledger-party/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  ledgerTransfer: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "ledgerTransfer",
+        (await import("~/server/domains/ledger-transfer/repo/ledger-transfer"))
+          .ledgerTransferRepository,
+      ),
+  },
+  project: {
+    titleSql: '"Project"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "project",
+        (await import("~/server/domains/project/repo/repository"))
+          .projectRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/project/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  task: {
+    titleSql: '"Task"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "task",
+        (await import("~/server/domains/task/repo/repository")).taskRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/task/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  vendor: {
+    titleSql: '"Vendor"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "vendor",
+        (await import("~/server/domains/vendor/repo/vendor.repository"))
+          .vendorRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/vendor/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  purchase: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "purchase",
+        (await import("~/server/domains/purchase/repo/purchase.repository"))
+          .purchaseRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/purchase/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  financialAccount: {
+    titleSql: '"FinancialAccount"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "financialAccount",
+        (
+          await import("~/server/domains/financial-account/repo/financial-account")
+        ).financialAccountRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/financial-account/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  financialTransaction: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "financialTransaction",
+        (
+          await import("~/server/domains/financial-transaction/repo/financial-transaction")
+        ).financialTransactionRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/financial-transaction/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  expense: {
+    titleSql: '"Expense"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "expense",
+        (await import("~/server/domains/expense/repo/repository"))
+          .expenseRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/expense/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  image: {
+    titleSql: '"Image"."filename"::text',
+    load: async () =>
+      pluginFromBinding(
+        "image",
+        (await import("~/server/domains/image/repo/image.repository"))
+          .imageRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/image/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  planting: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "planting",
+        (await import("~/server/domains/garden/repo/repository"))
+          .plantingRepository,
+      ),
+  },
+  gardenEntry: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "gardenEntry",
+        (await import("~/server/domains/garden/repo/repository"))
+          .gardenEntryRepository,
+      ),
+  },
+  vendorAccount: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "vendorAccount",
+        (await import("~/server/domains/vendor-account/repo/vendor-account"))
+          .vendorAccountRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/vendor-account/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  productCategory: {
+    titleSql: '"ProductCategory"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "productCategory",
+        (
+          await import("~/server/domains/product-category/repo/product-category")
+        ).productCategoryRepository,
+      ),
+  },
+  run: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "run",
+        (await import("~/server/domains/run/repo/run")).runRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/run/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  device: {
+    titleSql: '"Device"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "device",
+        (await import("~/server/domains/device/repo/device")).deviceRepository,
+      ),
+  },
+  deviceInstall: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "deviceInstall",
+        (await import("~/server/domains/device/repo/device-install"))
+          .deviceInstallRepository,
+      ),
+  },
+  plant: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "plant",
+        (await import("~/server/domains/plant/repo/plant.repository"))
+          .plantRepository,
+      ),
+  },
+  spendingCategory: {
+    titleSql: '"SpendingCategory"."name"::text',
+    load: async () =>
+      pluginFromBinding(
+        "spendingCategory",
+        (
+          await import("~/server/domains/spending-category/repo/spending-category")
+        ).spendingCategoryRepository,
+      ),
+  },
+  email: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "email",
+        (await import("~/server/domains/email/repo/email")).emailRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/email/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  imageJob: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "imageJob",
+        (await import("~/server/domains/image-job/repo")).imageJobRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/image-job/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  sourceTransactionRecord: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "sourceTransactionRecord",
+        (
+          await import("~/server/domains/transaction-import/repo/source-transaction-record")
+        ).sourceTransactionRecordRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/transaction-import/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  transactionImport: {
+    titleSql: '"TransactionImport"."label"::text',
+    load: async () =>
+      pluginFromBinding(
+        "transactionImport",
+        (
+          await import("~/server/domains/transaction-import/repo/entity-repositories")
+        ).transactionImportRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/transaction-import/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  shipment: {
+    titleSql: null,
+    load: async () =>
+      pluginFromBinding(
+        "shipment",
+        (await import("~/server/domains/shipment/repo/entity-repository"))
+          .shipmentRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/shipment/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+  shopOrder: {
+    titleSql: '"ShopOrder"."displayName"::text',
+    load: async () =>
+      pluginFromBinding(
+        "shopOrder",
+        (await import("~/server/domains/shop/repo/shop-order-read"))
+          .shopOrderRepository,
+      ),
+    reports: () =>
+      import("~/server/domains/shop/repo/report-bindings").then(
+        (m) => m.reportBindings,
+      ),
+  },
+} as const satisfies PluginLoaderMap;
+
+const loadedPlugins = new Map<string, Promise<EntityServerPlugin>>();
+
+/** Lazily load and memoize one entity's server plugin. */
+function loadEntityServerPlugin<E extends EntityKernelEntity>(
+  entity: E,
+): Promise<EntityServerPlugin<E>> {
+  let pending = loadedPlugins.get(entity);
+  if (!pending) {
+    pending = ENTITY_SERVER_PLUGIN_LOADERS[entity].load().catch((error) => {
+      loadedPlugins.delete(entity);
+      throw error;
+    });
+    loadedPlugins.set(entity, pending);
+  }
+  // SAFETY: `entity` indexes its exact entry in `ENTITY_SERVER_PLUGIN_LOADERS`.
+  return pending as Promise<EntityServerPlugin<E>>;
+}
+
+// SAFETY: `ENTITY_SERVER_PLUGIN_LOADERS` satisfies `PluginLoaderMap` whose keys are `EntityKernelEntity`.
+const PLUGIN_ENTITIES = Object.keys(
+  ENTITY_SERVER_PLUGIN_LOADERS,
+) as EntityKernelEntity[];
+
+const readBindingEntries = new Map<string, EntityReadBindingEntry>(
+  PLUGIN_ENTITIES.map((entity) => {
+    const loader = ENTITY_SERVER_PLUGIN_LOADERS[entity];
+    const loadPlugin = () => loadEntityServerPlugin(entity);
+    return [
+      entity,
+      {
+        load: () => loadPlugin().then(({ binding }) => binding),
+        title:
+          loader.titleSql === null
+            ? async () => (await loadPlugin()).scaffold.title()
+            : () => sql.raw(loader.titleSql),
+        fieldReads: async (db, codes, keys) =>
+          (await loadPlugin()).scaffold.fieldReads(db, codes, keys),
+      } satisfies EntityReadBindingEntry,
+    ];
+  }),
+);
+
+/** Lazy per-entity repository read binding lookup backed by `ENTITY_SERVER_PLUGIN_LOADERS`. */
+export function repositoryReadBinding(entity: Entity): EntityReadBindingEntry {
+  const binding = readBindingEntries.get(entity);
+  if (!binding) throw new Error(`No repository read binding for ${entity}`);
+  return binding;
+}
+
+/** Lazy per-entity report binding loaders backed by `ENTITY_SERVER_PLUGIN_LOADERS`. */
+export const ENTITY_REPORT_BINDINGS: Readonly<
+  Partial<Record<EntityKernelEntity, () => Promise<EntityReportBindingRecord>>>
+> = Object.fromEntries(
+  Object.entries(ENTITY_SERVER_PLUGIN_LOADERS).flatMap(([entity, loader]) =>
+    "reports" in loader && loader.reports
+      ? [[entity, loader.reports] as const]
+      : [],
+  ),
+);
