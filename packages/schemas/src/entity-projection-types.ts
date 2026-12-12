@@ -73,7 +73,10 @@ export type GeneratedEntityFieldProvenance<E extends string = Entity> = {
   }[];
 };
 
-export type GeneratedEntityFieldModel<E extends string = Entity> = {
+export type GeneratedEntityFieldModel<
+  E extends string = Entity,
+  AuditKey extends string = string,
+> = {
   fields: readonly {
     key: DeclaredField["key"];
     kind: DeclaredField["kind"];
@@ -87,7 +90,11 @@ export type GeneratedEntityFieldModel<E extends string = Entity> = {
     /** Path inside the stored result; absent for a whole-value snapshot. */
     storedPath: readonly string[] | null;
     storedProjection?: true;
-    reference: DeclaredField["reference"];
+    reference:
+      | (Omit<NonNullable<DeclaredField["reference"]>, "entity"> & {
+          readonly entity: E;
+        })
+      | null;
     explanation: DeclaredField["explanation"];
     resolution: {
       reset: Readonly<Record<string, GeneratedEntityFieldResolutionValue>>;
@@ -127,7 +134,7 @@ export type GeneratedEntityFieldModel<E extends string = Entity> = {
 
   bulk: readonly string[];
 
-  audit: readonly string[];
+  audit: readonly AuditKey[];
 
   output: readonly string[];
 

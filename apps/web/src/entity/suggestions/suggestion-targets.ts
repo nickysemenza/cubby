@@ -65,8 +65,7 @@ export function suggestTargetsFor(
       reference: field.reference,
       basis: suggest.basis,
       mode: suggest.mode,
-      financeReview:
-        "financeReview" in suggest ? suggest.financeReview.context : null,
+      financeReview: suggest.financeReview?.context ?? null,
     });
     for (const basisKey of suggest.basis) basisKeys.add(basisKey);
     // A prune target judges its own current entries, so it is an implicit

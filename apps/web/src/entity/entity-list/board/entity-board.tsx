@@ -318,7 +318,7 @@ export function EntityBoard({
       {query.error && (
         <ErrorDisplay
           error={query.error}
-          title={metadata.summary.plural}
+          title={metadata.summary.plural ?? undefined}
           onRetry={() => void query.refetch()}
         />
       )}
@@ -367,13 +367,13 @@ export function EntityBoard({
                     filters={queryInput.filters}
                     groupBy={choice.key}
                     filterField={field}
-                    filterColumn={choice.filter.columnId}
+                    filterColumn={choice.filter?.columnId ?? choice.key}
                     groups={groups}
                     move={move}
                     moveToGroup={moveToGroup}
                     pending={pending}
                     canMove={canMove}
-                    acceptsNoValue={choice.filter.noValue}
+                    acceptsNoValue={choice.filter?.noValue ?? false}
                   />
                 ))}
             </div>

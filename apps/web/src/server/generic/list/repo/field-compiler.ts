@@ -12,6 +12,7 @@ import { inheritanceSource } from "@cubby/schemas/entity-definitions/definition-
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   type GeneratedDerivedPredicateKey,
+  type GeneratedDerivedPredicateKind,
   type GeneratedDerivedValueKey,
   type GeneratedRepositoryRowSetKey,
   type GeneratedGroupChoice,
@@ -67,7 +68,6 @@ import { isSortOnlySql } from "~/server/lib/sort-only-sql";
 export const listFilterValues = z.record(z.string(), z.unknown());
 export type ListFilterValues = z.output<typeof listFilterValues>;
 
-type ListFields = typeof generatedEntityListFields;
 type DerivedField = GeneratedListField;
 type ViaField = Extract<DerivedField, { shape: "via" }>;
 type PredicateKind = Extract<DerivedField, { shape: "predicate" }>["predicate"];
@@ -372,10 +372,7 @@ type DerivedPredicateSql<V> =
   | PreparedPredicate<V>;
 
 type PredicateValueOf<E extends Entity, K extends string> =
-  ListFields[E]["derived"] extends Record<
-    K,
-    { shape: "predicate"; predicate: infer Kind extends PredicateKind }
-  >
+  GeneratedDerivedPredicateKind<E, K> extends infer Kind extends PredicateKind
     ? PredicateValues[Kind]
     : never;
 
@@ -1186,7 +1183,7 @@ function projectedRecordGroupSql({
       ? sql`${leaf}.${sql.identifier(column)}`
       : sql`(SELECT a.${sql.identifier(column)} FROM ${sql.identifier(targetTable)} a WHERE a."id" = ${id})`;
   const select = (expression: SQL) => sql`(SELECT ${expression}
-          FROM ${sql.identifier(target.dbTable)} ${leaf}
+          FROM ${sql.identifier(targetTable)} ${leaf}
           WHERE ${leaf}."id" = ${reference}
           ${target.softDelete ? sql`AND ${notDeleted("list_projected_record")}` : sql``})`;
   return {

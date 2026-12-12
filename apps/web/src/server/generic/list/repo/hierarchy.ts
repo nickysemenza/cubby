@@ -1,5 +1,8 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
+import {
+  generatedEntityListFields,
+  type GeneratedHierarchyEntity,
+} from "@cubby/schemas/entity-list-fields";
 import {
   entityManifest,
   type ShortcodeEntity,
@@ -8,11 +11,11 @@ import type { EntityId } from "@cubby/schemas/identifiers";
 import { isNull } from "drizzle-orm";
 import { type SQL, sql } from "drizzle-orm";
 
-type ListFields = typeof generatedEntityListFields;
 /** Entities declaring `model.hierarchy`. */
-export type HierarchyEntity = {
-  [E in ShortcodeEntity]: ListFields[E]["hierarchy"] extends null ? never : E;
-}[ShortcodeEntity];
+export type HierarchyEntity = Extract<
+  ShortcodeEntity,
+  GeneratedHierarchyEntity
+>;
 
 const hierarchyOf = (entity: Entity) => {
   const hierarchy = generatedEntityListFields[entity].hierarchy;

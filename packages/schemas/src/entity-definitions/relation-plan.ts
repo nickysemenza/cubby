@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { entitySchema } from "../entity-core";
 
 /** Static relation semantics resolved once against the complete entity graph. */
 export const relationSectionPlanSchema = z.object({
-  target: z.string(),
+  target: entitySchema,
   descriptorId: z.string(),
   filterKey: z.string(),
   urlKey: z.string(),

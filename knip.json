@@ -133,6 +133,7 @@
       "exports",
       "types"
     ],
+    "packages/schemas/src/generated/entity-metadata.*.gen.ts": ["exports"],
     "packages/shared/src/shortcode-named.ts": ["exports", "types"]
   },
   // System tools, never npm dependencies: the Apple test-service runtime, the

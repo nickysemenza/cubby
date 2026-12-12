@@ -1,4 +1,9 @@
-import { compactFilterDescriptor } from "@cubby/schemas/metadata-hydration";
+import {
+  compactBrowserFilterDescriptor,
+  compactFieldModel,
+  compactFilterDescriptor,
+  compactListPresentation,
+} from "@cubby/schemas/metadata-hydration";
 import { z } from "zod";
 import { compileRelatedViews } from "./related-views.ts";
 
@@ -6,7 +11,7 @@ import { entitySchema } from "@cubby/schemas/entity-core";
 import { createConnectionCatalog } from "@cubby/schemas/connected-view-definitions";
 import { entityRelationshipSchema } from "@cubby/schemas/entity-integrity";
 
-import { tsModule, tsReference } from "../../artifacts.ts";
+import { tsJsonString, tsModule, tsReference } from "../../artifacts.ts";
 import { declarationModules, EntityDeclarationError } from "../declarations.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 import { browserRoutes } from "./routes.ts";
@@ -419,14 +424,252 @@ export const renderEntityMetadataArtifacts = (
       ],
     };
   };
+  const unionType = (values: readonly string[]) =>
+    values.length === 0
+      ? "never"
+      : [...new Set(values)]
+          .sort()
+          .map((value) => JSON.stringify(value))
+          .join(" | ");
+  const entityMapType = (entryType: (entity: CompiledEntity) => string) =>
+    `TypeMap<{${entities.map((entity) => `${JSON.stringify(entity.key)}:${entryType(entity)}`).join(";")}}>`;
+  const controlRendererIds = entities.flatMap((entity) =>
+    entity.fieldModel.fields.flatMap((field) =>
+      field.control?.renderer ? [field.control.renderer] : [],
+    ),
+  );
+  const hierarchyEntities = entities
+    .filter((entity) => entity.listFields.hierarchy !== null)
+    .map((entity) => entity.key);
+  const sortableEntities = entities
+    .filter((entity) => entity.fieldModel.sort !== null)
+    .map((entity) => entity.key);
+  const editableEntities = entities
+    .filter((entity) => entity.fieldModel.intents !== null)
+    .map((entity) => entity.key);
+  const pluralEntities = entities
+    .filter((entity) => entity.inspector.plural !== null)
+    .map((entity) => entity.key);
+  const listTermKeys = [
+    ...new Set(
+      entities.flatMap(({ listFields }) => Object.values(listFields.terms)),
+    ),
+  ].sort();
+
+  const projectionHydrator = {
+    descriptor: "hydrateEntityDescriptor",
+    summary: "hydrateEntitySummary",
+    fields: "hydrateEntityFieldModel",
+  } as const;
+  const projectionPayload = (
+    property: (typeof metadataProjections)[number]["property"],
+    value: unknown,
+  ) =>
+    tsJsonString(
+      property === "fields" && typeof value === "object" && value !== null
+        ? compactFieldModel(
+            // SAFETY: projection("fields") values are always plain field-model records.
+            value as Readonly<Record<string, unknown>>,
+          )
+        : value,
+    );
+
+  const listFieldsData = Object.fromEntries(
+    entities.map((entity) => {
+      // Web presentation belongs to the per-entity metadata slice;
+      // repository readers need only the compiled query vocabulary.
+      const { presentation: _presentation, ...listFields } = entity.listFields;
+      return [
+        entity.key,
+        {
+          ...listFields,
+          filterUrlKeys: [
+            ...new Set([
+              ...(resolvedPrimarySearch(entity)
+                ? [resolvedPrimarySearch(entity)!.key]
+                : []),
+              ...entity.filterUrlKeys,
+            ]),
+          ],
+        },
+      ];
+    }),
+  );
+
   return [
-    ...metadataProjections.flatMap(({ property, type, from, values }) =>
+    artifact("packages/schemas/src/generated/entity-literal-types.gen.ts", {
+      imports: [typeImport(["TypeMap"])],
+      types: [
+        {
+          name: "GeneratedControlRendererId",
+          target: `TypeMap<${unionType(controlRendererIds)}>`,
+        },
+        {
+          name: "GeneratedListRendererIdMap",
+          target: entityMapType((entity) =>
+            unionType(
+              entity.fieldModel.fields.flatMap((field) =>
+                field.display.renderer?.list
+                  ? [field.display.renderer.list]
+                  : [],
+              ),
+            ),
+          ),
+        },
+        {
+          name: "GeneratedDetailRendererIdMap",
+          target: entityMapType((entity) =>
+            unionType(
+              entity.fieldModel.fields.flatMap((field) =>
+                field.display.renderer?.detail
+                  ? [field.display.renderer.detail]
+                  : [],
+              ),
+            ),
+          ),
+        },
+        {
+          name: "GeneratedDetailSlotIdMap",
+          target: entityMapType((entity) =>
+            unionType(
+              entity.inspector.detail.sections.flatMap((section) =>
+                section.kind === "slot" ? [section.id] : [],
+              ),
+            ),
+          ),
+        },
+        {
+          name: "GeneratedListSlotIdMap",
+          target: entityMapType((entity) =>
+            unionType(
+              entity.inspector.list.views.flatMap((view) =>
+                typeof view === "object" && view.kind === "slot"
+                  ? [view.id]
+                  : [],
+              ),
+            ),
+          ),
+        },
+        {
+          name: "GeneratedDerivedValueKeyMap",
+          target: entityMapType((entity) =>
+            unionType(
+              Object.entries(entity.listFields.derived).flatMap(
+                ([key, field]) =>
+                  field.shape === "value" &&
+                  !("rollup" in field && field.rollup) &&
+                  !("fromResult" in field && field.fromResult) &&
+                  !("phase" in field && field.phase) &&
+                  !("inheritance" in field && field.inheritance)
+                    ? [key]
+                    : [],
+              ),
+            ),
+          ),
+        },
+        {
+          name: "GeneratedRepositoryRowSetKeyMap",
+          target: entityMapType((entity) =>
+            unionType(
+              Object.entries(entity.listFields.rows).flatMap(([key, rowSet]) =>
+                rowSet.storage.kind === "repository" ? [key] : [],
+              ),
+            ),
+          ),
+        },
+        {
+          name: "GeneratedListScopeTargetMap",
+          target: entityMapType(
+            (entity) =>
+              `{${Object.entries(entity.listFields.scopes)
+                .map(
+                  ([scopeKey, scope]) =>
+                    `${JSON.stringify(scopeKey)}:${JSON.stringify(scope.filters)}`,
+                )
+                .join(";")}}`,
+          ),
+        },
+        {
+          name: "GeneratedDerivedPredicateKindMap",
+          target: entityMapType(
+            (entity) =>
+              `{${Object.entries(entity.listFields.derived)
+                .flatMap(([key, field]) =>
+                  field.shape === "predicate"
+                    ? [
+                        `${JSON.stringify(key)}:${JSON.stringify(field.predicate)}`,
+                      ]
+                    : [],
+                )
+                .join(";")}}`,
+          ),
+        },
+        {
+          name: "GeneratedHierarchyEntity",
+          target: `TypeMap<${unionType(hierarchyEntities)}>`,
+        },
+        {
+          name: "GeneratedChainRungKeyMap",
+          target: entityMapType(
+            (entity) =>
+              `{${Object.entries(entity.listFields.chains)
+                .map(
+                  ([fieldKey, chain]) =>
+                    `${JSON.stringify(fieldKey)}:${unionType(chain.rungs.map((rung) => rung.key))}`,
+                )
+                .join(";")}}`,
+          ),
+        },
+        {
+          name: "GeneratedAuditFieldMap",
+          target: entityMapType((entity) => unionType(entity.fieldModel.audit)),
+        },
+        {
+          name: "GeneratedSortableEntity",
+          target: `TypeMap<${unionType(sortableEntities)}>`,
+        },
+        {
+          name: "GeneratedEditableEntity",
+          target: `TypeMap<${unionType(editableEntities)}>`,
+        },
+        {
+          name: "GeneratedPluralEntity",
+          target: `TypeMap<${unionType(pluralEntities)}>`,
+        },
+        {
+          name: "GeneratedListTermKey",
+          target: `TypeMap<${unionType(listTermKeys)}>`,
+        },
+      ],
+    }),
+    ...metadataProjections.flatMap(({ property, values }) =>
       entities.map(({ key }) =>
         artifact(
           `packages/schemas/src/generated/entity-metadata-${property}.${key}.gen.ts`,
           {
-            imports: [{ from, names: [type], typeOnly: true }],
-            consts: [{ name: property, value: values[key], satisfies: type }],
+            imports: [
+              {
+                from: "../metadata-hydration",
+                names: [projectionHydrator[property]],
+              },
+            ],
+            consts: [
+              {
+                name: "payload",
+                value: projectionPayload(property, values[key]),
+                exported: false,
+              },
+            ],
+            bindings: [
+              {
+                name: property,
+                factory: projectionHydrator[property],
+                ...(property === "fields"
+                  ? { typeArgs: [JSON.stringify(key)] }
+                  : {}),
+                args: [tsReference("payload")],
+              },
+            ],
           },
         ),
       ),
@@ -436,7 +679,10 @@ export const renderEntityMetadataArtifacts = (
         `packages/schemas/src/generated/entity-metadata.${entity.key}.gen.ts`,
         {
           imports: [
-            typeImport(["EntityMetadataSlice"]),
+            {
+              from: "../metadata-hydration",
+              names: ["hydrateEntityMetadataSlice"],
+            },
             ...metadataProjections.map(({ property }) => ({
               from: projectionPath(property, entity.key),
               names: [property],
@@ -444,13 +690,10 @@ export const renderEntityMetadataArtifacts = (
           ],
           consts: [
             {
-              name: "metadata",
-              value: {
+              name: "payload",
+              value: tsJsonString({
                 entity: entity.key,
                 dependencies: metadataDependencies[entity.key],
-                descriptor: tsReference("descriptor"),
-                summary: tsReference("summary"),
-                fields: tsReference("fields"),
                 envelopeFields: governedFields(entity).map(
                   ({ readKey, key }) => readKey ?? key,
                 ),
@@ -461,7 +704,9 @@ export const renderEntityMetadataArtifacts = (
                   views: connectionCatalog.views(entity.key),
                   context: connectionCatalog.views(entity.key, "context"),
                 },
-                filterDescriptors: browserFilterDescriptors(entity),
+                filterDescriptors: browserFilterDescriptors(entity).map(
+                  (descriptor) => compactBrowserFilterDescriptor(descriptor),
+                ),
                 createDefaults: Object.fromEntries(
                   entity.fieldModel.fields.flatMap((field) =>
                     field.validation.create instanceof z.ZodDefault
@@ -478,7 +723,9 @@ export const renderEntityMetadataArtifacts = (
                 ),
                 structuredSchemas: structuredSchemasForEntity(entity, entities),
                 listFields: {
-                  presentation: entity.listFields.presentation,
+                  presentation: compactListPresentation(
+                    entity.listFields.presentation,
+                  ),
                   grouping: entity.listFields.grouping,
                   hierarchy: entity.listFields.hierarchy,
                   subtree: entity.listFields.subtree,
@@ -486,8 +733,21 @@ export const renderEntityMetadataArtifacts = (
                 },
                 sort: entity.fieldModel.sort,
                 editIntents: entity.fieldModel.intents,
-              },
-              satisfies: "EntityMetadataSlice",
+              }),
+              exported: false,
+            },
+          ],
+          bindings: [
+            {
+              name: "metadata",
+              factory: "hydrateEntityMetadataSlice",
+              typeArgs: [JSON.stringify(entity.key)],
+              args: [
+                tsReference("payload"),
+                tsReference("descriptor"),
+                tsReference("summary"),
+                tsReference("fields"),
+              ],
             },
           ],
         },
@@ -618,25 +878,25 @@ export const renderEntityMetadataArtifacts = (
     artifact("apps/web/src/entity/generated/entity-metadata-types.gen.ts", {
       imports: [
         {
-          from: "@cubby/schemas/entity-metadata-types",
-          names: ["TypeMap"],
+          from: "@cubby/schemas/entity",
+          names: ["Entity"],
           typeOnly: true,
         },
-        ...entities.map(({ key }, index) => ({
-          from: `@cubby/schemas/compiler/generated/entity-metadata/${key}`,
-          names: [`metadata as metadata${index}`],
+        {
+          from: "@cubby/schemas/entity-metadata-types",
+          names: ["EntityMetadataSlice", "TypeMap"],
           typeOnly: true,
-        })),
+        },
       ],
       types: [
         {
           name: "EntityMetadataByEntity",
-          target: `TypeMap<{${entities.map(({ key }, index) => `${JSON.stringify(key)}:typeof metadata${index}`).join(";")}}>`,
+          target: "TypeMap<{ [E in Entity]: EntityMetadataSlice<E> }>",
         },
       ],
       exports: [
         {
-          from: "../model/metadata-types",
+          from: "@cubby/schemas/entity-metadata-types",
           names: ["EntityMetadataSlice"],
           typeOnly: true,
         },
@@ -671,9 +931,15 @@ export const renderEntityMetadataArtifacts = (
       ],
     }),
     artifact("packages/schemas/src/generated/entity-field-model.gen.ts", {
-      ...projection("fields"),
+      imports: [
+        ...projection("fields").imports,
+        typeImport(["GeneratedEntityFieldModelMap"]),
+      ],
       consts: [
-        ...projection("fields").consts,
+        ...projection("fields").consts.map((entry) => ({
+          ...entry,
+          type: "GeneratedEntityFieldModelMap",
+        })),
         { name: "suggestFieldKeys", value: suggestFieldKeys },
       ],
       exports: [
@@ -733,155 +999,171 @@ export const renderEntityMetadataArtifacts = (
       ],
     }),
     artifact("packages/schemas/src/generated/entity-stored-derived.gen.ts", {
+      imports: [
+        {
+          from: "../metadata-hydration",
+          names: ["hydrateStoredDerived"],
+        },
+      ],
       consts: [
         {
+          name: "storedDerivedPayload",
+          exported: false,
+          value: tsJsonString(
+            entities.flatMap((entity) => [
+              ...Object.entries(entity.fieldModel.derived).flatMap(
+                ([key, entry]) =>
+                  "stored" in entry && entry.stored
+                    ? [
+                        {
+                          entity: entity.key,
+                          key,
+                          table: entity.descriptor.dbTable ?? null,
+                          type: "type" in entry ? entry.type : "number",
+                          publishes: "derivedValue",
+                          stored: entry.stored,
+                        },
+                      ]
+                    : [],
+              ),
+              ...Object.entries(entity.fieldModel.stored).map(
+                ([key, { resultSchema: _resultSchema, ...stored }]) => ({
+                  entity: entity.key,
+                  key,
+                  table: entity.descriptor.dbTable ?? null,
+                  type: "text",
+                  // Non-list values may publish to the cache without a list column.
+                  publishes: stored.publishes,
+                  stored,
+                }),
+              ),
+              // Search documents (ADR 0021): the record's own row, its
+              // attachments and attached images, plus declared related rows.
+              ...(entity.descriptor.searchable === true &&
+              typeof entity.descriptor.dbTable === "string"
+                ? [
+                    {
+                      entity: entity.key,
+                      key: "searchDocument",
+                      table: entity.descriptor.dbTable,
+                      type: "text",
+                      publishes: "ownTable",
+                      stored: {
+                        compute: `search.${entity.key}`,
+                        rebuildPhase: "search",
+                        inputs: [
+                          {
+                            table: entity.descriptor.dbTable,
+                            match: { id: "id" },
+                            // Publication bookkeeping cannot change searchable content.
+                            except: Object.values(
+                              entity.fieldModel.stored,
+                            ).flatMap((stored) =>
+                              stored.recordSource
+                                ? [
+                                    stored.recordSource.computedAt,
+                                    ...(stored.recordSource.freshAt
+                                      ? [stored.recordSource.freshAt]
+                                      : []),
+                                  ]
+                                : [],
+                            ),
+                          },
+                          {
+                            table: "EntityAttachment",
+                            match: { entityId: "id" },
+                            where: { entityKind: entity.key },
+                          },
+                          {
+                            table: "Image",
+                            match: { id: "id" },
+                            columns: ["deletedAt", "shortcode"],
+                            path: [
+                              {
+                                table: "EntityAttachment",
+                                from: "imageId",
+                                to: "entityId",
+                                where: { entityKind: entity.key },
+                              },
+                            ],
+                          },
+                          ...entity.searchInputs,
+                        ],
+                      },
+                    },
+                  ]
+                : []),
+              // Stored quality (ADR 0021): the record's own row, its waivers and
+              // its attachments, plus the declared reads of its evaluator.
+              ...(entity.dataQuality && entity.descriptor.dbTable
+                ? [
+                    {
+                      entity: entity.key,
+                      key: "dataQuality",
+                      table: entity.descriptor.dbTable,
+                      type: "number",
+                      publishes: "ownTable",
+                      stored: {
+                        compute: `quality.${entity.key}`,
+                        rebuildPhase: "quality",
+                        snapshotSource: {
+                          table: "QualitySnapshot",
+                          value: {
+                            rulesVersion: "rulesVersion",
+                            checks: "checks",
+                          },
+                          computedAt: "computedAt",
+                        },
+                        inputs: [
+                          {
+                            table: entity.descriptor.dbTable,
+                            match: { id: "id" },
+                          },
+                          {
+                            table: "DataException",
+                            match: { entityId: "id" },
+                            where: { entityKind: entity.key },
+                          },
+                          {
+                            table: "EntityAttachment",
+                            match: { entityId: "id" },
+                            where: { entityKind: entity.key },
+                          },
+                          // An attached image's integrity changes the
+                          // displayable-image checks of every record it is on.
+                          {
+                            table: "Image",
+                            match: { id: "id" },
+                            columns: [
+                              "renderStatus",
+                              "storageStatus",
+                              "detectedContentType",
+                              "deletedAt",
+                            ],
+                            path: [
+                              {
+                                table: "EntityAttachment",
+                                from: "imageId",
+                                to: "entityId",
+                                where: { entityKind: entity.key },
+                              },
+                            ],
+                          },
+                          ...entity.dataQuality.inputs,
+                        ],
+                      },
+                    },
+                  ]
+                : []),
+            ]),
+          ),
+        },
+      ],
+      bindings: [
+        {
           name: "generatedStoredDerived",
-          value: entities.flatMap((entity) => [
-            ...Object.entries(entity.fieldModel.derived).flatMap(
-              ([key, entry]) =>
-                "stored" in entry && entry.stored
-                  ? [
-                      {
-                        entity: entity.key,
-                        key,
-                        table: entity.descriptor.dbTable ?? null,
-                        type: "type" in entry ? entry.type : "number",
-                        publishes: "derivedValue",
-                        stored: entry.stored,
-                      },
-                    ]
-                  : [],
-            ),
-            ...Object.entries(entity.fieldModel.stored).map(
-              ([key, { resultSchema: _resultSchema, ...stored }]) => ({
-                entity: entity.key,
-                key,
-                table: entity.descriptor.dbTable ?? null,
-                type: "text",
-                // Non-list values may publish to the cache without a list column.
-                publishes: stored.publishes,
-                stored,
-              }),
-            ),
-            // Search documents (ADR 0021): the record's own row, its
-            // attachments and attached images, plus declared related rows.
-            ...(entity.descriptor.searchable === true &&
-            typeof entity.descriptor.dbTable === "string"
-              ? [
-                  {
-                    entity: entity.key,
-                    key: "searchDocument",
-                    table: entity.descriptor.dbTable,
-                    type: "text",
-                    publishes: "ownTable",
-                    stored: {
-                      compute: `search.${entity.key}`,
-                      rebuildPhase: "search",
-                      inputs: [
-                        {
-                          table: entity.descriptor.dbTable,
-                          match: { id: "id" },
-                          // Publication bookkeeping cannot change searchable content.
-                          except: Object.values(
-                            entity.fieldModel.stored,
-                          ).flatMap((stored) =>
-                            stored.recordSource
-                              ? [
-                                  stored.recordSource.computedAt,
-                                  ...(stored.recordSource.freshAt
-                                    ? [stored.recordSource.freshAt]
-                                    : []),
-                                ]
-                              : [],
-                          ),
-                        },
-                        {
-                          table: "EntityAttachment",
-                          match: { entityId: "id" },
-                          where: { entityKind: entity.key },
-                        },
-                        {
-                          table: "Image",
-                          match: { id: "id" },
-                          columns: ["deletedAt", "shortcode"],
-                          path: [
-                            {
-                              table: "EntityAttachment",
-                              from: "imageId",
-                              to: "entityId",
-                              where: { entityKind: entity.key },
-                            },
-                          ],
-                        },
-                        ...entity.searchInputs,
-                      ],
-                    },
-                  },
-                ]
-              : []),
-            // Stored quality (ADR 0021): the record's own row, its waivers and
-            // its attachments, plus the declared reads of its evaluator.
-            ...(entity.dataQuality && entity.descriptor.dbTable
-              ? [
-                  {
-                    entity: entity.key,
-                    key: "dataQuality",
-                    table: entity.descriptor.dbTable,
-                    type: "number",
-                    publishes: "ownTable",
-                    stored: {
-                      compute: `quality.${entity.key}`,
-                      rebuildPhase: "quality",
-                      snapshotSource: {
-                        table: "QualitySnapshot",
-                        value: {
-                          rulesVersion: "rulesVersion",
-                          checks: "checks",
-                        },
-                        computedAt: "computedAt",
-                      },
-                      inputs: [
-                        {
-                          table: entity.descriptor.dbTable,
-                          match: { id: "id" },
-                        },
-                        {
-                          table: "DataException",
-                          match: { entityId: "id" },
-                          where: { entityKind: entity.key },
-                        },
-                        {
-                          table: "EntityAttachment",
-                          match: { entityId: "id" },
-                          where: { entityKind: entity.key },
-                        },
-                        // An attached image's integrity changes the
-                        // displayable-image checks of every record it is on.
-                        {
-                          table: "Image",
-                          match: { id: "id" },
-                          columns: [
-                            "renderStatus",
-                            "storageStatus",
-                            "detectedContentType",
-                            "deletedAt",
-                          ],
-                          path: [
-                            {
-                              table: "EntityAttachment",
-                              from: "imageId",
-                              to: "entityId",
-                              where: { entityKind: entity.key },
-                            },
-                          ],
-                        },
-                        ...entity.dataQuality.inputs,
-                      ],
-                    },
-                  },
-                ]
-              : []),
-          ]),
+          factory: "hydrateStoredDerived",
+          args: [tsReference("storedDerivedPayload")],
         },
       ],
     }),
@@ -932,52 +1214,32 @@ export const renderEntityMetadataArtifacts = (
       },
     ),
     artifact("packages/schemas/src/generated/entity-list-fields.gen.ts", {
-      imports: [typeImport(["TupleMember"])],
-      consts: [
+      imports: [
         {
-          name: "generatedEntityListFields",
-          value: Object.fromEntries(
-            entities.map((entity) => {
-              // Web presentation belongs to the per-entity metadata slice;
-              // repository readers need only the compiled query vocabulary.
-              const { presentation: _presentation, ...listFields } =
-                entity.listFields;
-              return [
-                entity.key,
-                {
-                  ...listFields,
-                  filterUrlKeys: [
-                    ...new Set([
-                      ...(resolvedPrimarySearch(entity)
-                        ? [resolvedPrimarySearch(entity)!.key]
-                        : []),
-                      ...entity.filterUrlKeys,
-                    ]),
-                  ],
-                },
-              ];
-            }),
-          ),
-        },
-        {
-          name: "listTermKeys",
-          exported: false,
-          value: [
-            ...new Set(
-              entities.flatMap(({ listFields }) =>
-                Object.values(listFields.terms),
-              ),
-            ),
-          ].sort(),
+          from: "../metadata-hydration",
+          names: ["hydrateEntityListFields"],
         },
       ],
-      types: [
+      consts: [
         {
-          name: "GeneratedListTermKey",
-          target: "TupleMember<typeof listTermKeys>",
+          name: "listFieldsPayload",
+          exported: false,
+          value: tsJsonString(listFieldsData),
+        },
+      ],
+      bindings: [
+        {
+          name: "generatedEntityListFields",
+          factory: "hydrateEntityListFields",
+          args: [tsReference("listFieldsPayload")],
         },
       ],
       exports: [
+        {
+          from: "./entity-literal-types.gen",
+          typeOnly: true,
+          names: ["GeneratedListTermKey"],
+        },
         {
           from: "../entity-list-fields-types",
           typeOnly: true,
@@ -987,6 +1249,10 @@ export const renderEntityMetadataArtifacts = (
             "GeneratedListScopeKey",
             "GeneratedListScopeTarget",
             "GeneratedDerivedPredicateKey",
+            "GeneratedDerivedPredicateKind",
+            "GeneratedHierarchyEntity",
+            "GeneratedChainField",
+            "GeneratedChainRungKey",
           ],
         },
         {
@@ -1027,7 +1293,7 @@ export const renderEntityMetadataArtifacts = (
       consts: [
         {
           name: "kernelFactsPayload",
-          value: JSON.stringify(kernelFacts),
+          value: tsJsonString(kernelFacts),
           exported: false,
         },
       ],

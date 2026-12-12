@@ -84,11 +84,7 @@ export function resolveEntityEdit<E extends EditableEntity>(
     (key) =>
       definition.fields.some((field) => field.id === key) &&
       entityMetadata(queryClient, request.entity).fields?.fields.some(
-        (field) =>
-          field.key === key &&
-          "collection" in field &&
-          "primary" in field.collection &&
-          field.collection.primary,
+        (field) => field.key === key && Boolean(field.collection?.primary),
       ),
   );
   const requestedFields =
