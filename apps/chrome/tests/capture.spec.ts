@@ -3,10 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {
-  RETAILER_INTAKE_RETAILERS,
-  retailerIntakeSubmission,
-} from "@cubby/schemas/retailer-intake";
+import { RETAILER_INTAKE_RETAILERS } from "@cubby/schemas/retailer-intake";
 import {
   chromium,
   expect,
@@ -342,62 +339,6 @@ test("turning a retailer off, or disconnecting, stops collection", async () => {
   } finally {
     await harness.cleanup();
   }
-});
-
-test("the checked-in Safari preprocessing script is current", async () => {
-  const { spawnSync } = await import("node:child_process");
-  const result = spawnSync(
-    process.execPath,
-    ["--no-warnings", join(root, "scripts/build.ts"), "--check"],
-    { encoding: "utf8" },
-  );
-  expect(result.stderr).toBe("");
-  expect(result.status).toBe(0);
-});
-
-test("the Safari preprocessing script yields a valid iOS intake payload", async ({
-  page,
-}) => {
-  const orderHtml = await readFile(
-    join(fixtures, "amazon-order-details.html"),
-    "utf8",
-  );
-  await page.route("https://www.amazon.com/**", (route) =>
-    route.fulfill({ contentType: "text/html", body: orderHtml }),
-  );
-  await page.route("https://m.media-amazon.com/images/I/**", (route) =>
-    route.fulfill({ status: 404, body: "" }),
-  );
-  await page.goto(ORDER_URL);
-  await page.addScriptTag({
-    content: await readFile(
-      join(root, "build", "ios", "CubbyCaptureSharePreprocessing.js"),
-      "utf8",
-    ),
-  });
-  const result = await page.evaluate(
-    () =>
-      new Promise<{ cubbyRetailerIntake: { ok: boolean; order?: unknown } }>(
-        (resolve) => {
-          (
-            globalThis as unknown as {
-              ExtensionPreprocessingJS: {
-                run(args: { completionFunction: (value: never) => void }): void;
-              };
-            }
-          ).ExtensionPreprocessingJS.run({ completionFunction: resolve });
-        },
-      ),
-  );
-  expect(result.cubbyRetailerIntake.ok).toBe(true);
-  const submission = retailerIntakeSubmission.safeParse({
-    version: 1,
-    client: "ios_share",
-    vendorAccountId: "VACCT-AAAA",
-    order: result.cubbyRetailerIntake.order,
-  });
-  expect(submission.success).toBe(true);
-  expect(submission.data?.order.extractorVersion).toMatch(/^amazon-ios-/u);
 });
 
 test("refuses foreign prices and totals before USD capture", async ({

@@ -303,7 +303,7 @@ export const sourcesOverview = z.object({
   data: sourcesOverviewData.nullable(),
 });
 export const qualityOverview = z.object({
-  meta,
+  meta: meta.extend({ stale: z.boolean().optional() }),
   data: qualityOverviewData.nullable(),
 });
 export type SourcesOverview = z.infer<typeof sourcesOverview>;

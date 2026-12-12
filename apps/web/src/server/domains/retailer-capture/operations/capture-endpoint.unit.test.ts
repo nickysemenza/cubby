@@ -71,17 +71,6 @@ function harness(initial: GrantLookup["kind"] = "active") {
       return true;
     }),
 
-    nativeMember: vi.fn(async (request: Request) =>
-      request.headers.get("authorization") === "Bearer native-session"
-        ? {
-            member: {
-              userId: memberUser,
-              ledgerPartyId: binding.ledgerPartyId,
-            },
-            actor: buildActorContext(memberUser, "api"),
-          }
-        : null,
-    ),
     browserMember: vi.fn(async (request: Request) =>
       request.headers.get("cookie") === "session=1"
         ? {
@@ -284,37 +273,15 @@ describe("POST /api/capture/retailer with a capture key", () => {
   });
 });
 
-describe("POST /api/capture/retailer with a native session", () => {
-  const native = (body: unknown) =>
-    capture(body, { authorization: "Bearer native-session" });
-
-  it("requires the member's own account for the retailer", async () => {
+describe("POST /api/capture/retailer without a capture key", () => {
+  it("rejects a member session without an extension grant", async () => {
     const { handlers, deps } = harness();
-    const missing = await post(
+    const response = await post(
       handlers,
-      native({ ...submission, client: "ios_share" }),
+      capture(submission, { authorization: "Bearer native-session" }),
     );
-    expect(missing.status).toBe(422);
-    const foreign = await post(
-      handlers,
-      native({
-        ...submission,
-        client: "ios_share",
-        vendorAccountId: "VACCT-BBBB",
-      }),
-    );
-    expect(foreign.status).toBe(403);
-    const own = await post(
-      handlers,
-      native({
-        ...submission,
-        client: "ios_share",
-        vendorAccountId: "VACCT-AAAA",
-      }),
-    );
-    expect(own.status).toBe(200);
-    expect(deps.previewAndIngest.mock.calls[0]?.at(3)).toBeNull();
-    expect(deps.previewAndIngest.mock.calls[0]?.[1].userId).toBe(memberUser);
+    expect(response.status).toBe(401);
+    expect(deps.previewAndIngest).not.toHaveBeenCalled();
   });
 
   it("refuses an unauthenticated request", async () => {
@@ -369,7 +336,7 @@ describe("grant management", () => {
     expect(deps.revokeMemberGrant).not.toHaveBeenCalled();
   });
 
-  it("lists eligible accounts to a native bearer but never issues to one", async () => {
+  it("refuses listing and issuing grants with a native bearer", async () => {
     const { handlers, deps } = harness();
     const list = await handlers.grants.GET({
       request: new Request(`${ORIGIN}/api/capture/grants`, {
@@ -377,8 +344,7 @@ describe("grant management", () => {
       }),
       params: {},
     });
-    expect(list.status).toBe(200);
-    expect(deps.nativeMember).toHaveBeenCalledTimes(1);
+    expect(list.status).toBe(401);
     const issue = await handlers.grants.POST({
       request: new Request(`${ORIGIN}/api/capture/grants`, {
         method: "POST",

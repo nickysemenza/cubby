@@ -41,8 +41,6 @@ export type CaptureEndpointDeps = {
   lookupGrant(tokenHash: string): Promise<GrantLookup>;
   revokeGrantByToken(tokenHash: string): Promise<boolean>;
 
-  /** The member behind a native (iOS) session bearer, or null. */
-  nativeMember(request: Request): Promise<AuthenticatedMember | null>;
   /** The member behind a same-origin web session, or null. */
   browserMember(request: Request): Promise<AuthenticatedMember | null>;
   resolveMemberBinding(
@@ -59,7 +57,7 @@ export type CaptureEndpointDeps = {
     binding: CaptureBinding,
     actor: ActorContext,
     order: RetailerIntakeOrder,
-    grantId: string | null,
+    grantId: string,
   ): Promise<
     | RetailerIntakeResult
     | "grant_revoked"
@@ -107,7 +105,7 @@ function corsHeaders(request: Request): Headers {
   return headers;
 }
 
-/** No Origin (a native client), the extension, or Cubby itself. */
+/** No Origin, the extension, or Cubby itself. */
 function originAllowed(request: Request): boolean {
   const origin = request.headers.get("origin");
   return (
@@ -217,61 +215,25 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         );
       const submission = parsed.data;
 
-      let binding: CaptureBinding;
-      let actor: ActorContext;
-      let grantId: string | null = null;
-      if (presentedCaptureToken(request.headers) !== null) {
-        const grant = await grantFor(request, headers);
-        if (!grant.ok) return grant.refusal;
-        const { lookup } = grant;
-        if (lookup.kind === "missing")
-          return refuse("unauthorized", "Unknown capture key.", headers);
-        if (lookup.kind === "revoked")
-          return refuse(
-            "grant_revoked",
-            "This capture key was revoked.",
-            headers,
-          );
-        if (lookup.kind === "binding_invalid")
-          return refuse(
-            "binding_invalid",
-            "The account this key captures for is no longer yours or no longer exists.",
-            headers,
-          );
-        if (submission.vendorAccountId !== undefined)
-          return refuse(
-            "invalid_payload",
-            "A capture key already names its account; omit vendorAccountId.",
-            headers,
-          );
-        binding = lookup.binding;
-        grantId = lookup.grantId;
-        actor = deps.actorFor(binding.userId);
-      } else {
-        const native = await deps.nativeMember(request);
-        if (!native)
-          return refuse("unauthorized", "Sign in to Cubby.", headers);
-        if (!submission.vendorAccountId)
-          return refuse(
-            "invalid_payload",
-            "Name your account for this retailer (vendorAccountId).",
-            headers,
-          );
-        const resolved = await deps.resolveMemberBinding(
-          native.member,
-          submission.order.retailer,
-          submission.vendorAccountId,
+      const grant = await grantFor(request, headers);
+      if (!grant.ok) return grant.refusal;
+      const { lookup } = grant;
+      if (lookup.kind === "missing")
+        return refuse("unauthorized", "Unknown capture key.", headers);
+      if (lookup.kind === "revoked")
+        return refuse(
+          "grant_revoked",
+          "This capture key was revoked.",
+          headers,
         );
-        if (!resolved)
-          return refuse(
-            "binding_invalid",
-            "That account is not your account for this retailer.",
-            headers,
-          );
-        binding = resolved;
-        actor = native.actor;
-      }
-
+      if (lookup.kind === "binding_invalid")
+        return refuse(
+          "binding_invalid",
+          "The account this key captures for is no longer yours or no longer exists.",
+          headers,
+        );
+      const { binding, grantId } = lookup;
+      const actor = deps.actorFor(binding.userId);
       if (submission.order.retailer !== binding.retailer)
         return refuse(
           "retailer_mismatch",
@@ -346,13 +308,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   const grants: HttpRouteHandlers<Record<never, never>, "GET" | "POST"> = {
     GET: async ({ request }) => {
       const headers = new Headers({ "Cache-Control": "private, no-store" });
-      // The iOS app reads its account picker with its session bearer; issuing
-      // and revoking keys stays with same-origin web sessions below.
-      const member = (request.headers.get("authorization") ?? "").startsWith(
-        "Bearer ",
-      )
-        ? await deps.nativeMember(request)
-        : await deps.browserMember(request);
+      const member = await deps.browserMember(request);
       if (!member) return refuse("unauthorized", "Sign in to Cubby.", headers);
       return json(await deps.readSettings(member.member), 200, headers);
     },

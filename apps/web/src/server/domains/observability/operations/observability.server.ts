@@ -112,6 +112,7 @@ export const observabilityHandlers = implementOperationDomain(
         qualityOverviewData,
         () => readQualityOverview(ctx.db),
         input?.forceRefresh,
+        input?.preferSnapshot,
       ),
   },
 );

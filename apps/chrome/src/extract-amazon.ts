@@ -2,7 +2,7 @@
  * Reads allowlisted order facts from an Amazon order details page.
  *
  * This function is serialized into the page by `chrome.scripting.executeScript`
- * (and can be reused by an iOS Safari Share preprocessing script), so it must
+ * so it must
  * stay self-contained: no imports, no references outside its own body. It
  * returns only the fields of `retailerIntakeOrder`; nothing else on the page —
  * addresses, payment details, recommendations, cookies or HTML — leaves it.

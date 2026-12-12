@@ -39,8 +39,9 @@ export async function readCohorts(db: Database) {
       keys,
     };
   });
-  // Group the smaller sets once so the per-record aggregate never probes
-  // Email or DataException for each snapshot or multiplies a check by its history.
+  // Group identical effective check sets before expanding JSON. Include the
+  // research waits in the key so the same waiver can count differently on
+  // two records. Weight every aggregate, including complete records, by copies.
   const counts = await reportRows(
     db,
     shape.entityScorecard.element.omit({ completenessPct: true }),
@@ -57,28 +58,32 @@ export async function readCohorts(db: Database) {
  FROM "DataException" wait
  WHERE wait.reason = ANY(${textArrayParam([...waitingQualityReasons])})
  GROUP BY wait."entityId"),
- assessed AS (
- SELECT q.kind, count(*)::int AS published,
-   sum(f.satisfied)::int AS satisfied, sum(f.open)::int AS open,
-   sum(f.excepted)::int AS excepted, sum(f.waiting)::int AS waiting,
-   sum(f.assessed_checks)::int AS assessed_checks,
-   sum(f.research_gaps)::int AS research_gaps,
-   count(*) FILTER (WHERE f.satisfied>0 AND f.open=0 AND f.diagnostics=0)::int AS complete
+ patterns AS MATERIALIZED (
+ SELECT q.kind, w.keys AS waits, CASE WHEN mail.id IS NOT NULL
+     THEN q.checks - ${heldHistoryChecks[0]} - ${heldHistoryChecks[1]} ELSE q.checks END AS checks, count(*) AS copies
  FROM "QualitySnapshot" q
  JOIN specs s ON s.kind = q.kind AND s.version = q."rulesVersion"
  JOIN "Entity" e ON e.id = q."entityId" AND e.kind = q.kind AND ${notDeleted("e")}
  LEFT JOIN waits w ON w."entityId" = q."entityId"
  LEFT JOIN held mail ON q.kind = ${"email"} AND mail.id = q."entityId"
+ GROUP BY 1,2,3),
+ assessed AS (
+ SELECT q.kind, sum(q.copies)::int AS published,
+   sum(q.copies*f.satisfied)::int AS satisfied, sum(q.copies*f.open)::int AS open,
+   sum(q.copies*f.excepted)::int AS excepted, sum(q.copies*f.waiting)::int AS waiting,
+   sum(q.copies*f.assessed_checks)::int AS assessed_checks,
+   sum(q.copies*f.research_gaps)::int AS research_gaps,
+   sum(q.copies) FILTER (WHERE f.satisfied>0 AND f.open=0 AND f.diagnostics=0)::int AS complete
+ FROM patterns q JOIN specs s ON s.kind=q.kind
  CROSS JOIN LATERAL (
    SELECT count(*) FILTER (WHERE c.val = ${state.pass} AND c.key=ANY(s.keys)) AS satisfied,
-     count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND c.key=ANY(w.keys))) AND c.key=ANY(s.keys)) AS open,
-     count(*) FILTER (WHERE c.val = ${state.waived} AND (w.keys IS NULL OR NOT c.key=ANY(w.keys)) AND c.key=ANY(s.keys)) AS excepted,
-     count(*) FILTER (WHERE c.val = ${state.waived} AND c.key=ANY(w.keys) AND c.key=ANY(s.keys)) AS waiting,
+     count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND c.key=ANY(q.waits))) AND c.key=ANY(s.keys)) AS open,
+     count(*) FILTER (WHERE c.val = ${state.waived} AND (q.waits IS NULL OR NOT c.key=ANY(q.waits)) AND c.key=ANY(s.keys)) AS excepted,
+     count(*) FILTER (WHERE c.val = ${state.waived} AND c.key=ANY(q.waits) AND c.key=ANY(s.keys)) AS waiting,
      count(*) FILTER (WHERE c.val <> ${state.not_applicable} AND c.key=ANY(s.keys)) AS assessed_checks,
      count(*) FILTER (WHERE c.val = ${state.gap} AND NOT c.key=ANY(s.keys)) AS diagnostics,
      count(*) FILTER (WHERE c.val = ${state.gap} AND c.key=ANY(s.keys) AND c.key = ANY(${textArrayParam(researchCheckKeys)})) AS research_gaps
-   FROM jsonb_each_text(CASE WHEN mail.id IS NOT NULL
-     THEN q.checks - ${heldHistoryChecks[0]} - ${heldHistoryChecks[1]} ELSE q.checks END) AS c(key, val)
+   FROM jsonb_each_text(q.checks) AS c(key, val)
  ) f
  GROUP BY q.kind),
  work AS (SELECT n."primaryEntity" AS entity, count(*)::int AS member

@@ -75,7 +75,10 @@ export const observabilityContract = defineContract(
     }),
     qualityOverview: query({
       readPolicy: "strong",
-      input: overviewInput,
+      input: overviewInput
+        .unwrap()
+        .extend({ preferSnapshot: z.boolean().optional() })
+        .optional(),
       output: qualityOverview,
       description:
         "Quality cohorts, identity coverage, provenance and recipe evidence. Quiet hours serve the last retained snapshot.",
