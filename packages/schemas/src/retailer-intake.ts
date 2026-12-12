@@ -1,0 +1,283 @@
+import { z } from "zod";
+
+import { plainDate } from "./base-entity";
+import { vendorAccountShortcode } from "./identifier-fields";
+
+/**
+ * Member-side retailer order intake shared by the private Chrome capture
+ * extension and the iOS Share extension. Clients send only allowlisted order
+ * facts read from an order page the member is viewing: never cookies,
+ * credentials, page HTML, screenshots or unrelated browsing. The server binds
+ * every submission to a member and a VendorAccount it already verified; a
+ * client can never choose a Purchase, Project or Product resolution here.
+ */
+const RETAILER_INTAKE_VERSION = 1 as const;
+
+/** Retailers whose order pages a client may read. Each starts off per member. */
+export const retailerIntakeKey = z.enum(["amazon"]);
+export type RetailerIntakeKey = z.infer<typeof retailerIntakeKey>;
+
+type RetailerIntakeDefinition = {
+  label: string;
+  /** Exact hosts whose order pages are read; no wildcard subdomains. */
+  hosts: readonly string[];
+  /** Chrome optional host permission patterns requested on approval. */
+  originPatterns: readonly string[];
+  /** Order details paths; list pages, search and product pages never match. */
+  orderPathPatterns: readonly RegExp[];
+  orderId: RegExp;
+  /** Vendor domains that prove a Cubby Vendor is this retailer. */
+  vendorDomains: readonly string[];
+};
+
+export const RETAILER_INTAKE_RETAILERS = {
+  amazon: {
+    label: "Amazon",
+    hosts: ["www.amazon.com"],
+    originPatterns: ["https://www.amazon.com/*"],
+    orderPathPatterns: [
+      /^\/gp\/your-account\/order-details\/?$/u,
+      /^\/your-orders\/order-details\/?$/u,
+      /^\/gp\/css\/summary\/edit\.html$/u,
+    ],
+    orderId: /^\d{3}-\d{7}-\d{7}$/u,
+    vendorDomains: ["amazon.com"],
+  },
+} as const satisfies Record<RetailerIntakeKey, RetailerIntakeDefinition>;
+
+/** True only for an https order details page of the retailer. */
+export function isRetailerOrderPage(
+  retailer: RetailerIntakeKey,
+  rawUrl: string,
+): boolean {
+  const definition: RetailerIntakeDefinition =
+    RETAILER_INTAKE_RETAILERS[retailer];
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    definition.hosts.includes(url.hostname) &&
+    definition.orderPathPatterns.some((pattern) => pattern.test(url.pathname))
+  );
+}
+
+/** The capture identity: one order of one retailer, whatever client saw it. */
+export const retailerIntakeExternalKey = (
+  retailer: RetailerIntakeKey,
+  orderId: string,
+) => `${retailer}:${orderId}`;
+
+/**
+ * Whether a Vendor's recorded domains prove it is this retailer. A Vendor with
+ * no recorded domain is never assumed to be one.
+ */
+export function vendorMatchesRetailer(
+  retailer: RetailerIntakeKey,
+  vendor: { website: string | null; browserDomains: readonly string[] | null },
+): boolean {
+  const definition: RetailerIntakeDefinition =
+    RETAILER_INTAKE_RETAILERS[retailer];
+  const hosts = [
+    ...(vendor.browserDomains ?? []),
+    ...(vendor.website ? [vendor.website] : []),
+  ].flatMap((value) => {
+    try {
+      return [
+        new URL(value.includes("://") ? value : `https://${value}`).hostname,
+      ];
+    } catch {
+      return [];
+    }
+  });
+  return hosts.some((host) =>
+    definition.vendorDomains.some(
+      (domain) => host === domain || host.endsWith(`.${domain}`),
+    ),
+  );
+}
+
+const money = z
+  .number()
+  .finite()
+  .refine(
+    (value) => Math.abs(Math.round(value * 100) - value * 100) < 1e-6,
+    "expected whole cents",
+  );
+
+/** Canonical product page; query strings and fragments are never sent. */
+const productPageUrl = z
+  .url({ protocol: /^https$/u })
+  .max(300)
+  .refine((value) => {
+    const url = new URL(value);
+    return url.search === "" && url.hash === "";
+  }, "send the canonical product URL without query or fragment");
+
+const imageUrl = z.url({ protocol: /^https$/u }).max(1_000);
+
+const retailerIntakeLine = z.strictObject({
+  title: z.string().trim().min(1).max(500),
+  quantity: z.number().int().positive().max(10_000),
+  /** The line's printed total (unit price × quantity), in the order currency. */
+  amount: money.nullable(),
+  productUrl: productPageUrl.optional(),
+  imageUrl: imageUrl.optional(),
+  seller: z.string().trim().min(1).max(300).optional(),
+});
+
+const retailerIntakeCharge = z.strictObject({
+  kind: z.enum(["shipping", "tax", "discount", "fee"]),
+  label: z.string().trim().min(1).max(200),
+  /** Signed: discounts are negative. */
+  amount: money,
+});
+
+const retailerIntakeOrder = z
+  .strictObject({
+    retailer: retailerIntakeKey,
+    orderId: z.string().trim().min(1).max(64),
+    /** The order details page the facts were read from, without fragment. */
+    pageUrl: z.url({ protocol: /^https$/u }).max(1_000),
+    orderedAt: plainDate
+      .refine(
+        (value) => z.iso.date().safeParse(value).success,
+        "expected a real calendar day",
+      )
+      .nullable(),
+    currency: z.string().trim().length(3).toUpperCase(),
+    grandTotal: money.nullable(),
+    lines: z.array(retailerIntakeLine).min(1).max(200),
+    charges: z.array(retailerIntakeCharge).max(20).default([]),
+    /** Last four digits of the card the order page names, when shown. */
+    cardLastFour: z
+      .string()
+      .regex(/^\d{4}$/u)
+      .nullable()
+      .default(null),
+    /** Extractor build that read the page, for replay and parser triage. */
+    extractorVersion: z.string().trim().min(1).max(40),
+  })
+  .superRefine((order, context) => {
+    const definition: RetailerIntakeDefinition =
+      RETAILER_INTAKE_RETAILERS[order.retailer];
+    if (!definition.orderId.test(order.orderId))
+      context.addIssue({
+        code: "custom",
+        path: ["orderId"],
+        message: `Not a ${definition.label} order number.`,
+      });
+    if (!isRetailerOrderPage(order.retailer, order.pageUrl))
+      context.addIssue({
+        code: "custom",
+        path: ["pageUrl"],
+        message: `Not a ${definition.label} order details page.`,
+      });
+  });
+export type RetailerIntakeOrder = z.infer<typeof retailerIntakeOrder>;
+
+/**
+ * One capture. Chrome authenticates with its capture grant, which already
+ * names the account, so it never sends `vendorAccountId`. The iOS Share
+ * extension authenticates with the member's native session and names the
+ * member's own VendorAccount for this retailer.
+ */
+export const retailerIntakeSubmission = z.strictObject({
+  version: z.literal(RETAILER_INTAKE_VERSION),
+  client: z.enum(["chrome_extension", "ios_share"]),
+  vendorAccountId: vendorAccountShortcode.optional(),
+  order: retailerIntakeOrder,
+});
+
+const retailerIntakeResult = z.object({
+  status: z.enum(["ingested", "replayed"]),
+  externalKey: z.string(),
+  /** The existing preview's reading of the order before this capture. */
+  match: z.enum([
+    "already_captured",
+    "matched_purchase",
+    "matched_payment_candidate",
+    "new_order",
+    "ambiguous",
+    "unknown",
+  ]),
+});
+export type RetailerIntakeResult = z.infer<typeof retailerIntakeResult>;
+
+/** Machine-readable refusals a client turns into its own status. */
+const retailerIntakeErrorCode = z.enum([
+  "unauthorized",
+  "grant_revoked",
+  "binding_invalid",
+  "retailer_mismatch",
+  "account_conflict",
+  "invalid_payload",
+  "payload_too_large",
+  "origin_forbidden",
+]);
+export type RetailerIntakeErrorCode = z.infer<typeof retailerIntakeErrorCode>;
+
+/** What the extension may learn about its own grant. */
+const retailerCaptureGrantStatus = z.object({
+  status: z.enum(["active", "revoked"]),
+  retailer: retailerIntakeKey,
+  accountLabel: z.string(),
+  lastCaptureAt: z.iso.datetime().nullable(),
+  captureCount: z.number().int().nonnegative(),
+});
+export type RetailerCaptureGrantStatus = z.infer<
+  typeof retailerCaptureGrantStatus
+>;
+
+/** Member-facing grant management, read from Cubby web settings. */
+const retailerCaptureGrantSummary = z.object({
+  id: z.uuid(),
+  retailer: retailerIntakeKey,
+  vendorAccountId: vendorAccountShortcode,
+  accountLabel: z.string(),
+  createdAt: z.iso.datetime(),
+  revokedAt: z.iso.datetime().nullable(),
+  lastCaptureAt: z.iso.datetime().nullable(),
+  captureCount: z.number().int().nonnegative(),
+});
+export type RetailerCaptureGrantSummary = z.infer<
+  typeof retailerCaptureGrantSummary
+>;
+
+export const retailerCaptureSettings = z.object({
+  grants: z.array(retailerCaptureGrantSummary),
+  eligibleAccounts: z.array(
+    z.object({
+      retailer: retailerIntakeKey,
+      vendorAccountId: vendorAccountShortcode,
+      accountLabel: z.string(),
+    }),
+  ),
+});
+export type RetailerCaptureSettings = z.infer<typeof retailerCaptureSettings>;
+
+export const createRetailerCaptureGrantInput = z.strictObject({
+  retailer: retailerIntakeKey,
+  vendorAccountId: vendorAccountShortcode,
+});
+
+export const createRetailerCaptureGrantOut = z.object({
+  grant: retailerCaptureGrantSummary,
+  /** Shown once; the server keeps only its hash. */
+  connectionCode: z.string(),
+});
+export type CreateRetailerCaptureGrantOut = z.infer<
+  typeof createRetailerCaptureGrantOut
+>;
+
+/**
+ * `cubbycap1.<base64url origin>.<token>`: everything the extension needs to
+ * reach one Cubby, so the public extension source carries no private origin.
+ */
+export const CAPTURE_CONNECTION_PREFIX = "cubbycap1";
+export const CAPTURE_TOKEN_PATTERN = /^cct_[A-Za-z0-9_-]{43}$/u;

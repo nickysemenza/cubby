@@ -1,0 +1,189 @@
+import { extractAmazonOrder, type ExtractionResult } from "./extract-amazon.ts";
+import {
+  retailerByKey,
+  retailerForOrderPage,
+  type Retailer,
+  type RetailerKey,
+} from "./retailers.ts";
+import {
+  appendCapture,
+  readState,
+  writeApprovals,
+  writeConnection,
+} from "./state.ts";
+
+const EXTRACTOR_VERSION = `amazon-${chrome.runtime.getManifest().version}`;
+
+/** Refusals that mean the key no longer works: stop until reconnected. */
+const TERMINAL_REFUSALS = new Set([
+  "unauthorized",
+  "grant_revoked",
+  "binding_invalid",
+]);
+
+async function retailerEnabled(retailer: Retailer): Promise<boolean> {
+  const { approvals } = await readState();
+  if (!approvals[retailer.key]) return false;
+  // The member can also withdraw site access from Chrome's own menus.
+  return chrome.permissions.contains({ origins: [...retailer.originPatterns] });
+}
+
+async function sha256(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+async function badge(tabId: number, text: string, color: string) {
+  await chrome.action.setBadgeText({ tabId, text });
+  await chrome.action.setBadgeBackgroundColor({ tabId, color });
+}
+
+/** One visited order page: read its facts, send them once, record the outcome. */
+async function captureTab(tabId: number, url: string) {
+  const retailer = retailerForOrderPage(url);
+  if (!retailer) return;
+  if (!(await retailerEnabled(retailer))) return;
+  const { connection, captures } = await readState();
+  if (!connection || connection.refusedAt) return;
+
+  const [injected] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: extractAmazonOrder,
+    args: [EXTRACTOR_VERSION],
+  });
+  const extraction = injected?.result as ExtractionResult | undefined;
+  const at = new Date().toISOString();
+  if (!extraction?.ok) {
+    await appendCapture({
+      retailer: retailer.key,
+      orderId: "",
+      at,
+      fingerprint: "",
+      outcome: "failed",
+      detail: extraction?.reason ?? "no_result",
+    });
+    await badge(tabId, "!", "#b45309");
+    return;
+  }
+
+  const { order } = extraction;
+  const fingerprint = await sha256(JSON.stringify(order));
+  const already = captures.find(
+    (record) =>
+      record.orderId === order.orderId &&
+      record.fingerprint === fingerprint &&
+      (record.outcome === "ingested" || record.outcome === "replayed"),
+  );
+  if (already) {
+    await appendCapture({
+      retailer: retailer.key,
+      orderId: order.orderId,
+      at,
+      fingerprint,
+      outcome: "skipped_unchanged",
+      detail: "Already sent; unchanged since.",
+    });
+    await badge(tabId, "✓", "#15803d");
+    return;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${connection.origin}/api/capture/retailer`, {
+      method: "POST",
+      credentials: "omit",
+      cache: "no-store",
+      headers: {
+        authorization: `CubbyCapture ${connection.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        version: 1,
+        client: "chrome_extension",
+        order,
+      }),
+    });
+  } catch (error) {
+    await appendCapture({
+      retailer: retailer.key,
+      orderId: order.orderId,
+      at,
+      fingerprint,
+      outcome: "failed",
+      detail: `Cubby unreachable: ${String(error)}`,
+    });
+    await badge(tabId, "!", "#b45309");
+    return;
+  }
+
+  const body = (await response.json().catch(() => ({}))) as {
+    status?: "ingested" | "replayed";
+    match?: string;
+    error?: string;
+    message?: string;
+  };
+  if (response.ok && body.status) {
+    await appendCapture({
+      retailer: retailer.key,
+      orderId: order.orderId,
+      at,
+      fingerprint,
+      outcome: body.status,
+      detail: body.match ?? "",
+    });
+    await badge(tabId, "✓", "#15803d");
+    return;
+  }
+  if (body.error && TERMINAL_REFUSALS.has(body.error))
+    await writeConnection({
+      ...connection,
+      refusedAt: at,
+      refusal: body.message ?? body.error,
+    });
+  await appendCapture({
+    retailer: retailer.key,
+    orderId: order.orderId,
+    at,
+    fingerprint,
+    outcome: "refused",
+    detail: body.message ?? `HTTP ${response.status}`,
+  });
+  await badge(tabId, "×", "#b91c1c");
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  // Without the retailer's host access Chrome withholds `tab.url`, so an
+  // unapproved site never reaches this point.
+  if (changeInfo.status !== "complete" || !tab.url) return;
+  void captureTab(tabId, tab.url).catch((error: unknown) =>
+    appendCapture({
+      retailer: "amazon",
+      orderId: "",
+      at: new Date().toISOString(),
+      fingerprint: "",
+      outcome: "failed",
+      detail: String(error),
+    }),
+  );
+});
+
+// Withdrawn in Chrome's own settings: forget the approval too.
+chrome.permissions.onRemoved.addListener((removed) => {
+  void (async () => {
+    const { approvals } = await readState();
+    const next = { ...approvals };
+    for (const key of Object.keys(next) as RetailerKey[])
+      if (
+        retailerByKey(key).originPatterns.some((pattern) =>
+          removed.origins?.includes(pattern),
+        )
+      )
+        delete next[key];
+    await writeApprovals(next);
+  })();
+});
