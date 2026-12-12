@@ -119,7 +119,7 @@ const LANES = [
     key: "security",
     model: "opus",
     effort: "high",
-    codexModel: "gpt-6-astra",
+    codexModel: "gpt-6.3-astra",
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Security audit.
@@ -130,7 +130,7 @@ Look for: missing auth checks on mutating operations or server routes (compare a
     key: "server-correctness",
     model: "opus",
     effort: "high",
-    codexModel: "gpt-6-astra",
+    codexModel: "gpt-6.3-astra",
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Server-side correctness.
@@ -141,7 +141,7 @@ Look for: transaction boundaries that leave data inconsistent on partial failure
     key: "client-correctness",
     model: "opus",
     effort: "high",
-    codexModel: "gpt-6-astra",
+    codexModel: "gpt-6.3-astra",
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Client/React correctness.
@@ -152,7 +152,7 @@ Look for: hook-dependency bugs (stale closures, missing deps that cause real sta
     key: "architecture",
     model: "opus",
     effort: "high",
-    codexModel: "gpt-6-astra",
+    codexModel: "gpt-6.3-astra",
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Architecture & layering.
@@ -164,7 +164,7 @@ Look for: TS code reimplementing logic that recipebridge WASM owns (costing, ava
     key: "rust",
     model: "opus",
     effort: "high",
-    codexModel: "gpt-6-astra",
+    codexModel: "gpt-6.3-astra",
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Rust crate quality (recipebridge).
@@ -176,7 +176,7 @@ Look for: unwrap/expect/panic/indexing that could panic in prod paths; #[tracing
     key: "performance",
     model: "opus",
     effort: "high",
-    codexModel: "gpt-6-astra",
+    codexModel: "gpt-6.3-astra",
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Performance.
@@ -211,7 +211,7 @@ Look for: dependencies listed but never imported (spot-check with grep, do not t
     key: "tests",
     model: "opus",
     effort: "high",
-    codexModel: "gpt-6-astra",
+    codexModel: "gpt-6.3-astra",
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Test health & coverage gaps.
@@ -233,7 +233,7 @@ Look for: README claims that contradict the actual code (commands that no longer
     key: "workers-apps",
     model: "opus",
     effort: "high",
-    codexModel: "gpt-6-astra",
+    codexModel: "gpt-6.3-astra",
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Cloudflare Workers apps & config.
