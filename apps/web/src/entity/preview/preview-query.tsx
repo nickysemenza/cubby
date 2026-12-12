@@ -44,7 +44,7 @@ export function PreviewQuery<T>({
     <>
       {children(query.data)}
       <QueryRefreshStatus
-        retained
+        retained="pane"
         error={query.isError ? query.error : undefined}
         onRetry={() => void query.refetch()}
       />
