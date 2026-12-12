@@ -512,7 +512,7 @@ async function accountWorkersAiUsage(
     const egress = getAiGatewayEgress(CUBBY_AI_GATEWAY_ID);
     if (!egress) throw new Error("AI_GATEWAY_EGRESS is unavailable");
     const { priorNeurons } = await egress.claimWorkersAiNeurons(
-      // oxlint-disable-next-line cubby/no-ad-hoc-calendar-day -- Workers AI's allowance resets at 00:00 UTC
+      // Workers AI's allowance resets at 00:00 UTC.
       occurredAt.toISOString().slice(0, 10),
       eventId,
       neurons,

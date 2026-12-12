@@ -462,7 +462,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
    * adding to it, so concurrent claims each see the others.
    */
   async claimWorkersAiNeurons(day: string, eventId: string, neurons: number) {
-    // oxlint-disable-next-line cubby/no-ad-hoc-calendar-day -- Workers AI's allowance resets at 00:00 UTC
+    // Workers AI's allowance resets at 00:00 UTC.
     const today = new Date().toISOString().slice(0, 10);
     const microNeurons = Math.max(
       0,

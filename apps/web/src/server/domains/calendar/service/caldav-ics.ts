@@ -48,7 +48,7 @@ function validDate(date: string): boolean {
   const value = new Date(`${date}T00:00:00Z`);
   return (
     !Number.isNaN(value.getTime()) &&
-    // oxlint-disable-next-line cubby/no-ad-hoc-calendar-day -- round-trips a UTC-midnight plain date
+    // Round-trips a UTC-midnight plain date.
     value.toISOString().slice(0, 10) === date
   );
 }

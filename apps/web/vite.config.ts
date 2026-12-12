@@ -132,17 +132,6 @@ function cfPgNativeStub(): Plugin {
 }
 
 /**
- * Redirect @sentry/tanstackstart-react to a @sentry/cloudflare-backed shim in
- * the SSR environment. Its server half re-exports @sentry/node, which pulls
- * @sentry/node-core, @sentry/opentelemetry, seven @opentelemetry/* packages and
- * require/import-in-the-middle into the worker — ~600 KiB of Node-only code
- * that cannot run on workerd, welded into the eager root chunk because
- * router.tsx and ui/feedback/route-error.tsx are isomorphic.
- *
- * SSR-only: the client build keeps the real package (browser tracing needs it).
- * See src/lib/sentry-cf-shim.ts for the exports it has to cover.
- */
-/**
  * A shimmed or stubbed module missing a named export (e.g. a `Sentry.*` call
  * absent from sentry-cf-shim.ts) is `undefined` at runtime and only throws on
  * the error path. Fail the SSR build instead. Vite's own handler only logs an
@@ -304,6 +293,17 @@ function phosphorWeights(): Plugin {
   };
 }
 
+/**
+ * Redirect @sentry/tanstackstart-react to a @sentry/cloudflare-backed shim in
+ * the SSR environment. Its server half re-exports @sentry/node, which pulls
+ * @sentry/node-core, @sentry/opentelemetry, seven @opentelemetry/* packages and
+ * require/import-in-the-middle into the worker — ~600 KiB of Node-only code
+ * that cannot run on workerd, welded into the eager root chunk because
+ * router.tsx and ui/feedback/route-error.tsx are isomorphic.
+ *
+ * SSR-only: the client build keeps the real package (browser tracing needs it).
+ * See src/lib/sentry-cf-shim.ts for the exports it has to cover.
+ */
 function cfSentryShim(): Plugin {
   const shim = path.resolve(__dirname, "src/lib/sentry-cf-shim.ts");
   return {

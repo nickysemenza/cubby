@@ -42,8 +42,6 @@
         "src/server/generated/entity-read-binding.*.gen.ts!",
         // Read only through `import()` types in worker-environment.d.ts.
         "src/server/worker-bindings.ts!",
-        // Opt-in `live-eval` vitest project (billed model evals).
-        "src/**/*.live-eval.ts!",
         // Scripts invoked via Vite+'s `vpx` runner (Knip does not parse `vpx` yet).
         "generator/main.ts",
         "tooling/ai/mail-prompt-stdin.ts",
@@ -59,7 +57,6 @@
         "tests/**/*.{ts,tsx}!",
         "tooling/ai/agent-eval-model.ts!",
         "tooling/ai/live-gateway.ts!",
-        "tooling/ai/mail-prompt.live-eval.ts!",
         "tooling/checks/migration-contraction.ts!",
         "tooling/db/db-check.ts!",
         "tooling/dev/corpus-template.ts!",
@@ -85,6 +82,8 @@
         "!**/.*/**",
         "!src/**/*.fixtures.{ts,tsx}!",
         "!src/server/testing/**!",
+        "!src/server/domains/purchase-import/service/agent-model-eval.score.ts!",
+        "!src/server/domains/purchase-import/service/mail-replay-report.ts!",
         "!src/server/entity-reads/{list,detail}-contracts.ts!"
       ],
       "ignoreDependencies": [
