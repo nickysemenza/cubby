@@ -34,6 +34,7 @@ import {
   recordHistory,
   summaryConflict,
 } from "../repo/history";
+import { recordPageEvidence } from "../repo/page-evidence";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
 import { retainTenderEvidence } from "../repo/tender-evidence";
 import {
@@ -59,6 +60,10 @@ async function memberFrom(
 
 export function captureForDatabase(db: Database) {
   return createCaptureHandlers({
+    recordPageEvidence: (binding, id, items) =>
+      withTransactionDatabase(db, (tx) =>
+        recordPageEvidence(tx, binding, id, items),
+      ),
     recordHistory: (binding, id, orders) =>
       withTransactionDatabase(db, (tx) =>
         recordHistory(tx, binding, id, orders),

@@ -1,6 +1,6 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.4.0 is a private Manifest V3 extension. Build it locally for
+Cubby Capture 0.5.0 is a private Manifest V3 extension. Build it locally for
 the Chrome profile you use for shopping. The automated tests use a disposable
 profile.
 
@@ -50,12 +50,32 @@ The Whole Foods reader includes collapsed rows already on the receipt page.
 It keeps printed line totals after promotions, weights in pounds and product
 links. Items plus printed tax must match the receipt total to the cent.
 
+## Additional Amazon pages
+
+Open **Capture settings** to opt into any of the following. Each starts off.
+The extension checks these pages only on visits. The background receipt queue
+never opens them. The extension keeps the most recent 50 accepted summaries and 50 capture results for
+local matching. Revisit a receipt to refresh the list after updating.
+
+- **Products from captured orders** matches an exact product ID locally before
+  reading a title, brand, model or image. Unrelated browsing stays private.
+- **Package tracking** requires an order number, a tracking ID and a recognized
+  shipping status.
+- **Returns and refund status** requires an order number and return reference.
+  Starting a return does not prove a refund.
+- **Order-linked gift card activity** requires a dated, signed amount and
+  transaction reference. No claim codes or available balances are sent.
+
+These observations appear under **Evidence** on the order. They cannot book a
+purchase, charge or credit. If a layout lacks the necessary identifiers,
+the extension skips it. Server checks run against the paired account.
+
 ## Connection and permissions
 
 In Cubby **Desktop order capture** settings, issue a capture key for your
 retailer account and paste the one-time connection code into the extension.
 The extension sends the key as `Authorization: CubbyCapture <token>` when
-calling `POST /api/capture/history`, `POST /api/capture/retailer`, and
+calling `POST /api/capture/evidence`, `POST /api/capture/history`, `POST /api/capture/retailer`, and
 `GET|DELETE /api/capture/grant`. Cubby stores the key hash and checks the
 member and account on every request. It routes Whole Foods receipts to a
 unique live Whole Foods Market account. The extension never selects a
@@ -77,8 +97,8 @@ pnpm --dir apps/chrome test
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
-`apps/chrome/out/cubby-capture-0.4.0.zip` for local use. The build uses
-Node 24+ without a bundler or runtime dependencies.
+`apps/chrome/out/cubby-capture-0.5.0.zip` for local use. The build uses
+Node 24+ and the repository Rust/WASM toolchain. The module runs locally.
 
 Playwright uses synthetic retailer pages and a local Cubby mock. The mock
 validates detail captures against the intake schema and simulates the history

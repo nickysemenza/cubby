@@ -1118,3 +1118,140 @@ test("late Fresh cards retain thumbnails locally and send only balanced receipts
     await harness.cleanup();
   }
 });
+
+test("approved visited pages send only order-bound evidence with no receipt replay", async () => {
+  const h = await launch("consented");
+  try {
+    const options = await connect(h);
+    await options.locator("#retailers button").click();
+    await visit(h, detailUrl(FIRST_ORDER));
+    await expect.poll(() => h.mock.requests.length).toBe(1);
+    const open = async (path: string, body: string) => {
+      const url = "https://www.amazon.com" + path;
+      await h.context.route(url, (r) =>
+        r.fulfill({ contentType: "text/html", body }),
+      );
+      return visit(h, url);
+    };
+    const product =
+      '<input id="ASIN" value="B000000001"><span id="productTitle">Test fruit</span><div id="productOverview_feature_div"><table><tr><td>Brand</td><td>Orchard</td></tr></table></div><img id="landingImage" src="https://m.media-amazon.com/images/I/fruit.jpg?discard=1"><span>PRIVATE</span>';
+    await open("/dp/B000000001", product);
+    await options.bringToFront();
+    await options.locator("#settings summary").click();
+    for (const name of [
+      "Products from captured orders",
+      "Package tracking",
+      "Returns and refund status",
+      "Order-linked gift card activity",
+    ]) {
+      await options.getByLabel(name).check();
+      await expect(options.getByLabel(name)).toBeChecked();
+    }
+    await open("/dp/B000000009", product.replace("B000000001", "B000000009"));
+    await open(
+      "/dp/B000000001?variant=2",
+      product.replace("B000000001", "B000000009"),
+    );
+    await open("/dp/B000000001?ok=1", product);
+    await expect.poll(() => h.mock.evidence.length).toBe(1);
+    expect(h.mock.evidence[0]).toEqual({
+      kind: "product",
+      orderId: FIRST_ORDER,
+      asin: "B000000001",
+      title: "Test fruit",
+      brand: "Orchard",
+      imageUrl: "https://m.media-amazon.com/images/I/fruit.jpg",
+    });
+    await open(
+      "/progress-tracker/package?orderId=" + FIRST_ORDER,
+      '<div id="tracking-page">' +
+        FIRST_ORDER +
+        '<div id="primaryStatus">Out for delivery</div><div>Tracking ID: EXAMPLE123</div></div>',
+    );
+    await expect.poll(() => h.mock.evidence.length).toBe(2);
+    await open(
+      "/spr/returns/details?orderId=" + FIRST_ORDER,
+      '<section data-return-id="RET12345">' +
+        FIRST_ORDER +
+        '<h1>Refund issued</h1><div class="refund-amount">$2.50</div></section>',
+    );
+    await expect.poll(() => h.mock.evidence.length).toBe(3);
+    await open(
+      "/gc/balance",
+      '<table id="gcActivityTable"><tbody><tr data-transaction-id="TEST1234"><td>January 15, 2026</td><td>' +
+        FIRST_ORDER +
+        "</td><td>+$2.50</td><td>$98.12</td></tr><tr><td>PRIVATE</td></tr></tbody></table>",
+    );
+    await expect.poll(() => h.mock.evidence.length).toBe(4);
+    expect(h.mock.evidence.slice(1)).toEqual([
+      {
+        kind: "shipment",
+        orderId: FIRST_ORDER,
+        tracking: "EXAMPLE123",
+        status: "out_for_delivery",
+      },
+      {
+        kind: "return",
+        orderId: FIRST_ORDER,
+        reference: "RET12345",
+        status: "refunded",
+        amount: 2.5,
+      },
+      {
+        kind: "gift_card",
+        orderId: FIRST_ORDER,
+        reference: "TEST1234",
+        amount: 2.5,
+        occurredAt: "2026-01-15",
+      },
+    ]);
+    expect(h.mock.requests).toHaveLength(1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a saved list can identify a product without opening receipts and disconnect clears that scope", async () => {
+  const h = await launch("consented");
+  try {
+    const options = await connect(h);
+    await options.locator("#retailers button").click();
+    await options.locator("#settings summary").click();
+    const toggle = options.getByLabel("Products from captured orders");
+    await toggle.check();
+    await visit(h, HISTORY_URL);
+    await expect.poll(() => h.mock.histories.length).toBe(1);
+    await expect
+      .poll(() =>
+        h.worker.evaluate(
+          async () =>
+            (await chrome.storage.local.get("summaries"))["summaries"],
+        ),
+      )
+      .toEqual([
+        { orderId: FIRST_ORDER, kind: "Amazon", products: ["B000000001"] },
+      ]);
+    const url = "https://www.amazon.com/dp/B000000001";
+    await h.context.route(url, (r) =>
+      r.fulfill({
+        contentType: "text/html",
+        body: '<input id="ASIN" value="B000000001"><span id="productTitle">Test fruit</span>',
+      }),
+    );
+    await visit(h, url);
+    await expect.poll(() => h.mock.evidence.length).toBe(1);
+    expect(h.mock.requests).toHaveLength(0);
+    await options.bringToFront();
+    await options.locator("#disconnect").click();
+    await expect
+      .poll(() =>
+        h.worker.evaluate(
+          async () =>
+            (await chrome.storage.local.get("summaries"))["summaries"],
+        ),
+      )
+      .toBeUndefined();
+  } finally {
+    await h.cleanup();
+  }
+});

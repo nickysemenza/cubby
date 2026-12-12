@@ -81,6 +81,7 @@ jobs:
               - "!crates/recipebridge/**"
               - "!crates/cubby-media/**"
               - "!crates/cubby-html/**"
+              - "!crates/cubby-receipt/**"
               - "!crates/cookbook-wasm/**"
               - "!Cargo.{toml,lock}"
               - "!docker-compose*"

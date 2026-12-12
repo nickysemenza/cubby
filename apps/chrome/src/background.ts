@@ -1,3 +1,10 @@
+import { validateReceipt, parsePrintedUsd } from "./receipt-engine.ts";
+import {
+  collectPageEvidence,
+  normalizeFacts,
+  evidencePage,
+  knownOrders,
+} from "./page-evidence.ts";
 import { freshReceipt } from "./fresh.ts";
 import { wholeFoodsReceipt } from "./grocery.ts";
 import { extractAmazonOrder, type ExtractionResult } from "./extract-amazon.ts";
@@ -16,6 +23,7 @@ import {
 } from "./retailers.ts";
 import {
   appendCapture,
+  rememberSummaries,
   readState,
   updateCaptureAttempts,
   writeApprovals,
@@ -88,6 +96,8 @@ async function request(
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   const body = (await response.json()) as {
+    saved?: number;
+    replayed?: number;
     status?: string;
     error?: string;
     message?: string;
@@ -131,14 +141,14 @@ const sent = (record: CaptureRecord) =>
   record.outcome === "skipped_unchanged";
 
 async function recordOutcome(
-  tabId: number,
+  connection:Connection,  tabId: number,
   orderId: string,
   outcome: CaptureRecord["outcome"],
   detail: string,
   fingerprint = "",
   preview?: Pick<CaptureRecord, "kind" | "total" | "previews">,
 ) {
-  await appendCapture({
+  await appendCapture(connection,{
     retailer: "amazon",
     orderId,
     at: new Date().toISOString(),
@@ -190,7 +200,7 @@ async function captureTab(
         state.connection?.token === connection.token &&
         (await stillOn(tabId, url))
       )
-        await recordOutcome(tabId, id, "refused", "Reconnect in Cubby.");
+        await recordOutcome(connection,tabId, id, "refused", "Reconnect in Cubby.");
     }
     if (!grant.active || !(await approved())) return false;
     const [injected] = await chrome.scripting.executeScript({
@@ -203,14 +213,17 @@ async function captureTab(
       args: [EXTRACTOR_VERSION, url],
     });
     if (!(await approved())) return false;
-    const extraction = injected?.result as ExtractionResult | undefined;
+    const extraction = injected?.result
+      ? await validateReceipt(injected.result as ExtractionResult)
+      : undefined;
     if (!extraction?.ok) {
       const reason = extraction?.reason ?? "no_result";
-      await recordOutcome(tabId, id, "failed", reason);
+      await recordOutcome(connection,tabId, id, "failed", reason);
       return [
         "unsupported_payment",
         "unsupported_currency",
         "incomplete_receipt",
+        "invalid_receipt",
       ].includes(reason);
     }
 
@@ -222,6 +235,9 @@ async function captureTab(
         : url.includes("/fopo/")
           ? "Whole Foods"
           : "Amazon",
+      products: order.lines.flatMap((line) =>
+        line.productUrl ? [line.productUrl.split("/").at(-1)!] : [],
+      ),
       productCount: order.lines.length,
       total: order.grandTotal,
       previews: order.lines.slice(0, 4).map(({ title, imageUrl }) => ({
@@ -245,7 +261,7 @@ async function captureTab(
           sent(record),
       )
     ) {
-      await recordOutcome(
+      await recordOutcome(connection,
         tabId,
         id,
         "skipped_unchanged",
@@ -267,7 +283,7 @@ async function captureTab(
       response.ok &&
       (body.status === "ingested" || body.status === "replayed")
     ) {
-      await recordOutcome(
+      await recordOutcome(connection,
         tabId,
         id,
         body.status,
@@ -280,7 +296,7 @@ async function captureTab(
     }
     if (TERMINAL_REFUSALS.has(body.error ?? ""))
       await stopRevoked(connection, body.message ?? body.error!);
-    await recordOutcome(
+    await recordOutcome(connection,
       tabId,
       id,
       "refused",
@@ -290,7 +306,7 @@ async function captureTab(
     return false;
   } catch {
     if (await approved())
-      await recordOutcome(tabId, id, "failed", "capture_failed");
+      await recordOutcome(connection,tabId, id, "failed", "capture_failed");
     return false;
   }
 }
@@ -412,6 +428,7 @@ async function captureHistory(
     );
   const missing = new Set(body.missing);
   const held = new Set(body.held);
+  if (await approved()) await rememberSummaries(connection, orders, held);
   const candidates = orders.filter(
     (order) =>
       missing.has(order.orderId) &&
@@ -507,6 +524,69 @@ async function captureHistory(
   await work;
 }
 
+async function inspectSupportingPage(tabId: number, url: string) {
+  const page = evidencePage(url);
+  if (!page) return;
+  const state = await readState();
+  const { approvals, connection } = state;
+  const access = approvals.amazon;
+  if (!connection || connection.refusedAt || !access?.evidence?.[page.kind])
+    return;
+  const orders = knownOrders(page, state);
+  if (!orders.length) return;
+  const active = async () => {
+    const { approvals: current } = await readState();
+    return (
+      current.amazon?.evidence?.[page.kind] &&
+      !!current.amazon.wholeFoods === !!access.wholeFoods &&
+      (await permission(amazon)) &&
+      (await connected(connection)) &&
+      (await stillOn(tabId, url))
+    );
+  };
+  if (
+    !(await active()) ||
+    !(await activeGrant(connection)).active ||
+    !(await active())
+  )
+    return;
+  const [read] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: collectPageEvidence,
+    args: [url, page, orders],
+  });
+  if (!(await active())) return;
+  const items = await normalizeFacts(read?.result ?? [], parsePrintedUsd);
+  if (!(await active())) return;
+  if (!items?.length)
+    return reportPage(tabId, "No matching details found.", "");
+  const { response, body } = await request(connection, "evidence", undefined, {
+    version: 1,
+    items,
+  });
+  if (!(await active())) return;
+  if (TERMINAL_REFUSALS.has(body.error ?? ""))
+    return stopRevoked(connection, body.message ?? "Reconnect to Cubby.");
+  if (
+    !response.ok ||
+    typeof body.held !== "number" ||
+    typeof body.saved !== "number" ||
+    typeof body.replayed !== "number"
+  )
+    return reportPage(tabId, "Cubby could not verify these details.", "!");
+  const message = [
+    body.saved && body.saved + " saved",
+    body.replayed && body.replayed + " already saved",
+    body.held && body.held + " held for review",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  await reportPage(tabId, message, body.held ? "!" : "✓");
+}
+async function reportPage(tabId: number, message: string, badge: string) {
+  await chrome.storage.session.set({ ["evidence:" + tabId]: message });
+  await chrome.action.setBadgeText({ tabId, text: badge }).catch(() => {});
+}
 function inspectTab(tabId: number, tab: chrome.tabs.Tab) {
   const url = tab.url;
   if (!url) return;
@@ -534,13 +614,18 @@ function inspectTab(tabId: number, tab: chrome.tabs.Tab) {
         if (!ignore) return captureOnce(tabId, url);
       })
       .catch(() => {});
+  } else if (tab.status === "complete" && evidencePage(url)) {
+    void inspectSupportingPage(tabId, url).catch(async () => {
+      if (await stillOn(tabId, url))
+        await reportPage(tabId, "Could not check this page.", "!");
+    });
   }
 }
 
 function stopHistory(tabId: number) {
   histories.get(tabId)?.abort();
   histories.delete(tabId);
-  void chrome.storage.session.remove("history:" + tabId);
+  void chrome.storage.session.remove(["history:" + tabId, "evidence:" + tabId]);
 }
 
 // A worker upgrade, a restored tab or a late-rendered list can miss the
@@ -582,14 +667,34 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !("approvals" in changes || "connection" in changes))
     return;
-  for (const id of histories.keys()) stopHistory(id);
-
   const previous = (
     changes.approvals?.oldValue as ExtensionState["approvals"] | undefined
   )?.amazon;
   const current = (
     changes.approvals?.newValue as ExtensionState["approvals"] | undefined
   )?.amazon;
+  if (
+    changes.approvals &&
+    previous &&
+    current &&
+    previous.wholeFoods === current.wholeFoods &&
+    !changes.connection
+  ) {
+    void chrome.tabs
+      .query({ active: true, currentWindow: true })
+      .then(([tab]) => {
+        if (tab?.id === undefined || !tab.url) return;
+        const page = evidencePage(tab.url);
+        if (
+          page &&
+          !previous.evidence?.[page.kind] &&
+          current.evidence?.[page.kind]
+        )
+          inspectTab(tab.id, tab);
+      });
+    return;
+  }
+  for (const id of histories.keys()) stopHistory(id);
   if (current || changes.connection?.newValue) {
     void chrome.tabs
       .query({ active: true, currentWindow: true })

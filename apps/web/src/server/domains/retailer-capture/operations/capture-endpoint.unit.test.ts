@@ -86,6 +86,7 @@ function harness(initial: GrantLookup["kind"] = "active") {
       code === "VACCT-AAAA" ? binding : null,
     ),
     orderAccountConflict: vi.fn(async () => false),
+    recordPageEvidence: vi.fn(async () => ({ saved: 1, replayed: 0, held: 0 })),
     recordHistory: vi.fn(async () => ({ missing: [], held: [] })),
     previewAndIngest: vi.fn(async (_binding, _actor, captured) => {
       const replayed = state.captured.has(captured.orderId);
@@ -374,4 +375,24 @@ describe("grant management", () => {
       retailer: "amazon",
     });
   });
+});
+
+it("keeps supporting pages out of receipt settlement and requires a current grant", async () => {
+  const { handlers, deps } = harness();
+  const item = {
+    kind: "product",
+    orderId: order.orderId,
+    asin: "B000000001",
+    title: "Test fruit",
+  };
+  const send = (entry: object, headers?: Record<string, string>) =>
+    handlers.evidence.POST({
+      request: capture({ version: 1, items: [entry] }, headers),
+      params: {},
+    });
+  expect((await send({ ...item, html: "private" })).status).toBe(422);
+  expect((await send(item, {})).status).toBe(401);
+  expect((await send(item)).status).toBe(200);
+  expect(deps.recordPageEvidence).toHaveBeenCalledTimes(1);
+  expect(deps.previewAndIngest).not.toHaveBeenCalled();
 });

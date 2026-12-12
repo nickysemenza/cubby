@@ -10,6 +10,7 @@ import { minorToMoney } from "@cubby/shared";
 import { z } from "zod";
 
 import { parseSettlementMinor } from "~/server/domains/message-intake/policy/settlement-notice-amount";
+import { parsePrintedUsd } from "~/server/domains/retailer-capture/policy/receipt-engine";
 import { createAppError } from "~/server/errors/app-error";
 
 const csvError = (message: string): never => {
@@ -65,6 +66,16 @@ function printedAmount(
   if (!literal || !currency) return null;
   const dollars =
     currency === "USD" ? literal.replace(/^(-?)\$/u, "$1") : literal;
+  // Share the exact printed USD grammar with browser capture. Export files
+  // may also contain integers, lower precision decimals and other currencies.
+  if (currency === "USD" && /^-?[0-9,]+\.\d{2}$/u.test(dollars)) {
+    const minor = parsePrintedUsd(
+      dollars.startsWith("-") ? "-$" + dollars.slice(1) : "$" + dollars,
+    );
+    return Number.isSafeInteger(minor) && Math.abs(minor) <= 100_000_000_000_000
+      ? { label, minor, currency }
+      : null;
+  }
   const minor = parseSettlementMinor(dollars, currency);
   return minor === null ? null : { label, minor, currency };
 }

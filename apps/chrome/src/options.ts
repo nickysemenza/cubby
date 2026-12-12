@@ -1,4 +1,11 @@
 import {
+  evidencePage,
+  evidenceLabels,
+  knownOrders,
+  type EvidenceKind,
+  type EvidenceAccess,
+} from "./page-evidence.ts";
+import {
   isOrderHistory,
   orderHistory,
   type HistoryOrder,
@@ -346,6 +353,35 @@ function renderProgress(view: HistoryView) {
 }
 
 let revision = 0;
+function renderAccess(enabled: boolean, access: EvidenceAccess = {}) {
+  byId("page-access").hidden = !enabled;
+  const labels = Object.entries(evidenceLabels).map(([key, name]) => {
+    const kind = key as EvidenceKind;
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = !!access[kind];
+    input.addEventListener(
+      "change",
+      () =>
+        void (async () => {
+          const { approvals } = await readState();
+          if (!approvals.amazon) return;
+          await writeApprovals({
+            ...approvals,
+            amazon: {
+              ...approvals.amazon,
+              evidence: { ...approvals.amazon.evidence, [kind]: input.checked },
+            },
+          });
+        })(),
+    );
+    label.append(input, document.createTextNode(name));
+    return label;
+  });
+  byId("page-types").replaceChildren(...labels);
+}
+let evidenceKey: string | undefined;
 async function render() {
   const version = ++revision;
   const state = await readState();
@@ -359,6 +395,8 @@ async function render() {
   if (version !== revision) return;
   const enabled = rows.some((row) => row.enabled);
   const active = Boolean(status?.active && enabled);
+  renderAccess(active, state.approvals.amazon?.evidence);
+  evidenceKey = undefined;
   connectForm.hidden = Boolean(usable && status?.active);
   byId("settings").hidden = !connection;
   openLink.hidden = !connection;
@@ -383,6 +421,46 @@ async function render() {
   byId("current").hidden = !active;
   return renderPage(state, tabs[0]?.url, tabs[0]?.id, active, version);
 }
+async function renderSupportingPage(
+  page: NonNullable<ReturnType<typeof evidencePage>>,
+  tabId: number,
+  state: Awaited<ReturnType<typeof readState>>,
+  version: number,
+) {
+  history = undefined;
+  orderList.replaceChildren();
+  byId("current-heading").textContent = evidenceLabels[page.kind];
+  result.classList.remove("problem");
+
+  if (!state.approvals.amazon?.evidence?.[page.kind]) {
+    result.textContent = "Off · Enable in Capture settings.";
+  } else if (!knownOrders(page, state).length) {
+    result.textContent = "No matching order captured in this browser.";
+  } else {
+    const key = "evidence:" + tabId;
+    const stored = await chrome.storage.session.get(key);
+    if (version !== revision) return;
+    evidenceKey = key;
+    result.textContent =
+      typeof stored[key] === "string"
+        ? stored[key]
+        : "Revisit this page to check for details.";
+  }
+}
+function showGroceryControl(
+  active: boolean,
+  groceryPage: boolean,
+  historyPage: boolean,
+  allowed: boolean,
+) {
+  const grocery = byId<HTMLButtonElement>("grocery");
+
+  grocery.hidden = !active || (!groceryPage && !historyPage && !allowed);
+  grocery.textContent = allowed
+    ? "Turn off Whole Foods"
+    : "Allow Whole Foods receipts";
+  grocery.classList.toggle("secondary", allowed || !groceryPage);
+}
 async function renderPage(
   state: Awaited<ReturnType<typeof readState>>,
   url: string | undefined,
@@ -400,13 +478,8 @@ async function renderPage(
       ? "Fresh"
       : "Amazon";
   const historyPage = isOrderHistory(url);
-  const grocery = byId<HTMLButtonElement>("grocery");
   const allowed = Boolean(state.approvals.amazon?.wholeFoods);
-  grocery.hidden = !active || (!groceryPage && !historyPage && !allowed);
-  grocery.textContent = allowed
-    ? "Turn off Whole Foods"
-    : "Allow Whole Foods receipts";
-  grocery.classList.toggle("secondary", allowed || !groceryPage);
+  showGroceryControl(active, groceryPage, historyPage, allowed);
   const recent = latestCaptures(captures);
   const latest = recent.get(id);
   capture.hidden =
@@ -420,6 +493,12 @@ async function renderPage(
     return;
   }
 
+  const page = url && evidencePage(url);
+  if (active && page && tabId !== undefined) {
+    renderRecent(connection.origin, recent, new Set());
+    await renderSupportingPage(page, tabId, state, version);
+    return;
+  }
   if (active && historyPage && url && tabId !== undefined) {
     byId("current-heading").textContent = "Orders on this page";
     result.classList.remove("problem");
@@ -600,6 +679,10 @@ disconnect.addEventListener("click", () => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "session" && evidenceKey && changes[evidenceKey]) {
+    const message = changes[evidenceKey]?.newValue;
+    if (typeof message === "string") result.textContent = message;
+  }
   if (area === "session" && history && Object.hasOwn(changes, history.key)) {
     history.progress =
       (changes[history.key]?.newValue as HistoryProgress | undefined) ?? null;

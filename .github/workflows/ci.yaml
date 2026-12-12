@@ -62,6 +62,7 @@ jobs:
     outputs:
       # Nightly and manual runs start every filtered lane.
       rust: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
+      chrome: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.chrome == 'true' }}
       apple: ${{ steps.gate.outputs.apple }}
       purchase: ${{ inputs.purchase-import || steps.filter.outputs.purchase == 'true' }}
     steps:
@@ -80,6 +81,7 @@ jobs:
               - 'crates/recipebridge/**'
               - 'crates/cubby-media/**'
               - 'crates/cubby-html/**'
+              - 'crates/cubby-receipt/**'
               - 'crates/cookbook-wasm/**'
               - 'crates/cubby-ffi/**'
               - 'Cargo.{toml,lock}'
@@ -102,6 +104,15 @@ jobs:
               # File inputs of appleCommon in apps/apple/project.json.
               - 'apps/web/tooling/native/{simulator-inventory-schema,mac-fixture-identity}.ts'
               - 'packages/shared/src/apple-{client-version,app-identity}.ts'
+            chrome:
+              - 'apps/chrome/**'
+              - 'apps/web/src/server/domains/retailer-capture/**'
+              - 'packages/schemas/src/retailer-*.ts'
+              - 'packages/shared/src/captured-order.css'
+              - 'packages/design-tokens/brand.css'
+              - 'crates/cubby-receipt/**'
+              - 'scripts/wasm.ts'
+              - '.github/workflows/ci.yaml'
             purchase:
               - 'apps/web/src/server/domains/purchase-import/**'
               - 'apps/web/src/features/purchase/**'
@@ -391,6 +402,22 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.suite == 'Vitest' && matrix.shard == 2 }}
         run: pnpm exec nx run @cubby/web:db-check --outputStyle=stream
 
+  chrome:
+    name: Chrome capture
+    needs: plan
+    if: needs.plan.outputs.chrome == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup-node-with-deps
+        with:
+          wasm: restore
+          postinstall-generate: "false"
+      # The headless shell used in web shards cannot load extensions.
+      - run: pnpm --dir apps/chrome exec playwright install --no-shell chromium
+      - run: pnpm --dir apps/chrome test
+
   rust:
     name: Rust
     needs: plan
@@ -480,7 +507,7 @@ jobs:
   # Manual diagnostics never satisfy the PR merge check.
   ci-passed:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI diagnostics' || 'CI passed' }}
-    needs: [plan, validation, lanes, rust, apple]
+    needs: [plan, validation, lanes, rust, apple, chrome]
     if: always()
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -489,6 +516,7 @@ jobs:
         with:
           jobs: ${{ toJSON(needs) }}
           allowed-skips: >-
+            ${{ needs.plan.outputs.chrome != 'true' && 'chrome,' || '' }}
             ${{ needs.plan.outputs.rust != 'true' && 'rust,' || '' }}
             ${{ needs.plan.outputs.apple != 'true' && 'apple,' || '' }}
 
