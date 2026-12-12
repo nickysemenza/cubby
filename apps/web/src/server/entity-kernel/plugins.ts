@@ -1045,3 +1045,109 @@ export async function loadShipmentQualityCheckHooks() {
     shipmentMilestones,
   };
 }
+
+export async function loadProductQualityCheckHooks() {
+  const [
+    { orphanedProductCondition },
+    { loadProductPricing },
+    { getProductUnitMappingsByProductIds },
+  ] = await Promise.all([
+    import("~/server/domains/product/repo/orphan-condition"),
+    import("~/server/domains/product/repo/pricing"),
+    import("~/server/domains/product/repo/unit-mappings"),
+  ]);
+  return {
+    orphanedProductCondition,
+    loadProductPricing,
+    getProductUnitMappingsByProductIds,
+  };
+}
+
+export async function loadRunQualityCheckHooks() {
+  const { acceptedOrderLinesForObservationsSql } =
+    await import("~/server/domains/purchase-money/repo/accepted-order-read");
+  return { acceptedOrderLinesForObservationsSql };
+}
+
+export async function loadPiWriteScopeAuthHooks() {
+  const { findActivePurchaseAgentGrant } =
+    await import("~/server/domains/run/repo/agent-auth");
+  return { findActivePurchaseAgentGrant };
+}
+
+export async function loadPiWriteScopeMailHooks() {
+  const [
+    { readEmailPurchaseAssociations },
+    { RETAINED_MAIL_PROVIDERS },
+    { normalizeOrderKey },
+    { resolveOrderShipmentTargets },
+  ] = await Promise.all([
+    import("~/server/domains/email/repo/email-purchase-associations"),
+    import("~/server/domains/mail/repo/retained-mail"),
+    import("~/server/domains/purchase-money/policy/order-identity"),
+    import("~/server/domains/shipment/repo/delivery-state"),
+  ]);
+  return {
+    readEmailPurchaseAssociations,
+    RETAINED_MAIL_PROVIDERS,
+    normalizeOrderKey,
+    resolveOrderShipmentTargets,
+  };
+}
+
+export async function loadPiWriteScopePhotoHooks() {
+  const [{ readRemainingPhotoRunContext }, { readOfferedPhotoPage }] =
+    await Promise.all([
+      import("~/server/domains/photo-import/repo/run/proposals"),
+      import("~/server/domains/photo-import/repo/run/run-state"),
+    ]);
+  return { readRemainingPhotoRunContext, readOfferedPhotoPage };
+}
+
+export async function loadPiWriteScopeProductMergeHooks() {
+  const [
+    { readEmailAcceptedSourceOrders },
+    { previewMergeProducts },
+    { loadProductIdentifierClaims },
+  ] = await Promise.all([
+    import("~/server/domains/email/repo/email-purchase-associations"),
+    import("~/server/domains/product/repo/merge"),
+    import("~/server/domains/product/repo/product-identity-claims"),
+  ]);
+  return {
+    readEmailAcceptedSourceOrders,
+    previewMergeProducts,
+    loadProductIdentifierClaims,
+  };
+}
+
+export async function loadPiWriteScopeSettlementHooks() {
+  const [{ readEmailAcceptedSourceOrders }, { provenEmailSettlement }] =
+    await Promise.all([
+      import("~/server/domains/email/repo/email-purchase-associations"),
+      import("~/server/domains/purchase-money/repo/settlement-proof"),
+    ]);
+  return { readEmailAcceptedSourceOrders, provenEmailSettlement };
+}
+
+export async function loadPiWriteScopeCommitHooks() {
+  const [
+    { externalIdKey, findProductsByExternalIds },
+    { lookupProductIdentifierSources },
+    { loadSellerVendor, proveOrderLine },
+    { lineIdentifierRequests },
+  ] = await Promise.all([
+    import("~/server/domains/product/repo/find-by-external-ids"),
+    import("~/server/domains/product/repo/product-identifier-source"),
+    import("~/server/domains/purchase-import/repo/order-line-proof"),
+    import("~/server/domains/purchase-money/repo/writer-decisions"),
+  ]);
+  return {
+    externalIdKey,
+    findProductsByExternalIds,
+    lookupProductIdentifierSources,
+    loadSellerVendor,
+    proveOrderLine,
+    lineIdentifierRequests,
+  };
+}

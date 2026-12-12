@@ -3,7 +3,7 @@
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import type { z } from "zod";
 
-import type { ShopAccountRpc } from "~/server/domains/shop/operations/rpc";
+import type { ShopAccountRpc } from "~/server/entity-kernel/ports";
 
 /** A provider account Cubby holds per member: `${provider}:${ledgerPartyId}`. */
 export type ExternalAccountProvider = "shop" | "parcel";

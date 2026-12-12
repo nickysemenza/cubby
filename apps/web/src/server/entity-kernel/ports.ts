@@ -26,12 +26,15 @@ import type {
   RecipeDecisions,
   RecipeTotals,
 } from "@cubby/schemas/recipe-shared";
+import type { shopRateLimitSource } from "@cubby/schemas/shop-fields";
 import type {
   FoodSummaryWithLinkedProducts,
   UsdaFoodListRow,
 } from "@cubby/schemas/usda";
 import type { DataType, FoodLookupParam, FoodSummary } from "@cubby/usda";
+import type { z } from "zod";
 
+import type { ShopStatus } from "~/contracts/shop.contract";
 import type {
   SearchResponse,
   UPCLookupResponse,
@@ -187,4 +190,90 @@ export interface AvailabilityPort {
     unexpanded: BlockedSubRecipe[];
     decisionNodes: DecisionNode[];
   }>;
+}
+
+/** Order-level open-Shipment resolution shape shared with delegated package checks. */
+export type OrderShipmentMatch<
+  TShipment extends { shortcode: string } = { shortcode: string },
+> =
+  | {
+      kind: "unique";
+      shipment: TShipment;
+      basis: "sole_open" | "items";
+    }
+  | {
+      kind: "ambiguous";
+      candidates: string[];
+      /** `partial_order`: one open box, but the order still has unshipped items. */
+      reason: "several_open" | "partial_order";
+    }
+  | { kind: "none" };
+
+export type ShopOrderSearch = {
+  query?: string;
+  filters?: {
+    status?: "all" | "in_progress";
+    date?: { from?: string; to?: string };
+  };
+  pagination?: { cursor?: string; limit?: number };
+};
+
+export type ShopSyncMode = "incremental" | "backfill" | "tracking";
+
+export type ShopPendingFetchInput = {
+  runId: string;
+  generation: number;
+  mode: ShopSyncMode;
+  request: ShopOrderSearch;
+  readyAt: number;
+};
+
+export type ShopRecord = Record<string, z.JSONType>;
+
+export type ShopOrders = ShopRecord & {
+  orders?: ShopRecord[];
+  shipments?: ShopRecord[];
+};
+
+export type ShopRead<T> =
+  | { ok: true; data: T }
+  | {
+      ok: false;
+      code: "shop_rate_limited";
+      source: z.infer<typeof shopRateLimitSource>;
+      retryAfterMs: number;
+      detail?: string;
+    }
+  | {
+      ok: false;
+      code: "upstream_response_rejected";
+      detail?: string;
+    };
+
+/** What the account DO holds for one Run's next page. */
+export type ShopPrefetchState =
+  | { state: "ready"; response: ShopRead<ShopOrders> }
+  | { state: "pending"; readyAt: number }
+  | { state: "none" };
+
+/**
+ * Shop's RPC on its `ExternalAccountDurableObject` (`shop:<ledgerPartyId>`).
+ * The gate, `clearRateLimit` and `disconnect` are the account object's own.
+ */
+export interface ShopAccountRpc {
+  status(): Promise<ShopStatus>;
+  startDevice(): Promise<ShopStatus>;
+  pollDevice(): Promise<ShopStatus>;
+  searchOrders(
+    input: ShopOrderSearch,
+    options?: { paced?: boolean },
+  ): Promise<ShopRead<ShopOrders>>;
+  schedulePendingFetch(input: ShopPendingFetchInput): Promise<void>;
+  consumePrefetchedOrders(
+    runId: string,
+    request: ShopOrderSearch,
+    generation?: number,
+  ): Promise<ShopPrefetchState>;
+  cancelPendingFetch(runId: string, generation?: number): Promise<void>;
+  getOrder(id: string): Promise<ShopRead<ShopOrders>>;
 }

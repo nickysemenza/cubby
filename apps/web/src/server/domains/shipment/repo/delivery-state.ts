@@ -12,6 +12,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
+import type { OrderShipmentMatch as OrderShipmentMatchPort } from "~/server/entity-kernel/ports";
 
 /**
  * One Shipment's delivery progress derived from its current observations.
@@ -506,19 +507,7 @@ export async function loadShopOrderEffectiveDeliveryStatuses(
   return out;
 }
 
-export type OrderShipmentMatch =
-  | {
-      kind: "unique";
-      shipment: ShipmentDeliveryState;
-      basis: "sole_open" | "items";
-    }
-  | {
-      kind: "ambiguous";
-      candidates: string[];
-      /** `partial_order`: one open box, but the order still has unshipped items. */
-      reason: "several_open" | "partial_order";
-    }
-  | { kind: "none" };
+type OrderShipmentMatch = OrderShipmentMatchPort<ShipmentDeliveryState>;
 
 const normalizedName = (value: string) =>
   value
