@@ -2,13 +2,23 @@ import type { ExtractionResult } from "./extract-amazon.ts";
 
 // Serialized into the approved tab. Read the collapsed rows in place, without
 // clicking controls, loading other pages, or inspecting payment details.
-export function wholeFoodsReceipt(extractorVersion: string): ExtractionResult {
+export function wholeFoodsReceipt(
+  extractorVersion: string,
+  expectedUrl?: string,
+): ExtractionResult {
   const page = new URL(location.href);
   const orderId = page.searchParams.get("orderID") ?? "";
+  if (
+    document.querySelector(
+      '#ap_signin_form, input[name="captchaGuess"], #captchacharacters',
+    )
+  )
+    return { ok: false, reason: "sign_in_required" };
   const list = document.querySelector("#f3_food_ItemList");
   const summary = document.querySelector("#f3_food_WfmInStoreOrderSummary");
   const fail = { ok: false, reason: "incomplete_receipt" } as const;
   if (
+    (expectedUrl && page.href !== expectedUrl) ||
     page.origin !== "https://www.amazon.com" ||
     !/^\/fopo\/order-details\/?$/u.test(page.pathname) ||
     !/^\d{3}-\d{7}-\d{7}$/u.test(orderId) ||
@@ -107,61 +117,4 @@ export function wholeFoodsReceipt(extractorVersion: string): ExtractionResult {
       extractorVersion,
     },
   };
-}
-
-export function orderHistory() {
-  if (
-    location.origin !== "https://www.amazon.com" ||
-    !/^\/gp\/css\/order-history\/?$/u.test(location.pathname)
-  )
-    return [];
-  return Array.from(document.querySelectorAll(".order-card"))
-    .slice(0, 50)
-    .flatMap((card) => {
-      const header = card.querySelector(".order-header");
-      const link = header?.querySelector<HTMLAnchorElement>(
-        'a[href*="order-details"][href*="orderID="]',
-      );
-      if (
-        !header ||
-        !link ||
-        link.origin !== location.origin ||
-        !/^\/(?:fopo|your-orders|uff\/your-account|gp\/your-account)\/order-details\/?$/u.test(
-          link.pathname,
-        )
-      )
-        return [];
-      const id = new URL(link.href).searchParams.get("orderID") ?? "";
-      if (!/^\d{3}-\d{7}-\d{7}$/u.test(id) || !header.textContent?.includes(id))
-        return [];
-      const fields = Array.from(header.querySelectorAll(".aok-break-word")).map(
-        (e) => e.textContent?.trim() ?? "",
-      );
-      const date = fields.find((t) => /^[A-Za-z]+ \d{1,2}, \d{4}$/u.test(t));
-      const total = fields.find((t) => /^\$[\d,]+\.\d\d$/u.test(t));
-      const products = Array.from(
-        card.querySelectorAll<HTMLImageElement>('a[href*="/dp/"] img'),
-      ).flatMap((img) => {
-        const a = img.closest("a");
-        const asin =
-          a?.origin === location.origin
-            ? /\/dp\/([A-Z0-9]{10})(?:\/|$)/u.exec(a.pathname)?.[1]
-            : null;
-        return asin ? [asin] : [];
-      });
-      return [
-        {
-          id,
-          date,
-          total,
-          products,
-          kind: link.pathname.startsWith("/fopo/")
-            ? "Whole Foods"
-            : link.pathname.startsWith("/uff/")
-              ? "Fresh"
-              : "Amazon",
-          url: location.origin + link.pathname + "?orderID=" + id,
-        },
-      ];
-    });
 }

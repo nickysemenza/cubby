@@ -32,6 +32,8 @@ type ExtractedOrder = {
   grandTotal: number | null;
   lines: ExtractedLine[];
   charges: ExtractedCharge[];
+  giftCardApplied?: number;
+  giftCardRefunds?: { reference: string; amount: number; creditedAt: string }[];
   extractorVersion: string;
 };
 
@@ -39,7 +41,10 @@ export type ExtractionResult =
   | { ok: true; order: ExtractedOrder }
   | { ok: false; reason: string };
 
-export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
+export function extractAmazonOrder(
+  extractorVersion: string,
+  expectedUrl?: string,
+): ExtractionResult {
   const clean = (value: string | null | undefined) =>
     (value ?? "").replace(/\s+/gu, " ").trim();
   // The intake only accepts USD. An explicit currency overrides the site domain.
@@ -74,7 +79,12 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
       );
     if (!match?.[1] || !match[2] || !match[3]) return null;
     const month = MONTHS.indexOf(match[1].toLowerCase()) + 1;
-    return `${match[3]}-${String(month).padStart(2, "0")}-${match[2].padStart(2, "0")}`;
+    const day = `${match[3]}-${String(month).padStart(2, "0")}-${match[2].padStart(2, "0")}`;
+    const date = new Date(day);
+    return Number.isFinite(date.getTime()) &&
+      date.toISOString().slice(0, 10) === day
+      ? day
+      : null;
   };
 
   const productImage = (image: string) => {
@@ -109,9 +119,16 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
     );
   };
   const page = new URL(location.href);
-  if (!orderPage(page)) return { ok: false, reason: "not_an_order_page" };
+  if ((expectedUrl && page.href !== expectedUrl) || !orderPage(page))
+    return { ok: false, reason: "not_an_order_page" };
   const root = document.body;
   if (!root) return { ok: false, reason: "no_document" };
+  if (
+    root.querySelector(
+      '#ap_signin_form, input[name="captchaGuess"], #captchacharacters',
+    )
+  )
+    return { ok: false, reason: "sign_in_required" };
   const text = clean(root.textContent);
 
   const readOrderNumber = (): string | { ok: false; reason: string } => {
@@ -235,42 +252,174 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
   }
   if (lines.length === 0) return { ok: false, reason: "no_items_found" };
 
-  // Order summary rows: label on the left, amount on the right.
-  const rows = Array.from(
-    root.querySelectorAll<HTMLElement>(
-      '#od-subtotals .a-row, [data-component="chargeSummary"] .od-line-item-row, [data-component="chargeSummary"] .a-row',
-    ),
-  );
-  let grandTotal: number | null = null;
-  const charges: ExtractedCharge[] = [];
-  for (const row of rows) {
-    const rowText = clean(row.textContent);
-    if (foreign(rowText)) return { ok: false, reason: "unsupported_currency" };
-    const amount = money(rowText);
-    if (amount === null) continue;
-    const label = clean(
-      rowText.replace(/-?\s*\$\s*-?[\d,]+\.\d{2}/u, ""),
-    ).replace(/:$/u, "");
-    const lower = label.toLowerCase();
-    // The intake has no payment field. A tender reduces the balance due,
-    // never the price of the goods, even if it covers the whole order.
-    if (
-      amount !== 0 &&
-      /gift[ -]?card|reward points|shop with points|balance applied|payment applied/u.test(
-        lower,
-      )
-    )
-      return { ok: false, reason: "unsupported_payment" };
-    if (/grand total|order total/u.test(lower)) grandTotal = amount;
-    else if (/subtotal|before tax/u.test(lower) || amount === 0) continue;
-    else if (amount < 0) charges.push({ kind: "discount", label, amount });
-    else if (/tax/u.test(lower)) charges.push({ kind: "tax", label, amount });
-    else if (/shipping|handling|delivery/u.test(lower))
-      charges.push({ kind: "shipping", label, amount });
-    else charges.push({ kind: "fee", label, amount });
-  }
+  const printedMoney = /-?\s*\$\s*-?[\d,]+\.\d{2}/gu;
+  const paymentReview = { ok: false, reason: "unsupported_payment" } as const;
 
-  if (lines.length > 200 || charges.length > 20)
+  const readSummary = () => {
+    // Order summary rows: label on the left, amount on the right.
+    const rows = Array.from(
+      root.querySelectorAll<HTMLElement>(
+        '#od-subtotals .a-row, [data-component="chargeSummary"] .od-line-item-row, [data-component="chargeSummary"] .a-row',
+      ),
+    );
+    let grandTotal: number | null = null;
+    let giftCardApplied: number | undefined;
+    let conflictingTotal = false;
+    const charges: ExtractedCharge[] = [];
+    for (const row of rows) {
+      // Only count the innermost summary rows if the site nests its layouts.
+      if (rows.some((child) => child !== row && row.contains(child))) continue;
+      const rowText = clean(row.textContent);
+      const amounts = rowText.match(printedMoney) ?? [];
+      const label = clean(rowText.replace(printedMoney, "")).replace(/:$/u, "");
+      const lower = label.toLowerCase();
+      // Refunds are separate events, even when displayed within the summary.
+      if (/\brefund/u.test(lower)) continue;
+      if (foreign(rowText))
+        return { ok: false, reason: "unsupported_currency" } as const;
+      const amount = money(rowText);
+      if (lower === "gift card amount") {
+        if (
+          amounts.length !== 1 ||
+          amount === null ||
+          amount > 0 ||
+          giftCardApplied !== undefined ||
+          /\(.*\)|-\s*\$\s*-/u.test(rowText)
+        )
+          return paymentReview;
+        giftCardApplied = -amount;
+        continue;
+      }
+      if (
+        /gift[ -]?cards?|\bpoints\b|\brewards?\b|balance applied|payment applied|store credit/u.test(
+          lower,
+        )
+      )
+        return paymentReview;
+      if (amount === null) continue;
+      if (/^(?:grand total|order total)\b/u.test(lower)) {
+        conflictingTotal ||=
+          amounts.length !== 1 ||
+          (grandTotal !== null && grandTotal !== amount);
+        grandTotal = amount;
+      } else if (/subtotal|before tax/u.test(lower) || amount === 0) continue;
+      else if (amount < 0) charges.push({ kind: "discount", label, amount });
+      else if (/tax/u.test(lower)) charges.push({ kind: "tax", label, amount });
+      else if (/shipping|handling|delivery/u.test(lower))
+        charges.push({ kind: "shipping", label, amount });
+      else charges.push({ kind: "fee", label, amount });
+    }
+    return {
+      ok: true,
+      grandTotal,
+      giftCardApplied,
+      conflictingTotal,
+      charges,
+    } as const;
+  };
+  const summary = readSummary();
+  if (!summary.ok) return summary;
+  const { grandTotal, giftCardApplied, conflictingTotal, charges } = summary;
+
+  // Keep only a visible, self-contained refund event with explicit gift card
+  // credit, a single amount and issued date, and a printed event reference.
+  const readRefunds = () => {
+    const refunds = new Map<
+      string,
+      NonNullable<ExtractedOrder["giftCardRefunds"]>[number]
+    >();
+    const conflicts = new Set<string>();
+    for (const row of root.querySelectorAll<HTMLElement>(
+      '[data-component="refundDetails"], [data-component="refundSummary"], #od-subtotals .a-row, [data-component="chargeSummary"] .od-line-item-row',
+    )) {
+      if (
+        !row.checkVisibility({
+          checkVisibilityCSS: true,
+          checkOpacity: true,
+        }) ||
+        row.closest('[hidden], [aria-hidden="true"]')
+      )
+        continue;
+      const event = clean(row.innerText);
+      if (
+        !/\bRefund (?:issued|credited) to (?:your )?(?:Amazon )?gift card(?: balance)?\b/iu.test(
+          event,
+        ) ||
+        /\b(?:pending|processing|expected|estimated|scheduled|initiated|will be|not issued|not credited|failed|canceled|cancelled|reversed|order date|ordered on|return date)\b/iu.test(
+          event,
+        ) ||
+        foreign(event) ||
+        /\(\s*\$/u.test(event)
+      )
+        continue;
+      const references = [
+        ...event.matchAll(
+          /\bRefund (?:ID|Reference)\s*[:#]\s*([A-Z0-9][A-Z0-9_-]{3,99})(?![A-Z0-9_-])/giu,
+        ),
+      ];
+      const [reference] = references.map((match) => match[1]);
+      const amounts = event.match(printedMoney) ?? [];
+      const amount = amounts.length === 1 ? money(amounts[0]!) : null;
+      const dates = event.match(/\b[A-Za-z]+ \d{1,2}, \d{4}\b/gu) ?? [];
+      const creditedAt = dates.length === 1 ? isoDay(dates[0]!) : null;
+      if (
+        !reference ||
+        references.length !== 1 ||
+        reference === orderId ||
+        !amount ||
+        amount < 0 ||
+        amount > 1_000_000 ||
+        !creditedAt ||
+        (orderedAt !== null && creditedAt < orderedAt)
+      )
+        continue;
+      const prior = refunds.get(reference);
+      if (prior && (prior.amount !== amount || prior.creditedAt !== creditedAt))
+        conflicts.add(reference);
+      else refunds.set(reference, { reference, amount, creditedAt });
+    }
+    return [...refunds.values()].filter(
+      (refund) => !conflicts.has(refund.reference),
+    );
+  };
+  const giftCardRefunds = readRefunds();
+
+  const cents = (amount: number) => Math.round(amount * 100);
+  const hasBalancedPayment = () => {
+    const gross = cents(grandTotal ?? 0) + cents(giftCardApplied ?? 0);
+    const net = [...lines, ...charges].reduce(
+      (sum, row) => sum + cents(row.amount ?? 0),
+      0,
+    );
+    const refunded = giftCardRefunds.reduce(
+      (sum, refund) => sum + cents(refund.amount),
+      0,
+    );
+    return !(
+      !orderedAt ||
+      grandTotal === null ||
+      grandTotal < 0 ||
+      conflictingTotal ||
+      gross <= 0 ||
+      gross > 100_000_000 ||
+      net !== gross ||
+      refunded > gross ||
+      lines.some(
+        (line) =>
+          line.amount === null || line.amount < 0 || line.amount > 1_000_000,
+      ) ||
+      charges.some(
+        (charge) =>
+          Math.abs(charge.amount) > 1_000_000 ||
+          /\bpayment\b/iu.test(charge.label),
+      )
+    );
+  };
+
+  if ((giftCardApplied || giftCardRefunds.length) && !hasBalancedPayment())
+    return paymentReview;
+
+  if (lines.length > 200 || charges.length > 20 || giftCardRefunds.length > 50)
     return { ok: false, reason: "order_too_large" };
   // Only the order details path and its order number; no tracking parameters.
   const pageUrl = new URL(page.origin + page.pathname);
@@ -286,6 +435,8 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
       grandTotal,
       lines,
       charges,
+      ...(giftCardApplied ? { giftCardApplied } : {}),
+      ...(giftCardRefunds.length ? { giftCardRefunds } : {}),
       extractorVersion,
     },
   };

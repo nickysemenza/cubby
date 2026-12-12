@@ -37,7 +37,8 @@ export function retailerForOrderPage(rawUrl: string): Retailer | null {
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" || url.username || url.password) return null;
+  if (url.protocol !== "https:" || url.port || url.username || url.password)
+    return null;
   return (
     RETAILERS.find(
       (retailer) =>
@@ -54,6 +55,8 @@ export const retailerByKey = (key: RetailerKey): Retailer =>
 
 export function orderNumber(url: string) {
   if (!retailerForOrderPage(url)) return "";
-  const value = new URL(url).searchParams.get("orderID") ?? "";
-  return /^\d{3}-\d{7}-\d{7}$/u.test(value) ? value : "";
+  const [value, ...extra] = new URL(url).searchParams.getAll("orderID");
+  return value && !extra.length && /^\d{3}-\d{7}-\d{7}$/u.test(value)
+    ? value
+    : "";
 }

@@ -23,6 +23,23 @@ const fixtures = join(root, "tests", "fixtures");
 
 const ORDER_URL =
   "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000001&ref=ppx_yo_dt_b_order_details_o00";
+const HISTORY_URL = "https://www.amazon.com/gp/css/order-history";
+const FIRST_ORDER = "111-0000000-0000001";
+const orderId = (suffix: number) =>
+  "111-0000000-" + String(suffix).padStart(7, "0");
+const detailUrl = (id: string) =>
+  "https://www.amazon.com/gp/your-account/order-details?orderID=" + id;
+const historyCard = (id: string, path = "/gp/your-account/order-details") => `
+<div class="order-card">
+  <div class="order-header">
+    <span class="aok-break-word">January 15, 2026</span>
+    <span class="aok-break-word">$26.47</span>
+    ${id}<a href="${path}?orderID=${id}&amp;ref=discard#discard">Details</a>
+  </div>
+  <a href="/dp/B000000001"><img width="50" height="50" alt=""></a>
+  <a href="/gp/product/B000000001"><img width="50" height="50" alt=""></a>
+  <a hidden href="/dp/B000000009"><img width="50" height="50" alt=""></a>
+</div>`;
 const SEARCH_URL = "https://www.amazon.com/s?k=synthetic";
 /** Long enough for an unwanted capture to have reached the mock. */
 const QUIET_MS = 1_500;
@@ -67,6 +84,7 @@ async function launch(variant: "store" | "consented"): Promise<Harness> {
       args: [
         `--disable-extensions-except=${extensionDir}`,
         `--load-extension=${extensionDir}`,
+        "--host-resolver-rules=EXCLUDE 127.0.0.1, EXCLUDE localhost, MAP * ~NOTFOUND",
       ],
     },
   );
@@ -77,8 +95,19 @@ async function launch(variant: "store" | "consented"): Promise<Harness> {
   // Synthetic retailer pages; nothing leaves the machine.
   await context.route("https://www.amazon.com/**", (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (path === "/gp/your-account/order-details")
-      return route.fulfill({ contentType: "text/html", body: orderHtml });
+    if (path === "/gp/your-account/order-details") {
+      const id =
+        new URL(route.request().url()).searchParams.get("orderID") ?? "";
+      return route.fulfill({
+        contentType: "text/html",
+        body: orderHtml.replaceAll(FIRST_ORDER, id),
+      });
+    }
+    if (path === "/gp/css/order-history")
+      return route.fulfill({
+        contentType: "text/html",
+        body: historyCard(FIRST_ORDER),
+      });
     if (path === "/s")
       return route.fulfill({ contentType: "text/html", body: searchHtml });
     return route.fulfill({ status: 404, body: "" });
@@ -172,8 +201,10 @@ test("without a grant, a connected extension reads no retailer page", async () =
       ),
     ).toBe(false);
     await visit(harness, ORDER_URL);
+    await visit(harness, HISTORY_URL);
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(harness.mock.requests).toHaveLength(0);
+    expect(harness.mock.histories).toHaveLength(0);
     expect(await storedCaptures(harness)).toHaveLength(0);
   } finally {
     await harness.cleanup();
@@ -187,9 +218,11 @@ test("after opt-in, a visited order page is captured once and replays converge",
 
     // Host access alone is not approval: nothing until the member opts in.
     await visit(harness, ORDER_URL);
+    await visit(harness, HISTORY_URL);
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(harness.mock.requests).toHaveLength(0);
 
+    expect(harness.mock.histories).toHaveLength(0);
     await options
       .getByRole("button", { name: "Allow Amazon order pages" })
       .click();
@@ -274,7 +307,7 @@ test("after opt-in, a visited order page is captured once and replays converge",
     await expect(options.locator("#captures a").first()).toHaveAttribute(
       "href",
       new URL(
-        "/search?q=111-0000000-0000001",
+        "/orders/amazon/111-0000000-0000001",
         new URL(harness.mock.origin).origin,
       ).href,
     );
@@ -338,6 +371,7 @@ test("turning a retailer off, or disconnecting, stops collection", async () => {
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(harness.mock.requests).toHaveLength(0);
 
+    await options.bringToFront();
     await options
       .getByRole("button", { name: "Allow Amazon order pages" })
       .click();
@@ -378,55 +412,298 @@ test("refuses foreign prices and totals before USD capture", async ({
   }
 });
 
-test("manual capture works on an already open order and holds gift card payments", async () => {
+test("capture retries only after a failure and links a sent order directly", async () => {
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
-    const page = await visit(harness, ORDER_URL);
     await options.locator("#retailers button").click();
+    const html = await readFile(
+      join(fixtures, "amazon-order-details.html"),
+      "utf8",
+    );
+    await harness.context.route(ORDER_URL, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: "<main>Incomplete order</main>",
+      }),
+    );
+    const page = await visit(harness, ORDER_URL);
     await page.bringToFront();
     await options.reload();
-    await expect(options.locator("#capture")).toBeVisible();
+    await expect(
+      options.getByRole("button", { name: "Retry capture" }),
+    ).toBeVisible();
+    await page.setContent(html);
     await options
       .locator("#capture")
       .evaluate((button: HTMLButtonElement) => button.click());
-    await expect(options.locator("#result")).toContainText("Sent");
-    await expect(options.locator("#order a")).toHaveText(
-      "111-0000000-0000001 ↗",
+    await expect(options.locator("#result")).toHaveText("Sent");
+    await expect(options.locator("#capture")).toBeHidden();
+    await expect(
+      options.getByRole("link", { name: "View order ↗" }),
+    ).toHaveAttribute(
+      "href",
+      harness.mock.origin + "/orders/amazon/" + FIRST_ORDER,
     );
-    await page.evaluate(() => {
-      const total = Array.from(document.querySelectorAll("span")).find(
-        (node) => node.textContent === "Grand Total:",
-      )!;
-      const payment = total.parentElement!.cloneNode(true) as HTMLElement;
-      payment.innerHTML = "<span>Gift Card Amount:</span><span>-$26.47</span>";
-      total.parentElement!.before(payment);
-      total.nextElementSibling!.textContent = "$0.00";
-    });
-    await options
-      .locator("#capture")
-      .evaluate((button: HTMLButtonElement) => button.click());
-    await expect(options.locator("#result")).toContainText("Nothing sent");
     expect(harness.mock.requests).toHaveLength(1);
   } finally {
     await harness.cleanup();
   }
 });
 
-test("order history previews locally and grocery capture reads hidden weights once approved", async () => {
+test("history submits visible approved summaries and opens only missing supported details", async () => {
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
     await options.locator("#retailers button").click();
-    const id = "111-0000000-0000002";
-    const path = "/fopo/order-details?orderID=" + id;
-    const history = "https://www.amazon.com/gp/css/order-history";
-    const receipt = "https://www.amazon.com" + path;
-    await harness.context.route(history, (route) =>
+    const fresh = orderId(2);
+    const grocery = orderId(3);
+    const held = orderId(4);
+    const captured = orderId(5);
+    const missing2 = orderId(6);
+    const hidden = orderId(7);
+    const html = await readFile(
+      join(fixtures, "amazon-order-details.html"),
+      "utf8",
+    );
+    const opened: string[] = [];
+    let ownedOpen = 0;
+    await harness.context.route(
+      "https://www.amazon.com/gp/your-account/order-details**",
+      async (route) => {
+        const url = route.request().url();
+        opened.push(url);
+        const id = new URL(url).searchParams.get("orderID")!;
+        if ([FIRST_ORDER, missing2].includes(id)) {
+          expect(ownedOpen).toBe(0);
+          ownedOpen++;
+          const tab = route.request().frame().page();
+          tab.once("close", () => {
+            ownedOpen--;
+          });
+        }
+        await route.fulfill({
+          contentType: "text/html",
+          body: html.replaceAll(FIRST_ORDER, id),
+        });
+      },
+    );
+    await harness.context.route(HISTORY_URL, (route) =>
       route.fulfill({
         contentType: "text/html",
-        body: `<div class="order-card"><div class="order-header"><span class="aok-break-word">January 15, 2026</span><span class="aok-break-word">$6.50</span>${id}<a href="${path}&ref=discard">Details</a></div><a href="/dp/B000000001"><img/></a></div><a href="/dp/B000000003">Recommendation</a>`,
+        body: [
+          historyCard(FIRST_ORDER),
+          historyCard(FIRST_ORDER),
+          historyCard(fresh, "/uff/your-account/order-details"),
+          historyCard(grocery, "/fopo/order-details"),
+          historyCard(held),
+          historyCard(captured),
+          historyCard(missing2),
+          `<div style="display:none">${historyCard(hidden)}</div>`,
+          '<a href="/gp/css/order-history?next=1">Next</a><a href="/dp/B000000008">Recommendation</a>',
+        ].join(""),
       }),
+    );
+    const userTab = await visit(harness, detailUrl(captured));
+    await expect.poll(() => harness.mock.requests.length).toBe(1);
+    harness.mock.respondToHistory = () => ({
+      missing: [
+        ...[FIRST_ORDER, missing2, captured].filter(
+          (id) => !harness.mock.orders.has("amazon:" + id),
+        ),
+        fresh,
+        grocery,
+        held,
+        hidden,
+        orderId(99),
+      ],
+      held: [held],
+    });
+    const list = await visit(harness, HISTORY_URL);
+    await expect
+      .poll(() => harness.mock.requests.map((order) => order.orderId))
+      .toEqual([captured, FIRST_ORDER, missing2]);
+    await expect.poll(() => ownedOpen).toBe(0);
+    expect(userTab.isClosed()).toBe(false);
+    expect(list.isClosed()).toBe(false);
+    expect(opened).toEqual([
+      detailUrl(captured),
+      detailUrl(FIRST_ORDER),
+      detailUrl(missing2),
+    ]);
+    expect(harness.mock.histories).toEqual([
+      {
+        version: 1,
+        orders: [FIRST_ORDER, held, captured, missing2].map((id) => ({
+          orderId: id,
+          kind: "Amazon",
+          orderedAt: "2026-01-15",
+          total: 26.47,
+          products: ["B000000001"],
+        })),
+      },
+    ]);
+    await list.bringToFront();
+    await options.reload();
+    await expect(options.locator("#orders a").first()).toHaveAttribute(
+      "href",
+      harness.mock.origin + "/orders/amazon/" + FIRST_ORDER,
+    );
+    await list.reload();
+    await expect.poll(() => harness.mock.histories.length).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    expect(opened).toHaveLength(3);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("history payload and detail work are bounded", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    await harness.context.route(HISTORY_URL, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: Array.from({ length: 55 }, (_, i) =>
+          historyCard(orderId(i + 1)),
+        ).join(""),
+      }),
+    );
+    harness.mock.respondToHistory = ({ orders }) => ({
+      missing: orders.map(({ orderId }) => orderId),
+      held: [],
+    });
+    await visit(harness, HISTORY_URL);
+    await expect.poll(() => harness.mock.requests.length).toBe(10);
+    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    expect(harness.mock.requests.map(({ orderId: id }) => id)).toEqual(
+      Array.from({ length: 10 }, (_, i) => orderId(i + 1)),
+    );
+    expect(harness.mock.histories[0]?.orders).toHaveLength(50);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a history detail redirected to sign-in stays open and stops the batch", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    const next = orderId(2);
+    await harness.context.route(HISTORY_URL, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: historyCard(FIRST_ORDER) + historyCard(next),
+      }),
+    );
+    await harness.context.route(detailUrl(FIRST_ORDER), (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<script>location.replace("/ap/signin")</script>`,
+      }),
+    );
+    await harness.context.route("https://www.amazon.com/ap/signin", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: '<form id="ap_signin_form"></form>',
+      }),
+    );
+    harness.mock.respondToHistory = () => ({
+      missing: [FIRST_ORDER, next],
+      held: [],
+    });
+    const signInUrl = "https://www.amazon.com/ap/signin";
+    await visit(harness, HISTORY_URL);
+    const openSignIn = () =>
+      harness.context.pages().some((tab) => tab.url() === signInUrl);
+    await expect.poll(openSignIn).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    expect(openSignIn()).toBe(true);
+    expect(harness.mock.requests).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("taking over a history detail makes it a user tab and stops the batch", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    const next = orderId(2);
+    await harness.context.route(HISTORY_URL, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: historyCard(FIRST_ORDER) + historyCard(next),
+      }),
+    );
+    await harness.context.route(detailUrl(FIRST_ORDER), async (route) => {
+      const tab = route.request().frame().page();
+      await tab.bringToFront();
+      await route.fulfill({ contentType: "text/html", body: "User took over" });
+    });
+    harness.mock.respondToHistory = () => ({
+      missing: [FIRST_ORDER, next],
+      held: [],
+    });
+    await visit(harness, HISTORY_URL);
+    await expect
+      .poll(() =>
+        harness.context
+          .pages()
+          .some((tab) => tab.url() === detailUrl(FIRST_ORDER)),
+      )
+      .toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    expect(
+      harness.context
+        .pages()
+        .some((tab) => tab.url() === detailUrl(FIRST_ORDER)),
+    ).toBe(true);
+    expect(harness.mock.requests).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("revoking after a history response prevents opening any detail tab", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    let opened = false;
+    await harness.context.route(detailUrl(FIRST_ORDER), (route) => {
+      opened = true;
+      return route.abort();
+    });
+    harness.mock.respondToHistory = () => {
+      harness.mock.revoke();
+      return { missing: [FIRST_ORDER], held: [] };
+    };
+    await visit(harness, HISTORY_URL);
+    await expect(options.locator("#connection-status")).toContainText(
+      "Stopped:",
+    );
+    expect(opened).toBe(false);
+    expect(harness.mock.requests).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("Whole Foods details capture automatically after separate approval", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    const id = orderId(2);
+    const path = "/fopo/order-details";
+    const receipt = "https://www.amazon.com" + path + "?orderID=" + id;
+    await harness.context.route(HISTORY_URL, (route) =>
+      route.fulfill({ contentType: "text/html", body: historyCard(id, path) }),
     );
     await harness.context.route(receipt, (route) =>
       route.fulfill({
@@ -434,22 +711,20 @@ test("order history previews locally and grocery capture reads hidden weights on
         body: `<div id="f3_food_ItemList"><div class="a-row a-spacing-base"><a href="/dp/B000000001">Fixture beans</a><span>$4.00</span><span>Qty: 1</span><span>$1.00 promotions applied</span></div><div hidden><div class="a-row a-spacing-base"><a href="/dp/B000000002">Fixture produce</a><img src="https://m.media-amazon.com/images/W/test/images/I/item.jpg?private"><span>$2.50</span><span>Qty: 0.5 lb</span><span>$5.00/lb</span></div></div></div><div id="f3_food_WfmInStoreOrderSummary">Order #: ${id} Purchased Thursday, January 15, 2026 Total Savings -$1.00 Grand Total $6.50 Payment Methods Private</div>`,
       }),
     );
-    const list = await visit(harness, history);
+    harness.mock.respondToHistory = () => ({ missing: [id], held: [] });
+    const list = await visit(harness, HISTORY_URL);
     await list.bringToFront();
     await options.reload();
-    await expect(options.locator("#orders a")).toHaveAttribute("href", receipt);
-    await expect(options.locator("#orders")).toContainText("Whole Foods");
-    const page = await visit(harness, receipt);
-    await page.bringToFront();
-    await options.reload();
     await expect(options.locator("#grocery")).toBeVisible();
-    expect(harness.mock.requests).toHaveLength(0);
+    expect(harness.mock.histories).toHaveLength(0);
     await options
       .locator("#grocery")
       .evaluate((button: HTMLButtonElement) => button.click());
-    await expect(options.locator("#capture")).toBeVisible();
-    await page.reload();
     await expect.poll(() => harness.mock.requests.length).toBe(1);
+    expect(harness.mock.histories[0]?.orders[0]).toMatchObject({
+      orderId: id,
+      kind: "Whole Foods",
+    });
     expect(harness.mock.requests[0]).toMatchObject({
       grandTotal: 6.5,
       lines: [
@@ -463,15 +738,281 @@ test("order history previews locally and grocery capture reads hidden weights on
       ],
       charges: [],
     });
-    await page
-      .locator("[hidden]")
-      .first()
-      .evaluate((e) => e.remove());
-    await options
-      .locator("#capture")
-      .evaluate((button: HTMLButtonElement) => button.click());
-    await expect(options.locator("#result")).toContainText("Nothing sent");
-    expect(harness.mock.requests).toHaveLength(1);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("gift card tender preserves the printed total and requires exact reconciliation", async ({
+  page,
+}) => {
+  const html = await readFile(
+    join(fixtures, "amazon-order-details.html"),
+    "utf8",
+  );
+  await page.route("https://www.amazon.com/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: html }),
+  );
+  await page.route("https://m.media-amazon.com/**", (route) => route.abort());
+  await page.goto(ORDER_URL);
+  const withPayment = (rows: string, total: string) =>
+    html
+      .replace(
+        "<span>Grand Total:</span><span>$26.47</span>",
+        "<span>Grand Total:</span><span>" + total + "</span>",
+      )
+      .replace(
+        '<div data-component="chargeSummary">',
+        '<div data-component="chargeSummary">' + rows,
+      );
+  const row = (label: string, amount: string) =>
+    `<div class="od-line-item-row"><span>${label}:</span><span>${amount}</span></div>`;
+  const gift = row("Gift Card Amount", "-$10.00");
+  await page.setContent(withPayment(gift, "$16.47"));
+  const partial = await page.evaluate(extractAmazonOrder, "test");
+  expect(partial).toMatchObject({
+    ok: true,
+    order: {
+      grandTotal: 16.47,
+      giftCardApplied: 10,
+      charges: [
+        { kind: "shipping", amount: 5.99 },
+        { kind: "discount", amount: -5.99 },
+        { kind: "tax", amount: 1.99 },
+      ],
+    },
+  });
+  await page.setContent(
+    withPayment(row("Gift Card Amount", "-$26.47"), "$0.00"),
+  );
+  expect(await page.evaluate(extractAmazonOrder, "test")).toMatchObject({
+    ok: true,
+    order: { grandTotal: 0, giftCardApplied: 26.47 },
+  });
+  for (const [rows, total] of [
+    [gift, "$16.46"],
+    [row("Gift Card Amount", "$10.00"), "$16.47"],
+    [row("Gift Card Balance", "-$10.00"), "$16.47"],
+    [gift + gift, "$6.47"],
+    [gift + row("Shop with Points", "-$2.00"), "$14.47"],
+  ]) {
+    await page.setContent(withPayment(rows!, total!));
+    expect(await page.evaluate(extractAmazonOrder, "test")).toEqual({
+      ok: false,
+      reason: "unsupported_payment",
+    });
+  }
+});
+
+test("refunds require explicit completed gift-card credit, amount, date and event reference", async ({
+  page,
+}) => {
+  const html = await readFile(
+    join(fixtures, "amazon-order-details.html"),
+    "utf8",
+  );
+  await page.route("https://www.amazon.com/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: html }),
+  );
+  await page.route("https://m.media-amazon.com/**", (route) => route.abort());
+  await page.goto(ORDER_URL);
+  const issued =
+    "Refund issued to your Amazon Gift Card balance $5.00 January 21, 2026 Refund ID: SYN-REF-1";
+  await page.setContent(
+    html.replace(
+      '<div data-component="chargeSummary">',
+      `<div data-component="chargeSummary">
+      <div class="od-line-item-row">Refund pending: -$5.00</div>
+      <div class="od-line-item-row">Refund: $2.00</div>`,
+    ) +
+      `
+    <div data-component="refundDetails">${issued}</div>
+    <div data-component="refundDetails">${issued}</div>
+    <div data-component="refundDetails">Refund pending to Amazon Gift Card $3.00 January 23, 2026 Refund ID: SYN-REF-2</div>
+    <div data-component="refundDetails">Refund issued to credit card $7.00 January 25, 2026 Refund ID: SYN-REF-3</div>
+    <div data-component="refundDetails">Refund issued to Amazon Gift Card $2.00 January 25, 2026</div>
+    <div data-component="refundDetails">Refund issued to Amazon Gift Card $2.00 Refund ID: SYN-REF-4</div>
+    <div data-component="refundDetails" hidden>Refund issued to Amazon Gift Card $2.00 January 25, 2026 Refund ID: SYN-REF-5</div>`,
+  );
+  expect(await page.evaluate(extractAmazonOrder, "test")).toMatchObject({
+    ok: true,
+    order: {
+      grandTotal: 26.47,
+      charges: [{ kind: "shipping" }, { kind: "discount" }, { kind: "tax" }],
+      giftCardRefunds: [
+        { reference: "SYN-REF-1", amount: 5, creditedAt: "2026-01-21" },
+      ],
+    },
+  });
+});
+
+test("explicit history return status requests a server acknowledgment for an unchanged receipt", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    await visit(harness, ORDER_URL);
+    await expect.poll(() => harness.mock.requests.length).toBe(1);
+    const other = orderId(2);
+    const addStatus = (id: string, status: string) =>
+      historyCard(id)
+        .trim()
+        .replace(/<\/div>$/u, status + "</div>");
+    await harness.context.route(HISTORY_URL, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body:
+          addStatus(
+            FIRST_ORDER,
+            '<div data-component="returnStatus">Refund issued</div>',
+          ) +
+          addStatus(
+            other,
+            '<div data-component="returnStatus">Return started</div>',
+          ) +
+          addStatus(
+            orderId(3),
+            '<div data-component="returnStatus">Refund pending</div><div hidden data-component="returnStatus">Refund issued</div>',
+          ),
+      }),
+    );
+    harness.mock.respondToHistory = () => ({
+      missing: [FIRST_ORDER, FIRST_ORDER],
+      held: [],
+    });
+    await visit(harness, HISTORY_URL);
+    await expect.poll(() => harness.mock.requests.length).toBe(2);
+    expect(harness.mock.requests[1]).toEqual(harness.mock.requests[0]);
+    expect(
+      harness.mock.histories[0]?.orders.map(({ returnStatus }) => returnStatus),
+    ).toEqual(["refunded", "started", undefined]);
+    await expect
+      .poll(async () => (await storedCaptures(harness))[0]?.outcome)
+      .toBe("replayed");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a history detail failure is throttled across repeated visits", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    let opened = 0;
+    await harness.context.route(detailUrl(FIRST_ORDER), (route) => {
+      opened++;
+      return route.fulfill({
+        contentType: "text/html",
+        body: "<main>Incomplete order</main>",
+      });
+    });
+    harness.mock.respondToHistory = () => ({
+      missing: [FIRST_ORDER],
+      held: [],
+    });
+    const history = await visit(harness, HISTORY_URL);
+    await expect
+      .poll(async () => (await storedCaptures(harness))[0]?.outcome)
+      .toBe("failed");
+    for (let visit = 2; visit <= 3; visit++) {
+      await history.reload();
+      await expect.poll(() => harness.mock.histories.length).toBe(visit);
+    }
+    expect(opened).toBe(1);
+    expect(harness.mock.requests).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("automatic intake sends separate gift card tender and confirmed credit fields", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    const html = await readFile(
+      join(fixtures, "amazon-order-details.html"),
+      "utf8",
+    );
+    const giftOrder = html
+      .replace(
+        '<div data-component="chargeSummary">',
+        '<div data-component="chargeSummary"><div class="od-line-item-row">Gift Card Amount: -$10.00</div>',
+      )
+      .replace("$26.47", "$16.47")
+      .replace(
+        "</body>",
+        `
+      <div data-component="refundDetails">Refund issued to your Amazon Gift Card balance $5.00 January 21, 2026 Refund ID: SYN-REF-1</div>
+      </body>`,
+      );
+    await harness.context.route(ORDER_URL, (route) =>
+      route.fulfill({ contentType: "text/html", body: giftOrder }),
+    );
+    await visit(harness, ORDER_URL);
+    await expect.poll(() => harness.mock.requests.length).toBe(1);
+    expect(harness.mock.requests[0]).toMatchObject({
+      grandTotal: 16.47,
+      giftCardApplied: 10,
+      giftCardRefunds: [
+        { reference: "SYN-REF-1", amount: 5, creditedAt: "2026-01-21" },
+      ],
+      charges: [{ kind: "shipping" }, { kind: "discount" }, { kind: "tax" }],
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a timed-out history load cannot capture when the inactive tab eventually finishes", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    const next = orderId(2);
+    await harness.context.route(HISTORY_URL, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: historyCard(FIRST_ORDER) + historyCard(next),
+      }),
+    );
+    let release: () => void = () => {};
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let opened = 0;
+    const html = await readFile(
+      join(fixtures, "amazon-order-details.html"),
+      "utf8",
+    );
+    await harness.context.route(
+      "https://www.amazon.com/gp/your-account/order-details**",
+      async (route) => {
+        opened++;
+        await stalled;
+        await route.fulfill({ contentType: "text/html", body: html });
+      },
+    );
+    harness.mock.respondToHistory = () => ({
+      missing: [FIRST_ORDER, next],
+      held: [],
+    });
+    await visit(harness, HISTORY_URL);
+    await expect.poll(() => opened).toBe(1);
+    // The route has started navigating, but deliberately outlasts the load deadline.
+    await new Promise((resolve) => setTimeout(resolve, 16_000));
+    release();
+    await expect
+      .poll(() =>
+        harness.context
+          .pages()
+          .some((tab) => tab.url() === detailUrl(FIRST_ORDER)),
+      )
+      .toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    expect(harness.mock.requests).toHaveLength(0);
+    expect(opened).toBe(1);
   } finally {
     await harness.cleanup();
   }

@@ -1,7 +1,7 @@
 /**
  * The slice of the Chrome extension API this extension calls. Hand-written so
  * the package needs no type dependency; anything not listed here is unused on
- * purpose (no cookies, history, tabs or webRequest access).
+ * purpose (no cookies, browser history, tabs permission or webRequest access).
  */
 declare namespace chrome {
   namespace runtime {
@@ -30,9 +30,17 @@ declare namespace chrome {
       remove(keys: string | string[]): Promise<void>;
     }
     const local: StorageArea;
+    const session: StorageArea;
+    interface StorageChange {
+      oldValue?: unknown;
+      newValue?: unknown;
+    }
     const onChanged: {
       addListener(
-        callback: (changes: Record<string, unknown>, area: string) => void,
+        callback: (
+          changes: Record<string, StorageChange>,
+          area: string,
+        ) => void,
       ): void;
     };
   }
@@ -55,18 +63,38 @@ declare namespace chrome {
       active: true;
       currentWindow: true;
     }): Promise<Tab[]>;
+    function create(options: {
+      active: false;
+      url: string;
+      windowId?: number;
+    }): Promise<Tab>;
+    function get(tabId: number): Promise<Tab>;
+    function update(tabId: number, options: { url: string }): Promise<Tab>;
+    function remove(tabId: number): Promise<void>;
     interface Tab {
+      active: boolean;
+      windowId?: number;
+      status?: string;
+      pendingUrl?: string;
       id?: number;
       url?: string;
     }
+    const onActivated: {
+      addListener(callback: (info: { tabId: number }) => void): void;
+      removeListener(callback: (info: { tabId: number }) => void): void;
+    };
+    const onRemoved: {
+      addListener(callback: (tabId: number) => void): void;
+      removeListener(callback: (tabId: number) => void): void;
+    };
+    type TabUpdated = (
+      tabId: number,
+      changeInfo: { status?: string; url?: string },
+      tab: Tab,
+    ) => void;
     const onUpdated: {
-      addListener(
-        callback: (
-          tabId: number,
-          changeInfo: { status?: string; url?: string },
-          tab: Tab,
-        ) => void,
-      ): void;
+      addListener(callback: TabUpdated): void;
+      removeListener(callback: TabUpdated): void;
     };
   }
 

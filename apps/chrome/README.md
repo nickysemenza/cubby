@@ -1,98 +1,82 @@
 # Cubby Capture (Chrome, private)
 
-A Manifest V3 extension that sends order facts from retailer order pages the
-member opens to their own Cubby. Build and package it locally for private use
-in your usual Chrome profile. Only the automated tests need an isolated profile.
+Cubby Capture 0.3.0 is a private Manifest V3 extension. Build it locally for
+the Chrome profile you use for shopping. The automated tests use a disposable
+profile.
 
-## What it reads, and what it never reads
+## Automatic capture
 
-- Each supported retailer starts **off**. Turning one on asks Chrome for that
-  retailer's host only (`optional_host_permissions`, today
-  `https://www.amazon.com/*`). Installed permissions are just `storage` and
-  `scripting`; there are no content scripts and no broad host access.
-- With a retailer on, the background worker reads a tab only when it finishes
-  loading an order details page of that retailer or when you click **Capture now**
-  on that page (`src/retailers.ts`). Opening the popup on Your Orders previews
-  visible order cards locally. It never follows a link automatically. Search
-  and product pages are ignored. Without the host grant
-  Chrome does not tell the extension a tab's URL at all.
-- On such a page it runs `src/extract-amazon.ts` and sends only the
-  allowlisted fields of `retailerIntakeOrder`
-  (`packages/schemas/src/retailer-intake.ts`): order number, page URL reduced
-  to its path and `orderID`, order date, currency, grand total, item lines
-  (title, quantity, line amount, canonical `/dp/<ASIN>` link, image, seller)
-  and summary charges. It never reads cookies, credentials, addresses or
-  payment methods, and it never sends page HTML or screenshots. It does not
-  crawl: only pages the member opens are read.
-- An unchanged revisit is not re-sent (SHA-256 of the facts, kept locally);
-  Cubby also treats a repeated order as a replay.
+- Amazon starts off. Enabling it requests Chrome access to
+  `https://www.amazon.com/*`. Whole Foods receipts require separate approval
+  in the popup. Fresh is skipped. Existing approvals carry forward on update.
+- Opening Amazon **Your Orders** sends up to 50 visible, approved order
+  summaries to Cubby. Each summary includes the order ID, merchant, date,
+  total, unique product ASINs and explicit return status where shown. The summary endpoint returns
+  missing and held IDs.
+- For missing orders on that page, Cubby Capture opens up to 10 approved detail
+  links in inactive tabs, one at a time. It follows the canonical same-host
+  links from the current list and leaves pagination, recommendations and product
+  pages alone. It closes its own tabs only while they remain inactive on the
+  expected page. Activating a tab or navigating it away leaves that tab open.
+  Sign-in, challenges, timeouts, revocation and disconnect stop the batch.
+- Opening an approved order detail yourself uses the same capture.
+  The extension checks permission and the capture key before reading. It sends
+  the canonical order URL and printed order facts, including item lines,
+  product links, product photos and summary charges. It omits payment-method
+  identifiers, addresses, cookies, credentials, tracking parameters and page
+  HTML. Only `storage` and `scripting` are requested at install.
+- Unchanged direct visits are skipped using a local fingerprint. Orders
+  requested by Cubby are submitted for acknowledgment. Automatic failures get
+  up to three attempts per order in 24 hours, with a minute between attempts. **Sent** confirms that Cubby received evidence. **View order** and
+  order links open the order detail on your connected Cubby. **Retry capture**
+  appears after a failed detail capture.
 
-## Grocery receipts
+## Gift cards and grocery receipts
 
-The Whole Foods reader includes collapsed rows in the existing page. It keeps
-printed line totals after promotions, weights in pounds and product links. It
-requires items plus printed tax to match the receipt total in cents. Fresh
-order cards are preview-only. No list is submitted as purchase evidence.
+For Amazon orders, the printed grand total stays as shown after gift card
+tender. An explicit negative **Gift Card Amount** is sent separately as a
+positive amount if it reconciles the printed total and the item and charge
+amounts to the cent. Rewards and ambiguous tender need review. A gift card
+refund requires an explicit completed credit, a positive printed amount,
+a credit date and a stable printed refund reference. Pending and unknown
+refunds do not change charges.
 
-## Checking a capture
+The Whole Foods reader includes collapsed rows already on the receipt page.
+It keeps printed line totals after promotions, weights in pounds and product
+links. Items plus printed tax must match the receipt total to the cent.
 
-**Sent** means Cubby received order evidence. A Purchase may still be pending.
-Click an order number to search Cubby for it. **Open Cubby** opens Work → Laptop.
-Orders showing a gift card or points payment stay local for review because the
-current intake cannot represent those payments separately from discounts.
+## Connection and permissions
 
-## Authority
+In Cubby **Desktop order capture** settings, issue a capture key for your
+retailer account and paste the one-time connection code into the extension.
+The extension sends the key as `Authorization: CubbyCapture <token>` when
+calling `POST /api/capture/history`, `POST /api/capture/retailer`, and
+`GET|DELETE /api/capture/grant`. Cubby stores the key hash and checks the
+member and account on every request. It routes Whole Foods receipts to a
+unique live Whole Foods Market account. The extension never selects a
+Purchase, Project or Product.
 
-Cubby web's **Desktop order capture** settings (`CaptureSettings`) issue a capture key
-for one of the member's own accounts at a supported retailer and show a
-one-time connection code (`cubbycap1.<base64url origin>.<token>`). The
-extension sends it as `Authorization: CubbyCapture <token>`. The key can only
-call `POST /api/capture/retailer` and read or revoke itself
-(`GET|DELETE /api/capture/grant`). Cubby stores only its SHA-256, re-checks the
-member and the account on every capture. Amazon hosts in-store Whole Foods
-receipts too. Enable them separately in the popup. The server routes those
-receipts only to a unique live Whole Foods Market account of that member.
-Missing or competing accounts block the capture. The client never chooses a Purchase, Project or Product. Revoking the
-key in Cubby, turning the retailer off, or using **Disconnect and revoke key**
-stops capture.
+Turn capture off before switching retailer accounts in the same Chrome
+profile. Connect the matching Cubby account before enabling capture again.
+You can stop capture in Cubby settings, in Chrome site permissions, or with
+**Disconnect and revoke key** in the extension.
 
-## Build, package, install
-
-```sh
-pnpm --dir apps/chrome build     # dist/ (load unpacked)
-pnpm --dir apps/chrome package   # out/cubby-capture-<version>.zip (local only)
-```
-
-In the Chrome profile you use for shopping, open `chrome://extensions`,
-enable Developer mode, choose **Load unpacked** and pick `apps/chrome/dist`.
-Paste the connection code into the extension's options and approve the retailer.
-
-The connection code selects the Cubby account for captures. If you switch
-retailer accounts in the same profile, turn capture off before switching and
-connect the matching Cubby account before enabling capture again.
-
-The build needs only Node 24+ (it strips types with `node:module`); it has no
-bundler and no runtime dependencies.
-
-## Tests
+## Build, package and test
 
 ```sh
+pnpm --dir apps/chrome build
+pnpm --dir apps/chrome package
+pnpm --dir apps/chrome typecheck
 pnpm --dir apps/chrome test
 ```
 
-Playwright loads the built extension into a disposable Chrome for Testing
-profile. Retailer pages are the synthetic fixtures in `tests/fixtures/`, served
-by request routing, and Cubby is the local mock in `tests/mock-cubby.ts`, which
-validates every capture against the real intake schema. The suite covers no
-grant, opt-in, capture content, dedupe, replay, server revocation, turning a
-retailer off and disconnecting.
+In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
+with `apps/chrome/dist`. Packaging writes
+`apps/chrome/out/cubby-capture-0.3.0.zip` for local use. The build uses
+Node 24+ without a bundler or runtime dependencies.
 
-Chrome cannot accept its own permission prompt under automation, so the opt-in
-tests load a copy whose manifest already holds the retailer host, which is the
-state Chrome leaves after the member accepts. The extension's own approval
-step is still required in those tests.
-
-Responses: `200 { status: "ingested" | "replayed", externalKey, match }`, or
-`{ error, message }` with `401 unauthorized | grant_revoked`,
-`403 binding_invalid | origin_forbidden | retailer_mismatch`,
-`409 account_conflict`, `413 payload_too_large`, `422 invalid_payload`.
+Playwright uses synthetic retailer pages and a local Cubby mock. The mock
+validates detail captures against the intake schema and simulates the history
+endpoint. To simulate accepting Chrome's host permission prompt, some tests
+load a copy of the manifest with host permission granted. They still require
+the extension's own approval.

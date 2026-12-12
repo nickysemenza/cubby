@@ -1,4 +1,4 @@
-import { orderHistory } from "./grocery.ts";
+import { isOrderHistory, orderHistory } from "./order-history.ts";
 import { orderNumber, RETAILERS, type Retailer } from "./retailers.ts";
 import {
   parseConnectionCode,
@@ -68,15 +68,12 @@ async function serverStatus(
   }
 }
 
-function orderLink(origin: string, id: string) {
+function orderLink(origin: string, id: string, label = id + " ↗") {
   const link = document.createElement("a");
-  const url = new URL("/search", origin);
-  url.searchParams.set("q", id);
-  link.href = url.href;
+  link.href = new URL("/orders/amazon/" + id, origin).href;
   link.target = "_blank";
   link.rel = "noreferrer";
-  link.title = "Search Cubby for this order";
-  link.textContent = id + " ↗";
+  link.textContent = label;
   return link;
 }
 
@@ -90,16 +87,16 @@ function captureMessage(id: string, latest: CaptureRecord | null | undefined) {
   if (latest?.detail === "incomplete_receipt")
     return "Couldn’t verify every item against the receipt total. Nothing sent.";
   return !id
-    ? "Open an Amazon order details page to capture it automatically."
+    ? "Open Amazon Your Orders or an order details page to capture automatically."
     : !latest
-      ? "Ready to capture this order."
+      ? "Captures automatically when the order page loads."
       : latest.detail === "unsupported_payment"
-        ? "Gift card or points payment needs review. Nothing sent."
+        ? "Payment needs review. Nothing sent."
         : latest.outcome === "failed"
           ? outcome(latest) + ". Check the order details and try again."
           : latest.outcome === "refused"
             ? "Cubby refused this capture. Check the account in Cubby."
-            : outcome(latest) + " · Purchase status isn’t verified here.";
+            : outcome(latest);
 }
 
 let revision = 0;
@@ -140,9 +137,7 @@ async function render() {
   const url = tabs[0]?.url;
   const page = url && URL.canParse(url) ? new URL(url) : null;
   const groceryPage = page?.pathname.startsWith("/fopo/");
-  const historyPage =
-    page?.origin === "https://www.amazon.com" &&
-    /^\/gp\/css\/order-history\/?$/u.test(page.pathname);
+  const historyPage = isOrderHistory(url);
   const id = orderNumber(url ?? "");
   const grocery = byId<HTMLButtonElement>("grocery");
   const allowed = Boolean(state.approvals.amazon?.wholeFoods);
@@ -153,8 +148,13 @@ async function render() {
   grocery.classList.toggle("secondary", allowed);
   byId("orders").replaceChildren();
   const latest = id ? captures.find((record) => record.orderId === id) : null;
+  const sent =
+    latest &&
+    ["ingested", "replayed", "skipped_unchanged"].includes(latest.outcome);
   byId("order").replaceChildren(
-    ...(connection && id ? [orderLink(connection.origin, id)] : []),
+    ...(connection && id
+      ? [orderLink(connection.origin, id, sent ? "View order ↗" : id + " ↗")]
+      : []),
   );
   const result = byId("result");
   result.textContent = captureMessage(id, latest);
@@ -165,10 +165,11 @@ async function render() {
   if (groceryPage && !allowed)
     result.textContent =
       "Whole Foods capture is off. Allow it to send complete receipts to your matching Cubby account.";
-  capture.hidden = !active || !id || Boolean(groceryPage && !allowed);
-  if (active && historyPage && tabs[0]?.id) {
+  capture.hidden =
+    !active || latest?.outcome !== "failed" || Boolean(groceryPage && !allowed);
+  if (active && historyPage && connection && url && tabs[0]?.id !== undefined) {
     result.textContent = "Reading order summaries…";
-    void showOrders(tabs[0].id, version, allowed);
+    void showOrders(tabs[0].id, url, version, allowed, connection.origin);
   }
   capture.dataset["order"] = id;
   byId("history").hidden = !connection;
@@ -203,34 +204,48 @@ async function render() {
   capturesEmpty.hidden = captures.length > 0;
 }
 
-async function showOrders(tabId: number, version: number, allowed: boolean) {
+async function showOrders(
+  tabId: number,
+  url: string,
+  version: number,
+  allowed: boolean,
+  origin: string,
+) {
   const [scan] = await chrome.scripting
-    .executeScript({ target: { tabId }, func: orderHistory, args: [] })
+    .executeScript({
+      target: { tabId },
+      func: orderHistory,
+      args: [url, allowed],
+    })
     .catch(() => []);
   if (version !== revision) return;
   const orders = scan?.result ?? [];
   byId("result").textContent = orders.length
-    ? `${orders.length} orders on this page. Open a receipt to capture it.`
-    : "No supported order cards found.";
+    ? "Approved orders are checked automatically."
+    : "No approved order summaries found.";
   const list = document.createElement("ol");
   for (const order of orders) {
     const row = document.createElement("li");
     const info = document.createElement("div");
-    const link = document.createElement("a");
-    link.target = "_blank";
-    link.rel = "noreferrer";
-    link.href = order.url;
-    link.textContent = order.kind + " · " + order.id + " ↗";
-    const note = document.createElement("time");
-    const status =
-      order.kind === "Fresh"
-        ? "Preview only"
-        : order.kind === "Whole Foods" && !allowed
-          ? "Capture off"
-          : order.products.length + " product links";
-    note.textContent = [order.date, status].filter(Boolean).join(" · ");
-    info.append(link, note);
-    row.append(info, order.total ?? "");
+    info.append(
+      orderLink(
+        origin,
+        order.orderId,
+        order.kind + " · " + order.orderId + " ↗",
+      ),
+    );
+    const date = document.createElement("time");
+    date.textContent = order.orderedAt ?? "";
+    info.append(date);
+    row.append(
+      info,
+      order.total === null
+        ? ""
+        : new Intl.NumberFormat("en-US", {
+            style: "currency",
+            currency: "USD",
+          }).format(order.total),
+    );
     list.append(row);
   }
   byId("orders").replaceChildren(list);
@@ -253,7 +268,7 @@ async function captureCurrent() {
   showError(null);
   try {
     const ok = await chrome.runtime.sendMessage({
-      captureOrder: capture.dataset["order"],
+      retryOrder: capture.dataset["order"],
     });
     if (!ok) showError("Open the order page and try again.");
     await render();
@@ -261,7 +276,7 @@ async function captureCurrent() {
     showError("Couldn’t check the order. Reopen Cubby Capture.");
   } finally {
     capture.disabled = false;
-    capture.textContent = "Capture now";
+    capture.textContent = "Retry capture";
   }
 }
 
@@ -330,14 +345,15 @@ connectForm.addEventListener("submit", (event) => {
 disconnect.addEventListener("click", () => {
   void (async () => {
     const { connection } = await readState();
+    await writeConnection(null);
     if (connection)
       await fetch(`${connection.origin}/api/capture/grant`, {
         method: "DELETE",
         credentials: "omit",
         redirect: "error",
         headers: { authorization: `CubbyCapture ${connection.token}` },
+        signal: AbortSignal.timeout(8_000),
       }).catch(() => null);
-    await writeConnection(null);
     await render();
   })();
 });
