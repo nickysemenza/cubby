@@ -180,8 +180,7 @@ describe("previewEntity field suggestions", () => {
         canReset: false,
       },
     };
-    mocks.resolveTask.mockImplementation(async (db, draft) => {
-      void db;
+    mocks.resolveTask.mockImplementation(async (_db, draft) => {
       return draft.trade
         ? {
             ...fieldResolutions,
@@ -195,9 +194,7 @@ describe("previewEntity field suggestions", () => {
           }
         : fieldResolutions;
     });
-    mocks.suggestFields.mockImplementation(async (db, runId, input) => {
-      void db;
-      void runId;
+    mocks.suggestFields.mockImplementation(async (_db, _runId, input) => {
       expect(input.basis).toMatchObject({
         parentTaskId: null,
         projectId: null,

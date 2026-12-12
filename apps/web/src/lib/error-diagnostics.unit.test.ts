@@ -28,8 +28,8 @@ describe("error diagnostics", () => {
     expect(cause.message).toContain("Authorization");
     expect(
       JSON.stringify([
-        { ...copy, message: copy.message },
-        { ...cause, message: cause.message },
+        Object.assign({}, copy, { message: copy.message }),
+        Object.assign({}, cause, { message: cause.message }),
       ]),
     ).not.toMatch(/synthetic-(token|bearer)/);
   });

@@ -69,7 +69,10 @@ function readInitialMode(): RecipeSummaryMode {
   } catch {
     // SILENT: storage can be blocked (private mode); the width default applies.
   }
-  return window.matchMedia?.(WIDE_QUERY).matches === false ? "cook" : "formula";
+  return typeof window.matchMedia === "function" &&
+    !window.matchMedia(WIDE_QUERY).matches
+    ? "cook"
+    : "formula";
 }
 
 function useRecipeSummaryMode() {

@@ -286,7 +286,7 @@ export function runWhatLine(
     const scope = sweepTargets(row.input);
     const parts = [
       ...(scope?.reconciliation
-        ? [`${plural(scope.reconciliation, scope.reconciliationUnit)}`]
+        ? [plural(scope.reconciliation, scope.reconciliationUnit)]
         : []),
       ...(scope?.statement
         ? [

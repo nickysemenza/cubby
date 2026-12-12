@@ -140,7 +140,7 @@ export const readsAsCarrierName = (name: string) => {
 const escapePattern = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const referencePattern = (value: string) =>
-  `(?<![a-z0-9_-])${[...normalizeTrackingNumber(value)].map(escapePattern).join("\\s*")}(?![a-z0-9_-])`;
+  `(?<![a-z0-9_-])${Array.from(normalizeTrackingNumber(value), escapePattern).join("\\s*")}(?![a-z0-9_-])`;
 
 /** Label wording before a carrier name: "Carrier:", "Shipped via", a table "Carrier" heading. */
 const CARRIER_ATTRIBUTION_LABEL =

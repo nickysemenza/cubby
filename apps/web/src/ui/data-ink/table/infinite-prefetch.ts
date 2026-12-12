@@ -85,6 +85,6 @@ export function useInfinitePrefetch({
     });
   const fetchNextPage = infiniteScroll?.fetchNextPage;
   useEffect(() => {
-    if (prefetch) void fetchNextPage?.();
+    if (prefetch) fetchNextPage?.();
   }, [prefetch, rowCount, fetchNextPage]);
 }

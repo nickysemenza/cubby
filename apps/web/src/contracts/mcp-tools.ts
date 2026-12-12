@@ -69,9 +69,9 @@ import {
 import { workContract } from "~/contracts/work.contract";
 
 const usdaFoodLookupOut = z.object({ food: usdaFoodMcpOut });
-const usdaFood = (output: {
-  food: Parameters<typeof slimUsdaFood>[0] | null;
-}) => ({ food: output.food ? slimUsdaFood(output.food) : null });
+const usdaFood = <TInput>(output: { food: TInput | null }) => ({
+  food: output.food ? slimUsdaFood(output.food) : null,
+});
 
 const shortcodeEntitySchema = z.enum(shortcodeEntities);
 const anyEntityShortcodeSchema = anyShortcodeSchema(shortcodeEntities);

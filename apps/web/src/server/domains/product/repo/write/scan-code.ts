@@ -52,16 +52,11 @@ export function resolveScanCode(raw: string): ScanCodeResolution {
     };
   }
 
-  try {
-    const url = new URL(value);
-    void url;
+  if (URL.canParse(value)) {
     return {
       ok: false,
       error: "That QR code is a web link, not a Cubby label.",
     };
-  } catch {
-    // SILENT: `new URL(value)` throwing means `value` isn't a URL at all —
-    // that's the normal case, so fall through to the barcode/ISBN checks.
   }
 
   const normalizedIsbn = wasm.normalize_isbn(value);

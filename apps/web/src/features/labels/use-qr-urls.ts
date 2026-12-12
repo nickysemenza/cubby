@@ -10,7 +10,7 @@ export function useQrUrls(items: LabelItem[], format: string) {
   useEffect(() => {
     if (items.length === 0 || format === "ptouch") return;
     let cancelled = false;
-    Promise.all(
+    void Promise.all(
       items.map(async (item) => {
         const url = await generateQrDataUrl(item.shortcode);
         return [item.shortcode, url] as const;

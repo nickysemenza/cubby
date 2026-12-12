@@ -274,7 +274,7 @@ const dbRecipeToAPIShallow: (recipeParam: RecipeSelect) => RecipeShallowOut = (
 });
 
 export const mapRecipeSections = (
-  sections: RecipeDeepDB["sections"] | RecipeGraphDB["sections"],
+  sections: RecipeDeepDB["sections"],
 ): RecipeSectionOut[] =>
   mapRelation(sections, (section) => {
     const { ingredients, instructions } = section;

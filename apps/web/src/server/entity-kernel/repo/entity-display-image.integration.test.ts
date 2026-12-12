@@ -461,7 +461,11 @@ describe("entity display image resolver", () => {
       "displayImages",
     ]);
     const early = plan.prefetch(ctx.db, [owner.entityId], projection);
-    await Promise.all(Object.values(early));
+    await Promise.all([
+      early.page.stored,
+      ...(early.media ? [early.media] : []),
+      ...early.prefetchedBindings.values(),
+    ]);
     expect(
       await plan.read(ctx.db, [row], projection, undefined, undefined, early),
     ).toMatchObject([

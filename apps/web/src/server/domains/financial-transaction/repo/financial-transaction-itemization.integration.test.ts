@@ -193,7 +193,9 @@ describe("financial transaction itemization verdict", () => {
         itemization: FinancialTransactionFilters["itemization"],
       ) =>
         [...(await verdicts({ itemization })).keys()]
-          .filter((merchant) => merchant?.endsWith("posted"))
+          .filter((merchant): merchant is string =>
+            Boolean(merchant?.endsWith("posted")),
+          )
           .sort();
       expect(await only("shared")).toEqual([
         "charge 40 1 posted",

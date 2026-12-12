@@ -75,7 +75,7 @@ export const ENTITY_LINK_KINDS = Object.fromEntries(
   ]),
 ) as unknown as LinkCatalogFromEdges<typeof declaredLinkEdges>;
 
-export type EntityLinkKind = keyof typeof ENTITY_LINK_KINDS & string;
+export type EntityLinkKind = keyof typeof ENTITY_LINK_KINDS;
 
 // SAFETY: `Object.keys` on `ENTITY_LINK_KINDS` yields exactly its declared keys.
 export const entityLinkKinds = Object.keys(

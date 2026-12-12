@@ -186,9 +186,9 @@ async function guardedPeer(options: { paid?: boolean; held?: number } = {}) {
 it("shares reservations across peers and cases and releases only matched stored receipts", async () => {
   const peer = await guardedPeer();
   const responses = await Promise.all([peer.send(), peer.send()]);
-  expect(responses.map((response) => response.status).sort()).toEqual([
-    200, 429,
-  ]);
+  expect(
+    responses.map((response) => response.status).sort((a, b) => a - b),
+  ).toEqual([200, 429]);
   const first = responses.find((response) => response.status === 200);
   if (!first) throw new Error("First physical call was not admitted");
   peer.record(first);
@@ -263,9 +263,9 @@ it("admits authorized paid calls while retaining earlier full-window reservation
   expect(anthropicPaid.status).toBe(403);
   expect(upstream).not.toHaveBeenCalled();
   const responses = await Promise.all([peer.send(), peer.send()]);
-  expect(responses.map((response) => response.status).sort()).toEqual([
-    200, 429,
-  ]);
+  expect(
+    responses.map((response) => response.status).sort((a, b) => a - b),
+  ).toEqual([200, 429]);
   const first = responses.find((response) => response.status === 200);
   if (!first) throw new Error("Authorized paid call was not admitted");
   const forwarded = upstream.mock.calls.find(([url]) =>

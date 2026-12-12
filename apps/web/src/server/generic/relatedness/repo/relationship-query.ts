@@ -213,7 +213,7 @@ export function relationshipQueryTargets(
   if (query.kind !== "vendorEmails" && query.kind !== "vendorAccountEmails") {
     const unhandled: never = query;
     throw new Error(
-      `No relationship query implementation for ${key}: ${unhandled}`,
+      `No relationship query implementation for ${key}: ${String(unhandled)}`,
     );
   }
   const account = query.kind === "vendorAccountEmails";

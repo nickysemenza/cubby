@@ -106,7 +106,7 @@ export function SweepStatusLine({
         </>
       ) : (
         <span className="text-muted-foreground">
-          {report.data.status ? `${report.data.status}` : "finished"}
+          {report.data.status ? report.data.status : "finished"}
           {failed ? ` · ${failed} failed` : ""}
         </span>
       )}

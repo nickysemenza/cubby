@@ -329,9 +329,7 @@ const replaceLineOptions = async (
  */
 export async function resolveDefaultSubstituteIngredientId(
   tx: DrizzleTransaction,
-  defaultSubstituteIngredientId:
-    | RecipeCreateInput["defaultSubstituteIngredientId"]
-    | RecipeUpdateInput["data"]["defaultSubstituteIngredientId"],
+  defaultSubstituteIngredientId: RecipeCreateInput["defaultSubstituteIngredientId"],
 ): Promise<IngredientId | null | undefined> {
   if (defaultSubstituteIngredientId === null) return null;
   if (defaultSubstituteIngredientId === undefined) return undefined;
@@ -603,9 +601,7 @@ async function deleteAllSections(
 export async function createSectionWithIngredients(
   tx: DrizzleTransaction,
   recipeId: RecipeId,
-  sectionInput:
-    | RecipeCreateInput["sections"][number]
-    | NonNullable<RecipeUpdateInput["data"]["sections"]>[number],
+  sectionInput: RecipeCreateInput["sections"][number],
   sortOrder: number,
   recipeLinkIds?: Map<RecipeId, IngredientId>,
 ): Promise<void> {

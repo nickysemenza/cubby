@@ -281,7 +281,7 @@ function vendorSegments(analytics: ExpenseAnalyticsOut) {
             {
               id: "other-vendors",
               vendorId: null,
-              label: `${countLabel(rest.length, "other vendor")}`,
+              label: countLabel(rest.length, "other vendor"),
               value: restNet,
               color: "var(--progress-track)",
             },

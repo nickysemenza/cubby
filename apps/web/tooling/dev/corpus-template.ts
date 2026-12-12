@@ -159,12 +159,15 @@ export async function prepareDevDatabase(
         // Clones restore those bundled bytes into their own R2 binding;
         // `cubby_dev_fixture_upload` records what the seed actually stored.
         const uploads: [path: string, bytes: number][] = [];
-        const storage = createServer(async (request, response) => {
-          let bytes = 0;
-          for await (const chunk of request) bytes += Buffer.from(chunk).length;
-          if (request.method === "PUT")
-            uploads.push([request.url ?? "", bytes]);
-          response.end();
+        const storage = createServer((request, response) => {
+          void (async () => {
+            let bytes = 0;
+            for await (const chunk of request)
+              bytes += Buffer.from(chunk).length;
+            if (request.method === "PUT")
+              uploads.push([request.url ?? "", bytes]);
+            response.end();
+          })();
         });
         storage.listen(0, "127.0.0.1");
         await once(storage, "listening");

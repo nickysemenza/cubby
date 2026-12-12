@@ -520,7 +520,7 @@ function BooleanEditor({ form, path, label }: NodeProps) {
               name={field.name}
               onBlur={field.onBlur}
               ref={field.ref}
-              onCheckedChange={(checked) => field.onChange(checked === true)}
+              onCheckedChange={(checked) => field.onChange(checked)}
               aria-invalid={fieldState.invalid}
             />
           </Row>

@@ -88,7 +88,9 @@ export async function rereadQueries(
   await queryClient.cancelQueries({ predicate: loaded });
   await queryClient.invalidateQueries({ predicate: loaded });
   if (!firstLoads.size) return;
-  await Promise.allSettled([...firstLoads].map((query) => query.promise));
+  await Promise.allSettled(
+    [...firstLoads].flatMap((query) => (query.promise ? [query.promise] : [])),
+  );
   await queryClient.invalidateQueries({
     predicate: (query) => firstLoads.has(query),
   });

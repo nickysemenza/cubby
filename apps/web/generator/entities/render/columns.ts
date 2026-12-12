@@ -118,11 +118,7 @@ export const renderStorageColumn = (
   if (field.type)
     expression += `.$type<${field.type.export}${field.type.array && field.kind !== "text-array" ? "[]" : ""}>()`;
   if (field.kind === "text-array") expression += ".array()";
-  if (
-    field.key !== "id" &&
-    field.key !== "shortcode" &&
-    field.nullable === false
-  )
+  if (field.key !== "id" && field.key !== "shortcode" && !field.nullable)
     expression += ".notNull()";
   if (field.default === "now") expression += ".defaultNow()";
   if (field.default === "literal")

@@ -116,7 +116,7 @@ function planFor(entity: ShortcodeEntity): EntityFieldsPlan | null {
         key: field.key,
         mode: suggest.mode,
         apply: suggest.mode === "prune" ? "review" : apply,
-        fillOnly: "fillOnly" in suggest && suggest.fillOnly === true,
+        fillOnly: "fillOnly" in suggest && suggest.fillOnly,
         undecided:
           "undecided" in suggest && typeof suggest.undecided === "string"
             ? suggest.undecided

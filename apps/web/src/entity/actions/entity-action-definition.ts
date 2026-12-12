@@ -122,15 +122,15 @@ export function lazyEntityActionModule<M>(load: () => Promise<M>) {
     if (!pending) {
       const promise: Promise<M> = load().then(
         (loaded) => {
-          Object.assign(promise, { status: "fulfilled", value: loaded });
+          void Object.assign(promise, { status: "fulfilled", value: loaded });
           return loaded;
         },
         (error: unknown) => {
-          Object.assign(promise, { status: "rejected", reason: error });
+          void Object.assign(promise, { status: "rejected", reason: error });
           throw error;
         },
       );
-      Object.assign(promise, { status: "pending" });
+      void Object.assign(promise, { status: "pending" });
       pending = promise;
     }
     return pending;

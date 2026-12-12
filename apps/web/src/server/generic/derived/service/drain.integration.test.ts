@@ -217,8 +217,11 @@ describe("derived write drain", () => {
       ),
       sweeps: status.sweeps
         .filter((sweep) => sweep.target.startsWith("synthetic."))
-        .map((sweep) => [sweep.target, Math.round(sweep.oldestAgeMs / 60_000)])
-        .toSorted(),
+        .map(
+          (sweep) =>
+            [sweep.target, Math.round(sweep.oldestAgeMs / 60_000)] as const,
+        )
+        .toSorted((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1]),
       health: status.health,
     }).toEqual({
       recovered: ["synthetic.stranded"],

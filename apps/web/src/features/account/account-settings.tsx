@@ -188,7 +188,9 @@ function SignInSettings() {
         accountId={google?.id}
         linkedAt={google?.createdAt}
         gmail={hasGmailReadonlyScope(google?.scopes)}
-        onUnlinked={async () => void (await accounts.refetch())}
+        onUnlinked={async () => {
+          await accounts.refetch();
+        }}
       />
     </RecordList>
   );

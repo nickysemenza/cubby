@@ -28,7 +28,7 @@ export interface PublishOptions {
 export async function publishBackgroundTasks(
   db: Database,
   tasks: readonly BackgroundTaskInput[],
-  options: PublishOptions,
+  _options: PublishOptions,
 ): Promise<BackgroundTaskReceipt> {
   if (!tasks.length) return { count: 0 };
   await repositoryTransactionDatabase(db, async (tx) => {
@@ -103,7 +103,6 @@ export async function publishBackgroundTasks(
       );
     }
   });
-  void options;
   return { count: tasks.length };
 }
 

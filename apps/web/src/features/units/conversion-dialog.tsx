@@ -186,7 +186,7 @@ function ConversionDialogContent({
             <Checkbox
               id={showNutrientsId}
               checked={showNutrients}
-              onCheckedChange={(checked) => setShowNutrients(checked === true)}
+              onCheckedChange={(checked) => setShowNutrients(checked)}
             />
             <Label htmlFor={showNutrientsId} className="text-sm">
               Show nutrient mappings ({nutrientCount})

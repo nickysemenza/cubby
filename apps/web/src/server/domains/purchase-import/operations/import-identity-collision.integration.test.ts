@@ -466,16 +466,18 @@ describe("purchase import identifier collisions", () => {
     }
     // Both originals bind each of the two Purchases; live Expense Product
     // decisions below retain the two exact catalog identities.
-    expect([...ownerCounts.values()].sort()).toEqual([2, 2]);
+    expect([...ownerCounts.values()].sort((a, b) => a - b)).toEqual([2, 2]);
     expect(
       await getDb(ctx.db).select().from(sourceOrderObservation),
     ).toHaveLength(4);
     const lines = await getDb(ctx.db)
       .select(dollarExpenseColumns())
       .from(expense);
-    expect(lines.map((row) => row.productId).sort()).toEqual(
-      [f.copper.entityId, f.blue.entityId].sort(),
-    );
+    expect(
+      lines
+        .map((row) => row.productId)
+        .sort((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual([f.copper.entityId, f.blue.entityId].sort());
     expect(lines.reduce((total, row) => total + Number(row.cost), 0)).toBe(48);
     expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual([]);
   });

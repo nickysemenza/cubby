@@ -493,7 +493,7 @@ export async function attachImportedGalleryImages<E extends GalleryEntity>(
   if (!isGalleryEntity(entity)) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      `Manifest destination ${entity} does not own a gallery`,
+      `Manifest destination ${String(entity)} does not own a gallery`,
     );
   }
   const destinationId = await resolveOrThrow(db, entity, destinationCode);

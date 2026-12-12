@@ -562,7 +562,7 @@ function gen(
   );
 }
 
-const isPlain = <TValue>(value: TValue): value is TValue & object =>
+const isPlain = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" &&
   value !== null &&
   (Object.getPrototypeOf(value) === Object.prototype ||

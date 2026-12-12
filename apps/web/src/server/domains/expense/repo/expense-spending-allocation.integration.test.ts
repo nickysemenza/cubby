@@ -165,9 +165,11 @@ describe("joint expense spending allocation", () => {
       "spendingCategory",
     );
     expect(productGrid.cells).toHaveLength(2);
-    expect(productGrid.cells.map((cell) => cell.columnKey).sort()).toEqual(
-      categories.map((category) => category.shortcode).sort(),
-    );
+    expect(
+      productGrid.cells
+        .map((cell) => cell.columnKey)
+        .sort((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(categories.map((category) => category.shortcode).sort());
     expect(
       productGrid.cells.reduce(
         (sum, cell) => sum + Math.round(cell.net * 100),
@@ -277,7 +279,9 @@ describe("joint expense spending allocation", () => {
     const refundRows = (
       await loadExpenseSpendingAllocations(ctx.db, [refundFee.id])
     ).get(refundFee.id)!;
-    expect(refundRows.map((row) => row.amount).sort()).toEqual([-0.02, -0.03]);
+    expect(
+      refundRows.map((row) => row.amount).sort((a, b) => (a ?? 0) - (b ?? 0)),
+    ).toEqual([-0.03, -0.02]);
     expect(
       refundRows.every((row) => row.basis === "refund" && !row.incomplete),
     ).toBe(true);
@@ -577,8 +581,17 @@ describe("joint expense spending allocation", () => {
     const shares = (id: string) =>
       rows
         .filter((row) => row.expenseId === id)
-        .map((row) => [row.trade, row.costType, row.attributedCents])
-        .sort();
+        .map((row) => [row.trade, row.costType, row.attributedCents] as const)
+        .sort(
+          (a, b) =>
+            String(a[0]).localeCompare(String(b[0])) ||
+            String(a[1]).localeCompare(String(b[1])) ||
+            ((a[2] ?? 0n) < (b[2] ?? 0n)
+              ? -1
+              : (a[2] ?? 0n) > (b[2] ?? 0n)
+                ? 1
+                : 0),
+        );
     expect(shares(tax.id)).toEqual([
       ["electrical", "materials", 1n],
       ["plumbing", "tools", 3n],
@@ -612,12 +625,20 @@ describe("joint expense spending allocation", () => {
     expect(
       rows.map((row) => row.attributedCents).sort((a, b) => Number(a! - b!)),
     ).toEqual([2n, 3n]);
+    const compareIds = (
+      a: readonly [string | null, string | null],
+      b: readonly [string | null, string | null],
+    ) =>
+      String(a[0]).localeCompare(String(b[0])) ||
+      String(a[1]).localeCompare(String(b[1]));
     expect(
-      rows.map((row) => [row.projectId, row.spendingCategoryId]).sort(),
+      rows
+        .map((row) => [row.projectId, row.spendingCategoryId] as const)
+        .sort(compareIds),
     ).toEqual(
       [0, 1]
-        .map((index) => [projects[index]!.id, categories[index]!.id])
-        .sort(),
+        .map((index) => [projects[index]!.id, categories[index]!.id] as const)
+        .sort(compareIds),
     );
     expect(
       rows.every((row) => !row.incomplete && !row.categoryIncomplete),

@@ -254,9 +254,12 @@ describe("openAgentObservation", () => {
         index += 1;
       },
     });
+    const mergedHeaders = new Headers(headers);
+    if (!mergedHeaders.has("content-type"))
+      mergedHeaders.set("content-type", "text/event-stream");
     return new Response(body, {
       status: 200,
-      headers: { "content-type": "text/event-stream", ...headers },
+      headers: mergedHeaders,
     });
   }
 

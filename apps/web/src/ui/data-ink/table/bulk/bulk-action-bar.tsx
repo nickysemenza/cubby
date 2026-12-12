@@ -98,7 +98,7 @@ export function BulkActionBar<TData extends RowData>({
     ) {
       return;
     }
-    onExecute(action, selectedRows);
+    void onExecute(action, selectedRows);
   };
   const orderedActions = actions
     .map((action) => ({

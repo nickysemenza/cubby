@@ -309,9 +309,7 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
                       <Checkbox
                         id={adjustInventoryId}
                         checked={field.value}
-                        onCheckedChange={(checked) =>
-                          field.onChange(checked === true)
-                        }
+                        onCheckedChange={(checked) => field.onChange(checked)}
                       />
                       <label htmlFor={adjustInventoryId} className="text-sm">
                         Also take these units off the shelf

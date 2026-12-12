@@ -11,10 +11,6 @@ export const externalAccountName = (
   ledgerPartyId: string,
 ) => `${provider}:${ledgerPartyId}`;
 
-type ExternalAccountNamespace = NonNullable<
-  ReturnType<typeof getExternalAccountNamespace>
->;
-
 /**
  * The member's provider account object, or null where the binding is absent
  * (unit tests). Shop and Parcel accounts are separate objects per member.
@@ -22,9 +18,7 @@ type ExternalAccountNamespace = NonNullable<
 export function externalAccountStub(
   provider: ExternalAccountProvider,
   ledgerPartyId: string,
-  namespace:
-    | ExternalAccountNamespace
-    | undefined = getExternalAccountNamespace(),
+  namespace = getExternalAccountNamespace(),
 ) {
   return (
     namespace?.getByName(externalAccountName(provider, ledgerPartyId), {

@@ -70,7 +70,7 @@ function fixture(failure?: { text: string; code: string; times: number }) {
   const rollbacks: string[] = [];
   const executed: string[] = [];
   const client = new Client();
-  vi.spyOn(client, "query").mockImplementation(async (...args: unknown[]) => {
+  const queryImpl = async (...args: unknown[]) => {
     const query = z.object({ text: z.string() }).parse(args[0]);
     const text = query.text.trim();
     if (failure?.text === text && failures > 0) {
@@ -107,7 +107,8 @@ function fixture(failure?: { text: string; code: string; times: number }) {
       if (statements.includes(text)) executed.push(text);
     }
     return { rows, rowCount: rows.length, command: "", oid: 0, fields: [] };
-  });
+  };
+  client.query = vi.fn(queryImpl) as unknown as typeof client.query;
   return {
     db: drizzle({ client: client, paramsInErrors: true }),
     migrationsFolder,

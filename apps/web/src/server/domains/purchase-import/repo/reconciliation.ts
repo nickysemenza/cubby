@@ -576,8 +576,12 @@ async function reviewResolution(
     candidate.payments.length &&
     state.allocations.length
   ) {
-    const proposed = candidate.payments.map((row) => cents(row.amount)).sort();
-    const allocated = state.allocations.map((row) => cents(row.amount)).sort();
+    const proposed = candidate.payments
+      .map((row) => cents(row.amount))
+      .sort((a, b) => a - b);
+    const allocated = state.allocations
+      .map((row) => cents(row.amount))
+      .sort((a, b) => a - b);
     if (JSON.stringify(proposed) !== JSON.stringify(allocated))
       throw new Error(
         "Proposed payments disagree with existing statement allocations; explicitly resolve allocations before preparing this correction.",

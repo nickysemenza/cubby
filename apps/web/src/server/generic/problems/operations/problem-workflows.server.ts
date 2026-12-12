@@ -77,7 +77,7 @@ export async function deleteUnusedIngredientsWorkflow(
 
 export function reparseStaleWorkflow(
   context: ProblemsWorkflowContext,
-  _input: undefined = undefined,
+  _input?: undefined,
   signal: AbortSignal = new AbortController().signal,
 ) {
   const parseLines = (rawLines: readonly string[]) =>
@@ -113,7 +113,7 @@ export function reparseStaleWorkflow(
 
 export function pruneAllUnusedAliasesWorkflow(
   context: ProblemsWorkflowContext,
-  _input: undefined = undefined,
+  _input?: undefined,
   signal: AbortSignal = new AbortController().signal,
 ) {
   return streamCoordinator({

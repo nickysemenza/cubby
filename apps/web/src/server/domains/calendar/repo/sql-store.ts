@@ -37,7 +37,7 @@ export class CalendarSqlStore {
   }
 
   async migrate() {
-    await migrate(this.db, {
+    migrate(this.db, {
       migrations: {
         "20260907210455_bright_tyger_tiger": migration,
         "20260908023453_watery_tomas": resetMigration,

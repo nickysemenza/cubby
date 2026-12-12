@@ -530,7 +530,7 @@ export function PendingImageUpload({
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
-              handleImportFromUrl();
+              void handleImportFromUrl();
             }
           }}
           disabled={importing || uploading}

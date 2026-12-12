@@ -61,7 +61,7 @@ export function useListSearch(): ListSlotProps {
     (patch, options) => {
       // SAFETY: route-specific search keys are intentionally erased here;
       // every generated index route validates the keys a view writes.
-      routeNavigate({
+      void routeNavigate({
         search: (previous: ListSearch) => ({ ...previous, ...patch }),
         replace: options?.replace,
       } as never);

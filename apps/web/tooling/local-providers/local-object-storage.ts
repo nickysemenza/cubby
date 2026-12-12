@@ -51,44 +51,46 @@ async function writeFetchResponse(
 export async function createE2EObjectStorage() {
   let bucket: R2Bucket | undefined;
   let origin = "";
-  const server = createServer(async (req, res) => {
-    if (!bucket) {
-      res.statusCode = 503;
-      res.end("E2E object storage bucket not attached");
-      return;
-    }
-    try {
-      const url = new URL(req.url ?? "/", origin);
-      // Existing test fixtures PUT/DELETE via `/{bucket}/{key}`; rewrite to the
-      // local storage adapter's write prefix so public delivery stays read-only.
-      if (url.pathname.startsWith(`/${E2E_BUCKET_NAME}/`)) {
-        url.pathname = `/__local-storage/s3${url.pathname}`;
+  const server = createServer((req, res) => {
+    void (async () => {
+      if (!bucket) {
+        res.statusCode = 503;
+        res.end("E2E object storage bucket not attached");
+        return;
       }
-      const headers = new Headers();
-      for (const [key, value] of Object.entries(req.headers)) {
-        if (Array.isArray(value)) {
-          for (const item of value) headers.append(key, item);
-        } else if (value !== undefined) {
-          headers.set(key, value);
+      try {
+        const url = new URL(req.url ?? "/", origin);
+        // Existing test fixtures PUT/DELETE via `/{bucket}/{key}`; rewrite to the
+        // local storage adapter's write prefix so public delivery stays read-only.
+        if (url.pathname.startsWith(`/${E2E_BUCKET_NAME}/`)) {
+          url.pathname = `/__local-storage/s3${url.pathname}`;
         }
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(req.headers)) {
+          if (Array.isArray(value)) {
+            for (const item of value) headers.append(key, item);
+          } else if (value !== undefined) {
+            headers.set(key, value);
+          }
+        }
+        const body = await readIncomingBody(req);
+        const request = new Request(url, {
+          method: req.method,
+          headers,
+          body: body ? new Uint8Array(body) : undefined,
+        });
+        const handled =
+          (await handleLocalStorageRequest(request, {
+            MEDIA_BUCKET: bucket,
+            R2_BUCKET_NAME: E2E_BUCKET_NAME,
+            R2_KEY_PREFIX: E2E_KEY_PREFIX,
+          })) ?? new Response(null, { status: 404 });
+        await writeFetchResponse(res, handled);
+      } catch (error) {
+        res.statusCode = 500;
+        res.end(error instanceof Error ? error.message : String(error));
       }
-      const body = await readIncomingBody(req);
-      const request = new Request(url, {
-        method: req.method,
-        headers,
-        body: body ? new Uint8Array(body) : undefined,
-      });
-      const handled =
-        (await handleLocalStorageRequest(request, {
-          MEDIA_BUCKET: bucket,
-          R2_BUCKET_NAME: E2E_BUCKET_NAME,
-          R2_KEY_PREFIX: E2E_KEY_PREFIX,
-        })) ?? new Response(null, { status: 404 });
-      await writeFetchResponse(res, handled);
-    } catch (error) {
-      res.statusCode = 500;
-      res.end(error instanceof Error ? error.message : String(error));
-    }
+    })();
   });
 
   await new Promise<void>((resolve, reject) => {

@@ -333,14 +333,28 @@ function observationText(
     ? ` (${labels.get(observation.entity.entityId) ?? observation.entity.entityId})`
     : "";
   if (record && typeof record.inventoryOwnerDefaultEnabled === "boolean") {
-    return `${observation.label}${ref}: inventory owner default ${record.inventoryOwnerDefaultEnabled ? "on" : "off"}; associated party: ${partyRecord?.name ?? "Unresolved"}${partyRecord?.kind ? ` (${partyRecord.kind})` : ""}${record.allocationAmount !== undefined ? `; allocation ${record.allocationAmount}` : ""}`;
+    const partyName =
+      typeof partyRecord?.name === "string" ? partyRecord.name : "Unresolved";
+    const partyKind =
+      typeof partyRecord?.kind === "string" && partyRecord.kind
+        ? ` (${partyRecord.kind})`
+        : "";
+    const allocation =
+      record.allocationAmount !== undefined
+        ? `; allocation ${String(record.allocationAmount)}`
+        : "";
+    return `${observation.label}${ref}: inventory owner default ${record.inventoryOwnerDefaultEnabled ? "on" : "off"}; associated party: ${partyName}${partyKind}${allocation}`;
   }
   if (record && Array.isArray(record.beneficiaries)) {
     const beneficiaries = record.beneficiaries.map((value) => {
       if (value === null || Array.isArray(value) || typeof value !== "object")
         return "Unresolved party";
       const party = value.party;
-      return `${party && !Array.isArray(party) && typeof party === "object" ? `${party.name} (${party.kind})` : "Unresolved party"}; weight ${value.weight}`;
+      const partyLabel =
+        party && !Array.isArray(party) && typeof party === "object"
+          ? `${String(party.name)} (${String(party.kind)})`
+          : "Unresolved party";
+      return `${partyLabel}; weight ${String(value.weight)}`;
     });
     return `${observation.label}${ref}: ${beneficiaries.length ? beneficiaries.join("; ") : "No beneficiary attribution"}`;
   }

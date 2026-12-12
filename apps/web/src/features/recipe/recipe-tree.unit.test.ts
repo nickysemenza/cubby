@@ -156,7 +156,7 @@ const sub = (
 const recipe = (
   id: string,
   name: string,
-  ingredients: ReadonlyArray<ReturnType<typeof ing> | ReturnType<typeof sub>>,
+  ingredients: ReadonlyArray<ReturnType<typeof ing>>,
   opts: { yield?: { value: number; unit: string } } = {},
 ): RecipeOut =>
   entityReadFixture(recipeOut, {

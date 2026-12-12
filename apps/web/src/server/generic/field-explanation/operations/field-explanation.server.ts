@@ -541,7 +541,7 @@ async function loadProjection(
     return asJsonRecord(item);
   }
   if (!kernelEntities.has(entity))
-    throw new Error(`Unsupported explanation entity ${entity}`);
+    throw new Error(`Unsupported explanation entity ${String(entity)}`);
   if (surface !== "detail" || scopeFilter) {
     const result = await executeEntityAs(context, "list", {
       entity: z.enum(ENTITY_KERNEL_ENTITIES).parse(entity),

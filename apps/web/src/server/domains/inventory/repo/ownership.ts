@@ -298,13 +298,13 @@ const addAcquisition = (
         ...existing,
         expenseIds: [
           ...new Set([...existing.expenseIds, ...acquisition.expenseIds]),
-        ].sort(),
+        ].sort((a, b) => a.localeCompare(b)),
         expenseInternalIds: [
           ...new Set([
             ...existing.expenseInternalIds,
             ...acquisition.expenseInternalIds,
           ]),
-        ].sort(),
+        ].sort((a, b) => a.localeCompare(b)),
       }
     : acquisition;
   acquisitions.set(acquisition.key, merged);

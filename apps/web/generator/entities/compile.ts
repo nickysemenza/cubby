@@ -550,7 +550,9 @@ const validateEnumField = (
         `${fieldContext}: declare enum options and presentation.`,
       );
     if (read instanceof z.ZodEnum) {
-      const expected = [...read.options].sort();
+      const expected = [...read.options].sort((a, b) =>
+        String(a).localeCompare(String(b)),
+      );
       const actual = options.map((option) => option.value).sort();
       if (
         expected.length !== actual.length ||
@@ -3037,7 +3039,7 @@ const withGalleryEmbedding = (
   declaration.capabilities.images.storage === "gallery" &&
   declaration.model?.fields.some(
     ({ key, output, validation }) =>
-      key === "images" && output !== false && validation.read !== null,
+      key === "images" && output && validation.read !== null,
   ) &&
   !embedded.some(({ path }) => path.length === 1 && path[0] === "images")
     ? [

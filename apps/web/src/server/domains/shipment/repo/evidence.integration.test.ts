@@ -180,14 +180,21 @@ describe("Shipment retained evidence", () => {
     expect(await getDb(ctx.db).select().from(shipmentSourcePackage)).toEqual(
       bindings,
     );
+    const compareObs = (
+      a: readonly [string, string, string],
+      b: readonly [string, string, string],
+    ) =>
+      a[0].localeCompare(b[0]) ||
+      a[1].localeCompare(b[1]) ||
+      a[2].localeCompare(b[2]);
     expect(
       (await getDb(ctx.db).select().from(shipmentObservation))
-        .map((row) => [row.id, row.fingerprint, row.occurrenceKey])
-        .sort(),
+        .map((row) => [row.id, row.fingerprint, row.occurrenceKey] as const)
+        .sort(compareObs),
     ).toEqual(
       observations
-        .map((row) => [row.id, row.fingerprint, row.occurrenceKey])
-        .sort(),
+        .map((row) => [row.id, row.fingerprint, row.occurrenceKey] as const)
+        .sort(compareObs),
     );
     expect(
       (

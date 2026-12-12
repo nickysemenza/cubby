@@ -127,7 +127,19 @@ it.each([1000, 1500])(
     expect(await q.select().from(vendorAccount)).toMatchObject([
       { ledgerPartyId: party.id },
     ]);
-    expect(expenses.map((x) => [x.lineKind, x.cost]).sort()).toEqual([
+    expect(
+      expenses
+        .map((x) => [x.lineKind, x.cost] as const)
+        .sort(
+          (a, b) =>
+            a[0].localeCompare(b[0]) ||
+            ((a[1] ?? 0n) < (b[1] ?? 0n)
+              ? -1
+              : (a[1] ?? 0n) > (b[1] ?? 0n)
+                ? 1
+                : 0),
+        ),
+    ).toEqual([
       ["other_adjustment", BigInt(total - 1200)],
       ["principal", 1200n],
     ]);

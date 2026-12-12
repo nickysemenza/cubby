@@ -448,9 +448,7 @@ function renderPrimitiveField({
                 name={rhfField.name}
                 onBlur={rhfField.onBlur}
                 ref={rhfField.ref}
-                onCheckedChange={(checked) =>
-                  rhfField.onChange(checked === true)
-                }
+                onCheckedChange={(checked) => rhfField.onChange(checked)}
                 aria-invalid={fieldState.invalid}
                 aria-describedby={
                   [

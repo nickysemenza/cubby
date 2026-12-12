@@ -336,7 +336,9 @@ const queryBatchers = new Map<
 function queryBatcherFor(headers: HeadersInit) {
   const entries = [...new Headers(headers).entries()]
     .filter(([name]) => !OPERATION_TRACE_HEADERS.includes(name))
-    .sort();
+    .sort(([aKey, aVal], [bKey, bVal]) =>
+      aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey),
+    );
   const key = JSON.stringify(entries);
   let batcher = queryBatchers.get(key);
   if (!batcher) {

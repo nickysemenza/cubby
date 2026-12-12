@@ -391,7 +391,9 @@ if (import.meta.main) {
   try {
     await main(process.argv[2]);
   } catch (error) {
-    console.error(`::error::${error instanceof Error ? error.message : error}`);
+    console.error(
+      `::error::${error instanceof Error ? error.message : String(error)}`,
+    );
     process.exit(1);
   }
 }

@@ -996,7 +996,13 @@ async function admissionRevision(
     return sha256Hex(
       JSON.stringify([
         "retained-source",
-        sources.map((source) => [source.id, source.rawChecksum]).sort(),
+        sources
+          .map((source) => [source.id, source.rawChecksum] as const)
+          .sort(
+            (a, b) =>
+              a[0].localeCompare(b[0]) ||
+              String(a[1]).localeCompare(String(b[1])),
+          ),
       ]),
     );
   if (input.waitRecheck)

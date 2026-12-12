@@ -26,7 +26,9 @@ async function closeRuntimes(
   runtimes: RequestDatabaseRuntimeScope["runtimes"],
 ) {
   const closed = await Promise.allSettled(
-    Object.values(runtimes).map((runtime) => runtime.close?.()),
+    Object.values(runtimes).flatMap((runtime) =>
+      runtime.close ? [runtime.close()] : [],
+    ),
   );
   for (const result of closed) {
     if (result.status === "rejected")

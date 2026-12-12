@@ -37,7 +37,9 @@ describe("live calendar date labels", () => {
     render(<>{renderScalarValue({ kind: "date", raw: "2026-03-08" })}</>);
     const cell = screen.getByTitle("Mar 8, 2026 · today");
     expect(cell).toHaveTextContent("Mar 8, 2026 · today");
-    act(() => vi.advanceTimersByTime(1200));
+    act(() => {
+      vi.advanceTimersByTime(1200);
+    });
     expect(cell).toHaveTextContent("Mar 8, 2026 · yesterday");
   });
 
@@ -48,7 +50,9 @@ describe("live calendar date labels", () => {
     const cell = screen.getByTitle("Oct 6, 2026 · tomorrow");
     expect(cell).toHaveTextContent("Oct 6, 2026 · tomorrow");
     vi.setSystemTime(new Date("2026-10-07T19:00:00Z"));
-    act(() => window.dispatchEvent(new Event("focus")));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
     expect(cell).toHaveTextContent("Oct 6, 2026 · yesterday");
   });
 });

@@ -889,7 +889,9 @@ async function assertQaOutcomes(): Promise<void> {
         .map((row) => row.shortcode)
         .sort()
         .join() !==
-        [qaIds.PAGE_ONE_PLANTING_ID, qaIds.PAGE_TWO_PLANTING_ID].sort().join()
+        [qaIds.PAGE_ONE_PLANTING_ID, qaIds.PAGE_TWO_PLANTING_ID]
+          .sort((a, b) => String(a).localeCompare(String(b)))
+          .join()
     )
       throw new Error(
         `The scoped planting picker must save the south bed and its two picked plantings: ${JSON.stringify({ entryLocations, entryPlantings })}`,

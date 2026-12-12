@@ -133,10 +133,11 @@ describe("browser operation transport", () => {
       dispatchBrowserOperation("observability.householdPulse", {}, transport()),
       dispatchBrowserOperation("entity.list", {}, transport()),
     ]);
-    expect(sent.map((body) => body.operation).sort()).toEqual([
-      "entity.list",
-      "observability.householdPulse",
-    ]);
+    expect(
+      sent
+        .map((body) => body.operation)
+        .sort((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(["entity.list", "observability.householdPulse"]);
   });
   // Work partitioned for an invocation budget must not be coalesced again by transport.
   it("keeps opted-out reads in separate requests while default reads coalesce", async () => {

@@ -180,7 +180,7 @@ function DecisionNodeRow({
             onCheckedChange={(next) =>
               onUpdateDecisions(
                 node.mealRecipeId,
-                buildDecisionUpdateForExcluded(node, next !== true),
+                buildDecisionUpdateForExcluded(node, !next),
               )
             }
           />

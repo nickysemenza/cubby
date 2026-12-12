@@ -240,7 +240,7 @@ export function derivePhotoRunProgress(
   const handedOff =
     run.dispatchEventId !== null &&
     run.liveProgress?.generation === run.dispatchEventId &&
-    run.liveProgress.awaitingApproval === true;
+    run.liveProgress.awaitingApproval;
   const dispatched =
     run.status === "running" && run.dispatchEventId !== null && !handedOff;
   let phase: PhotoRunLifecyclePhase;

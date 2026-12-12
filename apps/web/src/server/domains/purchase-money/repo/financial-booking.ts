@@ -1012,7 +1012,7 @@ async function prepareBookingPreviews(
       action: capacity.action,
       ...(effectiveCategory ? { effectiveCategory } : {}),
     };
-    const snapshot = await digestValue({
+    const snapshot = digestValue({
       decision,
       row,
       graph: graphs[index]!,
@@ -1030,7 +1030,7 @@ async function prepareBookingPreviews(
     previews.push(
       financialBookingPreview.parse({
         ...decision,
-        purchaserSnapshot: await digestValue({ account, purchaserProof }),
+        purchaserSnapshot: digestValue({ account, purchaserProof }),
         snapshot,
         accountName: account?.name ?? "Account",
         funderName: account?.ledgerParty?.name ?? null,
@@ -1173,7 +1173,7 @@ async function replayBooking(
   if (!row.bookingDecisionFingerprint) return null;
   if (
     row.bookingDecisionFingerprint !==
-      (await digestValue(financialBookingPreview.parse(review))) ||
+      digestValue(financialBookingPreview.parse(review)) ||
     row.amount !== review.amount
   )
     return constraintViolation(
@@ -1196,10 +1196,7 @@ async function replayBooking(
         ).get(accountPurchaserKey(account.id, date))
       : undefined;
   // Unknown remains unknown across access/owner changes; compare its proof too.
-  if (
-    review.purchaserSnapshot !==
-    (await digestValue({ account, purchaserProof }))
-  )
+  if (review.purchaserSnapshot !== digestValue({ account, purchaserProof }))
     return constraintViolation(
       "The approved account or purchaser evidence changed.",
     );
@@ -1468,10 +1465,10 @@ export async function commitFinancialBooking(
     await getDb(database)
       .update(financialTransaction)
       .set({
-        bookingDecisionFingerprint: await digestValue(
+        bookingDecisionFingerprint: digestValue(
           financialBookingPreview.parse(review),
         ),
-        bookingExpenseFingerprint: await digestValue(
+        bookingExpenseFingerprint: digestValue(
           await loadFinancialBookingLineage(database, review.transactionId),
         ),
       })

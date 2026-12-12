@@ -205,7 +205,7 @@ export function operationCall<Input, Output>(config: {
 }): Operation<Input, Output> {
   if (config.entity && !isOperationEntity(config.operation, config.entity)) {
     throw new Error(
-      `${config.entity} is not registered for ${config.operation}`,
+      `${String(config.entity)} is not registered for ${config.operation}`,
     );
   }
   const build = (entity: string | undefined): Operation<Input, Output> => {
@@ -262,7 +262,9 @@ export function operationCall<Input, Output>(config: {
       },
       forEntity: (next) => {
         if (!isOperationEntity(config.operation, next)) {
-          throw new Error(`${next} is not registered for ${config.operation}`);
+          throw new Error(
+            `${String(next)} is not registered for ${config.operation}`,
+          );
         }
         return build(next);
       },

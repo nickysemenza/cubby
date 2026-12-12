@@ -339,7 +339,7 @@ describe("Email evidence outer scope", () => {
             "not active",
           );
           for (const copied of [
-            { ...scope },
+            Object.assign({}, scope),
             Object.create(Object.getPrototypeOf(scope)),
           ]) {
             expect(() => assertEmailEvidenceScope(db, copied)).toThrow(

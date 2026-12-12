@@ -100,7 +100,7 @@ export function UnitCoveragePanel({
               <Checkbox
                 id={showNutrientsId}
                 checked={showNutrients}
-                onCheckedChange={(c) => setShowNutrients(c === true)}
+                onCheckedChange={(c) => setShowNutrients(c)}
               />
               <Label htmlFor={showNutrientsId} className="text-sm">
                 Show nutrient mappings ({nutrientCount})

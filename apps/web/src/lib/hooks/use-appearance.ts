@@ -87,7 +87,8 @@ function suppressTransitionsForFrame() {
   style.textContent =
     "*, *::before, *::after { transition: none !important; animation: none !important; }";
   document.head.append(style);
-  void document.documentElement.offsetHeight;
+  // Force a synchronous layout flush so the transition-disabling style takes effect before theme changes.
+  document.documentElement.getBoundingClientRect();
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
       style.remove();

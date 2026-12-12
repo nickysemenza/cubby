@@ -218,7 +218,7 @@ export function CommandButton({
               validBody &&
               JSON.stringify(staged) === JSON.stringify(request.data)
             ) {
-              commands.run(staged);
+              void commands.run(staged);
               setStaged(null);
             }
           },
@@ -243,7 +243,7 @@ export function CommandButton({
         onClick={() => {
           if (request.success && complete && validBody) {
             if (confirmation) setStaged(request.data);
-            else commands.run(request.data);
+            else void commands.run(request.data);
           }
         }}
       >

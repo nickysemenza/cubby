@@ -16,7 +16,10 @@ export function useDuplicateRecipe() {
     mutationFn: recipe.duplicate.mutationOptions,
     success: (data) => savedWithBackgroundWork(data.sideEffects, "Duplicated"),
     onSuccess: (data) => {
-      navigate({ to: "/recipes/$shortcode", params: { shortcode: data.id } });
+      void navigate({
+        to: "/recipes/$shortcode",
+        params: { shortcode: data.id },
+      });
     },
   });
   // `mutate` is stable across renders, so wrapping it keeps `duplicateRecipe`

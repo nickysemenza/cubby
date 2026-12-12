@@ -191,7 +191,7 @@ describe("runDecisionChoice", () => {
   // Images must override even a pinned Jev and survive the native gateway envelope.
   it("forces Clef for embedded images instead of a pinned text-only model", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice: request } = await import("./decision-model");
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
       Response.json(answerFor("c0", { c0: 0.9, none: 0.1 })),
@@ -217,7 +217,7 @@ describe("runDecisionChoice", () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-09-01T00:00:00Z"));
       vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-      await resetDecisionTransport();
+      resetDecisionTransport();
       const { runDecisionChoice: request } = await import("./decision-model");
       const fetch = vi
         .fn()
@@ -261,7 +261,7 @@ describe("runDecisionChoice", () => {
     async ({ status, retryAfter, attempts }) => {
       vi.useFakeTimers();
       vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-      await resetDecisionTransport();
+      resetDecisionTransport();
       const { runDecisionChoice: request } = await import("./decision-model");
       const fetch = vi.fn(
         async () =>
@@ -287,7 +287,7 @@ describe("runDecisionChoice", () => {
     "preserves the complete provider %s rejection and typed stop",
     async (status) => {
       vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-      await resetDecisionTransport();
+      resetDecisionTransport();
       const { runDecisionChoice: request } = await import("./decision-model");
       const body = "synthetic provider diagnostic ".repeat(20);
       vi.stubGlobal("fetch", async () => new Response(body, { status }));
@@ -314,7 +314,7 @@ describe("runDecisionChoice", () => {
 
   it("surfaces an unfinished run's state and errors instead of a generic parse failure", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice: request } = await import("./decision-model");
     vi.stubGlobal(
       "fetch",
@@ -336,7 +336,7 @@ describe("runDecisionChoice", () => {
   it("aborts a stalled gateway request at the overall deadline", async () => {
     vi.useFakeTimers();
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice: request } = await import("./decision-model");
     const fetch = vi.fn(
       (_url: string, init: RequestInit) =>
@@ -510,7 +510,7 @@ describe("runDecisionChoice", () => {
     async ({ model, selector }) => {
       // Jev wraps its answer in a completed run; Clef returns it directly.
       vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-      await resetDecisionTransport();
+      resetDecisionTransport();
       const { runDecisionChoice: devRunDecisionChoice } =
         await import("./decision-model");
       const sent: { url: string; init: RequestInit | undefined }[] = [];
@@ -561,7 +561,7 @@ describe("runDecisionChoice", () => {
 
   it("routes pinned OpenAI Decisions Luna over subscriber-credit BYOK passthrough for text and images and surfaces refusals", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice: request } = await import("./decision-model");
     const sent: {
       url: string;
@@ -706,7 +706,7 @@ describe("runDecisionChoice", () => {
     },
   ])("rejects malformed flat Clef answers: %j", async (response) => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice: request } = await import("./decision-model");
     vi.stubGlobal("fetch", async () => Response.json(response));
     await expect(
@@ -720,7 +720,7 @@ describe("runDecisionChoice", () => {
 
   it("preserves omitted Workers AI output_tokens as null instead of zero", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice: request } = await import("./decision-model");
     vi.stubGlobal("fetch", async () =>
       Response.json({
@@ -744,7 +744,7 @@ describe("runDecisionChoice", () => {
   it("keeps the input's trial model through a throttled retry", async () => {
     vi.useFakeTimers();
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice: request } = await import("./decision-model");
     const sent: string[] = [];
     const bodies: string[] = [];
@@ -774,7 +774,7 @@ describe("runDecisionChoice", () => {
   // keys, so a repeat paid for a second model answer half the time.
   it("answers a repeated unpinned question from one model's cache", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice: request } = await import("./decision-model");
     const sent: string[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
@@ -798,7 +798,7 @@ describe("runDecisionChoice", () => {
 
   it("isolates and reuses each model's cached choice for the same input", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice: request } = await import("./decision-model");
     const sent: string[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
@@ -874,7 +874,7 @@ describe("runDecisionChoices", () => {
 
   it("batches cold questions, maps answers by id, and retains individual cache entries", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice, runDecisionChoices } =
       await import("./decision-model");
     const tokenCounts: number[] = [];
@@ -933,7 +933,7 @@ describe("runDecisionChoices", () => {
   // their individual cache keys. A warm sibling must never reach the model.
   it("batches prepared list misses and reuses answers across singleton entry points", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice, settleDecisionWorkItems } =
       await import("./decision-model");
     const requests: number[] = [];
@@ -985,7 +985,7 @@ describe("runDecisionChoices", () => {
 
   it("keeps nested pair work in its owning page's request batch", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice, settleDecisionWorkItems } =
       await import("./decision-model");
     const sizes: number[] = [];
@@ -1030,7 +1030,7 @@ describe("runDecisionChoices", () => {
 
   it("splits at the context bound without dropping questions", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoices } = await import("./decision-model");
     let count = 0;
     let calls = 0;
@@ -1072,7 +1072,7 @@ describe("runDecisionChoices", () => {
 
   it("coalesces duplicate cold questions without a cache-lease deadlock", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoices } = await import("./decision-model");
     const fetch = vi.fn(async () =>
       Response.json({ result: answerFor("c0", { c0: 1 }) }),
@@ -1092,7 +1092,7 @@ describe("runDecisionChoices", () => {
 
   it("rejects incomplete batch answers and releases claims for a retry", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoices } = await import("./decision-model");
     const inputs = ["left", "right"].map((label) => ({
       ...base,
@@ -1128,7 +1128,7 @@ describe("runDecisionChoices", () => {
 
   it("bounds question counts and keeps sampled models in separate requests", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoices } = await import("./decision-model");
     const requests: { model: string; count: number }[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
@@ -1176,7 +1176,7 @@ describe("runDecisionChoices", () => {
 describe("shared-image decision batches", () => {
   it("sends shared media once, preserves vision routing and reuses individual cache entries", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoice, runDecisionChoices } =
       await import("./decision-model");
     const base64 = "AAAA".repeat(20_000);
@@ -1217,7 +1217,7 @@ describe("shared-image decision batches", () => {
 
   it("keeps different media and text questions in separate requests", async () => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    await resetDecisionTransport();
+    resetDecisionTransport();
     const { runDecisionChoices } = await import("./decision-model");
     const media: unknown[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {

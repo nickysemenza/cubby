@@ -104,10 +104,11 @@ describe("device registration, merging, and bulk pause", () => {
       .from(deviceInstall)
       .where(eq(deviceInstall.deviceId, createdInstall!.deviceId));
     expect(installsOnDevice).toHaveLength(2);
-    expect(installsOnDevice.map((r) => r.bundle).toSorted()).toEqual([
-      "cli",
-      "release",
-    ]);
+    expect(
+      installsOnDevice
+        .map((r) => r.bundle)
+        .toSorted((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(["cli", "release"]);
 
     // 4. An install with neither matching installationId nor machineKey creates a separate Device.
     const separate = await registerDeviceInstall(ctx.db, {

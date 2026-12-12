@@ -111,7 +111,7 @@ export function indexedSearchArrayMatch(values: SQL, normalized: string): SQL {
  * different record, so it matches only exactly, by prefix or by full text.
  */
 export const typoMatch = (normalized: string): SQL =>
-  [...normalized].length >= 3 &&
+  Array.from(normalized).length >= 3 &&
   (normalized.includes(" ") || !/\p{N}/u.test(normalized))
     ? sql`sd."normalizedText" % ${normalized}`
     : sql`false`;

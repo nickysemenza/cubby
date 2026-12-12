@@ -801,7 +801,9 @@ describe("inherited values", () => {
         ids: await listedStock(filters as never),
       }).toEqual({
         filters,
-        ids: expected.map((code) => stockOf.get(code)).sort(),
+        ids: expected
+          .map((code) => stockOf.get(code))
+          .sort((a, b) => String(a).localeCompare(String(b))),
       });
     }
   });

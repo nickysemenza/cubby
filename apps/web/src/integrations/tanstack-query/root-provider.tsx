@@ -171,7 +171,13 @@ export function getContext(
     }),
     mutationCache: new MutationCache({
       onMutate: (variables, current) => {
-        if (typeof navigator !== "undefined" && navigator.onLine === false)
+        // Node exposes a global `navigator` without `onLine`; check the type
+        // so SSR and unit tests don't treat `undefined` as offline.
+        if (
+          typeof navigator !== "undefined" &&
+          typeof navigator.onLine === "boolean" &&
+          !navigator.onLine
+        )
           throw new Error(
             "Cannot save while offline. Reconnect and submit again.",
           );

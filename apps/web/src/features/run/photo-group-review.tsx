@@ -502,7 +502,7 @@ function ImageMenu({
   const owner = proposals.find((proposal) => proposal.groupKey === groupKey);
   const setPurpose = (next: "item" | "label") => {
     if (!owner) return;
-    save(() => {
+    void save(() => {
       const input = toGroupInput(owner);
       return groupEdit({
         ...input,
@@ -2246,7 +2246,7 @@ function InventoryFields({
               intent === "historical" ||
               (intent === "receive" && !receiveBlockedReason)
             )
-              changeIntent(intent);
+              void changeIntent(intent);
           }}
         />
       </div>

@@ -151,7 +151,7 @@ export async function previewFinancialBookingCorrection(
     return constraintViolation(
       "The booked Expense amount no longer matches its transaction.",
     );
-  const originalFingerprint = await digestValue(lineage);
+  const originalFingerprint = digestValue(lineage);
   if (
     !row.bookingExpenseFingerprint ||
     row.bookingExpenseFingerprint !== originalFingerprint
@@ -207,7 +207,7 @@ export async function previewFinancialBookingCorrection(
       );
     targetName = `${target.fromPartyName} → ${target.toPartyName}`;
   }
-  const snapshot = await digestValue({
+  const snapshot = digestValue({
     input,
     row,
     lineage,
@@ -238,7 +238,7 @@ export async function commitFinancialBookingCorrection(
   actor: ActorContext,
 ) {
   return withMoneyLock(db, async (txDb) => {
-    const decisionDigest = await digestValue(
+    const decisionDigest = digestValue(
       financialBookingCorrectionPreview.parse(review),
     );
     const transactionId = await resolveOrThrow(
@@ -304,7 +304,7 @@ export async function commitFinancialBookingCorrection(
       await getDb(txDb)
         .update(financialTransaction)
         .set({
-          bookingExpenseFingerprint: await digestValue(
+          bookingExpenseFingerprint: digestValue(
             await loadFinancialBookingLineage(txDb, review.transactionId),
           ),
         })

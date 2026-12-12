@@ -243,9 +243,9 @@ describe("background companion leases", () => {
       await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
     const batches = await Promise.all([batchPull(8), batchPull(8)]);
     const commands = batches.flatMap((batch) => batch.commands);
-    expect(batches.map((batch) => batch.commands.length).sort()).toEqual([
-      4, 8,
-    ]);
+    expect(
+      batches.map((batch) => batch.commands.length).sort((a, b) => a - b),
+    ).toEqual([4, 8]);
     expect(new Set(commands.map((command) => command.jobId)).size).toBe(12);
     expect(new Set(commands.map((command) => command.attemptId)).size).toBe(12);
     const leased = await getDb(ctx.db)

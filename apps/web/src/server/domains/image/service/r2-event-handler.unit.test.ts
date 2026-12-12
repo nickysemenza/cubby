@@ -207,8 +207,7 @@ describe("handleR2EventNotifications", () => {
       verifiedAt: null,
     };
     const ports: R2EventHandlerPorts = {
-      getImageForR2EventByKey: vi.fn(async (db, key) => {
-        void db;
+      getImageForR2EventByKey: vi.fn(async (_db, key) => {
         return key === pdfRow.key ? pdfRow : null;
       }),
       verifyImageRows: vi.fn(async () => [

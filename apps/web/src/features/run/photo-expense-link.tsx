@@ -94,7 +94,7 @@ export function ExpenseLinkReview({
                   {line.date ? <DateDisplay start={line.date} /> : "Undated"} ·{" "}
                   {line.cost == null
                     ? "Cost unknown"
-                    : `${formatCurrency(line.cost)}`}{" "}
+                    : formatCurrency(line.cost)}{" "}
                   ·{" "}
                   {line.productQuantity == null
                     ? "Quantity unknown"

@@ -1226,15 +1226,15 @@ export const projectAttentionReport = z.object({
 });
 export type ProjectAttentionReport = z.infer<typeof projectAttentionReport>;
 
-type _AttentionUnionIsExhaustive =
-  ProjectAttentionType extends ProjectAttentionItem["type"]
+const assertExhaustiveAttention = (ok: true) => ok;
+assertExhaustiveAttention(
+  true satisfies ProjectAttentionType extends ProjectAttentionItem["type"]
     ? true
     : [
         "missing attentionMember for",
         Exclude<ProjectAttentionType, ProjectAttentionItem["type"]>,
-      ];
-const _attentionUnionIsExhaustive: _AttentionUnionIsExhaustive = true;
-void _attentionUnionIsExhaustive;
+      ],
+);
 
 type DistributivePick<T, K extends keyof T> = T extends unknown
   ? Pick<T, K>

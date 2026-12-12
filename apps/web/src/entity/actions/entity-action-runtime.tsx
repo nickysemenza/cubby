@@ -210,7 +210,7 @@ export function preloadEntityActionDefinitions(
   return Promise.all(
     definitions
       .filter((action) => action.entities.includes(entity))
-      .map((action) => action.preload?.()),
+      .flatMap((action) => (action.preload ? [action.preload()] : [])),
   );
 }
 

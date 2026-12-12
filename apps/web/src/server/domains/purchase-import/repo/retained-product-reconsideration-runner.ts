@@ -681,7 +681,7 @@ async function reconsiderRetainedImportProducts(
   if (precheck.length === 0) return;
 
   const commitAcceptedSourceOrderReconciliation =
-    await resolveCommitAcceptedReconciliation();
+    resolveCommitAcceptedReconciliation();
 
   await withMoneyLock(db, async (database) => {
     const candidates = (

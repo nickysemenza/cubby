@@ -3,7 +3,6 @@ import {
   type FieldEnvelopeEntity,
   type EntityFieldEnvelopeRead,
 } from "@cubby/schemas/entity-field-envelopes";
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withUniversalEntityMedia } from "~/server/entity-kernel/repo/entity-display-image";
@@ -12,7 +11,7 @@ import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-c
 
 /** Batch public serialization shared by specialist operations and entity reads. */
 export async function readPublicEntityRows<
-  E extends FieldEnvelopeEntity & ShortcodeEntity,
+  E extends FieldEnvelopeEntity,
   P extends "output" | "list" | "detail",
 >({
   db,
@@ -49,7 +48,7 @@ export async function readPublicEntityRows<
 
 /** Unary command results use the same serializer; page callers retain the batched entry point. */
 export async function readPublicEntityRow<
-  E extends FieldEnvelopeEntity & ShortcodeEntity,
+  E extends FieldEnvelopeEntity,
   P extends "output" | "list" | "detail",
 >({
   row,

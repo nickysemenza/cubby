@@ -671,7 +671,7 @@ type HeroActionField = {
     /** Options come from the plan's preview (`shelves`), never a guess. */
     | "shelf";
   /** `today` seeds a date field; `one` seeds an amount with a single `each`. */
-  readonly default?: string | number | boolean | "today" | "one";
+  readonly default?: string | number | boolean;
   readonly options?: readonly {
     readonly value: string;
     readonly label: string;

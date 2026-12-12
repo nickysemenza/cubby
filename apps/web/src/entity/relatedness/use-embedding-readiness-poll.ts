@@ -99,7 +99,7 @@ export function useEmbeddingReadinessPoll(
   const checkAgain = useCallback(
     (refetch: () => void) => {
       start();
-      void refetch();
+      refetch();
     },
     [start],
   );

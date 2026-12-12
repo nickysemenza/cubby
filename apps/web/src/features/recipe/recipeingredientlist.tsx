@@ -687,7 +687,7 @@ export const RecipeIngredientList: React.FC<{
                   <MissingMeasureCell
                     gap={gapForRow(row)}
                     currentRecipeShortcode={recipeShortcode ?? ""}
-                    reason={`${measure.error}`}
+                    reason={measure.error}
                   />
                 )}
                 {estimatedRows.has(row.id) && measure.isOk() && (
@@ -780,7 +780,7 @@ export const RecipeIngredientList: React.FC<{
                   <MissingMeasureCell
                     gap={gapForRow(row)}
                     currentRecipeShortcode={recipeShortcode ?? ""}
-                    reason={`${measure.error}`}
+                    reason={measure.error}
                   />
                 )}
                 {estimatedRows.has(row.id) && measure.isOk() && (

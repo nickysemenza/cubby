@@ -1554,9 +1554,9 @@ describe("caller-driven purchase import writes", () => {
           AND accepted."productId" IS NOT NULL`);
       const bindings = bound.rows;
       expect(bindings).toHaveLength(needsReview ? 0 : 2);
-      expect(bindings.map((row) => row.lineIndex).sort()).toEqual(
-        needsReview ? [] : [0, 1],
-      );
+      expect(
+        bindings.map((row) => row.lineIndex).sort((a, b) => a - b),
+      ).toEqual(needsReview ? [] : [0, 1]);
       expect(bindings.map((row) => row.productId).sort()).toEqual(
         principals
           .flatMap((row) => (row.productId ? [row.productId] : []))

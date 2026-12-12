@@ -382,14 +382,17 @@ describe("retained mail source associations", () => {
       .select({ orderId: purchase.orderId })
       .from(purchase)
       .where(eq(purchase.vendorId, vendor.id));
-    expect(rows.map((row) => row.orderId).sort()).toEqual([
-      "EXAMPLE-101",
-      "EXAMPLE-102",
-    ]);
+    expect(
+      rows
+        .map((row) => row.orderId)
+        .sort((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(["EXAMPLE-101", "EXAMPLE-102"]);
     const costs = await getDb(ctx.db)
       .select({ cost: expenseCostDollarsSql() })
       .from(expense);
-    expect(costs.map(({ cost }) => cost).sort()).toEqual([18, 24]);
+    expect(
+      costs.map(({ cost }) => cost).sort((a, b) => (a ?? 0) - (b ?? 0)),
+    ).toEqual([18, 24]);
     expect(
       await getDb(ctx.db).select().from(sourceOrderObservation),
     ).toHaveLength(2);

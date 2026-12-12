@@ -94,7 +94,7 @@ function normalizeMatchTerm(term: string): string {
 /** The bind values `matchQualityCase` expects, in SQL appearance order. */
 export function matchQualityBindings(term: string): Array<string | number> {
   const normalized = normalizeMatchTerm(term);
-  const length = [...normalized].length;
+  const length = Array.from(normalized).length;
   return [normalized, length, normalized, length + 1, length, normalized];
 }
 

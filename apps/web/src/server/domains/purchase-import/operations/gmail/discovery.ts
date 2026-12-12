@@ -975,7 +975,7 @@ export async function reconcileHistoricalMailDiscovery(
           runId: owner.id,
           purpose: "mail_discovery",
           automatic: true,
-          memberRequested: owner.broad === true && owner.trigger === "manual",
+          memberRequested: owner.broad && owner.trigger === "manual",
         });
       else await parkHistoricalMailDiscovery(tx, owner.id);
     });

@@ -1476,7 +1476,7 @@ export const splitExpense = async (
       `Cannot split an expense with no purchase attached (${expenseId}) — record its vendor first.`,
     );
   const preflightProductIds = await Promise.all(
-    requestedParts.map((part) =>
+    requestedParts.map(async (part) =>
       part.productId ? resolveOrThrow(db, "product", part.productId) : null,
     ),
   );
@@ -1680,7 +1680,7 @@ export const splitExpense = async (
         });
       });
       const spendingCategoryIds = await Promise.all(
-        classifications.map((classification, index) => {
+        classifications.map(async (classification, index) => {
           const partCategoryId = parts[index]?.spendingCategoryId;
           if (partCategoryId === undefined)
             return classification.inheritsOriginal
