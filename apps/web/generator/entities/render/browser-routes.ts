@@ -73,7 +73,7 @@ const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
     ...(listed
       ? ['import { entityListLoader } from "~/entity/entity-list-ssr";']
       : []),
-    'import { entitySearch } from "~/entity/generated/entity-search.gen";',
+    `import { search as entitySearch } from "~/entity/generated/entity-search.${entity.key}.gen";`,
     'import { pageTitle } from "~/lib/page-title";',
   ];
   return (
@@ -96,8 +96,8 @@ const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
     "\n" +
     `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/(generated)/${basePath}/`)})({\n` +
     `  beforeLoad: ({ context }) => ensureEntityMetadata(context.queryClient, ${JSON.stringify(entity.key)}).then(() => undefined),\n` +
-    `  validateSearch: entitySearch.${entity.key}.validate,\n` +
-    `  search: { middlewares: [stripSearchParams(entitySearch.${entity.key}.defaults)] },\n` +
+    `  validateSearch: entitySearch.validate,\n` +
+    `  search: { middlewares: [stripSearchParams(entitySearch.defaults)] },\n` +
     // Only kernel-backed list routes share the eager opening-page plan.
     (listed
       ? `  loaderDeps: ({ search }) => search,\n  loader: ${page}Loader,\n`

@@ -434,25 +434,5 @@ export const renderSearchArtifacts = (
         }),
       };
     }),
-    {
-      relativePath: "apps/web/src/entity/generated/entity-search.gen.ts",
-      source: tsModule({
-        imports: filterEntities.map((entity, index) => ({
-          from: `./entity-search.${entity.key}.gen`,
-          names: [`search as s${index}`],
-        })),
-        consts: [
-          {
-            name: "entitySearch",
-            value: Object.fromEntries(
-              filterEntities.map((entity, index) => [
-                entity.key,
-                tsReference(`s${index}`),
-              ]),
-            ),
-          },
-        ],
-      }),
-    },
   ];
 };
