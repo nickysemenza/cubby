@@ -191,14 +191,11 @@ extension MacroSummary {
 
 // MARK: - Dashboard and Today
 
-extension DashboardCountsOut {
-    /// The response as per-entity counts. Encodes once, so a Browse list reading every entity's
-    /// count does not re-encode the whole response per row.
-    public var entityCounts: EntityCounts {
-        guard let counts = try? JSONValue(encoding: self), case .object(let fields) = counts else {
-            return EntityCounts(fields: [:])
-        }
-        return EntityCounts(fields: fields)
+extension CubbyClient {
+    /// `dashboard.counts` as per-entity counts, decoded once straight off the response so a
+    /// Browse list reading every entity's count never re-encodes it.
+    public func entityCounts() async throws -> EntityCounts {
+        EntityCounts(fields: try await request("dashboard.counts"))
     }
 }
 

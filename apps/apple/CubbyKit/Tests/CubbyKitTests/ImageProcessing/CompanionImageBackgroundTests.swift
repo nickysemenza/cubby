@@ -568,11 +568,12 @@ private actor BackgroundTransportFixture: CompanionImageBackgroundTransport {
         let batch = Array(commands.prefix(maxCommands))
         commands.removeFirst(batch.count)
         await pullGate?.hold()
-        return try JSONValue.object([
-            "command": batch.first.map { try JSONValue(encoding: $0) } ?? .null,
-            "commands": .array(try batch.map { try JSONValue(encoding: $0) }),
-            "remotePaused": false,
+        var output: PullCompanionImageProcessingOutput = try JSONValue.object([
+            "command": .null, "commands": [], "remotePaused": false,
         ]).decoded()
+        output.command = batch.first
+        output.commands = batch
+        return output
     }
     func complete(deviceID: String, result: ImageProcessingResult) async throws -> Bool {
         if validateDescriptionClaims,

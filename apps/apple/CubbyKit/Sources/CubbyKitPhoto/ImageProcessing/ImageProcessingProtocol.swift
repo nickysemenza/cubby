@@ -111,7 +111,7 @@ struct CompanionImageCommandMetadata: Sendable {
             else {
                 throw UnsupportedNativeResponse(
                     context: "image-processing command revision or output",
-                    raw: try JSONValue(encoding: command))
+                    raw: command.diagnosticJSON)
             }
             kind = "describe_image"
             jobKind = .describeImage
@@ -124,7 +124,7 @@ struct CompanionImageCommandMetadata: Sendable {
         case .subjectLift(let value):
             guard value.kind == "subject_lift", value.output.contentType == "image/png" else {
                 throw UnsupportedNativeResponse(
-                    context: "image-processing command output", raw: try JSONValue(encoding: command))
+                    context: "image-processing command output", raw: command.diagnosticJSON)
             }
             kind = "subject_lift"
             jobKind = .subjectLift
@@ -150,14 +150,39 @@ struct CompanionImageCommandClaim: Sendable, Equatable {
     }
 
     init?(_ command: ImageProcessingCommand) {
-        if let metadata = try? CompanionImageCommandMetadata(command) {
-            self.init(jobID: metadata.jobID, attemptID: metadata.attemptID)
-            return
+        switch command {
+        case .describeImage(let value): self.init(jobID: value.jobId, attemptID: value.attemptId)
+        case .subjectLift(let value): self.init(jobID: value.jobId, attemptID: value.attemptId)
+        case .unrecognized(let raw):
+            guard let jobID = raw["jobId"]?.stringValue, let attemptID = raw["attemptId"]?.stringValue
+            else { return nil }
+            self.init(jobID: jobID, attemptID: attemptID)
         }
-        guard let raw = try? JSONValue(encoding: command),
-            let jobID = raw["jobId"]?.stringValue, let attemptID = raw["attemptId"]?.stringValue
-        else { return nil }
-        self.init(jobID: jobID, attemptID: attemptID)
+    }
+}
+
+extension ImageProcessingCommand {
+    /// What a refusal reports: the identity and revision fields the guards read, in wire shape
+    /// without the signed URLs. A command this build cannot recognize is its raw JSON.
+    var diagnosticJSON: JSONValue {
+        switch self {
+        case .describeImage(let value):
+            [
+                "kind": .string(value.kind), "jobId": .string(value.jobId),
+                "attemptId": .string(value.attemptId),
+                "promptRevision": .number(value.promptRevision),
+                "resultSchemaRevision": .number(value.resultSchemaRevision),
+                "analysisOutput": value.analysisOutput.map { ["contentType": .string($0.contentType)] }
+                    ?? .null,
+            ]
+        case .subjectLift(let value):
+            [
+                "kind": .string(value.kind), "jobId": .string(value.jobId),
+                "attemptId": .string(value.attemptId),
+                "output": ["contentType": .string(value.output.contentType)],
+            ]
+        case .unrecognized(let raw): raw
+        }
     }
 }
 

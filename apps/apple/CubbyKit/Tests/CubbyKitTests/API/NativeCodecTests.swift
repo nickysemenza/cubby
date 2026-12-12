@@ -94,8 +94,6 @@ struct NativeCodecTests {
         #expect(original.parent?.parent?.name == "Synthetic ancestor")
         #expect(changed.parent?.parent?.name == "Synthetic changed ancestor")
         #expect(Set([original, changed]).count == 2)
-        let roundTrip: LocationDetailOut = try JSONValue(encoding: changed).decoded()
-        #expect(roundTrip == changed)
     }
 
     @Test func retainedStatementSweepPreservesCollectionAndIntersectingScope() throws {
@@ -215,7 +213,6 @@ struct NativeCodecTests {
             return
         }
         #expect(retained == raw)
-        #expect(try JSONValue(encoding: command) == raw)
         #expect(throws: UnsupportedNativeResponse.self) {
             _ = try CompanionImageCommandMetadata(command)
         }
@@ -232,7 +229,11 @@ struct NativeCodecTests {
             "promptRevision": 99, "resultSchemaRevision": 1,
         ]
         let command: ImageProcessingCommand = try raw.decoded()
-        #expect(try JSONValue(encoding: command)["promptRevision"] == 99)
+        guard case .describeImage(let describe) = command else {
+            Issue.record("A future describe_image revision was not decoded as describe_image")
+            return
+        }
+        #expect(describe.promptRevision == 99)
         #expect(throws: UnsupportedNativeResponse.self) { _ = try CompanionImageCommandMetadata(command) }
     }
 

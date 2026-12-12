@@ -185,32 +185,29 @@ const commandBase = z.object({
   source: imageProcessingSource,
 });
 
-export const imageProcessingCommand = withNativeMeta(
-  z.discriminatedUnion("kind", [
-    commandBase.extend({
-      kind: z.literal("subject_lift"),
-      output: z.object({
+export const imageProcessingCommand = z.discriminatedUnion("kind", [
+  commandBase.extend({
+    kind: z.literal("subject_lift"),
+    output: z.object({
+      key: z.string().min(1).max(1_000),
+      uploadUrl: z.url(),
+      contentType: z.literal("image/png"),
+    }),
+  }),
+  commandBase.extend({
+    kind: z.literal("describe_image"),
+    promptRevision: z.literal(IMAGE_DESCRIPTION_PROMPT_REVISION),
+    resultSchemaRevision: z.literal(IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION),
+    /** A companion prepares input; the server still runs the cloud description. */
+    analysisOutput: z
+      .object({
         key: z.string().min(1).max(1_000),
         uploadUrl: z.url(),
-        contentType: z.literal("image/png"),
-      }),
-    }),
-    commandBase.extend({
-      kind: z.literal("describe_image"),
-      promptRevision: z.literal(IMAGE_DESCRIPTION_PROMPT_REVISION),
-      resultSchemaRevision: z.literal(IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION),
-      /** A companion prepares input; the server still runs the cloud description. */
-      analysisOutput: z
-        .object({
-          key: z.string().min(1).max(1_000),
-          uploadUrl: z.url(),
-          contentType: z.literal("image/jpeg"),
-        })
-        .optional(),
-    }),
-  ]),
-  { nativeCodable: true },
-);
+        contentType: z.literal("image/jpeg"),
+      })
+      .optional(),
+  }),
+]);
 export type ImageProcessingCommand = z.infer<typeof imageProcessingCommand>;
 
 const imageProcessingCompletedOutcome = z

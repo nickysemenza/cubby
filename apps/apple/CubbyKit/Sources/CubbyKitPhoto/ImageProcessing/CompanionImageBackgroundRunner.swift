@@ -18,7 +18,7 @@ extension CompanionImageBackgroundTransport {
         guard let claim = CompanionImageCommandClaim(command) else {
             throw UnsupportedNativeResponse(
                 context: "image-processing command without a claim",
-                raw: try JSONValue(encoding: command))
+                raw: command.diagnosticJSON)
         }
         try await release(deviceID: deviceID, claim: claim)
     }

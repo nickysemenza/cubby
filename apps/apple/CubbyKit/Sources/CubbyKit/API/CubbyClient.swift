@@ -125,7 +125,8 @@ public actor CubbyClient {
                 client: self, page: page, pageSize: pageSize, sort: sort, filters: filters,
                 groupBy: groupBy, resultMembership: resultMembership, nesting: nesting, fields: fields)
             return ListPage(
-                items: result.items.compactMap(descriptor.row(from:)), meta: result.meta)
+                items: result.items.compactMap(descriptor.row(from:)), meta: result.meta,
+                rawMeta: result.rawMeta)
         case .unavailable:
             throw EntityOperationError.unsupported(descriptor.key, .list)
         }
@@ -510,6 +511,12 @@ public actor CubbyClient {
         return try await native_location_ensureGlobalUnknown().id
     }
 
+    /// `location.makeTree` decoded straight into the recursive tree projection; each root's
+    /// detail-only fields (cover, attachments, breadcrumb) are outside the topology.
+    package func locationTreeRoots() async throws -> [LocationTreeNodeOut] {
+        try await request("location.makeTree")
+    }
+
     // MARK: - Search, dashboards, and the assistant
 
     /// `kinds` narrows to those entity types; `nil` searches every intent-exposed entity.
@@ -606,11 +613,11 @@ public actor CubbyClient {
         input.sort = usdaFoodSort(sort)
         let result = try await native_usdaFood_list(body: input)
         guard let meta = result["meta"] else { throw URLError(.cannotParseResponse) }
-        return ListPage(
+        return try ListPage(
             items: try (result["items"]?.arrayValue ?? []).compactMap {
                 descriptor.row(from: try usdaFoodJSON($0))
             },
-            meta: try meta.decoded()
+            wireMeta: meta
         )
     }
 

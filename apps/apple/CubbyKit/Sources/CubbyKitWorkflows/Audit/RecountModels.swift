@@ -68,8 +68,14 @@ public struct RecountRow: Sendable, Hashable, Identifiable {
         for external in out.product.externalIds where external.kind == .gtin14 {
             barcodes.insert(external.externalId)
         }
-        let product = try JSONValue(encoding: out.product)
-        let cover = product.displayCoverURL
+        // Only the envelopes the walk reads, so path reads resolve without re-encoding the product.
+        let product: JSONValue = [
+            "fields": [
+                "brandName": out.product.fields.brandName,
+                "primaryGtin": out.product.fields.primaryGtin,
+                "displayImages": out.product.fields.displayImages,
+            ]
+        ]
         self.init(
             id: out.id,
             amount: amount,
@@ -81,7 +87,7 @@ public struct RecountRow: Sendable, Hashable, Identifiable {
                 brandName: product.pathText("brandName"),
                 primaryGtin: product.pathText("primaryGtin"),
                 barcodes: barcodes,
-                coverImageURL: cover
+                coverImageURL: product.displayCoverURL
             ),
             locationID: out.location.id,
             locationName: out.location.name

@@ -128,8 +128,7 @@ extension EntityDescriptor {
             resultMembership: resultMembership, nesting: nesting, fields: fields)
         let response = try await client.native_entity_list(body: body)
         guard let meta = response["meta"] else { throw EntityOperationError.unsupported(key, .list) }
-        return ListPage(
-            items: response["items"]?.arrayValue ?? [], meta: try meta.decoded())
+        return try ListPage(items: response["items"]?.arrayValue ?? [], wireMeta: meta)
     }
 
     /// The rows for `ids` in one read, each carrying only `fields`. An id the server does not
