@@ -36,6 +36,7 @@ export const RETAILER_INTAKE_RETAILERS = {
     hosts: ["www.amazon.com"],
     originPatterns: ["https://www.amazon.com/*"],
     orderPathPatterns: [
+      /^\/uff\/your-account\/order-details\/?$/u,
       /^\/fopo\/order-details\/?$/u,
       /^\/gp\/your-account\/order-details\/?$/u,
       /^\/your-orders\/order-details\/?$/u,
@@ -151,7 +152,7 @@ const retailerIntakeLine = z.strictObject({
 });
 
 const retailerIntakeCharge = z.strictObject({
-  kind: z.enum(["shipping", "tax", "discount", "fee"]),
+  kind: z.enum(["shipping", "tax", "discount", "fee", "tip"]),
   label: z.string().trim().min(1).max(200),
   /** Signed: discounts are negative. */
   amount: money,
@@ -223,6 +224,7 @@ const retailerIntakeOrder = z
         message: `Not a ${definition.label} order number.`,
       });
     const page = URL.parse(order.pageUrl);
+    const fresh = page?.pathname.startsWith("/uff/");
     const grocery = page?.pathname.startsWith("/fopo/");
     if (
       order.charges.some((charge) =>
@@ -244,6 +246,7 @@ const retailerIntakeOrder = z
       const rows = [...order.lines, ...order.charges];
       if (
         grocery ||
+        fresh ||
         !order.orderedAt ||
         order.currency !== "USD" ||
         order.grandTotal === null ||
@@ -275,7 +278,7 @@ const retailerIntakeOrder = z
     }
     if (
       order.lines.some((line) =>
-        line.unit ? !grocery : !Number.isInteger(line.quantity),
+        line.unit ? !grocery && !fresh : !Number.isInteger(line.quantity),
       )
     )
       context.addIssue({
@@ -284,13 +287,16 @@ const retailerIntakeOrder = z
         message: "Fractional quantities require a supported weight unit.",
       });
     if (
-      grocery &&
+      (grocery || fresh) &&
       (order.currency !== "USD" ||
         !order.orderedAt ||
         order.grandTotal === null ||
         order.lines.some((line) => line.amount === null || line.amount < 0) ||
         order.charges.some(
-          (charge) => charge.kind !== "tax" || charge.amount < 0,
+          (charge) =>
+            (fresh
+              ? !["tax", "shipping", "tip", "fee"].includes(charge.kind)
+              : charge.kind !== "tax") || charge.amount < 0,
         ) ||
         [...order.lines, ...order.charges].reduce(
           (n, line) => n + Math.round((line.amount ?? 0) * 100),

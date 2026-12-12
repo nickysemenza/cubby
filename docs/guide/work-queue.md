@@ -81,10 +81,11 @@ tabs. A summary never books a Purchase. Follow the order number to inspect
 the retained items, payment split, and any confirmed gift-card credits.
 A stored-value debit preserves the gross price. A credit requires explicit
 refund evidence. A return request alone cannot establish a refund.
-Enable Whole Foods separately for
-in-store receipts hosted by Amazon. Cubby requires a single matching grocery
+Amazon Fresh uses the paired Amazon account. The receipt must balance after
+fees, tax and tip. Enable Whole Foods separately for in-store receipts hosted
+by Amazon. Cubby requires a single matching grocery
 account for the paired member. Turn off Amazon or revoke the pairing to stop
-both readers.
+all three readers.
 
 After authorized intake, read `work.capture_convergence` and check Purchase
 itemization, Product identity and payment allocations independently. An accepted

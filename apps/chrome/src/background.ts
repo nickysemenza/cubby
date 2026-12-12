@@ -1,3 +1,4 @@
+import { freshReceipt } from "./fresh.ts";
 import { wholeFoodsReceipt } from "./grocery.ts";
 import { extractAmazonOrder, type ExtractionResult } from "./extract-amazon.ts";
 import {
@@ -25,7 +26,7 @@ import {
 } from "./state.ts";
 
 const EXTRACTOR_VERSION = `amazon-${chrome.runtime.getManifest().version}`;
-const REQUEST_TIMEOUT = 8_000;
+const REQUEST_TIMEOUT = 25_000;
 const MAX_HISTORY_DETAILS = 10;
 const amazon = retailerByKey("amazon");
 
@@ -60,7 +61,11 @@ async function connected(connection: Connection) {
 
 async function stillOn(tabId: number, url: string) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  return tab?.url === url && tab.status === "complete" && !tab.pendingUrl;
+  return (
+    tab?.url === url &&
+    (tab.status === "complete" || isOrderHistory(url)) &&
+    !tab.pendingUrl
+  );
 }
 
 async function request(
@@ -131,12 +136,14 @@ async function recordOutcome(
   outcome: CaptureRecord["outcome"],
   detail: string,
   fingerprint = "",
+  preview?: Pick<CaptureRecord, "kind" | "total" | "previews">,
 ) {
   await appendCapture({
     retailer: "amazon",
     orderId,
     at: new Date().toISOString(),
     fingerprint,
+    ...preview,
     outcome,
     detail,
   });
@@ -190,7 +197,9 @@ async function captureTab(
       target: { tabId },
       func: new URL(url).pathname.startsWith("/fopo/")
         ? wholeFoodsReceipt
-        : extractAmazonOrder,
+        : new URL(url).pathname.startsWith("/uff/")
+          ? freshReceipt
+          : extractAmazonOrder,
       args: [EXTRACTOR_VERSION, url],
     });
     if (!(await approved())) return false;
@@ -207,6 +216,19 @@ async function captureTab(
 
     const { order } = extraction;
     if (id !== order.orderId) return false;
+    const preview = {
+      kind: url.includes("/uff/")
+        ? "Fresh"
+        : url.includes("/fopo/")
+          ? "Whole Foods"
+          : "Amazon",
+      productCount: order.lines.length,
+      total: order.grandTotal,
+      previews: order.lines.slice(0, 4).map(({ title, imageUrl }) => ({
+        title,
+        ...(imageUrl ? { imageUrl } : {}),
+      })),
+    };
     // Preserve the original fingerprint format across extension upgrades.
     const fingerprint = await sha256(
       JSON.stringify({ ...order, extractorVersion: "amazon-0.1.0" }),
@@ -229,6 +251,7 @@ async function captureTab(
         "skipped_unchanged",
         "Already sent; unchanged since.",
         fingerprint,
+        preview,
       );
       await updateCaptureAttempts(connection, id, false);
       return true;
@@ -250,6 +273,7 @@ async function captureTab(
         body.status,
         body.match ?? "",
         fingerprint,
+        preview,
       );
       await updateCaptureAttempts(connection, id, false);
       return true;
@@ -296,6 +320,21 @@ const histories = new Map<number, AbortController>();
 // Serialize the detail batches across all visited history tabs.
 let backfill = Promise.resolve();
 
+function historyProgress(tabId: number, signal: AbortSignal) {
+  const states: Record<string, string> = {};
+  return async (
+    message: string,
+    patch: Record<string, string> = {},
+    badge = "…",
+  ) => {
+    if (signal.aborted) return;
+    Object.assign(states, patch);
+    await chrome.storage.session.set({
+      ["history:" + tabId]: { message, states, updatedAt: Date.now() },
+    });
+    await chrome.action.setBadgeText({ tabId, text: badge }).catch(() => {});
+  };
+}
 async function captureHistory(
   tabId: number,
   tab: chrome.tabs.Tab,
@@ -304,39 +343,58 @@ async function captureHistory(
 ) {
   const { connection, approvals } = await readState();
   if (!connection || connection.refusedAt) return;
+  const progress = historyProgress(tabId, signal);
   const approved = async () =>
     !signal.aborted &&
     (await connected(connection)) &&
     (await retailerEnabled(amazon, url)) &&
     (await stillOn(tabId, url)) &&
     !signal.aborted;
+  const paused = () =>
+    progress(
+      "List check paused. Check site access and revisit this page.",
+      {},
+      "!",
+    );
+  if (!(await approved())) return paused();
+  await progress("Checking this page…");
+  if (!(await activeGrant(connection, signal)).active)
+    return progress("Check your Cubby connection.", {}, "!");
+  const scan = async () => {
+    if (!(await approved())) return [];
+    const [page] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: orderHistory,
+      args: [url, Boolean(approvals.amazon?.wholeFoods)],
+    });
+    return page?.result ?? [];
+  };
+  let orders = await scan();
+  for (const delay of [500, 1500, 3000]) {
+    if (orders.length || signal.aborted) break;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    orders = await scan();
+  }
+  if (!orders.length)
+    return progress("No supported orders found on this page.", {}, "!");
   if (
     !(await approved()) ||
-    !(await activeGrant(connection, signal)).active ||
-    !(await approved())
+    (orders.some((o) => o.kind === "Whole Foods") &&
+      !(await retailerEnabled(
+        amazon,
+        "https://www.amazon.com/fopo/order-details",
+      )))
   )
-    return;
-  const [scan] = await chrome.scripting.executeScript({
-    target: { tabId },
-    func: orderHistory,
-    args: [url, Boolean(approvals.amazon?.wholeFoods)],
-  });
-  const orders = scan?.result ?? [];
-  if (!orders.length || !(await approved())) return;
-  if (
-    orders.some((order) => order.kind === "Whole Foods") &&
-    !(await retailerEnabled(
-      amazon,
-      "https://www.amazon.com/fopo/order-details",
-    ))
-  )
-    return;
-
+    return paused();
+  await progress("Checking " + orders.length + " orders with Cubby…");
   const { response, body } = await request(connection, "history", signal, {
     version: 1,
-    orders: orders.map(({ url: _url, ...summary }) => summary),
+    orders: orders.map(
+      ({ url: _url, previews: _previews, ...summary }) => summary,
+    ),
   });
   if (TERMINAL_REFUSALS.has(body.error ?? "")) {
+    await progress("Reconnect to Cubby.", {}, "!");
     await stopRevoked(connection, body.message ?? body.error!);
     return;
   }
@@ -347,7 +405,11 @@ async function captureHistory(
     !body.missing.every((id) => typeof id === "string") ||
     !body.held.every((id) => typeof id === "string")
   )
-    return;
+    return progress(
+      "Cubby could not check this list (HTTP " + response.status + ").",
+      {},
+      "!",
+    );
   const missing = new Set(body.missing);
   const held = new Set(body.held);
   const candidates = orders.filter(
@@ -357,7 +419,40 @@ async function captureHistory(
       orderNumber(order.url) === order.orderId &&
       new URL(order.url).origin === new URL(url).origin,
   );
-  if (!candidates.length) return;
+  const states: Record<string, string> = Object.fromEntries(
+    orders.map((o) => [
+      o.orderId,
+      held.has(o.orderId)
+        ? "Review"
+        : missing.has(o.orderId)
+          ? "Queued"
+          : "Already saved",
+    ]),
+  );
+  const finish = async () => {
+    for (const id in states)
+      if (states[id] === "Queued" || states[id] === "Reading")
+        states[id] = "Retry later";
+    const values = Object.values(states);
+    const saved = values.filter(
+      (v) => v === "Saved" || v === "Already saved",
+    ).length;
+    const review = values.filter((v) => v === "Review").length;
+    const waiting = values.length - saved - review;
+    await progress(
+      [
+        saved + " of " + values.length + " receipts saved",
+        review ? review + " need review" : "",
+        waiting ? waiting + " pending" : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      states,
+      waiting || review ? "!" : "✓",
+    );
+  };
+  if (!candidates.length) return finish();
+  await progress("Summaries saved. Checking missing receipts…", states);
   backfill = backfill
     .then(async () => {
       let opened = 0;
@@ -375,6 +470,17 @@ async function captureHistory(
         if (!(await updateCaptureAttempts(connection, order.orderId, true)))
           continue;
         opened++;
+        states[order.orderId] = "Reading";
+        await progress(
+          "Reading receipt " +
+            opened +
+            " of " +
+            Math.min(MAX_HISTORY_DETAILS, candidates.length) +
+            "…",
+          states,
+          String(opened),
+        );
+        const startedAt = Date.now();
         const proceed = await withHistoryDetail(
           tab.windowId,
           order.url,
@@ -382,11 +488,23 @@ async function captureHistory(
           (detailTab, lifetime) =>
             captureOnce(detailTab, order.url, "history", lifetime),
         );
+        const record = (await readState()).captures.find(
+          (r) => r.orderId === order.orderId && Date.parse(r.at) >= startedAt,
+        );
+        states[order.orderId] = !record
+          ? "Retry later"
+          : sent(record)
+            ? "Saved"
+            : record.outcome === "refused"
+              ? "Review"
+              : "Failed";
         if (!proceed) break;
       }
     })
-    .catch(() => {});
-  await backfill;
+    .then(finish);
+  const work = backfill;
+  backfill = work.catch(() => {});
+  await work;
 }
 
 function inspectTab(tabId: number, tab: chrome.tabs.Tab) {
@@ -396,7 +514,20 @@ function inspectTab(tabId: number, tab: chrome.tabs.Tab) {
     if (histories.has(tabId)) return;
     const run = new AbortController();
     histories.set(tabId, run);
-    void captureHistory(tabId, tab, url, run.signal).catch(() => {});
+    void captureHistory(tabId, tab, url, run.signal)
+      .catch(async (error: unknown) => {
+        if (!run.signal.aborted)
+          await historyProgress(tabId, run.signal)(
+            error instanceof Error && error.name === "TimeoutError"
+              ? "Cubby timed out. Revisit this list to retry."
+              : "List check failed. Revisit this page to retry.",
+            {},
+            "!",
+          );
+      })
+      .finally(() => {
+        if (histories.get(tabId) === run) histories.delete(tabId);
+      });
   } else if (retailerForOrderPage(url)) {
     void ignoreHistoryDetail(tabId, tab.active)
       .then((ignore) => {
@@ -409,11 +540,39 @@ function inspectTab(tabId: number, tab: chrome.tabs.Tab) {
 function stopHistory(tabId: number) {
   histories.get(tabId)?.abort();
   histories.delete(tabId);
+  void chrome.storage.session.remove("history:" + tabId);
 }
 
+// A worker upgrade, a restored tab or a late-rendered list can miss the
+// original load event. Recover automatically without repeating a recent scan.
+async function resumeHistory(tabId?: number) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (
+    tab?.id === undefined ||
+    (tabId !== undefined && tab.id !== tabId) ||
+    !isOrderHistory(tab.url) ||
+    tab.pendingUrl ||
+    histories.has(tab.id)
+  )
+    return;
+  const key = "history:" + tab.id;
+  const last = (await chrome.storage.session.get(key))[key] as
+    | { updatedAt: number }
+    | undefined;
+  if (last && Date.now() - last.updatedAt < 60_000) return;
+  inspectTab(tab.id, tab);
+}
+chrome.runtime.onInstalled.addListener(() => void resumeHistory());
+chrome.tabs.onActivated.addListener(({ tabId }) => void resumeHistory(tabId));
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.url || changeInfo.status === "loading") stopHistory(tabId);
   if (changeInfo.status === "complete") inspectTab(tabId, tab);
+  else if (
+    (changeInfo.url || changeInfo.status === "loading") &&
+    isOrderHistory(tab.url) &&
+    tab.active
+  )
+    setTimeout(() => void resumeHistory(tabId), 1200);
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   stopHistory(tabId);
@@ -431,11 +590,17 @@ chrome.storage.onChanged.addListener((changes, area) => {
   const current = (
     changes.approvals?.newValue as ExtensionState["approvals"] | undefined
   )?.amazon;
-  if (current && (!previous || (current.wholeFoods && !previous.wholeFoods))) {
+  if (current || changes.connection?.newValue) {
     void chrome.tabs
       .query({ active: true, currentWindow: true })
       .then(([tab]) => {
-        if (tab?.id !== undefined && tab.status === "complete")
+        if (tab?.id === undefined) return;
+        if (
+          isOrderHistory(tab.url) ||
+          (tab.status === "complete" &&
+            current &&
+            (!previous || (current.wholeFoods && !previous.wholeFoods)))
+        )
           inspectTab(tab.id, tab);
       })
       .catch(() => {});
@@ -443,6 +608,18 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+  if (
+    message &&
+    typeof message === "object" &&
+    "checkHistory" in message &&
+    typeof message.checkHistory === "number"
+  ) {
+    void resumeHistory(message.checkHistory).then(
+      () => reply(true),
+      () => reply(false),
+    );
+    return true;
+  }
   if (!message || typeof message !== "object" || !("retryOrder" in message))
     return;
   void (async () => {

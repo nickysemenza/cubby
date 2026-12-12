@@ -1,3 +1,4 @@
+import "../../../../../packages/shared/src/captured-order.css";
 import type { CapturedOrderDetail } from "@cubby/schemas/retailer-intake";
 import { useQuery } from "@tanstack/react-query";
 
@@ -50,25 +51,33 @@ export function CapturedOrder({ orderId }: { orderId: string }) {
     receipt?.giftHold || receipt?.refunds.some((r) => !r.posted);
   const review =
     tenderReview || receipt?.legacyGift || outcome?.status === "needs_review";
-  const grocery =
-    summary?.kind === "Whole Foods" ||
-    receipt?.merchant.toLowerCase().includes("whole foods");
+  const orderPath = originalOrderPath(read.data);
   const status = orderStatus(read.data, !!review);
   const items = receipt?.lines.filter((l) => l.kind === "principal") ?? [];
+  const total = receipt ? receipt.total : summary?.total;
   return (
     <article className="max-w-5xl space-y-6 text-sm">
       <header className="space-y-2">
-        <h2 className="text-xl font-semibold">
-          {receipt?.merchant ?? summary?.kind} order
-        </h2>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+        <div className="captured-order__heading">
+          <h2 className="captured-order__title">
+            {receipt?.merchant ?? summary?.kind} order
+          </h2>
+          {total != null && !receipt?.legacyGift && (
+            <span className="captured-order__amount">{price(total)}</span>
+          )}
+        </div>
+        <div className="captured-order__meta">
           <span className="font-mono">{orderId}</span>
-          {date && <span>{formatPlainDate(date.slice(0, 10))}</span>}
+          {date && (
+            <time dateTime={date.slice(0, 10)}>
+              {formatPlainDate(date.slice(0, 10))}
+            </time>
+          )}
           <a
             target="_blank"
             rel="noreferrer"
-            className="text-foreground underline underline-offset-4"
-            href={`https://www.amazon.com/${grocery ? "fopo" : "your-orders"}/order-details?orderID=${orderId}`}
+            className="captured-order__link"
+            href={`https://www.amazon.com${orderPath}?orderID=${encodeURIComponent(orderId)}`}
           >
             Open original ↗
           </a>
@@ -117,13 +126,10 @@ export function CapturedOrder({ orderId }: { orderId: string }) {
           {receipt ? (
             <ul>
               {items.map((line) => (
-                <li
-                  key={line.lineId}
-                  className="flex items-start gap-3 border-t py-3"
-                >
+                <li key={line.lineId} className="captured-order__item">
                   {line.imageUrl && (
                     <img
-                      className="size-12 shrink-0 rounded-md bg-white object-contain"
+                      className="captured-order__thumb"
                       width={48}
                       height={48}
                       alt=""
@@ -132,7 +138,7 @@ export function CapturedOrder({ orderId }: { orderId: string }) {
                       src={line.imageUrl}
                     />
                   )}
-                  <div className="min-w-0 flex-1 break-words">
+                  <div className="captured-order__item-body">
                     {line.productUrl ? (
                       <a
                         href={line.productUrl}
@@ -153,7 +159,9 @@ export function CapturedOrder({ orderId }: { orderId: string }) {
                       </div>
                     ) : null}
                   </div>
-                  <span className="font-mono">{price(line.amount)}</span>
+                  <span className="captured-order__amount">
+                    {price(line.amount)}
+                  </span>
                 </li>
               ))}
             </ul>
@@ -296,4 +304,17 @@ function orderStatus(
           : outcome?.purchaseId
             ? "Payment pending"
             : "Waiting for a Purchase link";
+}
+
+function originalOrderPath({ summary, receipt }: CapturedOrderDetail) {
+  const grocery =
+    summary?.kind === "Whole Foods" ||
+    receipt?.merchant.toLowerCase().includes("whole foods");
+  const fresh =
+    summary?.kind === "Fresh" || receipt?.merchant === "Amazon Fresh";
+  return grocery
+    ? "/fopo/order-details"
+    : fresh
+      ? "/uff/your-account/order-details"
+      : "/your-orders/order-details";
 }

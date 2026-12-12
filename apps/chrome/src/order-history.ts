@@ -1,6 +1,7 @@
 type OrderSummary = {
   orderId: string;
-  kind: "Amazon" | "Whole Foods";
+  kind: "Amazon" | "Whole Foods" | "Fresh";
+  previews?: { title: string; imageUrl?: string }[];
   returnStatus?: "started" | "refunded";
   orderedAt: string | null;
   total: number | null;
@@ -35,6 +36,10 @@ export function orderHistory(
   )
     return [];
 
+  const validTotal = (value: number | null) =>
+    value !== null && Number.isFinite(value) && value <= 1_000_000
+      ? value
+      : null;
   const visible = (el: Element) =>
     el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true }) &&
     !el.closest('[hidden], [aria-hidden="true"]');
@@ -61,10 +66,12 @@ export function orderHistory(
     });
     if (!link) continue;
     const target = new URL(link.href);
-    if (target.pathname.startsWith("/uff/")) continue;
+
     const kind = target.pathname.startsWith("/fopo/")
       ? "Whole Foods"
-      : "Amazon";
+      : target.pathname.startsWith("/uff/")
+        ? "Fresh"
+        : "Amazon";
     if (kind === "Whole Foods" && !wholeFoodsApproved) continue;
     const [orderId, ...extra] = target.searchParams.getAll("orderID");
     if (
@@ -104,6 +111,7 @@ export function orderHistory(
       ? Number(printedTotal.slice(1).replaceAll(",", ""))
       : null;
     const products = new Set<string>();
+    const previews: { title: string; imageUrl?: string }[] = [];
     for (const image of card.querySelectorAll(
       'a[href*="/dp/"] img, a[href*="/gp/product/"] img',
     )) {
@@ -113,7 +121,25 @@ export function orderHistory(
       const asin = /\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/u.exec(
         anchor.pathname,
       )?.[1];
-      if (asin) products.add(asin);
+      if (asin && !products.has(asin)) {
+        products.add(asin);
+        if (previews.length < 4 && image instanceof HTMLImageElement) {
+          const src = image.currentSrc || image.src;
+          const img = URL.canParse(src) ? new URL(src) : null;
+          const path = img?.pathname.replace(
+            /^\/images\/W\/[^/]+\/images\/I\//u,
+            "/images/I/",
+          );
+          const imageUrl =
+            img?.origin === "https://m.media-amazon.com" &&
+            path?.startsWith("/images/I/")
+              ? img.origin + path
+              : undefined;
+          const title = image.alt.trim().slice(0, 160);
+          if (title || imageUrl)
+            previews.push({ title, ...(imageUrl ? { imageUrl } : {}) });
+        }
+      }
       if (products.size === 200) break;
     }
 
@@ -143,11 +169,9 @@ export function orderHistory(
       kind,
       ...(returnStatus ? { returnStatus } : {}),
       orderedAt,
-      total:
-        total !== null && Number.isFinite(total) && total <= 1_000_000
-          ? total
-          : null,
+      total: validTotal(total),
       products: [...products],
+      previews,
       url:
         location.origin +
         target.pathname.replace(/\/$/u, "") +

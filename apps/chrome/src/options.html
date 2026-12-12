@@ -4,15 +4,17 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Cubby Capture</title>
+    <link rel="stylesheet" href="brand.css" />
+    <link rel="stylesheet" href="captured-order.css" />
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
     <main>
-      <header>
+      <header class="topbar">
         <h1>Cubby Capture</h1>
         <a id="open" target="_blank" rel="noreferrer" hidden>Open Cubby ↗</a>
       </header>
-      <section id="connection">
+      <section id="connection" aria-label="Connection">
         <strong id="connection-status" role="status"
           >Checking connection…</strong
         >
@@ -28,27 +30,34 @@
           />
           <button type="submit">Connect</button>
         </form>
-        <ul id="retailers"></ul>
+        <ul id="retailers" hidden></ul>
       </section>
       <p id="connect-error" role="alert" hidden></p>
-      <section id="current" hidden>
-        <h2>Current page</h2>
-        <div id="order"></div>
+      <button id="grocery" type="button" hidden>
+        Allow Whole Foods receipts
+      </button>
+      <section id="current" aria-labelledby="current-heading" hidden>
+        <h2 id="current-heading">Current page</h2>
         <p id="result" role="status"></p>
-        <div id="orders"></div>
-        <button id="capture" hidden>Retry capture</button>
+        <ol id="orders" class="order-list"></ol>
+        <button id="capture" type="button" hidden>Retry capture</button>
       </section>
-      <button id="grocery" hidden>Allow Whole Foods receipts</button>
-      <section id="history" hidden>
-        <h2>Recent captures</h2>
-        <ol id="captures"></ol>
+      <section id="history" aria-labelledby="history-heading" hidden>
+        <h2 id="history-heading">Recent captures</h2>
+        <ol id="captures" class="order-list"></ol>
         <p id="captures-empty">Nothing captured yet.</p>
       </section>
       <details id="settings" hidden>
-        <summary>Connection settings</summary>
-        <button id="disconnect" type="button">Disconnect and revoke key</button>
+        <summary>Capture settings</summary>
+        <ul id="permission-settings">
+          <li>
+            <button id="disconnect" class="secondary" type="button">
+              Disconnect and revoke key
+            </button>
+          </li>
+        </ul>
       </details>
-      <footer>Approved order summaries and receipts go to Cubby.</footer>
+      <footer>Build <span id="build">__CUBBY_BUILD__</span></footer>
     </main>
     <script type="module" src="options.js"></script>
   </body>
