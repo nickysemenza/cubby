@@ -220,7 +220,7 @@ export function LayerTag({
 }
 
 const LEDGER_GRID =
-  "grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.3fr)_4.5rem]";
+  "grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 @xl/ledger:grid-cols-[minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.3fr)_4.5rem]";
 
 /**
  * The shared four-column hairline grammar: what (field or check), its
@@ -245,11 +245,11 @@ export function ContributionLedger({
       role="region"
       aria-label={label}
       className={cn(
-        "min-w-0 overflow-hidden rounded-md border border-border bg-card",
+        "@container/ledger min-w-0 overflow-hidden rounded-md border border-border bg-card",
         className,
       )}
     >
-      <div aria-hidden className="hidden sm:block">
+      <div aria-hidden className="hidden @xl/ledger:block">
         <div
           className={cn(
             LEDGER_GRID,
@@ -342,7 +342,7 @@ export function ContributionRow({
           ) : null}
         </span>
         <span
-          className="col-start-2 row-start-1 text-right sm:col-start-4"
+          className="col-start-2 row-start-1 text-right @xl/ledger:col-start-4"
         >
           {contribution ? (
             <ContributionPoints
@@ -354,12 +354,12 @@ export function ContributionRow({
           )}
         </span>
         <span
-          className="col-span-2 min-w-0 break-words text-foreground tabular-nums sm:col-span-1 sm:col-start-2 sm:row-start-1"
+          className="col-span-2 min-w-0 break-words text-foreground tabular-nums @xl/ledger:col-span-1 @xl/ledger:col-start-2 @xl/ledger:row-start-1"
         >
           {value}
         </span>
         <span
-          className="col-span-2 flex min-w-0 flex-wrap items-center gap-1 sm:col-span-1 sm:col-start-3 sm:row-start-1"
+          className="col-span-2 flex min-w-0 flex-wrap items-center gap-1 @xl/ledger:col-span-1 @xl/ledger:col-start-3 @xl/ledger:row-start-1"
         >
           {chain}
         </span>

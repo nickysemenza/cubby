@@ -649,3 +649,35 @@ export function BySourceLens({ model }: { model: CompositionModel }) {
     </div>
   );
 }
+
+/**
+ * A record's checks alone on the shared ledger (no provenance graph): the
+ * list's inline Quality drawer draws the same rows as the detail Overview.
+ */
+export function QualityBreakdownLedger({
+  entity,
+  id,
+  breakdown,
+}: {
+  entity: Entity;
+  id: string;
+  breakdown: NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
+}) {
+  return (
+    <OverviewLens
+      model={{
+        entity,
+        id,
+        graph: null,
+        checks: breakdown.checks,
+        counts: { passed: breakdown.passed, missing: breakdown.missing },
+        focus: null,
+        focusPassed: false,
+        peeled: new Set(),
+        onTogglePeel: () => {},
+        onRestoreAll: () => {},
+        breakdown,
+      }}
+    />
+  );
+}

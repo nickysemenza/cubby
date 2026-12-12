@@ -16,7 +16,10 @@ import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Button } from "~/ui/primitives/button";
-import { ProgressMeter } from "~/ui/primitives/progress-meter";
+import {
+  type ScoreSegment,
+  SegmentedScoreBar,
+} from "~/ui/machinery/score-contribution";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -37,16 +40,28 @@ type ScoreRow = QualityData["entityScorecard"][number];
 type Cohort = QualityData["cohortTrend"][number];
 type Leverage = QualityData["leverageRanking"][number];
 
-function checksProgress(row: ScoreRow) {
-  return {
-    done: row.satisfied,
-    failed: 0,
-    active: 0,
-    stalled: row.open,
-    queued: 0,
-    total: row.satisfied + row.open,
-    unit: "checks",
-  };
+/** The cohort's checks as the shared bar: passed, open, exempt. */
+function checkSegments(row: ScoreRow): ScoreSegment[] {
+  return [
+    {
+      key: "pass",
+      state: "pass" as const,
+      label: `${formatCount(row.satisfied)} passed`,
+      weight: row.satisfied,
+    },
+    {
+      key: "gap",
+      state: "gap" as const,
+      label: `${formatCount(row.open)} open`,
+      weight: row.open,
+    },
+    {
+      key: "exempt",
+      state: "exempt" as const,
+      label: `${formatCount(row.excepted)} exempt`,
+      weight: row.excepted,
+    },
+  ].filter((segment) => segment.weight > 0);
 }
 
 const CompareContext = createContext<((entity: ScoredEntity) => void) | null>(
@@ -115,10 +130,9 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
         const item = row.original;
         return (
           <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
-            <ProgressMeter
-              variant="row"
-              value={checksProgress(item)}
-              label={null}
+            <SegmentedScoreBar
+              segments={checkSegments(item)}
+              label={`${item.label} checks`}
             />
             <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
               {formatCount(item.satisfied)} ok · {formatCount(item.open)} open ·{" "}

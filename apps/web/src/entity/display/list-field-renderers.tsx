@@ -2,8 +2,10 @@ import { dataQuality, scoredEntities } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityKeys } from "@cubby/schemas/entity-roster";
 import { mapRecord } from "@cubby/shared";
+import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
 import type { QueryClient } from "@tanstack/react-query";
+import { cn } from "cn";
 import { z } from "zod";
 
 import { readRecordField } from "~/entity/entity-references";
@@ -20,14 +22,17 @@ import {
   type PresentationCoverage,
 } from "../presentation-coverage";
 import { DataQualityValue } from "./data-quality-value";
+import { useQualityDrawer } from "./quality-drawer";
 import type { ListRenderer } from "./list-renderer-types";
 import { progressListRenderer } from "./list-renderers/generic-progress";
 import { stateListRenderer } from "./list-renderers/generic-state";
 
 /**
- * The one `dataQuality` column every scored entity shares: how much is missing,
- * in its condition tone. Its id is also the sort field, so the
- * column header sorts by what is missing (asc = most missing first — the worklist).
+ * The one `dataQuality` column every scored entity shares: the 0–100 score,
+ * its per-check bar and the points still held back, in its condition tone.
+ * Its id is also the sort field: ascending is the worklist (unresolved
+ * defects first, then the lowest score), matching the server's order. In a
+ * list that hosts Quality drawers the cell opens the row's breakdown inline.
  */
 
 const qualityRow = z.object({
@@ -39,7 +44,9 @@ const qualityRow = z.object({
       missing: true,
       exempt: true,
       gaps: true,
+      exceptions: true,
     })
+    .partial({ exceptions: true })
     .nullish(),
 });
 const createDataQualityColumn = <TRow extends object>(
@@ -49,16 +56,19 @@ const createDataQualityColumn = <TRow extends object>(
   createCubbyColumnCollection<TRow>((add) => {
     const qualityOf = (row: TRow) =>
       readRecordField(row, "dataQuality", qualityRow.shape.dataQuality);
-    const missingOf = (row: TRow) => {
+    /** `[defect rank, score]`, the server's `ORDER BY dataQuality` keys. */
+    const rankOf = (row: TRow) => {
       const quality = qualityOf(row);
-      return !quality || quality.status === "not_assessed"
-        ? null
-        : quality.gaps.length;
+      if (!quality || quality.status === "not_assessed") return null;
+      return [
+        quality.status === "defect" ? 0 : 1,
+        quality.score ?? Number.POSITIVE_INFINITY,
+      ] as const;
     };
     add(
       // A not-assessed row sinks below every assessed row in both directions,
-      // matching the server's `NULLS LAST`. Ascending puts most missing first.
-      helper.accessor((row) => missingOf(row) ?? undefined, {
+      // matching the server's `NULLS LAST`.
+      helper.accessor((row) => rankOf(row)?.[1] ?? undefined, {
         id: "dataQuality",
         header: () => (
           <span className="inline-flex items-center" title="Data quality">
@@ -72,24 +82,69 @@ const createDataQualityColumn = <TRow extends object>(
         enableSorting: scored,
         sortDescFirst: false,
         sortUndefined: "last",
-        sortFn: (left, right) =>
-          (missingOf(right.original) ?? 0) - (missingOf(left.original) ?? 0),
+        sortFn: (left, right) => {
+          const a = rankOf(left.original) ?? [2, 0];
+          const b = rankOf(right.original) ?? [2, 0];
+          return a[0] - b[0] || a[1] - b[1];
+        },
         meta: attachCubbyColumnMeta<TRow>({
           menuLabel: "Quality",
-          className: "w-20",
+          className: "w-28",
         }),
-        cell: (info) => {
-          const quality = qualityOf(info.row.original);
-          return (
-            <DataQualityValue
-              quality={quality ?? undefined}
-              scored={scored && quality !== null}
-            />
-          );
-        },
+        cell: (info) => (
+          <QualityCell
+            rowId={info.row.id}
+            quality={qualityOf(info.row.original)}
+            scored={scored}
+          />
+        ),
       }),
     );
   });
+
+/** The cell, and with a drawer host, the toggle for the row's breakdown. */
+function QualityCell({
+  rowId,
+  quality,
+  scored,
+}: {
+  rowId: string;
+  quality: z.infer<typeof qualityRow.shape.dataQuality> | undefined;
+  scored: boolean;
+}) {
+  const drawer = useQualityDrawer();
+  const value = (
+    <DataQualityValue
+      quality={quality ?? undefined}
+      scored={scored && quality !== null}
+    />
+  );
+  if (!drawer || !scored || !quality || quality.status === "not_assessed")
+    return value;
+  const open = drawer.openIds.has(rowId);
+  return (
+    <button
+      type="button"
+      data-quality-drawer-toggle
+      aria-expanded={open}
+      aria-label={`${open ? "Hide" : "Show"} quality breakdown`}
+      className="inline-flex min-w-0 items-center gap-0.5 rounded-sm hover:bg-row-hover focus-visible:outline-2 focus-visible:outline-ring"
+      onClick={(event) => {
+        event.stopPropagation();
+        drawer.toggle(rowId);
+      }}
+    >
+      {value}
+      <CaretDownIcon
+        aria-hidden
+        className={cn(
+          "size-3 shrink-0 text-muted-foreground transition-transform duration-150",
+          !open && "-rotate-90",
+        )}
+      />
+    </button>
+  );
+}
 
 const scoredEntitySet = new Set<string>(scoredEntities);
 
