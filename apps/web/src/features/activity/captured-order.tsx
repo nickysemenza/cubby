@@ -46,21 +46,14 @@ export function CapturedOrder({ orderId }: { orderId: string }) {
   const { receipt, summary, outcome, emails, shipments } = read.data;
   const date = receipt?.orderedAt ?? summary?.orderedAt;
   const gift = receipt?.giftCardApplied ?? 0;
-  const review = receipt?.legacyGift || outcome?.status === "needs_review";
+  const tenderReview =
+    receipt?.giftHold || receipt?.refunds.some((r) => !r.posted);
+  const review =
+    tenderReview || receipt?.legacyGift || outcome?.status === "needs_review";
   const grocery =
     summary?.kind === "Whole Foods" ||
     receipt?.merchant.toLowerCase().includes("whole foods");
-  const status = !receipt
-    ? "Summary only"
-    : review
-      ? "Receipt needs review"
-      : outcome?.status === "cancelled_zero_net"
-        ? "Cancelled"
-        : outcome?.paymentSettled
-          ? "Payment settled"
-          : outcome?.purchaseId
-            ? "Payment pending"
-            : "Waiting for a Purchase link";
+  const status = orderStatus(read.data, !!review);
   const items = receipt?.lines.filter((l) => l.kind === "principal") ?? [];
   return (
     <article className="max-w-5xl space-y-6 text-sm">
@@ -95,6 +88,14 @@ export function CapturedOrder({ orderId }: { orderId: string }) {
           <p>
             Cubby saved the order list. The receipt is still missing. This
             summary cannot confirm a payment.
+          </p>
+        ) : tenderReview ? (
+          <p>
+            {receipt.giftHold === "no_stored_value_account"
+              ? "No matching gift card account. The receipt is saved for review."
+              : receipt.giftHold === "ambiguous_stored_value_account"
+                ? "Several gift card accounts match. Check which one paid for this order."
+                : "Check the gift card activity against the original receipt before relying on the payment total."}
           </p>
         ) : review ? (
           <p>
@@ -197,10 +198,14 @@ export function CapturedOrder({ orderId }: { orderId: string }) {
 function OrderPayment({ data }: { data: CapturedOrderDetail }) {
   const { receipt, summary, outcome } = data;
   const gift = receipt?.giftCardApplied ?? 0;
+  const postedCredits =
+    receipt?.refunds.reduce(
+      (sum, row) => sum + (row.posted ? Math.round(row.amount * 100) : 0),
+      0,
+    ) ?? 0;
   const charges = receipt?.lines.filter((l) => l.kind !== "principal") ?? [];
   return (
     <>
-      {" "}
       <section>
         <h3 className="mb-2 font-semibold">Payment</h3>
         <dl>
@@ -250,13 +255,45 @@ function OrderPayment({ data }: { data: CapturedOrderDetail }) {
             {receipt.refunds.map((r) => (
               <Amount
                 key={r.reference}
-                label={formatPlainDate(r.creditedAt) + " · Gift card credit"}
+                label={
+                  formatPlainDate(r.creditedAt) +
+                  (r.posted
+                    ? " · Gift card credit"
+                    : " · Gift card credit pending review")
+                }
                 value={r.amount}
               />
             ))}
+            {postedCredits > 0 &&
+              receipt.total !== null &&
+              !receipt.legacyGift && (
+                <Amount
+                  label="After gift card credits"
+                  value={
+                    (Math.round(receipt.total * 100) - postedCredits) / 100
+                  }
+                />
+              )}
           </dl>
         </section>
       ) : null}
     </>
   );
+}
+
+function orderStatus(
+  { receipt, outcome }: CapturedOrderDetail,
+  review: boolean,
+) {
+  return !receipt
+    ? "Summary only"
+    : review
+      ? "Receipt needs review"
+      : outcome?.status === "cancelled_zero_net"
+        ? "Cancelled"
+        : outcome?.paymentSettled
+          ? "Payment settled"
+          : outcome?.purchaseId
+            ? "Payment pending"
+            : "Waiting for a Purchase link";
 }

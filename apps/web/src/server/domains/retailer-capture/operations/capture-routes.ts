@@ -34,6 +34,8 @@ import {
   recordHistory,
   summaryConflict,
 } from "../repo/history";
+import { settleCapturedReceipt } from "../repo/settle-receipt";
+import { retainTenderEvidence } from "../repo/tender-evidence";
 import {
   createCaptureHandlers,
   type AuthenticatedMember,
@@ -126,7 +128,27 @@ export function captureForDatabase(db: Database) {
           captureInputFromIntake(order, binding),
         );
         const item = out.items[0]!;
-        await acknowledgeHistoryReceipt(tx, item.externalKey);
+        const settlement = await settleCapturedReceipt(tx, actor, {
+          vendorId: binding.vendorId,
+          vendorAccountId: binding.vendorAccountId,
+          ledgerPartyId: binding.ledgerPartyId,
+          orderId: order.orderId,
+          externalKey: item.externalKey,
+          checksum: item.checksum,
+          giftCardApplied: order.giftCardApplied,
+          giftCardRefunds: order.giftCardRefunds,
+        });
+        if (order.giftCardApplied || order.giftCardRefunds?.length)
+          await retainTenderEvidence(
+            tx,
+            grantId,
+            binding.ledgerPartyId,
+            item.externalKey,
+            order,
+            settlement,
+          );
+        if (settlement.status !== "missing_observation")
+          await acknowledgeHistoryReceipt(tx, item.externalKey);
         if (item.status === "ingested") await recordGrantCapture(tx, grantId);
         return {
           status: item.status,

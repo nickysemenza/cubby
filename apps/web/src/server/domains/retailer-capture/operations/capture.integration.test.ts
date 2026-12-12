@@ -163,6 +163,44 @@ describe("Member-bound capture", () => {
       ok: true,
       data: { receipt: { total: 10 }, summary: { orderId: id } },
     });
+    const paidId = "111-0000000-0000003";
+    const paid = {
+      orderId: paidId,
+      pageUrl:
+        "https://www.amazon.com/your-orders/order-details?orderID=" + paidId,
+      grandTotal: 0,
+      giftCardApplied: 10,
+    };
+    const refund = {
+      reference: "credit-1",
+      amount: 2,
+      creditedAt: "2026-01-18",
+    };
+    expect((await submit({ ...paid, giftCardRefunds: [refund] })).status).toBe(
+      200,
+    );
+    expect((await submit(paid)).status).toBe(200);
+    expect(await readCapturedOrder(db, party.id, paidId)).toMatchObject({
+      receipt: {
+        giftCardApplied: 10,
+        total: 10,
+        giftHold: "no_stored_value_account",
+        refunds: [{ ...refund, posted: false }],
+      },
+    });
+    await insert(db, "financialAccount", {
+      name: "Synthetic stored value",
+      identity: { kind: "stored_value" },
+      providerVendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    expect((await submit({ ...paid, giftCardRefunds: [refund] })).status).toBe(
+      200,
+    );
+    expect(await readCapturedOrder(db, party.id, paidId)).toMatchObject({
+      receipt: { giftHold: null, refunds: [{ ...refund, posted: true }] },
+      outcome: { settledAmount: 8 },
+    });
     const grocery = {
       orderId: "111-0000000-0000002",
       pageUrl:
@@ -218,6 +256,6 @@ describe("Member-bound capture", () => {
       await repositoryQueries(db)
         .select({ id: sourceOrderObservation.id })
         .from(sourceOrderObservation),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 });

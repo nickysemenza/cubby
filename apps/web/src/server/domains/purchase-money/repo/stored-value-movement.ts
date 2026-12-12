@@ -105,13 +105,15 @@ export async function soleStoredValueAccount(
 
 export type StoredValueMovementOutcome =
   | {
-      status: "already_settled" | "adopted" | "allocated_existing" | "created";
+      status: "already_settled" | "adopted" | "created";
       transactionId: FinancialTransactionId;
       transactionShortcode: string;
     }
   | {
       status: "held";
       reason:
+        | "over_allocated"
+        | "refund_exceeds_order"
         | "movement_changed"
         | "movement_allocated_elsewhere"
         | "ambiguous_existing_movement"
@@ -243,12 +245,14 @@ const refusal = (error: unknown) =>
  * refusal holds the movement without failing the caller. An existing row is
  * reused, never rewritten: a keyed row must still agree in account and amount,
  * and an untagged statement or member row is adopted only when it is the sole
- * candidate in the posting window and holds no other Purchase.
+ * candidate already allocated in full to this Purchase. Date and amount alone
+ * never authorize a new link or restore a removed allocation.
  */
 export async function ensureStoredValueMovement(
   db: Database,
   actor: ActorContext,
   input: {
+    allowNewAllocation: boolean;
     key: string;
     account: { id: FinancialAccountId; shortcode: string };
     purchase: { id: PurchaseId; shortcode: string };
@@ -260,6 +264,11 @@ export async function ensureStoredValueMovement(
     description: string;
   },
 ): Promise<StoredValueMovementOutcome> {
+  const capacityHold = {
+    status: "held",
+    reason: input.kind === "refund" ? "refund_exceeds_order" : "over_allocated",
+    detail: "Adding another allocation would exceed the receipt total.",
+  } as const;
   const ref: FinancialTransactionSourceRef = {
     source: RECEIPT_MOVEMENT_SOURCE,
     externalId: input.key,
@@ -267,6 +276,8 @@ export async function ensureStoredValueMovement(
   const [keyed] = await receiptMovementsByKey(db, { exact: [input.key] });
   if (keyed) {
     if (
+      keyed.status !== "posted" ||
+      keyed.ledgerTransferId !== null ||
       keyed.accountId !== input.account.id ||
       keyed.amount !== input.amountMinor ||
       keyed.kind !== input.kind
@@ -283,6 +294,7 @@ export async function ensureStoredValueMovement(
     );
     if (
       allocations?.length === 1 &&
+      allocations[0]!.amountMinor === input.amountMinor &&
       allocations[0]!.purchaseId === input.purchase.id
     )
       return {
@@ -290,15 +302,12 @@ export async function ensureStoredValueMovement(
         transactionId: keyed.id,
         transactionShortcode: keyed.shortcode,
       };
-    if (allocations?.length)
-      return {
-        status: "held",
-        reason: "movement_allocated_elsewhere",
-        detail:
-          "The recorded stored-value movement for this receipt settles another Purchase.",
-        transactionShortcode: keyed.shortcode,
-      };
-    return allocate(db, actor, keyed, input, null, "allocated_existing");
+    return {
+      status: "held",
+      reason: "movement_allocated_elsewhere",
+      detail: "The original allocation was changed or removed.",
+      transactionShortcode: keyed.shortcode,
+    };
   }
 
   const untagged = await untaggedMovements(db, {
@@ -316,18 +325,33 @@ export async function ensureStoredValueMovement(
     return held.length === 1 && held[0]!.purchaseId === input.purchase.id;
   });
   const free = untagged.filter((row) => !allocations.get(row.id)?.length);
+  if (
+    untagged.some(
+      (row) =>
+        row.status !== "posted" ||
+        allocations
+          .get(row.id)
+          ?.some(
+            (a) =>
+              a.purchaseId === input.purchase.id &&
+              a.amountMinor !== input.amountMinor,
+          ),
+    )
+  )
+    return {
+      status: "held",
+      reason: "movement_changed",
+      detail: "A candidate is pending or only partially allocated.",
+    };
   if (onPurchase.length === 1)
     return tag(db, actor, onPurchase[0]!, ref, "adopted");
-  if (onPurchase.length > 1 || free.length > 1)
+  if (onPurchase.length > 1 || free.length > 0)
     return {
       status: "held",
       reason: "ambiguous_existing_movement",
-      detail:
-        "Several recorded stored-value movements could be this receipt's; choose one in review.",
+      detail: "Existing movements need review before linking this receipt.",
     };
-  if (free.length === 1)
-    return allocate(db, actor, free[0]!, input, ref, "allocated_existing");
-
+  if (!input.allowNewAllocation) return capacityHold;
   try {
     const [id] = await withTransaction(db, (tx) =>
       createFinancialTransactions(
@@ -370,54 +394,6 @@ export async function ensureStoredValueMovement(
 
 async function currentRefs(db: Database, row: MovementRow) {
   return (await financialSourceRefsFor(db, [row.id])).get(row.id) ?? [];
-}
-
-async function allocate(
-  db: Database,
-  actor: ActorContext,
-  row: MovementRow,
-  input: Parameters<typeof ensureStoredValueMovement>[2],
-  ref: FinancialTransactionSourceRef | null,
-  status: "allocated_existing",
-): Promise<StoredValueMovementOutcome> {
-  try {
-    const sourceRefs = ref ? [...(await currentRefs(db, row)), ref] : undefined;
-    await withTransactionDatabase(db, (txDb) =>
-      updateFinancialTransactions(
-        txDb,
-        [
-          {
-            shortcode: parseShortcodeFor("financialTransaction", row.shortcode),
-            data: {
-              allocations: [
-                {
-                  purchaseId: parseShortcodeFor(
-                    "purchase",
-                    input.purchase.shortcode,
-                  ),
-                  amount: minorToMoney(row.amount),
-                },
-              ],
-              ...(sourceRefs ? { sourceRefs } : {}),
-            },
-          },
-        ],
-        actor,
-      ),
-    );
-    return {
-      status,
-      transactionId: row.id,
-      transactionShortcode: row.shortcode,
-    };
-  } catch (error) {
-    return {
-      status: "held",
-      reason: "write_refused",
-      detail: refusal(error),
-      transactionShortcode: row.shortcode,
-    };
-  }
 }
 
 async function tag(

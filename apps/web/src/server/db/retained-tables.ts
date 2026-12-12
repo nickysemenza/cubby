@@ -9,6 +9,7 @@ export { qualitySnapshot } from "./quality-snapshot-schema";
 export {
   retailerCaptureGrant,
   retailerOrderSummary,
+  retailerTenderEvidence,
 } from "./retailer-capture-schema";
 export { answer, decision } from "./tables/field-provenance";
 export { needsYouQuestion } from "./tables/needs-you";

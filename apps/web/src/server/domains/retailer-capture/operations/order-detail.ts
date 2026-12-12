@@ -10,12 +10,15 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   retailerCaptureGrant as grant,
   retailerOrderSummary as summary,
+  retailerTenderEvidence as tender,
 } from "~/server/db/retailer-capture-schema";
 import {
   shipment,
   sourceOrderObservation as observation,
 } from "~/server/db/schema";
 import { readCaptureConvergenceReceipt } from "~/server/domains/purchase-import/operations/capture-convergence";
+
+import { readRetainedGiftCardMovements } from "../repo/settle-receipt";
 
 export async function readCapturedOrder(
   db: Database,
@@ -24,7 +27,7 @@ export async function readCapturedOrder(
 ) {
   const q = repositoryQueries(db);
   const externalKey = retailerIntakeExternalKey("amazon", orderId);
-  const [[card], [row]] = await Promise.all([
+  const [[card], [row], [evidence]] = await Promise.all([
     q
       .select({ summary: summary.summary })
       .from(summary)
@@ -38,6 +41,8 @@ export async function readCapturedOrder(
     q
       .select({
         orderKey: observation.orderKey,
+        vendorId: observation.vendorId,
+        purchaseId: observation.purchaseId,
         bindings: observation.productBindings,
         extraction: observation.extraction,
         at: observation.createdAt,
@@ -51,10 +56,27 @@ export async function readCapturedOrder(
       )
       .orderBy(desc(observation.createdAt), desc(observation.id))
       .limit(1),
+    q
+      .select({ refunds: tender.refunds, giftHold: tender.giftHold })
+      .from(tender)
+      .innerJoin(grant, eq(grant.id, tender.grantId))
+      .where(
+        and(
+          eq(tender.externalKey, externalKey),
+          eq(grant.ledgerPartyId, partyId),
+        ),
+      ),
   ]);
   if (!card && !row) return null;
   const candidate = row?.extraction.candidate;
-  const [result, emails, packages] = await Promise.all([
+  const [movements, result, emails, packages] = await Promise.all([
+    row?.vendorId && evidence
+      ? readRetainedGiftCardMovements(db, {
+          vendorId: row.vendorId,
+          ledgerPartyId: partyId,
+          orderId,
+        })
+      : [],
     readCaptureConvergenceReceipt(
       db,
       { externalKeys: [externalKey], includeItems: true },
@@ -122,7 +144,24 @@ export async function readCapturedOrder(
                 ? line.imageUrl
                 : null,
             })),
-            refunds: [],
+            giftHold: evidence?.giftHold ?? null,
+            refunds: (evidence?.refunds ?? []).map(
+              ({ reference, amount, creditedAt, hold }) => ({
+                reference,
+                amount,
+                creditedAt,
+                posted:
+                  !hold &&
+                  movements.some(
+                    (m) =>
+                      m.kind === "refund" &&
+                      m.reference === reference &&
+                      m.amount === -amount &&
+                      row.purchaseId !== null &&
+                      m.purchaseIds.includes(row.purchaseId),
+                  ),
+              }),
+            ),
           }
         : null,
     outcome: result.items?.[0] ?? null,

@@ -9,6 +9,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  purchase,
   financialTransaction,
   financialTransactionAllocation,
 } from "~/server/db/schema";
@@ -325,7 +326,35 @@ describe("settleCapturedReceipt", () => {
     });
   });
 
-  it("reuses a sole unallocated statement debit instead of duplicating it", async () => {
+  it("adopts a large refund already allocated to the order without counting it twice", async () => {
+    const s = await setup();
+    const result = await capture(s, order(s), { giftCardApplied: 20 });
+    const [row] = await repositoryQueries(ctx.db)
+      .select({ code: purchase.shortcode })
+      .from(purchase)
+      .where(eq(purchase.id, result.purchaseId!));
+    const { entityId } = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: s.giftCard!.output.id,
+      amount: -30,
+      kind: "refund",
+      status: "posted",
+      transactionDate: "2026-03-20",
+      postedDate: "2026-03-20",
+      merchant: "Synthetic Outfitters",
+      allocations: [{ purchaseId: row!.code, amount: -30 }],
+    } as never);
+    const captured = await capture(s, order(s), {
+      giftCardApplied: 20,
+      giftCardRefunds: [
+        { reference: "RFD-X", amount: 30, creditedAt: "2026-03-20" },
+      ],
+    });
+    expect(captured.refunds).toMatchObject([
+      { status: "adopted", transactionId: entityId },
+    ]);
+    expect(await transactionsOn(s.giftCard!.entityId)).toHaveLength(2);
+  });
+  it("leaves a free amount and date match unlinked without duplicating it", async () => {
     const s = await setup();
     const { entityId: statementDebitId } = await createRepoEntity(
       ctx,
@@ -342,8 +371,8 @@ describe("settleCapturedReceipt", () => {
     );
     const result = await capture(s, order(s), { giftCardApplied: 20 });
     expect(result.giftCard).toMatchObject({
-      status: "allocated_existing",
-      transactionId: statementDebitId,
+      status: "held",
+      reason: "ambiguous_existing_movement",
     });
     const rows = await transactionsOn(s.giftCard!.entityId);
     expect(rows).toHaveLength(1);
@@ -351,9 +380,7 @@ describe("settleCapturedReceipt", () => {
       amount: 2000n,
       transactionDate: "2026-03-11",
     });
-    expect(
-      (await capture(s, order(s), { giftCardApplied: 20 })).giftCard,
-    ).toMatchObject({ status: "already_settled" });
+    expect(await allocationsOf(statementDebitId)).toEqual([]);
   });
 
   it("holds when the stored-value account is missing or ambiguous", async () => {

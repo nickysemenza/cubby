@@ -114,3 +114,25 @@ export const retailerOrderSummary = pgTable(
   },
   (table) => [index("RetailerOrderSummary_grantId_idx").on(table.grantId)],
 );
+
+// Keep receipt evidence even when the ledger refuses a movement. The order
+// lock serializes updates and a later receipt may omit an earlier return.
+export const retailerTenderEvidence = pgTable(
+  "RetailerTenderEvidence",
+  {
+    externalKey: text("externalKey").notNull(),
+    grantId: uuid("grantId")
+      .notNull()
+      .references(() => retailerCaptureGrant.id),
+    giftHold: text("giftHold"),
+    refunds: jsonb("refunds").notNull().$type<
+      {
+        reference: string;
+        amount: number;
+        creditedAt: string;
+        hold: string | null;
+      }[]
+    >(),
+  },
+  (t) => [uniqueIndex("RetailerTenderEvidence_order").on(t.externalKey)],
+);

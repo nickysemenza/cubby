@@ -17,7 +17,7 @@ it("preserves pending covers without enrolling historical Products or granting a
       through: "20261212082215_product_catalog_lookup",
     });
     await migrateDatabase(db, {
-      through: "20261212172820_retailer_order_summary",
+      through: "20261212173809_retailer_order_summary",
     });
     expect(
       (await client.query('SELECT * FROM "RetailerOrderSummary"')).rows,

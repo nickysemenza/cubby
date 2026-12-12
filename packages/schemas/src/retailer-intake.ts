@@ -436,7 +436,8 @@ export const capturedOrderOut = z
             kind: z.string(),
           }),
         ),
-        refunds: z.array(giftCardRefund),
+        giftHold: z.string().nullable(),
+        refunds: z.array(giftCardRefund.extend({ posted: z.boolean() })),
       })
       .nullable(),
     outcome: captureConvergenceItemOut.nullable(),

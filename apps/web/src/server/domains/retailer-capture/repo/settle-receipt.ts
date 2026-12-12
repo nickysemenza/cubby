@@ -137,6 +137,7 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
       id: purchase.id,
       shortcode: purchase.shortcode,
       vendorId: purchase.vendorId,
+      vendorAccountId: purchase.vendorAccountId,
       date: purchase.date,
     })
     .from(purchase)
@@ -225,7 +226,7 @@ export async function settleCapturedReceipt(
     };
 
     const captured = await readCapturedObservation(tx, input);
-    if (!captured) {
+    if (!captured || captured.extraction.status !== "ready") {
       result.status = "missing_observation";
       return holdAll(
         "order_not_settled",
@@ -269,11 +270,15 @@ export async function settleCapturedReceipt(
     if (!wantsDebit && refundsIn.length === 0) return result;
 
     const books = await readPurchaseBooks(tx, observation.purchaseId);
-    if (!books) {
+    if (
+      !books ||
+      books.vendorId !== input.vendorId ||
+      books.vendorAccountId !== input.vendorAccountId
+    ) {
       result.status = "held";
       return holdAll(
         "purchase_missing",
-        "The order's Purchase is no longer live.",
+        "The order needs a live Purchase on the same account.",
       );
     }
     const account = await soleStoredValueAccount(tx, {
@@ -432,22 +437,12 @@ async function settleGiftCardDebit(
         "purchase_total_mismatch",
         `The Purchase's expenses do not equal the receipt's printed total of ${minorToMoney(grossMinor)}.`,
       );
-    const positiveMinor = books.allocations
-      .filter((row) => row.amountMinor > 0n)
-      .reduce((sum, row) => sum + row.amountMinor, 0n);
-    // An untagged debit already on this Purchase is adopted, not added.
-    const adoptable = books.allocations.some(
-      (row) =>
-        row.accountId === input.movementBase.account.id &&
-        row.amountMinor === giftMinor,
-    );
-    if (!adoptable && positiveMinor + giftMinor > grossMinor)
-      return held(
-        "over_allocated",
-        "Recorded payments already cover more than the receipt leaves for its gift card tender.",
-      );
   }
+  const positiveMinor = books.allocations
+    .filter((row) => row.amountMinor > 0n)
+    .reduce((sum, row) => sum + row.amountMinor, 0n);
   return ensureStoredValueMovement(db, actor, {
+    allowNewAllocation: positiveMinor + giftMinor <= grossMinor,
     ...input.movementBase,
     key: input.key,
     kind: "purchase",
@@ -481,24 +476,13 @@ async function settleGiftCardRefund(
       "invalid_refund",
       "A confirmed gift card refund needs a reference, a positive amount and a credit date.",
     );
-  const [keyed] = await receiptMovementsByKey(db, { exact: [input.key] });
-  const keyedOnPurchase =
-    keyed !== undefined &&
-    books.allocations.some((row) => row.transactionId === keyed.id);
-  if (!keyedOnPurchase) {
-    const refundedMinor = -books.allocations
-      .filter((row) => row.amountMinor < 0n)
-      .reduce((sum, row) => sum + row.amountMinor, 0n);
-    if (
-      input.grossMinor === null ||
-      refundedMinor + amountMinor > input.grossMinor
-    )
-      return held(
-        "refund_exceeds_order",
-        "Recorded refunds plus this credit would exceed the order's printed total.",
-      );
-  }
+  const refundedMinor = -books.allocations
+    .filter((row) => row.amountMinor < 0n)
+    .reduce((sum, row) => sum + row.amountMinor, 0n);
   const outcome = await ensureStoredValueMovement(db, actor, {
+    allowNewAllocation:
+      input.grossMinor !== null &&
+      refundedMinor + amountMinor <= input.grossMinor,
     ...input.movementBase,
     key: input.key,
     kind: "refund",
@@ -506,7 +490,10 @@ async function settleGiftCardRefund(
     date: creditedOn,
     description: `Gift card refund ${refund.reference} for order ${input.orderId}`,
   });
-  if (outcome.status !== "held" && !keyedOnPurchase)
+  if (
+    outcome.status !== "held" &&
+    !books.allocations.some((a) => a.transactionId === outcome.transactionId)
+  )
     books.allocations.push({
       transactionId: outcome.transactionId,
       amountMinor: -amountMinor,
@@ -540,50 +527,62 @@ export async function readRetainedGiftCardMovements(
   },
 ): Promise<RetainedGiftCardMovement[]> {
   // Captures always carry an order id, so their order key is fixed by it.
-  const orderKeys = [
-    sourceOrderKey({ vendorId: input.vendorId, orderId: input.orderId }),
-  ];
+  const orderKey = sourceOrderKey({
+    vendorId: input.vendorId,
+    orderId: input.orderId,
+  });
   const out: RetainedGiftCardMovement[] = [];
-  for (const orderKey of orderKeys) {
-    const keyInput = { ledgerPartyId: input.ledgerPartyId, orderKey };
-    const debitKey = giftCardDebitKey(keyInput);
-    const refundPrefix = giftCardRefundKeyPrefix(keyInput);
-    const [debits, refunds] = await Promise.all([
-      receiptMovementsByKey(db, { exact: [debitKey] }),
-      receiptMovementsByKey(db, { prefix: refundPrefix }),
-    ]);
-    const movements = [...debits, ...refunds];
-    const allocations = movements.length
-      ? await repositoryQueries(db)
-          .select({
-            transactionId: financialTransactionAllocation.transactionId,
-            purchaseId: financialTransactionAllocation.purchaseId,
-          })
-          .from(financialTransactionAllocation)
-          .where(
-            and(
-              inArray(
-                financialTransactionAllocation.transactionId,
-                movements.map((row) => row.id),
-              ),
-              notDeleted(financialTransactionAllocation),
+
+  const keyInput = { ledgerPartyId: input.ledgerPartyId, orderKey };
+  const debitKey = giftCardDebitKey(keyInput);
+  const refundPrefix = giftCardRefundKeyPrefix(keyInput);
+  const [debits, refunds] = await Promise.all([
+    receiptMovementsByKey(db, { exact: [debitKey] }),
+    receiptMovementsByKey(db, { prefix: refundPrefix }),
+  ]);
+  const movements = [...debits, ...refunds];
+  const allocations = movements.length
+    ? await repositoryQueries(db)
+        .select({
+          transactionId: financialTransactionAllocation.transactionId,
+          amount: financialTransactionAllocation.amountMinor,
+          purchaseId: financialTransactionAllocation.purchaseId,
+        })
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            inArray(
+              financialTransactionAllocation.transactionId,
+              movements.map((row) => row.id),
             ),
-          )
-      : [];
-    for (const row of movements)
-      out.push({
-        key: row.key,
-        kind: row.key === debitKey ? "debit" : "refund",
-        reference:
-          row.key === debitKey ? null : row.key.slice(refundPrefix.length),
-        transactionId: row.id,
-        transactionShortcode: row.shortcode,
-        amount: minorToMoney(row.amount),
-        date: row.transactionDate ?? row.postedDate,
-        purchaseIds: allocations
-          .filter((allocation) => allocation.transactionId === row.id)
-          .map((allocation) => allocation.purchaseId),
-      });
+            notDeleted(financialTransactionAllocation),
+          ),
+        )
+    : [];
+  for (const row of movements) {
+    if (
+      row.status !== "posted" ||
+      row.ledgerTransferId !== null ||
+      row.kind !== (row.key === debitKey ? "purchase" : "refund")
+    )
+      continue;
+    out.push({
+      key: row.key,
+      kind: row.key === debitKey ? "debit" : "refund",
+      reference:
+        row.key === debitKey ? null : row.key.slice(refundPrefix.length),
+      transactionId: row.id,
+      transactionShortcode: row.shortcode,
+      amount: minorToMoney(row.amount),
+      date: row.transactionDate ?? row.postedDate,
+      purchaseIds: allocations
+        .filter(
+          (allocation) =>
+            allocation.transactionId === row.id &&
+            allocation.amount === row.amount,
+        )
+        .map((allocation) => allocation.purchaseId),
+    });
   }
   return out;
 }

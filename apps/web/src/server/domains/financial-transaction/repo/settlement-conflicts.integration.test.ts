@@ -461,14 +461,12 @@ describe("settlement conflicts", () => {
         },
       },
     });
-    await getDb(ctx.db)
-      .insert(purchasePaymentEvidence)
-      .values({
-        orderObservationId: captured.id,
-        amountMinor: 1359n,
-        tender: "stored_value",
-        evidenceIndex: 0,
-      });
+    await getDb(ctx.db).insert(purchasePaymentEvidence).values({
+      orderObservationId: captured.id,
+      amountMinor: 1359n,
+      tender: "stored_value",
+      evidenceIndex: 0,
+    });
     expect(
       await purchasePaymentAccountsRelationAdapter.list(
         ctx.db,

@@ -20,8 +20,14 @@ it("shows the payment split before a purchase exists", async () => {
       total: 25,
       giftCardApplied: 25,
       legacyGift: false,
+      giftHold: null,
       refunds: [
-        { amount: 12, reference: "credit-1", creditedAt: "2026-01-18" },
+        {
+          amount: 12,
+          posted: true,
+          reference: "credit-1",
+          creditedAt: "2026-01-18",
+        },
       ],
       lines: [
         {
