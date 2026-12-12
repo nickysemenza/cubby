@@ -15,10 +15,6 @@
   "apps/web/src/server/generic/external-account/rpc.ts",
   "apps/web/src/server/generic/relatedness/repo/relationship-query.ts",
   "apps/web/src/server/generic/relatedness/repo/traversal.ts",
-  "apps/web/src/server/mcp/auth.ts",
-  "apps/web/src/server/mcp/batch.ts",
-  "apps/web/src/server/mcp/kernel-actions.ts",
   "apps/web/src/server/mcp/pi-write-scope.ts",
-  "apps/web/src/server/mcp/purchase-agent-protocol.ts",
-  "apps/web/src/server/mcp/tools/tool-registration.ts"
+  "apps/web/src/server/mcp/purchase-agent-protocol.ts"
 ]

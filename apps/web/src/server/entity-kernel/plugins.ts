@@ -893,3 +893,45 @@ export async function loadResolutionContributorHooks() {
     vendorItemizationPolicySql,
   };
 }
+
+export async function loadMcpAuthHooks() {
+  const { PURCHASE_AGENT_OAUTH_CLIENT_ID, verifyPurchaseAgentDelegation } =
+    await import("~/server/domains/run/repo/agent-auth");
+  return { PURCHASE_AGENT_OAUTH_CLIENT_ID, verifyPurchaseAgentDelegation };
+}
+
+export async function loadMcpPiControlHooks() {
+  const { assertPiControl } =
+    await import("~/server/domains/run/repo/agent-capabilities");
+  return { assertPiControl };
+}
+
+export async function loadMcpKernelActionHooks() {
+  const [
+    { previewFinancialTransactionMerge },
+    { resolveWithProductCandidatesWorkflow },
+    { resolveOrCreatePlants },
+    { resolveProductNames },
+    { previewVendorMerge, resolveVendorNames },
+  ] = await Promise.all([
+    import("~/server/domains/financial-transaction/repo/merge-financial-transactions"),
+    import("~/server/domains/ingredient/repo/resolve-with-candidates"),
+    import("~/server/domains/plant/repo/plant"),
+    import("~/server/domains/product/repo/resolve-names"),
+    import("~/server/domains/vendor/repo/vendor"),
+  ]);
+  return {
+    previewFinancialTransactionMerge,
+    resolveWithProductCandidatesWorkflow,
+    resolveOrCreatePlants,
+    resolveProductNames,
+    previewVendorMerge,
+    resolveVendorNames,
+  };
+}
+
+export async function loadPurchaseAgentProtocolHooks() {
+  const { completeOperation, failOperation, insertOperation, readOperation } =
+    await import("~/server/domains/run/repo/run-operation");
+  return { completeOperation, failOperation, insertOperation, readOperation };
+}

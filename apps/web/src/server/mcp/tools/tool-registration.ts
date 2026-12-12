@@ -26,7 +26,7 @@ import {
   withPiWriteScope,
 } from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
-import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
+import { loadMcpPiControlHooks } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import {
   translateDatabaseWriteFailure,
@@ -1222,6 +1222,7 @@ function registerCompiledTool(
         entity = action.telemetryEntities(input)[0];
         stage = "context";
         if (delegation) {
+          const { assertPiControl } = await loadMcpPiControlHooks();
           assertPiControl(action.name, raw);
           if (!mutation && action.spec.openWorld)
             throw new Error(
