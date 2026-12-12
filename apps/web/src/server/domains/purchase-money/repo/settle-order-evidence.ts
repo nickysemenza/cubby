@@ -1,7 +1,9 @@
 import type { ActorContext } from "@cubby/schemas/context";
 
 import type { Database } from "~/server/db";
+import { withMoneyLock } from "~/server/db/money-lock";
 import type { sourceOrderObservation } from "~/server/db/schema";
+import { requestOrderLineEnrichmentSafely } from "~/server/domains/purchase-import/repo/order-line-enrichment";
 import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
 import {
   reconcilePurchaseOrder,
@@ -137,9 +139,23 @@ function outcomesFromResult(
   return [primary, ...related];
 }
 
+/** Outcomes whose line bindings are worth reading for Product enrichment. */
+const ENRICHABLE_RESULTS = new Set<ReconcilePurchaseOrderResult["kind"]>([
+  "created_from_order",
+  "enriched_bank_purchase",
+  "merged_duplicate",
+  "allocated_existing",
+  "created_from_transaction",
+  "noop",
+]);
+
 /**
  * Directly reconciles each `SourceOrderObservation` via `reconcilePurchaseOrder`
- * under `withMoneyLock` (ADR 0036).
+ * under `withMoneyLock` (ADR 0036). Every caller (import commit, background
+ * convergence, receipt intake, review and relink) records the order's
+ * binding-safe Product enrichment requests in that same money transaction, so
+ * a request exists exactly when its line binding does. Nothing is fetched
+ * here, and a failed request cannot roll back the settlement.
  */
 export async function settleOrderEvidence(
   db: Database,
@@ -149,11 +165,18 @@ export async function settleOrderEvidence(
   if (!orders.length) return [];
   const outcomes: SettleOrderOutcome[] = [];
   for (const order of orders) {
-    const result = await reconcilePurchaseOrder(
-      db,
-      { kind: "order", observationId: order.id },
-      { actor: options?.actor },
-    );
+    const result = await withMoneyLock(db, async (tx) => {
+      const reconciled = await reconcilePurchaseOrder(
+        tx,
+        { kind: "order", observationId: order.id },
+        { actor: options?.actor },
+      );
+      if (ENRICHABLE_RESULTS.has(reconciled.kind))
+        await requestOrderLineEnrichmentSafely(tx, {
+          observationIds: [order.id],
+        });
+      return reconciled;
+    });
     outcomes.push(...outcomesFromResult(order, result));
   }
   return outcomes;

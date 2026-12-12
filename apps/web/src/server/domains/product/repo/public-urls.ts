@@ -32,7 +32,10 @@ const isHttpUrl = (value: string | null | undefined): value is string => {
  * ASIN URLs), then order-line `productUrl` evidence from accepted imports and
  * bound source observations.
  */
-async function loadProductIdentifiers(db: Database, productId: ProductId) {
+export async function loadProductIdentifiers(
+  db: Database,
+  productId: ProductId,
+) {
   const q = getDb(db);
   return q
     .select({
@@ -55,7 +58,7 @@ async function loadProductIdentifiers(db: Database, productId: ProductId) {
     );
 }
 
-async function resolveProductPublicUrls(
+export async function resolveProductPublicUrls(
   db: Database,
   productId: ProductId,
   externalIds: Awaited<ReturnType<typeof loadProductIdentifiers>>,

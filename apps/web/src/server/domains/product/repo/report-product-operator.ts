@@ -15,6 +15,7 @@ import { operationCommandRequest } from "~/contracts/define";
 import { productContract } from "~/contracts/product.contract";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { isOrderLineCoverCode } from "~/server/domains/product/repo/order-line-cover";
 import { PHOTO_PURCHASE_DUPLICATE_CLUSTER } from "~/server/generic/data-quality/repo/sql";
 import {
   httpLink,
@@ -35,6 +36,7 @@ const productRow = z.object({
 const coverRow = z.object({
   status: z.string(),
   gtin: z.string(),
+  lookupCode: z.string(),
   attempts: z.number(),
   lastError: z.string().nullable(),
   sourceUrl: z.string().nullable(),
@@ -181,7 +183,7 @@ export async function productOperatorReport(
       operatorRows(
         db,
         coverRow,
-        sql`SELECT c.status, c.gtin, c.attempts, c."lastError", c."sourceUrl",
+        sql`SELECT c.status, c.gtin, c."lookupCode", c.attempts, c."lastError", c."sourceUrl",
           ${isoText(sql`c."requestedAt"`)} AS "requestedAt", ${isoText(sql`c."completedAt"`)} AS "completedAt", i.shortcode AS image
         FROM "ProductCoverLookup" c LEFT JOIN "Image" i ON i.id = c."imageId"
         WHERE c."productId" = ${product.id}::uuid`,
@@ -272,7 +274,9 @@ export async function productOperatorReport(
           entity: cover.image ? "image" : null,
           id: cover.image,
           key: "cover",
-          title: `GTIN ${cover.gtin}`,
+          title: isOrderLineCoverCode(cover.lookupCode)
+            ? "Order line image"
+            : `GTIN ${cover.gtin}`,
           trailing: countLabel(cover.attempts, "attempt"),
           state:
             cover.status === "attached"
