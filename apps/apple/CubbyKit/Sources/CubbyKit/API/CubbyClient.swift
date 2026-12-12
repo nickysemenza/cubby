@@ -51,7 +51,7 @@ public actor CubbyClient {
         if descriptor.key == .product {
             filters.set(
                 [PresenceFilterValue.has.rawValue],
-                for: EntityFilterParameter.Product.relatedInventoryPresenceFilter)
+                for: EntityKey.product.filterParameter("relatedInventoryPresenceFilter"))
         }
         return try await list(
             descriptor, page: page, pageSize: pageSize, filters: filters,
@@ -65,7 +65,7 @@ public actor CubbyClient {
         let rows = try await list(
             EntityCatalog[.product], page: page, pageSize: pageSize, sort: "-createdAt",
             filters: EntityFilterState([
-                EntityFilterParameter.Product.image: [PresenceFilterValue.has.rawValue]
+                EntityKey.product.filterParameter("image"): [PresenceFilterValue.has.rawValue]
             ]))
         return ListPage(items: rows.items.map { ProductCode($0.id) }, meta: rows.meta)
     }
@@ -75,7 +75,7 @@ public actor CubbyClient {
     public func products(matchingBarcode gtin: String) async throws -> [EntityRow] {
         try await list(
             EntityCatalog[.product], page: 1, pageSize: 5, sort: "name",
-            filters: EntityFilterState([EntityFilterParameter.Product.primaryGtin: [gtin]])
+            filters: EntityFilterState([EntityKey.product.filterParameter("primaryGtin"): [gtin]])
         ).items
     }
 

@@ -55,6 +55,18 @@ extension EntityDescriptor {
     public func relation(_ key: String) -> RelationDescriptor? { relations.first { $0.key == key } }
 }
 
+extension EntityKey {
+    /// The wire name `EntityFilterState` takes for the parameter filter this entity declares as
+    /// `columnId` (product `primaryGtin` → `upcFilter`).
+    public func filterParameter(_ columnId: String) -> String {
+        guard case .param(let name) = EntityCatalog[self].filter(columnId)?.wire else {
+            assertionFailure("\(rawValue) declares no parameter filter \(columnId)")
+            return columnId
+        }
+        return name
+    }
+}
+
 /// A saved view the manifest pins to a surface (`pin.surface`), with the entity that owns it.
 public struct PinnedSavedView: Sendable, Hashable, Identifiable {
     public let entity: EntityKey

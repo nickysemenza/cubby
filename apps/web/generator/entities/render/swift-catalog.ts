@@ -189,51 +189,6 @@ type VocabularyEnum = Readonly<{
 const vocabularyCases = (rawValues: readonly string[]) =>
   rawValues.map((raw) => ({ name: swiftCaseName(raw), raw }));
 
-/** Each entity's declared parameter filters, keyed by `columnId`, as the wire names
- * `EntityFilterState` takes, so a renamed filter fails to compile in Swift. */
-const renderFilterParameters = (
-  descriptors: readonly ManifestWire<"EntityDescriptor">[],
-) => {
-  const memberName = (raw: string) =>
-    swiftCaseName(
-      raw
-        .split(/[^A-Za-z0-9]+/)
-        .filter(Boolean)
-        .map((part, index) => (index === 0 ? part : capitalize(part)))
-        .join(""),
-    );
-  const lines = [
-    "/// Each entity's declared parameter filters by `FilterDescriptor.columnId`, spelled as the",
-    "/// wire names `EntityFilterState` takes.",
-    "public enum EntityFilterParameter {",
-  ];
-  for (const descriptor of descriptors) {
-    const params = descriptor.filters.flatMap((filter) =>
-      "param" in filter.wire
-        ? [{ name: memberName(filter.columnId), wire: filter.wire.param.name }]
-        : [],
-    );
-    if (params.length === 0) continue;
-    const seen = new Set<string>();
-    lines.push(
-      `    public enum ${capitalize(swiftIdentifier(descriptor.key))} {`,
-    );
-    for (const param of params) {
-      if (seen.has(param.name))
-        throw new Error(
-          `${descriptor.key} has two filters named ${param.name} in Swift.`,
-        );
-      seen.add(param.name);
-      lines.push(
-        `        public static let ${param.name} = ${swiftString(param.wire)}`,
-      );
-    }
-    lines.push("    }");
-  }
-  lines.push("}", "");
-  return lines.join("\n");
-};
-
 const renderVocabularyEnum = ({ name, doc, cases }: VocabularyEnum) => {
   const lines = [
     ...(doc === undefined ? [] : doc.split("\n").map((line) => `/// ${line}`)),
@@ -1384,7 +1339,7 @@ export const renderSwiftEntityCatalog = (
       entry.status === status ? [id] : [],
     );
   checkCatalogKeys(entities);
-  const descriptors = manifestDescriptors(entities);
+  manifestDescriptors(entities);
 
   const devicePlatforms = entities
     .find(({ key }) => key === "device")
@@ -1520,9 +1475,7 @@ export const renderSwiftEntityCatalog = (
       source:
         generatedHeader +
         "// swift-format-ignore-file\n\n" +
-        vocabularyEnums.map(renderVocabularyEnum).join("\n") +
-        "\n" +
-        renderFilterParameters(descriptors),
+        vocabularyEnums.map(renderVocabularyEnum).join("\n"),
     },
     {
       relativePath:
