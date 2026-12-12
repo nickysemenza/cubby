@@ -267,16 +267,6 @@ struct DetailActionBar: View {
         #endif
     }
 
-    /// Two or fewer tiles read as wide labelled buttons; three or four stack icon over label.
-    /// Mac buttons always keep the native icon-and-title label at their content width.
-    private var stacked: Bool {
-        #if os(macOS)
-            false
-        #else
-            actions.count > 2 && !dynamicTypeSize.isAccessibilitySize
-        #endif
-    }
-
     @ViewBuilder
     private func tile(_ action: PlacedAction) -> some View {
         let button = Button {
@@ -291,21 +281,19 @@ struct DetailActionBar: View {
                     Label(action.label, systemImage: action.symbol).foregroundStyle(.tint)
                 }
             #else
-                Group {
-                    if stacked {
-                        VStack(spacing: 2) {
-                            Image(systemName: action.symbol).imageScale(.medium)
-                            Text(action.label).font(.caption.weight(.medium)).lineLimit(2)
-                                .multilineTextAlignment(.center)
-                        }
-                    } else {
-                        HStack(spacing: CubbyTokens.Space.sm) {
-                            Image(systemName: action.symbol)
-                            Text(action.label).lineLimit(2)
-                        }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: CubbyTokens.Space.xs) {
+                        Image(systemName: action.symbol)
+                        Text(action.label)
+                    }
+                    .fixedSize()
+                    VStack(spacing: 2) {
+                        Image(systemName: action.symbol)
+                        Text(action.label).multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: stacked ? 52 : CubbyTokens.touchTarget)
+                .frame(maxWidth: .infinity, minHeight: 24)
             #endif
         }
         .opacity(action.enabled ? 1 : 0.45)
@@ -341,16 +329,17 @@ struct DetailActionBar: View {
         func makeBody(configuration: Configuration) -> some View {
             let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
             configuration.label
-                .font(.subheadline.weight(.semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(filled ? CubbyTokens.onAccent : CubbyTokens.interaction)
-                .padding(.horizontal, CubbyTokens.Space.md)
+                .padding(.horizontal, CubbyTokens.Space.xs)
                 .padding(.vertical, CubbyTokens.Space.xs)
                 .background(filled ? CubbyTokens.cta : CubbyTokens.surface, in: shape)
                 .overlay(
                     shape.strokeBorder(
                         filled ? Color.clear : CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                 )
-                .contentShape(shape)
+                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
                 .opacity(configuration.isPressed ? 0.75 : 1)
                 .animation(.snappy(duration: 0.12), value: configuration.isPressed)
         }

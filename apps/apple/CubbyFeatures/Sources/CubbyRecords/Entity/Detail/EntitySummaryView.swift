@@ -25,7 +25,7 @@ struct EntitySummaryView: View {
     var body: some View {
         let facts = EntitySummaryFacts(descriptor: descriptor, row: row)
         ScrollView {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+            VStack(alignment: .leading, spacing: CubbyTokens.sectionGap) {
                 SummaryRecordMasthead(descriptor: descriptor, row: row, facts: facts, layout: layout)
                 if let onAction {
                     DetailActionBar(
@@ -36,7 +36,7 @@ struct EntitySummaryView: View {
                 layoutBody(facts)
                 FullRecordBridgeFooterView(links: bridgeLinks) { openFullRecord($0?.id) }
             }
-            .padding(CubbyTokens.Space.lg)
+            .padding(CubbyTokens.sheetInset)
             .sunroomSurface(.sheet)
             .padding(.horizontal, CubbyTokens.Space.md)
             .padding(.vertical, CubbyTokens.Space.sm)
@@ -153,16 +153,19 @@ private struct SummaryRecordMasthead: View {
     }
 
     var body: some View {
+        let path = RecordBreadcrumb(row: row)
         let kind = descriptor.recordKind(in: row.raw)
         let state = descriptor.recordState(in: row.raw)
         SummaryMastheadView(
             domain: descriptor.key.domain,
             eyebrow: "\(descriptor.key.domain.title) · \(descriptor.singular)",
-            title: row.title, dek: dek, meta: meta, editorial: editorial
+            title: row.title, dek: path.links.contains(where: { $0.title == dek }) ? nil : dek, meta: meta,
+            editorial: editorial
         ) {
             if let kind { StatusPill(kind: kind) }
             if let state { StatusPill(state: state, size: .header) }
         }
+        path
     }
 }
 
@@ -196,7 +199,7 @@ private struct GenericSummaryLayout: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+        VStack(alignment: .leading, spacing: CubbyTokens.sectionGap) {
             ForEach(blocks, id: \.self) { block in
                 view(for: block)
             }
@@ -215,7 +218,13 @@ private struct GenericSummaryLayout: View {
         case .narrative:
             if let notes = facts.notes { NarrativeBlockView(markdown: notes) }
         case .facts(let title):
-            if !facts.factLines.isEmpty { ReceiptLedgerView(title: title, lines: facts.factLines) }
+            if !facts.factLines.isEmpty {
+                #if os(iOS)
+                    SummaryFactsGrid(title: title, descriptor: descriptor, row: row, lines: facts.factLines)
+                #else
+                    ReceiptLedgerView(title: title, lines: facts.factLines)
+                #endif
+            }
         case .receipt:
             ReceiptLedgerView(
                 title: "Receipt", lines: facts.factLines + (facts.totalLine.map { [$0] } ?? []),
@@ -259,3 +268,90 @@ private struct GenericSummaryLayout: View {
         }
     }
 }
+
+#if os(iOS)
+    private struct SummaryFactsGrid: View {
+        let title: String
+        let descriptor: EntityDescriptor
+        let row: EntityRow
+        let lines: [ReceiptLine]
+        @Environment(\.dynamicTypeSize) private var textSize
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                SummaryBlockHeader(title)
+                FactColumns(singleColumn: textSize.isAccessibilitySize, gap: CubbyTokens.Space.sm) {
+                    ForEach(lines) { line in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(line.label).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+                            value(line)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(CubbyTokens.Space.sm)
+                .background(CubbyTokens.well, in: .rect(cornerRadius: CubbyTokens.Radius.well))
+            }
+        }
+
+        @ViewBuilder private func value(_ line: ReceiptLine) -> some View {
+            let field = descriptor.field(line.id)
+            if let field, let reference = EntityFieldValue.reference(in: row.raw, field: field) {
+                RecordReferenceLink(ref: RecordReference(reference), style: .field)
+                    .font(.subheadline)
+            } else if let field,
+                let option = EntityFieldValue.option(in: row.raw, field: field, surface: "detail"),
+                let pill = StatusPill(text: line.amount, option: option)
+            {
+                pill
+            } else {
+                Text(line.amount).font(.subheadline.weight(.medium)).monospacedDigit().textSelection(.enabled)
+            }
+        }
+    }
+
+    /// Pair adjacent facts only when both labels and values fit at their natural widths.
+    private struct FactColumns: Layout {
+        let singleColumn: Bool
+        let gap: CGFloat
+
+        private func frames(width: CGFloat, views: Subviews) -> [CGRect] {
+            let column = max(0, (width - gap) / 2)
+            var result: [CGRect] = []
+            var y: CGFloat = 0
+            while result.count < views.count {
+                let i = result.count
+                let pair =
+                    !singleColumn && i + 1 < views.count
+                    && views[i].sizeThatFits(.unspecified).width <= column
+                    && views[i + 1].sizeThatFits(.unspecified).width <= column
+                let w = pair ? column : width
+                var height: CGFloat = 0
+                for j in 0..<(pair ? 2 : 1) {
+                    let h = views[i + j].sizeThatFits(.init(width: w, height: nil)).height
+                    height = max(height, h)
+                    result.append(CGRect(x: CGFloat(j) * (w + gap), y: y, width: w, height: h))
+                }
+                y += height + gap
+            }
+            return result
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let width =
+                proposal.width.flatMap { $0.isFinite ? $0 : nil }
+                ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+            let height = frames(width: width, views: subviews).map(\.maxY).max() ?? 0
+            return CGSize(width: width, height: height)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ())
+        {
+            for (view, frame) in zip(subviews, frames(width: bounds.width, views: subviews)) {
+                view.place(
+                    at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                    anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+            }
+        }
+    }
+#endif

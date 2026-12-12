@@ -25,6 +25,14 @@ package struct SummaryMastheadView<Pills: View>: View {
         self.pills = pills()
     }
 
+    private var titleFont: Font {
+        #if os(iOS)
+            editorial ? .system(.title2, design: .serif).weight(.semibold) : .title2.weight(.semibold)
+        #else
+            editorial ? .cubbyEditorialDisplay : .cubbyDisplay
+        #endif
+    }
+
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack(spacing: CubbyTokens.Space.xs) {
@@ -32,7 +40,7 @@ package struct SummaryMastheadView<Pills: View>: View {
                 Text(eyebrow).cubbyEyebrow().lineLimit(1)
             }
             Text(title)
-                .font(editorial ? .cubbyEditorialDisplay : .cubbyDisplay)
+                .font(titleFont)
                 .foregroundStyle(CubbyTokens.foreground)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)

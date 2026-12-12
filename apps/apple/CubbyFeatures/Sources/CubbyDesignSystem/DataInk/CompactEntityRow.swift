@@ -5,7 +5,7 @@ import SwiftUI
 /// command sits beside that link, outside it. The row owns thumbnail fallback, identity/context,
 /// the trailing rail, and wrapping geometry.
 ///
-/// The Sunroom compact two-line + data-ink row: iPhone rows are 56 points with a 40-point
+/// The Sunroom compact two-line + data-ink row: iPhone rows start at 44 points with a 36-point
 /// thumbnail (never below the 44-point touch target); Mac rows are 34 points with a 24-point
 /// thumbnail for denser comparison beside native selection.
 package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: View {
@@ -173,9 +173,9 @@ package enum RecordRowMetrics {
     package static let columnSpacing: CGFloat = CubbyTokens.Space.sm
 
     #if os(iOS)
-        package static let thumbnail: CGFloat = 40
-        package static let minHeight: CGFloat = 56
-        package static let verticalPadding: CGFloat = 6
+        package static let thumbnail: CGFloat = 36
+        package static let minHeight: CGFloat = 44
+        package static let verticalPadding: CGFloat = 4
         package static let titleFont = Font.subheadline.weight(.semibold)
         package static let contextFont = Font.caption
         package static let titleLineLimit = 2

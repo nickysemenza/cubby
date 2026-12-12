@@ -25,16 +25,27 @@ package struct CubbyButtonStyle: ButtonStyle {
             .minimumScaleFactor(0.85)
             .multilineTextAlignment(.center)
             .foregroundStyle(ink)
-            .padding(.horizontal, CubbyTokens.Space.md)
-            .padding(.vertical, CubbyTokens.Space.xs + 2)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: CubbyTokens.hitTarget)
+            #if os(iOS)
+                .padding(.horizontal, CubbyTokens.Space.sm)
+                .padding(.vertical, CubbyTokens.Space.xs)
+                .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 32)
+            #else
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .padding(.vertical, CubbyTokens.Space.xs + 2)
+                .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: CubbyTokens.hitTarget)
+            #endif
             .background(fill, in: Capsule())
             .overlay(
                 Capsule().strokeBorder(
                     role == .secondary ? CubbyTokens.hairlineStrong : .clear,
                     lineWidth: CubbyTokens.hairlineWidth)
             )
-            .contentShape(Capsule())
+            #if os(iOS)
+                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+            #else
+                .contentShape(Capsule())
+            #endif
             .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.snappy(duration: 0.12), value: configuration.isPressed)

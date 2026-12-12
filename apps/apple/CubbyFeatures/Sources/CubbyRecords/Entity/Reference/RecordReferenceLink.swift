@@ -9,7 +9,7 @@ import SwiftUI
 /// pill chrome. Every reference carries Open, Copy link, Copy shortcode and Share, and on iOS a
 /// long press peeks at the record.
 package struct RecordReferenceLink: View {
-    package enum Style { case inline, chip }
+    package enum Style { case inline, chip, field }
 
     package let ref: RecordReference
     package var style: Style = .inline
@@ -63,6 +63,12 @@ package struct RecordReferenceLink: View {
 
     private var chrome: RecordReferenceLabel.Chrome {
         switch style {
+        case .field:
+            #if os(iOS)
+                .field
+            #else
+                showsMark ? .markedInline : .inline
+            #endif
         case .chip: .chip
         case .inline: showsMark ? .markedInline : .inline
         }
@@ -71,7 +77,7 @@ package struct RecordReferenceLink: View {
 
 /// The reference's face without any action: mark, label and muted qualifier.
 struct RecordReferenceLabel: View {
-    enum Chrome { case inline, markedInline, chip }
+    enum Chrome { case inline, markedInline, chip, field }
 
     /// The reference as the caller built it; a bare code is named from `ReferenceTitleStore`.
     let given: RecordReference
@@ -96,6 +102,11 @@ struct RecordReferenceLabel: View {
         .task(id: given) { given.requestTitle(in: appModel) }
         if chrome == .chip {
             face.lineLimit(1).chipChrome()
+        } else if chrome == .field {
+            face.fixedSize(horizontal: false, vertical: true)
+                .chipChrome()
+                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
         } else {
             face
         }
@@ -108,7 +119,7 @@ struct RecordReferenceLabel: View {
             text = Text("\(text) \(Text("· \(qualifier)").foregroundStyle(.secondary))")
         }
         // Only a chip has room for the fact; an inline reference sits inside a sentence.
-        if chrome == .chip, let fact = ref.fact, !fact.isEmpty {
+        if (chrome == .chip || chrome == .field), let fact = ref.fact, !fact.isEmpty {
             text = Text("\(text)  \(Text(fact).monospacedDigit().foregroundStyle(.secondary))")
         }
         return text
