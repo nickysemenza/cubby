@@ -21,7 +21,7 @@ export function isOrderHistory(url: string | undefined) {
     page.origin === "https://www.amazon.com" &&
     !page.username &&
     !page.password &&
-    /^\/(?:gp\/css\/order-history|your-orders\/orders)(?:\/ref=[^/]*)?\/?$/u.test(
+    /^\/(?:gp\/(?:css|your-account)\/order-history|your-orders\/orders)(?:\/ref=[^/]*)?\/?$/u.test(
       page.pathname,
     )
   );
@@ -35,7 +35,7 @@ export function orderHistory(
   if (
     location.href !== expectedUrl ||
     location.origin !== "https://www.amazon.com" ||
-    !/^\/(?:gp\/css\/order-history|your-orders\/orders)(?:\/ref=[^/]*)?\/?$/u.test(
+    !/^\/(?:gp\/(?:css|your-account)\/order-history|your-orders\/orders)(?:\/ref=[^/]*)?\/?$/u.test(
       location.pathname,
     ) ||
     document.querySelector(
@@ -68,7 +68,9 @@ export function orderHistory(
         !target.username &&
         !target.password &&
         /^\/(?:fopo|your-orders|uff\/your-account|gp\/your-account)\/order-details\/?$|^\/gp\/css\/summary\/edit\.html$/u.test(
-          target.pathname,
+          target.pathname
+            .replace(/\/ref=[^/]*\/?$/u, "")
+            .replace(/\/ref=[^/]*\/?$/u, ""),
         )
       );
     });
@@ -199,7 +201,7 @@ export function orderHistory(
         .slice(0, 25),
       url:
         location.origin +
-        target.pathname.replace(/\/$/u, "") +
+        target.pathname.replace(/\/ref=[^/]*\/?$/u, "").replace(/\/$/u, "") +
         "?orderID=" +
         orderId,
     });

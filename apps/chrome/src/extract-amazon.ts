@@ -119,7 +119,9 @@ export function extractAmazonOrder(
         "/gp/your-account/order-details",
         "/your-orders/order-details",
         "/gp/css/summary/edit.html",
-      ].includes(page.pathname.replace(/\/$/u, ""))
+      ].includes(
+        page.pathname.replace(/\/ref=[^/]*\/?$/u, "").replace(/\/$/u, ""),
+      )
     );
   };
   const page = new URL(location.href);
@@ -184,9 +186,9 @@ export function extractAmazonOrder(
                 : null;
               return (
                 url?.origin === page.origin &&
-                ["/dp/" + asin, "/gp/product/" + asin].includes(
-                  url.pathname.replace(/\/$/u, ""),
-                ) &&
+                /^\/(?:[^/]+\/)?(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/ref=[^/]*)?\/?$/u.exec(
+                  url.pathname,
+                )?.[1] === asin &&
                 anchor.querySelector("img")
               );
             })
@@ -420,7 +422,9 @@ export function extractAmazonOrder(
   if (lines.length > 200 || charges.length > 20 || giftCardRefunds.length > 50)
     return { ok: false, reason: "order_too_large" };
   // Only the order details path and its order number; no tracking parameters.
-  const pageUrl = new URL(page.origin + page.pathname);
+  const pageUrl = new URL(
+    page.origin + page.pathname.replace(/\/ref=[^/]*\/?$/u, ""),
+  );
   pageUrl.searchParams.set("orderID", orderId);
   return {
     ok: true,

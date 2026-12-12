@@ -267,7 +267,7 @@ describe("Member-bound capture", () => {
     expect((await submit(grocery)).status).toBe(409);
     const store = await insert(db, "vendor", {
       name: "Fixture grocery",
-      website: "https://www.wholefoodsmarket.com/",
+      website: "www.wholefoodsmarket.com/stores/example",
     });
     await insert(db, "vendorAccount", {
       ledgerPartyId: other.id,
@@ -284,6 +284,17 @@ describe("Member-bound capture", () => {
     expect(await (await submit(grocery)).json()).toMatchObject({
       status: "replayed",
     });
+    // The same external order cannot change merchants even for this member.
+    expect(
+      (
+        await submit({
+          orderId: grocery.orderId,
+          pageUrl:
+            "https://www.amazon.com/your-orders/order-details?orderID=" +
+            grocery.orderId,
+        })
+      ).status,
+    ).toBe(409);
     const rows = await repositoryQueries(db)
       .select()
       .from(sourceOrderObservation);
@@ -358,7 +369,7 @@ describe("Member-bound capture", () => {
     });
     const second = await insert(db, "vendor", {
       name: "Second grocery fixture",
-      website: "https://wholefoodsmarket.com/",
+      browserDomains: ["wholefoodsmarket.com"],
     });
     await insert(db, "vendorAccount", {
       ledgerPartyId: party.id,

@@ -18,7 +18,9 @@ export function freshReceipt(
   if (
     page.href !== expectedUrl ||
     page.origin !== "https://www.amazon.com" ||
-    !/^\/uff\/your-account\/order-details\/?$/u.test(page.pathname) ||
+    !/^\/uff\/your-account\/order-details\/?$/u.test(
+      page.pathname.replace(/\/ref=[^/]*\/?$/u, ""),
+    ) ||
     !/^\d{3}-\d{7}-\d{7}$/u.test(id) ||
     page.searchParams.getAll("orderID").length !== 1
   )
@@ -181,7 +183,11 @@ export function freshReceipt(
     order: {
       retailer: "amazon",
       orderId: id,
-      pageUrl: page.origin + page.pathname + "?orderID=" + id,
+      pageUrl:
+        page.origin +
+        page.pathname.replace(/\/ref=[^/]*\/?$/u, "") +
+        "?orderID=" +
+        id,
       orderedAt: new Date(date + " UTC").toISOString().slice(0, 10),
       currency: "USD",
       grandTotal: total / 100,

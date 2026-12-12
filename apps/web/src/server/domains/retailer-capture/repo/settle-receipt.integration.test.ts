@@ -630,9 +630,15 @@ describe("settleCapturedReceipt", () => {
     const replayed = await capture(
       s,
       order(s, { source: { externalKey: "synthetic:SYN-1001:corrected" } }),
-      { giftCardApplied: 20 },
+      {
+        giftCardApplied: 20,
+        giftCardRefunds: [
+          { reference: "RFD-A", amount: 5, creditedAt: "2026-03-20" },
+        ],
+      },
     );
     expect(replayed).toMatchObject({
+      refunds: [{ status: "held", reason: "purchase_total_mismatch" }],
       status: "held",
       order: { status: "replayed" },
       giftCard: { status: "held", reason: "legacy_discount_review" },

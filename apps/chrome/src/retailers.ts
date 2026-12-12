@@ -14,7 +14,12 @@ export const RETAILERS: readonly Retailer[] = retailerKeys.map((key) => ({
 }));
 
 export function retailerForOrderPage(rawUrl: string): Retailer | null {
-  return RETAILERS.find(({ key }) => isRetailerOrderPage(key, rawUrl)) ?? null;
+  if (!URL.canParse(rawUrl)) return null;
+  const url = new URL(rawUrl);
+  url.pathname = url.pathname.replace(/\/ref=[^/]*\/?$/u, "");
+  return (
+    RETAILERS.find(({ key }) => isRetailerOrderPage(key, url.href)) ?? null
+  );
 }
 
 export const retailerByKey = (key: RetailerKey): Retailer =>

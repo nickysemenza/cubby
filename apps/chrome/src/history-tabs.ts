@@ -1,23 +1,40 @@
 import { evidencePage } from "./page-evidence.ts";
 import { orderNumber } from "./retailers.ts";
 
-// Accept only same-resource rewrites before the first completed navigation.
+// Allow referral rewrites even after the initial load completes.
 // Tracking and returns can identify different packages on the same order.
-function sameDestination(requested: string, actual: string) {
+export function sameDestination(requested: string, actual: string) {
   if (actual === requested) return true;
   const order = orderNumber(requested);
   if (order) {
     const kind = (raw: string) =>
-      new URL(raw).pathname.replace(
-        /^\/gp\/your-account\/order-details\/?$/u,
-        "/your-orders/order-details",
-      );
+      new URL(raw).pathname
+        .replace(/\/ref=[^/]*\/?$/u, "")
+        .replace(/\/$/u, "")
+        .replace(
+          /^\/gp\/(?:your-account\/order-details|css\/summary\/edit\.html)$/u,
+          "/your-orders/order-details",
+        );
     return orderNumber(actual) === order && kind(actual) === kind(requested);
   }
   const from = evidencePage(requested),
     to = evidencePage(actual);
   if (from?.kind === "product")
     return to?.kind === "product" && from.asin === to.asin;
+  if (
+    (from?.kind === "shipment" || from?.kind === "return") &&
+    from.kind === to?.kind &&
+    from.orderId
+  ) {
+    const identity = (raw: string) => {
+      const u = new URL(raw);
+      u.pathname = u.pathname.replace(/\/ref=[^/]*\/?$/u, "");
+      u.searchParams.delete("ref");
+      u.searchParams.sort();
+      return u.href;
+    };
+    return identity(requested) === identity(actual);
+  }
   return from?.kind === "gift_card" && to?.kind === "gift_card";
 }
 
@@ -91,11 +108,7 @@ export async function withHistoryDetail(
   const onUpdated: chrome.tabs.TabUpdated = (tabId, change, tab) => {
     if (tabId !== id) return;
     const expected = (value: string) =>
-      !started
-        ? value === "about:blank"
-        : completed
-          ? value === landed
-          : sameDestination(url, value);
+      !started ? value === "about:blank" : sameDestination(url, value);
     if (
       tab.active ||
       (change.url !== undefined && !expected(change.url)) ||
@@ -144,7 +157,8 @@ export async function withHistoryDetail(
         !departure.signal.aborted &&
         !tab.active &&
         !tab.pendingUrl &&
-        tab.url === landed
+        tab.url &&
+        sameDestination(url, tab.url)
       )
         await chrome.tabs.remove(id);
       if (!tab || tab.status === "complete" || !started)

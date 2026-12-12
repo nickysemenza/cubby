@@ -13,6 +13,7 @@ import {
   type Worker,
 } from "@playwright/test";
 
+import { sameDestination } from "../src/history-tabs.ts";
 import { planEvidence } from "../src/enrichment.ts";
 import { freshReceipt } from "../src/fresh.ts";
 import { extractAmazonOrder } from "../src/extract-amazon.ts";
@@ -1681,4 +1682,23 @@ test("disabled checks and absent packages do not keep a saved order pending", ()
       state,
     ).jobs,
   ).toEqual([{ kind: "shipment", url: tracking, ids: [FIRST_ORDER] }]);
+});
+
+test("managed rewrites keep the merchant, order and package identity", () => {
+  const root = "https://www.amazon.com";
+  const track = root + "/progress-tracker/package";
+  const query = "?orderID=" + FIRST_ORDER + "&packageIndex=1";
+  expect(
+    sameDestination(track + query, track + "/ref=test" + query + "&ref=extra"),
+  ).toBe(true);
+  expect(
+    sameDestination(track + query, track + query.replace("Index=1", "Index=2")),
+  ).toBe(false);
+  expect(
+    sameDestination(ORDER_URL, root + "/gp/css/summary/edit.html" + query),
+  ).toBe(true);
+  expect(sameDestination(ORDER_URL, root + "/fopo/order-details" + query)).toBe(
+    false,
+  );
+  expect(sameDestination(ORDER_URL, detailUrl(orderId(2)))).toBe(false);
 });

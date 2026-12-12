@@ -2,7 +2,7 @@ import {
   retailerIntakeExternalKey,
   type HistorySummary,
 } from "@cubby/schemas/retailer-intake";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, isNull, sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 
 import type { Database } from "~/server/db";
@@ -114,7 +114,12 @@ export async function recordHistory(
       purchaseId: observation.purchaseId,
     })
     .from(observation)
-    .where(inArray(observation.orderKey, keys))
+    .where(
+      or(
+        inArray(observation.orderKey, keys),
+        inArray(observation.sourceExternalKey, externalKeys),
+      ),
+    )
     .orderBy(desc(observation.createdAt));
   const purchases = await q
     .select({
@@ -148,13 +153,15 @@ export async function recordHistory(
         (saved.account !== source.vendorAccountId ||
           saved.party !== source.ledgerPartyId ||
           saved.summary.kind !== order.kind)) ||
+      receipts.some(
+        (r) => r.external === externalKey && !matches.includes(r),
+      ) ||
       matches.some((r) => r.party !== source.ledgerPartyId) ||
       purchases.some(
         (p) =>
           p.id === order.orderId &&
-          p.vendor === dest.vendorId &&
-          p.account &&
-          p.account !== dest.vendorAccountId,
+          (p.vendor !== dest.vendorId ||
+            (p.account && p.account !== dest.vendorAccountId)),
       )
     ) {
       held.push(order.orderId);

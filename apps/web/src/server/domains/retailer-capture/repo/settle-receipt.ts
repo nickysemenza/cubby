@@ -465,6 +465,12 @@ async function settleGiftCardRefund(
   },
 ): Promise<ReceiptMovementResult> {
   const { refund, books } = input;
+  // A replay can be linked to a Purchase before its expense conflict is resolved.
+  if (input.grossMinor === null || books.expenseTotalMinor !== input.grossMinor)
+    return held(
+      "purchase_total_mismatch",
+      "The Purchase expenses must match the receipt total before a refund can post.",
+    );
   const amountMinor = moneyToMinor(refund.amount);
   const creditedOn = refund.creditedAt.slice(0, 10);
   if (
@@ -480,9 +486,7 @@ async function settleGiftCardRefund(
     .filter((row) => row.amountMinor < 0n)
     .reduce((sum, row) => sum + row.amountMinor, 0n);
   const outcome = await ensureStoredValueMovement(db, actor, {
-    allowNewAllocation:
-      input.grossMinor !== null &&
-      refundedMinor + amountMinor <= input.grossMinor,
+    allowNewAllocation: refundedMinor + amountMinor <= input.grossMinor,
     ...input.movementBase,
     key: input.key,
     kind: "refund",

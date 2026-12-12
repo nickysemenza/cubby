@@ -12,12 +12,13 @@ import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import {
   RETAILER_INTAKE_RETAILERS,
   retailerIntakeKey,
+  retailerIntakeExternalKey,
   vendorMatchesRetailer,
   type RetailerCaptureGrantSummary,
   type RetailerCaptureSettings,
   type RetailerIntakeKey,
 } from "@cubby/schemas/retailer-intake";
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -233,15 +234,19 @@ export async function receiptBinding(
 ) {
   if (!new URL(pageUrl).pathname.startsWith("/fopo/")) return source;
   const matches = (await memberAccounts(db, source)).filter((row) => {
-    const url = row.website ? URL.parse(row.website) : null;
-    return (
-      url &&
-      ["wholefoodsmarket.com", "www.wholefoodsmarket.com"].includes(
-        url.hostname,
-      ) &&
-      url.pathname === "/" &&
-      row.vendorId !== source.vendorId
-    );
+    if (row.vendorId === source.vendorId) return false;
+    return [...(row.browserDomains ?? []), row.website].some((value) => {
+      if (!value) return false;
+      const url = URL.parse(value.includes("://") ? value : "https://" + value);
+      return (
+        !!url &&
+        ["http:", "https:"].includes(url.protocol) &&
+        !url.username &&
+        !url.password &&
+        (url.hostname === "wholefoodsmarket.com" ||
+          url.hostname.endsWith(".wholefoodsmarket.com"))
+      );
+    });
   });
   return matches.length === 1
     ? toBinding(source, source.retailer, matches[0]!)
@@ -487,8 +492,18 @@ export async function orderAccountConflict(
       .from(sourceOrderObservation)
       .where(
         and(
-          eq(sourceOrderObservation.orderKey, orderKey),
-          ne(sourceOrderObservation.ledgerPartyId, binding.ledgerPartyId),
+          or(
+            eq(sourceOrderObservation.orderKey, orderKey),
+            eq(
+              sourceOrderObservation.sourceExternalKey,
+              retailerIntakeExternalKey(binding.retailer, orderId),
+            ),
+          ),
+          or(
+            ne(sourceOrderObservation.orderKey, orderKey),
+            isNull(sourceOrderObservation.ledgerPartyId),
+            ne(sourceOrderObservation.ledgerPartyId, binding.ledgerPartyId),
+          ),
         ),
       )
       .limit(1),
@@ -497,10 +512,12 @@ export async function orderAccountConflict(
       .from(purchase)
       .where(
         and(
-          eq(purchase.vendorId, binding.vendorId),
           eq(purchase.orderId, orderId),
           isNull(purchase.deletedAt),
-          ne(purchase.vendorAccountId, binding.vendorAccountId),
+          or(
+            ne(purchase.vendorId, binding.vendorId),
+            ne(purchase.vendorAccountId, binding.vendorAccountId),
+          ),
         ),
       )
       .limit(1),

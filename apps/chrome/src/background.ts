@@ -15,6 +15,7 @@ import { freshReceipt } from "./fresh.ts";
 import { wholeFoodsReceipt } from "./grocery.ts";
 import { extractAmazonOrder, type ExtractionResult } from "./extract-amazon.ts";
 import {
+  sameDestination,
   forgetHistoryDetail,
   ignoreHistoryDetail,
   withHistoryDetail,
@@ -73,10 +74,23 @@ async function connected(connection: Connection) {
   );
 }
 
+async function managedUrl(tabId: number, expected: string) {
+  const tab = await chrome.tabs.get(tabId);
+  if (
+    !tab.url ||
+    tab.active ||
+    tab.pendingUrl ||
+    !sameDestination(expected, tab.url)
+  )
+    throw new Error("Managed tab changed");
+  return tab.url;
+}
+
 async function stillOn(tabId: number, url: string, managed = false) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   return (
-    tab?.url === url &&
+    !!tab?.url &&
+    (managed ? sameDestination(url, tab.url) : tab.url === url) &&
     (tab.status === "complete" ||
       isOrderHistory(url) ||
       (managed && !tab.active)) &&
@@ -226,7 +240,10 @@ async function captureTab(
         : new URL(url).pathname.startsWith("/uff/")
           ? freshReceipt
           : extractAmazonOrder,
-      args: [EXTRACTOR_VERSION, url],
+      args: [
+        EXTRACTOR_VERSION,
+        mode === "history" ? await managedUrl(tabId, url) : url,
+      ],
     });
     if (!(await approved())) return false;
     const extraction = injected?.result
@@ -240,6 +257,7 @@ async function captureTab(
         "unsupported_currency",
         "incomplete_receipt",
         "invalid_receipt",
+        "no_items_found",
       ].includes(reason);
     }
 
@@ -322,7 +340,7 @@ async function captureTab(
       body.message ?? `HTTP ${response.status}`,
       fingerprint,
     );
-    return false;
+    return body.error === "account_conflict";
   } catch {
     if (await approved())
       await recordOutcome(connection, tabId, id, "failed", "capture_failed");
@@ -714,7 +732,7 @@ async function captureHistory(
                         .map((a) => a.href)
                         .slice(0, 25)
                     : null,
-                args: [landed],
+                args: [await managedUrl(detailTab, landed)],
               });
               if (!scan?.result) return false;
               order.links.push(...scan.result);
@@ -794,7 +812,7 @@ async function inspectSupportingPage(
   const [read] = await chrome.scripting.executeScript({
     target: { tabId },
     func: collectPageEvidence,
-    args: [url, page, orders],
+    args: [managed ? await managedUrl(tabId, url) : url, page, orders],
   });
   if (!(await active())) return;
   if (!read?.result) return;
