@@ -1,3 +1,5 @@
+import { cn } from "cn";
+
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -9,17 +11,24 @@ import { LazyPopover } from "./popover";
 export function QueryRefreshStatus({
   error,
   onRetry,
-  retained = false,
+  retained,
 }: {
   error?: unknown;
   onRetry?: () => void;
-  retained?: boolean;
+  retained?: "page" | "pane";
 }) {
   const hydrated = useHydrated();
   if (!hydrated || !error) return null;
   if (retained && onRetry)
     return (
-      <div className="sticky bottom-(--app-chrome-bottom) z-10 flex items-center gap-2 border-t border-border bg-card px-3 py-1 text-xs">
+      <div
+        className={cn(
+          "sticky z-10 flex items-center gap-2 border-t border-border bg-card px-3 py-1 text-xs",
+          retained === "page"
+            ? "bottom-[var(--app-chrome-bottom,0px)]"
+            : "bottom-0",
+        )}
+      >
         <span role="status" className="min-w-0 flex-1 text-warning-ink">
           This view may be out of date.
         </span>

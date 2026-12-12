@@ -36,6 +36,7 @@ const nextRevision = crypto.randomUUID();
 const latest = crypto.randomUUID();
 
 class Socket extends EventTarget {
+  static CONNECTING = 0;
   static OPEN = 1;
   static current: Socket;
   static opened: Socket[] = [];
@@ -381,6 +382,39 @@ describe("household change invalidation", () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(invalidate).toHaveBeenCalledTimes(4);
     expect(reread()?.(detailB)).toBe(true);
+    Socket.current.greet(latest, {});
+    window.dispatchEvent(new Event("online"));
+    expect(Socket.current.since).toBe(latest);
+    expect(invalidate).toHaveBeenCalledTimes(4);
+    stop();
+    client.clear();
+  });
+
+  it("allows a reconnect to finish before recovering on interaction", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial);
+    Object.assign(document, { visibilityState: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(65_000);
+    Object.assign(document, { visibilityState: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    const connecting = Socket.current;
+    connecting.readyState = Socket.CONNECTING;
+    window.dispatchEvent(new Event("scroll"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invalidate).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event("online"));
+    expect(Socket.current).not.toBe(connecting);
+    Socket.current.readyState = Socket.CONNECTING;
+    await vi.advanceTimersByTimeAsync(3001);
+    window.dispatchEvent(new Event("keydown"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invalidate).toHaveBeenCalledTimes(1);
     stop();
     client.clear();
   });

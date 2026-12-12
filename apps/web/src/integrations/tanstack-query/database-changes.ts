@@ -30,6 +30,7 @@ import {
  * lose rings without closing, and its replacement's greeting names them.
  */
 const RESUME_VERIFY_AFTER_MS = 60_000;
+const HANDSHAKE_GRACE_MS = 3000;
 
 /** One socket per authenticated shell; records still come from authoritative queries. */
 export function subscribeDatabaseChanges(client: QueryClient): () => void {
@@ -40,6 +41,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   let attempt = 0;
   // Only a subscription started at mount can reuse the server-rendered baseline.
   let firstAttempt = true;
+  let reconnectGraceUntil = 0;
   let greetingTimer: ReturnType<typeof setTimeout> | undefined;
   /** The last household revision this tab received; pending holds what it has not reread. */
   let revision: string | undefined;
@@ -167,6 +169,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
       doorbellUrl("household.changed", window.location.origin, revision ?? ""),
     );
     socket = current;
+    if (!initial) reconnectGraceUntil = Date.now() + HANDSHAKE_GRACE_MS;
     let greeted = false;
     current.addEventListener("open", () => {
       if (stopped || socket !== current) return;
@@ -176,7 +179,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
         greetingTimer = setTimeout(() => {
           greeted = true;
           greet(initial);
-        }, 3000);
+        }, HANDSHAKE_GRACE_MS);
     });
     current.addEventListener("message", (event: MessageEvent<unknown>) => {
       if (stopped || socket !== current) return;
@@ -185,6 +188,9 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
         if (frame.topic !== "household.changed") return;
         if (frame.type === "greeting") {
           if (!greeted) greet(initial, frame);
+          // A late greeting can restore the cursor after timeout, but must
+          // never rewind a revision already received from a live ring.
+          else revision ??= frame.revision;
           greeted = true;
           return;
         }
@@ -233,9 +239,9 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     current.addEventListener("error", () => current.close());
   }
 
-  /** Replace an open socket; the new greeting accounts for anything it lost. */
+  /** Replace even a pending connection; the new greeting accounts for anything it lost. */
   function reconnect() {
-    if (socket?.readyState === WebSocket.OPEN) {
+    if (socket) {
       clearTimeout(greetingTimer);
       const stale = socket;
       socket = undefined;
@@ -266,15 +272,20 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   }
   function catchUp() {
     // A commit can lose its hint. Recover on actual use, never by idle polling;
-    // scoped rings cannot establish that other loaded records are current. A
-    // connecting socket still needs the shorter recovery window until open.
-    const recoveryAgeMs =
-      socket?.readyState === WebSocket.OPEN ? 300_000 : 60_000;
+    // scoped rings cannot establish that other loaded records are current.
+    // A click during tab return can beat the handshake. Give it a bounded
+    // chance to open before treating the tab as disconnected.
+    const now = Date.now();
+    const connectedOrReconnecting =
+      socket?.readyState === WebSocket.OPEN ||
+      (socket?.readyState === WebSocket.CONNECTING &&
+        now < reconnectGraceUntil);
+    const recoveryAgeMs = connectedOrReconnecting ? 300_000 : 60_000;
     if (
       refreshing ||
       document.visibilityState !== "visible" ||
       isOffline() ||
-      Date.now() - lastRecovery < recoveryAgeMs
+      now - lastRecovery < recoveryAgeMs
     )
       return;
     resync = true;
