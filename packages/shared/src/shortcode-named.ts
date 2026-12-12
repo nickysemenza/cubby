@@ -1,0 +1,72 @@
+import { SHORTCODE_SCHEMA } from "./shortcode-schema";
+import type { ShortcodeFor } from "./shortcode-schema";
+
+export const productShortcode = SHORTCODE_SCHEMA.product;
+export const recipeShortcode = SHORTCODE_SCHEMA.recipe;
+export const ingredientShortcode = SHORTCODE_SCHEMA.ingredient;
+export const cookbookShortcode = SHORTCODE_SCHEMA.cookbook;
+export const locationShortcode = SHORTCODE_SCHEMA.location;
+export const inventoryShortcode = SHORTCODE_SCHEMA.inventory;
+export const mealShortcode = SHORTCODE_SCHEMA.meal;
+export const ledgerPartyShortcode = SHORTCODE_SCHEMA.ledgerParty;
+export const ledgerTransferShortcode = SHORTCODE_SCHEMA.ledgerTransfer;
+export const projectShortcode = SHORTCODE_SCHEMA.project;
+export const taskShortcode = SHORTCODE_SCHEMA.task;
+export const vendorShortcode = SHORTCODE_SCHEMA.vendor;
+export const purchaseShortcode = SHORTCODE_SCHEMA.purchase;
+export const financialAccountShortcode = SHORTCODE_SCHEMA.financialAccount;
+export const financialTransactionShortcode =
+  SHORTCODE_SCHEMA.financialTransaction;
+export const expenseShortcode = SHORTCODE_SCHEMA.expense;
+export const imageShortcode = SHORTCODE_SCHEMA.image;
+export const plantingShortcode = SHORTCODE_SCHEMA.planting;
+export const gardenEntryShortcode = SHORTCODE_SCHEMA.gardenEntry;
+export const vendorAccountShortcode = SHORTCODE_SCHEMA.vendorAccount;
+export const productCategoryShortcode = SHORTCODE_SCHEMA.productCategory;
+export const runShortcode = SHORTCODE_SCHEMA.run;
+export const deviceShortcode = SHORTCODE_SCHEMA.device;
+export const deviceInstallShortcode = SHORTCODE_SCHEMA.deviceInstall;
+export const plantShortcode = SHORTCODE_SCHEMA.plant;
+export const spendingCategoryShortcode = SHORTCODE_SCHEMA.spendingCategory;
+export const emailShortcode = SHORTCODE_SCHEMA.email;
+export const imageJobShortcode = SHORTCODE_SCHEMA.imageJob;
+export const sourceTransactionRecordShortcode =
+  SHORTCODE_SCHEMA.sourceTransactionRecord;
+export const transactionImportShortcode = SHORTCODE_SCHEMA.transactionImport;
+export const shipmentShortcode = SHORTCODE_SCHEMA.shipment;
+export const shopOrderShortcode = SHORTCODE_SCHEMA.shopOrder;
+
+export type ProductShortcode = ShortcodeFor<"product">;
+export type RecipeShortcode = ShortcodeFor<"recipe">;
+export type IngredientShortcode = ShortcodeFor<"ingredient">;
+export type CookbookShortcode = ShortcodeFor<"cookbook">;
+export type LocationShortcode = ShortcodeFor<"location">;
+export type InventoryShortcode = ShortcodeFor<"inventory">;
+export type MealShortcode = ShortcodeFor<"meal">;
+export type LedgerPartyShortcode = ShortcodeFor<"ledgerParty">;
+export type LedgerTransferShortcode = ShortcodeFor<"ledgerTransfer">;
+export type ProjectShortcode = ShortcodeFor<"project">;
+export type TaskShortcode = ShortcodeFor<"task">;
+export type VendorShortcode = ShortcodeFor<"vendor">;
+export type PurchaseShortcode = ShortcodeFor<"purchase">;
+export type FinancialAccountShortcode = ShortcodeFor<"financialAccount">;
+export type FinancialTransactionShortcode =
+  ShortcodeFor<"financialTransaction">;
+export type ExpenseShortcode = ShortcodeFor<"expense">;
+export type ImageShortcode = ShortcodeFor<"image">;
+export type PlantingShortcode = ShortcodeFor<"planting">;
+export type GardenEntryShortcode = ShortcodeFor<"gardenEntry">;
+export type VendorAccountShortcode = ShortcodeFor<"vendorAccount">;
+export type ProductCategoryShortcode = ShortcodeFor<"productCategory">;
+export type RunShortcode = ShortcodeFor<"run">;
+export type DeviceShortcode = ShortcodeFor<"device">;
+export type DeviceInstallShortcode = ShortcodeFor<"deviceInstall">;
+export type PlantShortcode = ShortcodeFor<"plant">;
+export type SpendingCategoryShortcode = ShortcodeFor<"spendingCategory">;
+export type EmailShortcode = ShortcodeFor<"email">;
+export type ImageJobShortcode = ShortcodeFor<"imageJob">;
+export type SourceTransactionRecordShortcode =
+  ShortcodeFor<"sourceTransactionRecord">;
+export type TransactionImportShortcode = ShortcodeFor<"transactionImport">;
+export type ShipmentShortcode = ShortcodeFor<"shipment">;
+export type ShopOrderShortcode = ShortcodeFor<"shopOrder">;

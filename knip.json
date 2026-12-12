@@ -133,7 +133,7 @@
       "exports",
       "types"
     ],
-    "packages/shared/src/generated/shortcode-named.gen.ts": ["exports", "types"]
+    "packages/shared/src/shortcode-named.ts": ["exports", "types"]
   },
   // System tools, never npm dependencies: the Apple test-service runtime, the
   // Mac import harness's screenshots, and the Rust toolchain's wasm-pack.

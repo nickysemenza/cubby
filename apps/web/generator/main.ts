@@ -95,8 +95,6 @@ const main = async () => {
 
   const { getTableName, is } = await import("drizzle-orm");
   const { getTableConfig, PgTable } = await import("drizzle-orm/pg-core");
-  const { renderShortcodeRegistryArtifacts } =
-    await import("./entities/shortcode-registry.ts");
 
   const written: EntityArtifacts[] = [];
   const changed: string[] = [];
@@ -105,9 +103,6 @@ const main = async () => {
     written.push(...artifacts);
   };
 
-  // Raw schema constructors consume shortcode schemas. Bootstrap their registry
-  // before loading any compiler or renderer that can reach those constructors.
-  await settle(await renderShortcodeRegistryArtifacts());
   const { renderDeclaredEdges } =
     await import("./entities/render/declared-edges.ts");
   const { renderChildEdgesArtifact, renderEntityTableRelationsArtifact } =

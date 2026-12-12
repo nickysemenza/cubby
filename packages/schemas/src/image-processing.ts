@@ -565,7 +565,7 @@ export const renewCompanionImageProcessingOutput = z.discriminatedUnion("ok", [
   }),
 ]);
 
-import { imageAssociationStorage } from "./entity-definitions/image-association-storage.gen";
+import { imageAssociationStorage } from "./entity-definitions/image-association-storage";
 
 import { imageAnalysisSummarySchema } from "./image-identification";
 export const imageProcessingIssue = z.enum(["failed", "review_needed"]);
