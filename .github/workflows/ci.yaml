@@ -73,8 +73,8 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
-          # Native inputs always run Apple. For generator-only PRs compare
-          # the resulting Swift and xcconfig files against the exact PR base.
+          # Native inputs always run Apple. Other PRs compare generated files
+          # directly so a new generator input cannot silently bypass Apple.
           filters: |
             rust: &rust
               - 'crates/recipebridge/**'
@@ -102,14 +102,6 @@ jobs:
               # File inputs of appleCommon in apps/apple/project.json.
               - 'apps/web/tooling/native/{simulator-inventory-schema,mac-fixture-identity}.ts'
               - 'packages/shared/src/apple-{client-version,app-identity}.ts'
-            apple_codegen:
-              # Paths that may change generated Apple outputs; PRs touching only
-              # these compare the generated Apple artifact hash against base.
-              - 'apps/web/src/contracts/**'
-              - 'apps/web/src/lib/operation-wire.ts'
-              - 'apps/web/generator/**'
-              - 'packages/schemas/**'
-              - 'packages/shared/src/**'
             purchase:
               - 'apps/web/src/server/domains/purchase-import/**'
               - 'apps/web/src/features/purchase/**'
@@ -124,12 +116,12 @@ jobs:
         id: preflight
         env:
           DIRECT: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.apple == 'true' }}
-          PROBE: ${{ github.event_name == 'pull_request' && steps.filter.outputs.apple_codegen == 'true' }}
+          EVENT: ${{ github.event_name }}
         run: |
           mode=skip
           if [[ "$DIRECT" == true ]]; then
             mode=run
-          elif [[ "$PROBE" == true ]]; then
+          elif [[ "$EVENT" == pull_request ]]; then
             mode=compare
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
@@ -141,21 +133,56 @@ jobs:
           workspace-filter: "cubby @cubby/schemas..."
           postinstall-generate: "false"
       - name: Generate Apple inputs
+        id: generated
         if: steps.preflight.outputs.mode != 'skip'
-        run: pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
+        run: |
+          pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
+          hash="$(node apps/apple/tooling/apple-release.ts hash-generated)"
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
       # Checkout cleans the workspace. Restore the hash only after checkout.
       - name: Restore base Apple generated hash
+        continue-on-error: true
         if: steps.preflight.outputs.mode == 'compare'
         id: base
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .apple-gen-hash
           key: apple-gen-hash-${{ github.event.pull_request.base.sha }}
+      # A newer push can supersede the base run before it saves the hash.
+      # Reuse Nx in an isolated tree with the base lockfile. Never substitute
+      # the latest main commit or overwrite the PR inputs uploaded below.
+      - name: Read or regenerate the exact base hash
+        id: baseline
+        if: steps.preflight.outputs.mode == 'compare'
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_HIT: ${{ steps.base.outputs.cache-hit }}
+          CUBBY_SKIP_POSTINSTALL_GENERATE: "1"
+        run: |
+          hash=""
+          if [[ "$BASE_HIT" == true && -f .apple-gen-hash ]]; then
+            hash="$(<.apple-gen-hash)"
+          fi
+          if [[ ! "$hash" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "Regenerating Apple inputs for $BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
+            base="$(mktemp -d "$RUNNER_TEMP/apple-base.XXXXXXXX")"
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            git archive "$BASE_SHA" | tar -x -C "$base"
+            pnpm --dir "$base" install --frozen-lockfile --prefer-offline --filter cubby --filter '@cubby/schemas...'
+            pnpm --dir "$base" exec nx run cubby-checks:gen-apple --outputStyle=stream
+            hash="$(pnpm --dir "$base" exec node apps/apple/tooling/apple-release.ts hash-generated)"
+          fi
+          [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
       - name: Resolve Apple checks
         id: gate
         env:
           MODE: ${{ steps.preflight.outputs.mode }}
-          BASE_HIT: ${{ steps.base.outputs.cache-hit }}
+          BASE_HASH: ${{ steps.baseline.outputs.hash }}
+          HEAD_HASH: ${{ steps.generated.outputs.hash }}
         run: |
           apple=true
           reason="native or explicitly requested"
@@ -163,14 +190,13 @@ jobs:
             apple=false
             reason="no native inputs changed"
           elif [[ "$MODE" == compare ]]; then
-            reason="base hash unavailable"
-            if [[ "$BASE_HIT" == true && -s .apple-gen-hash ]]; then
-              head_hash="$(node apps/apple/tooling/apple-release.ts hash-generated)"
+            if [[ -z "$BASE_HASH" ]]; then
+              reason="base hash unavailable"
+            elif [[ "$HEAD_HASH" == "$BASE_HASH" ]]; then
+              apple=false
+              reason="generated inputs unchanged"
+            else
               reason="generated inputs changed"
-              if [[ "$head_hash" == "$(<.apple-gen-hash)" ]]; then
-                apple=false
-                reason="generated inputs unchanged"
-              fi
             fi
           fi
           echo "apple=$apple" >> "$GITHUB_OUTPUT"
