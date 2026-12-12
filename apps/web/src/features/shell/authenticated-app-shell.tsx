@@ -35,6 +35,7 @@ import {
   useAppViewportBounds,
   useVirtualKeyboard,
 } from "~/lib/hooks/use-virtual-keyboard";
+import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import { createInAppHistory } from "~/ui/surfaces/in-app-history";
@@ -357,10 +358,14 @@ function WorkspaceSidebar({
         <Suspense fallback={<div className="size-7" aria-hidden="true" />}>
           <ShellAccount />
         </Suspense>
-        <span
-          className={cn("hidden", expanded && "lg:block lg:flex-1")}
-          aria-hidden="true"
-        />
+        <div
+          className={cn(
+            "flex h-7 items-center justify-center text-muted-foreground",
+            expanded && "lg:flex-1",
+          )}
+        >
+          <BackgroundRefreshStatus />
+        </div>
         <Suspense fallback={<SidebarRailLeafFallback item={settingsNavItem} />}>
           <RailLeaf
             item={settingsNavItem}

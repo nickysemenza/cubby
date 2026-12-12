@@ -206,13 +206,15 @@ export function WorkspaceNavigator({
             </section>
           ))
         )}
-        <BackgroundRefreshStatus />
-        <div className="mt-3 border-t border-border pt-1">
-          <NavigatorLink
-            item={settingsNavItem}
-            activeTo={activeTo}
-            onNavigate={close}
-          />
+        <div className="mt-3 flex items-center border-t border-border pt-1">
+          <div className="min-w-0 flex-1">
+            <NavigatorLink
+              item={settingsNavItem}
+              activeTo={activeTo}
+              onNavigate={close}
+            />
+          </div>
+          <BackgroundRefreshStatus />
         </div>
       </div>
     </Overlay>

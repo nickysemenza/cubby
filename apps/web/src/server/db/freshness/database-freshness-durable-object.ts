@@ -1,7 +1,12 @@
 import type { WebSocket as CfWebSocket } from "@cloudflare/workers-types";
 import type { DashboardLocalCounts } from "@cubby/schemas/dashboard";
 
-import { doorbellRing, type DatabaseChanges } from "~/lib/doorbell";
+import {
+  DOORBELL_SINCE_PARAM,
+  doorbellRing,
+  type DatabaseChanges,
+  type DoorbellGreeting,
+} from "~/lib/doorbell";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 import {
   getCachedDoorbellSessionIn,
@@ -138,6 +143,14 @@ const QUALITY_INVALIDATION_COOLDOWN_MS = 60_000;
 /** Cooldown for snapshots dirtied only by background run/machinery heartbeats. */
 const BACKGROUND_SNAPSHOT_COOLDOWN_MS = 30_000;
 
+// Keep one hint, not a history of household writes. A wider gap needs a full reread.
+const LAST_CHANGE = "last-household-change";
+type LastChange = {
+  revision: string;
+  previous?: string;
+  changes?: DatabaseChanges;
+};
+
 /** Household doorbell notifications, observability snapshots, and doorbell session cache. */
 export class DatabaseFreshnessDurableObject
   extends SqlDurableObject
@@ -153,6 +166,26 @@ export class DatabaseFreshnessDurableObject
       this.snapshotsInitialized = true;
     }
     return sql;
+  }
+
+  private lastChange(): LastChange {
+    const kv = this.ctx.storage.kv;
+    const last = kv.get<LastChange>(LAST_CHANGE);
+    if (last) return last;
+    const initial = { revision: crypto.randomUUID() };
+    kv.put(LAST_CHANGE, initial);
+    return initial;
+  }
+
+  private greeting(since: string): DoorbellGreeting {
+    const { revision, previous, changes } = this.lastChange();
+    return {
+      type: "greeting",
+      topic: "household.changed",
+      revision,
+      changes:
+        since === revision ? {} : since === previous ? changes : undefined,
+    };
   }
 
   async readObservabilitySnapshot(key: string) {
@@ -275,7 +308,13 @@ export class DatabaseFreshnessDurableObject
   }
 
   async fetch(request: Request): Promise<Response> {
-    return acceptDoorbell(this.ctx, request);
+    // Only a subscriber that sent `since` can parse a greeting.
+    const since = new URL(request.url).searchParams.get(DOORBELL_SINCE_PARAM);
+    return acceptDoorbell(
+      this.ctx,
+      request,
+      since === null ? undefined : this.greeting(since),
+    );
   }
 
   async publishChanges(
@@ -288,8 +327,15 @@ export class DatabaseFreshnessDurableObject
       changes,
       origin,
     });
+    const previous = this.lastChange().revision;
+    const revision = crypto.randomUUID();
+    this.ctx.storage.kv.put(LAST_CHANGE, {
+      previous,
+      revision,
+      changes: ring.changes,
+    });
     this.markObservabilitySnapshotsForChanges(changes);
-    ringDoorbell(this.ctx, ring);
+    ringDoorbell(this.ctx, { ...ring, previous, revision });
   }
 
   // Verified doorbell sessions; the policy lives in doorbell-session-cache.

@@ -114,7 +114,7 @@ export function BottomNav() {
     >
       {authed && (
         <span className="absolute top-1 right-1">
-          <BackgroundRefreshStatus compact />
+          <BackgroundRefreshStatus />
         </span>
       )}
       <Row align="center" justify="around" className="h-14">

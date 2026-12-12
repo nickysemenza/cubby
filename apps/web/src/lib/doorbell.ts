@@ -56,14 +56,34 @@ export function mergeDatabaseChanges(
   }
 }
 
+// Opaque ids avoid accidentally matching a revision after a storage reset.
+const doorbellRevision = z.uuid();
+
 export const doorbellRing = z.object({
   type: z.literal("ring"),
   topic: doorbellTopic,
   /** A refetch hint; absent means the subscriber rereads everything it shows. */
   changes: databaseChanges.optional(),
   origin: mutationOrigin.optional(),
+  /** The household stream's revision after this ring. */
+  revision: doorbellRevision.optional(),
+  previous: doorbellRevision.optional(),
 });
 export type DoorbellRing = z.infer<typeof doorbellRing>;
+
+/**
+ * The household greeting, sent only to a subscriber that asked with `since`
+ * (an older tab cannot parse it). `changes` covers at most one publication after
+ * `since`; absent means the gap is unknown, so the subscriber rereads
+ * everything it shows.
+ */
+const doorbellGreeting = z.object({
+  type: z.literal("greeting"),
+  topic: z.literal("household.changed"),
+  revision: doorbellRevision,
+  changes: databaseChanges.optional(),
+});
+export type DoorbellGreeting = z.infer<typeof doorbellGreeting>;
 
 /**
  * The image-work greeting when every kind was drained recently: a companion
@@ -77,12 +97,21 @@ const doorbellReady = z.object({
 export const doorbellFrame = z.discriminatedUnion("type", [
   doorbellRing,
   doorbellReady,
+  doorbellGreeting,
 ]);
 export type DoorbellFrame = z.infer<typeof doorbellFrame>;
 
-export const doorbellUrl = (topic: DoorbellTopic, origin: string): URL => {
+/** Opt-in to the household greeting; an empty `since` asks only for the current revision. */
+export const DOORBELL_SINCE_PARAM = "since";
+
+export const doorbellUrl = (
+  topic: DoorbellTopic,
+  origin: string,
+  since?: string,
+): URL => {
   const url = new URL(DOORBELL_PATH, origin);
   url.searchParams.set("topic", topic);
+  if (since !== undefined) url.searchParams.set(DOORBELL_SINCE_PARAM, since);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url;
 };
