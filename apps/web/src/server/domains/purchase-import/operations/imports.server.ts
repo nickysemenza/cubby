@@ -1,12 +1,79 @@
 import { importsContract } from "~/contracts/imports.contract";
 import { ingestMessage } from "~/server/domains/message-intake/operations/ingest-message";
 import { retryMessageIntake } from "~/server/domains/message-intake/operations/process-message-job";
+import { parseSettlementNotice } from "~/server/domains/message-intake/policy/settlement-notice";
 import { messageIntakeRules } from "~/server/domains/message-intake/repo/safety-filter";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
+import { readMailFinancialSource } from "~/server/domains/purchase-money/repo/mail-financial-event";
 import { createAppError } from "~/server/errors/app-error";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
+import { mailJudgmentEvidence } from "../service/mail-source-judgment";
+import { commitOrderExport, previewOrderExport } from "./order-export-import";
+
+function assertDirectMember(actor: {
+  agentId?: string | null;
+  runId?: string | null;
+}) {
+  if (actor.agentId || actor.runId)
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "This action requires a member session.",
+    );
+}
+
 export const importsHandlers = implementOperationDomain(importsContract, {
+  previewOrderExport: async (context, input) => {
+    assertDirectMember(context.actorContext);
+    const party = await context.currentParty();
+    if (!party)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Previewing an export requires a household member.",
+      );
+    return previewOrderExport(
+      context.db,
+      { actor: context.actorContext, partyId: party.id },
+      input,
+    );
+  },
+  commitOrderExport: async (context, input) => {
+    assertDirectMember(context.actorContext);
+    const party = await context.currentParty();
+    if (!party)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Committing an export requires a household member.",
+      );
+    return commitOrderExport(
+      context.db,
+      { actor: context.actorContext, partyId: party.id },
+      input,
+    );
+  },
+  settlementNoticePreview: async (context, input) => {
+    assertDirectMember(context.actorContext);
+    const emailId = await resolveOrThrow(context.db, "email", input.emailId);
+    const source = await readMailFinancialSource(
+      context.db,
+      emailId,
+      context.actorContext,
+    );
+    const notice =
+      source && parseSettlementNotice(mailJudgmentEvidence(source.mail));
+    if (!notice)
+      return {
+        status: "unsupported" as const,
+        kind: null,
+        reference: null,
+        amounts: [],
+        reason:
+          "No supported settlement template was found on the retained original.",
+      };
+    const { status, kind, reference, amounts, reason } = notice;
+    return { status, kind, reference, amounts, reason };
+  },
   ingestRetailerCapture: async (context, input) => {
     const member = await context.currentParty();
     if (!member) {

@@ -7,6 +7,14 @@ import {
   retryMessageIntakeOut,
 } from "@cubby/schemas/message-intake";
 import {
+  orderExportCommitInput,
+  orderExportCommitOut,
+  orderExportInput,
+  orderExportPreviewOut,
+  settlementNoticePreviewInput,
+  settlementNoticePreviewOut,
+} from "@cubby/schemas/order-export";
+import {
   ingestRetailerCaptureInput,
   ingestRetailerCaptureOut,
 } from "@cubby/schemas/retailer-capture";
@@ -16,6 +24,32 @@ import { defineContract, mutation, query } from "~/contracts/define";
 export const importsContract = defineContract(
   "imports",
   {
+    previewOrderExport: mutation({
+      exposure: "view",
+      note: "Member-only upload preview. The CSV may contain private retailer account details.",
+      description:
+        "Preview one page of an Amazon order history or eBay Seller Hub transaction CSV without writing records.",
+      input: orderExportInput,
+      output: orderExportPreviewOut,
+    }),
+    commitOrderExport: mutation({
+      exposure: "view",
+      note: "Member confirmation of a previewed retailer file page.",
+      description:
+        "Commit only selected rows from the current file preview. eBay report rows are retained as evidence.",
+      input: orderExportCommitInput,
+      output: orderExportCommitOut,
+      invalidates: ["purchase", "runOnly"],
+    }),
+    settlementNoticePreview: query({
+      exposure: "view",
+      readPolicy: "strong",
+      note: "Member preview of the deterministic fields in a retained settlement Email.",
+      description:
+        "Read the payment, refund or payout evidence printed on a retained notice.",
+      input: settlementNoticePreviewInput,
+      output: settlementNoticePreviewOut,
+    }),
     ingestRetailerCapture: mutation({
       exposure: "capability",
       description:
