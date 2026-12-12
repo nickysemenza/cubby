@@ -39,6 +39,7 @@ package struct EntityDetailView: View {
     @State private var fullRecordTarget: String?
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var widthClass
+        @Environment(\.dynamicTypeSize) private var toolbarTextSize
         @State private var showingConnections = false
     #endif
 
@@ -224,8 +225,8 @@ package struct EntityDetailView: View {
                 }
             }
             #if os(iOS)
-                // Full Record adds the section navigator. Share remains in More.
-                if !lensBelowToolbar || lens == .summary {
+                // Leave room for the section navigator and larger text. Share remains in More.
+                if !lensBelowToolbar || (lens == .summary && !toolbarTextSize.isAccessibilitySize) {
                     ToolbarItem {
                         ShareLink(item: appModel.webHandoff.url(.record(key: key, id: row.id))) {
                             Label("Share", systemImage: "square.and.arrow.up")
