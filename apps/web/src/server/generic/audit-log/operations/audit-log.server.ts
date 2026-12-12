@@ -9,7 +9,7 @@ import type { z } from "zod";
 
 import { auditLogContract } from "~/contracts/audit-log.contract";
 import type { Database } from "~/server/db";
-import { readActivitySince } from "~/server/domains/observability/repo/activity-digest";
+import { loadAuditDigestHooks } from "~/server/entity-kernel/plugins";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -58,8 +58,10 @@ export async function listAuditLog(
 }
 
 export const auditLogHandlers = implementOperationDomain(auditLogContract, {
-  since: (ctx, input) =>
-    readActivitySince(ctx.db, ctx.auth.userId, input.since),
+  since: async (ctx, input) => {
+    const { readActivitySince } = await loadAuditDigestHooks();
+    return readActivitySince(ctx.db, ctx.auth.userId, input.since);
+  },
   list: async (context, input) =>
     listAuditLog(context.db, input, (await context.currentParty())?.id ?? null),
 });

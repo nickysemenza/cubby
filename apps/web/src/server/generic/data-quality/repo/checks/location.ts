@@ -8,8 +8,8 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { location } from "~/server/db/retained-tables";
-import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
+import { displayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 

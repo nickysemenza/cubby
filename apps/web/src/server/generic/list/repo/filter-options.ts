@@ -35,7 +35,7 @@ import {
   location,
   product,
 } from "~/server/db/schema";
-import { loadLocationAncestors } from "~/server/domains/location/repo/tree";
+import { loadLocationTreeHooks } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import type { kernelScaffold as kernelScaffoldType } from "~/server/entity-kernel/scaffolds";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
@@ -181,6 +181,7 @@ const optionSpec = (
         },
       ],
       decorate: async (db, rows) => {
+        const { loadLocationAncestors } = await loadLocationTreeHooks();
         const ancestors = await loadLocationAncestors(
           db,
           rows.map((row) => row.internalId),

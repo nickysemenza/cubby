@@ -439,6 +439,13 @@ function loadEntityServerPlugin<E extends EntityKernelEntity>(
   return pending as Promise<EntityServerPlugin<E>>;
 }
 
+/** Lazily load one entity's list scaffold without loading sibling repositories. */
+export async function loadEntityScaffold<E extends EntityKernelEntity>(
+  entity: E,
+) {
+  return (await loadEntityServerPlugin(entity)).scaffold;
+}
+
 // SAFETY: `ENTITY_SERVER_PLUGIN_LOADERS` satisfies `PluginLoaderMap` whose keys are `EntityKernelEntity`.
 const PLUGIN_ENTITIES = Object.keys(
   ENTITY_SERVER_PLUGIN_LOADERS,
@@ -552,4 +559,100 @@ export async function loadImageReadHooks() {
   const { hydrateImageReadProjection } =
     await import("~/server/domains/image/repo/image-read-projection");
   return { hydrateImageReadProjection };
+}
+
+/** Lazy loader for generic server-core domain hooks (detail, removal, list, search, reporting, activity). */
+export async function loadExpenseAnalyticsHooks() {
+  const { expenseMonthlySummary } =
+    await import("~/server/domains/expense/repo/analytics");
+  return { expenseMonthlySummary };
+}
+
+export async function loadRemovalDomainHooks() {
+  const [
+    { mergePhotoRunImages },
+    { imageJoinColumnFor, reapUnreferencedImages },
+  ] = await Promise.all([
+    import("~/server/domains/run/repo/run-target-merge"),
+    import("~/server/domains/image/repo/image"),
+  ]);
+  return { mergePhotoRunImages, imageJoinColumnFor, reapUnreferencedImages };
+}
+
+export async function loadLocationTreeHooks() {
+  const { loadLocationAncestors } =
+    await import("~/server/domains/location/repo/tree");
+  return { loadLocationAncestors };
+}
+
+export async function loadSearchDomainHooks() {
+  const { loadSelectedDescriptions } =
+    await import("~/server/domains/image/repo/image-description-selection");
+  return { loadSelectedDescriptions };
+}
+
+export async function loadRunDetailHooks() {
+  const { readRunSteps } = await import("~/server/domains/run/repo/run-step");
+  return { readRunSteps };
+}
+
+export async function loadImageExecutionReceiptHooks() {
+  const [{ appendExecutionReceipt }, { latestImageExecutionReceipt }] =
+    await Promise.all([
+      import("~/server/domains/image-processing/repo/execution-receipt-write"),
+      import("~/server/domains/image-processing/repo/execution-receipts"),
+    ]);
+  return { appendExecutionReceipt, latestImageExecutionReceipt };
+}
+
+export async function loadAuditDigestHooks() {
+  const { readActivitySince } =
+    await import("~/server/domains/observability/repo/activity-digest");
+  return { readActivitySince };
+}
+
+export async function loadDerivedCatchUpDomainHooks() {
+  const {
+    MEAL_RECIPE_DECISION_TOTALS_COMPUTE,
+    enumerateStaleMealRecipeDecisionTotals,
+  } = await import("~/server/domains/meal/repo/decision-totals");
+  return {
+    MEAL_RECIPE_DECISION_TOTALS_COMPUTE,
+    enumerateStaleMealRecipeDecisionTotals,
+  };
+}
+
+export async function loadPhotoEmbeddingDomainHooks() {
+  const { fetchAnalysisRendition } =
+    await import("~/server/domains/image/repo/analysis-rendition");
+  return { fetchAnalysisRendition };
+}
+
+export async function loadEntityReportDomainHooks() {
+  const [
+    { getPreferredImageDescriptions },
+    { readImageById },
+    { readImageIdentification },
+    { getRecipeUsagesForIngredient },
+    { readLocationAiDescription },
+    { listRunTargetOutcomes },
+    { productSellerPurchasesSql },
+  ] = await Promise.all([
+    import("~/server/domains/image-processing/repo/image-processing"),
+    import("~/server/domains/image/repo/image"),
+    import("~/server/domains/image/repo/image-identification"),
+    import("~/server/domains/ingredient/repo/recipe-usages"),
+    import("~/server/domains/location/repo/ai-description"),
+    import("~/server/domains/run/repo/run-target"),
+    import("~/server/domains/product/repo/product-counterparties"),
+  ]);
+  return {
+    getPreferredImageDescriptions,
+    readImageById,
+    readImageIdentification,
+    getRecipeUsagesForIngredient,
+    readLocationAiDescription,
+    listRunTargetOutcomes,
+    productSellerPurchasesSql,
+  };
 }

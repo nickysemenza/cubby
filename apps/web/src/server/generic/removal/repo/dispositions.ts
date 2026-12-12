@@ -55,7 +55,7 @@ import { withTransactionOn } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { entityAttachment, photoRunImage } from "~/server/db/schema";
-import { mergePhotoRunImages } from "~/server/domains/run/repo/run-target-merge";
+import { loadRemovalDomainHooks } from "~/server/entity-kernel/plugins";
 import { countByTarget, impact } from "~/server/entity-kernel/repo/impact";
 import { createAppError, createBlockedError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
@@ -545,6 +545,7 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
       );
     // Fold exact task slots before repointing their subject.
     if (edge.table === photoRunImage) {
+      const { mergePhotoRunImages } = await loadRemovalDomainHooks();
       await mergePhotoRunImages(
         tx,
         parseEntityId("image", args.keepId),

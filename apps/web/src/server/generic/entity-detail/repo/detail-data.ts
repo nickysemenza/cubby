@@ -31,7 +31,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
-import { expenseMonthlySummary } from "~/server/domains/expense/repo/analytics";
+import { loadExpenseAnalyticsHooks } from "~/server/entity-kernel/plugins";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import { compiledConnectedRoutes } from "~/server/generic/entity-links/repo/connected-records";
@@ -125,6 +125,7 @@ export async function getMonthlyExpenseSpend(
     });
     // Category charts group the same scoped shares as the Ledger, including
     // inherited purposes and shared charges; direct override edges are incomplete.
+    const { expenseMonthlySummary } = await loadExpenseAnalyticsHooks();
     const period = await expenseMonthlySummary(db, filters);
     const cents = new Map(
       period.map((row) => [row.month, Math.round(row.net * 100)]),

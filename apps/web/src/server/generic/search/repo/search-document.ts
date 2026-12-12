@@ -51,7 +51,7 @@ import {
   requestedRows as searchRequestedRowsLocal,
 } from "~/server/db/helpers/requested";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { loadSelectedDescriptions } from "~/server/domains/image/repo/image-description-selection";
+import { loadSearchDomainHooks } from "~/server/entity-kernel/plugins";
 import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji";
@@ -512,6 +512,7 @@ async function loadDirectImageSearchText(
     FROM attached
     JOIN "Image" image ON image.id = attached."imageId" AND ${notDeleted("image")}
   `);
+  const { loadSelectedDescriptions } = await loadSearchDomainHooks();
   const selected = await loadSelectedDescriptions(db, [
     ...new Set(result.rows.map((row) => row.shortcode)),
   ]);

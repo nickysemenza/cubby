@@ -12,7 +12,7 @@ import { chunk } from "es-toolkit";
 import { analysisImageUrl } from "~/lib/image-url";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
-import { fetchAnalysisRendition } from "~/server/domains/image/repo/analysis-rendition";
+import { loadPhotoEmbeddingDomainHooks } from "~/server/entity-kernel/plugins";
 import {
   clearRetiredPhotoVectorTombstones,
   loadImagesForVisualLookup,
@@ -67,6 +67,7 @@ const productionPhotoEmbeddingSyncPort: PhotoEmbeddingSyncPort = {
   embedImages,
   fetchRendition: async (key) => {
     const sourceUrl = getR2PublicUrl(key);
+    const { fetchAnalysisRendition } = await loadPhotoEmbeddingDomainHooks();
     const bytes = await fetchAnalysisRendition({
       sourceUrl,
       renditionUrl: analysisImageUrl(sourceUrl, PHOTO_EMBED_MAX_EDGE),

@@ -13,6 +13,7 @@ import {
   type ImageId,
   type IngredientId,
   type LedgerPartyId,
+  type RunId,
   parseEntityId,
   parseShortcodeFor,
   recipeShortcode,
@@ -21,6 +22,7 @@ import {
   describeImageIdentificationCoverage,
   type ImageIdentificationResult,
 } from "@cubby/schemas/image-identification";
+import type { RunSummary } from "@cubby/schemas/run";
 import { runPurpose } from "@cubby/schemas/run-fields";
 import { and, asc, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -46,15 +48,7 @@ import {
   ingredient,
   product,
 } from "~/server/db/schema";
-import { getPreferredImageDescriptions } from "~/server/domains/image-processing/repo/image-processing";
-import { readImageById } from "~/server/domains/image/repo/image";
-import { readImageIdentification } from "~/server/domains/image/repo/image-identification";
-import { getRecipeUsagesForIngredient } from "~/server/domains/ingredient/repo/recipe-usages";
-import { readLocationAiDescription } from "~/server/domains/location/repo/ai-description";
-import {
-  type listRuns,
-  listRunTargetOutcomes,
-} from "~/server/domains/run/repo/run-target";
+import { loadEntityReportDomainHooks } from "~/server/entity-kernel/plugins";
 import {
   aiDescriptionItems,
   cookbookItems,
@@ -105,6 +99,7 @@ const reviewableLabels = async (
   saved: { source?: string | null } | null,
 ) => {
   const reviewable = new Set<string>();
+  const { getPreferredImageDescriptions } = await loadEntityReportDomainHooks();
   const analyses = await getPreferredImageDescriptions(
     db,
     labels.map((label) => label.imageId),
@@ -265,6 +260,7 @@ const recipeUsagesReport = async (
   db: Database,
   ingredient: { id: IngredientId; name: string; aliases: readonly string[] },
 ) => {
+  const { getRecipeUsagesForIngredient } = await loadEntityReportDomainHooks();
   const usages = (await getRecipeUsagesForIngredient(db, ingredient.id))
     .recipeUsages;
   if (usages.length === 0) return records([], "Not used in any recipes yet.");
@@ -397,7 +393,10 @@ export const imageIdentificationBlocks = (
 };
 
 export const imageAssociationsReport = async (db: Database, code: string) => {
-  const id = await resolveOrThrow(db, "image", code);
+  const [id, { readImageById, readImageIdentification }] = await Promise.all([
+    resolveOrThrow(db, "image", code),
+    loadEntityReportDomainHooks(),
+  ]);
   const [record, identification] = await Promise.all([
     readImageById(db, id),
     readImageIdentification(db, id),
@@ -416,11 +415,23 @@ export const locationAiDescriptionReport = async (
   db: Database,
   id: LocationId,
 ) => {
+  const { readLocationAiDescription } = await loadEntityReportDomainHooks();
   return records(
     aiDescriptionItems(await readLocationAiDescription(db, id)),
     "No photos analyzed yet.",
     reportSlotActions["location.ai-description"],
   );
+};
+
+export type RecordRunHistoryRow = Omit<
+  RunSummary,
+  "publicId" | "purpose" | "startedAt" | "endedAt"
+> & {
+  id: RunId;
+  publicId: string;
+  purpose: string;
+  startedAt: Date;
+  endedAt: Date | null;
 };
 
 /**
@@ -431,9 +442,10 @@ export const locationAiDescriptionReport = async (
 export const recordRunsReport = async (
   db: Database,
   subject: EntityRef,
-  runs: Awaited<ReturnType<typeof listRuns>>,
+  runs: readonly RecordRunHistoryRow[],
   wording: { fallbackTitle?: string; summaryLines?: number } = {},
 ) => {
+  const { listRunTargetOutcomes } = await loadEntityReportDomainHooks();
   const targets = await listRunTargetOutcomes(
     db,
     runs.map((item) => item.id),
