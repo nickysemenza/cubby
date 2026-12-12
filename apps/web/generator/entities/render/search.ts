@@ -18,6 +18,7 @@ import {
 } from "../declarations.ts";
 import { entityProjectionMaps } from "./capabilities.ts";
 import { sourceRefImports } from "./filters.ts";
+import { compileRelatedViews } from "./related-views.ts";
 import { resolvedPrimarySearch } from "./shared.ts";
 
 /**
@@ -352,7 +353,43 @@ export const renderSearchArtifacts = (
 
   const { sharedPoolConsts, perEntity } = internSearchArrays(rawSpecs);
 
+  const byKey = new Map(entities.map((entity) => [entity.key, entity]));
+  const relatedFilterEntries = new Map<string, string>();
+  for (const view of compileRelatedViews(entities)) {
+    if (!view.listFilter) continue;
+    const targetEntity = byKey.get(view.target);
+    const descriptor = targetEntity?.filterDescriptors.find(
+      (candidate) => candidate.columnId === view.listFilter,
+    );
+    if (!descriptor || descriptor.kind !== "idMulti") {
+      throw new EntityDeclarationError(
+        `Related view ${view.key} references non-idMulti filter ${view.target}.${view.listFilter}.`,
+      );
+    }
+    relatedFilterEntries.set(
+      `${view.target}:${view.listFilter}`,
+      descriptor.urlKey,
+    );
+  }
+  const relatedFilterUrlKeys = Object.fromEntries(
+    [...relatedFilterEntries.entries()].sort((a, b) =>
+      a[0].localeCompare(b[0]),
+    ),
+  );
+
   return [
+    {
+      relativePath:
+        "apps/web/src/entity/generated/entity-related-filter-keys.gen.ts",
+      source: tsModule({
+        consts: [
+          {
+            name: "relatedFilterUrlKeys",
+            value: relatedFilterUrlKeys,
+          },
+        ],
+      }),
+    },
     {
       relativePath: "apps/web/src/entity/generated/entity-search-pool.gen.ts",
       source: tsModule({

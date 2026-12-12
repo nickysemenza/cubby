@@ -452,7 +452,12 @@ describe("metadata SSR admission", () => {
       await browserRouter.options.hydrate?.(state);
       expect(entityMetadata(browser, "product")).toEqual(product.primary);
       for (const dependency of product.dependencies)
-        expect(entityMetadata(browser, dependency.entity)).toEqual(dependency);
+        expect(entityMetadata(browser, dependency.entity)).toEqual({
+          entity: dependency.entity,
+          descriptor: dependency.descriptor,
+          summary: dependency.summary,
+          fields: dependency.fields,
+        });
       expect(() => entityMetadata(unrelated, "product")).toThrow(
         "must be loaded before use",
       );

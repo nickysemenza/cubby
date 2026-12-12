@@ -13,6 +13,7 @@ import type {
   EntityMetadataByEntity,
 } from "~/entity/generated/entity-metadata-types.gen";
 import { loadBrowserEntityMetadata } from "~/entity/metadata-loader";
+import type { DependencyMetadataSlice } from "~/entity/model/metadata-types";
 
 const readEntityMetadata = createIsomorphicFn()
   .server(async (entity: Entity) => {
@@ -45,7 +46,10 @@ export function listGroupingMenuKey(
   return group?.supported ? group.key : key;
 }
 export type EntityMetadataFor<E extends Entity> = EntityMetadataByEntity[E];
-type MetadataBundle = Awaited<ReturnType<typeof readEntityMetadata>>;
+type MetadataBundle = {
+  primary: EntityMetadataSlice;
+  dependencies: readonly DependencyMetadataSlice[];
+};
 
 /** Metadata belongs to this document's QueryClient, just like its SSR data.
  * Complete bundles stay query data; the router transports only their admission
@@ -75,7 +79,7 @@ export async function ensureEntityMetadata(
 export function peekEntityMetadata(
   queryClient: QueryClient,
   entity: Entity,
-): EntityMetadataSlice | undefined {
+): EntityMetadataSlice | DependencyMetadataSlice | undefined {
   const bundle = queryClient.getQueryData(
     entityMetadataQueryOptions(entity).queryKey,
   );
@@ -103,7 +107,11 @@ export function entityMetadata(
   entity: Entity,
 ): EntityMetadataSlice {
   const metadata = peekEntityMetadata(queryClient, entity);
-  if (metadata) return metadata;
+  if (metadata) {
+    // SAFETY: primary routes admit full `EntityMetadataSlice`; dependency reads
+    // only touch `entity`, `descriptor`, `summary`, and `fields`.
+    return metadata as EntityMetadataSlice;
+  }
   throw new Error(`Metadata for ${entity} must be loaded before use`);
 }
 
