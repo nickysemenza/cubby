@@ -1,4 +1,4 @@
-import { renderSwiftEntityCatalog } from "./swift-catalog.ts";
+import { renderEntityManifest } from "./swift-catalog.ts";
 import { renderSchemaWrapperArtifacts } from "./schema-wrappers.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -179,17 +179,15 @@ describe("recursive field projections", () => {
   it("publishes canonical wrappers while declaration inputs remain raw", async () => {
     const entities = await loadEntityDeclarations();
     const wrappers = renderSchemaWrapperArtifacts(entities);
-    const nativeCatalog = renderSwiftEntityCatalog(entities).find((artifact) =>
-      artifact.relativePath.endsWith("/entity-manifest.json"),
-    );
+    const nativeCatalog = renderEntityManifest(entities, {});
     const nativeCategories = z
       .array(
         z.object({
           key: z.string(),
-          primarySearch: z.object({ key: z.string() }).nullable(),
+          primarySearch: z.object({ key: z.string() }).optional(),
         }),
       )
-      .parse(JSON.parse(nativeCatalog?.source ?? "null"))
+      .parse(JSON.parse(nativeCatalog.source))
       .filter(
         (entry) =>
           entry.key === "productCategory" || entry.key === "spendingCategory",

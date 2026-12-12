@@ -14,13 +14,15 @@ public enum NativeReadKind: String, Sendable, Hashable, Decodable {
     case unavailable, kernel, usdaFood
 }
 
-/// One entity's native capabilities, from `Generated/entity-kernel.json` (written by
-/// `apps/web/generator/http-api/entity-kernel.ts` from the entity declarations).
+/// One entity's native capabilities: the `kernel` member of its `Generated/entity-manifest.json`
+/// entry (written by `apps/web/generator/http-api/entity-kernel.ts` from the entity declarations),
+/// which leaves out a member at its default.
 struct EntityKernelCapabilities: Decodable, Sendable {
-    /// One flat filter name: its place in the list body and the JSON kind it travels as.
+    /// One flat filter name: its place in the list body (`path`, the name itself when absent) and
+    /// the JSON kind it travels as.
     struct Parameter: Decodable, Sendable {
         enum Kind: String, Decodable, Sendable { case string, number, integer, boolean, strings }
-        let path: [String]
+        let path: [String]?
         let type: Kind
         let values: [String]?
     }
@@ -33,28 +35,25 @@ struct EntityKernelCapabilities: Decodable, Sendable {
     /// The atomic bulk update's accepted keys, in declaration order.
     let bulkFields: [String]
     let parameters: [String: Parameter]
-}
 
-enum EntityKernelCatalog {
-    static let all: [EntityKey: EntityKernelCapabilities] = {
-        guard let url = Bundle.module.url(forResource: "entity-kernel", withExtension: "json") else {
-            fatalError("entity-kernel.json is missing from the CubbyKit bundle; run `pnpm generate`.")
-        }
-        do {
-            let decoded = try JSONDecoder().decode(
-                [String: EntityKernelCapabilities].self, from: Data(contentsOf: url))
-            return Dictionary(
-                uniqueKeysWithValues: decoded.compactMap { key, value in
-                    EntityKey(rawValue: key).map { ($0, value) }
-                })
-        } catch {
-            fatalError("entity-kernel.json does not decode: \(error)")
-        }
-    }()
+    private enum CodingKeys: String, CodingKey {
+        case actions, nativeActions, read, imageAttach, imageOrder, bulkFields, parameters
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        actions = try container.decode(Set<EntityAction>.self, forKey: .actions)
+        nativeActions = try container.decode(Set<EntityAction>.self, forKey: .nativeActions)
+        read = try container.decode(NativeReadKind.self, forKey: .read)
+        imageAttach = try container.decodeIfPresent(Bool.self, forKey: .imageAttach) ?? false
+        imageOrder = try container.decodeIfPresent(Bool.self, forKey: .imageOrder) ?? false
+        bulkFields = try container.decodeIfPresent([String].self, forKey: .bulkFields) ?? []
+        parameters = try container.decodeIfPresent([String: Parameter].self, forKey: .parameters) ?? [:]
+    }
 }
 
 extension EntityKey {
-    fileprivate var kernel: EntityKernelCapabilities? { EntityKernelCatalog.all[self] }
+    fileprivate var kernel: EntityKernelCapabilities? { EntityCatalog.kernels[self] }
 
     /// The kernel actions the HTTP API serves for this entity.
     public var httpActions: Set<EntityAction> { kernel?.actions ?? [] }
@@ -260,16 +259,20 @@ extension EntityDescriptor {
         var result: [String: JSONValue] = [:]
         for name in filters.names {
             guard let value = filters[name] else { continue }
-            guard let parameter = parameters[name], includeWindow || parameter.path.first != "window" else {
+            guard let parameter = parameters[name] else {
+                throw EntityFilterError.unknownParameter(key, name)
+            }
+            let path = parameter.path ?? [name]
+            guard includeWindow || path.first != "window" else {
                 throw EntityFilterError.unknownParameter(key, name)
             }
             let converted = try parameter.json(value, name: name)
-            switch parameter.path.count {
-            case 1: result[parameter.path[0]] = converted
+            switch path.count {
+            case 1: result[path[0]] = converted
             default:
-                var nested = result[parameter.path[0]]?.objectValue ?? [:]
-                nested[parameter.path[1]] = converted
-                result[parameter.path[0]] = .object(nested)
+                var nested = result[path[0]]?.objectValue ?? [:]
+                nested[path[1]] = converted
+                result[path[0]] = .object(nested)
             }
         }
         return result

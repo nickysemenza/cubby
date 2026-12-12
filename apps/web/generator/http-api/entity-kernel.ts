@@ -14,6 +14,10 @@ import type {
   EntityArtifacts,
 } from "../entities/declarations.ts";
 import type { KernelActions } from "../entities/render/index.ts";
+import {
+  type EntityKernelWire,
+  renderEntityManifest,
+} from "../entities/render/swift-catalog.ts";
 
 /**
  * How a native filter value travels in a kernel list body. `EntityFilterState`
@@ -277,8 +281,42 @@ const entityHandoffs = (entity: string): string[] =>
     ),
   );
 
+/** The capabilities as `EntityKernel.swift` decodes them, defaults left out. */
+const kernelWire = ({
+  actions,
+  nativeActions,
+  read,
+  imageAttach,
+  imageOrder,
+  bulkFields,
+  parameters,
+}: EntityKernelCapabilities): EntityKernelWire => ({
+  actions,
+  nativeActions,
+  read,
+  ...(imageAttach ? { imageAttach } : {}),
+  ...(imageOrder ? { imageOrder } : {}),
+  ...(bulkFields.length > 0 ? { bulkFields } : {}),
+  ...(Object.keys(parameters).length > 0
+    ? {
+        parameters: Object.fromEntries(
+          Object.entries(parameters).map(([name, { path, type, values }]) => [
+            name,
+            {
+              // A flat name travels under itself.
+              ...(path.length === 2 ? { path } : {}),
+              type,
+              ...(values === undefined ? {} : { values }),
+            },
+          ]),
+        ),
+      }
+    : {}),
+});
+
 /**
- * `entity-kernel.json` (read by CubbyKit's `EntityKernel.swift`) and the web
+ * `entity-manifest.json` with each entity's capabilities folded in (read by
+ * CubbyKit's `EntityCatalog` and `EntityKernel.swift`) and the web
  * inspector's native coverage table, from one capability table.
  */
 export const renderEntityKernelArtifacts = (
@@ -303,11 +341,15 @@ export const renderEntityKernelArtifacts = (
     ]),
   );
   return [
-    {
-      relativePath:
-        "apps/apple/CubbyKit/Sources/CubbyKit/Generated/entity-kernel.json",
-      source: `${JSON.stringify(capabilities, null, 2)}\n`,
-    },
+    renderEntityManifest(
+      entities,
+      Object.fromEntries(
+        Object.entries(capabilities).map(([entity, entry]) => [
+          entity,
+          kernelWire(entry),
+        ]),
+      ),
+    ),
     {
       relativePath: "apps/web/src/lib/generated/entity-native-coverage.gen.ts",
       source: tsModule({
