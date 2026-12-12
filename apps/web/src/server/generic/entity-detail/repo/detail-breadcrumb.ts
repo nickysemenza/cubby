@@ -4,6 +4,7 @@ import {
   type DetailBreadcrumb,
 } from "@cubby/schemas/entity-detail-summary";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import { entityMembership } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { z } from "zod";
 
@@ -12,7 +13,10 @@ import {
   readRecordField,
 } from "~/entity/entity-references";
 import type { Database } from "~/server/db";
-import { loadKernelScaffoldLookup } from "~/server/entity-kernel/scaffold-loader";
+import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
+import { loadEntityScaffold } from "~/server/entity-kernel/plugins";
+
+const kernel = entityMembership(ENTITY_KERNEL_ENTITIES);
 
 /**
  * The detail read's `breadcrumb`, projected from the declared
@@ -36,16 +40,19 @@ export async function detailBreadcrumb<TRecord extends object>(
     (candidate) => candidate.key === key,
   );
   if (field === undefined) return [];
-  const kernelScaffold = await loadKernelScaffoldLookup();
   if (field.reference === null) {
-    const load = kernelScaffold(entity)?.breadcrumb?.value;
+    if (!kernel.has(entity)) return [];
+    const load = (await loadEntityScaffold(entity)).breadcrumb?.value;
     return load && field.readKey !== null
       ? load(db, readRecordField(item, field.readKey, z.unknown()))
       : [];
   }
   const [target] = readDisplayReferenceField(item, field)?.items ?? [];
   if (target === undefined) return [];
-  const load = kernelScaffold(field.reference.entity)?.breadcrumb?.reference;
+  const owner = field.reference.entity;
+  const load = kernel.has(owner)
+    ? (await loadEntityScaffold(owner)).breadcrumb?.reference
+    : undefined;
   if (load) return load(db, target.id);
   return [
     {

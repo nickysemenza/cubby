@@ -1,4 +1,4 @@
-import { registerHooks } from "node:module";
+import { registerSeedWasm } from "../scenarios/seed-wasm";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { createPostgresPool } from "../db/postgres-pool";
 import { execFileSync, spawn } from "node:child_process";
@@ -789,20 +789,7 @@ async function seedNativeScenario(
   productId: string;
   purchaseId?: string;
 }> {
-  // Vite+ can send the generated recipebridge binaries through its CommonJS
-  // script loader. Keep native WebAssembly imports for the Node seed process.
-  const wasmRoot = new URL("../../../../packages/wasm/", import.meta.url).href;
-  const hooks = registerHooks({
-    load(url, context, nextLoad) {
-      if (url.startsWith(wasmRoot) && url.endsWith(".wasm"))
-        return {
-          format: "wasm",
-          shortCircuit: true,
-          source: readFileSync(new URL(url)),
-        };
-      return nextLoad(url, context);
-    },
-  });
+  const hooks = registerSeedWasm();
   const seedPool = createPostgresPool({ connectionString: databaseURL });
   try {
     const {
