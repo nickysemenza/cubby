@@ -9,11 +9,12 @@ precondition(result.lines.count == 1 && result.grandTotal == 11 && result.charge
 for bad in [
     good.replacingOccurrences(of: "11.00", with: "11.01"), good + "\n111-1234567-1234567",
     "https://www.amazon.com", good.replacingOccurrences(of: "Amazon.com", with: "Other"),
+    good.replacingOccurrences(of: "$10.00", with: "CAD $10.00"),
     good.replacingOccurrences(of: "1 x", with: "2 x"),
 ] {
     precondition((try? OrderDocument.parse(bad)) == nil)
 }
-print("Balanced order and five refusal cases passed")
+print("Balanced order and six refusal cases passed")
 
 let bounds = CGRect(x: 0, y: 0, width: 1400, height: 600)
 let view = NSTextView(frame: bounds)

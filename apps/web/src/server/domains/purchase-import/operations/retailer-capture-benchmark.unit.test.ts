@@ -168,8 +168,8 @@ function createInstrumentedDb(state: SyntheticFixtureState) {
           purchaseId: row.id,
           expenseCount: row.expenseCount,
           itemLines: 1,
-          linkedProductLines: 0,
-          identifiedLines: 0,
+          linkedProductLines: 1,
+          identifiedLines: 1,
           itemized: row.itemized,
           netSpendMinor: row.netSpendMinor,
         }));
@@ -690,7 +690,7 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
     const committed: string[] = [];
     const requestLineEnrichment = vi.fn(async () => {
       committed.push("enrichment");
-      return null;
+      return { requestedCovers: [], conflicts: [] };
     });
 
     const result = await ingestRetailerCapture(

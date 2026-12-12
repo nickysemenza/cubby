@@ -178,8 +178,23 @@ export async function productOperatorReport(
         { kind: "note", text: "This product is deleted.", tone: "muted" },
       ],
     };
-  const [[cover], images, duplicateQuestions, preBoundProposals] =
+  const [[catalog], [cover], images, duplicateQuestions, preBoundProposals] =
     await Promise.all([
+      operatorRows(
+        db,
+        z.object({
+          attempts: z.number(),
+          status: z.string(),
+          retry: z.string().nullable(),
+          source: z.string().nullable(),
+          recorded: z.string().nullable(),
+          candidate: z.string().nullable(),
+          reason: z.string().nullable(),
+        }),
+        sql`SELECT attempts,coalesce(outcome->>'status',${"pending"}) as status,
+      ${isoText(sql`"nextAttemptAt"`)} as retry, coalesce(outcome->>'sourceUrl',outcome#>>'{catalog,sourceUrl}') as source, outcome#>>'{recorded,gtin}' as recorded,
+      coalesce(outcome->>'gtin',outcome#>>'{catalog,gtin}') as candidate,coalesce(outcome->>'reason',outcome->>'error',outcome#>>'{waits,0,reason}') as reason FROM "ProductCatalogLookup" WHERE "productId"=${product.id}::uuid`,
+      ),
       operatorRows(
         db,
         coverRow,
@@ -221,6 +236,19 @@ export async function productOperatorReport(
   const integrity = attachedImageHealth(images);
   let health = integrity.health;
   const notes = [...integrity.notes];
+  const reviewCatalog =
+    catalog &&
+    [
+      "failed",
+      "ambiguous",
+      "conflict",
+      "possible_duplicate",
+      "review",
+    ].includes(catalog.status);
+  if (reviewCatalog) {
+    health = worseOperatorHealth(health, "warning");
+    notes.push("Check catalog identity");
+  }
   if (cover?.status === "failed") {
     health = worseOperatorHealth(health, "warning");
     notes.push("Cover lookup failed");
@@ -315,6 +343,40 @@ export async function productOperatorReport(
       ]
     : [];
 
+  if (catalog)
+    coverRows.push({
+      key: "catalog",
+      title: "Catalog identity",
+      entity: null,
+      id: null,
+      trailing: countLabel(catalog.attempts, "attempt"),
+      state: {
+        kind:
+          catalog.status === "review"
+            ? "skipped"
+            : reviewCatalog
+              ? "failed"
+              : catalog.retry
+                ? "running"
+                : catalog.status === "filled"
+                  ? "done"
+                  : "skipped",
+        label: catalog.status.replaceAll("_", " "),
+      },
+      lines: [
+        ...(catalog.recorded
+          ? [{ text: "Recorded GTIN " + catalog.recorded }]
+          : []),
+        ...(catalog.candidate
+          ? [{ text: "Catalog GTIN " + catalog.candidate }]
+          : []),
+        ...(catalog.reason
+          ? [{ text: catalog.reason.replaceAll("_", " ") }]
+          : []),
+        ...(catalog.retry ? [{ text: "Next attempt " + catalog.retry }] : []),
+      ],
+      externalLink: httpLink("Source", catalog.source),
+    });
   const commands: ReportCommand[] = images.length
     ? [
         {
@@ -393,7 +455,7 @@ export async function productOperatorReport(
           {
             kind: "records" as const,
             key: "operator:cover",
-            title: "Cover lookup",
+            title: "Catalog and covers",
             empty: "",
             rows: coverRows,
           },

@@ -208,6 +208,23 @@ export function tipEvidence(input: {
         "Every Expense on the Purchase must be a priced, landed, same-currency vendor line before its tip can be proven.",
     };
   const total = lines.reduce((sum, line) => sum + line.costMinor!, 0n);
+  const printed = receipts.filter(
+    (receipt) =>
+      receipt.printedGrandTotalMinor !== null || receipt.tipMinor !== null,
+  );
+  if (
+    printed.some(
+      (receipt) =>
+        receipt.currency !== "USD" ||
+        receipt.printedGrandTotalMinor !== revisedMinor ||
+        (receipt.tipMinor ?? 0n) !== delta,
+    )
+  )
+    return {
+      ok: false,
+      reason:
+        "A retained receipt disagrees with the posted amount or tip. Review the receipts.",
+    };
   const tips = lines.filter((line) => line.lineKind === "tip");
   if (tips.length) {
     const tipTotal = tips.reduce((sum, line) => sum + line.costMinor!, 0n);
@@ -232,22 +249,6 @@ export function tipEvidence(input: {
       ok: false,
       reason:
         "The Purchase's lines do not total the pending amount, so the increase cannot be attributed to a tip.",
-    };
-  const printed = receipts.filter(
-    (receipt) => receipt.printedGrandTotalMinor !== null,
-  );
-  if (
-    printed.some(
-      (receipt) =>
-        receipt.currency !== "USD" ||
-        receipt.printedGrandTotalMinor !== revisedMinor ||
-        (receipt.tipMinor ?? 0n) !== delta,
-    )
-  )
-    return {
-      ok: false,
-      reason:
-        "A retained receipt disagrees with the posted amount or tip. Review the receipts.",
     };
   const [proof] = printed.toSorted((a, b) => a.id.localeCompare(b.id));
   if (!proof)

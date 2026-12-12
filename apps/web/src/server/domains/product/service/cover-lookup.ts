@@ -38,6 +38,7 @@ import {
   isOrderLineCoverCode,
   upgradeShopifyThumbnailUrl,
 } from "~/server/domains/product/repo/order-line-cover";
+import { runCatalogPage } from "~/server/domains/product/service/catalog-identity";
 import { createUpcLookupService } from "~/server/domains/product/service/upc-lookup";
 
 const log = createLogger("product-cover-lookup");
@@ -199,10 +200,12 @@ export async function runProductCoverLookupPage(
 export async function runDirectProductCoverLookup(
   db: Database,
 ): Promise<ProductCoverLookupPage> {
-  return runProductCoverLookupPage(
+  const catalogFull = await runCatalogPage(db);
+  const page = await runProductCoverLookupPage(
     db,
     productCoverLookupPorts(db),
     productCoverLookupFence(db),
     { limit: PRODUCT_COVER_LOOKUP_PAGE_SIZE },
   );
+  return { ...page, more: page.more || catalogFull };
 }

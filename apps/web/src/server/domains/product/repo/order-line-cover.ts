@@ -107,6 +107,7 @@ export type OrderLineCoverBinding = {
   productId: ProductId;
   sourceKind: string;
   imageUrl: string | null;
+  productUrl?: string | null;
   /** The line's own catalog identifiers; distinct ones on one Product are a conflict. */
   identifiers: string[];
 };
@@ -149,11 +150,13 @@ export async function readOrderLineCoverBindings(
     productId: string;
     sourceKind: string;
     imageUrl: string | null;
+    productUrl?: string | null;
     identifiers: string[] | null;
   }>(sql`
     SELECT line."sourceOrderId" AS "observationId", line."lineKey",
       expense.id AS "expenseId", expense."productId", observation."sourceKind",
       line.extraction->'candidate'->'lines'->line."lineIndex"->>'imageUrl' AS "imageUrl",
+      line.extraction->'candidate'->'lines'->line."lineIndex"->>'productUrl' AS "productUrl",
       array_remove(ARRAY[
         nullif(line.extraction->'candidate'->'lines'->line."lineIndex"->>'sku', ''),
         nullif(line.extraction->'candidate'->'lines'->line."lineIndex"->>'itemNumber', '')
@@ -174,6 +177,7 @@ export async function readOrderLineCoverBindings(
     productId: parseEntityId("product", row.productId),
     sourceKind: row.sourceKind,
     imageUrl: row.imageUrl,
+    productUrl: row.productUrl,
     identifiers: row.identifiers ?? [],
   }));
 }

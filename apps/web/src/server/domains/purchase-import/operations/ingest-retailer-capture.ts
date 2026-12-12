@@ -29,7 +29,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation, vendorAccount } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
-import { requestOrderLineEnrichmentSafely } from "~/server/domains/purchase-import/repo/order-line-enrichment";
+import { requestOrderLineEnrichment } from "~/server/domains/purchase-import/repo/order-line-enrichment";
 import {
   appendOrderEvidence,
   orderEventKey,
@@ -214,7 +214,7 @@ export async function ingestRetailerCapture(
       decisions: CaptureDecisionInput[],
     ) => Promise<unknown>;
     wakeAfterCommit?: (tx: Database) => Promise<void>;
-    requestLineEnrichment?: typeof requestOrderLineEnrichmentSafely;
+    requestLineEnrichment?: typeof requestOrderLineEnrichment;
   },
 ): Promise<IngestRetailerCaptureOut> {
   // Set-based ref resolution: at most one SELECT per distinct entity kind
@@ -617,15 +617,17 @@ export async function ingestRetailerCapture(
     // capture. A first capture gets the same request when it settles.
     const boundObservationIds = observations.flatMap((observation, index) =>
       observation.purchaseId &&
-      prepared[index]!.raw.lines.some((line) => line.imageUrl)
+      prepared[index]!.raw.lines.some(
+        (line) =>
+          line.imageUrl || line.productUrl || line.sku || line.itemNumber,
+      )
         ? [observation.id]
         : [],
     );
     if (boundObservationIds.length)
-      await (deps?.requestLineEnrichment ?? requestOrderLineEnrichmentSafely)(
-        tx,
-        { observationIds: boundObservationIds },
-      );
+      await (deps?.requestLineEnrichment ?? requestOrderLineEnrichment)(tx, {
+        observationIds: boundObservationIds,
+      });
 
     return {
       ingestedCount,

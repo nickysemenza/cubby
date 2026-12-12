@@ -156,6 +156,7 @@ import {
   resolveProductCategory,
   loadCategorySummaries,
 } from "~/server/domains/product-category/repo/product-category";
+import { requestCatalogLookup } from "~/server/domains/product/repo/catalog-requests";
 import {
   currentProductConversionCoverageCondition,
   markProductConversionCoverageInputStale,
@@ -1693,6 +1694,12 @@ export async function createProvenProduct(
       newProduct.brandId,
     );
   if (hasIdentitySignal) {
+    if (actor.agentId !== "catalog:shopify")
+      await requestCatalogLookup(
+        databaseForTransaction(tx),
+        newProduct.id,
+        "created",
+      );
     await reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
       newProduct.id,
     ]);
@@ -2173,6 +2180,12 @@ export async function updateProduct<TOutput>(
           currentExternalIdRows.some(
             ({ kind, source, externalId }) =>
               !beforeIds.has(`${kind}\0${source}\0${externalId}`),
+          );
+        if (changes && actor.agentId !== "catalog:shopify")
+          await requestCatalogLookup(
+            databaseForTransaction(tx),
+            updated.id,
+            "identity:" + crypto.randomUUID(),
           );
         if (addedExternalId || changedIdentityFields)
           await reconsiderRetainedImportProductsForProductsAfterCommit(

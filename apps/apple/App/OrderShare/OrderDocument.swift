@@ -22,6 +22,12 @@ enum OrderDocument {
 
     static func parse(_ text: String) throws -> SharedOrder.Order {
         let bad = SharedOrder.Failure.invalid
+        let upper = text.uppercased()
+        guard
+            !upper.contains(/[€£¥₹₩₽]/),
+            !upper.contains(/\b(CAD|AUD|NZD|MXN|HKD|SGD|EUR|GBP|INR|JPY|CNY|BRL|TWD)\b/),
+            !upper.contains(/\b(C|CA|AU|A|NZ|HK|MX|S|NT|R)\s*\$/)
+        else { throw bad }
         let rows = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
         guard rows.contains(where: { $0.lowercased().contains("amazon.com") }) else { throw bad }
         let numbers = text.matches(of: /\b[0-9]{3}-[0-9]{7}-[0-9]{7}\b/)

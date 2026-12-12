@@ -156,7 +156,11 @@ describe("member Pi risk", () => {
         leased,
       );
     expect(
-      read("entity_read.get", { entity: "task", id: "TSK-2ABC" }),
+      read("entity_read.get", {
+        entity: "task",
+        id: "TSK-2ABC",
+        fields: ["name"],
+      }),
     ).toMatchObject({
       risk: "auto",
       reason: "read",
@@ -170,6 +174,13 @@ describe("member Pi risk", () => {
     expect(read("purchase_import_read.mail_read").reason).toBe(
       "untrusted_read",
     );
+    for (const name of [
+      "search_read.global",
+      "search_read.documents",
+      "unknown_read.new_query",
+      "entity_read.get",
+    ])
+      expect(read(name).reason).toBe("untrusted_read");
     expect(read("shop_read.order_payload").reason).toBe("untrusted_read");
     expect(read("nutrition_read.nutrition", {}, true).reason).toBe(
       "untrusted_read",

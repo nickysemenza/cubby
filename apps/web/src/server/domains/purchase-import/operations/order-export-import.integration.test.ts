@@ -248,6 +248,8 @@ describe("retailer file import preview and commit", () => {
       includeItems: true,
     });
     expect(receipt).toMatchObject({
+      converged: false,
+      totals: { settled: 1, unresolved: 1 },
       items: [
         {
           purchaseId: initial?.purchaseId,

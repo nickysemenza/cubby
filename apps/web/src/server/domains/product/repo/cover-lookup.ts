@@ -224,10 +224,8 @@ const wakeCoverLookupAfterCommit = (db: Database) =>
  * Record order-line cover requests in the caller's transaction (the one that
  * wrote the line binding), then wake the Pass after commit; the scheduled Pass
  * repairs a lost wake. Only a Product with no item cover is asked for. An
- * existing request is replaced only when it ended without an image or failed
- * and names other evidence: a pending request keeps its turn, the same
- * evidence is never asked for twice, and a published cover or a gallery edit
- * stays the member's decision.
+ * new binding supersedes a pending request by rotating its request id, so
+ * a stale worker cannot publish. Replays and gallery edits stay untouched.
  */
 export async function requestOrderLineCoverLookups(
   db: Database,
@@ -260,7 +258,8 @@ export async function requestOrderLineCoverLookups(
         target: productCoverLookup.productId,
         set: request,
         setWhere: sql`${productCoverLookup.lookupCode} IS DISTINCT FROM excluded."lookupCode"
-          AND (${inArray(productCoverLookup.status, ["no_image", "failed"])}
+          AND ${productCoverLookup.galleryFingerprint} = excluded."galleryFingerprint"
+          AND (${inArray(productCoverLookup.status, ["pending", "no_image", "failed"])}
             OR (${productCoverLookup.status} = ${"cancelled"}
               AND ${productCoverLookup.lastError} IS DISTINCT FROM ${GALLERY_CHANGED_MESSAGE}))`,
       })

@@ -68,14 +68,13 @@ const text = (value: unknown) =>
 
 /** Whether a read returns text from outside the household. */
 function untrustedRead(facts: MemberPiCallFacts): boolean {
-  if (facts.openWorld || listed(MCP_PI_POLICY.untrusted, facts.name))
-    return true;
-  const [tool] = facts.name.split(".");
-  if (tool !== "entity_read" && tool !== "entity_graph_read") return false;
-  const entity = text(facts.args.entity);
+  if (facts.openWorld || facts.name !== MCP_PI_POLICY.directRead) return true;
+  const { entity, fields } = facts.args;
   return (
-    entity !== undefined &&
-    (MCP_PI_POLICY.untrustedEntities as readonly string[]).includes(entity)
+    typeof entity !== "string" ||
+    !Array.isArray(fields) ||
+    !fields.every((field): field is string => typeof field === "string") ||
+    !reversibleEditFields(entity, fields)
   );
 }
 

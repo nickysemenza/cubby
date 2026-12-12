@@ -92,7 +92,7 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       key: "product-cover-lookup",
       label: "Product cover lookup",
       description:
-        "Fetches automatic catalog covers requested by Product creates, retrying failures a bounded number of times; repairs lost save-time wakes.",
+        "Retries due Product covers and catalog checks after new evidence, including requests that missed their initial wake.",
       cadence: "twice_daily",
       carrier: "pass",
       schedule: SCHEDULE_LABELS.twiceDaily,

@@ -115,7 +115,13 @@ export function QualityComparison({
                 ),
                 cell: (row: Row) => {
                   const state = row.checks[key];
-                  if (!state || state === "not_applicable")
+                  if (!state)
+                    return (
+                      <span className="text-muted-foreground">
+                        Not assessed
+                      </span>
+                    );
+                  if (state === "not_applicable")
                     return (
                       <span
                         className="text-muted-foreground"

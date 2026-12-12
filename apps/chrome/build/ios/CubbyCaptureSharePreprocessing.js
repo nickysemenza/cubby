@@ -7,6 +7,11 @@ var ExtensionPreprocessingJS = {
       cubbyRetailerIntake: (function extractAmazonOrder(extractorVersion        )                   {
   const clean = (value                           ) =>
     (value ?? "").replace(/\s+/gu, " ").trim();
+  // The intake only accepts USD. An explicit currency overrides the site domain.
+  const foreign = (text        ) =>
+    /[€£¥₹₩₽]|\b(?:CAD|AUD|NZD|MXN|HKD|SGD|EUR|GBP|INR|JPY|CNY|BRL|TWD)\b|\b(?:C|CA|AU|A|NZ|HK|MX|S|NT|R)\s*\$/iu.test(
+      text,
+    );
   const money = (text        )                => {
     const match = /(-)?\s*\$\s*(-)?([\d,]+\.\d{2})/u.exec(text);
     if (!match?.[3]) return null;
@@ -37,35 +42,57 @@ var ExtensionPreprocessingJS = {
     return `${match[3]}-${String(month).padStart(2, "0")}-${match[2].padStart(2, "0")}`;
   };
 
+  const productImage = (image        ) => {
+    // Keep only a first-party product image path. Signed query values,
+    // credentials and fragments never enter the capture or its fingerprint.
+    const photo = URL.canParse(image) ? new URL(image) : null;
+    return photo &&
+      !photo.username &&
+      !photo.password &&
+      [
+        "https://m.media-amazon.com",
+        "https://images-na.ssl-images-amazon.com",
+      ].includes(photo.origin) &&
+      photo.pathname.startsWith("/images/I/")
+      ? photo.origin + photo.pathname
+      : null;
+  };
+  const orderPage = (page     ) => {
+    return !(
+      page.origin !== "https://www.amazon.com" ||
+      page.username ||
+      page.password ||
+      ![
+        "/gp/your-account/order-details",
+        "/your-orders/order-details",
+        "/gp/css/summary/edit.html",
+      ].includes(page.pathname.replace(/\/$/u, ""))
+    );
+  };
   const page = new URL(location.href);
-  if (
-    page.origin !== "https://www.amazon.com" ||
-    page.username ||
-    page.password ||
-    ![
-      "/gp/your-account/order-details",
-      "/your-orders/order-details",
-      "/gp/css/summary/edit.html",
-    ].includes(page.pathname.replace(/\/$/u, ""))
-  )
-    return { ok: false, reason: "not_an_order_page" };
+  if (!orderPage(page)) return { ok: false, reason: "not_an_order_page" };
   const root = document.body;
   if (!root) return { ok: false, reason: "no_document" };
   const text = clean(root.textContent);
 
-  const idFromUrl = page.searchParams.get("orderID") ?? "";
-  const idFromPage =
-    /Order\s*#\s*(\d{3}-\d{7}-\d{7})/u.exec(text)?.[1] ??
-    /Order\s+number\s*(\d{3}-\d{7}-\d{7})/iu.exec(text)?.[1] ??
-    "";
-  const orderId = /^\d{3}-\d{7}-\d{7}$/u.test(idFromPage)
-    ? idFromPage
-    : idFromUrl;
-  if (!/^\d{3}-\d{7}-\d{7}$/u.test(orderId))
-    return { ok: false, reason: "order_number_not_found" };
-  if (idFromUrl && idFromPage && idFromUrl !== idFromPage)
-    return { ok: false, reason: "order_number_conflict" };
+  const readOrderNumber = ()                                         => {
+    const idFromUrl = page.searchParams.get("orderID") ?? "";
+    const idFromPage =
+      /Order\s*#\s*(\d{3}-\d{7}-\d{7})/u.exec(text)?.[1] ??
+      /Order\s+number\s*(\d{3}-\d{7}-\d{7})/iu.exec(text)?.[1] ??
+      "";
+    const orderId = /^\d{3}-\d{7}-\d{7}$/u.test(idFromPage)
+      ? idFromPage
+      : idFromUrl;
+    if (!/^\d{3}-\d{7}-\d{7}$/u.test(orderId))
+      return { ok: false, reason: "order_number_not_found" };
+    if (idFromUrl && idFromPage && idFromUrl !== idFromPage)
+      return { ok: false, reason: "order_number_conflict" };
 
+    return orderId;
+  };
+  const orderId = readOrderNumber();
+  if (typeof orderId !== "string") return orderId;
   const placed =
     /(?:Ordered on|Order placed)\s+([A-Za-z]+\s+\d{1,2},\s+\d{4})/u.exec(text);
   const orderedAt = placed?.[1] ? isoDay(placed[1]) : null;
@@ -123,22 +150,11 @@ var ExtensionPreprocessingJS = {
         '[data-component="unitPrice"] .a-offscreen, .a-price .a-offscreen, .a-color-price, [data-component="unitPrice"]',
       )?.textContent,
     );
+    if (foreign(priceText))
+      return { ok: false, reason: "unsupported_currency" };
     const unit = money(priceText);
     const image = item.querySelector                  ("img")?.src ?? "";
-    // Keep only a first-party product image path. Signed query values,
-    // credentials and fragments never enter the capture or its fingerprint.
-    const photo = URL.canParse(image) ? new URL(image) : null;
-    const imageUrl =
-      photo &&
-      !photo.username &&
-      !photo.password &&
-      [
-        "https://m.media-amazon.com",
-        "https://images-na.ssl-images-amazon.com",
-      ].includes(photo.origin) &&
-      photo.pathname.startsWith("/images/I/")
-        ? photo.origin + photo.pathname
-        : null;
+    const imageUrl = productImage(image);
     const seller = clean(
       item.querySelector(
         '[data-component="orderedMerchant"] a, [data-component="orderedMerchant"] span:last-child',
@@ -165,6 +181,7 @@ var ExtensionPreprocessingJS = {
   const charges                    = [];
   for (const row of rows) {
     const rowText = clean(row.textContent);
+    if (foreign(rowText)) return { ok: false, reason: "unsupported_currency" };
     const amount = money(rowText);
     if (amount === null) continue;
     const label = clean(
@@ -180,6 +197,8 @@ var ExtensionPreprocessingJS = {
     else charges.push({ kind: "fee", label, amount });
   }
 
+  if (lines.length > 200 || charges.length > 20)
+    return { ok: false, reason: "order_too_large" };
   // Only the order details path and its order number; no tracking parameters.
   const pageUrl = new URL(page.origin + page.pathname);
   pageUrl.searchParams.set("orderID", orderId);
@@ -192,8 +211,8 @@ var ExtensionPreprocessingJS = {
       orderedAt,
       currency: "USD",
       grandTotal,
-      lines: lines.slice(0, 200),
-      charges: charges.slice(0, 20),
+      lines,
+      charges,
       extractorVersion,
     },
   };

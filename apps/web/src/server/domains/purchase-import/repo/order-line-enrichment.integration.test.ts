@@ -6,7 +6,7 @@ import {
   type ProductId,
 } from "@cubby/schemas/identifiers";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -22,17 +22,20 @@ import {
   entityExternalId,
   expense,
   ledgerParty,
+  productCatalogLookup,
   productCoverLookup,
   purchase,
   qualitySnapshot,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { updateExpense } from "~/server/domains/expense/repo/crud";
 import {
   createImageStorageService,
   productionImageStoragePorts,
 } from "~/server/domains/image/repo/image-storage";
 import { ORDER_LINE_BINDING_CHANGED_MESSAGE } from "~/server/domains/product/repo/cover-lookup";
 import {
+  runCatalogPage,
   fillProductIdentityFromCatalog,
   type CatalogVariant,
 } from "~/server/domains/product/service/catalog-identity";
@@ -45,10 +48,7 @@ import { startImportRunFixture } from "~/server/domains/purchase-import/service/
 import { commitOrderEvidence } from "~/server/domains/purchase-money/repo/order-purchase-settlement";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 
-import {
-  requestOrderLineEnrichment,
-  requestOrderLineEnrichmentSafely,
-} from "./order-line-enrichment";
+import { requestOrderLineEnrichment } from "./order-line-enrichment";
 
 const ONE_PIXEL_PNG = Uint8Array.from(
   atob(
@@ -254,6 +254,17 @@ describe("order-line enrichment", () => {
     // Capture alone writes no request: nothing binds a line to an Expense yet.
     expect(await coverRequest(mug.id)).toBeUndefined();
 
+    await q()
+      .insert(productCoverLookup)
+      .values({
+        productId: mug.id,
+        gtin: "00012345678905",
+        lookupCode: "012345678905",
+        galleryFingerprint: sql`md5('##')`,
+        status: "pending",
+        attempts: 0,
+        nextAttemptAt: new Date(),
+      });
     const [settled] = await settle("SYN-ENR-1");
     expect(settled?.status).toBe("settled");
     const held = await observation("SYN-ENR-1");
@@ -385,49 +396,41 @@ describe("order-line enrichment", () => {
     await settle("SYN-ENR-5");
     const held = await observation("SYN-ENR-5");
     const [line] = await q()
-      .select({ id: expense.id, productId: expense.productId })
+      .select({ code: expense.shortcode, productId: expense.productId })
       .from(expense)
       .where(
         and(eq(expense.purchaseId, held.purchaseId!), notDeleted(expense)),
       );
     expect(await coverRequest(tarp.id)).toBeUndefined();
 
-    // The late link the member makes; the relink path then asks again.
-    await q()
-      .update(expense)
-      .set({ productId: parseEntityId("product", tarp.id) })
-      .where(eq(expense.id, line!.id));
-    const outcome = await requestOrderLineEnrichment(ctx.db, {
-      productIds: [parseEntityId("product", tarp.id)],
-    });
-    expect(outcome.requestedCovers).toEqual([tarp.id]);
+    await updateExpense(
+      ctx.db,
+      parseShortcodeFor("expense", line!.code),
+      { productId: parseShortcodeFor("product", tarp.shortcode) },
+      ctx.actor,
+    );
     expect(await coverRequest(tarp.id)).toMatchObject({
       status: "pending",
       sourceUrl: IMAGE("tarp"),
     });
   });
 
-  it("rolls back only the request savepoint when enrichment fails inside a money transaction", async () => {
-    const kept = await repositoryTransactionDatabase(ctx.db, async (tx) => {
-      const party = await insertWithShortcode(tx, "ledgerParty", {
-        name: "Synthetic kept member",
-        kind: "member",
-      });
-      // An invalid observation id fails the request read; the caller's
-      // transaction must still commit its own work.
-      expect(
-        await requestOrderLineEnrichmentSafely(tx, {
+  it("rolls back a binding transaction if its durable request fails", async () => {
+    const name = "Synthetic rollback member";
+    await expect(
+      repositoryTransactionDatabase(ctx.db, async (tx) => {
+        await insertWithShortcode(tx, "ledgerParty", { name, kind: "member" });
+        await requestOrderLineEnrichment(tx, {
           observationIds: ["not-a-uuid"],
-        }),
-      ).toBeNull();
-      return party;
-    });
+        });
+      }),
+    ).rejects.toThrow(/uuid|query/i);
     expect(
       await q()
         .select({ id: ledgerParty.id })
         .from(ledgerParty)
-        .where(eq(ledgerParty.id, kept.id)),
-    ).toHaveLength(1);
+        .where(eq(ledgerParty.name, name)),
+    ).toHaveLength(0);
   });
 
   it("refuses another member's account at ingest and never infers a sole account at settlement", async () => {
@@ -549,6 +552,18 @@ describe("order-line enrichment", () => {
       ]),
     ]);
     await settle("SYN-CAT-1");
+    const offline = {
+      lookupVariants: async () => {
+        throw new Error("Synthetic timeout");
+      },
+    };
+    await runCatalogPage(ctx.db, offline);
+    const pending = await q().select().from(productCatalogLookup);
+    expect(pending).toHaveLength(3);
+    for (const row of pending) {
+      expect(row.outcome).toMatchObject({ status: "awaiting_quality" });
+      expect(row.nextAttemptAt).not.toBeNull();
+    }
     for (const item of [stove, twin, hazy])
       await q()
         .insert(qualitySnapshot)
@@ -559,6 +574,17 @@ describe("order-line enrichment", () => {
           checks: { product_external_id: "gap" },
         });
 
+    const due = () =>
+      q()
+        .update(productCatalogLookup)
+        .set({ nextAttemptAt: new Date(0) });
+    await due();
+    await runCatalogPage(ctx.db, offline);
+    for (const row of await q().select().from(productCatalogLookup)) {
+      expect(row.outcome).toMatchObject({ status: "failed" });
+      expect(row.nextAttemptAt).not.toBeNull();
+    }
+    await due();
     const gtin = "012345678905";
     const asked: string[][] = [];
     const variants: CatalogVariant[] = [
@@ -594,16 +620,18 @@ describe("order-line enrichment", () => {
     const ids = [stove, twin, hazy].map((item) =>
       parseEntityId("product", item.id),
     ) as ProductId[];
-    const outcomes = await fillProductIdentityFromCatalog(ctx.db, ids, {
-      ports,
-    });
+    await runCatalogPage(ctx.db, ports);
+    await runCatalogPage(ctx.db, ports);
+    const outcomes = await q().select().from(productCatalogLookup);
     // One batched, deduplicated call for every candidate's inputs.
     expect(asked).toHaveLength(1);
     expect(asked[0]!.toSorted()).toEqual(
       [PAGE("hazy"), PAGE("stove"), PAGE("twin")].toSorted(),
     );
     // One variant matched by two Products fills neither, whatever the order.
-    const byProduct = new Map(outcomes.map((row) => [row.productId, row]));
+    const byProduct = new Map(
+      outcomes.map((row) => [row.productId, row.outcome]),
+    );
     const pair = [ids[0]!, ids[1]!].toSorted();
     for (const id of pair)
       expect(byProduct.get(id)).toEqual({
@@ -660,6 +688,32 @@ describe("order-line enrichment", () => {
     expect(repeat).toEqual([
       { productId: ids[0], status: "unchanged", reason: "gtin_present" },
     ]);
+    await q()
+      .update(qualitySnapshot)
+      .set({
+        checks: { product_external_id: "pass", product_nutrition: "gap" },
+      })
+      .where(eq(qualitySnapshot.entityId, stove.id));
+    expect(
+      await fillProductIdentityFromCatalog(ctx.db, [ids[0]!], {
+        ports: {
+          ...ports,
+          foodIds: async (codes) => {
+            expect(codes).toEqual(["00012345678905"]);
+            return [123];
+          },
+        },
+      }),
+    ).toMatchObject([
+      { status: "review", provider: "usda_branded", reason: "USDA FDC 123" },
+    ]);
+    await q()
+      .update(qualitySnapshot)
+      .set({ checks: { product_external_id: "pass", product_brand: "gap" } })
+      .where(eq(qualitySnapshot.entityId, stove.id));
+    expect(
+      await fillProductIdentityFromCatalog(ctx.db, [ids[0]!], { ports }),
+    ).toMatchObject([{ status: "no_match", provider: "upc_catalog" }]);
     const outage = await fillProductIdentityFromCatalog(ctx.db, [ids[2]!], {
       ports: {
         lookupVariants: async () => {

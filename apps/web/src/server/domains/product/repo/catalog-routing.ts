@@ -29,7 +29,7 @@
  */
 import type { ExternalIdKind } from "@cubby/schemas/external-id";
 
-export type CatalogProvider =
+type CatalogProvider =
   | "recorded_order_line"
   | "shopify_catalog"
   | "usda_branded"
@@ -52,10 +52,7 @@ export type CatalogRoute = {
   identifiers: string[];
 };
 
-export type CatalogWaitReason =
-  | "no_unpaid_provider"
-  | "issuer_only"
-  | "no_identifier";
+type CatalogWaitReason = "no_unpaid_provider" | "issuer_only" | "no_identifier";
 
 export type CatalogWait = {
   kind: ExternalIdKind | null;

@@ -208,6 +208,11 @@ describe("tipEvidence", () => {
   });
 
   it.each([
+    [
+      "a zero-tip receipt contradicts itemized tips",
+      [line({}), line({ code: "EXP-TIP1", lineKind: "tip", costMinor: 800n })],
+      [{ ...receipt, tipMinor: 0n, printedGrandTotalMinor: 4000n }],
+    ],
     ["no receipt", [line({})], []],
     ["receipt tip off by a cent", [line({})], [{ ...receipt, tipMinor: 799n }]],
     [

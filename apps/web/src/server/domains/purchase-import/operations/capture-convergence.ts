@@ -374,7 +374,8 @@ export async function readCaptureConvergenceReceipt(
       cancelledZeroNetCount++;
     } else {
       settledCount++;
-      if (!classified.itemized) unresolvedExternalKeys.push(classified.key);
+      if (!classified.itemized || classified.item.openGapCount > 0)
+        unresolvedExternalKeys.push(classified.key);
     }
     if (input.includeItems) items.push(classified.item);
   }

@@ -61,6 +61,7 @@ import {
   syncChangedEffectivePrices,
 } from "~/server/domains/product/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pricing";
+import { requestOrderLineEnrichment } from "~/server/domains/purchase-import/repo/order-line-enrichment";
 import {
   canonicalOrderId,
   purchaseOwnerFor,
@@ -813,6 +814,16 @@ export const updateExpense = defineMutationWriter({
             ),
           ),
         );
+      if (
+        resultingProductId &&
+        afterSource?.purchaseId &&
+        (resultingProductId !== state.qualityBefore?.productId ||
+          afterSource.purchaseId !== state.qualityBefore?.purchaseId)
+      ) {
+        await requestOrderLineEnrichment(databaseForTransaction(tx), {
+          productIds: [resultingProductId],
+        });
+      }
       const receipt = { entityId: state.id };
       // A Product or category change can put a Product where its spending
       // category forbids one; a folded superseded charge can reclassify the

@@ -588,10 +588,8 @@ export const MCP_ACTION_OVERRIDES = {
  *   fields (`MEMBER_PI_REVERSIBLE_FIELDS`); otherwise it is `approve`.
  * - `never`: raw database access, credentials and provider gates, upload
  *   plumbing, and mail-history switches stay with the member.
- * - `untrusted`: reads that return text from outside the household (mail
- *   bodies, web pages, document OCR, live retailer payloads, agent
- *   transcripts). A Pi never reads them directly; the extractor does.
- *   Every open-world read is untrusted as well.
+ * - Direct reads are limited to member-authored fields. Search, imported
+ *   records and newly introduced queries must pass through extraction.
  */
 export const MCP_PI_POLICY = {
   kernel: {
@@ -618,20 +616,7 @@ export const MCP_PI_POLICY = {
     "purchase_import.crawl_mail_history",
     "purchase_import.advance_mail_backfill",
   ],
-  untrusted: [
-    "purchase_import_read.mail_read",
-    "purchase_import_read.mail_triage_preview",
-    "purchase_import_read.mail_match_preview",
-    "image_read.read_document_text",
-    "search_read.documents",
-    "run_read.transcript",
-    "run_read.logs",
-    "shop_read",
-    "product_enrichment_read.fetch_page_markdown",
-    "nutrition_read.scrape_url",
-  ],
-  /** Entity kinds whose kernel reads carry untrusted text. */
-  untrustedEntities: ["email", "sourceTransactionRecord", "shopOrder"],
+  directRead: "entity_read.get",
 } as const satisfies {
   kernel: Readonly<
     Record<
@@ -649,8 +634,7 @@ export const MCP_PI_POLICY = {
     >
   >;
   never: readonly string[];
-  untrusted: readonly string[];
-  untrustedEntities: readonly string[];
+  directRead: string;
 };
 
 export const MCP_TOOLS = defineMcpTools({

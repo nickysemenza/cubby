@@ -15,11 +15,12 @@
  * for the caller's retry rather than guessed around.
  */
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import { normalizeGtin } from "@cubby/schemas/external-id";
+import { displayGtin, normalizeGtin } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/shared";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
+import { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 import {
   fillCatalogGtin,
@@ -28,14 +29,24 @@ import {
   type CatalogIdentityCandidate,
 } from "~/server/domains/product/repo/catalog-identity";
 import {
+  claimCatalogLookups,
+  finishCatalogLookup,
+} from "~/server/domains/product/repo/catalog-requests";
+import {
   routeCatalogProviders,
   SHOPIFY_CATALOG_BATCH,
   type CatalogWait,
 } from "~/server/domains/product/repo/catalog-routing";
 import {
+  getCachedUpcRows,
+  isFreshUpcRow,
+  isUpcHit,
+} from "~/server/domains/product/repo/upc-lookup-cache";
+import {
   catalogInputIdentifier,
   lookupShopifyVariants,
 } from "~/server/domains/shop/service/catalog";
+import { requestUsdaRelease } from "~/server/domains/usda-release/service/client";
 
 /** The catalog's answer for one batch of exact inputs. */
 export type CatalogVariant = {
@@ -46,6 +57,7 @@ export type CatalogVariant = {
 };
 
 export interface CatalogIdentityPorts {
+  foodIds?: (gtins: string[]) => Promise<(number | null)[]>;
   lookupVariants(identifiers: string[]): Promise<CatalogVariant[]>;
 }
 
@@ -55,6 +67,12 @@ const shopifyCatalogPorts: CatalogIdentityPorts = {
 };
 
 export type CatalogIdentityOutcome =
+  | {
+      productId: ProductId;
+      status: "review" | "no_match" | "ambiguous";
+      provider: "usda_branded" | "upc_catalog";
+      reason: string;
+    }
   | {
       productId: ProductId;
       status: "filled";
@@ -140,6 +158,88 @@ async function lookupBatches(
   return variants;
 }
 
+// Barcodes already satisfy the identifier check. Surface exact supporting
+// facts for member review without replacing a chosen food or brand.
+async function barcodeEvidence(
+  db: Database,
+  candidates: CatalogIdentityCandidate[],
+  ports: CatalogIdentityPorts,
+): Promise<CatalogIdentityOutcome[]> {
+  const selected = candidates.flatMap(({ productId, facts, identityGap }) => {
+    if (identityGap) return [];
+    const route = routeCatalogProviders(facts).routes.find(
+      (row) =>
+        row.provider === "usda_branded" || row.provider === "upc_catalog",
+    );
+    if (!route) return [];
+    return [
+      {
+        productId,
+        food: route.provider === "usda_branded",
+        codes: route.identifiers,
+      },
+    ];
+  });
+  const codes = (food: boolean) => [
+    ...new Set(
+      selected.filter((row) => row.food === food).flatMap((row) => row.codes),
+    ),
+  ];
+  const foods = codes(true);
+  const cache = await getCachedUpcRows(db, [
+    ...new Set(codes(false).flatMap((code) => [code, displayGtin(code)])),
+  ]);
+  const now = new Date();
+  const hits = cache.filter((row) => isUpcHit(row) && isFreshUpcRow(row, now));
+  let ids: (number | null)[] = [];
+  let unavailable: string | undefined;
+  if (foods.length)
+    try {
+      ids = ports.foodIds
+        ? await ports.foodIds(foods)
+        : (
+            await new USDAClient(requestUsdaRelease()).findFoodsBatch(
+              foods.map((gtin_upc) => ({ kind: "upc", gtin_upc })),
+            )
+          ).map((row) => row?.fdc_id ?? null);
+    } catch (error) {
+      unavailable = scrubErrorMessage(
+        "USDA lookup unavailable: " + getErrorMessage(error),
+      );
+    }
+  return selected.map(({ productId, food, codes }) => {
+    if (food && unavailable)
+      return { productId, status: "failed", error: unavailable };
+    const matches = [
+      ...new Set(
+        food
+          ? codes.flatMap((code) => {
+              const id = ids[foods.indexOf(code)];
+              return id ? ["USDA FDC " + id] : [];
+            })
+          : hits.flatMap((hit) =>
+              codes.includes(normalizeGtin(hit.upc) ?? "")
+                ? ["UPC " + hit.name]
+                : [],
+            ),
+      ),
+    ];
+    return {
+      productId,
+      provider: food ? "usda_branded" : "upc_catalog",
+      status:
+        matches.length > 1
+          ? "ambiguous"
+          : matches.length
+            ? "review"
+            : "no_match",
+      reason:
+        matches.join(" · ") ||
+        (food ? "No USDA barcode match" : "No fresh UPC cache match"),
+    };
+  });
+}
+
 /**
  * Try to fill each Product's identity from the catalog. Lookups for every
  * candidate are deduplicated and batched; each fill is its own fenced write.
@@ -149,19 +249,24 @@ async function lookupBatches(
 export async function fillProductIdentityFromCatalog(
   db: Database,
   productIds: readonly ProductId[],
-  options: { ports?: CatalogIdentityPorts; actor?: ActorContext } = {},
+  options: {
+    ports?: CatalogIdentityPorts;
+    actor?: ActorContext;
+    requestIds?: ReadonlyMap<ProductId, string>;
+  } = {},
 ): Promise<CatalogIdentityOutcome[]> {
   const ports = options.ports ?? shopifyCatalogPorts;
   const actor = options.actor ?? catalogActor();
   const candidates = await loadCatalogIdentityCandidates(db, [
     ...new Set(productIds),
   ]);
-  const outcomes: CatalogIdentityOutcome[] = [];
+  const outcomes = await barcodeEvidence(db, candidates, ports);
   const catalogCandidates: Array<{
     candidate: CatalogIdentityCandidate;
     inputs: Map<string, string>;
   }> = [];
   for (const candidate of candidates) {
+    if (!candidate.identityGap) continue;
     const { routes, waits } = routeCatalogProviders(candidate.facts);
     if (routes[0]?.provider === "recorded_order_line") {
       outcomes.push({
@@ -245,7 +350,13 @@ export async function fillProductIdentityFromCatalog(
     }
     const written = await fillCatalogGtin(
       db,
-      { productId, gtin, sourceUrl },
+      {
+        productId,
+        gtin,
+        sourceUrl,
+        requestId: options.requestIds?.get(productId),
+        expected: candidates.find((row) => row.productId === productId)!.facts,
+      },
       actor,
     );
     if (written.status === "filled")
@@ -266,4 +377,34 @@ export async function fillProductIdentityFromCatalog(
       outcomes.push({ productId, status: "unchanged", reason: written.reason });
   }
   return outcomes;
+}
+
+/** Only newly requested products are eligible. A scheduled cover pass also
+ * drains these requests if the after-commit wake was lost. */
+export async function runCatalogPage(
+  db: Database,
+  ports?: CatalogIdentityPorts,
+) {
+  const limit = 10;
+  const claims = await claimCatalogLookups(db, limit);
+  if (!claims.length) return false;
+  const outcomes = await fillProductIdentityFromCatalog(
+    db,
+    claims.filter((row) => row.published).map((row) => row.productId),
+    {
+      ports,
+      requestIds: new Map(claims.map((row) => [row.productId, row.requestId])),
+    },
+  );
+  for (const claim of claims) {
+    const outcome = outcomes.find((row) => row.productId === claim.productId);
+    await finishCatalogLookup(
+      db,
+      claim,
+      outcome ?? {
+        status: claim.published ? "not_eligible" : "awaiting_quality",
+      },
+    );
+  }
+  return claims.length === limit;
 }

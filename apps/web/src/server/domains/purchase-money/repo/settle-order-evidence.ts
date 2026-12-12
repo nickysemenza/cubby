@@ -3,7 +3,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { Database } from "~/server/db";
 import { withMoneyLock } from "~/server/db/money-lock";
 import type { sourceOrderObservation } from "~/server/db/schema";
-import { requestOrderLineEnrichmentSafely } from "~/server/domains/purchase-import/repo/order-line-enrichment";
+import { requestOrderLineEnrichment } from "~/server/domains/purchase-import/repo/order-line-enrichment";
 import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
 import {
   reconcilePurchaseOrder,
@@ -172,7 +172,7 @@ export async function settleOrderEvidence(
         { actor: options?.actor },
       );
       if (ENRICHABLE_RESULTS.has(reconciled.kind))
-        await requestOrderLineEnrichmentSafely(tx, {
+        await requestOrderLineEnrichment(tx, {
           observationIds: [order.id],
         });
       return reconciled;

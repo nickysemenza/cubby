@@ -83,6 +83,7 @@ import {
   RETAINED_MAIL_PROVIDERS,
   retainedMailJoin,
 } from "~/server/domains/mail/repo/retained-mail";
+import { requestOrderLineEnrichment } from "~/server/domains/purchase-import/repo/order-line-enrichment";
 import { lineProductResolver } from "~/server/domains/purchase-import/repo/writer";
 import {
   importedLineMatchesExpense,
@@ -3289,6 +3290,9 @@ export async function commitAcceptedSourceOrderReconciliation(
       throw new Error(
         "Accepted Product association must preserve money, item ownership and settlement",
       );
+    await requestOrderLineEnrichment(database, {
+      observationIds: [state.fact.id],
+    });
     await convergePhysicalCopyLinksForPurchases(
       database,
       [state.target.id],

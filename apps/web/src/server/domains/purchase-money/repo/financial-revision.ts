@@ -138,6 +138,14 @@ const purchaseLines = (db: Database, purchaseId: PurchaseId) =>
     .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)))
     .orderBy(asc(expense.id));
 
+// Undo can retire a generated Expense. Protect every persisted field, including
+// member edits that leave the price and line kind unchanged.
+function revisionLines(lines: Awaited<ReturnType<typeof purchaseLines>>) {
+  return JSON.stringify(lines, (_key, value: unknown) =>
+    typeof value === "bigint" ? value.toString() : value,
+  );
+}
+
 /**
  * The state an applied revision leaves behind and its Undo restores. Timestamps
  * and versions bumped by unrelated readers stay out; money, status, links and
@@ -184,14 +192,7 @@ async function dependencyDigest(
       purchaseId: row.purchaseId,
       amountMinor: String(row.amountMinor),
     })),
-    lines: lines.map((line) => ({
-      id: line.id,
-      cost: line.cost === null ? null : String(line.cost),
-      lineKind: line.lineKind,
-      economicRole: line.economicRole,
-      sourceCurrency: line.sourceCurrency,
-      future: line.future,
-    })),
+    lines: revisionLines(lines),
     occurrence: occurrence && {
       currentObservationId: occurrence.currentObservationId,
       reviewState: occurrence.reviewState,
@@ -388,11 +389,7 @@ async function planRevision(db: Database, input: FinancialAmountRevisionInput) {
         vendorId: target.vendor.id,
         spendingProfile: target.vendor.spendingProfile,
       },
-      lines: lines.map((line) => ({
-        id: line.id,
-        cost: line.cost === null ? null : String(line.cost),
-        lineKind: line.lineKind,
-      })),
+      lines: revisionLines(lines),
       receipts: receipts.map((receipt) => ({
         id: receipt.id,
         checksum: receipt.checksum,

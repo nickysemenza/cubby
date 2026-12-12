@@ -292,6 +292,40 @@ describe("pending→posted tip revision", () => {
     ).resolves.toMatchObject({ replayed: true });
   });
 
+  it("preserves a renamed receipt tip when Undo would retire it", async () => {
+    const { code, read } = await fixture({
+      pending: 40,
+      posted: 48,
+      lines: [{ cost: 40, lineKind: "principal" }],
+      receipt: { total: 48, tip: 8 },
+    });
+    const preview = await previewFinancialAmountRevision(ctx.db, {
+      transactionId: code,
+    });
+    const revised = await commitFinancialAmountRevision(
+      ctx.db,
+      preview,
+      ctx.actor,
+    );
+    const tip = (await read()).lines.find((row) => row.lineKind === "tip")!;
+    await updateExpense(
+      ctx.db,
+      parseShortcodeFor("expense", tip.shortcode),
+      { name: "Reviewed gratuity" },
+      ctx.actor,
+    );
+    await expect(
+      undoFinancialAmountRevision(
+        ctx.db,
+        { transactionId: code, revision: revised.revision },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/changed after the revision/);
+    expect(
+      (await read()).lines.find((row) => row.lineKind === "tip")?.shortcode,
+    ).toBe(tip.shortcode);
+  });
+
   it("adds the receipt's tip line and retires it on Undo", async () => {
     const { code, read } = await fixture({
       pending: 40,

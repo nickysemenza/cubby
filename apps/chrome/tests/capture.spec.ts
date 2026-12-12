@@ -16,6 +16,7 @@ import {
   type Worker,
 } from "@playwright/test";
 
+import { extractAmazonOrder } from "../src/extract-amazon.ts";
 import { RETAILERS } from "../src/retailers.ts";
 import { startMockCubby, type MockCubby } from "./mock-cubby.ts";
 
@@ -397,4 +398,25 @@ test("the Safari preprocessing script yields a valid iOS intake payload", async 
   });
   expect(submission.success).toBe(true);
   expect(submission.data?.order.extractorVersion).toMatch(/^amazon-ios-/u);
+});
+
+test("refuses foreign prices and totals before USD capture", async ({
+  page,
+}) => {
+  const html = await readFile(
+    join(fixtures, "amazon-order-details.html"),
+    "utf8",
+  );
+  await page.route("https://www.amazon.com/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: html }),
+  );
+  await page.route("https://m.media-amazon.com/**", (route) => route.abort());
+  await page.goto(ORDER_URL);
+  for (const price of ["$9.99", "$26.47"]) {
+    await page.setContent(html.replace(price, "CAD " + price));
+    expect(await page.evaluate(extractAmazonOrder, "test")).toEqual({
+      ok: false,
+      reason: "unsupported_currency",
+    });
+  }
 });
