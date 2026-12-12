@@ -86,6 +86,7 @@ import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
 } from "~/server/domains/needs-you/repo/needs-you";
+import { provenReceiptProducts } from "~/server/domains/product/repo/proven-identity";
 import {
   planLineMatch,
   restatesRecordedLines,
@@ -2749,6 +2750,32 @@ async function insertItemizedOrderExpenses(
     lineChoices,
     actor,
   } = input;
+  // Resolve only newly booked receipt lines. Replays never replace a member
+  // assignment or add a derived Product id to the source fingerprint.
+  const receiptProducts =
+    booking.observation.sourceKind === "vendor_export" &&
+    booking.observation.extraction.candidate?.orderId &&
+    booking.observation.sourceExternalKey ===
+      `amazon:${booking.observation.extraction.candidate.orderId}` &&
+    !booking.refund &&
+    !booking.cancelled
+      ? await provenReceiptProducts(
+          tx,
+          booking.lines.filter(
+            (line) =>
+              line.lineKind === "principal" &&
+              line.amountMinor !== null &&
+              line.amountMinor >= 0n &&
+              !line.productId &&
+              !line.binding?.createProduct &&
+              !line.sku &&
+              !line.itemNumber &&
+              !lineChoices?.has(
+                line.binding?.stableLineId ?? String(line.lineIndex),
+              ),
+          ),
+        )
+      : null;
   const createdEntries: CreatedOrderExpenseEntry[] = [];
   const createdPairs: Array<{
     row: typeof expense.$inferSelect;
@@ -2769,6 +2796,8 @@ async function insertItemizedOrderExpenses(
           rawProductId = null;
         } else if (line.productId) {
           rawProductId = await resolveCanonicalEntityId(tx, line.productId);
+        } else if (!choice) {
+          rawProductId = receiptProducts?.get(line.lineIndex) ?? null;
         }
       }
       const productId = rawProductId
@@ -2846,8 +2875,17 @@ async function insertItemizedOrderExpenses(
             date: row.date,
             lineKind: row.lineKind,
             lineBasis: row.lineBasis,
+            productId: row.productId,
           },
-          ["purchaseId", "name", "cost", "date", "lineKind", "lineBasis"],
+          [
+            "purchaseId",
+            "name",
+            "cost",
+            "date",
+            "lineKind",
+            "lineBasis",
+            "productId",
+          ],
         ),
       }),
     );

@@ -5,10 +5,15 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  expense,
+  entityExternalId,
+  externalSource,
+  productCoverLookup,
   purchase,
   financialTransaction,
   financialTransactionAllocation,
@@ -169,6 +174,76 @@ describe("settleCapturedReceipt", () => {
       postedDate: values.date,
       merchant: "Synthetic Outfitters",
     } as never);
+
+  it("binds only a unique verified variant on new expenses and queues its receipt photo once", async () => {
+    const s = await setup();
+    const q = repositoryQueries(ctx.db);
+    const owner = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic lamp",
+      brandId: s.vendorId,
+    });
+    const rival = await insertFieldsFixture(ctx.db, "product", {
+      name: "Other lamp",
+      brandId: s.vendorId,
+    });
+    await q
+      .insert(externalSource)
+      .values({ slug: "amazon", label: "Synthetic source" })
+      .onConflictDoNothing();
+    await q.insert(entityExternalId).values([
+      {
+        entityId: owner.id,
+        entityKind: "product",
+        kind: "asin",
+        externalId: "B000000001",
+        source: "amazon",
+        isPrimary: true,
+      },
+      {
+        entityId: owner.id,
+        entityKind: "product",
+        kind: "asin",
+        externalId: "B000000002",
+        source: "amazon",
+        isPrimary: false,
+      },
+      {
+        entityId: rival.id,
+        entityKind: "product",
+        kind: "retailer_sku",
+        externalId: "B000000002",
+        source: "amazon",
+        isPrimary: true,
+      },
+    ]);
+    const raw = order(s, {
+      orderId: "111-0000000-0000001",
+      source: { externalKey: "amazon:111-0000000-0000001" },
+      payments: [],
+      lines: [1, 2, 3].map((i) => ({
+        title: "Synthetic lamp",
+        amount: i === 1 ? 30 : 10,
+        quantity: 1,
+        productUrl: "https://www.amazon.com/dp/B00000000" + i,
+        imageUrl: "https://m.media-amazon.com/images/I/example" + i + ".jpg",
+      })),
+    });
+    const result = await capture(s, raw);
+    expect(result.purchaseId).toBeTruthy();
+    expect((await capture(s, raw)).purchaseId).toBe(result.purchaseId);
+    const rows = await q
+      .select({ id: expense.productId, cost: expense.cost })
+      .from(expense)
+      .where(eq(expense.purchaseId, result.purchaseId!));
+    expect(rows).toHaveLength(3);
+    expect(rows.filter((r) => r.id)).toEqual([{ id: owner.id, cost: 3000n }]);
+    expect(
+      await q
+        .select({ source: productCoverLookup.sourceUrl })
+        .from(productCoverLookup)
+        .where(eq(productCoverLookup.productId, owner.id)),
+    ).toEqual([{ source: "https://m.media-amazon.com/images/I/example1.jpg" }]);
+  });
 
   it("settles a normal card order through settleOrderEvidence", async () => {
     const s = await setup();
