@@ -60,8 +60,8 @@ struct EntityCardRenderingTests {
         #expect(EntityTableColumnWidth(notes) == EntityTableColumnWidth(bucket: "xl"))
     }
 
-    /// A table title cell is a 2-line figure (title over shortcode and subline) however long its
-    /// title and subtitle run, and the cell frame holds the row at 38 points.
+    /// Long titles truncate to the same two lines. The cell supplies a minimum height
+    /// and preserves the natural height of taller content.
     @Test func tableTitleCellIsATwoLineFigure() throws {
         func height(_ view: some View) throws -> Int {
             let renderer = ImageRenderer(
@@ -76,10 +76,12 @@ struct EntityCardRenderingTests {
             title: "Extra-Long Household Inventory Record Name for Layout Review",
             subtitle: "Pantry shelf · extended descriptive caption", imageURL: nil,
             symbol: "shippingbox", emoji: nil, shortcode: "INV-9Q2W", domain: .pantry)
-        #expect(try height(long) == height(short))
-        #expect(
-            try height(long.entityTableCell())
-                == Int(EntityTableLayout.cellContentHeight * 2))
+        let naturalHeight = try height(long)
+        let minimumHeight = Int(EntityTableLayout.cellContentHeight * 2)
+        #expect(try height(short) == naturalHeight)
+        #expect(try height(long.entityTableCell()) == max(naturalHeight, minimumHeight))
+        #expect(try height(Color.clear.frame(height: 1).entityTableCell()) == minimumHeight)
+        #expect(try height(Color.clear.frame(height: 60).entityTableCell()) == 120)
     }
 
     @Test func rendersDensityAppearanceAndAccessibilityEvidence() throws {
