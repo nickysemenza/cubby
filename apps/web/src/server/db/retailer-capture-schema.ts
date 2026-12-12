@@ -7,14 +7,17 @@ import type {
 import {
   retailerIntakeKey,
   type RetailerIntakeKey,
+  type HistorySummary,
 } from "@cubby/schemas/retailer-intake";
 import { getTableName, sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   check,
+  boolean,
   foreignKey,
   index,
   integer,
+  jsonb,
   pgTable,
   text,
   timestamp,
@@ -92,4 +95,44 @@ export const retailerCaptureGrant = pgTable(
       sql`${table.tokenHash} ~ '^[a-f0-9]{64}$'`,
     ),
   ],
+);
+
+// List cards are discovery evidence only. A receipt may arrive before or
+// after this row. Re-pairing preserves the original account via its grant.
+export const retailerOrderSummary = pgTable(
+  "RetailerOrderSummary",
+  {
+    externalKey: text("externalKey").primaryKey(),
+    grantId: uuid("grantId")
+      .notNull()
+      .references(() => retailerCaptureGrant.id, { onDelete: "cascade" }),
+    summary: jsonb("summary").$type<HistorySummary>().notNull(),
+    needsReceipt: boolean("needsReceipt").notNull().default(true),
+    observedAt: timestamp("observedAt", { mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [index("RetailerOrderSummary_grantId_idx").on(table.grantId)],
+);
+
+// Keep receipt evidence even when the ledger refuses a movement. The order
+// lock serializes updates and a later receipt may omit an earlier return.
+export const retailerTenderEvidence = pgTable(
+  "RetailerTenderEvidence",
+  {
+    externalKey: text("externalKey").notNull(),
+    grantId: uuid("grantId")
+      .notNull()
+      .references(() => retailerCaptureGrant.id),
+    giftHold: text("giftHold"),
+    refunds: jsonb("refunds").notNull().$type<
+      {
+        reference: string;
+        amount: number;
+        creditedAt: string;
+        hold: string | null;
+      }[]
+    >(),
+  },
+  (t) => [uniqueIndex("RetailerTenderEvidence_order").on(t.externalKey)],
 );

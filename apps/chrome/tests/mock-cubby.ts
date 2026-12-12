@@ -1,8 +1,10 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 
 import {
+  historySubmission,
   retailerIntakeExternalKey,
   retailerIntakeSubmission,
+  type HistorySummary,
   type RetailerIntakeOrder,
 } from "@cubby/schemas/retailer-intake";
 
@@ -12,12 +14,19 @@ import {
  * error codes as `apps/web/src/server/domains/retailer-capture`; it keeps
  * captures in memory and writes nothing anywhere.
  */
+type HistorySubmission = { version: 1; orders: HistorySummary[] };
+
 export type MockCubby = {
   origin: string;
   token: string;
   connectionCode: string;
   /** Every accepted capture request, in order. */
   requests: RetailerIntakeOrder[];
+  histories: HistorySubmission[];
+  respondToHistory?: (input: HistorySubmission) => {
+    missing: string[];
+    held: string[];
+  };
   /** Raw bodies, to prove nothing beyond the contract was sent. */
   rawBodies: string[];
   /** Distinct orders recorded (what convergence would see). */
@@ -41,6 +50,7 @@ export async function startMockCubby(): Promise<MockCubby> {
   const token = `cct_${"T".repeat(43)}`;
   const state = {
     requests: [] as RetailerIntakeOrder[],
+    histories: [] as HistorySubmission[],
     rawBodies: [] as string[],
     orders: new Map<string, RetailerIntakeOrder>(),
     revokedBy: null as MockCubby["revokedBy"],
@@ -93,6 +103,18 @@ export async function startMockCubby(): Promise<MockCubby> {
           captureCount: state.orders.size,
         });
       }
+      if (path === "/api/capture/history" && request.method === "POST") {
+        if (state.revokedBy) return send(401, { error: "grant_revoked" });
+        const parsed = historySubmission.safeParse(
+          JSON.parse(await readBody(request)),
+        );
+        if (!parsed.success) return send(422, { error: "invalid_payload" });
+        state.histories.push(parsed.data);
+        return send(
+          200,
+          mock.respondToHistory?.(parsed.data) ?? { missing: [], held: [] },
+        );
+      }
       if (path === "/api/capture/retailer" && request.method === "POST") {
         if (state.revokedBy)
           return send(401, {
@@ -126,12 +148,15 @@ export async function startMockCubby(): Promise<MockCubby> {
   if (!address || typeof address === "string") throw new Error("no port");
   const origin = `http://127.0.0.1:${address.port}`;
   const encodedOrigin = Buffer.from(origin).toString("base64url");
-  return {
+  const mock: MockCubby = {
     origin,
     token,
     connectionCode: `cubbycap1.${encodedOrigin}.${token}`,
     get requests() {
       return state.requests;
+    },
+    get histories() {
+      return state.histories;
     },
     get rawBodies() {
       return state.rawBodies;
@@ -151,4 +176,5 @@ export async function startMockCubby(): Promise<MockCubby> {
         server.close(() => resolve());
       }),
   };
+  return mock;
 }

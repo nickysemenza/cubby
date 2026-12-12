@@ -1,6 +1,6 @@
 import type { RetailerKey } from "./retailers.ts";
 
-/** Everything the extension keeps, in `chrome.storage.local` only. */
+/** The member connection is kept in `chrome.storage.local`. */
 export type Connection = {
   origin: string;
   token: string;
@@ -46,7 +46,12 @@ export async function readState(): Promise<ExtensionState> {
 export async function writeConnection(connection: Connection | null) {
   const current = await readState();
   if (current.connection?.token !== connection?.token) {
-    await chrome.storage.local.remove(["captures", "approvals", "connection"]);
+    await chrome.storage.local.remove([
+      "captures",
+      "approvals",
+      "connection",
+      "captureAttempts",
+    ]);
   }
   if (connection) await chrome.storage.local.set({ connection });
 }
@@ -55,10 +60,92 @@ export async function writeApprovals(approvals: ExtensionState["approvals"]) {
   await chrome.storage.local.set({ approvals });
 }
 
-export async function appendCapture(record: CaptureRecord) {
-  const { captures } = await readState();
-  await chrome.storage.local.set({
-    captures: [record, ...captures].slice(0, MAX_CAPTURES),
+// Capture jobs in different tabs share the same local lists.
+let localWrites = Promise.resolve();
+function writeInOrder<T>(write: () => Promise<T>) {
+  const next = localWrites.then(write);
+  localWrites = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
+}
+
+export function appendCapture(record: CaptureRecord) {
+  return writeInOrder(async () => {
+    const { captures } = await readState();
+    await chrome.storage.local.set({
+      captures: [record, ...captures].slice(0, MAX_CAPTURES),
+    });
+  });
+}
+
+type Attempt = { firstAt: number; lastAt: number; count: number };
+const ATTEMPT_WINDOW = 24 * 60 * 60_000;
+const ATTEMPT_COOLDOWN = 60_000;
+const MAX_ATTEMPTS = 3;
+const MAX_RECENT_FAILED_ORDERS = 500;
+
+/** Reserve before automatically opening a receipt. A successful capture clears
+ * the reservation, including a successful dedupe or a server replay. */
+export function updateCaptureAttempts(
+  connection: Connection,
+  orderId: string,
+  reserve: boolean,
+) {
+  return writeInOrder(async () => {
+    const stored = await chrome.storage.local.get([
+      "connection",
+      "captureAttempts",
+    ]);
+    const latest = stored["connection"] as Connection | undefined;
+    if (
+      latest?.token !== connection.token ||
+      latest.origin !== connection.origin ||
+      latest.refusedAt
+    )
+      return false;
+
+    const now = Date.now();
+    const attempts =
+      (stored["captureAttempts"] as Record<string, Attempt> | undefined) ?? {};
+    const prior = attempts[orderId];
+    if (!reserve) {
+      if (prior) {
+        delete attempts[orderId];
+        await chrome.storage.local.set({ captureAttempts: attempts });
+      }
+      return true;
+    }
+    const current =
+      prior && now - prior.firstAt < ATTEMPT_WINDOW ? prior : null;
+    if (
+      current &&
+      (current.count >= MAX_ATTEMPTS || now - current.lastAt < ATTEMPT_COOLDOWN)
+    )
+      return false;
+
+    const recent = Object.entries(attempts)
+      .filter(
+        ([id, attempt]) =>
+          id !== orderId && now - attempt.firstAt < ATTEMPT_WINDOW,
+      )
+      .sort(([, left], [, right]) => right.lastAt - left.lastAt)
+      .slice(0, MAX_RECENT_FAILED_ORDERS - 1);
+    await chrome.storage.local.set({
+      captureAttempts: Object.fromEntries([
+        ...recent,
+        [
+          orderId,
+          {
+            firstAt: current?.firstAt ?? now,
+            lastAt: now,
+            count: (current?.count ?? 0) + 1,
+          },
+        ],
+      ]),
+    });
+    return true;
   });
 }
 

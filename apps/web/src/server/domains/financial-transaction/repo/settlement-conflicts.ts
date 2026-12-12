@@ -227,10 +227,16 @@ export const purchasePayingAccountIdsSql = (
         SELECT line.account_id,
           bool_and(line.account_id IS NOT NULL) OVER (PARTITION BY line.claim_id) AS complete
         FROM (
-          SELECT pay_evidence."sourceClaimId" AS claim_id,
+          SELECT coalesce(pay_evidence."sourceClaimId",pay_evidence."orderObservationId") AS claim_id,
             ${evidenceAccountSql(sql.raw("pay_evidence"), purchase, member ?? purchaseMemberSql(purchase))} AS account_id
-          FROM "PurchasePaymentEvidence" pay_evidence
-          WHERE pay_evidence."purchaseId" = ${purchase}.id
+          FROM (
+            SELECT direct.* FROM "PurchasePaymentEvidence" direct
+            WHERE direct."purchaseId" = ${purchase}.id
+            UNION ALL
+            SELECT captured.* FROM "SourceOrderObservation" observed
+            JOIN "PurchasePaymentEvidence" captured ON captured."orderObservationId" = observed.id
+            WHERE observed."purchaseId" = ${purchase}.id AND captured."purchaseId" IS NULL
+          ) pay_evidence
         ) line
       ) resolved
       WHERE resolved.complete

@@ -1,5 +1,6 @@
 import type { CaptureConvergenceInput } from "@cubby/schemas/retailer-capture";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { work } from "~/integrations/tanstack-query/generated/domains/work.gen";
@@ -63,6 +64,14 @@ export function OrderReadback(
           >
             {row.purchaseId ? (
               <EntityRefLink entity="purchase" id={row.purchaseId} />
+            ) : order ? (
+              <Link
+                to="/orders/amazon/$orderId"
+                params={{ orderId: order }}
+                className="underline underline-offset-4"
+              >
+                View order
+              </Link>
             ) : (
               <span>{row.orderId ?? "Order"}</span>
             )}

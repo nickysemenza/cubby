@@ -61,6 +61,8 @@ for (const entity of entities) {
 // internal edges (session -> user, oauth_refresh_token -> oauth_client, etc.)
 // all need an entry here as well, since none of them are app-domain entities.
 const NON_ENTITY_FK_TARGETS = {
+  RetailerCaptureGrant:
+    "revocable browser authorization identifying the member and source account for list observations",
   ShipmentSourceCapture:
     "retained shipment source evidence, owned by the shipment intake workflow",
   ShipmentObservation:

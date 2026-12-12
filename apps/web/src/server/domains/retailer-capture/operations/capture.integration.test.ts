@@ -4,6 +4,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
@@ -13,6 +17,7 @@ import {
   revokeMemberGrant,
 } from "../repo/grants";
 import { captureForDatabase } from "./capture-routes";
+import { readCapturedOrder } from "./order-detail";
 
 describe("Member-bound capture", () => {
   const ctx = withTestDb();
@@ -85,11 +90,117 @@ describe("Member-bound capture", () => {
           },
         ),
       });
+    const id = "111-0000000-0000001";
+    const history = (returnStatus?: string) =>
+      endpoint.history.POST({
+        params: {},
+        request: new Request("https://cubby.example.test/api/capture/history", {
+          method: "POST",
+          headers: { Authorization: "CubbyCapture " + token },
+          body: JSON.stringify({
+            version: 1,
+            orders: [
+              {
+                orderId: id,
+                kind: "Amazon",
+                orderedAt: "2026-01-15",
+                total: 10,
+                products: [],
+                returnStatus,
+              },
+            ],
+          }),
+        }),
+      });
+    expect(await (await history()).json()).toEqual({ missing: [id], held: [] });
+    expect(await readCapturedOrder(db, party.id, id)).toMatchObject({
+      summary: { total: 10 },
+      receipt: null,
+      outcome: null,
+    });
+    expect(await readCapturedOrder(db, other.id, id)).toBeNull();
     expect(await (await submit()).json()).toMatchObject({ status: "ingested" });
+    expect(await (await history()).json()).toEqual({ missing: [], held: [] });
+    // The first request can be interrupted before the detail tab loads.
+    expect(await (await history("refunded")).json()).toEqual({
+      missing: [id],
+      held: [],
+    });
+    expect(await (await history("refunded")).json()).toEqual({
+      missing: [id],
+      held: [],
+    });
+    expect(await (await submit()).json()).toMatchObject({ status: "replayed" });
+    expect(await (await history("refunded")).json()).toEqual({
+      missing: [],
+      held: [],
+    });
+    expect(await readCapturedOrder(db, party.id, id)).toMatchObject({
+      receipt: { total: 10, lines: [{ title: "Synthetic Widget" }] },
+    });
+    expect(await readCapturedOrder(db, other.id, id)).toBeNull();
     expect(await (await submit()).json()).toMatchObject({ status: "replayed" });
     expect(
       (await readCaptureSettings(db, member)).grants[0]?.captureCount,
     ).toBe(1);
+    const context = requireActor(
+      createTestRequestContext(db, { auth: { userId: actor.userId } }),
+    );
+    const { handleOperationRequest } = createOperationDispatch({
+      authenticate: async () =>
+        systemPrincipal(context, { channel: "browser", credential: "cookie" }),
+    });
+    const response = await handleOperationRequest(
+      new Request("https://cubby.example/api/operations/work.capturedOrder", {
+        method: "POST",
+        body: JSON.stringify({
+          operation: "work.capturedOrder",
+          input: { orderId: id },
+        }),
+      }),
+    );
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      data: { receipt: { total: 10 }, summary: { orderId: id } },
+    });
+    const paidId = "111-0000000-0000003";
+    const paid = {
+      orderId: paidId,
+      pageUrl:
+        "https://www.amazon.com/your-orders/order-details?orderID=" + paidId,
+      grandTotal: 0,
+      giftCardApplied: 10,
+    };
+    const refund = {
+      reference: "credit-1",
+      amount: 2,
+      creditedAt: "2026-01-18",
+    };
+    expect((await submit({ ...paid, giftCardRefunds: [refund] })).status).toBe(
+      200,
+    );
+    expect((await submit(paid)).status).toBe(200);
+    expect(await readCapturedOrder(db, party.id, paidId)).toMatchObject({
+      receipt: {
+        giftCardApplied: 10,
+        total: 10,
+        giftHold: "no_stored_value_account",
+        refunds: [{ ...refund, posted: false }],
+      },
+    });
+    await insert(db, "financialAccount", {
+      name: "Synthetic stored value",
+      identity: { kind: "stored_value" },
+      providerVendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    expect((await submit({ ...paid, giftCardRefunds: [refund] })).status).toBe(
+      200,
+    );
+    expect(await readCapturedOrder(db, party.id, paidId)).toMatchObject({
+      receipt: { giftHold: null, refunds: [{ ...refund, posted: true }] },
+      outcome: { settledAmount: 8 },
+    });
     const grocery = {
       orderId: "111-0000000-0000002",
       pageUrl:
@@ -140,10 +251,11 @@ describe("Member-bound capture", () => {
     expect((await submit(grocery)).status).toBe(409);
     expect(await revokeMemberGrant(db, actor.userId, grant.id)).toBe(true);
     expect((await submit()).status).toBe(401);
+    expect((await history()).status).toBe(401);
     expect(
       await repositoryQueries(db)
         .select({ id: sourceOrderObservation.id })
         .from(sourceOrderObservation),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 });

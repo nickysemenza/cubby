@@ -254,12 +254,13 @@ export async function lockCapture(
   db: Database,
   binding: CaptureBinding,
   destination: CaptureBinding,
-  orderKey: string,
+  orderKeys: string[],
   grantId: string,
 ) {
   const q = repositoryQueries(db);
+  const locks = orderKeys.map((k) => sql`${"retailer:" + k}::text`);
   await q.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(${"retailer:" + orderKey},0))`,
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(k,0)) FROM unnest(ARRAY[${sql.join(locks, sql`,`)}]) AS k ORDER BY k`,
   );
   const [live] = await q
     .select({ id: retailerCaptureGrant.id })

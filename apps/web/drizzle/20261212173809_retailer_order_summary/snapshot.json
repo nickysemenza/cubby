@@ -1,0 +1,397 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "f8bac57b-fe73-4308-b022-43c472a61af3",
+  "prevIds": [
+    "78b10ebb-913f-43e7-8057-2079838452ac"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerOrderSummary"
+      ],
+      "writes": [
+        "s|tbl|public.RetailerOrderSummary",
+        "n|tbl|public.RetailerOrderSummary",
+        "e|tbl|public.RetailerOrderSummary",
+        "n|rel|public.RetailerOrderSummary",
+        "n|type|public.RetailerOrderSummary",
+        "n|rel|public.RetailerOrderSummary_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerTenderEvidence"
+      ],
+      "writes": [
+        "s|tbl|public.RetailerTenderEvidence",
+        "n|tbl|public.RetailerTenderEvidence",
+        "e|tbl|public.RetailerTenderEvidence",
+        "n|rel|public.RetailerTenderEvidence",
+        "n|type|public.RetailerTenderEvidence"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RetailerOrderSummary",
+        "RetailerOrderSummary_grantId_idx"
+      ],
+      "writes": [
+        "s|idx|public.RetailerOrderSummary_grantId_idx",
+        "n|idx|public.RetailerOrderSummary_grantId_idx",
+        "e|idx|public.RetailerOrderSummary_grantId_idx",
+        "n|rel|public.RetailerOrderSummary_grantId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RetailerOrderSummary",
+        "n|sch|public",
+        "n|col|public.RetailerOrderSummary.grantId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RetailerTenderEvidence",
+        "RetailerTenderEvidence_order"
+      ],
+      "writes": [
+        "s|idx|public.RetailerTenderEvidence_order",
+        "n|idx|public.RetailerTenderEvidence_order",
+        "e|idx|public.RetailerTenderEvidence_order",
+        "n|rel|public.RetailerTenderEvidence_order"
+      ],
+      "reads": [
+        "n|tbl|public.RetailerTenderEvidence",
+        "n|sch|public",
+        "n|col|public.RetailerTenderEvidence.externalKey"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerOrderSummary"
+      ],
+      "writes": [
+        "s|fk|public.RetailerOrderSummary.RetailerOrderSummary_grantId_RetailerCaptureGrant_id_fkey",
+        "n|fk|public.RetailerOrderSummary.RetailerOrderSummary_grantId_RetailerCaptureGrant_id_fkey",
+        "e|fk|public.RetailerOrderSummary.RetailerOrderSummary_grantId_RetailerCaptureGrant_id_fkey",
+        "n|con|public.RetailerOrderSummary.RetailerOrderSummary_grantId_RetailerCaptureGrant_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.RetailerOrderSummary",
+        "n|sch|public",
+        "n|tbl|public.RetailerCaptureGrant",
+        "n|sch|public",
+        "n|col|public.RetailerOrderSummary.grantId",
+        "n|col|public.RetailerCaptureGrant.id",
+        "e|uniqueness|public.RetailerCaptureGrant.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerTenderEvidence"
+      ],
+      "writes": [
+        "s|fk|public.RetailerTenderEvidence.RetailerTenderEvidence_grantId_RetailerCaptureGrant_id_fkey",
+        "n|fk|public.RetailerTenderEvidence.RetailerTenderEvidence_grantId_RetailerCaptureGrant_id_fkey",
+        "e|fk|public.RetailerTenderEvidence.RetailerTenderEvidence_grantId_RetailerCaptureGrant_id_fkey",
+        "n|con|public.RetailerTenderEvidence.RetailerTenderEvidence_grantId_RetailerCaptureGrant_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.RetailerTenderEvidence",
+        "n|sch|public",
+        "n|tbl|public.RetailerCaptureGrant",
+        "n|sch|public",
+        "n|col|public.RetailerTenderEvidence.grantId",
+        "n|col|public.RetailerCaptureGrant.id",
+        "e|uniqueness|public.RetailerCaptureGrant.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "RetailerOrderSummary",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "RetailerTenderEvidence",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerOrderSummary",
+        "name": "externalKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerOrderSummary",
+        "name": "grantId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerOrderSummary",
+        "name": "summary",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerOrderSummary",
+        "name": "needsReceipt",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerOrderSummary",
+        "name": "observedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerTenderEvidence",
+        "name": "externalKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerTenderEvidence",
+        "name": "grantId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerTenderEvidence",
+        "name": "giftHold",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerTenderEvidence",
+        "name": "refunds",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerOrderSummary",
+        "name": "RetailerOrderSummary_grantId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "grantId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerTenderEvidence",
+        "name": "RetailerTenderEvidence_order",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "externalKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerOrderSummary",
+        "name": "RetailerOrderSummary_grantId_RetailerCaptureGrant_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "grantId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "RetailerCaptureGrant",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerTenderEvidence",
+        "name": "RetailerTenderEvidence_grantId_RetailerCaptureGrant_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "grantId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "RetailerCaptureGrant",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerOrderSummary",
+        "name": "RetailerOrderSummary_pkey",
+        "columns": [
+          "externalKey"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

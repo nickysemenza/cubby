@@ -86,6 +86,7 @@ function harness(initial: GrantLookup["kind"] = "active") {
       code === "VACCT-AAAA" ? binding : null,
     ),
     orderAccountConflict: vi.fn(async () => false),
+    recordHistory: vi.fn(async () => ({ missing: [], held: [] })),
     previewAndIngest: vi.fn(async (_binding, _actor, captured) => {
       const replayed = state.captured.has(captured.orderId);
       state.captured.add(captured.orderId);
