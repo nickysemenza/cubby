@@ -7,10 +7,11 @@ import Testing
 @testable import CubbyKitCore
 @testable import CubbyKitPhoto
 
-/// A solid-colour canvas with an optional dark square in the middle: the simplest picture that
-/// has an unambiguous foreground for Vision, or none at all.
+/// A solid canvas with an optional shaded sphere for Vision to isolate.
 enum TestImages {
-    static func canvas(width: Int, height: Int, subject: Bool, alpha: Bool = false) -> CGImage {
+    static func canvas(
+        width: Int, height: Int, subject: Bool, alpha: Bool = false, subjectDiameter: Double? = nil
+    ) -> CGImage {
         let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -21,7 +22,7 @@ enum TestImages {
         if subject {
             // A shaded sphere with a soft shadow reads as an object to the foreground model,
             // where a flat square reads as pattern.
-            let radius = Double(min(width, height)) / 4
+            let radius = (subjectDiameter ?? Double(min(width, height)) / 2) / 2
             let center = CGPoint(x: Double(width) / 2, y: Double(height) / 2)
             context.saveGState()
             context.setShadow(

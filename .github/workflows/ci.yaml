@@ -56,14 +56,14 @@ env:
 # `CI passed` is the one required check (docs/adr/0020-cache-routed-ci.md).
 jobs:
   plan:
-    name: Plan
+    name: Select checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       # Nightly and manual runs start every filtered lane.
-      rust: ${{ steps.gate.outputs.rust }}
+      rust: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
       apple: ${{ steps.gate.outputs.apple }}
-      purchase: ${{ steps.gate.outputs.purchase }}
+      purchase: ${{ inputs.purchase-import || steps.filter.outputs.purchase == 'true' }}
     steps:
       # A push diffs against its `before` commit with git; a pull request
       # lists its files through the API.
@@ -73,11 +73,8 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
-          # The Apple filter names native sources, the files the Apple tasks
-          # read directly, and the entity definitions and native coverage
-          # declarations that NativeCoverageTests checks, so those breaks fail
-          # on their own PR. Other generator inputs (contracts, other schemas)
-          # skip the Apple lanes; the nightly run catches what that misses.
+          # Native inputs always run Apple. For generator-only PRs compare
+          # the resulting Swift and xcconfig files against the exact PR base.
           filters: |
             rust: &rust
               - 'crates/recipebridge/**'
@@ -123,82 +120,61 @@ jobs:
               - 'apps/web/src/server/mcp/purchase-agent-protocol.ts'
               - '.agents/skills/purchase-import/**'
               - 'packages/schemas/src/purchase*'
-      - name: Resolve preliminary gates
+      - name: Select Apple checks
         id: preflight
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          FILTER_RUST: ${{ steps.filter.outputs.rust }}
-          FILTER_APPLE: ${{ steps.filter.outputs.apple }}
-          FILTER_APPLE_CODEGEN: ${{ steps.filter.outputs.apple_codegen }}
-          FILTER_PURCHASE: ${{ steps.filter.outputs.purchase }}
-          INPUT_PURCHASE: ${{ inputs.purchase-import }}
+          DIRECT: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.apple == 'true' }}
+          PROBE: ${{ github.event_name == 'pull_request' && steps.filter.outputs.apple_codegen == 'true' }}
         run: |
-          if [[ "$EVENT_NAME" == schedule || "$EVENT_NAME" == workflow_dispatch || "$FILTER_RUST" == true ]]; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "rust=false" >> "$GITHUB_OUTPUT"
+          mode=skip
+          if [[ "$DIRECT" == true ]]; then
+            mode=run
+          elif [[ "$PROBE" == true ]]; then
+            mode=compare
           fi
-          if [[ "$EVENT_NAME" == schedule || "$EVENT_NAME" == workflow_dispatch || "$FILTER_APPLE" == true ]]; then
-            echo "apple_direct=true" >> "$GITHUB_OUTPUT"
-            echo "apple_probe=false" >> "$GITHUB_OUTPUT"
-            echo "needs_apple_gen=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$EVENT_NAME" == pull_request && "$FILTER_APPLE_CODEGEN" == true ]]; then
-            echo "apple_direct=false" >> "$GITHUB_OUTPUT"
-            echo "apple_probe=true" >> "$GITHUB_OUTPUT"
-            echo "needs_apple_gen=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "apple_direct=false" >> "$GITHUB_OUTPUT"
-            echo "apple_probe=false" >> "$GITHUB_OUTPUT"
-            echo "needs_apple_gen=false" >> "$GITHUB_OUTPUT"
-          fi
-          if [[ "$INPUT_PURCHASE" == true || "$FILTER_PURCHASE" == true ]]; then
-            echo "purchase=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "purchase=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Restore base Apple generated hash
-        if: steps.preflight.outputs.apple_probe == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: .apple-gen-hash
-          key: apple-gen-hash-${{ github.event.pull_request.base.sha }}
-      # Generate Apple Swift and xcconfig inputs once on Linux when the Apple
-      # lane will run or needs a generated-artifact hash probe, so macOS needs no pnpm install.
-      - if: steps.preflight.outputs.needs_apple_gen == 'true' && github.event_name != 'push'
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+      - if: steps.preflight.outputs.mode != 'skip' && github.event_name != 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - if: steps.preflight.outputs.needs_apple_gen == 'true'
+      - if: steps.preflight.outputs.mode != 'skip'
         uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/schemas..."
           postinstall-generate: "false"
       - name: Generate Apple inputs
-        if: steps.preflight.outputs.needs_apple_gen == 'true'
-        run: pnpm generate
-      - name: Resolve lane gates
+        if: steps.preflight.outputs.mode != 'skip'
+        run: pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
+      # Checkout cleans the workspace. Restore the hash only after checkout.
+      - name: Restore base Apple generated hash
+        if: steps.preflight.outputs.mode == 'compare'
+        id: base
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .apple-gen-hash
+          key: apple-gen-hash-${{ github.event.pull_request.base.sha }}
+      - name: Resolve Apple checks
         id: gate
         env:
-          RUST: ${{ steps.preflight.outputs.rust }}
-          PURCHASE: ${{ steps.preflight.outputs.purchase }}
-          APPLE_DIRECT: ${{ steps.preflight.outputs.apple_direct }}
-          APPLE_PROBE: ${{ steps.preflight.outputs.apple_probe }}
+          MODE: ${{ steps.preflight.outputs.mode }}
+          BASE_HIT: ${{ steps.base.outputs.cache-hit }}
         run: |
-          echo "rust=$RUST" >> "$GITHUB_OUTPUT"
-          echo "purchase=$PURCHASE" >> "$GITHUB_OUTPUT"
-          if [[ "$APPLE_DIRECT" == true ]]; then
-            echo "apple=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$APPLE_PROBE" == true ]]; then
-            head_hash="$(node apps/apple/tooling/apple-release.ts hash-generated)"
-            base_hash="$(cat .apple-gen-hash 2>/dev/null || true)"
-            if [[ -n "$base_hash" && "$head_hash" == "$base_hash" ]]; then
-              echo "::notice::Apple generated artifacts unchanged ($head_hash); skipping macOS lane."
-              echo "apple=false" >> "$GITHUB_OUTPUT"
-            else
-              echo "::notice::Apple generated artifacts changed ($base_hash -> $head_hash); running macOS lane."
-              echo "apple=true" >> "$GITHUB_OUTPUT"
+          apple=true
+          reason="native or explicitly requested"
+          if [[ "$MODE" == skip ]]; then
+            apple=false
+            reason="no native inputs changed"
+          elif [[ "$MODE" == compare ]]; then
+            reason="base hash unavailable"
+            if [[ "$BASE_HIT" == true && -s .apple-gen-hash ]]; then
+              head_hash="$(node apps/apple/tooling/apple-release.ts hash-generated)"
+              reason="generated inputs changed"
+              if [[ "$head_hash" == "$(<.apple-gen-hash)" ]]; then
+                apple=false
+                reason="generated inputs unchanged"
+              fi
             fi
-          else
-            echo "apple=false" >> "$GITHUB_OUTPUT"
           fi
+          echo "apple=$apple" >> "$GITHUB_OUTPUT"
+          echo "Run Apple checks: $apple ($reason)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload Apple generated inputs
         if: steps.gate.outputs.apple == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -235,10 +211,10 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
       - name: Record main Apple generated hash
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: node apps/apple/tooling/apple-release.ts hash-generated > .apple-gen-hash
       - name: Save main Apple generated hash
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -294,41 +270,14 @@ jobs:
 
   # Each GitHub test shard owns fresh database services.
   lanes:
-    name: ${{ matrix.name }}
+    name: ${{ matrix.suite }} (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Browser shards run alone: a companion check behind a shard
-          # serializes the slowest lane's wall time.
-          - name: E2E tests (desktop 1/4)
-            browser: desktop-1
-            run: CUBBY_E2E_SHARD=1/4 pnpm exec nx run @cubby/web:e2e --outputStyle=stream
-          - name: E2E tests (desktop 2/4)
-            browser: desktop-2
-            run: CUBBY_E2E_SHARD=2/4 pnpm exec nx run @cubby/web:e2e --outputStyle=stream
-          - name: E2E tests (desktop 3/4)
-            browser: desktop-3
-            run: CUBBY_E2E_SHARD=3/4 pnpm exec nx run @cubby/web:e2e --outputStyle=stream
-          - name: E2E tests (desktop 4/4)
-            browser: desktop-4
-            run: CUBBY_E2E_SHARD=4/4 pnpm exec nx run @cubby/web:e2e --outputStyle=stream
-          # Every Vitest project is split by file; all blobs feed the report.
-          - name: Vitest (1/4)
-            vitest: "1"
-            run: CUBBY_VITEST_SHARD=1/4 pnpm exec nx run @cubby/web:vitest-ci --outputStyle=stream
-          - name: Vitest (2/4)
-            vitest: "2"
-            run: CUBBY_VITEST_SHARD=2/4 pnpm exec nx run @cubby/web:vitest-ci --outputStyle=stream
-            db-check: true
-          - name: Vitest (3/4)
-            vitest: "3"
-            run: CUBBY_VITEST_SHARD=3/4 pnpm exec nx run @cubby/web:vitest-ci --outputStyle=stream
-          - name: Vitest (4/4)
-            vitest: "4"
-            run: CUBBY_VITEST_SHARD=4/4 pnpm exec nx run @cubby/web:vitest-ci --outputStyle=stream
+        suite: [Vitest, Playwright]
+        shard: [1, 2, 3, 4]
     services: &test-databases
       postgres:
         # The tag lets Renovate resolve the digest; Docker pulls by digest.
@@ -373,22 +322,23 @@ jobs:
           postinstall-generate: "false"
       # Browser shards and Vitest shard 1 (`capability`) use Chromium.
       - name: Setup Chromium
-        if: ${{ matrix.browser || matrix.vitest == '1' }}
+        if: ${{ matrix.suite == 'Playwright' || matrix.shard == 1 }}
         uses: ./.github/actions/setup-playwright
       # Only the browser shards serve the built Worker; Vitest projects do not.
       - name: Restore or build web app
-        if: ${{ matrix.browser }}
+        if: ${{ matrix.suite == 'Playwright' }}
         run: pnpm exec nx run @cubby/web:build-cf --outputStyle=stream
       - name: Run Vitest shard
-        if: ${{ matrix.vitest }}
+        if: ${{ matrix.suite == 'Vitest' }}
         env:
           NX_SKIP_REMOTE_CACHE: ${{ (inputs.fresh || inputs.fresh-tests) && 'true' || 'false' }}
-        run: ${{ matrix.run }}
+          CUBBY_VITEST_SHARD: ${{ matrix.shard }}/4
+        run: pnpm exec nx run @cubby/web:vitest-ci --outputStyle=stream
       - name: Upload Vitest blob and attachments
-        if: ${{ !cancelled() && matrix.vitest }}
+        if: ${{ !cancelled() && matrix.suite == 'Vitest' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vitest-blob-${{ github.sha }}-${{ matrix.vitest }}
+          name: vitest-blob-${{ github.sha }}-${{ matrix.shard }}
           # One directory: a recursive glob over apps/web walks node_modules
           # and held every shard's critical path for ~18s.
           path: apps/web/.vitest/
@@ -396,26 +346,27 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Run Playwright shard
-        if: ${{ matrix.browser }}
+        if: ${{ matrix.suite == 'Playwright' }}
         env:
           NX_SKIP_REMOTE_CACHE: ${{ (inputs.fresh || inputs.fresh-tests) && 'true' || 'false' }}
-        run: ${{ matrix.run }}
+          CUBBY_E2E_SHARD: ${{ matrix.shard }}/4
+        run: pnpm exec nx run @cubby/web:e2e --outputStyle=stream
       # The blob carries traces; Test report merges every shard into one report.
       - name: Upload Playwright blob
-        if: ${{ !cancelled() && matrix.browser }}
+        if: ${{ !cancelled() && matrix.suite == 'Playwright' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-blob-${{ github.sha }}-${{ matrix.browser }}
+          name: playwright-blob-${{ github.sha }}-desktop-${{ matrix.shard }}
           path: apps/web/blob-report/
           if-no-files-found: ignore
           retention-days: 7
       # Keeps its own result even after the shard's tests fail.
       - name: Database schema check
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.db-check }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.suite == 'Vitest' && matrix.shard == 2 }}
         run: pnpm exec nx run @cubby/web:db-check --outputStyle=stream
 
   rust:
-    name: Rust - recipebridge, cookbook-wasm and cubby-ffi
+    name: Rust
     needs: plan
     if: needs.plan.outputs.rust == 'true'
     runs-on: ubuntu-26.04-arm
@@ -442,10 +393,9 @@ jobs:
 
   # Host tests and the simulator build share one macOS runner: checkout, Xcode
   # selection, package clones, and the content-addressed compilation cache are
-  # restored once, and PR CI holds half the macOS concurrency slots (avoiding
-  # queue contention with TestFlight releases).
+  # restored once. Each PR uses one Mac, leaving capacity for other PRs and TestFlight.
   apple:
-    name: Apple - host tests and simulator build
+    name: Apple (host tests and simulator build)
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.apple == 'true' }}
     permissions:
@@ -520,6 +470,9 @@ jobs:
   # report. Outside `CI passed`, so merging never delays or fails the gate.
   report:
     name: Test report
+    permissions:
+      contents: read
+      actions: read
     needs: lanes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -587,6 +540,21 @@ jobs:
         env:
           URL: ${{ steps.hosted.outputs.url || steps.artifact.outputs.artifact-url }}
         run: echo "**Test report:** $URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarize shard timings
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
+            jq -r '
+              def seconds: (.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601);
+              ["Shard", "Queue (s)", "Job (s)", "Test step incl. prerequisites (s)"],
+              ["---", "---:", "---:", "---:"],
+              (.jobs | sort_by(.name)[] | select(.name | test("^(Vitest|Playwright) ")) |
+                [.name, ((.started_at | fromdateiso8601) - (.created_at | fromdateiso8601)), seconds,
+                 (.steps[] | select(.name | test("^Run (Vitest|Playwright) shard$")) | select(.conclusion != "skipped") | seconds)])
+              | @tsv' | tr '\t' '|' >> "$GITHUB_STEP_SUMMARY"
 
   # Informative only, outside `CI passed` and allowed to fail: the purchase
   # agent driven through the browser against a scripted model and gateway,
