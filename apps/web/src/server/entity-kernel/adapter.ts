@@ -7,12 +7,14 @@ import { type output as ZodOutput, type ZodSchema, z } from "zod";
 import type { ListReadRow } from "~/entity/model/list-read-fields";
 import type { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
-import type { ExpenseLineRoleClassifier } from "~/server/domains/expense/repo/line-role-classifier";
-import type { MealMutationHooks } from "~/server/domains/meal/repo/crud";
-import type { UpcLookupService } from "~/server/domains/product/service/upc-lookup";
-import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
-import type { TaskMutationHooks } from "~/server/domains/task/repo/crud";
-import type { USDAService } from "~/server/domains/usda-food/service/usda.service";
+import type {
+  ExpenseLineRoleClassifier,
+  MealMutationHooks,
+  RecipeCostingPort,
+  TaskMutationHooks,
+  UpcLookupPort,
+  UsdaServicePort,
+} from "~/server/entity-kernel/ports";
 import type {
   EntitySchemaBindingEntity,
   EntitySchemaBindingMap,
@@ -33,10 +35,10 @@ export interface EntityKernelContext {
   actorContext: ActorContext;
   usdaClient: USDAClient;
   /** Optional service facade for specialized MCP reads outside the kernel. */
-  usdaService?: USDAService;
-  upcLookupClient: UpcLookupService;
+  usdaService?: UsdaServicePort;
+  upcLookupClient: UpcLookupPort;
   services: {
-    recipeCosting: RecipeCostingService;
+    recipeCosting: RecipeCostingPort;
     /** The Expense line-role Decision for creates that leave the role unset. */
     expenseLineRole: ExpenseLineRoleClassifier;
   };

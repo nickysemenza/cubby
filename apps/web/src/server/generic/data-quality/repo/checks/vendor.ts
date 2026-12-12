@@ -122,7 +122,7 @@ async function loadVendorQualityRecords(
       shortcode: vendor.shortcode,
       kind: vendor.kind,
       ...liveChecks(vendor),
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "vendor",
         outer(vendor.id),
       )}`,

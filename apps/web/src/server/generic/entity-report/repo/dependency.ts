@@ -6,15 +6,17 @@ import type {
 } from "@cubby/schemas/entity-report";
 
 import type { Database } from "~/server/db";
-import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
-import type { AvailabilityService } from "~/server/domains/recipe/service/availability.service";
+import type {
+  AvailabilityPort,
+  RecipeCostingPort,
+} from "~/server/entity-kernel/ports";
 
 import type { ReportViewer } from "./records";
 
 /** Request-scoped services a report builder may read. */
 export interface ReportServices {
-  availability: AvailabilityService;
-  recipeCosting: RecipeCostingService;
+  availability: AvailabilityPort;
+  recipeCosting: RecipeCostingPort;
 }
 
 export interface ReportRequest {

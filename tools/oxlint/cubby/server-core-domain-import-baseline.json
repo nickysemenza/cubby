@@ -1,10 +1,4 @@
 [
-  "apps/web/src/server/entity-kernel/adapter.ts",
-  "apps/web/src/server/entity-kernel/current-member-filter.ts",
-  "apps/web/src/server/entity-kernel/entity-operations.ts",
-  "apps/web/src/server/entity-kernel/repo/entity-display-image.ts",
-  "apps/web/src/server/entity-kernel/repo/relation-preflight.ts",
-  "apps/web/src/server/entity-kernel/repo/repository.ts",
   "apps/web/src/server/generic/activity/repo/activity-input.ts",
   "apps/web/src/server/generic/audit-log/operations/audit-log.server.ts",
   "apps/web/src/server/generic/data-quality/repo/checks/cookbook.ts",
@@ -27,7 +21,6 @@
   "apps/web/src/server/generic/embedding/service/photo-embedding-sync.ts",
   "apps/web/src/server/generic/entity-detail/repo/detail-data.ts",
   "apps/web/src/server/generic/entity-links/repo/related-view.ts",
-  "apps/web/src/server/generic/entity-report/repo/dependency.ts",
   "apps/web/src/server/generic/entity-report/repo/records.ts",
   "apps/web/src/server/generic/entity-report/repo/summary.ts",
   "apps/web/src/server/generic/external-account/rpc.ts",

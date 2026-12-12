@@ -69,7 +69,7 @@ async function loadCookbookQualityRecords(
           AND ${notDeleted("dq_cookbook_image")}
           AND ${displayableImageSql("dq_cookbook_image")}
       )`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "cookbook",
         cookbookColumn("id"),
       )}`,

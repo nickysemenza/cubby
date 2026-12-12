@@ -1,6 +1,10 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import type { Entity } from "@cubby/schemas/entity";
-import { sql } from "drizzle-orm";
+import type { AttachableImageEntity } from "@cubby/schemas/image";
+import type { ProductCategoryFeature } from "@cubby/schemas/product-category-fields";
+import { sql, type SQL } from "drizzle-orm";
 
+import type { Database, DrizzleTransaction } from "~/server/db";
 import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
 
 import {
@@ -476,3 +480,76 @@ export const ENTITY_REPORT_BINDINGS: Readonly<
       : [],
   ),
 );
+
+/* -------------------------------------------------------------------------- */
+/* Lazy domain hooks for server core (`entity-kernel/` and `generic/`)        */
+/* -------------------------------------------------------------------------- */
+
+/** Resolve the authenticated actor's linked member LedgerParty lazily. */
+export async function resolveCurrentMemberLedgerParty(
+  db: Database | DrizzleTransaction,
+  actorContext: ActorContext,
+) {
+  const { currentMemberLedgerParty } =
+    await import("~/server/domains/ledger-party/repo/current-member-party");
+  return currentMemberLedgerParty(db, actorContext);
+}
+
+/** Promote staged R2 uploads before a gallery write transaction opens. */
+export async function runWithStagedUploads<T>(
+  db: Database,
+  pendingImageIds: readonly string[],
+  target: { entityKind: AttachableImageEntity; folder: string },
+  write: (adopt: (transactionDb: Database) => Promise<void>) => Promise<T>,
+): Promise<T> {
+  const { withStagedUploads } =
+    await import("~/server/domains/image/repo/staged-upload-promotion");
+  return withStagedUploads(db, pendingImageIds, target, write);
+}
+
+/** Lazy loader for domain gallery sync used by ordinary repository writers. */
+export async function loadImageWriteHooks() {
+  const { syncEntityImages } =
+    await import("~/server/domains/image/repo/entity-image-sync");
+  return { syncEntityImages };
+}
+
+/** Lazy loader for product-category feature hierarchy SQL predicate. */
+export async function loadCategoryFeatureInSql(): Promise<
+  (
+    categoryIdExpr: SQL,
+    features: readonly ProductCategoryFeature[],
+  ) => SQL<boolean>
+> {
+  const { categoryFeatureInSql } =
+    await import("~/server/domains/product-category/repo/category-feature");
+  return categoryFeatureInSql;
+}
+
+/** Lazy loader for domain hooks consumed by entity display-image resolution. */
+export async function loadDisplayImageDomainHooks() {
+  const [
+    { effectiveExpenseProjectSql },
+    { sourceTransactionDisplayImages },
+    { loadImageRepresentations },
+    { hydrateImageReadProjection },
+  ] = await Promise.all([
+    import("~/server/domains/expense/repo/expense-inheritance"),
+    import("~/server/domains/transaction-import/repo/display-image-source"),
+    import("~/server/domains/image-processing/repo/image-processing"),
+    import("~/server/domains/image/repo/image-read-projection"),
+  ]);
+  return {
+    effectiveExpenseProjectSql,
+    sourceTransactionDisplayImages,
+    loadImageRepresentations,
+    hydrateImageReadProjection,
+  };
+}
+
+/** Lazy loader for image read projection hydration (shared with list projections). */
+export async function loadImageReadHooks() {
+  const { hydrateImageReadProjection } =
+    await import("~/server/domains/image/repo/image-read-projection");
+  return { hydrateImageReadProjection };
+}

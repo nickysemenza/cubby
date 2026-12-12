@@ -3,16 +3,16 @@ import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
 import { loadIngredientIdsForProducts } from "~/server/domains/product/repo/pricing";
-import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
+import type { RecipeCostingPort } from "~/server/entity-kernel/ports";
 
 /**
  * Expense writes own historical unit-cost changes; recipes depend on the
  * affected Products' ingredients. The recompute itself stays behind the
- * injected `RecipeCostingService`; this only resolves which ingredients to hand it.
+ * injected `RecipeCostingPort`; this only resolves which ingredients to hand it.
  */
 export const recomputeRecipesForPriceAffectedProducts = async (
   db: Database,
-  recipeCosting: RecipeCostingService,
+  recipeCosting: RecipeCostingPort,
   productIds: readonly ProductId[],
   source: string,
 ): Promise<void> => {

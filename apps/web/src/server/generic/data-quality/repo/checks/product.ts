@@ -362,7 +362,7 @@ async function loadProductQualityRecords(
       hasProductImage: sql<boolean>`${hasDisplayableImage(product)}`,
       hasCutout: sql<boolean>`${hasCutout(product)}`,
       apparel: sql<boolean>`${categoryFeatureSql(sql`${product.categoryId}`, "apparel")}`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql("product", sql`${product.id}`)}`,
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql("product", sql`${product.id}`)}`,
       hasAmazonPurchase: sql<boolean>`${hasAmazonPurchase(product)}`,
       hasAmazonId: sql<boolean>`${hasAmazonId(product)}`,
       hasAcquiringExpense: sql<boolean>`${hasAcquiringExpense(product)}`,

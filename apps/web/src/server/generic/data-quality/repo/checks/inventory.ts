@@ -47,7 +47,7 @@ async function loadInventoryQualityRecords(
       placement: inventoryEntry.placement,
       verifiedAt: inventoryEntry.verifiedAt,
       locationName: location.name,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql("inventory", sql`${inventoryEntry.id}`)}`,
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql("inventory", sql`${inventoryEntry.id}`)}`,
     })
     .from(inventoryEntry)
     .leftJoin(

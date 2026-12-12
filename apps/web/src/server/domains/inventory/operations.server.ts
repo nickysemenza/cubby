@@ -50,7 +50,7 @@ import {
 } from "~/server/domains/inventory/service/scan-into-location.service";
 import { findDuplicateUniqueProducts } from "~/server/domains/product/repo/analytics";
 import { discardFromInventoryEntries } from "~/server/domains/product/repo/discard";
-import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
+import type { RecipeCostingPort } from "~/server/entity-kernel/ports";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
@@ -204,7 +204,7 @@ export const bulkAddInventoryWorkflow = inventoryMutation(
  * reversible flag and not for ledger rows.
  */
 type DiscardContext = InventoryMutationContext & {
-  services: { recipeCosting: RecipeCostingService };
+  services: { recipeCosting: RecipeCostingPort };
 };
 export async function bulkDiscardInventoryWorkflow(
   context: DiscardContext,

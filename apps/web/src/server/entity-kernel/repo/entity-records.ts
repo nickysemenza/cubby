@@ -69,7 +69,7 @@ async function buildEntityRecordsQuery(
       const fields = {
         name: sql`${await labelSql(kind, `"${table}"`)} AS name`,
         missing: sql`${missingFor(kind)} AS missing`,
-        image: sql`${entityDisplayImagePresenceSql(kind, id)} AS "hasImage"`,
+        image: sql`${await entityDisplayImagePresenceSql(kind, id)} AS "hasImage"`,
       };
       const early: SQL[] = [];
       // Status is display-only: evaluate it for the requested page, never the roster.

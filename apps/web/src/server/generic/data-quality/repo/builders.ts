@@ -67,7 +67,7 @@ const records =
         ...columns,
         id: table.id,
         shortcode: table.shortcode,
-        hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(entity, sql`${table.id}`)}`,
+        hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(entity, sql`${table.id}`)}`,
       })
       .from(source)
       .where(

@@ -53,7 +53,7 @@ async function loadProductCategoryQualityRecords(
       spendingMappingState: sql<string>`(${categoryMappingSql(
         productCategoryId,
       )} ->> 'state')`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "productCategory",
         productCategoryId,
       )}`,

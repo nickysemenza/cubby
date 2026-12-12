@@ -89,7 +89,7 @@ async function loadRecipeQualityRecords(
             ''
           )`)}
       )`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "recipe",
         recipeColumn("id"),
       )}`,

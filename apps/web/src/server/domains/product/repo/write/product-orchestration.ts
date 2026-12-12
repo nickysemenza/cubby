@@ -63,8 +63,8 @@ import {
   resolveProductScan,
 } from "~/server/domains/product/repo/write/scan-code";
 import type { UpcLookupPort } from "~/server/domains/product/service/upc-lookup";
-import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-brand";
+import type { RecipeCostingPort } from "~/server/entity-kernel/ports";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import {
   isUniqueViolation,
@@ -88,7 +88,7 @@ interface ProductWriteServices<
 > {
   db: Database;
   product: ProductWriteActions<TOutput>;
-  recipeCosting: RecipeCostingService;
+  recipeCosting: RecipeCostingPort;
 }
 
 type RawProductDetailWithSideEffects = RawProductDetail & {

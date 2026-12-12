@@ -69,7 +69,7 @@ async function loadLocationQualityRecords(
         WHERE dq_location_inventory."productId" = ${locationColumn("productId")}
           AND ${notDeleted("dq_location_inventory")}
       )`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "location",
         locationColumn("id"),
       )}`,

@@ -190,7 +190,11 @@ describe("entity kernel write transaction", () => {
         data: { name: "Kernel write tx (renamed)" },
       });
 
-      await drainRecipeRefreshJobs(ctx.db, context().services.recipeCosting);
+      await drainRecipeRefreshJobs(
+        ctx.db,
+        createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } })
+          .services.recipeCosting,
+      );
       expect(await selectStaleRecipeIds(ctx.db, [entityId])).toEqual([]);
     },
   );

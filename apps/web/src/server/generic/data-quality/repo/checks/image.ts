@@ -115,7 +115,7 @@ async function loadImageQualityRecords(
         WHERE dq_entity_attachment."imageId" = ${imageColumn("id")}
           AND ${notDeleted("dq_entity_attachment")}
       )`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "image",
         imageColumn("id"),
       )}`,

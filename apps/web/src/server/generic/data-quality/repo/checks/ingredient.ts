@@ -184,7 +184,7 @@ async function loadIngredientRows(
         WHERE dq_ingredient_recipe."id" = ${ingredientColumn("recipeId")}
           AND ${notDeleted("dq_ingredient_recipe")}
       )`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "ingredient",
         ingredientColumn("id"),
       )}`,

@@ -4,9 +4,8 @@ import {
 } from "@cubby/shared";
 import { z } from "zod";
 
-import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
-
 import type { EntityKernelContext } from "./adapter";
+import { resolveCurrentMemberLedgerParty } from "./plugins";
 
 const mentionsCurrentMember = (value: unknown) =>
   value === CURRENT_MEMBER_FILTER ||
@@ -52,7 +51,7 @@ export async function resolveCurrentMemberFilters<T>(
   let code: string | undefined;
   const member = async () => {
     code ??=
-      (await currentMemberLedgerParty(context.db, context.actorContext))
+      (await resolveCurrentMemberLedgerParty(context.db, context.actorContext))
         ?.shortcode ?? UNRESOLVABLE_ENTITY_FILTER;
     return code;
   };

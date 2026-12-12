@@ -78,7 +78,7 @@ async function loadExpenseQualityRecords(
       productId: expense.productId,
       categoryMissing: sql<boolean>`coalesce(quality_category.missing, true)`,
       productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql("expense", sql`${expense.id}`)}`,
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql("expense", sql`${expense.id}`)}`,
     })
     .from(expense)
     .leftJoin(categories, sql`quality_category."expenseId" = ${expense.id}`)

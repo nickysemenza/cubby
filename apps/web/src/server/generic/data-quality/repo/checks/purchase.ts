@@ -298,7 +298,7 @@ async function loadPurchaseQualityRecords(
       hasSettlementReference: sql<boolean>`coalesce(quality_settlements."hasSettlementReference", false)`,
       partyConflict: sql<boolean>`coalesce(quality_settlements."partyConflict", false)`,
       tenderConflict: sql<boolean>`coalesce(quality_settlements."tenderConflict", false)`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql("purchase", sql`${purchase.id}`)}`,
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql("purchase", sql`${purchase.id}`)}`,
       awaitingOrderDetails: sql<boolean>`quality_waiting_for_details."purchaseId" IS NOT NULL`,
     })
     .from(purchase)
