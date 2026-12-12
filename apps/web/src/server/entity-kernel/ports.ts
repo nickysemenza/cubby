@@ -10,6 +10,7 @@ import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import type {
   IngredientId,
   MealId,
+  ProductId,
   RecipeId,
   RecipeShortcode,
   TaskId,
@@ -29,7 +30,7 @@ import type {
   FoodSummaryWithLinkedProducts,
   UsdaFoodListRow,
 } from "@cubby/schemas/usda";
-import type { DataType, FoodLookupParam } from "@cubby/usda";
+import type { DataType, FoodLookupParam, FoodSummary } from "@cubby/usda";
 
 import type {
   SearchResponse,
@@ -153,6 +154,23 @@ export interface PlannedAvailabilityLine {
   scale: number;
   decisions?: RecipeDecisions;
 }
+
+/** Repository reads depend on food lookup behavior, not the request-scoped RPC client. */
+export interface UsdaFoodBatchPort {
+  findFoodsBatch(
+    lookups: FoodLookupParam[],
+  ): Promise<Array<FoodSummary | null>>;
+}
+
+/** Stored catalog conversion coverage projection row. */
+export type ProductConversionCoverageProjection = {
+  productId: ProductId;
+  coverageTier: string;
+  coveredKinds: string[];
+  applicableKinds: string[];
+  islandCount: number;
+  status: "ready" | "unavailable";
+};
 
 /** Request-scoped recipe availability capability used by detail reports. */
 export interface AvailabilityPort {

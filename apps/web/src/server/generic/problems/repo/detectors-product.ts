@@ -64,18 +64,8 @@ import {
   project,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
-import { categoryFeatureSql } from "~/server/domains/product-category/repo/category-feature";
-import {
-  loadAllGtins,
-  loadPrimaryGtins,
-  productHasAnyGtin,
-} from "~/server/domains/product/repo/gtin";
-import { loadProductOwnershipTimelines } from "~/server/domains/product/repo/ownership";
-import { loadProductPricing } from "~/server/domains/product/repo/pricing";
-import { unitMappingSides } from "~/server/domains/product/repo/unit-mappings";
-import { loadProjectDateWindows } from "~/server/domains/project/repo/subtree";
-import { buildTimelineGates } from "~/server/domains/project/repo/tools";
+import { loadProductProblemHooks } from "~/server/entity-kernel/plugins";
+import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { gapCondition } from "~/server/generic/data-quality/repo/sql";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { sizeUnitAlternation } from "~/server/lib/title-unit-size";
@@ -158,6 +148,11 @@ export const findToolsUsedOutsideOwnership = async (
         productId: parseEntityId("product", row.productId),
       })),
     );
+  const {
+    loadProjectDateWindows,
+    loadProductOwnershipTimelines,
+    buildTimelineGates,
+  } = await loadProductProblemHooks();
   const [edges, loadedWindows, ownership] = await Promise.all([
     edgesPromise,
     edgesPromise.then((edges) =>
@@ -255,6 +250,7 @@ export const findDuplicateProductIdentities = async (
     groupBy(rows, (row) => JSON.stringify([row.brandId, row.model])),
   ).filter((members) => members.length > 1);
   const ids = clusters.flat().map((row) => row.id);
+  const { loadAllGtins } = await loadProductProblemHooks();
   const gtins = await loadAllGtins(db, ids);
   const sources = new Map<ProductId, string[]>();
   if (ids.length)
@@ -310,6 +306,8 @@ export const synthesizeEffectiveMappings = (
 export const findProductsWithUpcGaps = async (
   db: Database,
 ): Promise<ProductWithUpcGapCandidate[]> => {
+  const { productHasAnyGtin, loadPrimaryGtins, loadProductPricing } =
+    await loadProductProblemHooks();
   const dbClient = getDb(db);
 
   const rows = await dbClient
@@ -423,6 +421,8 @@ export const loadProductsForCoverage = async (
       ingredient: { columns: { naKinds: true, shortcode: true } },
     },
   });
+  const { loadProductPricing, loadPrimaryGtins, unitMappingSides } =
+    await loadProductProblemHooks();
   const pricing = await loadProductPricing(db, rows);
   const gtins = await loadPrimaryGtins(
     db,
@@ -450,6 +450,7 @@ export const findProductsWithoutUnitMappings = async (
     category: RawProductCategorySummary | null;
   }[]
 > => {
+  const { categoryFeatureSql } = await loadProductProblemHooks();
   const dbClient = getDb(db);
   const rows = await dbClient
     .select({

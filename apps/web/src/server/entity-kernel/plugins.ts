@@ -656,3 +656,107 @@ export async function loadEntityReportDomainHooks() {
     productSellerPurchasesSql,
   };
 }
+
+export async function loadConversionCoverageHooks() {
+  const {
+    getProductConversionCoverageFreshness,
+    loadProductConversionCoverageProjection,
+    writeProductConversionCoverageProjection,
+  } = await import("~/server/domains/product/repo/conversion-coverage");
+  return {
+    getProductConversionCoverageFreshness,
+    loadProductConversionCoverageProjection,
+    writeProductConversionCoverageProjection,
+  };
+}
+
+export async function loadProblemDiagnosticHooks() {
+  const [{ readCachedUpcLookups }, { projectAttention }] = await Promise.all([
+    import("~/server/domains/product/repo/upc-lookup-cache"),
+    import("~/server/domains/project/repo/lookup"),
+  ]);
+  return { readCachedUpcLookups, projectAttention };
+}
+
+export async function loadProblemServiceHooks() {
+  const [
+    { countCullablePendingImages },
+    { findOrCreateIngredient },
+    { countProductsWithNoImagesWithGtin },
+    { foodLookupParamFromProduct },
+    { countStaleRecipeTotals },
+    { batchEnrichWithFood },
+  ] = await Promise.all([
+    import("~/server/domains/image/repo/image"),
+    import("~/server/domains/ingredient/repo/crud"),
+    import("~/server/domains/product/repo/analytics"),
+    import("~/server/domains/product/repo/helpers"),
+    import("~/server/domains/recipe/repo/totals"),
+    import("~/server/domains/usda-food/repo/usda-helpers"),
+  ]);
+  return {
+    countCullablePendingImages,
+    findOrCreateIngredient,
+    countProductsWithNoImagesWithGtin,
+    foodLookupParamFromProduct,
+    countStaleRecipeTotals,
+    batchEnrichWithFood,
+  };
+}
+
+export async function loadProblemWorkflowHooks() {
+  const [{ deleteIngredients }, { deleteProducts }] = await Promise.all([
+    import("~/server/domains/ingredient/repo/deletion"),
+    import("~/server/domains/product/repo/crud"),
+  ]);
+  return { deleteIngredients, deleteProducts };
+}
+
+export async function loadFinancialProblemHooks() {
+  const { incompleteTransactionImportsSql } =
+    await import("~/server/domains/transaction-import/repo/incomplete-imports");
+  return { incompleteTransactionImportsSql };
+}
+
+export async function loadIntegrityProblemHooks() {
+  const { emailLinkDecisionsForPurchasesSql } =
+    await import("~/server/domains/email/repo/email-decision-sql");
+  return { emailLinkDecisionsForPurchasesSql };
+}
+
+export async function loadVendorDuplicateProblemHooks() {
+  const { readDistinctVendorPairs, vendorPair } =
+    await import("~/server/domains/vendor/repo/vendor-name-match");
+  return { readDistinctVendorPairs, vendorPair };
+}
+
+export async function loadProductProblemHooks() {
+  const [
+    { categoryFeatureSql },
+    { loadAllGtins, loadPrimaryGtins, productHasAnyGtin },
+    { loadProductOwnershipTimelines },
+    { loadProductPricing },
+    { unitMappingSides },
+    { loadProjectDateWindows },
+    { buildTimelineGates },
+  ] = await Promise.all([
+    import("~/server/domains/product-category/repo/category-feature"),
+    import("~/server/domains/product/repo/gtin"),
+    import("~/server/domains/product/repo/ownership"),
+    import("~/server/domains/product/repo/pricing"),
+    import("~/server/domains/product/repo/unit-mappings"),
+    import("~/server/domains/project/repo/subtree"),
+    import("~/server/domains/project/repo/tools"),
+  ]);
+  return {
+    categoryFeatureSql,
+    loadAllGtins,
+    loadPrimaryGtins,
+    productHasAnyGtin,
+    loadProductOwnershipTimelines,
+    loadProductPricing,
+    unitMappingSides,
+    loadProjectDateWindows,
+    buildTimelineGates,
+  };
+}

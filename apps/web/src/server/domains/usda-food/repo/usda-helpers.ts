@@ -1,11 +1,8 @@
 import type { FoodLookupParam, FoodSummary } from "@cubby/usda";
 
-/** Repository reads depend on food lookup behavior, not the request-scoped RPC client. */
-export interface UsdaFoodBatchPort {
-  findFoodsBatch(
-    lookups: FoodLookupParam[],
-  ): Promise<Array<FoodSummary | null>>;
-}
+import type { UsdaFoodBatchPort } from "~/server/entity-kernel/ports";
+
+export type { UsdaFoodBatchPort };
 
 export async function batchEnrichWithFood<T extends object>(
   items: T[],

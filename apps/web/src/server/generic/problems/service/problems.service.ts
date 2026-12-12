@@ -23,18 +23,14 @@ import { z } from "zod";
 
 import { conversionCoverage, gradedKinds } from "~/lib/conversion-coverage";
 import type { Database } from "~/server/db";
-import { countCullablePendingImages } from "~/server/domains/image/repo/image";
-import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
-import { countProductsWithNoImagesWithGtin } from "~/server/domains/product/repo/analytics";
 import {
-  loadProductConversionCoverageProjection,
-  type ProductConversionCoverageProjection,
-  writeProductConversionCoverageProjection,
-} from "~/server/domains/product/repo/conversion-coverage";
-import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";
-import { countStaleRecipeTotals } from "~/server/domains/recipe/repo/totals";
-import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
-import { batchEnrichWithFood } from "~/server/domains/usda-food/repo/usda-helpers";
+  loadConversionCoverageHooks,
+  loadProblemServiceHooks,
+} from "~/server/entity-kernel/plugins";
+import type {
+  ProductConversionCoverageProjection,
+  UsdaFoodBatchPort,
+} from "~/server/entity-kernel/ports";
 import {
   findIngredientsWithUnusedAliases,
   pruneUnusedAliases,
@@ -95,6 +91,8 @@ const computeProductConversionCoverage = async (
       isFood(p) &&
       wasm.detect_unit_mapping_islands(p.unitMappings).length >= 2,
   );
+  const { batchEnrichWithFood, foodLookupParamFromProduct } =
+    await loadProblemServiceHooks();
   const enriched = await batchEnrichWithFood(
     uniqBy([...partialCandidates, ...islandedCandidates], (p) => p.id),
     foodLookupParamFromProduct,
@@ -187,6 +185,8 @@ export async function prepareProductConversionCoverage(
     async publish(tx: Database, ids: readonly string[]) {
       const keep = new Set(ids);
       const current = projection.filter((row) => keep.has(row.productId));
+      const { writeProductConversionCoverageProjection } =
+        await loadConversionCoverageHooks();
       await writeProductConversionCoverageProjection(tx, current);
       return current.map((row) => row.productId);
     },
@@ -208,6 +208,7 @@ export const reparseStaleIngredientParsesBatch = async (
       .filter((s) => s.nameDrift && s.parsedName.trim())
       .map((s) => s.parsedName),
   );
+  const { findOrCreateIngredient } = await loadProblemServiceHooks();
   const idByName = new Map(
     await Promise.all(
       driftNames.map(
@@ -236,10 +237,15 @@ export const reparseStaleIngredientParsesBatch = async (
   };
 };
 
-export const findMaintenanceCounts = (
+export const findMaintenanceCounts = async (
   db: Database,
-): Promise<MaintenanceCounts> =>
-  traceAll({
+): Promise<MaintenanceCounts> => {
+  const {
+    countProductsWithNoImagesWithGtin,
+    countStaleRecipeTotals,
+    countCullablePendingImages,
+  } = await loadProblemServiceHooks();
+  return traceAll({
     productsWithNoImages: () => countProductsWithNoImagesWithGtin(db),
     locationsWithoutAiDescription: () =>
       countEntityFilter(db, "location", [
@@ -249,6 +255,7 @@ export const findMaintenanceCounts = (
     cullablePendingImages: () =>
       countCullablePendingImages(db, CULL_PENDING_IMAGES_DEFAULT_HOURS),
   });
+};
 
 // Parse sweeps are maintenance-only; never add them to the Problems hot path.
 export const dryRunReparse = async (
@@ -329,6 +336,13 @@ const presentCoverageExactRows = async (
     "product",
   );
   const ids = [...idsByCode.values()];
+  const [
+    { loadProductConversionCoverageProjection },
+    { batchEnrichWithFood, foodLookupParamFromProduct },
+  ] = await Promise.all([
+    loadConversionCoverageHooks(),
+    loadProblemServiceHooks(),
+  ]);
   const [products, projection] = await Promise.all([
     loadProductsForCoverage(db, ids),
     loadProductConversionCoverageProjection(db, ids),

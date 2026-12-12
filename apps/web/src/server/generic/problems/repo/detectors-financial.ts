@@ -10,7 +10,7 @@ import { sql } from "drizzle-orm";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { incompleteTransactionImportsSql } from "~/server/domains/transaction-import/repo/incomplete-imports";
+import { loadFinancialProblemHooks } from "~/server/entity-kernel/plugins";
 
 /** Finance JSON is evidence received from imports/MCP; one malformed legacy row
  * must produce a defect, never make the complete Problems scan unavailable. */
@@ -63,6 +63,7 @@ export async function findInvalidFinancialJson(
 export async function findIncompleteTransactionImports(
   db: Database,
 ): Promise<ProblemItem<"incompleteTransactionImports">[]> {
+  const { incompleteTransactionImportsSql } = await loadFinancialProblemHooks();
   const result = await getDb(db).execute<{
     source: string;
     label: string;
