@@ -20,14 +20,17 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
 
 ## Decision
 
-- Every Linux lane starts on every run as a static job; the Nx remote cache
-  replays unchanged tasks.
-- `Plan` path-filters only the Rust runner and the Apple lanes, with inline
+- Validation and four shards each of Vitest and Playwright start alongside
+  `Select checks`. The Nx remote cache replays unchanged tasks.
+- `Select checks` filters Rust and Apple jobs with inline
   `dorny/paths-filter` groups against the PR base or the push's `before`
-  commit. Nightly and manual runs start both. The Apple filter names native
-  sources and direct Apple task inputs, not the generator's web inputs.
-- Selected Apple checks execute on macOS and reuse compiler/artifact caches.
-  Direct runner startup keeps cache ownership within Nx.
+  commit. Nightly and manual runs start both. Native changes always run Apple.
+  For generator-only PRs, Linux compares generated Swift and xcconfig files
+  with the hash that validation saved for the exact base commit. Restore
+  after checkout because checkout clears the workspace. A missing or
+  different hash runs Apple.
+- Host tests and simulator compilation share one Mac and one compiler
+  cache per run, leaving capacity for concurrent PRs and releases.
 - Journeys move to `journeys.yaml`, triggered by a label or a dispatch, outside
   the merge gate.
 - One required check, `CI passed`, accepts a skip only for an unselected lane.
@@ -48,6 +51,5 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
 - Diffing against the PR base can skip the Rust or Apple lane on a PR whose
   base never passed them; the nightly run and the next lane-touching change
   catch that.
-- A contract or schema change that only alters the generated Swift client
-  skips the Apple lanes; the nightly run catches a native break it causes.
+- A PR can require a Mac while its base commit is still publishing the hash.
 - Selected Apple checks run against the runner's current toolchain.

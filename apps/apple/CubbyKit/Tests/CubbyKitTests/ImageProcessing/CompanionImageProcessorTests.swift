@@ -273,8 +273,9 @@ struct CompanionImageProcessorTests {
     // limit and every such cutout failed.
     @Test("Caps the uploaded cutout's longer side", .requiresVisionHardware)
     func capsCutoutPixelSize() async throws {
+        // Keep the same oversized subject for Vision to crop, with less empty background.
         let sourceBytes = try ImageEncoding.encode(
-            TestImages.canvas(width: 5000, height: 5000, subject: true), as: .png)
+            TestImages.canvas(width: 3200, height: 3200, subject: true, subjectDiameter: 2500), as: .png)
         let upload = UploadProbe()
         let processor = CompanionImageProcessor(
             download: { _ in sourceBytes },

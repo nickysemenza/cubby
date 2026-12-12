@@ -77,6 +77,21 @@ const fixtureComputes: DerivedComputes = {
 
 const frontierDrains = new WeakMap<Database, Promise<void>>();
 
+/** Settle captured writes in a database-only test with no worker bindings. */
+export async function drainFixtureDerivedWrites(db: Database): Promise<void> {
+  for (let batch = 0; batch < 20; batch++) {
+    const outcome = await drainDerivedWrites(db, fixtureComputes);
+    if (outcome.failure) throw outcome.failure;
+    if (outcome.skipped || outcome.broad.length) {
+      throw new Error(
+        `Expected an incremental derived refresh: ${JSON.stringify(outcome)}`,
+      );
+    }
+    if (!outcome.more) return;
+  }
+  throw new Error("Captured derived writes exceeded 20 drains");
+}
+
 /** Fixture seeding and the offline E2E pump settle every derived mark per handle. */
 export function drainDerivedRefreshFrontier(
   db: Database,

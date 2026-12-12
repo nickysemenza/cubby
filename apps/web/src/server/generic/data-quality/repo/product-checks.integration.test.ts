@@ -23,7 +23,10 @@ import { fetchProductPageMarkdownForProduct } from "~/server/domains/product/rep
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";
-import { drainStoredDerived } from "~/server/testing/background-queue";
+import {
+  drainFixtureDerivedWrites,
+  drainStoredDerived,
+} from "~/server/testing/derived-refresh";
 import {
   createImageFixture,
   createInventoryFixture,
@@ -43,8 +46,9 @@ import { loadDataQualities } from "./hydrate";
 // quality enrollment; queue research reconstructs kit prices before paging.
 describe("stored Product quality", () => {
   const ctx = withTestDb();
-  const refresh = () => drainStoredDerived(ctx.db);
-  // A source write marks the record's stored quality with a fresh ticket.
+  // Exercise the publication triggered by each write. Rebuilding every
+  // snapshot here could hide a missing captured-write dependency.
+  const refresh = () => drainFixtureDerivedWrites(ctx.db);
 
   const seed = async () => {
     const item = await createProductIdentityFixture(
@@ -94,7 +98,7 @@ describe("stored Product quality", () => {
 
       await refresh();
     };
-    await refresh();
+    await drainStoredDerived(ctx.db);
     const line = await createExpense(
       ctx.db,
       makeExpenseInput({
@@ -494,7 +498,7 @@ describe("stored Product quality", () => {
       ctx.actor,
     );
 
-    await refresh();
+    await drainStoredDerived(ctx.db);
     const ids = await queuedIds();
     expect(ids).not.toContain(oneOffConsumable.id);
     expect(ids).not.toContain(historicalItem.id);
