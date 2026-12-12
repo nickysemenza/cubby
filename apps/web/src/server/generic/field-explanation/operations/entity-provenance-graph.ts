@@ -1,7 +1,7 @@
 import type { EntityRef } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
-  entityInspectorMetadata,
+  entityKernelFacts,
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
 import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
@@ -424,7 +424,7 @@ export async function loadEntityProvenanceGraph(
   if (!detailResult.item) {
     throw createAppError(
       ENTITY_NOT_FOUND_REASON[kernelEntity],
-      `${entityInspectorMetadata[input.entity]?.singular ?? input.entity} ${input.id} not found`,
+      `${entityKernelFacts[input.entity]?.singular ?? input.entity} ${input.id} not found`,
     );
   }
   const record = z.record(z.string(), z.unknown()).parse(detailResult.item);
@@ -448,7 +448,7 @@ export async function loadEntityProvenanceGraph(
   if (!internalId) {
     throw createAppError(
       ENTITY_NOT_FOUND_REASON[kernelEntity],
-      `${entityInspectorMetadata[input.entity]?.singular ?? input.entity} ${canonicalShortcode} not found`,
+      `${entityKernelFacts[input.entity]?.singular ?? input.entity} ${canonicalShortcode} not found`,
     );
   }
 
@@ -482,8 +482,7 @@ export async function loadEntityProvenanceGraph(
     }
   }
 
-  const titleField =
-    entityInspectorMetadata[input.entity]?.singular ?? input.entity;
+  const titleField = entityKernelFacts[input.entity]?.singular ?? input.entity;
   const title =
     (typeof record.name === "string" && record.name.trim()) ||
     (typeof record.displayName === "string" && record.displayName.trim()) ||

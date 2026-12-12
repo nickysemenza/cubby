@@ -181,7 +181,7 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
   {
     scope: "entry",
     label: "generated entity roster or metadata",
-    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-roster|entity-record-metadata|entity-list-fields)\.gen\.ts$/,
+    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-roster|entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
   },
   {
     scope: "browserDispatch",
@@ -191,7 +191,7 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
   {
     scope: "browserDispatch",
     label: "generated entity metadata",
-    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-record-metadata|entity-list-fields)\.gen\.ts$/,
+    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
   },
   {
     scope: "firstRequest",
@@ -201,7 +201,7 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
   {
     scope: "firstRequest",
     label: "generated entity metadata",
-    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-record-metadata|entity-list-fields)\.gen\.ts$/,
+    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
   },
 ];
 

@@ -1,3 +1,4 @@
+import { compactFilterDescriptor } from "@cubby/schemas/metadata-hydration";
 import { z } from "zod";
 import { compileRelatedViews } from "./related-views.ts";
 
@@ -193,9 +194,8 @@ export const renderEntityMetadataArtifacts = (
     Object.entries(mcpKernelContractCases)
       .filter(([, contractCase]) => contractCase.actions.includes(action))
       .map(([key]) => key);
-  const inspectorMetadata = Object.fromEntries(
+  const kernelFacts = Object.fromEntries(
     entities.map((entity) => {
-      const lifecycle = entity.lifecycle;
       const kernelActions = kernelEntityKeys.includes(entity.key)
         ? kernelActionsFor(entity)
         : [];
@@ -208,54 +208,25 @@ export const renderEntityMetadataArtifacts = (
           : kernelEntityKeys.includes(entity.key)
             ? "kernel"
             : "workflow";
-      const sourceRefs =
-        entity.contract === null
-          ? null
-          : Object.fromEntries(
-              Object.entries(entity.contract).flatMap(([operation, ref]) =>
-                ref === null || !("module" in ref)
-                  ? []
-                  : [[operation, `${ref.module}#${ref.export}`]],
-              ),
-            );
       return [
         entity.key,
         {
-          ...entity.inspector,
-          shortcodePrefix: entity.shortcode,
-          searchable: entity.descriptor.searchable === true,
-          // Search is a list capability, not a synthetic model field. Keeping
-          // this descriptor beside the generated list metadata gives web and
-          // native one transport key without teaching either about `name`.
-          primarySearch: resolvedPrimarySearch(entity),
-          browserRouted: entity.descriptor.browserRoutes !== false,
-          auditable: entity.descriptor.auditable === true,
-          hasImages: entity.descriptor.hasImages === true,
-          imageStorage: entity.descriptor.imageStorage,
-          displayImages: entity.descriptor.displayImages === true,
-          countable: entity.descriptor.countable === true,
+          singular: entity.inspector.singular,
+          plural: entity.inspector.plural,
+          recordEmojiField: entity.inspector.recordEmojiField,
           kernelActions,
-          filterUrlKeys: entity.filterUrlKeys,
-          // Option presets stay: Problems compile their server filters from
-          // these descriptors (`problem-filter-semantics.ts`).
-          filterDescriptors: entity.filterDescriptors,
-          mcpOperations,
           mcpOwner,
-          lifecycle: {
-            softDelete: entity.descriptor.softDelete === true,
-            delete: lifecycle.delete,
-            merge: lifecycle.merge,
-            bulkUpdate: bulkUpdateFor(entity),
-          },
+          repositoryPort: entity.ports.repository,
           operationOwners: {
             delete: entity.operationOwners.delete,
             merge: entity.operationOwners.merge,
           },
-          sourceRefs,
-          ports: entity.ports,
-          references: [
-            ...new Set(entity.relations.map(({ target }) => target)),
-          ],
+          bulkUpdateFields: bulkUpdateFor(entity)?.fields ?? null,
+          // Option presets stay: Problems compile their server filters from
+          // these descriptors (`problem-filter-semantics.ts`).
+          filterDescriptors: entity.filterDescriptors.map((descriptor) =>
+            compactFilterDescriptor(descriptor),
+          ),
         },
       ];
     }),
@@ -1046,20 +1017,32 @@ export const renderEntityMetadataArtifacts = (
         },
       ],
     }),
-    artifact("packages/schemas/src/generated/entity-record-metadata.gen.ts", {
-      imports: [typeImport(["MetadataEntityInspectorMetadata"])],
+    artifact("packages/schemas/src/generated/entity-kernel-facts.gen.ts", {
+      imports: [
+        {
+          from: "../metadata-hydration",
+          names: ["hydrateEntityKernelFacts"],
+        },
+      ],
       consts: [
         {
-          name: "entityInspectorMetadata",
-          value: inspectorMetadata,
-          satisfies: "MetadataEntityInspectorMetadata",
+          name: "kernelFactsPayload",
+          value: JSON.stringify(kernelFacts),
+          exported: false,
+        },
+      ],
+      bindings: [
+        {
+          name: "entityKernelFacts",
+          factory: "hydrateEntityKernelFacts",
+          args: [tsReference("kernelFactsPayload")],
         },
       ],
       exports: [
         {
           from: "../entity-projection-types",
           typeOnly: true,
-          names: ["EntityInspectorMetadata"],
+          names: ["EntityKernelAction", "EntityKernelFacts"],
         },
       ],
     }),

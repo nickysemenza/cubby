@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { entityTimelineWindowFor } from "@cubby/schemas/entity-timeline";
-import { entityInspectorMetadata } from "@cubby/schemas/compiler/generated/entity-record-metadata.gen";
+import { entityKernelFacts } from "@cubby/schemas/compiler/generated/entity-kernel-facts.gen";
 import { entityKeys } from "@cubby/schemas/entity-summary";
 import {
   nativeCoverage,
@@ -234,7 +234,7 @@ const checkFilterWires = (
   capabilities: Readonly<Record<string, EntityKernelCapabilities>>,
 ) => {
   const problems: string[] = [];
-  for (const [entity, metadata] of Object.entries(entityInspectorMetadata)) {
+  for (const [entity, metadata] of Object.entries(entityKernelFacts)) {
     const parameters = capabilities[entity]?.parameters;
     if (parameters === undefined || Object.keys(parameters).length === 0)
       continue;

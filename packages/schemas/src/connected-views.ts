@@ -1,5 +1,5 @@
 import type { Entity } from "./entity";
-import { entityManifest, entityInspectorMetadata } from "./entity-manifest";
+import { entityManifest, entityKernelFacts } from "./entity-manifest";
 import { allEntities } from "./generated/entity-roster.gen";
 import type {
   RelationshipPathStep,
@@ -14,7 +14,7 @@ import {
 export { relationshipSources };
 const relationshipCatalog: RelationshipCatalog = allEntities.map((key) => ({
   key,
-  plural: entityInspectorMetadata[key].plural ?? key,
+  plural: entityKernelFacts[key].plural ?? key,
   relationships: entityManifest[key].relationships,
 }));
 export const connectionCatalog = createConnectionCatalog(relationshipCatalog);

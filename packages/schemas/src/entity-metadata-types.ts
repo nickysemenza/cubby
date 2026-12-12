@@ -1,10 +1,7 @@
 import type { Entity } from "./entity-core";
 import type { EntityDescriptor } from "./entity-manifest";
 import type { EntitySummary } from "./entity-summary-types";
-import type {
-  EntityInspectorMetadata,
-  GeneratedEntityFieldModel,
-} from "./entity-projection-types";
+import type { GeneratedEntityFieldModel } from "./entity-projection-types";
 import type { z } from "zod";
 export type StoredResultSchemas = Readonly<Record<string, z.ZodType>>;
 export type TupleMember<T extends readonly string[]> = T[number];
@@ -64,8 +61,4 @@ export type EntityRosterData = Record<
     countable: boolean;
     displayImages: boolean;
   }
->;
-export type MetadataEntityInspectorMetadata = Record<
-  Entity,
-  EntityInspectorMetadata
 >;

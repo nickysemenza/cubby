@@ -1,4 +1,4 @@
-import { entityInspectorMetadata } from "@cubby/schemas/entity-manifest";
+import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import {
   listGroupByDimensionsSchema,
   listResultMembership,
@@ -149,7 +149,7 @@ export function defineListOperations<
             await withListEntityMedia(context.db, binding.entity, result.data),
           )
         : projection.includes(
-              entityInspectorMetadata[binding.entity].recordEmojiField ?? "",
+              entityKernelFacts[binding.entity].recordEmojiField ?? "",
             )
           ? await withRecordEmoji(context.db, binding.entity, result.data)
           : result.data;

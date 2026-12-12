@@ -2,9 +2,10 @@ import { relatedRecordSignalSchema } from "./related-record-signals";
 import { z } from "zod";
 import { type Entity, entitySchema } from "./entity-core";
 export {
-  entityInspectorMetadata,
-  type EntityInspectorMetadata,
-} from "./generated/entity-record-metadata.gen";
+  entityKernelFacts,
+  type EntityKernelAction,
+  type EntityKernelFacts,
+} from "./generated/entity-kernel-facts.gen";
 import {
   imagePolicyCatalog,
   type ImageDisplayBinding,

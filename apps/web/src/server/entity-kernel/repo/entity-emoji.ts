@@ -2,7 +2,7 @@ import { auditEntitySchema } from "@cubby/schemas/audit";
 import type { ActorContext } from "@cubby/schemas/context";
 import { recordEmojiInput } from "@cubby/schemas/emoji";
 import type { Entity } from "@cubby/schemas/entity";
-import { entityInspectorMetadata } from "@cubby/schemas/entity-manifest";
+import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import { and, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -19,7 +19,7 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 /** Every new identity write uses the shared emoji validation. */
 export function normalizeRecordEmoji(entity: Entity, input: unknown) {
   const data = z.record(z.string(), z.unknown()).parse(input);
-  const field = entityInspectorMetadata[entity].recordEmojiField;
+  const field = entityKernelFacts[entity].recordEmojiField;
   if (!field) return data;
   if (!Object.hasOwn(data, field)) return data;
   return { ...data, [field]: recordEmojiInput.parse(data[field]) };
@@ -28,7 +28,7 @@ export function normalizeRecordEmoji(entity: Entity, input: unknown) {
 /** The kernel owns identity persistence independently of repository domain patches. */
 export function repositoryRecordInput(entity: Entity, input: unknown) {
   const data = { ...z.record(z.string(), z.unknown()).parse(input) };
-  const field = entityInspectorMetadata[entity].recordEmojiField;
+  const field = entityKernelFacts[entity].recordEmojiField;
   if (!field) return data;
   delete data[field];
   return data;
@@ -46,7 +46,7 @@ export async function writeRecordEmoji(
   input: unknown,
   previous: string | null = null,
 ) {
-  const field = entityInspectorMetadata[entity].recordEmojiField;
+  const field = entityKernelFacts[entity].recordEmojiField;
   if (!field) return;
   const data = z.record(z.string(), z.unknown()).parse(input);
   if (!Object.hasOwn(data, field)) return;
@@ -76,7 +76,7 @@ export async function recordEmojiByCode(
   entity: keyof typeof SHORTCODE_TABLE,
   codes: Iterable<string>,
 ): Promise<Map<string, string | null>> {
-  const field = entityInspectorMetadata[entity].recordEmojiField;
+  const field = entityKernelFacts[entity].recordEmojiField;
   const unique = [...new Set(codes)];
   if (!field || !unique.length) return new Map();
   const table = SHORTCODE_TABLE[entity];
@@ -97,7 +97,7 @@ export async function withRecordEmoji<Row>(
   entity: keyof typeof SHORTCODE_TABLE,
   rows: readonly Row[],
 ): Promise<Row[]> {
-  const field = entityInspectorMetadata[entity].recordEmojiField;
+  const field = entityKernelFacts[entity].recordEmojiField;
   if (!field || !rows.length) return [...rows];
   // A list read that projects the stored emoji already carries it; re-reading
   // it by shortcode cost every such page a round trip.
@@ -122,7 +122,7 @@ export async function recordEmojiBeforeUpdate(
   code: string,
   input: unknown,
 ) {
-  const field = entityInspectorMetadata[entity].recordEmojiField;
+  const field = entityKernelFacts[entity].recordEmojiField;
   if (
     !field ||
     !Object.hasOwn(z.record(z.string(), z.unknown()).parse(input), field)
@@ -146,7 +146,7 @@ export async function auditRecordEmoji(
   previous: string | null | undefined,
   input: unknown,
 ) {
-  const field = entityInspectorMetadata[entity].recordEmojiField;
+  const field = entityKernelFacts[entity].recordEmojiField;
   if (!field || previous === undefined) return;
   const value = recordEmojiInput.parse(
     z.record(z.string(), z.unknown()).parse(input)[field],
@@ -168,7 +168,7 @@ export async function normalizeSavedRecordEmoji(
   input: unknown,
 ) {
   const data = z.record(z.string(), z.unknown()).parse(input);
-  const presentation = entityInspectorMetadata[entity];
+  const presentation = entityKernelFacts[entity];
   const field = presentation.recordEmojiField;
   if (!field) return normalizeRecordEmoji(entity, data);
   if (
@@ -197,7 +197,7 @@ export async function loadRecordEmojiReferences(
   const kinds = [...new Set(refs.map((ref) => ref.entityKind))];
   const values = await Promise.all(
     kinds.map(async (entity) => {
-      const field = entityInspectorMetadata[entity].recordEmojiField;
+      const field = entityKernelFacts[entity].recordEmojiField;
       if (!field) return [];
       const table = SHORTCODE_TABLE[entity];
       const columns: Record<string, PgColumn> = getTableColumns(table);

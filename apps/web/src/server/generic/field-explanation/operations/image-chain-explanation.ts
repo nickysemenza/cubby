@@ -1,6 +1,6 @@
 import type { entityRefSchema } from "@cubby/schemas/entity";
 import {
-  entityInspectorMetadata,
+  entityKernelFacts,
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
 import type { imageChainExplanation } from "@cubby/schemas/field-explanation";
@@ -56,8 +56,7 @@ export async function explainImageChain(
       .map((id) => sources.get(id))
       .filter((ref): ref is NonNullable<typeof ref> => ref !== undefined);
     const ownerSingular = owner
-      ? (entityInspectorMetadata[owner.entityKind]?.singular ??
-        owner.entityKind)
+      ? (entityKernelFacts[owner.entityKind]?.singular ?? owner.entityKind)
       : null;
     const ownerTitle = entry.ownerLabel?.trim() || owner?.entityId || null;
     const label = isOwn
@@ -65,7 +64,7 @@ export async function explainImageChain(
       : entry.ruleId === "sourceTransactionRecord.inferred-merchant"
         ? `Inferred merchant logo · ${ownerTitle ?? "Vendor"}`
         : entry.sourceClass === "brand-mark" && entry.viaRef
-          ? `Brand logo · ${ownerTitle ?? "Vendor"} (via ${entityInspectorMetadata[entry.viaRef.entityKind]?.singular ?? entry.viaRef.entityKind})`
+          ? `Brand logo · ${ownerTitle ?? "Vendor"} (via ${entityKernelFacts[entry.viaRef.entityKind]?.singular ?? entry.viaRef.entityKind})`
           : ownerSingular && ownerTitle
             ? `${ownerSingular} · ${ownerTitle}`
             : owner

@@ -8,7 +8,7 @@ import type { Entity } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import {
-  entityInspectorMetadata,
+  entityKernelFacts,
   type ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
 import { presenceFilter, type PresenceFilter } from "@cubby/schemas/pagination";
@@ -78,7 +78,7 @@ import {
 export const descriptorsFor = (
   entity: Entity,
 ): readonly DeclaredFilterDescriptor[] =>
-  Object.entries(entityInspectorMetadata).find(([key]) => key === entity)?.[1]
+  Object.entries(entityKernelFacts).find(([key]) => key === entity)?.[1]
     .filterDescriptors ?? [];
 export const fieldModelFor = (
   entity: Entity,

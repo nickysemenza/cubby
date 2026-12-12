@@ -1,5 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { entityInspectorMetadata } from "@cubby/schemas/entity-manifest";
+import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import { recipeSectionsInput } from "@cubby/schemas/recipe-fields";
 import {
   fireEvent,
@@ -353,9 +353,7 @@ describe("BulkEditDialogBody", () => {
   }>([
     {
       entity: "task",
-      fieldKeys: [
-        ...(entityInspectorMetadata.task.lifecycle.bulkUpdate?.fields ?? []),
-      ],
+      fieldKeys: [...(entityKernelFacts.task.bulkUpdateFields ?? [])],
       item: { id: "TSK-1", name: "Hang drywall" },
       fieldLabel: "Trade",
       optionLabel: "Electrical & Lighting",
@@ -419,10 +417,7 @@ describe("BulkEditDialogBody", () => {
             { id: "TSK-1", name: "First" },
             { id: "TSK-2", name: "Second" },
           ]}
-          fieldKeys={[
-            ...(entityInspectorMetadata.task.lifecycle.bulkUpdate?.fields ??
-              []),
-          ]}
+          fieldKeys={[...(entityKernelFacts.task.bulkUpdateFields ?? [])]}
           onOpenChange={vi.fn()}
           onSubmit={onSubmit}
           isPending={false}
