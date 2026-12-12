@@ -1,4 +1,5 @@
 import type {
+  LedgerPartyId,
   PurchaseId,
   VendorId,
   VendorShortcode,
@@ -600,6 +601,7 @@ describe("vendor repository — mergeVendors", () => {
     const [row] = await getDb(ctx.db)
       .select({
         vendorId: purchase.vendorId,
+        vendorAccountId: purchase.vendorAccountId,
         orderId: purchase.orderId,
         statedTotal: purchase.statedTotal,
         deletedAt: purchase.deletedAt,
@@ -609,6 +611,23 @@ describe("vendor repository — mergeVendors", () => {
       .limit(1);
     return row;
   };
+
+  // Retained receipts can prove a purchaser without proving a Vendor Account.
+  // Model that state even while the import path still fills its sole-account fallback.
+  const leaveReceiptAccountUnassigned = async (
+    id: PurchaseId,
+    purchaserOverrideId?: LedgerPartyId,
+  ) =>
+    updatePurchaseEventWhere(
+      ctx.db,
+      "purchase",
+      {
+        vendorAccountId: null,
+        ...(purchaserOverrideId && { purchaserOverrideId }),
+      },
+      eq(purchase.id, id),
+      ctx.actor,
+    );
 
   // The inverse direction: `findOrCreateVendor` (the import hot path) still
   // returns the internal uuid, but `mergeVendors`'s input and `VendorOut.id`
@@ -744,6 +763,7 @@ describe("vendor repository — mergeVendors", () => {
       "purchase",
       await resolveLiveShortcode(ctx.db, donorCode, "purchase"),
     );
+    await leaveReceiptAccountUnassigned(dead);
     const survivorDoc = await attachDocumentRow(survivor, "survivor-invoice");
     const deadDoc = await attachDocumentRow(dead, "folded-invoice");
 
@@ -782,6 +802,7 @@ describe("vendor repository — mergeVendors", () => {
 
     expect(merged.purchaseCount).toBe(1);
     expect(merged.spend).toBe(40);
+    expect((await chargeRow(survivor))?.vendorAccountId).toBeNull();
 
     expect(mergeSummary).toEqual({
       keepId: keeperCode,
@@ -941,6 +962,7 @@ describe("vendor repository — mergeVendors", () => {
       donor.shortcode,
       mailSource(mail),
     );
+    await leaveReceiptAccountUnassigned(imported.id);
     const { entityId, output: project } = await createRepoEntity(
       ctx,
       "project",
@@ -1033,6 +1055,7 @@ describe("vendor repository — mergeVendors", () => {
       donor.shortcode,
       mailSource(mail),
     );
+    await leaveReceiptAccountUnassigned(receipt.id, party.id);
     return { input, history, receipt, historySource, mail };
   }
 
@@ -1059,6 +1082,7 @@ describe("vendor repository — mergeVendors", () => {
       ctx.actor,
     );
     expect(await liveExpenseTotal()).toBe(before - 4000);
+    expect((await chargeRow(history.id))?.vendorAccountId).toBeNull();
     const accepted = acceptedOrdersBoundTo((id) => eq(id, history.id));
     expect(
       await getDb(ctx.db).select({ emailId: accepted.emailId }).from(accepted),
@@ -1116,6 +1140,7 @@ describe("vendor repository — mergeVendors", () => {
       donor.shortcode,
       mailSource(mail),
     );
+    await leaveReceiptAccountUnassigned(receipt.id);
     const input = {
       keepId: await vendorCode(keeper),
       mergeIds: [donor.shortcode],
@@ -1207,6 +1232,33 @@ describe("vendor repository — mergeVendors", () => {
     return preview.blockers.join("\n");
   }
 
+  async function addVendorAccount(
+    purchaseId: PurchaseId,
+    ledgerPartyId: LedgerPartyId,
+  ) {
+    const charge = await chargeRow(purchaseId);
+    if (!charge) throw new Error("Synthetic Purchase was missing");
+    return insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: charge.vendorId,
+      ledgerPartyId,
+    });
+  }
+
+  async function assignVendorAccount(
+    purchaseId: PurchaseId,
+    ledgerPartyId: LedgerPartyId,
+  ) {
+    const account = await addVendorAccount(purchaseId, ledgerPartyId);
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "purchase",
+      { vendorAccountId: account.id },
+      eq(purchase.id, purchaseId),
+      ctx.actor,
+    );
+    return account;
+  }
+
   it("reports an unmatched refund and refuses to fold either Purchase", async () => {
     const pair = await duplicatePair(40);
     await addLine("purchase", 40, pair.survivor);
@@ -1257,6 +1309,145 @@ describe("vendor repository — mergeVendors", () => {
     expect(await expectRefused(pair, /different bank transactions/)).toMatch(
       /different bank transactions/,
     );
+  });
+
+  it("leaves a confirmed unallocated order unassigned even when its Vendor has a sole account", async () => {
+    const pair = await duplicatePair(40);
+    await addLine("purchase", 40, pair.survivor);
+    await addLine("purchase", 40, pair.absorbed);
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic account holder",
+      kind: "member",
+    });
+    await addVendorAccount(pair.survivor, party.id);
+
+    const preview = await previewVendorMerge(ctx.db, pair.input);
+    expect(preview.folds).toMatchObject([
+      { rule: "b", after: { signedSum: 40, statedTotal: 40, allocations: [] } },
+    ]);
+    const merged = await mergeVendors(
+      ctx.db,
+      { ...pair.input, orderChoices: sameOrders(preview) },
+      ctx.actor,
+    );
+    expect(merged.mergeSummary.purchasesFolded).toBe(1);
+    expect(await chargeRow(pair.survivor)).toMatchObject({
+      vendorAccountId: null,
+      statedTotal: 4000n,
+      deletedAt: null,
+    });
+    expect(await liveExpenseTotal()).toBe(4000);
+    expect(
+      await getDb(ctx.db).select().from(financialTransactionAllocation),
+    ).toEqual([]);
+  });
+
+  it("blocks loss of the donor's explicit account on an unallocated order", async () => {
+    const pair = await duplicatePair(40);
+    await addLine("purchase", 40, pair.survivor);
+    await addLine("purchase", 40, pair.absorbed);
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic donor account holder",
+      kind: "member",
+    });
+    const account = await assignVendorAccount(pair.absorbed, party.id);
+
+    const preview = await previewVendorMerge(ctx.db, pair.input);
+    await expect(
+      mergeVendors(
+        ctx.db,
+        { ...pair.input, orderChoices: sameOrders(preview) },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/recorded Vendor Account/);
+    expect(preview.folds).toMatchObject([{ rule: "c", after: null }]);
+    expect(preview.blockers.join("\n")).toMatch(/recorded Vendor Account/);
+    expect(await liveExpenseTotal()).toBe(8000);
+    expect(await chargeRow(pair.survivor)).toMatchObject({
+      vendorAccountId: null,
+      statedTotal: 4000n,
+      deletedAt: null,
+    });
+    expect(await chargeRow(pair.absorbed)).toMatchObject({
+      vendorAccountId: account.id,
+      statedTotal: 4000n,
+      deletedAt: null,
+    });
+
+    const merged = await mergeVendors(
+      ctx.db,
+      {
+        ...pair.input,
+        orderChoices: sameOrders(preview).map((row) => ({
+          ...row,
+          choice: "distinct",
+        })),
+      },
+      ctx.actor,
+    );
+    expect(merged.mergeSummary).toMatchObject({
+      purchasesFolded: 0,
+      purchasesRepointed: 1,
+      vendorAccountsMoved: 1,
+    });
+    expect(await liveExpenseTotal()).toBe(8000);
+    expect(await chargeRow(pair.survivor)).toMatchObject({
+      vendorAccountId: null,
+    });
+    expect(await chargeRow(pair.absorbed)).toMatchObject({
+      vendorId: (await chargeRow(pair.survivor))!.vendorId,
+      vendorAccountId: account.id,
+      statedTotal: 4000n,
+      deletedAt: null,
+    });
+  });
+
+  it("folds an unallocated order with explicit accounts for the same party", async () => {
+    const pair = await duplicatePair(40);
+    await addLine("purchase", 40, pair.survivor);
+    await addLine("purchase", 40, pair.absorbed);
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic account holder",
+      kind: "member",
+    });
+    const account = await assignVendorAccount(pair.survivor, party.id);
+    await assignVendorAccount(pair.absorbed, party.id);
+
+    const preview = await previewVendorMerge(ctx.db, pair.input);
+    const merged = await mergeVendors(
+      ctx.db,
+      { ...pair.input, orderChoices: sameOrders(preview) },
+      ctx.actor,
+    );
+    expect(merged.mergeSummary).toMatchObject({
+      purchasesFolded: 1,
+      vendorAccountsFolded: 1,
+    });
+    expect(await chargeRow(pair.survivor)).toMatchObject({
+      vendorAccountId: account.id,
+      statedTotal: 4000n,
+      deletedAt: null,
+    });
+    expect(await liveExpenseTotal()).toBe(4000);
+  });
+
+  it("blocks an unallocated order fold when the explicit accounts have different parties", async () => {
+    const pair = await duplicatePair(40);
+    await addLine("purchase", 40, pair.survivor);
+    await addLine("purchase", 40, pair.absorbed);
+    const keeperParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic keeper account holder",
+      kind: "member",
+    });
+    const donorParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic donor account holder",
+      kind: "member",
+    });
+    await assignVendorAccount(pair.survivor, keeperParty.id);
+    await assignVendorAccount(pair.absorbed, donorParty.id);
+
+    await expectRefused(pair, /recorded Vendor Account/);
+    expect(await liveExpenseTotal()).toBe(8000);
   });
 
   it("previews the committed fold and collapses the same bank transaction to one allocation", async () => {

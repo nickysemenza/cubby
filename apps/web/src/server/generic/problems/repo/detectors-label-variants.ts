@@ -31,43 +31,45 @@ export const findDuplicateVendors = async (
     })
     .from(vendor)
     .where(notDeleted(vendor));
-  const groups = new Map<string, typeof rows>();
-  for (const row of rows) {
+  rows.sort(
+    (a, b) =>
+      b.count - a.count ||
+      a.value.localeCompare(b.value) ||
+      a.sampleId.localeCompare(b.sampleId),
+  );
+  const groups = new Map<string, number[]>();
+  const add = (key: string, index: number) => {
+    const group = groups.get(key);
+    if (group) group.push(index);
+    else groups.set(key, [index]);
+  };
+  for (const [index, row] of rows.entries()) {
     for (const key of new Set(
       [row.value, ...row.aliases].map(statementMerchantKey),
     )) {
-      if (key)
-        groups.set(`name:${key}`, [...(groups.get(`name:${key}`) ?? []), row]);
+      if (key) add(`name:${key}`, index);
     }
     const site = distinctWebsiteDomain(row.website);
-    if (!site) continue;
-    groups.set(`site:${site}`, [...(groups.get(`site:${site}`) ?? []), row]);
+    if (site) add(`site:${site}`, index);
   }
   const { readDistinctVendorPairs, vendorPair } =
     await loadVendorDuplicateProblemHooks();
   const closed = await readDistinctVendorPairs(db);
-  const byId = new Map(rows.map((row) => [row.id, row]));
-  const neighbors = new Map(
-    rows.map((row) => [row.id, new Set<typeof row.id>()]),
-  );
-  for (const group of groups.values())
-    for (const row of group)
-      for (const other of group)
-        if (
-          row.id !== other.id &&
-          !closed.has(vendorPair(row.id, other.id).join("|"))
-        )
-          neighbors.get(row.id)?.add(other.id);
+  // Store each pair once, directed from the higher-ranked Vendor to the lower.
+  const neighbors = rows.map(() => new Set<number>());
+  for (const group of groups.values()) {
+    for (const [position, left] of group.entries()) {
+      const linked = neighbors[left]!;
+      for (let i = position + 1; i < group.length; i++) {
+        const right = group[i]!;
+        if (!closed.has(vendorPair(rows[left]!.id, rows[right]!.id).join("|")))
+          linked.add(right);
+      }
+    }
+  }
 
-  const remaining = new Set(
-    rows
-      .sort(
-        (a, b) =>
-          b.count - a.count ||
-          a.value.localeCompare(b.value) ||
-          a.sampleId.localeCompare(b.sampleId),
-      )
-      .map((row) => row.id),
+  const orderedNeighbors = neighbors.map((linked) =>
+    [...linked].sort((a, b) => a - b),
   );
   const result: ProblemItem<"duplicateVendors">[] = [];
   const describe = (row: (typeof rows)[number]) => ({
@@ -75,34 +77,31 @@ export const findDuplicateVendors = async (
     count: row.count,
     sampleId: parseShortcodeFor("vendor", row.sampleId),
   });
-  for (const root of remaining) {
-    remaining.delete(root);
-    const component = [root];
-    for (const id of component) {
-      for (const candidate of neighbors.get(id) ?? []) {
-        if (
-          remaining.has(candidate) &&
-          component.every(
-            (member) => !closed.has(vendorPair(member, candidate).join("|")),
-          )
-        ) {
-          component.push(candidate);
-          remaining.delete(candidate);
-        }
+  // One review answers every pair in the group. Require direct evidence for
+  // each pair and keep unmatched edges for their own reviews.
+  for (const [root, row] of rows.entries()) {
+    for (const primary of orderedNeighbors[root]!) {
+      if (!neighbors[root]!.has(primary)) continue;
+      const group = [root, primary];
+      for (const candidate of orderedNeighbors[primary]!) {
+        if (group.every((member) => neighbors[member]!.has(candidate)))
+          group.push(candidate);
       }
+      for (const [position, left] of group.entries()) {
+        const linked = neighbors[left]!;
+        for (let i = position + 1; i < group.length; i++)
+          linked.delete(group[i]!);
+      }
+      const canonical = describe(row);
+      const additional = group.slice(2).map((index) => describe(rows[index]!));
+      result.push({
+        ...describe(rows[primary]!),
+        canonical: canonical.value,
+        canonicalCount: canonical.count,
+        canonicalSampleId: canonical.sampleId,
+        ...(additional.length && { additional }),
+      });
     }
-    const [canonical, primary, ...additional] = component.flatMap((id) => {
-      const row = byId.get(id);
-      return row ? [describe(row)] : [];
-    });
-    if (!canonical || !primary) continue;
-    result.push({
-      ...primary,
-      canonical: canonical.value,
-      canonicalCount: canonical.count,
-      canonicalSampleId: canonical.sampleId,
-      ...(additional.length && { additional }),
-    });
   }
   return result;
 };
