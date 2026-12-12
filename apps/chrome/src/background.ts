@@ -618,14 +618,17 @@ async function captureHistory(
     if (count) await plan(true);
   };
   let interrupted = false;
+  let failed = false;
   const finish = async () => {
     if (!(await approved())) return;
-    if (interrupted) {
+    if (interrupted || failed) {
       for (const id in states)
         if (["Reading", "Queued", "Enriching"].includes(states[id] ?? ""))
           states[id] = "Retry later";
       return progress(
-        "Check paused. A page did not finish or changed. Revisit the list to retry.",
+        failed
+          ? "List check failed. Revisit this page to retry."
+          : "Check paused. A page did not finish or changed. Revisit the list to retry.",
         states,
         "!",
       );
@@ -776,6 +779,11 @@ async function captureHistory(
         }
       }
       await enrich(opened > 0);
+    })
+    // A managed tab can disappear between the ownership check and injection.
+    // Finish the current list so its active rows never look like running jobs.
+    .catch(() => {
+      failed = true;
     })
     .then(finish);
   const work = backfill;

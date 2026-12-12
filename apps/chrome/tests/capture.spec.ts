@@ -629,6 +629,20 @@ test("a history detail redirected to sign-in stays open and stops the batch", as
     await expect.poll(openSignIn).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(openSignIn()).toBe(true);
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(async () => {
+          const [list] = await chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
+          const key = "history:" + list?.id;
+          return (await chrome.storage.session.get(key))[key];
+        }),
+      )
+      .toMatchObject({
+        states: { [FIRST_ORDER]: "Retry later", [next]: "Retry later" },
+      });
     expect(harness.mock.requests).toHaveLength(0);
   } finally {
     await harness.cleanup();
