@@ -8,6 +8,10 @@ import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/work/")({
   validateSearch: z.object({
+    tab: z
+      .enum(["decide", "laptop", "engineering"])
+      .optional()
+      .catch(undefined),
     /** A Needs you cluster key to review question by question. */
     cluster: z.string().min(1).max(512).optional().catch(undefined),
     /** Arrived from a retired Jobs link, which the page explains once. */
@@ -22,7 +26,8 @@ export const Route = createFileRoute("/_authenticated/work/")({
 });
 
 function WorkRoute() {
-  const { from, cluster } = Route.useSearch();
+  const { from, cluster, tab } = Route.useSearch();
+  const navigate = Route.useNavigate();
   return (
     <Page
       variant="list"
@@ -38,7 +43,15 @@ function WorkRoute() {
           <ClusterRecords key={cluster} cluster={cluster} />
         </>
       ) : (
-        <WorkPage fromRetiredJobs={from === "jobs"} />
+        <WorkPage
+          fromRetiredJobs={from === "jobs"}
+          tab={tab ?? "decide"}
+          setTab={(next) =>
+            void navigate({
+              search: { tab: next === "decide" ? undefined : next },
+            })
+          }
+        />
       )}
     </Page>
   );

@@ -13,7 +13,8 @@ export type ShipmentDisplayNameInput = {
 const AUTO_PLACEHOLDER_PATTERN =
   /^(?:Package|USPS|UPS|FedEx|DHL|OnTrac|LaserShip|Amazon|Amazon Shipping|Amazon Logistics|UniUni|GOFO|OSM Worldwide|Veho|SpeedX|Cirro)\s*·\s*[A-Z0-9-]{6,}$/iu;
 
-const PLACEHOLDER_EXACT = new Set(["package", "amazon", "amazon package"]);
+export const shipmentPlaceholders = ["package", "amazon", "amazon package"];
+const PLACEHOLDER_EXACT = new Set(shipmentPlaceholders);
 
 /**
  * Legacy intake wrote `Carrier · <tracking>` or `"Package"` into `Shipment.name`

@@ -49,6 +49,7 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
+import { OrderExportImport } from "./order-export-import";
 import { RetailerSessions } from "./retailer-sessions";
 
 const STATUS_INPUT = {};
@@ -613,8 +614,16 @@ const workTabs = [
   { value: "engineering", label: "Engineering" },
 ] as const;
 
-export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
-  const [tab, setTab] = useState<(typeof workTabs)[number]["value"]>("decide");
+type WorkTab = (typeof workTabs)[number]["value"];
+export function WorkPage({
+  fromRetiredJobs,
+  tab,
+  setTab,
+}: {
+  fromRetiredJobs: boolean;
+  tab: WorkTab;
+  setTab: (next: WorkTab) => void;
+}) {
   const now = useDisplayNow();
   return (
     <div className="flex min-w-0 flex-col gap-3 pb-8">
@@ -639,6 +648,7 @@ export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
       {tab === "laptop" && (
         <>
           <RetailerSessions lane="laptop" />
+          <OrderExportImport />
           <Disclosure summary="Purchases without a verified account">
             <RetailerSessions lane="unassigned" />
           </Disclosure>

@@ -7,6 +7,23 @@ ADR 0034 replaces decisions 1, 2, 3 and 10 where they keep machinery state,
 Run execution and recurring Passes in Postgres, and allows operator SQL against
 machinery, gate and Run Durable Objects. Household data stays in Neon.
 
+## Amendment · Record completeness
+
+The checklist partially reverses the retirement of scores in the decisions and
+the consequences below. Each applicable assessment counts once. Divide
+passed checks by passed plus unresolved checks, round to the nearest integer
+and reserve 100 for records with at least one counted check and none missing.
+An empty denominator has no score. Terminal exemptions leave the denominator.
+Parked research still counts as missing even when the scheduler suppresses it.
+Diagnostic failures remain visible and a defect takes precedence over the fraction.
+
+System Quality aggregates the same counts across current publications. Its
+complete-record count excludes records with diagnostics still open. Keep
+historical totals under their original rules. Reads do not republish snapshots.
+The checklist does not change job priority or authorize any record edits.
+An order capture and a queue receipt are evidence of intake. Check publication,
+itemization, Product identity and settlement independently.
+
 ## Context
 
 Pending refresh tickets, frequent browser refetches and a large coordination

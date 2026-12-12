@@ -16,7 +16,10 @@ import {
   shipmentRepositoryReadSchema,
   shipmentSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.shipment.gen";
-import { shipmentDisplayName } from "~/lib/shipment-label";
+import {
+  shipmentDisplayName,
+  shipmentPlaceholders,
+} from "~/lib/shipment-label";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -163,7 +166,10 @@ const shipmentTitleSql = sql`COALESCE(
   NULLIF(
     CASE
       WHEN NULLIF(btrim(${outer(shipment.name)}), '') IS NOT NULL
-        AND lower(btrim(${outer(shipment.name)})) NOT IN ('package', 'amazon', 'amazon package')
+        AND lower(btrim(${outer(shipment.name)})) NOT IN (${sql.join(
+          shipmentPlaceholders.map((label) => sql`${label}`),
+          sql`, `,
+        )})
         AND (NULLIF(btrim(${outer(shipment.trackingNumber)}), '') IS NULL OR position(btrim(${outer(shipment.trackingNumber)}) IN btrim(${outer(shipment.name)})) = 0)
         AND NOT ${related(
           vendor,
