@@ -17,35 +17,11 @@ import {
 import { updateSeedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { createAppError } from "~/server/errors/app-error";
 
+import * as booking from "./financial-booking";
 import {
   commitFinancialBookingBatch,
   previewFinancialBookingBatch,
 } from "./financial-booking-batch";
-
-/** A transaction code whose commit fails after validation passed, to prove rollback. */
-const failure = vi.hoisted(() => ({ transactionId: null as string | null }));
-vi.mock(
-  "~/server/domains/purchase-money/repo/financial-booking",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("~/server/domains/purchase-money/repo/financial-booking")
-      >();
-    return {
-      ...actual,
-      commitFinancialBooking: (
-        ...args: Parameters<typeof actual.commitFinancialBooking>
-      ) => {
-        if (args[1].transactionId === failure.transactionId)
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "Synthetic write failure",
-          );
-        return actual.commitFinancialBooking(...args);
-      },
-    };
-  },
-);
 
 describe("atomic booking batch", () => {
   const ctx = withTestDb();
@@ -177,12 +153,27 @@ describe("atomic booking batch", () => {
     const { charge, allocations, preview, ready } = await fixture();
     const codes = [await charge(11), await charge(22), await charge(33)];
     const reviewed = ready(await preview(codes));
-    failure.transactionId = codes[1]!;
+    // Integration files share a module graph. Spy on the live export even
+    // when another suite already imported the batch writer.
+    const commit = booking.commitFinancialBooking;
+    const write = vi
+      .spyOn(booking, "commitFinancialBooking")
+      .mockImplementation((...args) => {
+        if (args[1].transactionId === codes[1])
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Synthetic write failure",
+          );
+        return commit(...args);
+      });
     try {
       const result = await commitFinancialBookingBatch(
         ctx.db,
         reviewed,
         ctx.actor,
+      );
+      expect(write.mock.calls.map(([, item]) => item.transactionId)).toEqual(
+        codes.slice(0, 2),
       );
       expect(result.status).toBe("rolled_back");
       expect(result.items).toMatchObject([
@@ -192,7 +183,7 @@ describe("atomic booking batch", () => {
       ]);
       expect(result.lock).not.toBeNull();
     } finally {
-      failure.transactionId = null;
+      write.mockRestore();
     }
     for (const code of codes) expect(await allocations(code)).toEqual([]);
 
