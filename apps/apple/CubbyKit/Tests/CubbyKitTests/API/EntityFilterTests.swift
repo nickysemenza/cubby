@@ -20,7 +20,7 @@ private final class FilterStub: URLProtocol, @unchecked Sendable {
 }
 
 /// `listPage`/`timeline` re-nest each flat filter name under the operation input's `filters` and
-/// type its value from `Generated/entity-kernel.json`; these pin the JSON each parameter kind
+/// type its value from `Generated/entity-manifest.json`; these pin the JSON each parameter kind
 /// produces, one row per kind the catalog declares
 /// (`apps/web/generator/http-api/entity-kernel.ts`).
 @Suite("Entity filters on the wire", .serialized)
