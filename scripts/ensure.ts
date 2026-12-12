@@ -29,7 +29,7 @@ if (
   process.exit(0);
 }
 
-function runNxTarget(target: string, args: string[] = []) {
+function runNx(...args: string[]) {
   // Enclosing Nx tasks declare their prerequisites; nested Nx is refused.
   if (process.env.NX_TASK_TARGET_PROJECT !== undefined) return;
   let nx: string;
@@ -40,15 +40,11 @@ function runNxTarget(target: string, args: string[] = []) {
       `cannot resolve nx; run \`pnpm install --frozen-lockfile\` before ${target}`,
     );
   }
-  execFileSync(
-    process.execPath,
-    [nx, "run", `cubby-checks:${target}`, ...args],
-    {
-      cwd: ROOT,
-      stdio: "inherit",
-      env: { ...process.env, NX_DAEMON: "false" },
-    },
-  );
+  execFileSync(process.execPath, [nx, ...args], {
+    cwd: ROOT,
+    stdio: "inherit",
+    env: { ...process.env, NX_DAEMON: "false" },
+  });
 }
 
 if (target === "generate") {
@@ -69,8 +65,13 @@ if (target === "generate") {
     console.log("generate: skipped (CUBBY_SKIP_POSTINSTALL_GENERATE)");
   } else {
     const nxFlags = mode === "--force" ? ["--skip-nx-cache"] : [];
-    runNxTarget("gen-content", nxFlags);
-    runNxTarget("gen-apple", nxFlags);
+    runNx(
+      "run-many",
+      "--projects=cubby-checks",
+      "--targets=gen-content,gen-apple",
+      "--nxBail",
+      ...nxFlags,
+    );
     // Cache restoration writes expected files but cannot remove retired outputs.
     const { ARTIFACT_MANIFEST, removeExtraArtifacts } =
       await import("../apps/web/generator/artifacts.ts");
@@ -96,8 +97,8 @@ if (target === "generate") {
   }
 } else if (target === "wasm") {
   const { prepareWasm } = await import("./wasm.ts");
-  prepareWasm(mode, () => runNxTarget("wasm"));
+  prepareWasm(mode, () => runNx("run", "cubby-checks:wasm"));
 } else {
   const { prepareAppleFfi } = await import("./apple-ffi.ts");
-  prepareAppleFfi(mode, () => runNxTarget("apple-ffi"));
+  prepareAppleFfi(mode, () => runNx("run", "cubby-checks:apple-ffi"));
 }
