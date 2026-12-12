@@ -352,6 +352,7 @@ enum DetailHeroMedia {
 
 /// The server supplies the path in ancestor order, including each navigation target.
 struct RecordBreadcrumb: View {
+    @Environment(AppModel.self) private var app
     let links: [RecordReference]
 
     init(row: EntityRow) {
@@ -376,8 +377,12 @@ struct RecordBreadcrumb: View {
                             Image(systemName: "chevron.forward").font(.caption2)
                                 .foregroundStyle(.secondary).accessibilityHidden(true)
                         }
-                        RecordReferenceLink(ref: link, style: .field).font(.footnote)
-                            .navigationLinkIndicatorVisibility(.hidden)
+                        // A List row can activate every NavigationLink in the breadcrumb.
+                        // Give each plain button its own destination.
+                        RecordReferenceLink(ref: link, style: .field) {
+                            app.navigator.push(link.route)
+                        }
+                        .font(.footnote)
                     }
                 }
             }

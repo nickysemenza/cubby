@@ -95,7 +95,9 @@ package struct EntityListView: View {
         @State private var editMode: EditMode = .inactive
     #endif
     @State private var selectedTableRecordID: String?
-    @State private var openedRecord: RecordSelection?
+    #if os(macOS)
+        @State private var openedRecord: RecordSelection?
+    #endif
     private let initialFilters: EntityFilterState
     private let initialSavedView: SavedView?
     private let usesBrowseSelection: Bool
@@ -1185,14 +1187,14 @@ package struct EntityListView: View {
         #endif
     }
 
-    private func open(_ record: RecordSelection) {
-        appModel.navigator.open(
-            record,
-            from: usesBrowseSelection
-                ? .column(.browse, compactDestination: $openedRecord) : .stack($openedRecord))
-    }
-
     #if os(macOS)
+        private func open(_ record: RecordSelection) {
+            appModel.navigator.open(
+                record,
+                from: usesBrowseSelection
+                    ? .column(.browse, compactDestination: $openedRecord) : .stack($openedRecord))
+        }
+
         /// The selected record's validation rail, or a prompt while nothing (or several) is selected.
         @ViewBuilder
         private func inspectorRail(rows: [EntityRow]) -> some View {
@@ -1281,9 +1283,6 @@ package struct EntityListView: View {
             // Multi-selection: Select from Controls or a row's menu, or a two-finger swipe.
             List(selection: $selection.selectedIDs) { rows(model) }
                 .recordListStyle()
-                .navigationDestination(item: $openedRecord) { record in
-                    RouteDestinationView(route: .entityDetail(record.key, id: record.id))
-                }
         #else
             macRowList(model)
         #endif
@@ -1605,6 +1604,9 @@ package struct EntityListView: View {
                     }
                 }
                 .accessibilityIdentifier("browse.\(key.rawValue).table")
+                .navigationDestination(item: $openedRecord) { record in
+                    RouteDestinationView(route: .entityDetail(record.key, id: record.id))
+                }
                 .inspector(isPresented: $showsInspector) {
                     inspectorRail(rows: visibleRows)
                         .environment(cellAppModel)
@@ -1677,9 +1679,6 @@ package struct EntityListView: View {
                 }
             #endif
         }
-        .navigationDestination(item: $openedRecord) { record in
-            RouteDestinationView(route: .entityDetail(record.key, id: record.id))
-        }
     }
 
     #if !os(macOS)
@@ -1745,9 +1744,7 @@ package struct EntityListView: View {
                             depth: node.depth, expandable: node.expandable, expanded: node.expanded,
                             title: row.title, toggle: toggle)
                     }
-                    Button {
-                        open(RecordSelection(key: key, id: row.id))
-                    } label: {
+                    NavigationLink(value: Route.entityDetail(key, id: row.id)) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(titleParts.title)
                                 .font(.body.weight(.medium))
@@ -2138,18 +2135,27 @@ package struct EntityListView: View {
         .recordListRowInsets(hasLeadingCommand: command != nil)
     }
 
-    private func rowLink(
+    @ViewBuilder private func rowLink(
         _ row: EntityRow, columns: [String], contextFields: Set<String> = [],
         showsFallbackImage: Bool = true
     ) -> some View {
-        Button {
-            open(RecordSelection(key: key, id: row.id))
-        } label: {
-            EntityRowView(
-                key: key, row: row, columns: columns, contextFields: contextFields,
-                showsFallbackImage: showsFallbackImage)
-        }
-        .buttonStyle(.plain)
+        let label = EntityRowView(
+            key: key, row: row, columns: columns, contextFields: contextFields,
+            showsFallbackImage: showsFallbackImage)
+        #if os(iOS)
+            // Keep the row and subsequent reference links on the same value-based path.
+            // An item destination is restored above a new value push by NavigationStack.
+            NavigationLink(value: Route.entityDetail(key, id: row.id)) { label }
+                .navigationLinkIndicatorVisibility(.hidden)
+                .buttonStyle(.plain)
+        #else
+            Button {
+                open(RecordSelection(key: key, id: row.id))
+            } label: {
+                label
+            }
+            .buttonStyle(.plain)
+        #endif
     }
 }
 

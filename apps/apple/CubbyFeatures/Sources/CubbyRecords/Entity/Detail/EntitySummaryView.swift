@@ -154,12 +154,15 @@ private struct SummaryRecordMasthead: View {
 
     var body: some View {
         let path = RecordBreadcrumb(row: row)
+        let subtitle = dek.flatMap { text in
+            path.links.contains { $0.id == text || $0.title == text } ? nil : text
+        }
         let kind = descriptor.recordKind(in: row.raw)
         let state = descriptor.recordState(in: row.raw)
         SummaryMastheadView(
             domain: descriptor.key.domain,
             eyebrow: "\(descriptor.key.domain.title) · \(descriptor.singular)",
-            title: row.title, dek: path.links.contains(where: { $0.title == dek }) ? nil : dek, meta: meta,
+            title: row.title, dek: subtitle, meta: meta,
             editorial: editorial
         ) {
             if let kind { StatusPill(kind: kind) }

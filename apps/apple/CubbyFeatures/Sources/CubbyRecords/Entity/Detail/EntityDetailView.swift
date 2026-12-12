@@ -39,6 +39,7 @@ package struct EntityDetailView: View {
     @State private var fullRecordTarget: String?
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var widthClass
+        @Environment(\.dynamicTypeSize) private var toolbarTextSize
         @State private var showingConnections = false
     #endif
 
@@ -202,8 +203,19 @@ package struct EntityDetailView: View {
         if developerOverlays, let row = model?.row {
             ToolbarItem { copyDiagnosticsButton(row: row, fetchedAt: model?.fetchedAt) }
         }
-        if model?.row != nil, !lensBelowToolbar {
-            ToolbarItem(placement: .principal) { lensPicker.fixedSize() }
+        if model?.row != nil {
+            ToolbarItem(placement: .principal) {
+                if lensBelowToolbar {
+                    Text(descriptor.singular)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .accessibilityAddTraits(.isHeader)
+                } else {
+                    lensPicker.fixedSize()
+                }
+            }
         }
         if let row = model?.row {
             if key.nativeActions.contains(.update) {
@@ -213,8 +225,8 @@ package struct EntityDetailView: View {
                 }
             }
             #if os(iOS)
-                // Full Record adds the section navigator. Share remains in More.
-                if !lensBelowToolbar || lens == .summary {
+                // Leave room for the section navigator and larger text. Share remains in More.
+                if !lensBelowToolbar || (lens == .summary && !toolbarTextSize.isAccessibilitySize) {
                     ToolbarItem {
                         ShareLink(item: appModel.webHandoff.url(.record(key: key, id: row.id))) {
                             Label("Share", systemImage: "square.and.arrow.up")
