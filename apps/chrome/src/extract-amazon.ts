@@ -222,6 +222,15 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
       rowText.replace(/-?\s*\$\s*-?[\d,]+\.\d{2}/u, ""),
     ).replace(/:$/u, "");
     const lower = label.toLowerCase();
+    // The intake has no payment field. A tender reduces the balance due,
+    // never the price of the goods, even if it covers the whole order.
+    if (
+      amount !== 0 &&
+      /gift[ -]?card|reward points|shop with points|balance applied|payment applied/u.test(
+        lower,
+      )
+    )
+      return { ok: false, reason: "unsupported_payment" };
     if (/grand total|order total/u.test(lower)) grandTotal = amount;
     else if (/subtotal|before tax/u.test(lower) || amount === 0) continue;
     else if (amount < 0) charges.push({ kind: "discount", label, amount });

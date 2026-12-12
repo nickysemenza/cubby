@@ -50,3 +50,9 @@ export function retailerForOrderPage(rawUrl: string): Retailer | null {
 
 export const retailerByKey = (key: RetailerKey): Retailer =>
   RETAILERS.find((retailer) => retailer.key === key)!;
+
+export function orderNumber(url: string) {
+  if (!retailerForOrderPage(url)) return "";
+  const value = new URL(url).searchParams.get("orderID") ?? "";
+  return /^\d{3}-\d{7}-\d{7}$/u.test(value) ? value : "";
+}

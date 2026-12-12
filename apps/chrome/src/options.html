@@ -8,42 +8,48 @@
   </head>
   <body>
     <main>
-      <h1>Cubby Capture</h1>
-      <p class="quiet">
-        Sends order facts from order pages you open on retailers you approve. It
-        never reads cookies, passwords, other pages or your browsing.
-      </p>
-
-      <section aria-labelledby="connection-heading">
-        <h2 id="connection-heading">Connection</h2>
-        <p id="connection-status" role="status">Not connected.</p>
-        <form id="connect-form">
+      <header>
+        <h1>Cubby Capture</h1>
+        <a id="open" target="_blank" rel="noreferrer" hidden>Open Cubby ↗</a>
+      </header>
+      <section id="connection">
+        <strong id="connection-status" role="status"
+          >Checking connection…</strong
+        >
+        <p id="account" hidden></p>
+        <form id="connect-form" hidden>
           <label for="connection-code">Connection code from Cubby</label>
           <input
+            type="password"
             id="connection-code"
-            name="code"
             autocomplete="off"
             spellcheck="false"
             placeholder="cubbycap1.…"
           />
           <button type="submit">Connect</button>
         </form>
-        <p id="connect-error" role="alert" class="error" hidden></p>
-        <button id="disconnect" type="button" hidden>
-          Disconnect and revoke key
-        </button>
-      </section>
-
-      <section aria-labelledby="retailers-heading">
-        <h2 id="retailers-heading">Retailers</h2>
         <ul id="retailers"></ul>
       </section>
-
-      <section aria-labelledby="captures-heading">
-        <h2 id="captures-heading">Recent captures</h2>
-        <ol id="captures"></ol>
-        <p id="captures-empty" class="quiet">Nothing captured yet.</p>
+      <p id="connect-error" role="alert" hidden></p>
+      <section id="current" hidden>
+        <h2>Current page</h2>
+        <div id="order"></div>
+        <p id="result" role="status"></p>
+        <button id="capture" hidden>Capture now</button>
       </section>
+      <section id="history" hidden>
+        <h2>Recent captures</h2>
+        <ol id="captures"></ol>
+        <p id="captures-empty">Nothing captured yet.</p>
+      </section>
+      <details id="settings" hidden>
+        <summary>Connection settings</summary>
+        <button id="disconnect" type="button">Disconnect and revoke key</button>
+      </details>
+      <footer>
+        Only order details from approved pages you open. No passwords, cookies
+        or browsing history.
+      </footer>
     </main>
     <script type="module" src="options.js"></script>
   </body>

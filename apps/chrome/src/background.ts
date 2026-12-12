@@ -1,5 +1,6 @@
 import { extractAmazonOrder, type ExtractionResult } from "./extract-amazon.ts";
 import {
+  orderNumber,
   retailerByKey,
   retailerForOrderPage,
   type Retailer,
@@ -81,7 +82,7 @@ async function captureTab(tabId: number, url: string) {
       });
       await appendCapture({
         retailer: retailer.key,
-        orderId: "",
+        orderId: orderNumber(url),
         at,
         fingerprint: "",
         outcome: "refused",
@@ -102,7 +103,7 @@ async function captureTab(tabId: number, url: string) {
   if (!extraction?.ok) {
     await appendCapture({
       retailer: retailer.key,
-      orderId: "",
+      orderId: orderNumber(url),
       at,
       fingerprint: "",
       outcome: "failed",
@@ -113,13 +114,21 @@ async function captureTab(tabId: number, url: string) {
   }
 
   const { order } = extraction;
-  const fingerprint = await sha256(JSON.stringify(order));
+  if (orderNumber(url) && orderNumber(url) !== order.orderId) return;
+  // Keep the original fingerprint format across upgrades. The transport
+  // includes the real extractor version, but it isn't an order fact.
+  const fingerprint = await sha256(
+    JSON.stringify({ ...order, extractorVersion: "amazon-0.1.0" }),
+  );
   const already = captures.find(
     (record) =>
       record.orderId === order.orderId &&
       record.fingerprint === fingerprint &&
-      (record.outcome === "ingested" || record.outcome === "replayed"),
+      (record.outcome === "ingested" ||
+        record.outcome === "replayed" ||
+        record.outcome === "skipped_unchanged"),
   );
+  if (!(await stillApproved())) return;
   if (already) {
     await appendCapture({
       retailer: retailer.key,
@@ -204,20 +213,62 @@ async function captureTab(tabId: number, url: string) {
   await badge(tabId, "×", "#b91c1c");
 }
 
+const pending = new Map<string, Promise<void>>();
+function captureOnce(tabId: number, url: string) {
+  const key = tabId + "/" + orderNumber(url);
+  const existing = pending.get(key);
+  if (existing) return existing;
+  const task = captureTab(tabId, url)
+    .catch(async () => {
+      const { connection } = await readState();
+      if (
+        !connection ||
+        connection.refusedAt ||
+        !(await retailerEnabled(retailerByKey("amazon")))
+      )
+        return;
+      await appendCapture({
+        retailer: "amazon",
+        orderId: orderNumber(url),
+        at: new Date().toISOString(),
+        fingerprint: "",
+        outcome: "failed",
+        detail: "capture_failed",
+      });
+    })
+    .finally(() => pending.delete(key));
+  pending.set(key, task);
+  return task;
+}
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  // Without the retailer's host access Chrome withholds `tab.url`, so an
-  // unapproved site never reaches this point.
-  if (changeInfo.status !== "complete" || !tab.url) return;
-  void captureTab(tabId, tab.url).catch((error: unknown) =>
-    appendCapture({
-      retailer: "amazon",
-      orderId: "",
-      at: new Date().toISOString(),
-      fingerprint: "",
-      outcome: "failed",
-      detail: String(error),
-    }),
-  );
+  if (
+    changeInfo.status === "complete" &&
+    tab.url &&
+    retailerForOrderPage(tab.url)
+  )
+    void captureOnce(tabId, tab.url);
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+  if (!message || typeof message !== "object" || !("captureOrder" in message))
+    return;
+  void (async () => {
+    const [tab] = await chrome.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    if (
+      !tab?.id ||
+      !tab.url ||
+      !orderNumber(tab.url) ||
+      orderNumber(tab.url) !== message.captureOrder
+    )
+      return false;
+    await captureOnce(tab.id, tab.url);
+    return true;
+  })().then(reply, () => reply(false));
+  return true;
 });
 
 // Withdrawn in Chrome's own settings: forget the approval too.

@@ -11,7 +11,8 @@ in your usual Chrome profile. Only the automated tests need an isolated profile.
   `https://www.amazon.com/*`). Installed permissions are just `storage` and
   `scripting`; there are no content scripts and no broad host access.
 - With a retailer on, the background worker reads a tab only when it finishes
-  loading an order details page of that retailer (`src/retailers.ts`). Search,
+  loading an order details page of that retailer or when you click **Capture now**
+  on that page (`src/retailers.ts`). Search,
   product, list and every other page is ignored, and without the host grant
   Chrome does not tell the extension a tab's URL at all.
 - On such a page it runs `src/extract-amazon.ts` and sends only the
@@ -24,6 +25,13 @@ in your usual Chrome profile. Only the automated tests need an isolated profile.
   crawl: only pages the member opens are read.
 - An unchanged revisit is not re-sent (SHA-256 of the facts, kept locally);
   Cubby also treats a repeated order as a replay.
+
+## Checking a capture
+
+**Sent** means Cubby received order evidence. A Purchase may still be pending.
+Click an order number to search Cubby for it. **Open Cubby** opens Work → Laptop.
+Orders showing a gift card or points payment stay local for review because the
+current intake cannot represent those payments separately from discounts.
 
 ## Authority
 
