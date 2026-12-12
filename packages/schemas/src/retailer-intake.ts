@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+import {
+  RETAILER_INTAKE_RETAILERS,
+  isRetailerOrderPage,
+  retailerKeys,
+  type RetailerIntakeKey,
+  type RetailerIntakeDefinition,
+} from "./retailer-registry";
 import { plainDate } from "./base-entity";
 import { captureConvergenceItemOut } from "./retailer-capture";
 import { shipmentShortcode, vendorAccountShortcode } from "./identifier-fields";
@@ -14,61 +21,12 @@ import { shipmentShortcode, vendorAccountShortcode } from "./identifier-fields";
 const RETAILER_INTAKE_VERSION = 1 as const;
 
 /** Retailers whose order pages a client may read. Each starts off per member. */
-export const retailerIntakeKey = z.enum(["amazon"]);
-export type RetailerIntakeKey = z.infer<typeof retailerIntakeKey>;
-
-type RetailerIntakeDefinition = {
-  label: string;
-  /** Exact hosts whose order pages are read; no wildcard subdomains. */
-  hosts: readonly string[];
-  /** Chrome optional host permission patterns requested on approval. */
-  originPatterns: readonly string[];
-  /** Order details paths; list pages, search and product pages never match. */
-  orderPathPatterns: readonly RegExp[];
-  orderId: RegExp;
-  /** Vendor domains that prove a Cubby Vendor is this retailer. */
-  vendorDomains: readonly string[];
-};
-
-export const RETAILER_INTAKE_RETAILERS = {
-  amazon: {
-    label: "Amazon",
-    hosts: ["www.amazon.com"],
-    originPatterns: ["https://www.amazon.com/*"],
-    orderPathPatterns: [
-      /^\/uff\/your-account\/order-details\/?$/u,
-      /^\/fopo\/order-details\/?$/u,
-      /^\/gp\/your-account\/order-details\/?$/u,
-      /^\/your-orders\/order-details\/?$/u,
-      /^\/gp\/css\/summary\/edit\.html$/u,
-    ],
-    orderId: /^\d{3}-\d{7}-\d{7}$/u,
-    vendorDomains: ["amazon.com"],
-  },
-} as const satisfies Record<RetailerIntakeKey, RetailerIntakeDefinition>;
-
-/** True only for an https order details page of the retailer. */
-export function isRetailerOrderPage(
-  retailer: RetailerIntakeKey,
-  rawUrl: string,
-): boolean {
-  const definition: RetailerIntakeDefinition =
-    RETAILER_INTAKE_RETAILERS[retailer];
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    return false;
-  }
-  return (
-    url.protocol === "https:" &&
-    !url.port &&
-    url.username === "" &&
-    url.password === "" &&
-    definition.hosts.includes(url.hostname) &&
-    definition.orderPathPatterns.some((pattern) => pattern.test(url.pathname))
-  );
-}
+export const retailerIntakeKey = z.enum(retailerKeys);
+export type { RetailerIntakeKey } from "./retailer-registry";
+export {
+  RETAILER_INTAKE_RETAILERS,
+  isRetailerOrderPage,
+} from "./retailer-registry";
 
 /** The capture identity: one order of one retailer, whatever client saw it. */
 export const retailerIntakeExternalKey = (

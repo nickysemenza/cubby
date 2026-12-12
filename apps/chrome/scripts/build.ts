@@ -15,7 +15,9 @@ const dist = join(root, "dist");
 const toJs = async (file: string) =>
   stripTypeScriptTypes(await readFile(file, "utf8"), {
     mode: "strip",
-  }).replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2");
+  })
+    .replaceAll("@cubby/schemas/retailer-registry", "./retailer-registry.js")
+    .replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2");
 
 function gitBuildLabel() {
   const git = (...args: string[]) =>
@@ -40,6 +42,10 @@ const buildLabel = `v${version} · ${gitBuildLabel()}`;
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
+await writeFile(
+  join(dist, "retailer-registry.js"),
+  await toJs(join(repo, "packages/schemas/src/retailer-registry.ts")),
+);
 for (const name of await readdir(src)) {
   const from = join(src, name);
   if (name.endsWith(".d.ts")) continue;
