@@ -1,6 +1,6 @@
 import type { AuditLogListOut } from "@cubby/schemas/audit";
 import { entitySchema } from "@cubby/schemas/entity";
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
   type AuditableEntity,
   isAuditableEntity,

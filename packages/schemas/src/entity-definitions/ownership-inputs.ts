@@ -1,4 +1,4 @@
-import type { DerivedStoredInput } from "./definition";
+import type { DerivedStoredInput } from "./definition/primitives";
 
 const expenses = { table: "Expense", from: "purchaseId", to: "productId" };
 const linkedProducts = {

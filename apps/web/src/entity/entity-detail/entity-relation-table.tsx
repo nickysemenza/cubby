@@ -1,5 +1,5 @@
 import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import { type BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { ArrowUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUpRight";

@@ -21,11 +21,8 @@ import {
   storedDateRangeSchema,
 } from "../date-range";
 import { recordEmojiField } from "../emoji";
-import {
-  type DerivedStoredInput,
-  defineEntity,
-  defineEntityModel,
-} from "./definition.js";
+import type { DerivedStoredInput } from "./definition/primitives.js";
+import { defineEntity, defineEntityModel } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
 import {
   ledgerPartyShortcode,

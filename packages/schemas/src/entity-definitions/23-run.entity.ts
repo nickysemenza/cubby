@@ -35,11 +35,8 @@ import { runWorkProgress } from "../run-work-progress.js";
 import { progressValueSchema } from "../progress.js";
 import { runWaitingOn } from "../run-waiting-on.js";
 import { mailRunOutcomeCounts } from "../email-fields.js";
-import {
-  defineEntity,
-  defineEntityModel,
-  type EntityPhase,
-} from "./definition.js";
+import type { EntityPhase } from "./definition/primitives.js";
+import { defineEntity, defineEntityModel } from "./definition.js";
 import { displayItem, displayItemsField, labelField } from "./label-field.js";
 
 const RUN_PURPOSE_GLYPH = {

@@ -2,11 +2,13 @@ import type { GeneratedEntityFieldModel } from "@cubby/schemas/entity-projection
 import type { CompiledEntityListFields } from "./list-field-types.ts";
 
 import type {
-  CompiledEntityPresentation,
-  EntityDeclarationMetadata,
-  EntityFieldModelMetadata,
   EntityFieldKind,
   EntityStorageDefaultKind,
+} from "@cubby/schemas/entity-definitions/definition-constants";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
+import type {
+  EntityDeclarationMetadata,
+  EntityFieldModelMetadata,
 } from "@cubby/schemas/entity-definitions/definition";
 import { z } from "zod";
 

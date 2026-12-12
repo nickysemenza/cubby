@@ -8,7 +8,7 @@
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import type { Entity } from "@cubby/schemas/entity";
-import { inheritanceSource } from "@cubby/schemas/entity-definitions/definition";
+import { inheritanceSource } from "@cubby/schemas/entity-definitions/definition-constants";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   type GeneratedDerivedPredicateKey,

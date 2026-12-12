@@ -1,5 +1,5 @@
 import type { Entity } from "./entity-core";
-import type { CompiledEntityPresentation } from "./entity-definitions/definition";
+import type { CompiledEntityPresentation } from "./entity-definitions/definition/presentation-schema";
 import type { entitySummary } from "./generated/entity-summary.gen";
 type EntityNames = { singular: string; plural: string | null };
 export type EntitySummary = EntityNames &

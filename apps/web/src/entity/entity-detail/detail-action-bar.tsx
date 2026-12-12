@@ -1,4 +1,4 @@
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import { slotActionsOf } from "@cubby/schemas/entity-report";
 import type { ReportSlot } from "@cubby/schemas/entity-report";
 import {

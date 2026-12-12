@@ -1,4 +1,4 @@
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { countLabel } from "@cubby/shared/pluralize";

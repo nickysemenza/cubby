@@ -1,5 +1,5 @@
 import type { BackgroundWork } from "@cubby/schemas/background-work";
-import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition";
+import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import type { RecordStage } from "@cubby/schemas/field-provenance";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";

@@ -3,7 +3,7 @@ import {
   WAYFINDING_DOMAINS,
   WAYFINDING_DOMAIN_PRESENTATION,
   type WayfindingDomain,
-} from "@cubby/schemas/entity-definitions/definition";
+} from "@cubby/schemas/entity-definitions/definition-constants";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { useState } from "react";
 

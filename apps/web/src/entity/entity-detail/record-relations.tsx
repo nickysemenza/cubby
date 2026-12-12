@@ -3,7 +3,7 @@ import type {
   ConnectedRecordsPreviewOutput,
 } from "@cubby/schemas/connected-records";
 import type { Entity } from "@cubby/schemas/entity";
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import { embeddableEntitySchema } from "@cubby/schemas/search";
 import { countLabel } from "@cubby/shared/pluralize";
 import { ArrowDownIcon } from "@phosphor-icons/react/dist/csr/ArrowDown";

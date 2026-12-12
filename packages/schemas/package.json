@@ -78,6 +78,8 @@
     "./entity-definitions/link-edges": "./src/entity-definitions/link-edges.ts",
     "./entity-definitions/edges": "./src/entity-definitions/edges.ts",
     "./entity-definitions/definition": "./src/entity-definitions/definition.ts",
+    "./entity-definitions/definition-constants": "./src/entity-definitions/definition/primitives.ts",
+    "./entity-definitions/presentation-types": "./src/entity-definitions/definition/presentation-schema.ts",
     "./entity-definitions/relation-plan": "./src/entity-definitions/relation-plan.ts",
     "./entity-definitions/field-policy": "./src/entity-definitions/field-policy.ts",
     "./entity-definitions/label-field": "./src/entity-definitions/label-field.ts",

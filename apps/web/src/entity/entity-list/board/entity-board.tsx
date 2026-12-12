@@ -1,4 +1,4 @@
-import type { EntityBoardListView } from "@cubby/schemas/entity-definitions/definition";
+import type { EntityBoardListView } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { ListGroupBy } from "@cubby/schemas/pagination";

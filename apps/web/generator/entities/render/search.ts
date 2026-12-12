@@ -1,7 +1,7 @@
 import {
   isSlotListView,
   listViewId,
-} from "@cubby/schemas/entity-definitions/definition";
+} from "@cubby/schemas/entity-definitions/presentation-types";
 import {
   FILTER_ALL,
   FILTER_ANY,

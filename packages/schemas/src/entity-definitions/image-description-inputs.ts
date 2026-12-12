@@ -1,4 +1,4 @@
-import type { DerivedStoredInput } from "./definition";
+import type { DerivedStoredInput } from "./definition/primitives";
 
 /** Search indexes selected descriptions on direct attachments, including corrections. */
 export const imageDescriptionInputs = (

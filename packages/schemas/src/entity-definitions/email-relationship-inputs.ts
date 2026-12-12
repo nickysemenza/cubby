@@ -1,4 +1,4 @@
-import type { DerivedStoredInput } from "./definition";
+import type { DerivedStoredInput } from "./definition/primitives";
 
 // Canonical families are a root and direct aliases; seeds keep root-owned orders.
 const sourceClaimPurchases = [

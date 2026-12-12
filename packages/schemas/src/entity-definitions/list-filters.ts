@@ -1,4 +1,4 @@
-import type { FILTER_KINDS } from "@cubby/schemas/entity-definitions/definition";
+import type { FILTER_KINDS } from "@cubby/schemas/entity-definitions/definition-constants";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import {
   FILTER_ALL,

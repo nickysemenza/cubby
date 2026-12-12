@@ -1,7 +1,5 @@
-import {
-  listPresentationLabel,
-  listViewId,
-} from "@cubby/schemas/entity-definitions/definition";
+import { listPresentationLabel } from "@cubby/schemas/entity-definitions/definition-constants";
+import { listViewId } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
 import { CalendarCheckIcon } from "@phosphor-icons/react/dist/csr/CalendarCheck";

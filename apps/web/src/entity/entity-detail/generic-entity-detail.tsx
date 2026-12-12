@@ -1,6 +1,6 @@
 import { relationshipSources } from "@cubby/schemas/connected-view-definitions";
 import { dataQuality } from "@cubby/schemas/data-quality";
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import { type EntityFieldModel } from "@cubby/schemas/entity-fields";
 import {

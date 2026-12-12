@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { FilterKind } from "./entity-definitions/definition";
+import type { FilterKind } from "./entity-definitions/definition/primitives";
 import {
   excludableFilterKind,
   filterExcludeField,

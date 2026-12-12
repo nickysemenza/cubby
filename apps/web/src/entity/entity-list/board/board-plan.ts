@@ -1,4 +1,4 @@
-import type { EntityBoardListView } from "@cubby/schemas/entity-definitions/definition";
+import type { EntityBoardListView } from "@cubby/schemas/entity-definitions/presentation-types";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { ListGroupSummary } from "@cubby/schemas/pagination";
 

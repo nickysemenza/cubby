@@ -1,9 +1,7 @@
 import { declaredClassificationPolicies } from "@cubby/schemas/classification-field-policy";
 import type { Entity } from "@cubby/schemas/entity";
-import type {
-  CompiledEditSection,
-  CompiledEntityPresentation,
-} from "@cubby/schemas/entity-definitions/definition";
+import type { CompiledEditSection } from "@cubby/schemas/entity-definitions/definition-constants";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
   type EntityFieldModel,
   type EntityFieldProvenance,

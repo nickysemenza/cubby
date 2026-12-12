@@ -26,7 +26,7 @@ import { identifierKindPresentation } from "@cubby/schemas/external-id";
 import {
   WAYFINDING_DOMAINS,
   WAYFINDING_DOMAIN_PRESENTATION,
-} from "@cubby/schemas/entity-definitions/definition";
+} from "@cubby/schemas/entity-definitions/definition-constants";
 import {
   readAppOrigin,
   readR2PublicUrl,

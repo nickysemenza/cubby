@@ -3,7 +3,7 @@ import {
   WAYFINDING_DOMAINS,
   type WayfindingDomain,
   WAYFINDING_DOMAIN_PRESENTATION,
-} from "@cubby/schemas/entity-definitions/definition";
+} from "@cubby/schemas/entity-definitions/definition-constants";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
 import { mapRecord } from "@cubby/shared";

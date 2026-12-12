@@ -1,5 +1,5 @@
 import { entitySchema, type EntityRef } from "@cubby/schemas/entity";
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
   onDetailSurface,
   type DetailSummarySlot,

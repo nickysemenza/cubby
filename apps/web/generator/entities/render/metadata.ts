@@ -684,9 +684,14 @@ export const renderEntityMetadataArtifacts = (
           names: ["EntitySummary", "DetailSlotId", "ListSlotId"],
         },
         {
-          from: "../entity-definitions/definition",
+          from: "../entity-definitions/definition/presentation-schema",
           typeOnly: true,
-          names: ["EntityListView", "WayfindingDomain"],
+          names: ["EntityListView"],
+        },
+        {
+          from: "../entity-definitions/definition/primitives",
+          typeOnly: true,
+          names: ["WayfindingDomain"],
         },
         {
           from: "@cubby/shared/entity-keys",

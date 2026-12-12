@@ -1,4 +1,4 @@
-import { FILTER_KINDS } from "@cubby/schemas/entity-definitions/definition";
+import { FILTER_KINDS } from "@cubby/schemas/entity-definitions/definition-constants";
 import type {
   FilterKind,
   FilterPatch,

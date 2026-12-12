@@ -1,10 +1,10 @@
 import type { compileEnumOptions } from "@cubby/shared/enum-palette";
 import type { Entity } from "./entity-core";
 import type { RelationshipPathStep } from "./entity-integrity";
+import type { EntityFieldKind } from "./entity-definitions/definition/primitives";
+import type { CompiledEntityPresentation } from "./entity-definitions/definition/presentation-schema";
 import type {
   EntityDeclarationMetadata,
-  CompiledEntityPresentation,
-  EntityFieldKind,
   EntityFieldModelMetadata,
 } from "./entity-definitions/definition";
 

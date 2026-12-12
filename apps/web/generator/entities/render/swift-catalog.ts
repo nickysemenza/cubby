@@ -16,10 +16,10 @@ import {
   entityFieldControlKinds,
   entityFieldKinds,
   FILTER_KINDS,
-  isSlotListView,
   LIST_PRESENTATION_CHOICES,
   WAYFINDING_DOMAINS,
-} from "@cubby/schemas/entity-definitions/definition";
+} from "@cubby/schemas/entity-definitions/definition-constants";
+import { isSlotListView } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
   createConnectionCatalog,
   type ConnectionCatalog,

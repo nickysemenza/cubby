@@ -126,7 +126,7 @@ type Presentation = {
   /** A terminal value: a passed deadline on a closed record is not overdue. */
   closed?: true;
   /** The state phase; unset derives it from `closed` (`optionPhase`). */
-  phase?: import("./definition").EntityPhase;
+  phase?: import("./definition/primitives").EntityPhase;
   /** The stage word a state option draws as. */
   stage?: import("../field-provenance").RecordStage;
 };

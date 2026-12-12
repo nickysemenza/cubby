@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { timestampedFields } from "../base-entity";
-import type { EntityDeclaration, EntityFieldKind } from "./definition";
+import type { EntityFieldKind } from "./definition/primitives";
+import type { EntityDeclaration } from "./definition";
 
 type EntityFieldControlInput = NonNullable<
   NonNullable<EntityDeclaration["model"]>["fields"][number]["control"]
