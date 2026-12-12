@@ -39,7 +39,7 @@ export const importsContract = defineContract(
         "Commit only selected rows from the current file preview. eBay report rows are retained as evidence.",
       input: orderExportCommitInput,
       output: orderExportCommitOut,
-      invalidates: ["purchase", "runOnly"],
+      invalidates: ["purchase", "runOnly", "expense", "product"],
     }),
     settlementNoticePreview: query({
       exposure: "view",

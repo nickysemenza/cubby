@@ -60,6 +60,9 @@ import { runTargets } from "./run-targets";
  * never shown as Run evidence.
  */
 const PRIVATE_OPERATION_KINDS = [
+  "member_pi_message",
+  "member_pi_taint",
+  "member_pi_change",
   "mail_extraction_attempt",
   "research_mail_scope",
   "research_mail_choice",

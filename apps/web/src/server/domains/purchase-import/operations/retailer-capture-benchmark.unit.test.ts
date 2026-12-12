@@ -160,6 +160,9 @@ function createInstrumentedDb(state: SyntheticFixtureState) {
         return state.purchases.map((row) => ({
           purchaseId: row.id,
           expenseCount: row.expenseCount,
+          itemLines: 1,
+          linkedProductLines: 0,
+          identifiedLines: 0,
           itemized: row.itemized,
           netSpendMinor: row.netSpendMinor,
         }));
@@ -184,6 +187,7 @@ function createInstrumentedDb(state: SyntheticFixtureState) {
     const promise = Promise.resolve(rowsForTable(tableName));
     const chain = Object.assign(promise, {
       innerJoin: () => chain,
+      leftJoin: () => chain,
       where: () => chain,
       orderBy: () => chain,
       groupBy: () => chain,

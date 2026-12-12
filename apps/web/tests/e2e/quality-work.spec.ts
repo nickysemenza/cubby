@@ -37,6 +37,13 @@ test("Quality drills into published checks and returns to the same scorecard", a
 }) => {
   await gotoAuthenticatedPage(page, "/system/quality");
   const table = page.getByRole("table", { name: "Entity scorecard" });
+  const night = page.getByText("No quality snapshot was retained for tonight.");
+  await expect(night.or(table)).toBeVisible();
+  if (await night.isVisible()) {
+    await expect(page.getByRole("button", { name: /Refresh/ })).toBeDisabled();
+    await expect(page.getByText(/Neon is asleep/)).toBeVisible();
+    return;
+  }
   const product = table.getByRole("button", { name: /^products?$/i });
   await product.click();
   await expect(

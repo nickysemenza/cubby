@@ -43,7 +43,7 @@ const explanation = mock(fieldExplanationOutput, {
     rule: {
       id: "product.data-quality",
       revision: 1,
-      description: "Synthetic weighted quality",
+      description: "Synthetic completeness",
     },
     interpretation: undefined,
     resolutionEvidence: null,
@@ -173,3 +173,82 @@ it("loads on demand, retries a failed read and expands bounded evidence without 
     },
   ]);
 });
+
+for (const [width, theme] of [
+  [375, "dark"],
+  [1366, "light"],
+] as const) {
+  it(`filters current checks without additional reads at ${width}px in ${theme} mode`, async () => {
+    await page.viewport(width, 850);
+    const root = document.documentElement;
+    const original = root.getAttribute("data-theme");
+    root.dataset.theme = theme;
+    try {
+      harness = createBrowserTestHarness();
+      let reads = 0;
+      const checks = [
+        "product_name",
+        "product_brand",
+        "product_category",
+        "product_external_id",
+        "product_package_size",
+      ].map((check, i) => ({
+        check,
+        label: i === 4 ? "Package quantity" : `Fact ${i + 1}`,
+        facet: "Identity",
+        kind: "missing",
+        weight: 1,
+        scoreCap: 100,
+        state: i === 4 ? "gap" : "satisfied",
+        stateLabel: i === 4 ? "Missing" : "Present",
+        weightLabel: "Check",
+        description: "Long evidence explanation. ".repeat(16),
+        exceptionReasons: [],
+      }));
+      const data = fieldExplanationOutput.parse({
+        ...explanation,
+        qualityBreakdown: { ...explanation.qualityBreakdown, checks },
+      });
+      restoreTransport = overrideOperationDispatch(async (op) => {
+        if (op !== "fieldExplanation.explain") throw new Error(op);
+        reads++;
+        return { ok: true, data };
+      });
+      render(
+        <WhyValue
+          entity="product"
+          id={productId}
+          field="dataQuality"
+          label="Quality"
+          surface="summary"
+        />,
+        { wrapper: harness.wrapper },
+      );
+      expect(reads).toBe(0);
+      const trigger = screen.getByRole("button", {
+        name: "How quality is determined",
+      });
+      trigger.focus();
+      await userEvent.keyboard("{Enter}");
+      const panel = await screen.findByRole("dialog");
+      const ui = within(panel);
+      await userEvent.click(
+        await ui.findByRole("button", { name: "Missing 1" }),
+      );
+      expect(ui.getByText("Package quantity")).toBeVisible();
+      expect(ui.queryByText("Fact 1")).toBeNull();
+      await userEvent.click(ui.getByRole("button", { name: "Present 4" }));
+      expect(ui.queryByText("Package quantity")).toBeNull();
+      expect(ui.getByText("Fact 1")).toBeVisible();
+      await userEvent.click(ui.getByRole("button", { name: "Exempt 0" }));
+      expect(ui.getByText("No checks in this view.")).toBeVisible();
+      expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+      expect(reads).toBe(1);
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(trigger).toHaveFocus());
+    } finally {
+      if (original === null) root.removeAttribute("data-theme");
+      else root.setAttribute("data-theme", original);
+    }
+  });
+}

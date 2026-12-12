@@ -1,3 +1,4 @@
+import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import {
@@ -23,10 +24,12 @@ import {
   expense,
   financialTransactionAllocation,
   purchase,
+  product,
+  qualitySnapshot,
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { orderEventKey } from "~/server/domains/purchase-money/repo/order-evidence";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const minorToDollars = (minor: bigint | number): number =>
@@ -54,26 +57,26 @@ type ObservationSummaryRow = {
 function classifyConvergenceRow(
   row: ObservationSummaryRow,
   lookup: {
-    dirtyScopeSet: ReadonlySet<string>;
-    purchaseIdByScope: ReadonlyMap<string, PurchaseId>;
     purchaseById: ReadonlyMap<
       string,
       { id: PurchaseId; shortcode: string; lifecycleDisposition: string | null }
     >;
     expensesByPurchase: ReadonlyMap<
       PurchaseId,
-      { expenseCount: number; itemized: boolean; netSpendMinor: string }
+      {
+        expenseCount: number;
+        itemized: boolean;
+        itemLines: number;
+        linkedProductLines: number;
+        identifiedLines: number;
+        netSpendMinor: string;
+      }
     >;
     settledByPurchase: ReadonlyMap<PurchaseId, bigint>;
-    gapsByScope: ReadonlyMap<string, string[]>;
-    gapsByPurchase: ReadonlyMap<string, string[]>;
   },
 ) {
   const key = row.sourceExternalKey || row.orderKey;
-  const event = orderEventKey(row);
-  const isDirty = lookup.dirtyScopeSet.has(event);
-  const resolvedPurchaseId =
-    lookup.purchaseIdByScope.get(event) ?? row.purchaseId;
+  const resolvedPurchaseId = row.purchaseId;
   const purchaseRow = resolvedPurchaseId
     ? lookup.purchaseById.get(resolvedPurchaseId)
     : undefined;
@@ -92,10 +95,15 @@ function classifyConvergenceRow(
     ...(row.extraction.status === "needs_review" && row.extraction.reason
       ? [`extraction:${row.extraction.reason}`]
       : []),
-    ...(isDirty ? ["reconciliation_pending"] : []),
-    ...(lookup.gapsByScope.get(event) ?? []),
-    ...(resolvedPurchaseId
-      ? (lookup.gapsByPurchase.get(resolvedPurchaseId) ?? [])
+    ...(!purchaseRow ? ["reconciliation_pending"] : []),
+    ...(purchaseRow && !itemized && lifecycleDisposition !== "cancelled"
+      ? ["itemization_missing"]
+      : []),
+    ...(exp && exp.itemLines > exp.linkedProductLines
+      ? ["product_link_missing"]
+      : []),
+    ...(exp && exp.linkedProductLines > exp.identifiedLines
+      ? ["product_identity_unverified"]
       : []),
   ]);
 
@@ -109,9 +117,12 @@ function classifyConvergenceRow(
     settledMinor === netSpendMinor;
 
   let status: CaptureConvergenceItemOut["status"];
-  if (row.extraction.status === "needs_review") {
+  if (
+    row.extraction.status === "needs_review" ||
+    row.extraction.status === "unreadable"
+  ) {
     status = "needs_review";
-  } else if (isDirty || !purchaseRow) {
+  } else if (!purchaseRow) {
     status = "pending_reconcile";
   } else if (isCancelledZeroNet) {
     status = "cancelled_zero_net";
@@ -131,6 +142,10 @@ function classifyConvergenceRow(
       : null,
     lifecycleDisposition,
     itemized,
+    paymentSettled: isSettled,
+    itemLines: exp?.itemLines ?? 0,
+    linkedProductLines: exp?.linkedProductLines ?? 0,
+    identifiedLines: exp?.identifiedLines ?? 0,
     expenseCount,
     netSpend: minorToDollars(netSpendMinor),
     settledAmount: minorToDollars(settledMinor),
@@ -199,14 +214,24 @@ export async function readCaptureConvergenceReceipt(
       desc(sourceOrderObservation.id),
     );
 
-  // Deduplicate to the latest observation per sourceExternalKey (preserving order).
+  // A repeated external key in another account must never hide its order.
+  const observedKeys = new Set<string>();
   const latestByKey = new Map<string, (typeof observations)[number]>();
   for (const row of observations) {
     const key = row.sourceExternalKey || row.orderKey;
-    if (!latestByKey.has(key)) latestByKey.set(key, row);
+    observedKeys.add(key);
+    const scope = JSON.stringify([
+      row.vendorId,
+      row.ledgerPartyId,
+      row.orderScopeKey ?? row.orderKey,
+      key,
+    ]);
+    if (!latestByKey.has(scope)) latestByKey.set(scope, row);
   }
   const latest = [...latestByKey.values()];
 
+  const requested = uniq(input.externalKeys ?? []);
+  const missing = requested.filter((key) => !observedKeys.has(key));
   if (latest.length === 0) {
     return {
       runId: input.runId ?? null,
@@ -217,10 +242,10 @@ export async function readCaptureConvergenceReceipt(
         itemized: 0,
         settled: 0,
         cancelledZeroNet: 0,
-        unresolved: 0,
+        unresolved: missing.length,
       },
-      converged: true,
-      unresolvedExternalKeys: [],
+      converged: false,
+      unresolvedExternalKeys: missing,
       ...(input.includeItems ? { items: [] } : {}),
     };
   }
@@ -233,10 +258,6 @@ export async function readCaptureConvergenceReceipt(
     expenseLineBasisSchema,
     expenseLineBasisSchema.enum.item_line,
   );
-
-  const purchaseIdByScope = new Map<string, PurchaseId>();
-  const dirtyScopeSet = new Set<string>();
-  const gapsByScope = new Map<string, string[]>();
 
   const materializedPurchaseIds = uniq(
     latest.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
@@ -261,11 +282,29 @@ export async function readCaptureConvergenceReceipt(
           q
             .select({
               purchaseId: expense.purchaseId,
+              itemLines: sql<number>`count(*) filter (where ${expense.lineBasis} = ${itemLineBasis})::int`,
+              linkedProductLines: sql<number>`count(${product.id}) filter (where ${expense.lineBasis} = ${itemLineBasis})::int`,
+              identifiedLines: sql<number>`count(*) filter (where ${expense.lineBasis} = ${itemLineBasis} and ${qualitySnapshot.checks}->>'product_external_id' = ${sqlEnumConstant(entityQualityCheckState, entityQualityCheckState.enum.pass)})::int`,
               expenseCount: sql<number>`count(*)::int`,
               itemized: sql<boolean>`bool_or(${expense.lineBasis} = ${itemLineBasis})`,
               netSpendMinor: sql<string>`coalesce(sum(${expense.cost}), 0)::text`,
             })
             .from(expense)
+            .leftJoin(
+              product,
+              and(eq(product.id, expense.productId), notDeleted(product)),
+            )
+            .leftJoin(
+              qualitySnapshot,
+              and(
+                eq(qualitySnapshot.entityId, product.id),
+                eq(qualitySnapshot.kind, "product"),
+                eq(
+                  qualitySnapshot.rulesVersion,
+                  storedEntryFor("product").rulesVersion,
+                ),
+              ),
+            )
             .where(
               and(
                 inArray(expense.purchaseId, materializedPurchaseIds),
@@ -305,24 +344,18 @@ export async function readCaptureConvergenceReceipt(
   const settledByPurchase = new Map(
     allocationRows.map((row) => [row.purchaseId, BigInt(row.settledMinor)]),
   );
-  const gapsByPurchase = new Map<string, string[]>();
 
   let pendingReconcile = 0;
   let materialized = 0;
   let itemizedCount = 0;
   let settledCount = 0;
   let cancelledZeroNetCount = 0;
-  let unresolvedCount = 0;
-  const unresolvedExternalKeys: string[] = [];
+  const unresolvedExternalKeys = [...missing];
   const items: CaptureConvergenceItemOut[] = [];
   const lookup = {
-    dirtyScopeSet,
-    purchaseIdByScope,
     purchaseById,
     expensesByPurchase,
     settledByPurchase,
-    gapsByScope,
-    gapsByPurchase,
   };
 
   for (const row of latest) {
@@ -331,18 +364,17 @@ export async function readCaptureConvergenceReceipt(
     if (classified.itemized) itemizedCount++;
     if (classified.status === "pending_reconcile") {
       pendingReconcile++;
-      unresolvedCount++;
       unresolvedExternalKeys.push(classified.key);
     } else if (
       classified.status === "needs_review" ||
       classified.status === "materialized_unsettled"
     ) {
-      unresolvedCount++;
       unresolvedExternalKeys.push(classified.key);
     } else if (classified.status === "cancelled_zero_net") {
       cancelledZeroNetCount++;
     } else {
       settledCount++;
+      if (!classified.itemized) unresolvedExternalKeys.push(classified.key);
     }
     if (input.includeItems) items.push(classified.item);
   }
@@ -356,9 +388,9 @@ export async function readCaptureConvergenceReceipt(
       itemized: itemizedCount,
       settled: settledCount,
       cancelledZeroNet: cancelledZeroNetCount,
-      unresolved: unresolvedCount,
+      unresolved: unresolvedExternalKeys.length,
     },
-    converged: unresolvedCount === 0,
+    converged: unresolvedExternalKeys.length === 0,
     unresolvedExternalKeys,
     ...(input.includeItems ? { items } : {}),
   };

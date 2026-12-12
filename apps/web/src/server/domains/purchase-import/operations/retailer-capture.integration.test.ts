@@ -188,6 +188,18 @@ describe("retailer shortlist and durable retailer capture intake", () => {
       bigRetailer.shortcode,
     ]);
 
+    const laterOrders = await readRetailerShortlist(ctx.db, {
+      includeReceiptOnly: false,
+      order: "open_count",
+      limit: 1,
+      ordersPerRetailer: 1,
+      orderOffset: 1,
+    });
+    expect(laterOrders.retailers[0]?.purchases).toEqual(
+      byCount.retailers[0]?.purchases.slice(1),
+    );
+    expect(laterOrders.retailers[0]?.openPurchaseCount).toBe(2);
+
     // includeReceiptOnly brings in cafeRetailer while still excluding not_expected.
     const withReceiptOnly = await readRetailerShortlist(ctx.db, {
       includeReceiptOnly: true,

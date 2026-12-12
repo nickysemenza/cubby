@@ -310,13 +310,15 @@ export async function readRetailerShortlist(
 
   const offset = input.offset ?? 0;
   const page = ranked.slice(offset, offset + input.limit);
+  const visibleOrders = (group: (typeof page)[number]) => {
+    const start = input.orderOffset ?? 0;
+    return group.purchases.slice(start, start + input.ordersPerRetailer);
+  };
   const published = await loadPageDataQualities(
     db,
     "purchase",
     page.flatMap((group) =>
-      group.purchases
-        .slice(0, input.ordersPerRetailer)
-        .map((row) => purchaseId.parse(row.purchaseUuid)),
+      visibleOrders(group).map((row) => purchaseId.parse(row.purchaseUuid)),
     ),
   );
   function counts(id: string) {
@@ -341,19 +343,17 @@ export async function readRetailerShortlist(
       oldestPurchaseDate: group.oldestPurchaseDate,
       newestPurchaseDate: group.newestPurchaseDate,
       account: group.account,
-      purchases: group.purchases
-        .slice(0, input.ordersPerRetailer)
-        .map((row) => ({
-          purchaseId: purchaseShortcode.parse(row.purchaseShortcode),
-          purchaseDate: row.purchaseDate,
-          amount: minorToDollars(Number(row.amountMinor)),
-          orderNumber: row.orderNumber,
-          description: row.description,
-          source: row.source,
-          lastAttemptAt: row.lastAttemptAt,
-          quality: counts(row.purchaseUuid),
-          ...retailerBlocker(row),
-        })),
+      purchases: visibleOrders(group).map((row) => ({
+        purchaseId: purchaseShortcode.parse(row.purchaseShortcode),
+        purchaseDate: row.purchaseDate,
+        amount: minorToDollars(Number(row.amountMinor)),
+        orderNumber: row.orderNumber,
+        description: row.description,
+        source: row.source,
+        lastAttemptAt: row.lastAttemptAt,
+        quality: counts(row.purchaseUuid),
+        ...retailerBlocker(row),
+      })),
     })),
   };
 }

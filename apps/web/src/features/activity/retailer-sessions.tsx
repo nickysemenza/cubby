@@ -35,6 +35,8 @@ function orderHistory(session: Session) {
 
 export function RetailerSessions({ lane }: { lane: keyof typeof labels }) {
   const [offset, setOffset] = useState(0);
+  const [orderOffset, setOrderOffset] = useState(0);
+  const orderPageSize = 25;
   const [selected, setSelected] = useState<string>();
   const [title, empty] = labels[lane];
   const read = useQuery({
@@ -43,7 +45,8 @@ export function RetailerSessions({ lane }: { lane: keyof typeof labels }) {
       offset,
       limit: pageSize,
       order: "unitemized_amount",
-      ordersPerRetailer: 25,
+      ordersPerRetailer: orderPageSize,
+      orderOffset,
       includeReceiptOnly: false,
     }),
     refetchOnWindowFocus: "always",
@@ -85,7 +88,10 @@ export function RetailerSessions({ lane }: { lane: keyof typeof labels }) {
                 key={sessionKey(session)}
                 type="button"
                 aria-pressed={session === active}
-                onClick={() => setSelected(sessionKey(session))}
+                onClick={() => {
+                  setOrderOffset(0);
+                  setSelected(sessionKey(session));
+                }}
                 className="grid w-full gap-1 px-3 py-2 text-left hover:bg-muted aria-pressed:bg-muted"
               >
                 <span className="font-medium">{session.vendorName}</span>
@@ -123,6 +129,14 @@ export function RetailerSessions({ lane }: { lane: keyof typeof labels }) {
                 className="w-fit text-link hover:underline"
               >
                 Open order history
+              </a>
+            )}
+            {lane === "laptop" && (
+              <a
+                href="#retailer-files"
+                className="w-fit text-link hover:underline"
+              >
+                Preview a retailer file
               </a>
             )}
             <ul className="divide-y divide-border">
@@ -174,11 +188,34 @@ export function RetailerSessions({ lane }: { lane: keyof typeof labels }) {
                 </li>
               ))}
             </ul>
-            {active.openPurchaseCount > active.purchases.length && (
-              <p>
-                Showing {active.purchases.length} of {active.openPurchaseCount}{" "}
-                orders. Refresh after capture to see remaining orders.
-              </p>
+            {(orderOffset > 0 || active.openPurchaseCount > orderPageSize) && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={!orderOffset}
+                  onClick={() =>
+                    setOrderOffset(Math.max(0, orderOffset - orderPageSize))
+                  }
+                >
+                  Previous orders
+                </Button>
+                <span>
+                  {active.purchases.length
+                    ? `${orderOffset + 1}–${orderOffset + active.purchases.length} of ${active.openPurchaseCount}`
+                    : "This page has cleared."}
+                </span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={
+                    orderOffset + orderPageSize >= active.openPurchaseCount
+                  }
+                  onClick={() => setOrderOffset(orderOffset + orderPageSize)}
+                >
+                  Next orders
+                </Button>
+              </div>
             )}
           </SunroomSheet>
         </div>
@@ -193,7 +230,10 @@ export function RetailerSessions({ lane }: { lane: keyof typeof labels }) {
             size="xs"
             variant="outline"
             disabled={!offset}
-            onClick={() => setOffset(offset - pageSize)}
+            onClick={() => {
+              setOrderOffset(0);
+              setOffset(offset - pageSize);
+            }}
           >
             Previous
           </Button>
@@ -201,7 +241,10 @@ export function RetailerSessions({ lane }: { lane: keyof typeof labels }) {
             size="xs"
             variant="outline"
             disabled={offset + pageSize >= totalSessions}
-            onClick={() => setOffset(offset + pageSize)}
+            onClick={() => {
+              setOrderOffset(0);
+              setOffset(offset + pageSize);
+            }}
           >
             Next
           </Button>

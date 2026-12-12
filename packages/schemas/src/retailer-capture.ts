@@ -35,6 +35,7 @@ export const retailerShortlistInput = z.strictObject({
   offset: z.int().nonnegative().optional(),
   order: retailerShortlistOrder.default("unitemized_amount"),
   limit: z.number().int().min(1).max(50).default(20),
+  orderOffset: z.int().nonnegative().optional(),
   ordersPerRetailer: z.number().int().min(1).max(25).default(10),
 });
 export type RetailerShortlistInput = z.infer<typeof retailerShortlistInput>;
@@ -350,6 +351,10 @@ const captureConvergenceItemOut = z.object({
   purchaseId: purchaseShortcode.nullable(),
   lifecycleDisposition: z.string().nullable(),
   itemized: z.boolean(),
+  itemLines: z.number().int().nonnegative(),
+  linkedProductLines: z.number().int().nonnegative(),
+  identifiedLines: z.number().int().nonnegative(),
+  paymentSettled: z.boolean(),
   expenseCount: z.number().int().nonnegative(),
   netSpend: z.number(),
   settledAmount: z.number(),

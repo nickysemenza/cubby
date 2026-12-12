@@ -6,9 +6,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { imports } from "~/integrations/tanstack-query/generated/domains/imports.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatSmallCurrency } from "~/lib/number-format";
+import { formatOrderExportAmount } from "~/lib/order-export-amount";
 import { Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
@@ -36,6 +38,13 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
   const hydrated = useHydrated();
   const client = useQueryClient();
   const [model, setModel] = useState("live");
+  const settlement = useMutation({
+    mutationFn: (emailId: typeof record.id) =>
+      imports.settlementNoticePreview.call({ emailId }),
+    retry: false,
+  });
+  const notice =
+    settlement.variables === record.id ? settlement.data : undefined;
   const preview = useMutation({
     mutationFn: (input: MailTriagePreviewInput) =>
       client.fetchQuery({
@@ -156,6 +165,53 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
                 </FactsDensityProvider>
               </Disclosure>
             </div>
+          )}
+        </section>
+      )}
+      {effectiveRecordOwnedByViewer && (
+        <section
+          aria-label="Settlement evidence"
+          className="grid justify-items-start gap-2"
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!hydrated || settlement.isPending}
+            onClick={() => settlement.mutate(record.id)}
+          >
+            Preview settlement notice
+          </Button>
+          {settlement.isError && settlement.variables === record.id && (
+            <ErrorDisplay
+              title="settlement preview"
+              error={settlement.error}
+              onRetry={() => settlement.mutate(record.id)}
+            />
+          )}
+          {notice && (
+            <output className="block text-sm">
+              <p>
+                {notice.status === "ready"
+                  ? "Printed evidence"
+                  : notice.status === "review"
+                    ? "Review required"
+                    : "Unsupported notice"}
+                {notice.kind && ` · ${notice.kind}`}
+                {notice.reference && ` · ${notice.reference}`}
+              </p>
+              {notice.reason && <p>{notice.reason}</p>}
+              <ul>
+                {notice.amounts.map((amount) => (
+                  <li key={amount.label + formatOrderExportAmount(amount)}>
+                    {amount.label} {formatOrderExportAmount(amount)}
+                  </li>
+                ))}
+              </ul>
+              <p className="text-muted-foreground">
+                Preview only. No payment or allocation changed.
+              </p>
+            </output>
           )}
         </section>
       )}

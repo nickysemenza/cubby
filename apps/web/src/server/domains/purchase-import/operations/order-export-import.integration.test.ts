@@ -243,6 +243,30 @@ describe("retailer file import preview and commit", () => {
       await browserOperation("imports.commitOrderExport", attempt),
     );
     expect(result.items).toMatchObject([{ purchaseId: initial?.purchaseId }]);
+    const receipt = await browserOperation("work.captureConvergence", {
+      runId: result.runId,
+      includeItems: true,
+    });
+    expect(receipt).toMatchObject({
+      items: [
+        {
+          purchaseId: initial?.purchaseId,
+          itemized: true,
+          paymentSettled: true,
+          itemLines: 1,
+          linkedProductLines: 0,
+          identifiedLines: 0,
+        },
+      ],
+    });
+    expect(
+      await browserOperation("work.captureConvergence", {
+        externalKeys: ["missing-synthetic"],
+      }),
+    ).toMatchObject({
+      converged: false,
+      unresolvedExternalKeys: ["missing-synthetic"],
+    });
     await expect(commitOrderExport(ctx.db, member, attempt)).resolves.toEqual(
       result,
     );

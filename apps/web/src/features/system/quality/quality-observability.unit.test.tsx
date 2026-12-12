@@ -1,5 +1,5 @@
 import type { QualityOverview } from "@cubby/schemas/observability";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -164,7 +164,9 @@ beforeEach(() => {
   restoreDispatch = overrideOperationDispatch(async (operation) =>
     operation === "observability.qualityOverview"
       ? { ok: true, data: answer }
-      : Promise.reject(new Error(`unexpected ${operation}`)),
+      : operation === "observability.qualityComparison"
+        ? { ok: true, data: { rows: [], hasMore: false } }
+        : Promise.reject(new Error(`unexpected ${operation}`)),
   );
 });
 
@@ -195,6 +197,22 @@ describe("/system/quality console", () => {
     expect(screen.getByText("Fix once, show impact")).toBeVisible();
     expect(screen.getByText("Unblocks 14 recipe lines")).toBeVisible();
     expect(screen.getByRole("button", { name: /Refresh/ })).toBeEnabled();
+  });
+
+  it("keeps the open-only filter across comparison and return", async () => {
+    answer = { meta: META, data: DATA };
+    renderView("scorecard");
+    const toggle = await screen.findByRole("button", {
+      name: "With open checks",
+    });
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: "Product" }));
+    expect(await screen.findByText(/Product checks/i)).toBeVisible();
+    expect(await screen.findByText("No matching records.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Back to scorecard" }));
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Product" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Recipe" })).toBeNull();
   });
 
   it("renders the external ID matrix, evidence adapters and disagreements", async () => {

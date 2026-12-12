@@ -42,7 +42,14 @@ export const workContract = defineContract(
       output: captureConvergenceOut,
       readPolicy: "strong",
       cache: {
-        tags: [["purchase"], ["runOnly"], ["workQueue"]],
+        tags: [
+          ["purchase"],
+          ["runOnly"],
+          ["workQueue"],
+          ["product"],
+          ["expense"],
+          ["financialTransaction"],
+        ],
         profile: "live-status",
       },
     }),
