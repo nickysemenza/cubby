@@ -7,10 +7,19 @@ import {
   commitFinancialBooking,
 } from "~/server/domains/purchase-money/repo/financial-booking";
 import {
+  commitFinancialBookingBatch,
+  previewFinancialBookingBatch,
+} from "~/server/domains/purchase-money/repo/financial-booking-batch";
+import {
   previewFinancialBookingCorrection,
   commitFinancialBookingCorrection,
 } from "~/server/domains/purchase-money/repo/financial-booking-correction";
 import { convergeFinancialEvidence } from "~/server/domains/purchase-money/repo/financial-convergence";
+import {
+  commitFinancialAmountRevision,
+  previewFinancialAmountRevision,
+  undoFinancialAmountRevision,
+} from "~/server/domains/purchase-money/repo/financial-revision";
 import { applyFinancialSettlementAllocation } from "~/server/domains/purchase-money/repo/financial-settlement-allocation";
 import { merchantVendorInferenceFor } from "~/server/domains/vendor/repo/merchant-vendor-inference";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -42,6 +51,16 @@ export const financialTransactionHandlers = implementOperationDomain(
       previewFinancialBooking(context.db, input),
     commitBooking: (context, input) =>
       commitFinancialBooking(context.db, input, context.actorContext),
+    previewBookTransactions: (context, input) =>
+      previewFinancialBookingBatch(context.db, input),
+    bookTransactions: (context, input) =>
+      commitFinancialBookingBatch(context.db, input, context.actorContext),
+    previewAmountRevision: (context, input) =>
+      previewFinancialAmountRevision(context.db, input),
+    reviseAmount: (context, input) =>
+      commitFinancialAmountRevision(context.db, input, context.actorContext),
+    undoAmountRevision: (context, input) =>
+      undoFinancialAmountRevision(context.db, input, context.actorContext),
     sourceOptions: (context) => financialTransactionSourceOptions(context.db),
     vendorInference: (context, input) =>
       merchantVendorInferenceFor(context.db, input.merchant),

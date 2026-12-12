@@ -396,12 +396,6 @@ export async function previewFinancialBooking(
   return preview!;
 }
 
-/**
- * Preview several bookings against the same state: each read takes one
- * statement for the whole set, and each preview equals its own single
- * preview. Bookings that share state must not be previewed together for one
- * commit (see `bookFinancialTransactions`).
- */
 function supportedLoanEscrow(input: {
   household: boolean;
   authorized: boolean;
@@ -624,7 +618,13 @@ async function withProvenLoanEscrow(
   return proven;
 }
 
-async function previewFinancialBookings(
+/**
+ * Preview several bookings against the same state: each read takes one
+ * statement for the whole set, and each preview equals its own single
+ * preview. Bookings that share state must not be previewed together for one
+ * commit (see `commitFinancialBookingBatch`).
+ */
+export async function previewFinancialBookings(
   db: Database,
   raws: readonly FinancialBookingInput[],
   projections: readonly (BookingProjection | undefined)[] = [],
