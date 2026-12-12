@@ -173,6 +173,7 @@ export default defineConfig({
       "cubby/no-raw-enum-literal-in-sql": "error",
       "cubby/no-record-set-query-expansion": "error",
       "cubby/domain-layers": "error",
+      "cubby/no-server-core-domain-import": "error",
       "cubby/no-domain-barrel": "error",
       "cubby/no-ordinary-dialog-bypass": "error",
       "eslint/no-shadow": "off",

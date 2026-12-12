@@ -22,6 +22,7 @@ import {
   noUndefinedMoneyClassRule,
   preferSizeUtilityRule,
 } from "./rules/generic-paths.ts";
+import { noServerCoreDomainImportRule } from "./rules/server-core-boundaries.ts";
 import { noArbitraryDynamicImportRule } from "./rules/no-arbitrary-dynamic-import.ts";
 import { noDomainBarrelRule } from "./rules/no-domain-barrel.ts";
 import { noEntityRosterRule } from "./rules/no-entity-roster.ts";
@@ -50,6 +51,7 @@ const cubbyPlugin = eslintCompatPlugin({
   meta: { name: "cubby" },
   rules: {
     "domain-layers": domainLayersRule,
+    "no-server-core-domain-import": noServerCoreDomainImportRule,
     "no-arbitrary-dynamic-import": noArbitraryDynamicImportRule,
     "no-dark-variant": noDarkVariantRule,
     "no-direct-ai-provider-url": noDirectAiProviderUrlRule,

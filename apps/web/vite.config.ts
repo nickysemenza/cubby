@@ -345,6 +345,10 @@ const ENTRY_CLOSURE_BANS = [
     test: /[\\/]src[\\/]entity[\\/]entities\.tsx$/,
   },
   {
+    label: "entity feature plugin (~/features/*/plugin)",
+    test: /[\\/]src[\\/]features[\\/][^\\/]+[\\/]plugin\.tsx?$/,
+  },
+  {
     label: "entity cover component (~/entity/components/entity-cover)",
     test: /[\\/]src[\\/]entity[\\/]components[\\/]entity-cover\.tsx$/,
   },
