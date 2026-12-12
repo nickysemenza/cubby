@@ -95,7 +95,11 @@ export function RelatednessRail({ entity, id }: RelatednessInput) {
       {poll.timedOut ? (
         <Button
           variant="outline"
-          onClick={() => poll.checkAgain(query.refetch)}
+          onClick={() =>
+            poll.checkAgain(() => {
+              void query.refetch();
+            })
+          }
         >
           Still indexing — check again
         </Button>

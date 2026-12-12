@@ -12,7 +12,9 @@ describe("nutrition day rollover", () => {
       useHouseholdToday("2026-03-08"),
     );
     expect(result.current).toBe("2026-03-08");
-    act(() => vi.advanceTimersByTime(1200));
+    act(() => {
+      vi.advanceTimersByTime(1200);
+    });
     expect(result.current).toBe("2026-03-09");
     unmount();
   });
@@ -23,7 +25,9 @@ describe("nutrition day rollover", () => {
       useHouseholdToday("2026-09-14"),
     );
     vi.setSystemTime(new Date("2026-09-16T08:00:00Z"));
-    act(() => window.dispatchEvent(new Event("focus")));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
     expect(result.current).toBe("2026-09-16");
     unmount();
   });

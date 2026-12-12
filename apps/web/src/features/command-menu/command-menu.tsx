@@ -204,7 +204,7 @@ export function GlobalCommandMenu({
 
   const navigateToShortcode = (target: ParsedShortcode) => {
     if (!isBrowserRoutedEntity(target.type)) return;
-    navigate({
+    void navigate({
       to: entities[target.type].routes.detail,
       params: entityDetailParams(target.shortcode),
     });
@@ -226,7 +226,7 @@ export function GlobalCommandMenu({
   const goToEntity = (entityKind: SearchableEntity, shortcode: string) => {
     const entity = entities[entityKind];
     if (entity) {
-      navigate({
+      void navigate({
         to: entity.routes.detail,
         params: entityDetailParams(shortcode),
       });
@@ -235,7 +235,7 @@ export function GlobalCommandMenu({
   };
 
   const goToSearchResult = (item: SearchDestination) => {
-    navigate(getSearchResultRoute(item));
+    void navigate(getSearchResultRoute(item));
     setOpen(false);
   };
 
@@ -251,7 +251,7 @@ export function GlobalCommandMenu({
         RECENT_PAGE_LIMIT,
       ),
     );
-    navigate({
+    void navigate({
       to: path,
       search: searchParams ? { ...searchParams } : undefined,
     });
@@ -313,7 +313,7 @@ export function GlobalCommandMenu({
 
   const seeAll = () => {
     if (!hasSearch) return;
-    navigate({
+    void navigate({
       to: "/search",
       search: { q: trimmedSearch, type: searchScope ?? undefined },
     });
@@ -1019,7 +1019,7 @@ function DefaultCommandMenu({
       <CommandGroup heading="Settings">
         <CommandItem
           onSelect={() => {
-            navigate({ to: "/settings" });
+            void navigate({ to: "/settings" });
             onClose();
           }}
         >

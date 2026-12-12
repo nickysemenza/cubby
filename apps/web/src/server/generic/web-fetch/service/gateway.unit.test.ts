@@ -15,12 +15,16 @@ import { isUntokenizedUrl, redactPreview, redactWebUrl } from "./redact";
 const READABLE_HTML = `<!doctype html><html><head><title>Synthetic Kettle</title></head>
 <body><main><h1>Synthetic Kettle</h1><p>A synthetic stovetop kettle with a whistle, a 1.7 litre body and a stay-cool handle for everyday tea.</p></main></body></html>`;
 
-const html = (body: string, init: ResponseInit = {}) =>
-  new Response(body, {
+const html = (body: string, init: ResponseInit = {}) => {
+  const headers = new Headers(init.headers);
+  if (!headers.has("content-type"))
+    headers.set("content-type", "text/html; charset=utf-8");
+  return new Response(body, {
     status: 200,
     ...init,
-    headers: { "content-type": "text/html; charset=utf-8", ...init.headers },
+    headers,
   });
+};
 
 const browserMock = (content: string, finalUrl: string) => {
   const quickAction = vi.fn(

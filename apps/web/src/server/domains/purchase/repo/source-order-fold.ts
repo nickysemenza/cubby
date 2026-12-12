@@ -92,13 +92,26 @@ async function readLines(
     productQuantity: row.productQuantity,
     effectiveAttribution: JSON.stringify(
       (attributions[row.id] ?? [])
-        .map((item) => [item.role, item.ledgerPartyId, item.cents.toString()])
-        .sort(),
+        .map(
+          (item) =>
+            [item.role, item.ledgerPartyId, item.cents.toString()] as const,
+        )
+        .sort(
+          (a, b) =>
+            a[0].localeCompare(b[0]) ||
+            String(a[1]).localeCompare(String(b[1])) ||
+            a[2].localeCompare(b[2]),
+        ),
     ),
     attribution: JSON.stringify(
       (recorded[row.id] ?? [])
-        .map((item) => [item.role, item.ledgerPartyId, item.weight])
-        .sort(),
+        .map((item) => [item.role, item.ledgerPartyId, item.weight] as const)
+        .sort(
+          (a, b) =>
+            a[0].localeCompare(b[0]) ||
+            String(a[1]).localeCompare(String(b[1])) ||
+            Number(a[2]) - Number(b[2]),
+        ),
     ),
     carried: {
       bookingTransactionCode: row.bookingTransactionCode,

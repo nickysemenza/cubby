@@ -135,7 +135,9 @@ export const getIngredientCooccurrence = async (
     }
     for (let i = 0; i < ids.length; i++) {
       for (let j = i + 1; j < ids.length; j++) {
-        const key = [ids[i], ids[j]].sort().join("|");
+        const key = [ids[i], ids[j]]
+          .sort((a, b) => String(a).localeCompare(String(b)))
+          .join("|");
         const existing = cooccurrence.get(key) ?? { count: 0, recipes: [] };
         existing.count += 1;
         existing.recipes.push({

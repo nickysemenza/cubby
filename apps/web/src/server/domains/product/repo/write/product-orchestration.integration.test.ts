@@ -147,7 +147,11 @@ describe("findOrCreateByCode", () => {
       ),
     ]);
 
-    expect([a.created, b.created].sort()).toEqual([false, true]);
+    expect(
+      [a.created, b.created].sort(
+        (left, right) => Number(left) - Number(right),
+      ),
+    ).toEqual([false, true]);
     expect(a.product.id).toBe(b.product.id);
     expect(a.product.brandId).not.toBeNull();
     expect(a.product.brandName).toBe("Synthetic Book Press");

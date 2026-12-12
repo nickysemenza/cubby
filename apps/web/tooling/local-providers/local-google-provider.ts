@@ -206,84 +206,87 @@ export async function createLocalGoogleProvider() {
     }
     return false;
   };
-  const server = createServer(async (request, response) => {
-    try {
-      const url = new URL(request.url ?? "/", origin);
-      events.push(`${request.method} ${url.pathname}`);
-      requests.push({
-        method: request.method ?? "GET",
-        path: url.pathname,
-        query: Object.fromEntries(url.searchParams),
-      });
-      const send = (status: number, value: ProviderJson) =>
-        response
-          .writeHead(status, { "content-type": "application/json" })
-          .end(json(value));
-      if (url.pathname === "/jwks") {
-        send(200, { keys: [key] });
-        return;
-      }
-      if (!fixture) {
-        send(503, { message: "Synthetic Google provider not configured" });
-        return;
-      }
-      if (url.pathname === "/authorize") {
-        consent(url, response);
-        return;
-      }
-      if (url.pathname === "/approve") {
-        const code = url.searchParams.get("code") ?? "";
-        const grant = codes.get(code);
-        if (!grant) {
-          send(400, { message: "Unknown synthetic consent" });
+  const server = createServer((request, response) => {
+    void (async () => {
+      try {
+        const url = new URL(request.url ?? "/", origin);
+        events.push(`${request.method} ${url.pathname}`);
+        requests.push({
+          method: request.method ?? "GET",
+          path: url.pathname,
+          query: Object.fromEntries(url.searchParams),
+        });
+        const send = (status: number, value: ProviderJson) =>
+          response
+            .writeHead(status, { "content-type": "application/json" })
+            .end(json(value));
+        if (url.pathname === "/jwks") {
+          send(200, { keys: [key] });
           return;
         }
-        const callback = new URL(grant.redirect);
-        callback.searchParams.set("code", code);
-        callback.searchParams.set("state", grant.state);
-        response.writeHead(302, { location: callback.href }).end();
-        return;
-      }
-      const chunks: Buffer[] = [];
-      for await (const chunk of request) chunks.push(Buffer.from(chunk));
-      const body = Buffer.concat(chunks).toString("utf8");
-      if (url.pathname === "/token") {
-        exchange(body, response);
-        return;
-      }
-      if (url.pathname === "/model/classify-mail") {
-        const evidence = z
-          .object({ subject: z.string(), content: z.json() })
-          .parse(JSON.parse(body));
-        const identity = messageIdentity.parse(fixture.message);
-        const subject = identity.payload.headers.find(
-          (header) => header.name.toLowerCase() === "subject",
-        )?.value;
-        if (evidence.subject !== subject) {
-          send(400, {
-            message: "Classifier did not receive the configured mail evidence",
-          });
+        if (!fixture) {
+          send(503, { message: "Synthetic Google provider not configured" });
           return;
         }
-        send(200, fixture.classification);
-        return;
+        if (url.pathname === "/authorize") {
+          consent(url, response);
+          return;
+        }
+        if (url.pathname === "/approve") {
+          const code = url.searchParams.get("code") ?? "";
+          const grant = codes.get(code);
+          if (!grant) {
+            send(400, { message: "Unknown synthetic consent" });
+            return;
+          }
+          const callback = new URL(grant.redirect);
+          callback.searchParams.set("code", code);
+          callback.searchParams.set("state", grant.state);
+          response.writeHead(302, { location: callback.href }).end();
+          return;
+        }
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const body = Buffer.concat(chunks).toString("utf8");
+        if (url.pathname === "/token") {
+          exchange(body, response);
+          return;
+        }
+        if (url.pathname === "/model/classify-mail") {
+          const evidence = z
+            .object({ subject: z.string(), content: z.json() })
+            .parse(JSON.parse(body));
+          const identity = messageIdentity.parse(fixture.message);
+          const subject = identity.payload.headers.find(
+            (header) => header.name.toLowerCase() === "subject",
+          )?.value;
+          if (evidence.subject !== subject) {
+            send(400, {
+              message:
+                "Classifier did not receive the configured mail evidence",
+            });
+            return;
+          }
+          send(200, fixture.classification);
+          return;
+        }
+        if (
+          url.pathname.startsWith("/gmail/v1/") &&
+          request.headers.authorization !== "Bearer synthetic-mail-access"
+        ) {
+          send(401, { message: "Missing exchanged Gmail token" });
+          return;
+        }
+        if (serveGmail(url, response)) return;
+        send(404, { message: "Unknown synthetic provider endpoint" });
+      } catch (error) {
+        response.writeHead(500, { "content-type": "application/json" }).end(
+          json({
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        );
       }
-      if (
-        url.pathname.startsWith("/gmail/v1/") &&
-        request.headers.authorization !== "Bearer synthetic-mail-access"
-      ) {
-        send(401, { message: "Missing exchanged Gmail token" });
-        return;
-      }
-      if (serveGmail(url, response)) return;
-      send(404, { message: "Unknown synthetic provider endpoint" });
-    } catch (error) {
-      response.writeHead(500, { "content-type": "application/json" }).end(
-        json({
-          message: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    }
+    })();
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

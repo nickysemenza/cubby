@@ -45,7 +45,7 @@ it("refreshes auth policy and credentials when bindings change in a reused isola
       const trusted = auth.options.trustedOrigins;
       expect(
         typeof trusted === "function"
-          ? await trusted(new Request("https://dev.example.ts.net:8445"))
+          ? trusted(new Request("https://dev.example.ts.net:8445"))
           : trusted,
       ).toContain("https://dev.example.ts.net:8445");
       token = await createPurchaseAgentOAuthState({

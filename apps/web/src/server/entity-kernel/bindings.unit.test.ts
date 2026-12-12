@@ -26,7 +26,7 @@ describe("entity kernel bindings", () => {
     const failures = Object.values(ENTITY_KERNEL_BINDINGS).flatMap(
       (binding) => {
         try {
-          void binding.repository.scaffold.fields;
+          expect(binding.repository.scaffold.fields).toBeDefined();
           return [];
         } catch (error) {
           return [String(error instanceof Error ? error.message : error)];

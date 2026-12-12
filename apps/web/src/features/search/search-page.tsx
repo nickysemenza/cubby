@@ -182,7 +182,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
   useEffect(() => setDraft(query), [query]);
   useEffect(() => {
     if (debouncedDraft === query) return;
-    navigate({
+    void navigate({
       to: "/search",
       search: {
         q: debouncedDraft || undefined,

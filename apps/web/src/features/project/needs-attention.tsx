@@ -94,8 +94,9 @@ const ATTENTION_GROUPS: Array<{
  * counting toward the "Needs Attention (N)" header — the header over-counted
  * and the missing rows were invisible. A new rule now fails here instead.
  */
-type _AttentionGroupsAreExhaustive =
-  ProjectAttentionType extends (typeof ATTENTION_GROUPS)[number]["type"]
+const assertExhaustiveAttentionGroups = (ok: true) => ok;
+assertExhaustiveAttentionGroups(
+  true satisfies ProjectAttentionType extends (typeof ATTENTION_GROUPS)[number]["type"]
     ? true
     : [
         "ATTENTION_GROUPS is missing",
@@ -103,9 +104,8 @@ type _AttentionGroupsAreExhaustive =
           ProjectAttentionType,
           (typeof ATTENTION_GROUPS)[number]["type"]
         >,
-      ];
-const _attentionGroupsAreExhaustive: _AttentionGroupsAreExhaustive = true;
-void _attentionGroupsAreExhaustive;
+      ],
+);
 
 /**
  * Server-driven Needs Attention — every item is precomputed by

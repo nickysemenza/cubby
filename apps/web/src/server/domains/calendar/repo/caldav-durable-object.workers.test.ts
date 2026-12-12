@@ -535,7 +535,7 @@ describe("CalendarFeedDurableObject in workerd", () => {
         "calendar_uncertain_writes",
       ])
         sql.exec(`DROP TABLE ${table}`);
-      await migrate(drizzle(state.storage), {
+      migrate(drizzle(state.storage), {
         migrations: {
           "20260907210455_bright_tyger_tiger": migration,
           "20260908023453_watery_tomas": resetMigration,
@@ -732,7 +732,7 @@ describe("CalendarFeedDurableObject in workerd", () => {
         shortcode: resource.projection.id,
         startedAt: new Date().toISOString(),
       });
-      await store.dirty("test.uncertain", ORIGIN);
+      store.dirty("test.uncertain", ORIGIN);
       await state.storage.setAlarm(Date.now() + 2_000);
       expect(await state.storage.getAlarm()).not.toBeNull();
       await state.storage.deleteAlarm();

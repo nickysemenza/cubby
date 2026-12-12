@@ -315,13 +315,12 @@ export class ParcelClient {
     let response: Response;
     let body: unknown = null;
     try {
+      const headers = new Headers(input.init.headers);
+      headers.set("api-key", input.apiKey);
+      headers.set("Accept", "application/json");
       response = await this.upstream(input.url, {
         ...input.init,
-        headers: {
-          ...input.init.headers,
-          "api-key": input.apiKey,
-          Accept: "application/json",
-        },
+        headers,
         redirect: "manual",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });

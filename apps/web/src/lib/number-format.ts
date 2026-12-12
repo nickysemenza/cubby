@@ -75,7 +75,7 @@ const isAllZero = (digits: string): boolean => /^0*$/.test(digits);
 function roundHalfAway(abs: number, max: number): [string, string] {
   const [int = "", frac = ""] = plainDecimal(abs).split(".");
   if (frac.length <= max) return [int, frac];
-  const digits = [...(int + frac.slice(0, max))].map(Number);
+  const digits = Array.from(int + frac.slice(0, max), Number);
   if (frac[max]! >= "5") {
     let index = digits.length - 1;
     while (index >= 0 && digits[index] === 9) {

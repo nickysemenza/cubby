@@ -1086,7 +1086,7 @@ describe("accepted source financial reconciliation", () => {
       after.expenses
         .filter((row) => !row.deletedAt)
         .map((row) => row.cost)
-        .sort(),
+        .sort((a, b) => (a ?? 0) - (b ?? 0)),
     ).toEqual([13.33, 26.67]);
     expect(after.expenses.find((row) => row.id === original.id)).toMatchObject({
       id: original.id,
@@ -1824,6 +1824,12 @@ describe("accepted source financial reconciliation", () => {
           sql`${expense.deletedAt} IS NULL`,
         ),
       );
-    expect(live.map((row) => row.cost).sort()).toEqual([1500n, 2500n]);
+    expect(
+      live
+        .map((row) => row.cost)
+        .sort((a, b) =>
+          (a ?? 0n) < (b ?? 0n) ? -1 : (a ?? 0n) > (b ?? 0n) ? 1 : 0,
+        ),
+    ).toEqual([1500n, 2500n]);
   });
 });

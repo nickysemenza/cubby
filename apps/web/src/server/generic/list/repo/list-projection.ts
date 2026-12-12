@@ -613,7 +613,7 @@ export function listReadPlan<Row>(
     };
     const limiter = createPageLimiter(2);
     const prefetchedBindings = new Map<unknown, Promise<void>>();
-    settled(page.stored);
+    void settled(page.stored);
     if (ids.length)
       for (const binding of scoped(scope))
         if (

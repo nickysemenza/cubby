@@ -45,9 +45,15 @@ import {
 type Session = NonNullable<
   Awaited<ReturnType<typeof authClient.listSessions>>["data"]
 >[number];
-type ApiKey = NonNullable<
-  Awaited<ReturnType<typeof authClient.apiKey.list>>["data"]
->["apiKeys"][number];
+type ApiKey = {
+  id: string;
+  name?: string | null;
+  start?: string | null;
+  prefix?: string | null;
+  createdAt: Date | string;
+  lastRequest?: Date | string | null;
+  expiresAt?: Date | string | null;
+};
 
 const CLIENT_ICONS = {
   phone: DeviceMobileIcon,
@@ -425,7 +431,9 @@ export function ApiKeySettings({
       <CreateApiKeyDialog
         open={creating}
         onOpenChange={setCreating}
-        onCreated={async () => void (await apiKeys.refetch())}
+        onCreated={async () => {
+          await apiKeys.refetch();
+        }}
       />
       <ConfirmDialog
         irreversible

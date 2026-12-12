@@ -266,10 +266,11 @@ describe("product.cover-lookup", () => {
       nextAt: null,
     });
     const rows = await Promise.all(products.map(request));
-    expect(rows.map((row) => row?.status).toSorted()).toEqual([
-      "attached",
-      "pending",
-    ]);
+    expect(
+      rows
+        .map((row) => row?.status)
+        .toSorted((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(["attached", "pending"]);
     const untouched = rows.find((row) => row?.status === "pending");
     expect(untouched).toMatchObject({ attempts: 0, lastError: null });
     expect(untouched!.nextAttemptAt!.getTime()).toBeLessThanOrEqual(Date.now());

@@ -47,9 +47,9 @@ export interface EntityEditDialogProps<E extends EditableEntity> {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   request: EntityEditDialogRequest<E>;
-  onSuccess?: (result: EntityEditResultFor<E>) => void;
+  onSuccess?: (result: EntityEditResultFor<E>) => void | Promise<void>;
   /** Any accepted submit, including one that changed nothing (no `onSuccess`). */
-  onSubmitted?: () => void;
+  onSubmitted?: () => void | Promise<void>;
   /** Own the commit when an editor action must be atomic with another record. */
   onSubmitOverride?: (values: EntityEditValueBag) => Promise<void>;
   /** A local command adapter for a surface whose remote transport is unavailable. */
@@ -110,7 +110,7 @@ function OpenEntityEditDialog<E extends EditableEntity>(
   props: EntityEditDialogProps<E>,
 ) {
   // Code and metadata start together only after the dialog opens.
-  loadEditorContent();
+  void loadEditorContent();
   const metadata = useQuery(entityMetadataQueryOptions(props.request.entity));
   if (!metadata.data)
     return (

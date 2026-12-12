@@ -43,7 +43,7 @@ export class CalendarFeedDurableObject
   private publicationTail: Promise<void> = Promise.resolve();
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.blockConcurrencyWhile(() =>
+    void ctx.blockConcurrencyWhile(() =>
       withTrace("caldav.initialize", async () => {
         const { store } = await this.getRuntime();
         await store.migrate();
@@ -524,9 +524,12 @@ export class CalendarFeedDurableObject
     try {
       const { recordDatabaseWrite } =
         await import("~/server/db/freshness/client");
-      const result = await this.execute(write, origin).finally(() =>
-        recordDatabaseWrite("caldav.write"),
-      );
+      let result;
+      try {
+        result = await this.execute(write, origin);
+      } finally {
+        await recordDatabaseWrite("caldav.write");
+      }
       const { renderCalDavResources } = await import("../service/caldav-ics");
       const written: CalendarIdentity = {
         scope,

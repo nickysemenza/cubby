@@ -119,7 +119,7 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
               const choice = FORMAT_OPTIONS.find(
                 (option) => option.value === value,
               );
-              if (choice) setFormat(choice.value);
+              if (choice) void setFormat(choice.value);
             }}
           />
           <RecipeScaleControl

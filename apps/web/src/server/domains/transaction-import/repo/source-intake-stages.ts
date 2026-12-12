@@ -153,7 +153,7 @@ export async function prepareRows(
           }),
         ),
         externalId: `v3:${await sha256Hex(JSON.stringify([source, "observation", identity ? identityKey(identity) : null, facts]))}`,
-        legacyExternalId: await sourceTransactionRecordExternalId({
+        legacyExternalId: sourceTransactionRecordExternalId({
           source,
           account: row.accountDescriptor,
           date: row.statementDate,

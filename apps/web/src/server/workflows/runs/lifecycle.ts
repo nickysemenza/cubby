@@ -1128,7 +1128,7 @@ export async function resumeClaimedWorkflowRun(
         return at;
       }
 
-      const [resumed] = await getDb(tx)
+      await getDb(tx)
         .update(runTable)
         .set({
           status: "running",
@@ -1152,7 +1152,6 @@ export async function resumeClaimedWorkflowRun(
       // Run-before-Pass ordering matches launch/control. A member stop or stale
       // generation rolls the restoration back before any domain work can run.
       await assertWorkflowEffect(tx);
-      void resumed;
       return null;
     });
     return recoverAt;

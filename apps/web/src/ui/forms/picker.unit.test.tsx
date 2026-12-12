@@ -433,7 +433,10 @@ describe("Picker segmented and multiple", () => {
   // typed query.
   it("keeps the typed query when the search callback changes identity", () => {
     function Harness({ version }: { version: number }) {
-      const onSearchChange = (query: string) => void [query, version];
+      const onSearchChange = (_query: string) => {
+        // Read `version` so each render creates a distinct closure identity.
+        if (version < 0) throw new Error("unreachable");
+      };
       return (
         <Picker
           multiple

@@ -849,12 +849,12 @@ async function getCalendarItems(
     wants("project") ? loadProjectDateWindows(db) : null,
   ]);
 
-  const [mealItems, taskItems, expenseItems, projectItems] = await Promise.all([
+  const [mealItems, projectItems] = await Promise.all([
     mapMealItems(mealPage.rows),
-    mapTaskItems(taskPage.rows),
-    mapExpenseItems(expensePage.rows),
     mapProjectItems(projectRows, projectDates, input),
   ]);
+  const taskItems = mapTaskItems(taskPage.rows);
+  const expenseItems = mapExpenseItems(expensePage.rows);
   const items = [
     ...mealItems,
     ...taskItems,

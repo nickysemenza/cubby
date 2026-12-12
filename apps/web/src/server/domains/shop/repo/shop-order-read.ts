@@ -41,12 +41,7 @@ import { scrubRecord } from "../policy/scrub";
 import { loadEmailsByShopOrderIds } from "./shop-order-emails";
 
 const storedAmount = z.tuple([z.string().nullable(), z.string().nullable()]);
-const amountColumn = (
-  column:
-    | typeof shopOrder.total
-    | typeof shopOrder.lineSum
-    | typeof shopOrder.unitemizedDelta,
-) =>
+const amountColumn = (column: typeof shopOrder.total) =>
   sql`ARRAY[${column}::text, ${shopOrder.currency}]`.mapWith((value) => {
     const [minor, currency] = storedAmount.parse(value);
     return minor === null ? null : shopAmount(BigInt(minor), currency);

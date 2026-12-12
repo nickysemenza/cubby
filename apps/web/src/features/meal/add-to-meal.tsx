@@ -445,9 +445,7 @@ export function AddToMeal({
                 <Checkbox
                   id={switchId}
                   checked={switchToCooked}
-                  onCheckedChange={(checked) =>
-                    setSwitchToCooked(checked === true)
-                  }
+                  onCheckedChange={(checked) => setSwitchToCooked(checked)}
                 />
                 <Label htmlFor={switchId} className="text-2xs font-normal">
                   Switch it to Cooked when adding

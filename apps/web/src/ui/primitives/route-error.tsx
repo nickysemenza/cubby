@@ -182,7 +182,7 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
                 window.location.reload();
               } else {
                 reset?.();
-                router.invalidate();
+                void router.invalidate();
               }
             }}
           >

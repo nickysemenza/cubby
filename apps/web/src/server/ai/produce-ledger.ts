@@ -10,8 +10,8 @@ import { REJECTED_CONTENT } from "~/server/errors/work-errors";
  */
 type Ledger = {
   transmitted: boolean;
-  refusal: UnparsedError | undefined;
-  rejection: UnparsedError | undefined;
+  refusal?: UnparsedError;
+  rejection?: UnparsedError;
   costs: Promise<number | null>[];
 };
 
@@ -41,8 +41,7 @@ export function refusedBeforeSending<E extends UnparsedError>(
 }
 
 /** The unsent refusal already recorded in the active produce ledger, if any. */
-export const declaredRefusal = (): UnparsedError | undefined =>
-  ledgers.getStore()?.refusal;
+export const declaredRefusal = (): UnparsedError => ledgers.getStore()?.refusal;
 
 /**
  * The provider answered with a client error that proves it produced no
@@ -60,7 +59,7 @@ class ProviderRejectedError extends Error {
 }
 
 /** A definite rejection that the same input would meet again. */
-export const rejectsContent = (error: UnparsedError | null): boolean =>
+export const rejectsContent = (error: UnparsedError): boolean =>
   error instanceof ProviderRejectedError && REJECTED_CONTENT.has(error.status);
 
 /**
@@ -96,9 +95,9 @@ export type ProduceOutcome<T> =
       status: "failed";
       error: UnparsedError;
       /** The refusal that proves nothing was sent, or null. */
-      unsent: UnparsedError | null;
+      unsent: UnparsedError;
       /** The provider rejection that proves no billable completion, or null. */
-      rejected: UnparsedError | null;
+      rejected: UnparsedError;
     };
 
 /**

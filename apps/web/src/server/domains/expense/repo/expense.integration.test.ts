@@ -1143,7 +1143,7 @@ describe("expense repository — expenseAnalytics", () => {
         })
       ).data
         .map((row) => row.name)
-        .sort();
+        .sort((a, b) => String(a).localeCompare(String(b)));
     expect(await names({ trade: "travel" })).toEqual([
       "synthetic award departure tax",
       "synthetic award fare",

@@ -78,7 +78,7 @@ test.describe("split and attach, with the server's rules", () => {
       .select({ cost: minorToDollarsSql(expense.cost, "float8") })
       .from(expense)
       .where(and(eq(expense.purchaseId, target.id), isNull(expense.deletedAt)));
-    expect(live.map((row) => row.cost).sort()).toEqual([10, 20]);
+    expect(live.map((row) => row.cost).sort((a, b) => a - b)).toEqual([10, 20]);
     const original = await getDb(db)
       .select({ deletedAt: expense.deletedAt })
       .from(expense)

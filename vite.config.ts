@@ -142,6 +142,7 @@ export default defineConfig({
     options: {
       denyWarnings: true,
       reportUnusedDisableDirectives: "error",
+      typeAware: true,
     },
     ignorePatterns: [
       "**/build/**",
@@ -177,6 +178,20 @@ export default defineConfig({
       "eslint/no-shadow": "off",
       "eslint/no-underscore-dangle": "off",
       "typescript/no-explicit-any": "error",
+      "typescript/no-misused-promises": [
+        "error",
+        { checksVoidReturn: { attributes: false } },
+      ],
+      "typescript/consistent-return": "off",
+      "typescript/no-base-to-string": "off",
+      "typescript/no-generated-empty-object-type": "off",
+      "typescript/no-unnecessary-type-arguments": "off",
+      "typescript/no-unnecessary-type-assertion": "off",
+      "typescript/no-unnecessary-type-conversion": "off",
+      "typescript/no-unnecessary-type-parameters": "off",
+      "typescript/no-unsafe-class-instance-assignment": "off",
+      "typescript/no-unsafe-type-assertion": "off",
+      "typescript/unbound-method": "off",
       "react/exhaustive-deps": "error",
       "react/no-array-index-key": "error",
       "react/rules-of-hooks": "error",

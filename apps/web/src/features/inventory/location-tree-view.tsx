@@ -66,7 +66,7 @@ function LocationTree({ data }: { data: LocationTreeNode[] }) {
           <Checkbox
             id={inventoryId}
             checked={showInventory}
-            onCheckedChange={(checked) => setShowInventory(checked === true)}
+            onCheckedChange={(checked) => setShowInventory(checked)}
           />
           Show inventory
         </Label>

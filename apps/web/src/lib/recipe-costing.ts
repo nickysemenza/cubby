@@ -133,7 +133,7 @@ export const safeConvertAmount = (
     const result = wasm.conv_amount_to_kind(mappings, kind, amount);
     return ok(result);
   } catch (e) {
-    return err(`Error converting to ${kind}: ${e}`);
+    return err(`Error converting to ${kind}: ${String(e)}`);
   }
 };
 
@@ -168,7 +168,7 @@ export const convertAmountsToPrice = (
       wasm.conv_amounts_to_kind([...mappings], "money", amounts.map(toWAmount)),
     );
   } catch (e) {
-    return err(`Error converting to money: ${e}`);
+    return err(`Error converting to money: ${String(e)}`);
   }
 };
 

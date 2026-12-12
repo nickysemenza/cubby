@@ -220,7 +220,7 @@ export function EntityBoard({
         .finally(() => setSaving(false));
       return;
     }
-    commands.run({
+    void commands.run({
       kind: "operation",
       operation: view.reorder.operation,
       body: boardMoveRequest(

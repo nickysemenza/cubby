@@ -337,8 +337,8 @@ function pipelineStages(facts: EmailFacts): ReportRecordRow[] {
         ? [
             {
               text: [
-                `${countLabel(signals.parcels.length, "parcel")}`,
-                `${countLabel(signals.orders.length, "order")}`,
+                countLabel(signals.parcels.length, "parcel"),
+                countLabel(signals.orders.length, "order"),
                 `${countLabel(signals.trackingLinks.length, "tracking link")} (${signals.trackingLinks.filter((link) => link.wrapped).length} wrapped)`,
                 signals.carrierFeed
                   ? signals.carrierFeed.replaceAll("_", " ")

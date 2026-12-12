@@ -141,8 +141,7 @@ export const getTelemetryQueue = (): TelemetryQueueProducer | undefined => {
 };
 
 /** Workers Analytics Engine dataset (`env.TELEMETRY`), absent outside Workers. */
-export const getTelemetryDataset = (): Env["TELEMETRY"] | undefined =>
-  currentEnv()?.TELEMETRY;
+export const getTelemetryDataset = () => currentEnv()?.TELEMETRY;
 
 /** Cloudflare API token (`AI_GATEWAY_API_KEY`) used for Analytics Engine SQL reads. */
 export const getCloudflareApiToken = (): string | undefined =>
@@ -188,8 +187,7 @@ export const getApnsCredentials = () => {
 };
 
 /** Origin-keyed durable calendar publishing state from the Worker environment. */
-export const getCalendarFeedNamespace = (): Env["CALENDAR_FEED"] | undefined =>
-  currentEnv()?.CALENDAR_FEED;
+export const getCalendarFeedNamespace = () => currentEnv()?.CALENDAR_FEED;
 
 /** The purchase agent's per-Run coordinators (`server/domains/purchase-import/operations/agent-host`). */
 export const getPurchaseImportRunAgentNamespace = () =>
@@ -272,11 +270,10 @@ export const getWebFetchEgressNamespace = () => currentEnv()?.WEB_FETCH_EGRESS;
 export const getAppOrigin = () => currentEnv()?.APP_ORIGIN;
 
 /** Native R2 bucket binding for user media and documents (`env.MEDIA_BUCKET`). */
-export const getMediaBucket = (): Env["MEDIA_BUCKET"] | undefined =>
-  currentEnv()?.MEDIA_BUCKET;
+export const getMediaBucket = () => currentEnv()?.MEDIA_BUCKET;
 
 /** Cloudflare Images transformation binding (`env.IMAGES`), absent in offline dev/tests. */
-export const getImages = (): Env["IMAGES"] | undefined => currentEnv()?.IMAGES;
+export const getImages = () => currentEnv()?.IMAGES;
 
 /** Worker signing secret for stateless HMAC capabilities (R2 upload/download grants). */
 export const getSigningSecret = (): string | undefined =>

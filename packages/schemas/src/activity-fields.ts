@@ -663,9 +663,7 @@ export type StepRunPurpose = {
 export const STEP_RUN_PURPOSES = purposesWhere<StepRunPurpose>((kind) =>
   Boolean(kind.steps),
 );
-export const isStepRunPurpose = (
-  purpose: RunPurpose | string,
-): purpose is StepRunPurpose =>
+export const isStepRunPurpose = (purpose: string): purpose is StepRunPurpose =>
   STEP_RUN_PURPOSES.some((candidate) => candidate === purpose);
 
 /** The step keys a kind declares, for the server's per-step drivers. */
@@ -682,7 +680,7 @@ export const EXECUTED_RUN_PURPOSES = purposesWhere<ExecutedRunPurpose>((kind) =>
   Boolean(kind.execution),
 );
 export const isExecutedRunPurpose = (
-  purpose: RunPurpose | string,
+  purpose: string,
 ): purpose is ExecutedRunPurpose =>
   EXECUTED_RUN_PURPOSES.some((candidate) => candidate === purpose);
 
@@ -707,7 +705,7 @@ export const OWNED_AI_WORK_PURPOSES = purposesWhere(
 );
 
 export const runStepDeclaration = (
-  purpose: RunPurpose | string,
+  purpose: string,
   key: string,
 ): RunStepDeclaration | undefined =>
   isStepRunPurpose(purpose)

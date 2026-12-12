@@ -250,110 +250,113 @@ export async function liveReplayBudget({
       return result;
     }
     const token = crypto.randomUUID();
-    const server = createServer(async (request, response) => {
-      try {
-        if (request.method !== "POST" || request.url !== `/${token}`) {
-          response.writeHead(404).end();
-          return;
-        }
-        const chunks: Buffer[] = [];
-        let bytes = 0;
-        for await (const chunk of request) {
-          const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          bytes += value.length;
-          if (bytes > 4096)
-            throw new Error("Oversized replay admission request");
-          chunks.push(value);
-        }
-        const input = requestSchema.parse(
-          JSON.parse(Buffer.concat(chunks).toString("utf8")),
-        );
-        const result = await serial(async () => {
-          if (input.action === "failed")
-            stop(
-              `Unknown physical-call outcome ${input.id}; reservation retained`,
-              "unknown_outcome",
-            );
-          if (input.action === "refused") {
-            const receipt = pending.get(input.id);
-            if (!receipt) stop("Refused call has no reservation");
-            receipt.refused = true;
-            save();
-            return { id: input.id };
+    const server = createServer((request, response) => {
+      void (async () => {
+        try {
+          if (request.method !== "POST" || request.url !== `/${token}`) {
+            response.writeHead(404).end();
+            return;
           }
-          if (ledger.stopped || !accepting)
-            throw new Error("Replay allowance stopped");
-          await reconcile();
-          const declaration = Object.entries(AI_MODELS).find(
-            ([model]) => model === input.model,
-          )?.[1];
-          const quote =
-            declaration?.role === "chat" &&
-            declaration.gatewayProvider === input.route
-              ? quoteAiChatRequest(pricing, {
-                  provider: declaration.provider,
-                  model: input.model,
-                })
-              : declaration?.role === "decision" && input.route === "workers-ai"
-                ? quoteAiDecisionRequest(pricing, {
+          const chunks: Buffer[] = [];
+          let bytes = 0;
+          for await (const chunk of request) {
+            const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            bytes += value.length;
+            if (bytes > 4096)
+              throw new Error("Oversized replay admission request");
+            chunks.push(value);
+          }
+          const input = requestSchema.parse(
+            JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          );
+          const result = await serial(async () => {
+            if (input.action === "failed")
+              stop(
+                `Unknown physical-call outcome ${input.id}; reservation retained`,
+                "unknown_outcome",
+              );
+            if (input.action === "refused") {
+              const receipt = pending.get(input.id);
+              if (!receipt) stop("Refused call has no reservation");
+              receipt.refused = true;
+              save();
+              return { id: input.id };
+            }
+            if (ledger.stopped || !accepting)
+              throw new Error("Replay allowance stopped");
+            await reconcile();
+            const declaration = Object.entries(AI_MODELS).find(
+              ([model]) => model === input.model,
+            )?.[1];
+            const quote =
+              declaration?.role === "chat" &&
+              declaration.gatewayProvider === input.route
+                ? quoteAiChatRequest(pricing, {
                     provider: declaration.provider,
                     model: input.model,
-                    questionCount: input.count,
                   })
-                : null;
-          if (!quote || (declaration?.role === "chat" && input.count !== 1))
-            stop("Physical call has no conservative catalog quote");
-          const fits = () =>
-            ledger.accountedUsd + ledger.outstandingUsd + quote.maxCostUsd <=
-            ledger.limitUsd;
-          const refusedPending = () =>
-            [...pending].some(
-              ([id, receipt]) => !carried.has(id) && receipt.refused,
-            );
-          if (!fits() && refusedPending()) {
-            // Refusal telemetry is queued. Let that exact no-usage SQL receipt
-            // arrive before deciding whether the next funding step can fit.
-            const deadline = Date.now() + receiptWaitMs;
-            while (!fits() && refusedPending() && Date.now() < deadline) {
-              await delay(Math.min(100, receiptWaitMs));
-              await reconcile();
-            }
-            if (!fits() && refusedPending())
-              stop(
-                "Refused physical-call receipt did not arrive; reservation retained",
+                : declaration?.role === "decision" &&
+                    input.route === "workers-ai"
+                  ? quoteAiDecisionRequest(pricing, {
+                      provider: declaration.provider,
+                      model: input.model,
+                      questionCount: input.count,
+                    })
+                  : null;
+            if (!quote || (declaration?.role === "chat" && input.count !== 1))
+              stop("Physical call has no conservative catalog quote");
+            const fits = () =>
+              ledger.accountedUsd + ledger.outstandingUsd + quote.maxCostUsd <=
+              ledger.limitUsd;
+            const refusedPending = () =>
+              [...pending].some(
+                ([id, receipt]) => !carried.has(id) && receipt.refused,
               );
-          }
-          if (!fits())
-            throw activePending().length
-              ? new PendingReceipts(
-                  "Waiting for physical-call receipts before another full-window reservation",
-                )
-              : new Error(
-                  "Full-window reservation cannot fit the remaining replay allowance",
+            if (!fits() && refusedPending()) {
+              // Refusal telemetry is queued. Let that exact no-usage SQL receipt
+              // arrive before deciding whether the next funding step can fit.
+              const deadline = Date.now() + receiptWaitMs;
+              while (!fits() && refusedPending() && Date.now() < deadline) {
+                await delay(Math.min(100, receiptWaitMs));
+                await reconcile();
+              }
+              if (!fits() && refusedPending())
+                stop(
+                  "Refused physical-call receipt did not arrive; reservation retained",
                 );
-          if (ledger.stopped || !accepting)
-            throw new Error("Replay allowance stopped");
-          const id = `synthetic-eval:${crypto.randomUUID()}`;
-          pending.set(id, {
-            model: input.model,
-            maxCostUsd: quote.maxCostUsd,
-            refused: false,
+            }
+            if (!fits())
+              throw activePending().length
+                ? new PendingReceipts(
+                    "Waiting for physical-call receipts before another full-window reservation",
+                  )
+                : new Error(
+                    "Full-window reservation cannot fit the remaining replay allowance",
+                  );
+            if (ledger.stopped || !accepting)
+              throw new Error("Replay allowance stopped");
+            const id = `synthetic-eval:${crypto.randomUUID()}`;
+            pending.set(id, {
+              model: input.model,
+              maxCostUsd: quote.maxCostUsd,
+              refused: false,
+            });
+            caseReceipts.add(id);
+            ledger.outstandingUsd += quote.maxCostUsd;
+            save();
+            return { id };
           });
-          caseReceipts.add(id);
-          ledger.outstandingUsd += quote.maxCostUsd;
-          save();
-          return { id };
-        });
-        response
-          .writeHead(200, { "content-type": "application/json" })
-          .end(JSON.stringify(result));
-      } catch (error) {
-        response
-          .writeHead(error instanceof PendingReceipts ? 429 : 403, {
-            "content-type": "application/json",
-          })
-          .end(JSON.stringify({ error: String(error) }));
-      }
+          response
+            .writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify(result));
+        } catch (error) {
+          response
+            .writeHead(error instanceof PendingReceipts ? 429 : 403, {
+              "content-type": "application/json",
+            })
+            .end(JSON.stringify({ error: String(error) }));
+        }
+      })();
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);

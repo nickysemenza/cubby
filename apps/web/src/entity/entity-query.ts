@@ -23,7 +23,7 @@ export function entityPreviewQueryOptions(entity: Entity, id: string) {
     return usdaFood.detail.queryOptions({ id: fdcIdFromParam(id) });
   }
   if (isDetailEntity(entity)) return entityDetailFor(entity).queryOptions(id);
-  throw new Error(`Entity ${entity} has no browser detail transport`);
+  throw new Error(`Entity ${String(entity)} has no browser detail transport`);
 }
 
 const speculativeQueryOptions = <
@@ -53,5 +53,5 @@ export function prefetchEntityPreview(
       speculativeQueryOptions(entityDetailFor(entity).queryOptions(id)),
     );
   }
-  throw new Error(`Entity ${entity} has no browser detail transport`);
+  throw new Error(`Entity ${String(entity)} has no browser detail transport`);
 }

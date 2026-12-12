@@ -505,7 +505,7 @@ export function renderSwiftModels(
       scalar === "number"
         ? `_${String(value).replaceAll("-", "negative").replaceAll(".", "_")}`
         : scalar === "boolean"
-          ? `${value}Value`
+          ? `${String(value)}Value`
           : caseName(String(value));
     if (
       values.some((value) => enumCase(value) === "unrecognized") ||

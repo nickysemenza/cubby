@@ -471,12 +471,7 @@ export async function createBridgeServer({
     });
   }
 
-  function send(
-    method,
-    params = {},
-    sessionId = undefined,
-    timeoutMs = defaultTimeout,
-  ) {
+  function send(method, params = {}, sessionId, timeoutMs = defaultTimeout) {
     if (!ws || ws.readyState !== 1) {
       return Promise.reject(new Error("CDP WebSocket not connected"));
     }
@@ -976,32 +971,34 @@ export async function createBridgeServer({
       }
       body += chunk;
     });
-    req.on("end", async () => {
-      if (aborted) return;
-      let data;
-      try {
-        data = body ? JSON.parse(body) : {};
-      } catch {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: false, error: "Invalid JSON payload" }));
-        return;
-      }
-      if (data?.action === "shutdown") {
-        // Reply first, then tear down once the response is flushed. Awaiting
-        // server.close() inside the request would wait on this connection.
-        res.setHeader("Connection", "close");
-        res.once("finish", () => setImmediate(() => void teardown()));
-      }
-      try {
-        const result = await handle(data);
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, result }));
-      } catch (err) {
-        res.writeHead(500, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({ ok: false, error: err?.message || String(err) }),
-        );
-      }
+    req.on("end", () => {
+      void (async () => {
+        if (aborted) return;
+        let data;
+        try {
+          data = body ? JSON.parse(body) : {};
+        } catch {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: "Invalid JSON payload" }));
+          return;
+        }
+        if (data?.action === "shutdown") {
+          // Reply first, then tear down once the response is flushed. Awaiting
+          // server.close() inside the request would wait on this connection.
+          res.setHeader("Connection", "close");
+          res.once("finish", () => setImmediate(() => void teardown()));
+        }
+        try {
+          const result = await handle(data);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, result }));
+        } catch (err) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({ ok: false, error: err?.message || String(err) }),
+          );
+        }
+      })();
     });
   });
 
@@ -1050,11 +1047,12 @@ async function main() {
       allowedOrigins: flags.allowOrigins || [],
     });
     let exiting = false;
-    const onSignal = async () => {
+    const onSignal = () => {
       if (exiting) return;
       exiting = true;
-      await bridge.shutdown();
-      process.exit(0);
+      void bridge.shutdown().finally(() => {
+        process.exit(0);
+      });
     };
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);

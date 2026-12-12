@@ -46,14 +46,14 @@ const STORED = [
 describe("sourceTransactionRecordExternalId", () => {
   it.each(STORED)(
     "reproduces the frozen ref for $row.originalStatement",
-    async ({ row, externalId }) => {
-      await expect(sourceTransactionRecordExternalId(row)).toBe(externalId);
+    ({ row, externalId }) => {
+      expect(sourceTransactionRecordExternalId(row)).toBe(externalId);
     },
   );
 
-  it("namespaces by source, so two providers describing one charge stay two rows", async () => {
+  it("namespaces by source, so two providers describing one charge stay two rows", () => {
     const [{ row, externalId }] = STORED;
-    await expect(
+    expect(
       sourceTransactionRecordExternalId({ ...row, source: "copilot" }),
     ).not.toBe(externalId);
   });
@@ -69,9 +69,9 @@ describe("sourceTransactionRecordExternalId", () => {
       { originalStatement: " SYNTHETIC MERCHANT TWO BOULDER CO " },
     ],
     ["trailing-zero cents", { amount: -100.0 }],
-  ] as const)("ignores %s", async (_label, patch) => {
+  ] as const)("ignores %s", (_label, patch) => {
     const [, fixture] = STORED;
-    await expect(
+    expect(
       sourceTransactionRecordExternalId({ ...fixture.row, ...patch }),
     ).toBe(fixture.externalId);
   });
@@ -80,20 +80,20 @@ describe("sourceTransactionRecordExternalId", () => {
 // Identical purchases must remain distinct even when every provider field is
 // identical. These pins protect the identity seam independently of UI choices.
 describe("statement occurrence identity", () => {
-  it("replays one file position but never collapses another occurrence", async () => {
-    const first = await sourceTransactionRecordOccurrenceId(
+  it("replays one file position but never collapses another occurrence", () => {
+    const first = sourceTransactionRecordOccurrenceId(
       "monarch",
       "synthetic-fp",
       2,
     );
     expect(
-      await sourceTransactionRecordOccurrenceId("monarch", "synthetic-fp", 2),
+      sourceTransactionRecordOccurrenceId("monarch", "synthetic-fp", 2),
     ).toBe(first);
     expect(
-      await sourceTransactionRecordOccurrenceId("monarch", "synthetic-fp", 3),
+      sourceTransactionRecordOccurrenceId("monarch", "synthetic-fp", 3),
     ).not.toBe(first);
     expect(
-      await sourceTransactionRecordOccurrenceId("monarch", "other-fp", 2),
+      sourceTransactionRecordOccurrenceId("monarch", "other-fp", 2),
     ).not.toBe(first);
     expect(first).toMatch(/^v2:[0-9a-f]{64}$/);
   });

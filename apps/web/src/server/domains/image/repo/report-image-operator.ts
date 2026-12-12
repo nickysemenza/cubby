@@ -260,7 +260,7 @@ export async function imageOperatorReport(
       key: "embedding",
       title: "Photo search embedding",
       trailing: file.photoEmbedAttempts
-        ? `${countLabel(file.photoEmbedAttempts, "attempt")}`
+        ? countLabel(file.photoEmbedAttempts, "attempt")
         : null,
       state: file.photoEmbeddedAt
         ? { kind: "done", label: "Embedded" }

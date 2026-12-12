@@ -2043,7 +2043,7 @@ const findReferencedImageIds = async (
   // Sequential, not Promise.all: a pg transaction is a single connection, and
   // this runs inside the caller's.
   for (const operation of imageEdgeOperations) {
-    if (operation.countsAsOwnership === false) continue;
+    if (!operation.countsAsOwnership) continue;
     for (const imageId of await operation.findReferenced(dbc, imageIds)) {
       referenced.add(imageId);
     }

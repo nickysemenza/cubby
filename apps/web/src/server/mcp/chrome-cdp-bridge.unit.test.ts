@@ -72,7 +72,7 @@ type FakeCdpHandler = (msg: {
   method: string;
   params?: Record<string, unknown>;
   sessionId?: string;
-}) => unknown | Promise<unknown>;
+}) => unknown;
 
 class FakeCdpWebSocket {
   readyState = 0;

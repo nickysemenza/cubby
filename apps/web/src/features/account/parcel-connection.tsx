@@ -96,7 +96,7 @@ function ParcelKeyForm({
             <Checkbox
               id={defaultId}
               checked={isDefault}
-              onCheckedChange={(checked) => setIsDefault(checked === true)}
+              onCheckedChange={(checked) => setIsDefault(checked)}
             />
             Household default: register everyone's packages here
           </Label>
@@ -342,7 +342,7 @@ export function ParcelConnection() {
           checked={data.isHouseholdDefault}
           disabled={setDefault.isPending}
           onCheckedChange={(checked) =>
-            setDefault.mutate({ isHouseholdDefault: checked === true })
+            setDefault.mutate({ isHouseholdDefault: checked })
           }
         />
         Household default: register everyone's packages here

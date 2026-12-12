@@ -983,11 +983,15 @@ async function settleByRule(
   };
   const attemptContext = JSON.stringify([
     ...candidates
-      .map((candidate) => [
-        candidate.purchaseId,
-        candidate.acceptedSourceFingerprint,
-      ])
-      .sort(),
+      .map(
+        (candidate) =>
+          [candidate.purchaseId, candidate.acceptedSourceFingerprint] as const,
+      )
+      .sort(
+        (a, b) =>
+          String(a[0]).localeCompare(String(b[0])) ||
+          String(a[1]).localeCompare(String(b[1])),
+      ),
     ...existingOrders.map((candidate) => [candidate.basis, candidate.id]),
   ]);
   const knownForCoordinator = async (): Promise<KnownForEmail> => ({

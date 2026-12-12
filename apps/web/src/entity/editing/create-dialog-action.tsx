@@ -43,7 +43,7 @@ export function CreateDialogAction({
   const navigate = (options: Parameters<CreateDialogNavigate>[0]) => {
     // SAFETY: route-specific search keys are intentionally erased here; every
     // caller's validator accepts the shared optional `create` field.
-    routeNavigate(options as never);
+    void routeNavigate(options as never);
   };
   const openedFromUrl = useSearch({
     strict: false,

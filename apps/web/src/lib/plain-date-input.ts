@@ -1,5 +1,12 @@
-import { type Component, casual, type Weekday } from "chrono-node/en";
-import { addDays, addMonths, addWeeks, addYears, nextDay } from "date-fns";
+import { type Component, casual } from "chrono-node/en";
+import {
+  type Day,
+  addDays,
+  addMonths,
+  addWeeks,
+  addYears,
+  nextDay,
+} from "date-fns";
 
 import { formatPlainDate } from "~/lib/plain-date";
 
@@ -25,7 +32,7 @@ const NUMBER_WORDS = new Map<string, number>([
   ["twelve", 12],
 ]);
 
-const WEEKDAYS = new Map<string, Weekday>([
+const WEEKDAYS = new Map<string, Day>([
   ["sunday", 0],
   ["monday", 1],
   ["tuesday", 2],

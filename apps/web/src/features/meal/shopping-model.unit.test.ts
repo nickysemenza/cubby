@@ -226,7 +226,7 @@ describe("buildShoppingColumns", () => {
     );
 
     expect(columns).toHaveLength(2);
-    expect(columns.map((c) => c.scale).sort()).toEqual([1, 2]);
+    expect(columns.map((c) => c.scale).sort((a, b) => a - b)).toEqual([1, 2]);
   });
 
   it("omits excluded meals from the column axis", () => {

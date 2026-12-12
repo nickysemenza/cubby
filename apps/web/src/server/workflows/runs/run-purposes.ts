@@ -4,7 +4,6 @@ import {
   type AgentImportRunPurpose,
 } from "@cubby/schemas/import-run-agent";
 import type { CommitPurchaseImportInput } from "@cubby/schemas/purchase-import";
-import type { RunPurpose } from "@cubby/schemas/run-fields";
 
 import type { Database } from "~/server/db";
 import type { RunPurposeLifecycle } from "~/server/domains/run/repo/purpose-lifecycle";
@@ -31,7 +30,7 @@ const lifecycles = {
 
 /** The owning domain's lifecycle, or null for a purpose without a coordinator. */
 export async function runPurposeLifecycle(
-  purpose: RunPurpose | string,
+  purpose: string,
 ): Promise<RunPurposeLifecycle | null> {
   const agent = agentImportRunPurpose.safeParse(purpose);
   return agent.success ? lifecycles[agent.data]() : null;

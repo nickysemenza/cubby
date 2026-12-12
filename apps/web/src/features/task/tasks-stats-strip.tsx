@@ -26,10 +26,11 @@ export function TasksStatsStrip() {
       />
     );
 
-  const goToNext = () =>
-    navigate({ search: (prev) => ({ ...prev, view: "agenda" }) });
-  const goToInbox = () =>
-    navigate({
+  const goToNext = () => {
+    void navigate({ search: (prev) => ({ ...prev, view: "agenda" }) });
+  };
+  const goToInbox = () => {
+    void navigate({
       search: (prev) => ({
         ...prev,
         view: "table",
@@ -43,6 +44,7 @@ export function TasksStatsStrip() {
         productId: undefined,
       }),
     });
+  };
 
   return (
     <KeyNumbers

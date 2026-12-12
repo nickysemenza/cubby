@@ -161,5 +161,7 @@ async function refresh() {
       byId(id).setAttribute("aria-busy", "false");
   }
 }
-byId("refresh").addEventListener("click", refresh);
-refresh();
+byId("refresh").addEventListener("click", () => {
+  void refresh();
+});
+void refresh();

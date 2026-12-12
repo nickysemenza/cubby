@@ -111,12 +111,12 @@ test("immutable publishers report hits, misses, stored bytes and conflicts", asy
   assert.deepEqual(writes.map((r) => r.status).sort(), [200, 409]);
   const hit = await request("/v1/cache/abc");
   assert.equal(await hit.text(), "archive");
-  assert.deepEqual(events.map((e) => e.blobs[0]).sort(), [
-    "exists",
-    "hit",
-    "miss",
-    "stored",
-  ]);
+  assert.deepEqual(
+    events
+      .map((e) => e.blobs[0])
+      .sort((a, b) => String(a).localeCompare(String(b))),
+    ["exists", "hit", "miss", "stored"],
+  );
   assert.equal(events.find((e) => e.blobs[0] === "hit").doubles[0], 7);
   assert.equal(JSON.stringify(events).includes("abc"), false);
 });

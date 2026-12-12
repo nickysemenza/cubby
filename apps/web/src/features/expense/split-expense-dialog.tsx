@@ -278,7 +278,7 @@ function SplitPartCard({
             >
               <Checkbox
                 checked={part.keepProduct}
-                onCheckedChange={(checked) => onKeepProduct(checked === true)}
+                onCheckedChange={(checked) => onKeepProduct(checked)}
                 aria-label={`Give part ${index + 1} the ${productLabel} link`}
               />
               Product

@@ -244,7 +244,7 @@ export const renderEntityMetadataArtifacts = (
           lifecycle: {
             softDelete: entity.descriptor.softDelete === true,
             delete: lifecycle.delete,
-            merge: lifecycle.merge === true,
+            merge: lifecycle.merge,
             bulkUpdate: bulkUpdateFor(entity),
           },
           operationOwners: {

@@ -423,7 +423,8 @@ function flashChangedValues(
     )
       continue;
     reducedMotion ??=
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reducedMotion) continue;
     const animation = content?.animate?.(CHANGE_FLASH_KEYFRAMES, {
       duration: 2000,

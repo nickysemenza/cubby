@@ -154,7 +154,7 @@ describe("workflow stream freshness notifications", () => {
   });
 
   it("notifies after a stream that committed progress and then failed", async () => {
-    const response = await withErrorReporting(
+    const response = withErrorReporting(
       () =>
         responseFor("ai.backfillLocationDescriptions", async function* () {
           yield { n: 1 };

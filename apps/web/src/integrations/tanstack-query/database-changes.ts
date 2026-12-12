@@ -124,8 +124,13 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     );
   }
 
+  const isOffline = () =>
+    typeof navigator !== "undefined" &&
+    typeof navigator.onLine === "boolean" &&
+    !navigator.onLine;
+
   function connect() {
-    if (stopped || socket || navigator.onLine === false) return;
+    if (stopped || socket || isOffline()) return;
     if (retry !== undefined) clearTimeout(retry);
     retry = undefined;
     const current = new WebSocket(
@@ -192,7 +197,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     if (
       refreshing ||
       document.visibilityState !== "visible" ||
-      navigator.onLine === false ||
+      isOffline() ||
       Date.now() - lastRecovery < recoveryAgeMs
     )
       return;

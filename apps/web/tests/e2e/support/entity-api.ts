@@ -34,9 +34,7 @@ export function entityApi(request: APIRequestContext) {
       headers,
       data: { operation: operationId, input: data },
     });
-    const envelope = (await response.json()) as
-      | { ok: true; data: unknown }
-      | unknown;
+    const envelope: unknown = await response.json();
     const body =
       typeof envelope === "object" && envelope !== null && "ok" in envelope
         ? envelope.ok === true && "data" in envelope

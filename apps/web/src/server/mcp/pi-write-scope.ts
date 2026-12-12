@@ -1063,7 +1063,7 @@ function printedTrackingNumber(
   const wanted = trackingIdentityNumber(number);
   if (!printed || wanted.length < 8 || !/\d/u.test(wanted)) return false;
   const pattern = new RegExp(
-    `(?<![A-Z0-9])${[...wanted].map(escapeRegExp).join("[\\s-]*")}(?![A-Z0-9])`,
+    `(?<![A-Z0-9])${Array.from(wanted, escapeRegExp).join("[\\s-]*")}(?![A-Z0-9])`,
     "iu",
   );
   const decode = (href: string) => {

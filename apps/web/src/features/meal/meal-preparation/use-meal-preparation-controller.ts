@@ -251,7 +251,7 @@ export function useMealPreparationController({
     beginAddPreparedPortion: () => void;
     chooseSource: () => void;
     closePreparation: () => void;
-    save: (request: PreparationSaveRequest) => void;
+    save: (request: PreparationSaveRequest) => Promise<void>;
     updateDecisions: (
       mealRecipeId: MealRecipeId,
       decisions: RecipeDecisions,

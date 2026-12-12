@@ -111,15 +111,13 @@ describe("MCP write connection budget", () => {
       await release.promise;
     });
     await locked.promise;
-    const first = await callMcpTool(
-      createMcpServer(),
-      "run",
-      args,
-      session,
-    ).finally(async () => {
+    let first;
+    try {
+      first = await callMcpTool(createMcpServer(), "run", args, session);
+    } finally {
       release.resolve();
       await blocker;
-    });
+    }
     const replay = await callMcpTool(createMcpServer(), "run", args, session);
     expect(first.isError ? first.content : null).toBeNull();
     expect(replay.structuredContent).toEqual(first.structuredContent);

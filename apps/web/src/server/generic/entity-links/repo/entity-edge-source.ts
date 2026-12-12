@@ -142,7 +142,9 @@ const sourceFor = (
       throw new Error(`EntityEdge: ${table}.${column} has no link kind scope.`);
     const sourceKind = ENTITY_LINK_KINDS[kind].from;
     if (!isShortcodeEntity(sourceKind))
-      throw new Error(`EntityEdge: link kind ${kind} starts at ${sourceKind}.`);
+      throw new Error(
+        `EntityEdge: link kind ${kind} starts at ${String(sourceKind)}.`,
+      );
     return { kind: "owner", column: owner.linkFrom.name, sourceKind };
   }
   if ("ownerIdentity" in owner) {

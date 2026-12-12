@@ -273,7 +273,7 @@ export async function productOperatorReport(
           id: cover.image,
           key: "cover",
           title: `GTIN ${cover.gtin}`,
-          trailing: `${countLabel(cover.attempts, "attempt")}`,
+          trailing: countLabel(cover.attempts, "attempt"),
           state:
             cover.status === "attached"
               ? { kind: "done", label: "Attached" }

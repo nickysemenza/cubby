@@ -72,7 +72,7 @@ export const tryFormatAmount = (
     // plain number), pinned by the `amount` golden vectors.
     return wasm.format_amount_labeled(request);
   } catch (error) {
-    return `Error formatting amount: ${error}`;
+    return `Error formatting amount: ${String(error)}`;
   }
 };
 

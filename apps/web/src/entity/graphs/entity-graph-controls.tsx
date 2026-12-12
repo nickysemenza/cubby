@@ -246,9 +246,7 @@ export function EntityGraphControls({
               <Checkbox
                 id={`${id}-${key}`}
                 checked={filters[key]}
-                onCheckedChange={(checked) =>
-                  onChange({ [key]: checked === true })
-                }
+                onCheckedChange={(checked) => onChange({ [key]: checked })}
               />
               <label htmlFor={`${id}-${key}`} className="text-sm">
                 {label}

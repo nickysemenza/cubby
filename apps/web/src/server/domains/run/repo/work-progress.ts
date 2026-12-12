@@ -476,7 +476,9 @@ export async function getRunWorkProgress(
   const sampledAt =
     source !== "checkpoint" && source !== "records" && counts.at
       ? new Date(
-          `${counts.at.endsWith("Z") || /[+-]\d\d:\d\d$/u.test(counts.at) ? counts.at : `${counts.at}Z`}`,
+          counts.at.endsWith("Z") || /[+-]\d\d:\d\d$/u.test(counts.at)
+            ? counts.at
+            : `${counts.at}Z`,
         )
       : (owner.endedAt ?? owner.updatedAt);
   const pageStart = runPageStartedAt();

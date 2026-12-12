@@ -64,12 +64,12 @@ export function pickerQueryState(query: {
     error: query.error?.message ?? null,
     onLoadMore: () => {
       if (query.hasNextPage && !query.isFetching && !query.error)
-        void query.fetchNextPage();
+        query.fetchNextPage();
     },
     onRetry: () => {
       if (query.isFetching) return;
-      if (query.isFetchNextPageError) void query.fetchNextPage();
-      else void query.refetch();
+      if (query.isFetchNextPageError) query.fetchNextPage();
+      else query.refetch();
     },
   };
 }

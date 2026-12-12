@@ -250,7 +250,7 @@ export async function shopOrderOperatorReport(
         id: shipment?.shortcode ?? null,
         key: `parcel:${tracking}`,
         title: tracking,
-        trailing: `${countLabel(items.length, "line")}`,
+        trailing: countLabel(items.length, "line"),
         badges: shipment
           ? undefined
           : [{ label: "No Shipment", tone: "warning" }],

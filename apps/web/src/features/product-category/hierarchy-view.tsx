@@ -143,7 +143,7 @@ function HierarchyResult({
         isLoading,
         error: isError ? error : null,
         empty: !data || data.total === 0,
-        onRetry: () => void refetch(),
+        onRetry: () => refetch(),
       })}
       message={`No ${UNIT[entity]} to display`}
       height={height}

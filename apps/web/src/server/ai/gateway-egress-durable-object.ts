@@ -261,7 +261,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     status: number,
     body: string,
     now = Date.now(),
-    epoch: number | undefined = undefined,
+    epoch?: number,
     provider = "anthropic",
   ) {
     this.noteCredit(status, body, now, epoch, provider);
@@ -302,7 +302,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     status: number,
     body: string,
     now = Date.now(),
-    epoch: number | undefined = undefined,
+    epoch?: number,
   ) {
     const refusal = paidFundingRefusal(body, now);
     this.noteFundingResponse(

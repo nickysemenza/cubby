@@ -837,7 +837,19 @@ describe("expenseFlowSankey", () => {
     const ledger = (
       await loadExpenseAllocations(ctx.db, { expenseIds: [tax.id] })
     ).filter((row) => row.role === "funder");
-    expect(ledger.map((row) => [row.allocationKey, row.cents]).sort()).toEqual([
+    expect(
+      ledger
+        .map((row): [string, bigint] => [row.allocationKey, row.cents])
+        .sort(([aKey, aVal], [bKey, bVal]) =>
+          aKey === bKey
+            ? aVal < bVal
+              ? -1
+              : aVal > bVal
+                ? 1
+                : 0
+            : aKey.localeCompare(bKey),
+        ),
+    ).toEqual([
       ["LPY-FL11", 1n],
       ["LPY-FL12", 1n],
     ]);

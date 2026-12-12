@@ -87,10 +87,14 @@ const productionPorts: OperationDispatchPorts = {
   loadWorkflowStreamHandler,
 };
 
-const statusCodes = new Map(Object.entries(StatusCodes));
+const statusCodes = new Map<string, number>(
+  Object.entries(StatusCodes).filter(
+    (entry): entry is [string, number] => typeof entry[1] === "number",
+  ),
+);
 const statusForCode = (code: string): number => {
   const status = statusCodes.get(code);
-  return typeof status === "number" && status >= 400 && status <= 599
+  return status !== undefined && status >= 400 && status <= 599
     ? status
     : StatusCodes.INTERNAL_SERVER_ERROR;
 };

@@ -674,8 +674,7 @@ type SchemasFor<E extends EntitySchemaBindingEntity> =
   EntitySchemaBindingMap[E];
 type Present<S> = ZodOutput<Extract<S, ZodSchema>>;
 
-type KernelEntity = keyof typeof generatedEntityKernelContractCases &
-  EntitySchemaBindingEntity;
+type KernelEntity = keyof typeof generatedEntityKernelContractCases;
 
 /**
  * A create/update result: the full write result, or the bare public output

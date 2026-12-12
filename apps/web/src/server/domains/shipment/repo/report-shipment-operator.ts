@@ -112,7 +112,7 @@ export function trackingLinkRow(link: TrackingLink): ReportRecordRow {
           ]
         : []),
       {
-        label: `${countLabel(link.attemptCount, "attempt")}`,
+        label: countLabel(link.attemptCount, "attempt"),
         tone: "muted" as const,
       },
     ],

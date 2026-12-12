@@ -379,9 +379,9 @@ async function qualityBlock(
       },
       health: defects.length || stale ? "warning" : "ok",
       line: defects.length
-        ? `${countLabel(defects.length, "data defect")}`
+        ? countLabel(defects.length, "data defect")
         : stale
-          ? `${countLabel(stale, "stale exception")}`
+          ? countLabel(stale, "stale exception")
           : null,
     };
   } catch (cause) {

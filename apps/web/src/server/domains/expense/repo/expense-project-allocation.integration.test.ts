@@ -272,7 +272,13 @@ describe("expense project allocation", () => {
     );
 
     expect(rows).toHaveLength(2);
-    expect(rows.map((row) => row.attributedCents).sort()).toEqual([2n, 3n]);
+    expect(
+      rows
+        .map((row) => row.attributedCents)
+        .sort((a, b) =>
+          (a ?? 0n) < (b ?? 0n) ? -1 : (a ?? 0n) > (b ?? 0n) ? 1 : 0,
+        ),
+    ).toEqual([2n, 3n]);
     expect(
       rows.reduce((sum, row) => sum + (row.attributedCents ?? 0n), 0n),
     ).toBe(5n);
@@ -569,7 +575,13 @@ describe("expense project allocation", () => {
     });
 
     const rows = await loadExpenseProjectAllocations(ctx.db, [discount.id]);
-    expect(rows.map((row) => row.attributedCents).sort()).toEqual([-2n, -3n]);
+    expect(
+      rows
+        .map((row) => row.attributedCents)
+        .sort((a, b) =>
+          (a ?? 0n) < (b ?? 0n) ? -1 : (a ?? 0n) > (b ?? 0n) ? 1 : 0,
+        ),
+    ).toEqual([-3n, -2n]);
     expect(
       rows.reduce((sum, row) => sum + (row.attributedCents ?? 0n), 0n),
     ).toBe(-5n);
@@ -660,7 +672,13 @@ describe("expense project allocation", () => {
     });
 
     const rows = await loadExpenseProjectAllocations(ctx.db, [fee.id]);
-    expect(rows.map((row) => row.attributedCents).sort()).toEqual([0n, 1n]);
+    expect(
+      rows
+        .map((row) => row.attributedCents)
+        .sort((a, b) =>
+          (a ?? 0n) < (b ?? 0n) ? -1 : (a ?? 0n) > (b ?? 0n) ? 1 : 0,
+        ),
+    ).toEqual([0n, 1n]);
     expect(
       rows.reduce((sum, row) => sum + (row.attributedCents ?? 0n), 0n),
     ).toBe(1n);

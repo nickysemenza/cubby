@@ -198,7 +198,9 @@ describe("purchase application workflows", () => {
         ],
       }),
     );
-    expect(parts.map((part) => part.cost).sort()).toEqual([5, 7]);
+    expect(
+      parts.map((part) => part.cost).sort((a, b) => (a ?? 0) - (b ?? 0)),
+    ).toEqual([5, 7]);
     expect(await readExpense(ctx.db, original.id)).toBeNull();
     const item = await createProductFixture(
       ctx.db,

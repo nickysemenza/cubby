@@ -723,7 +723,7 @@ function RelationshipBranches({
                       branch.items.length <
                         Math.min(branch.totalCount, visible + 12))
                   }
-                  onClick={() => void onMore(branch)}
+                  onClick={() => onMore(branch)}
                 >
                   {busy.has(key)
                     ? "Loading…"
@@ -746,7 +746,7 @@ function RelationshipBranches({
               <ErrorDisplay
                 error={errors.get(key)}
                 title="more records"
-                onRetry={() => void onMore(branch)}
+                onRetry={() => onMore(branch)}
               />
             )}
             {current.view !== "graph" && (
