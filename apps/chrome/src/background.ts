@@ -51,11 +51,52 @@ async function captureTab(tabId: number, url: string) {
   const { connection, captures } = await readState();
   if (!connection || connection.refusedAt) return;
 
+  // Check revocation before injecting any page reader. This request has no order or tab data.
+  const grant = await fetch(connection.origin + "/api/capture/grant", {
+    headers: { authorization: "CubbyCapture " + connection.token },
+    credentials: "omit",
+    cache: "no-store",
+    redirect: "error",
+  });
+  const status = (await grant.json()) as { status?: string; error?: string };
+  const stillApproved = async () => {
+    const latest = await readState();
+    return (
+      latest.connection?.token === connection.token &&
+      !latest.connection.refusedAt &&
+      (await retailerEnabled(retailer))
+    );
+  };
+  if (!(await stillApproved())) return;
+  if (!grant.ok || status.status !== "active") {
+    if (
+      status.status === "revoked" ||
+      (status.error && TERMINAL_REFUSALS.has(status.error))
+    ) {
+      const at = new Date().toISOString();
+      await writeConnection({
+        ...connection,
+        refusedAt: at,
+        refusal: "This capture key was revoked.",
+      });
+      await appendCapture({
+        retailer: retailer.key,
+        orderId: "",
+        at,
+        fingerprint: "",
+        outcome: "refused",
+        detail: "Reconnect in Cubby.",
+      });
+    }
+    await badge(tabId, "×", "#b91c1c");
+    return;
+  }
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId },
     func: extractAmazonOrder,
     args: [EXTRACTOR_VERSION],
   });
+  if (!(await stillApproved())) return;
   const extraction = injected?.result as ExtractionResult | undefined;
   const at = new Date().toISOString();
   if (!extraction?.ok) {
@@ -96,6 +137,7 @@ async function captureTab(tabId: number, url: string) {
   try {
     response = await fetch(`${connection.origin}/api/capture/retailer`, {
       method: "POST",
+      redirect: "error",
       credentials: "omit",
       cache: "no-store",
       headers: {
@@ -139,7 +181,11 @@ async function captureTab(tabId: number, url: string) {
     await badge(tabId, "✓", "#15803d");
     return;
   }
-  if (body.error && TERMINAL_REFUSALS.has(body.error))
+  if (
+    body.error &&
+    TERMINAL_REFUSALS.has(body.error) &&
+    (await stillApproved())
+  )
     await writeConnection({
       ...connection,
       refusedAt: at,

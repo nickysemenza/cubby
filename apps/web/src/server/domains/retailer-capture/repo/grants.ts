@@ -21,6 +21,7 @@ import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { retailerCaptureGrant } from "~/server/db/retailer-capture-schema";
 import { sourceOrderObservation } from "~/server/db/schema";
 import {
   ledgerParty,
@@ -28,8 +29,6 @@ import {
   vendorAccount,
 } from "~/server/generated/entity-table-definitions.gen";
 import { vendor } from "~/server/generated/identity-storage-tables.gen";
-
-import { retailerCaptureGrant } from "./grant-table";
 
 /** The member and account a capture is filed under, re-read per request. */
 export type CaptureBinding = {
@@ -223,6 +222,59 @@ export async function lookupGrant(
     binding,
     status: { ...status, accountLabel: binding.accountLabel },
   };
+}
+
+/** Serialize simultaneous captures of one retailer order. Revalidate the grant
+ * under a row lock, so a completed revocation also fences in-flight requests. */
+export async function lockCapture(
+  db: Database,
+  binding: CaptureBinding,
+  orderKey: string,
+  grantId: string | null,
+) {
+  const q = repositoryQueries(db);
+  await q.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${"retailer:" + orderKey},0))`,
+  );
+  if (grantId) {
+    const [live] = await q
+      .select({ id: retailerCaptureGrant.id })
+      .from(retailerCaptureGrant)
+      .where(
+        and(
+          eq(retailerCaptureGrant.id, grantId),
+          isNull(retailerCaptureGrant.revokedAt),
+          eq(retailerCaptureGrant.vendorAccountId, binding.vendorAccountId),
+          eq(retailerCaptureGrant.userId, binding.userId),
+        ),
+      )
+      .for("update");
+    if (!live) return "grant_revoked" as const;
+  }
+  const [owner] = await q
+    .select({ id: vendorAccount.id })
+    .from(vendorAccount)
+    .innerJoin(ledgerParty, eq(ledgerParty.id, vendorAccount.ledgerPartyId))
+    .innerJoin(vendor, eq(vendor.id, vendorAccount.vendorId))
+    .where(
+      and(
+        eq(vendorAccount.id, binding.vendorAccountId),
+        eq(ledgerParty.userId, binding.userId),
+      ),
+    )
+    .for("share");
+  if (
+    !owner ||
+    !(await resolveMemberBinding(
+      db,
+      binding,
+      binding.retailer,
+      { id: binding.vendorAccountId },
+      binding.vendorId,
+    ))
+  )
+    return "binding_invalid" as const;
+  return null;
 }
 
 export async function recordGrantCapture(db: Database, grantId: string) {

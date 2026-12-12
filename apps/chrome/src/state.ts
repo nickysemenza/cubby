@@ -42,8 +42,11 @@ export async function readState(): Promise<ExtensionState> {
 }
 
 export async function writeConnection(connection: Connection | null) {
+  const current = await readState();
+  if (current.connection?.token !== connection?.token) {
+    await chrome.storage.local.remove(["captures", "approvals", "connection"]);
+  }
   if (connection) await chrome.storage.local.set({ connection });
-  else await chrome.storage.local.remove("connection");
 }
 
 export async function writeApprovals(approvals: ExtensionState["approvals"]) {
@@ -80,7 +83,11 @@ export function parseConnectionCode(
     const url = new URL(decoded);
     // Cubby itself must be https, except a local development server.
     const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-    if (url.protocol !== "https:" && !(local && url.protocol === "http:"))
+    if (
+      url.origin !== decoded ||
+      (url.origin !== "https://cubby.nickysemenza.com" &&
+        !(local && ["https:", "http:"].includes(url.protocol)))
+    )
       return null;
     return { origin: url.origin, token };
   } catch {

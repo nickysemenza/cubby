@@ -288,6 +288,8 @@ targets:
     type: app-extension
     platform: iOS
     sources:
+      - path: ../chrome/build/ios/CubbyCaptureSharePreprocessing.js
+        buildPhase: resources
       - path: App/OrderShare
         excludes: ["Info.plist"]
     info:

@@ -29,6 +29,15 @@
         "drizzle-orm"
       ]
     },
+    "apps/chrome": {
+      "entry": [
+        "src/background.ts!",
+        "src/options.ts!",
+        "scripts/*.ts",
+        "tests/**/*.ts"
+      ],
+      "project": ["src/**/*.ts", "scripts/*.ts", "tests/**/*.ts"]
+    },
     "apps/web": {
       "entry": [
         // cloudflare.config.ts names the Worker entry as a string.

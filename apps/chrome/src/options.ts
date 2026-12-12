@@ -37,6 +37,7 @@ async function serverStatus(origin: string, token: string): Promise<string> {
   try {
     const response = await fetch(`${origin}/api/capture/grant`, {
       credentials: "omit",
+      redirect: "error",
       cache: "no-store",
       headers: { authorization: `CubbyCapture ${token}` },
     });
@@ -165,6 +166,7 @@ disconnect.addEventListener("click", () => {
       await fetch(`${connection.origin}/api/capture/grant`, {
         method: "DELETE",
         credentials: "omit",
+        redirect: "error",
         headers: { authorization: `CubbyCapture ${connection.token}` },
       }).catch(() => null);
     await writeConnection(null);

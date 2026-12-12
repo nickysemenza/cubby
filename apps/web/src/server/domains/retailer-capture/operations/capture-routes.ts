@@ -1,6 +1,6 @@
 import { buildActorContext } from "@cubby/schemas/context";
 
-import { db } from "~/server/db";
+import { db as productionDb, type Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
@@ -19,6 +19,7 @@ import {
 } from "../policy/intake-to-capture";
 import {
   insertMemberGrant,
+  lockCapture,
   lookupGrant,
   orderAccountConflict,
   readCaptureSettings,
@@ -49,45 +50,60 @@ async function memberFrom(
   };
 }
 
-export const captureHandlers = createCaptureHandlers({
-  lookupGrant: (tokenHash) => lookupGrant(db, tokenHash),
-  revokeGrantByToken: (tokenHash) => revokeGrantByToken(db, tokenHash),
-  recordGrantCapture: (grantId) => recordGrantCapture(db, grantId),
-  nativeMember: (request) => memberFrom(request, DEVICE_AUTH),
-  browserMember: (request) => memberFrom(request, BROWSER_AUTH),
-  resolveMemberBinding: (member, retailer, shortcode) =>
-    resolveMemberBinding(db, member, retailer, { shortcode }),
-  orderAccountConflict: (binding, order) =>
-    orderAccountConflict(
-      db,
-      binding,
-      sourceOrderKey({ vendorId: binding.vendorId, orderId: order.orderId }),
-      order.orderId,
-    ),
-  previewAndIngest: async (binding, actor, order) => {
-    const preview = await readRetailerPreview(
-      db,
-      previewInputFromIntake(order, binding),
-    );
-    const out = await ingestRetailerCapture(
-      db,
-      actor,
-      binding.ledgerPartyId,
-      captureInputFromIntake(order, binding),
-    );
-    const item = out.items[0]!;
-    return {
-      status: item.status,
-      externalKey: item.externalKey,
-      match: preview.orders[0]?.status ?? "unknown",
-    };
-  },
-  readSettings: (member) => readCaptureSettings(db, member),
-  insertGrant: (binding, tokenHash) =>
-    withTransactionDatabase(db, (tx) =>
-      insertMemberGrant(tx, binding, tokenHash),
-    ),
-  revokeMemberGrant: (userId, grantId) =>
-    revokeMemberGrant(db, userId, grantId),
-  actorFor: (userId) => buildActorContext(userId, "api"),
-});
+export function captureForDatabase(db: Database) {
+  return createCaptureHandlers({
+    lookupGrant: (tokenHash) => lookupGrant(db, tokenHash),
+    revokeGrantByToken: (tokenHash) => revokeGrantByToken(db, tokenHash),
+
+    nativeMember: (request) => memberFrom(request, DEVICE_AUTH),
+    browserMember: (request) => memberFrom(request, BROWSER_AUTH),
+    resolveMemberBinding: (member, retailer, shortcode) =>
+      resolveMemberBinding(db, member, retailer, { shortcode }),
+    orderAccountConflict: (binding, order) =>
+      orderAccountConflict(
+        db,
+        binding,
+        sourceOrderKey({ vendorId: binding.vendorId, orderId: order.orderId }),
+        order.orderId,
+      ),
+    previewAndIngest: (binding, actor, order, grantId) =>
+      withTransactionDatabase(db, async (tx) => {
+        const key = sourceOrderKey({
+          vendorId: binding.vendorId,
+          orderId: order.orderId,
+        });
+        const denied = await lockCapture(tx, binding, key, grantId);
+        if (denied) return denied;
+        if (await orderAccountConflict(tx, binding, key, order.orderId))
+          return "account_conflict" as const;
+
+        const preview = await readRetailerPreview(
+          tx,
+          previewInputFromIntake(order, binding),
+        );
+        const out = await ingestRetailerCapture(
+          tx,
+          actor,
+          binding.ledgerPartyId,
+          captureInputFromIntake(order, binding),
+        );
+        const item = out.items[0]!;
+        if (grantId && item.status === "ingested")
+          await recordGrantCapture(tx, grantId);
+        return {
+          status: item.status,
+          externalKey: item.externalKey,
+          match: preview.orders[0]?.status ?? "unknown",
+        };
+      }),
+    readSettings: (member) => readCaptureSettings(db, member),
+    insertGrant: (binding, tokenHash) =>
+      withTransactionDatabase(db, (tx) =>
+        insertMemberGrant(tx, binding, tokenHash),
+      ),
+    revokeMemberGrant: (userId, grantId) =>
+      revokeMemberGrant(db, userId, grantId),
+    actorFor: (userId) => buildActorContext(userId, "api"),
+  });
+}
+export const captureHandlers = captureForDatabase(productionDb);

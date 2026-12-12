@@ -70,7 +70,7 @@ function harness(initial: GrantLookup["kind"] = "active") {
       state.kind = "revoked";
       return true;
     }),
-    recordGrantCapture: vi.fn(async () => {}),
+
     nativeMember: vi.fn(async (request: Request) =>
       request.headers.get("authorization") === "Bearer native-session"
         ? {
@@ -171,7 +171,7 @@ describe("POST /api/capture/retailer with a capture key", () => {
     });
     expect(deps.previewAndIngest).toHaveBeenCalledTimes(2);
     expect(deps.previewAndIngest.mock.calls[0]?.[0]).toBe(binding);
-    expect(deps.recordGrantCapture).toHaveBeenCalledTimes(2);
+    expect(deps.previewAndIngest.mock.calls[0]?.at(3)).toBeTruthy();
   });
 
   it("refuses without a key, with an unknown key, and after revocation", async () => {
@@ -313,7 +313,7 @@ describe("POST /api/capture/retailer with a native session", () => {
       }),
     );
     expect(own.status).toBe(200);
-    expect(deps.recordGrantCapture).not.toHaveBeenCalled();
+    expect(deps.previewAndIngest.mock.calls[0]?.at(3)).toBeNull();
     expect(deps.previewAndIngest.mock.calls[0]?.[1].userId).toBe(memberUser);
   });
 

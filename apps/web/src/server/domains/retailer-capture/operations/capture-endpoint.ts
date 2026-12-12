@@ -40,7 +40,7 @@ export type AuthenticatedMember = {
 export type CaptureEndpointDeps = {
   lookupGrant(tokenHash: string): Promise<GrantLookup>;
   revokeGrantByToken(tokenHash: string): Promise<boolean>;
-  recordGrantCapture(grantId: string): Promise<void>;
+
   /** The member behind a native (iOS) session bearer, or null. */
   nativeMember(request: Request): Promise<AuthenticatedMember | null>;
   /** The member behind a same-origin web session, or null. */
@@ -59,7 +59,13 @@ export type CaptureEndpointDeps = {
     binding: CaptureBinding,
     actor: ActorContext,
     order: RetailerIntakeOrder,
-  ): Promise<RetailerIntakeResult>;
+    grantId: string | null,
+  ): Promise<
+    | RetailerIntakeResult
+    | "grant_revoked"
+    | "binding_invalid"
+    | "account_conflict"
+  >;
   readSettings(member: CaptureMember): Promise<RetailerCaptureSettings>;
   insertGrant(
     binding: CaptureBinding,
@@ -283,8 +289,14 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         binding,
         actor,
         submission.order,
+        grantId,
       );
-      if (grantId) await deps.recordGrantCapture(grantId);
+      if (typeof result === "string")
+        return refuse(
+          result,
+          "The capture authorization or order ownership changed. Check the account and try again.",
+          headers,
+        );
       return json(result, 200, headers);
     },
   };

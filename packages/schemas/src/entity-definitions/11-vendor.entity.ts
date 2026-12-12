@@ -38,6 +38,38 @@ const { definition, readSchemas } = defineEntityModel({
   key: "vendor",
   edges: [
     fkEdge({
+      column: "RetailerCaptureGrant.vendorId",
+      from: "row:RetailerCaptureGrant",
+      to: "vendor",
+      ownership: {
+        kind: "excluded",
+        reason: "A revocable credential is bound to its original identity.",
+      },
+      toEnd: {
+        role: "history",
+        label: "retailer capture grants",
+        description:
+          "Capture permissions issued against the original account, retailer and member.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "A deleted subject invalidates the credential without transferring access.",
+        },
+      },
+      order: 90,
+      onDelete: {
+        code: "preserve-capture-binding",
+        effect: "preserve",
+        description:
+          "Keep the original identity so a deleted subject fails authorization.",
+      },
+      onMerge: {
+        code: "preserve-capture-binding",
+        effect: "preserve",
+        description: "Never transfer a credential to the surviving identity.",
+      },
+    }),
+    fkEdge({
       column: "EntityExternalId.entityId",
       from: "row:EntityExternalId",
       to: "vendor",

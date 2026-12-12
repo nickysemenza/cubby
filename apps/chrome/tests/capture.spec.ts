@@ -285,6 +285,7 @@ test("revocation in Cubby stops collection", async () => {
     await visit(harness, ORDER_URL);
     await expect.poll(() => harness.mock.requests.length).toBe(1);
 
+    const submittedBeforeRevocation = harness.mock.rawBodies.length;
     harness.mock.revoke();
     await harness.worker.evaluate(() =>
       chrome.storage.local.remove("captures"),
@@ -297,6 +298,7 @@ test("revocation in Cubby stops collection", async () => {
       "Stopped: This capture key was revoked.",
     );
 
+    expect(harness.mock.rawBodies).toHaveLength(submittedBeforeRevocation);
     // Stopped for good: later visits send nothing until a new code.
     const sent = harness.mock.rawBodies.length;
     await harness.worker.evaluate(() =>

@@ -49,6 +49,7 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
+import { CaptureSettings } from "./capture-settings";
 import { OrderExportImport } from "./order-export-import";
 import { RetailerSessions } from "./retailer-sessions";
 
@@ -648,6 +649,7 @@ export function WorkPage({
       {tab === "laptop" && (
         <>
           <RetailerSessions lane="laptop" />
+          <CaptureSettings />
           <OrderExportImport />
           <Disclosure summary="Purchases without a verified account">
             <RetailerSessions lane="unassigned" />

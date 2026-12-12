@@ -7,7 +7,7 @@
  * returns only the fields of `retailerIntakeOrder`; nothing else on the page —
  * addresses, payment details, recommendations, cookies or HTML — leaves it.
  */
-export type ExtractedLine = {
+type ExtractedLine = {
   title: string;
   quantity: number;
   amount: number | null;
@@ -16,13 +16,13 @@ export type ExtractedLine = {
   seller?: string;
 };
 
-export type ExtractedCharge = {
+type ExtractedCharge = {
   kind: "shipping" | "tax" | "discount" | "fee";
   label: string;
   amount: number;
 };
 
-export type ExtractedOrder = {
+type ExtractedOrder = {
   retailer: "amazon";
   orderId: string;
   pageUrl: string;
