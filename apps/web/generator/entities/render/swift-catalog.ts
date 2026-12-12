@@ -1400,7 +1400,7 @@ export const renderSwiftEntityCatalog = (
     },
     {
       name: "ImplementedDetailSlotID",
-      doc: "The detail slots `native-coverage.ts` marks `implemented`. `DetailSlotRegistry` switches\nover every case, so the compiler holds the registry to the declarations.",
+      doc: "The detail slots `native-coverage.ts` marks `implemented`. `DetailSlotRegistry` draws a custom\nview for some and the server-composed report (the `ReportSlot` of the same raw value) for the rest.",
       cases: vocabularyCases(
         idsWithStatus(nativeCoverageJSON.detailSlot, "implemented"),
       ),

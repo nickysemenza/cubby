@@ -6,9 +6,9 @@ import SwiftUI
 /// Which declared detail slots native fills. A `handoff` slot draws its `OpenOnWebButton` row in
 /// the section. The slot ids are entity-qualified, so no `(entity, slot)` pairing is needed.
 enum DetailSlotRegistry {
-    /// One case per slot `packages/schemas/src/native-coverage.ts` marks `implemented`, so a
-    /// declaration without a view, or a view for a slot that is not implemented, fails to compile.
-    /// A slot may still return nil for a row it does not apply to (the section is then skipped).
+    /// The implemented slots (`packages/schemas/src/native-coverage.ts`) that draw their own view;
+    /// every other one is the server-composed report of the same id, drawn by `reportSlot`. A slot
+    /// may still return nil for a row it does not apply to (the section is then skipped).
     @MainActor
     private static func build(_ slot: ImplementedDetailSlotID, _ row: EntityRow) -> AnyView? {
         switch slot {
@@ -18,8 +18,6 @@ enum DetailSlotRegistry {
             return AnyView(ProductNutritionDetailSlot(row: row))
         case .productUnitMappings:
             return AnyView(ProductUnitMappingsDetailSlot(row: row))
-        case .productRuns:
-            return reportSlot(.productRuns, row)
         case .productOwnership:
             guard let detail = try? row.decode(ProductDetail.self) else { return nil }
             return AnyView(ProductJourneySummaryView(product: detail))
@@ -29,8 +27,6 @@ enum DetailSlotRegistry {
             return AnyView(RecipeWorkflowDetailSlot(row: row))
         case .ingredientNutritionProduct:
             return AnyView(IngredientNutritionProductSlot(row: row))
-        case .ingredientRecipeUsages:
-            return reportSlot(.ingredientRecipeUsages, row)
         case .cookbookToc:
             return AnyView(
                 CookbookContentsSlot(
@@ -38,74 +34,14 @@ enum DetailSlotRegistry {
                     extraction: FieldEnvelope.of(row.raw, key: "needsReextract")))
         case .cookbookImportProgress:
             return AnyView(CookbookImportProgressSlot(row: row))
-        case .mealComposition:
-            return reportSlot(.mealComposition, row)
-        case .projectBudget:
-            return reportSlot(.projectBudget, row)
-        case .projectContribution:
-            return reportSlot(.projectContribution, row)
-        case .locationContentsValuation:
-            return reportSlot(.locationContentsValuation, row)
-        case .vendorMailSearch:
-            return reportSlot(.vendorMailSearch, row)
-        case .emailReview:
-            return reportSlot(.emailReview, row)
-        case .productLabels:
-            return reportSlot(.productLabels, row)
-        case .productCookbooks:
-            return reportSlot(.productCookbooks, row)
-        case .productRecipeAppearances:
-            return reportSlot(.productRecipeAppearances, row)
-        case .imageAssociations:
-            return reportSlot(.imageAssociations, row)
-        case .imageJobAttempts:
-            return reportSlot(.imageJobAttempts, row)
         case .shipmentTracking:
             return AnyView(
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     ShipmentReceiveSlot(shipmentID: row.id)
                     reportSlot(.shipmentTracking, row)
                 })
-        case .purchaseRuns:
-            return reportSlot(.purchaseRuns, row)
-        case .locationAiDescription:
-            return reportSlot(.locationAiDescription, row)
-        case .purchaseProjectAllocation:
-            return reportSlot(.purchaseProjectAllocation, row)
-        case .purchaseFinancialSettlement:
-            return reportSlot(.purchaseFinancialSettlement, row)
         case .purchaseReceiving:
             return AnyView(PurchaseReceivingSlot(purchaseID: row.id))
-        case .runSteps:
-            return runReportSlot(.runSteps, row, imports: false)
-        case .runResults:
-            return runReportSlot(.runResults, row, imports: false)
-        case .runLiveProgress:
-            return runReportSlot(.runLiveProgress, row, imports: false)
-        case .runImportStats:
-            return runReportSlot(.runImportStats, row)
-        case .runImportProgressLive:
-            return runReportSlot(.runImportProgressLive, row, liveness: true)
-        case .runImportProgressStopped:
-            return runReportSlot(.runImportProgressStopped, row, liveness: false)
-        case .runImportPurchases:
-            return runReportSlot(.runImportPurchases, row)
-        case .runOpenWork:
-            return runReportSlot(.runOpenWork, row)
-        case .runImportTargets:
-            return runReportSlot(.runImportTargets, row)
-        case .runImportPreparedOrders:
-            return runReportSlot(.runImportPreparedOrders, row)
-        case .runImportTimeline:
-            return runReportSlot(.runImportTimeline, row)
-        case .runImportDebugLog:
-            return runReportSlot(.runImportDebugLog, row)
-        case .runAiUsage:
-            return runReportSlot(.runAiUsage, row, imports: false)
-        case .runDiagnostics:
-            return runReportSlot(.runDiagnostics, row, imports: false)
-        case .runChanges:
-            return runReportSlot(.runChanges, row, imports: false)
         // Native has no control command (resume and stop are web's), so a paused import says so
         // and hands off to web; other states have nothing to show.
         case .runImportControls:
@@ -113,32 +49,49 @@ enum DetailSlotRegistry {
                 RunPausedHandoff.pausedStatuses.contains(row.raw["status"]?.stringValue ?? "")
             else { return nil }
             return AnyView(RunPausedHandoff(runID: row.id))
+        default:
+            return reportSlot(ReportSlot(rawValue: slot.rawValue), row)
         }
     }
 
-    /// The server-composed report slots share one generic view; the row id is the record's code.
-    @MainActor
-    private static func reportSlot(_ slot: ReportSlot, _ row: EntityRow) -> AnyView {
-        // The slot id's first segment is the record's entity (`product.labels`).
-        let entity = slot.rawValue.split(separator: ".").first.flatMap { EntityKey(rawValue: String($0)) }
-        return AnyView(
-            ReportDetailSlot(slot: slot, id: row.id, host: entity.map { ReportHost(entity: $0, row: row) }))
-    }
+    /// The Run report slots every Run takes. The rest are import slots, shown only for the purposes
+    /// that follow shared import report presentation, independently of execution capability.
+    private static let everyRunReports: Set<ReportSlot> = [
+        .runSteps, .runResults, .runLiveProgress, .runAiUsage, .runDiagnostics, .runChanges,
+    ]
 
-    /// A run's report slot; nil (the section is skipped) when the run does not take it. The
-    /// import slots follow shared report presentation, independently of execution capability. Live and stopped progress
-    /// variants split on whether the run is still moving; the server enforces the same rules.
+    /// Progress variants that split on whether the run is still moving; true marks the live one.
+    private static let runReportLiveness: [ReportSlot: Bool] = [
+        .runImportProgressLive: true, .runImportProgressStopped: false,
+    ]
+
+    /// The server-composed report (`entityReport.get`) one generic view draws; the row id is the
+    /// record's code. A Run's slot is nil (the section is skipped) when the run does not take it;
+    /// the server enforces the same rules.
     @MainActor
-    private static func runReportSlot(
-        _ slot: ReportSlot, _ row: EntityRow, imports: Bool = true, liveness: Bool? = nil
-    ) -> AnyView? {
-        if imports,
+    private static func reportSlot(_ slot: ReportSlot, _ row: EntityRow) -> AnyView? {
+        // The slot id's first segment is the record's entity (`product.labels`).
+        guard ReportSlot.allCases.contains(slot),
+            let entity = slot.rawValue.split(separator: ".").first.flatMap({
+                EntityKey(rawValue: String($0))
+            })
+        else {
+            assertionFailure("\(slot.rawValue) is implemented but has neither a view nor a report")
+            return nil
+        }
+        guard entity == .run else {
+            return AnyView(
+                ReportDetailSlot(slot: slot, id: row.id, host: ReportHost(entity: entity, row: row)))
+        }
+        let status = row.raw["status"]?.stringValue
+        if !everyRunReports.contains(slot),
             !SharedConstants.importReportRunPurposes.contains(row.raw["purpose"]?.stringValue ?? "")
         {
             return nil
         }
-        let status = row.raw["status"]?.stringValue
-        if let liveness, liveness != SharedConstants.activeRunStatuses.contains(status ?? "") {
+        if let live = runReportLiveness[slot],
+            live != SharedConstants.activeRunStatuses.contains(status ?? "")
+        {
             return nil
         }
         return AnyView(ReportDetailSlot(slot: slot, id: row.id, shownStatus: status))
