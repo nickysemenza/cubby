@@ -511,7 +511,6 @@ test("history submits visible approved summaries and opens only missing supporte
         ...[FIRST_ORDER, missing2, captured].filter(
           (id) => !harness.mock.orders.has("amazon:" + id),
         ),
-        fresh,
         grocery,
         held,
         hidden,
@@ -534,9 +533,9 @@ test("history submits visible approved summaries and opens only missing supporte
     expect(harness.mock.histories).toEqual([
       {
         version: 1,
-        orders: [FIRST_ORDER, held, captured, missing2].map((id) => ({
+        orders: [FIRST_ORDER, fresh, held, captured, missing2].map((id) => ({
           orderId: id,
-          kind: "Amazon",
+          kind: id === fresh ? "Fresh" : "Amazon",
           orderedAt: "2026-01-15",
           total: 26.47,
           products: ["B000000001"],
@@ -1013,6 +1012,74 @@ test("a timed-out history load cannot capture when the inactive tab eventually f
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(harness.mock.requests).toHaveLength(0);
     expect(opened).toBe(1);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("late Fresh cards retain thumbnails locally and send only balanced receipts", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    const path = "/uff/your-account/order-details";
+    const card = historyCard(FIRST_ORDER, path).replace(
+      'alt=""',
+      'alt="Test fruit" src="https://m.media-amazon.com/images/I/sample.jpg"',
+    );
+    await harness.context.route(HISTORY_URL, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body:
+          '<main></main><script>setTimeout(()=>document.querySelector("main").innerHTML=' +
+          JSON.stringify(card) +
+          ",350)</script>",
+      }),
+    );
+    await harness.context.route(
+      "https://www.amazon.com" + path + "**",
+      (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: `
+ <section id="order-summary">
+ <div class="a-row">Order #: ${FIRST_ORDER} Ordered January 15, 2026 2:34PM</div>
+ <div class="a-row">Item(s) Subtotal: $24.47</div>
+ <div class="a-row">Delivery Fee: $9.99 $0.00</div>
+ <div class="a-row">Bag Fee: $0.50</div>
+ <div class="a-row">Driver tip: $1.50</div>
+ <div class="a-row">Grand Total: $26.47</div></section>
+ <section hidden id="item-list-page">Items in your order (1)
+ <div class="ufpo-item-list-table"><div id="B000000001-item-grid-row">
+ <img src="https://m.media-amazon.com/images/W/example/images/I/sample.jpg">
+ <div class="a-span11"><div role="gridcell"><a href="/gp/product/B000000001">Test fruit</a></div>
+ <div role="gridcell">2.5 lb</div><div role="gridcell">2.5 lb ($9.79/lb)</div><div role="gridcell">$24.47</div></div></div></div></section>`,
+        }),
+    );
+    harness.mock.respondToHistory = () => ({
+      held: [],
+      missing: [FIRST_ORDER],
+    });
+    await visit(harness, HISTORY_URL);
+    await expect.poll(() => harness.mock.requests.length).toBe(1);
+    expect(harness.mock.histories[0]?.orders[0]).toMatchObject({
+      kind: "Fresh",
+    });
+    expect(harness.mock.histories[0]?.orders[0]).not.toHaveProperty("previews");
+    expect(harness.mock.requests[0]).toMatchObject({
+      grandTotal: 26.47,
+      charges: [
+        { kind: "fee", amount: 0.5 },
+        { kind: "tip", amount: 1.5 },
+      ],
+      lines: [
+        {
+          quantity: 2.5,
+          unit: "lb",
+          imageUrl: "https://m.media-amazon.com/images/I/sample.jpg",
+        },
+      ],
+    });
   } finally {
     await harness.cleanup();
   }

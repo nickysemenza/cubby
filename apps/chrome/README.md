@@ -1,6 +1,6 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.3.0 is a private Manifest V3 extension. Build it locally for
+Cubby Capture 0.4.0 is a private Manifest V3 extension. Build it locally for
 the Chrome profile you use for shopping. The automated tests use a disposable
 profile.
 
@@ -8,7 +8,7 @@ profile.
 
 - Amazon starts off. Enabling it requests Chrome access to
   `https://www.amazon.com/*`. Whole Foods receipts require separate approval
-  in the popup. Fresh is skipped. Existing approvals carry forward on update.
+  in the popup. Amazon Fresh uses Amazon approval and the paired Amazon account. Existing approvals carry forward on update.
 - Opening Amazon **Your Orders** sends up to 50 visible, approved order
   summaries to Cubby. Each summary includes the order ID, merchant, date,
   total, unique product ASINs and explicit return status where shown. The summary endpoint returns
@@ -72,7 +72,7 @@ pnpm --dir apps/chrome test
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
-`apps/chrome/out/cubby-capture-0.3.0.zip` for local use. The build uses
+`apps/chrome/out/cubby-capture-0.4.0.zip` for local use. The build uses
 Node 24+ without a bundler or runtime dependencies.
 
 Playwright uses synthetic retailer pages and a local Cubby mock. The mock

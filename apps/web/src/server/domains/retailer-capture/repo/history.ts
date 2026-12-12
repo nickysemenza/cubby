@@ -62,7 +62,7 @@ export async function recordHistory(
       )
     : null;
   const target = (o: HistorySummary) =>
-    o.kind === "Whole Foods" ? grocery : o.kind === "Amazon" ? source : null;
+    o.kind === "Whole Foods" ? grocery : source;
   const keys = orders.flatMap((o) => {
     const dest = target(o);
     return dest

@@ -42,7 +42,9 @@ export function captureInputFromIntake(
         },
         orderId: order.orderId,
         orderedAt: order.orderedAt,
-        merchant: target.vendorName,
+        merchant: new URL(order.pageUrl).pathname.startsWith("/uff/")
+          ? "Amazon Fresh"
+          : target.vendorName,
         currency: order.currency,
         printedGrandTotal: grossTotal(order),
         lines: [

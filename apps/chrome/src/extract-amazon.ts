@@ -18,7 +18,7 @@ type ExtractedLine = {
 };
 
 type ExtractedCharge = {
-  kind: "shipping" | "tax" | "discount" | "fee";
+  kind: "shipping" | "tax" | "discount" | "fee" | "tip";
   label: string;
   amount: number;
 };

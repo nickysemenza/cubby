@@ -240,6 +240,58 @@ describe("Member-bound capture", () => {
       amount: 10,
       title: "Synthetic produce (0.5 lb)",
     });
+    const freshId = "111-0000000-0000004";
+    const mixed = () =>
+      endpoint.history.POST({
+        params: {},
+        request: new Request("https://cubby.example.test/api/capture/history", {
+          method: "POST",
+          headers: {
+            Authorization: "CubbyCapture " + token,
+            origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+          },
+          body: JSON.stringify({
+            version: 1,
+            orders: [
+              { orderId: id, kind: "Amazon" },
+              { orderId: grocery.orderId, kind: "Whole Foods" },
+              { orderId: freshId, kind: "Fresh" },
+            ].map((o) => ({
+              ...o,
+              orderedAt: "2026-01-15",
+              total: 10,
+              products: ["B000000001"],
+            })),
+          }),
+        }),
+      });
+    expect(await (await mixed()).json()).toEqual({
+      missing: [freshId],
+      held: [],
+    });
+    const fresh = {
+      orderId: freshId,
+      pageUrl:
+        "https://www.amazon.com/uff/your-account/order-details?orderID=" +
+        freshId,
+      lines: [
+        { title: "Synthetic fruit", amount: 8, quantity: 2.5, unit: "lb" },
+      ],
+      charges: [{ kind: "tip", label: "Driver tip", amount: 2 }],
+    };
+    expect((await submit({ ...fresh, grandTotal: 11 })).status).toBe(422);
+    expect(await (await submit(fresh)).json()).toMatchObject({
+      status: "ingested",
+    });
+    expect(await (await mixed()).json()).toEqual({ missing: [], held: [] });
+    expect(await readCapturedOrder(db, party.id, freshId)).toMatchObject({
+      summary: { kind: "Fresh" },
+      receipt: {
+        merchant: "Amazon Fresh",
+        total: 10,
+        lines: [{ amount: 8 }, { amount: 2, kind: "tip" }],
+      },
+    });
     const second = await insert(db, "vendor", {
       name: "Second grocery fixture",
       website: "https://wholefoodsmarket.com/",
@@ -256,6 +308,6 @@ describe("Member-bound capture", () => {
       await repositoryQueries(db)
         .select({ id: sourceOrderObservation.id })
         .from(sourceOrderObservation),
-    ).toHaveLength(3);
+    ).toHaveLength(4);
   });
 });

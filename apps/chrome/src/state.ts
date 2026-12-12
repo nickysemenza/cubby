@@ -17,6 +17,9 @@ export type CaptureRecord = {
   fingerprint: string;
   outcome: "ingested" | "replayed" | "skipped_unchanged" | "refused" | "failed";
   detail: string;
+  previews?: { title: string; imageUrl?: string }[];
+  total?: number | null;
+  kind?: string;
 };
 
 export type ExtensionState = {
