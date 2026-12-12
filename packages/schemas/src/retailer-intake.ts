@@ -1,7 +1,8 @@
 import { z } from "zod";
 
 import { plainDate } from "./base-entity";
-import { vendorAccountShortcode } from "./identifier-fields";
+import { captureConvergenceItemOut } from "./retailer-capture";
+import { shipmentShortcode, vendorAccountShortcode } from "./identifier-fields";
 
 /**
  * The private Chrome extension sends only allowlisted order
@@ -156,6 +157,35 @@ const retailerIntakeCharge = z.strictObject({
   amount: money,
 });
 
+const amazonOrderNumber = z
+  .string()
+  .regex(RETAILER_INTAKE_RETAILERS.amazon.orderId);
+const giftCardRefund = z.strictObject({
+  reference: z.string().regex(/^[a-zA-Z0-9_-]{4,100}$/u),
+  amount: money.positive().max(1000000),
+  creditedAt: z.iso.date(),
+});
+
+const historySummary = z.strictObject({
+  orderId: amazonOrderNumber,
+  kind: z.enum(["Amazon", "Whole Foods", "Fresh"]),
+  returnStatus: z.enum(["started", "refunded"]).optional(),
+  orderedAt: z.iso.date().nullable(),
+  total: money.nonnegative().max(1000000).nullable(),
+  products: z.array(z.string().regex(/^[A-Z0-9]{10}$/u)).max(200),
+});
+export type HistorySummary = z.infer<typeof historySummary>;
+export const historySubmission = z.strictObject({
+  version: z.literal(1),
+  orders: z
+    .array(historySummary)
+    .min(1)
+    .max(50)
+    .refine(
+      (rows) => new Set(rows.map((row) => row.orderId)).size === rows.length,
+    ),
+});
+
 const retailerIntakeOrder = z
   .strictObject({
     retailer: retailerIntakeKey,
@@ -170,6 +200,8 @@ const retailerIntakeOrder = z
       .nullable(),
     currency: z.string().trim().length(3).toUpperCase(),
     grandTotal: money.nullable(),
+    giftCardApplied: money.positive().max(1000000).optional(),
+    giftCardRefunds: z.array(giftCardRefund).min(1).max(50).optional(),
     lines: z.array(retailerIntakeLine).min(1).max(200),
     charges: z.array(retailerIntakeCharge).max(20).default([]),
     /** Last four digits of the card the order page names, when shown. */
@@ -192,6 +224,55 @@ const retailerIntakeOrder = z
       });
     const page = URL.parse(order.pageUrl);
     const grocery = page?.pathname.startsWith("/fopo/");
+    if (
+      order.charges.some((charge) =>
+        /gift[ -]?card|refund|payment applied|reward points|shop with points|balance applied/iu.test(
+          charge.label,
+        ),
+      )
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["charges"],
+        message: "Payments and refunds cannot be submitted as order charges.",
+      });
+    if (order.giftCardApplied || order.giftCardRefunds) {
+      const refunds = order.giftCardRefunds ?? [];
+      const gross =
+        Math.round((order.grandTotal ?? 0) * 100) +
+        Math.round((order.giftCardApplied ?? 0) * 100);
+      const rows = [...order.lines, ...order.charges];
+      if (
+        grocery ||
+        !order.orderedAt ||
+        order.currency !== "USD" ||
+        order.grandTotal === null ||
+        order.grandTotal < 0 ||
+        gross <= 0 ||
+        gross > 100000000 ||
+        rows.some(
+          (row) => row.amount === null || Math.abs(row.amount) > 1000000,
+        ) ||
+        order.lines.some((line) => (line.amount ?? 0) < 0) ||
+        order.charges.some((charge) =>
+          charge.kind === "discount" ? charge.amount > 0 : charge.amount < 0,
+        ) ||
+        rows.reduce(
+          (sum, row) => sum + Math.round((row.amount ?? 0) * 100),
+          0,
+        ) !== gross ||
+        new Set(refunds.map((r) => r.reference)).size !== refunds.length ||
+        refunds.some((r) => r.creditedAt < (order.orderedAt ?? "")) ||
+        refunds.reduce((sum, row) => sum + Math.round(row.amount * 100), 0) >
+          gross
+      )
+        context.addIssue({
+          code: "custom",
+          path: ["grandTotal"],
+          message:
+            "Gift card activity requires a balanced USD receipt and distinct confirmed refunds.",
+        });
+    }
     if (
       order.lines.some((line) =>
         line.unit ? !grocery : !Number.isInteger(line.quantity),
@@ -331,3 +412,37 @@ export type CreateRetailerCaptureGrantOut = z.infer<
  */
 export const CAPTURE_CONNECTION_PREFIX = "cubbycap1";
 export const CAPTURE_TOKEN_PATTERN = /^cct_[A-Za-z0-9_-]{43}$/u;
+
+export const capturedOrderInput = z.object({ orderId: amazonOrderNumber });
+export const capturedOrderOut = z
+  .object({
+    summary: historySummary.nullable(),
+    receipt: z
+      .object({
+        merchant: z.string(),
+        orderedAt: z.string().nullable(),
+        total: z.number().nullable(),
+        giftCardApplied: z.number(),
+        legacyGift: z.boolean(),
+        receivedAt: z.string(),
+        lines: z.array(
+          z.object({
+            lineId: z.string(),
+            title: z.string(),
+            amount: z.number().nullable(),
+            quantity: z.number().nullable(),
+            productUrl: z.string().nullable(),
+            imageUrl: z.string().nullable(),
+            kind: z.string(),
+          }),
+        ),
+        refunds: z.array(giftCardRefund),
+      })
+      .nullable(),
+    outcome: captureConvergenceItemOut.nullable(),
+    shipments: z.array(shipmentShortcode),
+    emails: z.number(),
+  })
+  .nullable();
+
+export type CapturedOrderDetail = NonNullable<z.infer<typeof capturedOrderOut>>;

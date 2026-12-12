@@ -1,7 +1,9 @@
 import { buildActorContext } from "@cubby/schemas/context";
+import { retailerIntakeExternalKey } from "@cubby/schemas/retailer-intake";
 
 import { db as productionDb, type Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import { readRetailerPreview } from "~/server/domains/work/operations/retailer-preview";
@@ -28,6 +30,11 @@ import {
   revokeMemberGrant,
 } from "../repo/grants";
 import {
+  acknowledgeHistoryReceipt,
+  recordHistory,
+  summaryConflict,
+} from "../repo/history";
+import {
   createCaptureHandlers,
   type AuthenticatedMember,
 } from "./capture-endpoint";
@@ -50,6 +57,10 @@ async function memberFrom(
 
 export function captureForDatabase(db: Database) {
   return createCaptureHandlers({
+    recordHistory: (binding, id, orders) =>
+      withTransactionDatabase(db, (tx) =>
+        recordHistory(tx, binding, id, orders),
+      ),
     lookupGrant: (tokenHash) => lookupGrant(db, tokenHash),
     revokeGrantByToken: (tokenHash) => revokeGrantByToken(db, tokenHash),
 
@@ -72,14 +83,20 @@ export function captureForDatabase(db: Database) {
       );
     },
     previewAndIngest: (source, actor, order, grantId) =>
-      withTransactionDatabase(db, async (tx) => {
+      withMoneyLock(db, async (tx) => {
         const binding = await receiptBinding(tx, source, order.pageUrl);
         if (!binding) return "account_conflict" as const;
         const key = sourceOrderKey({
           vendorId: binding.vendorId,
           orderId: order.orderId,
         });
-        const denied = await lockCapture(tx, source, binding, key, grantId);
+        const denied = await lockCapture(
+          tx,
+          source,
+          binding,
+          [key, retailerIntakeExternalKey(order.retailer, order.orderId)],
+          grantId,
+        );
         if (denied) return denied;
         const current = await receiptBinding(tx, source, order.pageUrl);
         if (
@@ -87,7 +104,15 @@ export function captureForDatabase(db: Database) {
           current.vendorId !== binding.vendorId
         )
           return "account_conflict" as const;
-        if (await orderAccountConflict(tx, binding, key, order.orderId))
+        if (
+          (await summaryConflict(
+            tx,
+            source,
+            order.orderId,
+            new URL(order.pageUrl).pathname.startsWith("/fopo/"),
+          )) ||
+          (await orderAccountConflict(tx, binding, key, order.orderId))
+        )
           return "account_conflict" as const;
 
         const preview = await readRetailerPreview(
@@ -101,6 +126,7 @@ export function captureForDatabase(db: Database) {
           captureInputFromIntake(order, binding),
         );
         const item = out.items[0]!;
+        await acknowledgeHistoryReceipt(tx, item.externalKey);
         if (item.status === "ingested") await recordGrantCapture(tx, grantId);
         return {
           status: item.status,

@@ -18,13 +18,16 @@ type CaptureTarget = {
   vendorAccountShortcode: VendorAccountShortcode;
 };
 
-/**
- * The existing retailer capture input for one intake order. Only order facts
- * cross: the client never names a Purchase, Project, trade or Product
- * resolution, and no payment is claimed from an order page, since a retailer
- * may charge one order in several pieces. Charges become their own lines so
- * the extraction's line-sum check still holds against the grand total.
- */
+// The printed amount due is net of stored value. Keep the goods at gross
+// and avoid guessing a card or shipment split for the outstanding amount.
+function grossTotal(order: RetailerIntakeOrder) {
+  return order.giftCardApplied && order.grandTotal !== null
+    ? (Math.round(order.grandTotal * 100) +
+        Math.round(order.giftCardApplied * 100)) /
+        100
+    : order.grandTotal;
+}
+
 export function captureInputFromIntake(
   order: RetailerIntakeOrder,
   target: CaptureTarget,
@@ -41,7 +44,7 @@ export function captureInputFromIntake(
         orderedAt: order.orderedAt,
         merchant: target.vendorName,
         currency: order.currency,
-        printedGrandTotal: order.grandTotal,
+        printedGrandTotal: grossTotal(order),
         lines: [
           ...order.lines.map((line) => ({
             title: line.unit
@@ -60,7 +63,18 @@ export function captureInputFromIntake(
             lineKind: charge.kind,
           })),
         ],
-        payments: [],
+        payments: order.giftCardApplied
+          ? [
+              {
+                amount: order.giftCardApplied,
+                tender: "stored_value",
+                description: "Gift card applied",
+              },
+              ...(order.grandTotal
+                ? [{ amount: order.grandTotal, tender: "unknown" }]
+                : []),
+            ]
+          : [],
       },
     ],
   });
@@ -79,7 +93,7 @@ export function previewInputFromIntake(
         orderId: order.orderId,
         externalKey: retailerIntakeExternalKey(order.retailer, order.orderId),
         orderedAt: order.orderedAt,
-        totalAmount: order.grandTotal,
+        totalAmount: grossTotal(order),
       },
     ],
     dateWindowDays: 7,

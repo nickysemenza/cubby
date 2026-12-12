@@ -337,7 +337,7 @@ export const captureConvergenceInput = z
   );
 export type CaptureConvergenceInput = z.infer<typeof captureConvergenceInput>;
 
-const captureConvergenceItemOut = z.object({
+export const captureConvergenceItemOut = z.object({
   externalKey: z.string(),
   orderId: z.string().nullable(),
   checksum: z.string(),

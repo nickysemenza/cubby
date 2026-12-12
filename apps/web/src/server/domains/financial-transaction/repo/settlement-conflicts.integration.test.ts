@@ -16,6 +16,7 @@ import {
   orderMailEvent,
   purchase,
   purchasePaymentEvidence,
+  sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
 import { emailLinkDecisionsForPurchasesSql } from "~/server/domains/email/repo/email-decision-sql";
@@ -410,6 +411,64 @@ describe("settlement conflicts", () => {
         evidenceIndex: 0,
       });
 
+    expect(
+      await purchasePaymentAccountsRelationAdapter.list(
+        ctx.db,
+        order.shortcode,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        accountId: giftCard.shortcode,
+        source: "evidence",
+      }),
+    ]);
+    await expect(
+      allocate(
+        (await charge(buyerCard.id, 13.59)).shortcode,
+        order.shortcode,
+        13.59,
+      ),
+    ).rejects.toThrow(/accounts that paid the order/);
+  });
+
+  it("resolves the captured gift payment through its order observation", async () => {
+    const { buyer, vendor, order, giftCard, buyerCard, charge } = await world();
+    const run = await startImportRunFixture(ctx.db, {
+      ledgerPartyId: buyer.id,
+      vendorAccountId: order.vendorAccountId!,
+    });
+    const captured = await insertAndReturn(ctx.db, sourceOrderObservation, {
+      ledgerPartyId: buyer.id,
+      vendorId: vendor.id,
+      purchaseId: order.id,
+      runId: run.id,
+      orderKey: vendor.id + "/order/SYN-1001",
+      sourceExternalKey: "synthetic:1001",
+      sourceKind: "vendor_export",
+      checksum: "a".repeat(64),
+      contentFingerprint: "b".repeat(64),
+      productBindings: [],
+      extraction: {
+        status: "ready",
+        candidate: {
+          orderId: "SYN-1001",
+          merchant: "Example Store",
+          orderedAt: "2026-09-14",
+          currency: "USD",
+          printedGrandTotal: 13.59,
+          lines: [{ title: "Fixture", amount: 13.59, lineKind: "principal" }],
+          payments: [{ tender: "stored_value", amount: 13.59 }],
+        },
+      },
+    });
+    await getDb(ctx.db)
+      .insert(purchasePaymentEvidence)
+      .values({
+        orderObservationId: captured.id,
+        amountMinor: 1359n,
+        tender: "stored_value",
+        evidenceIndex: 0,
+      });
     expect(
       await purchasePaymentAccountsRelationAdapter.list(
         ctx.db,

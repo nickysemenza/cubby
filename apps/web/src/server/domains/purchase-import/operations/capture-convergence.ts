@@ -173,6 +173,7 @@ function classifyConvergenceRow(
 export async function readCaptureConvergenceReceipt(
   db: Database,
   input: CaptureConvergenceInput,
+  partyId?: LedgerPartyId,
 ): Promise<CaptureConvergenceOut> {
   const [runId, vendorId] = await Promise.all([
     input.runId
@@ -185,6 +186,7 @@ export async function readCaptureConvergenceReceipt(
 
   const q = repositoryQueries(db);
   const filters = [
+    ...(partyId ? [eq(sourceOrderObservation.ledgerPartyId, partyId)] : []),
     ...(runId ? [eq(sourceOrderObservation.runId, runId)] : []),
     ...(input.externalKeys?.length
       ? [inArray(sourceOrderObservation.sourceExternalKey, input.externalKeys)]

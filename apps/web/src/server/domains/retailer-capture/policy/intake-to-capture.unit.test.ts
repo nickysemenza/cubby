@@ -260,3 +260,48 @@ describe("capture token", () => {
     ).toBeNull();
   });
 });
+
+it("preserves gross price, tender, and independent refund identity", () => {
+  const refund = {
+    reference: "refund-1",
+    amount: 3.21,
+    creditedAt: "2026-01-19",
+  };
+  const order = {
+    ...syntheticOrder,
+    grandTotal: 6.47,
+    giftCardApplied: 20,
+    giftCardRefunds: [refund],
+  };
+  const parsed = submission(order);
+  if (!parsed.success) throw parsed.error;
+  expect(
+    captureInputFromIntake(parsed.data.order, target).orders[0],
+  ).toMatchObject({
+    printedGrandTotal: 26.47,
+    payments: [
+      { tender: "stored_value", amount: 20 },
+      { tender: "unknown", amount: 6.47 },
+    ],
+  });
+  expect(submission({ ...order, giftCardApplied: 20.01 }).success).toBe(false);
+  expect(
+    submission({ ...order, giftCardRefunds: [refund, refund] }).success,
+  ).toBe(false);
+  expect(
+    submission({ ...order, grandTotal: 0, giftCardApplied: 26.47 }).success,
+  ).toBe(true);
+});
+
+it("rejects an older reader's gift-card discount", () => {
+  expect(
+    submission({
+      ...syntheticOrder,
+      grandTotal: 0,
+      charges: [
+        ...syntheticOrder.charges,
+        { kind: "discount", label: "Gift Card Amount", amount: -26.47 },
+      ],
+    }).success,
+  ).toBe(false);
+});

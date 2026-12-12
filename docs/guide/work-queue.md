@@ -75,7 +75,13 @@ In Laptop, preview an Amazon order-history export or eBay transaction report.
 Review every unmatched row, duplicate and conflicting itemization. eBay seller
 payouts, fees and refunds supply settlement evidence only. An approved Amazon
 visit can also supply order details through the [private Chrome package](../../apps/chrome/README.md).
-Order history previews stay in Chrome. Enable Whole Foods separately for
+Visiting order history saves the supported summaries on that page. Cubby
+requests missing receipts, including changed return status, in background
+tabs. A summary never books a Purchase. Follow the order number to inspect
+the retained items, payment split, and any confirmed gift-card credits.
+A stored-value debit preserves the gross price. A credit requires explicit
+refund evidence. A return request alone cannot establish a refund.
+Enable Whole Foods separately for
 in-store receipts hosted by Amazon. Cubby requires a single matching grocery
 account for the paired member. Turn off Amazon or revoke the pairing to stop
 both readers.

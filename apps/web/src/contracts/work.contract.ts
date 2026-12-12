@@ -6,12 +6,32 @@ import {
   retailerShortlistInput,
   retailerShortlistOut,
 } from "@cubby/schemas/retailer-capture";
+import {
+  capturedOrderInput,
+  capturedOrderOut,
+} from "@cubby/schemas/retailer-intake";
 
 import { defineContract, query } from "~/contracts/define";
 
 export const workContract = defineContract(
   "work",
   {
+    capturedOrder: query({
+      exposure: "view",
+      readPolicy: "strong",
+      input: capturedOrderInput,
+      output: capturedOrderOut,
+      cache: {
+        tags: [
+          ["purchase"],
+          ["runOnly"],
+          ["workQueue"],
+          ["shipment"],
+          ["financialTransaction"],
+        ],
+        profile: "live-status",
+      },
+    }),
     retailerShortlist: query({
       exposure: "capability",
       description:

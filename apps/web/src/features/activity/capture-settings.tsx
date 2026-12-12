@@ -98,7 +98,7 @@ export function CaptureSettings() {
       headingAs="h2"
       title="Desktop order capture"
       count={live.length}
-      caption="Pair Chrome with your Amazon account. In-store receipts on Amazon go to your Whole Foods Market account only when exactly one matches."
+      caption="Chrome saves summaries from order lists you visit and opens missing receipts automatically. Whole Foods requires separate permission and one matching account."
     >
       {settings.isError ? (
         <InlineLoadFailure
