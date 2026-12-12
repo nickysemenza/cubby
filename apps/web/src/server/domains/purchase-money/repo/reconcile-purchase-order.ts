@@ -86,6 +86,7 @@ import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
 } from "~/server/domains/needs-you/repo/needs-you";
+import { provenReceiptProducts } from "~/server/domains/product/repo/proven-identity";
 import {
   planLineMatch,
   restatesRecordedLines,
@@ -2726,6 +2727,38 @@ async function insertOrderLineRecords(
   return entries;
 }
 
+async function receiptProductDefaults(
+  tx: Database,
+  booking: ReturnType<typeof orderBookingInput>,
+  lineChoices?: ReadonlyMap<string, OrderLineDecisionChoice>,
+) {
+  // Resolve only newly booked receipt lines. Replays never replace a member
+  // assignment or add a derived Product id to the source fingerprint.
+  return booking.observation.sourceKind === "vendor_export" &&
+    booking.observation.extraction.candidate?.orderId &&
+    booking.observation.sourceExternalKey ===
+      `amazon:${booking.observation.extraction.candidate.orderId}` &&
+    !booking.refund &&
+    !booking.cancelled
+    ? provenReceiptProducts(
+        tx,
+        booking.lines.filter(
+          (line) =>
+            line.lineKind === "principal" &&
+            line.amountMinor !== null &&
+            line.amountMinor >= 0n &&
+            !line.productId &&
+            !line.binding?.createProduct &&
+            !line.sku &&
+            !line.itemNumber &&
+            !lineChoices?.has(
+              line.binding?.stableLineId ?? String(line.lineIndex),
+            ),
+        ),
+      )
+    : new Map<number, EntityId<"product">>();
+}
+
 async function insertItemizedOrderExpenses(
   tx: Database,
   input: {
@@ -2735,6 +2768,7 @@ async function insertItemizedOrderExpenses(
     booking: ReturnType<typeof orderBookingInput>;
     eventKey: string;
     observationId: string;
+    receiptProducts?: ReadonlyMap<number, EntityId<"product">>;
     lineChoices?: ReadonlyMap<string, OrderLineDecisionChoice>;
     actor: ActorContext;
   },
@@ -2749,6 +2783,9 @@ async function insertItemizedOrderExpenses(
     lineChoices,
     actor,
   } = input;
+  const receiptProducts =
+    input.receiptProducts ??
+    (await receiptProductDefaults(tx, booking, lineChoices));
   const createdEntries: CreatedOrderExpenseEntry[] = [];
   const createdPairs: Array<{
     row: typeof expense.$inferSelect;
@@ -2769,6 +2806,8 @@ async function insertItemizedOrderExpenses(
           rawProductId = null;
         } else if (line.productId) {
           rawProductId = await resolveCanonicalEntityId(tx, line.productId);
+        } else if (!choice) {
+          rawProductId = receiptProducts.get(line.lineIndex) ?? null;
         }
       }
       const productId = rawProductId
@@ -2846,8 +2885,17 @@ async function insertItemizedOrderExpenses(
             date: row.date,
             lineKind: row.lineKind,
             lineBasis: row.lineBasis,
+            productId: row.productId,
           },
-          ["purchaseId", "name", "cost", "date", "lineKind", "lineBasis"],
+          [
+            "purchaseId",
+            "name",
+            "cost",
+            "date",
+            "lineKind",
+            "lineBasis",
+            "productId",
+          ],
         ),
       }),
     );
@@ -4887,6 +4935,88 @@ async function handleCancelledExistingOrderPurchase(
   };
 }
 
+async function hasUnlinkedOrderSpending(
+  tx: Database,
+  booking: ExistingOrderPurchaseInput["booking"],
+  scopeDecisions: OrderScopeDecisions,
+  orderDate: string,
+  receiptProducts: ReadonlyMap<number, EntityId<"product">>,
+) {
+  const q = repositoryQueries(tx);
+  const resolvedProductIds: EntityId<"product">[] = [];
+  const lineProductByIndex = new Map<number, EntityId<"product">>();
+  for (const line of booking.lines) {
+    if (
+      line.lineKind !== "principal" ||
+      line.amountMinor === null ||
+      line.amountMinor < 0n
+    ) {
+      continue;
+    }
+    const stableLine = line.binding?.stableLineId ?? String(line.lineIndex);
+    const choice = scopeDecisions.lineChoices.get(stableLine);
+    let rawPid: string | null = null;
+    if (choice?.kind === "existing" && choice.productId) {
+      rawPid = choice.productId;
+    } else if (choice?.kind !== "expense_only" && line.productId) {
+      rawPid = await resolveCanonicalEntityId(tx, line.productId);
+    }
+    rawPid ??= receiptProducts.get(line.lineIndex) ?? null;
+    if (rawPid) {
+      const pid = parseEntityId("product", rawPid);
+      resolvedProductIds.push(pid);
+      lineProductByIndex.set(line.lineIndex, pid);
+    }
+  }
+  if (resolvedProductIds.length > 0) {
+    const orphanRows = await q
+      .select()
+      .from(expense)
+      .where(
+        and(
+          notDeleted(expense),
+          sql`${expense.purchaseId} IS NULL`,
+          inArray(expense.productId, resolvedProductIds),
+          eq(expense.date, orderDate),
+        ),
+      );
+    return booking.lines.some((line) => {
+      const pid = lineProductByIndex.get(line.lineIndex);
+      if (!pid || line.amountMinor === null) return false;
+      return orphanRows.some(
+        (row) =>
+          row.productId === pid &&
+          row.cost !== null &&
+          row.cost === line.amountMinor &&
+          row.cost >= 0n &&
+          (row.productQuantity ?? 1) > 0,
+      );
+    });
+  }
+  return false;
+}
+
+function unlinkedSpendingConflict(
+  createdPurchase: typeof purchase.$inferSelect,
+  observation: ExistingOrderPurchaseInput["observation"],
+): ReconcilePurchaseOrderResult {
+  const msg = "how this order corresponds to existing unlinked item spending";
+  return {
+    kind: "conflict",
+    reason: msg,
+    purchaseId: createdPurchase.id,
+    purchaseShortcode: createdPurchase.shortcode,
+    observationId: observation.id,
+    gaps: [
+      makeGap(
+        "decision",
+        msg,
+        "purchaseEvent.order.how-order-corresponds-existing-unlinked-item",
+      ),
+    ],
+  };
+}
+
 async function handleZeroExpenseExistingOrderPurchase(
   tx: Database,
   input: ExistingOrderPurchaseInput,
@@ -4925,6 +5055,25 @@ async function handleZeroExpenseExistingOrderPurchase(
       };
     }
   }
+  const receiptProducts = await receiptProductDefaults(
+    tx,
+    booking,
+    scopeDecisions.lineChoices,
+  );
+  // A retry can reach the empty Purchase retained by the original duplicate hold.
+  const date = orderDate ?? existingRow.date;
+  if (
+    receiptProducts.size &&
+    date &&
+    (await hasUnlinkedOrderSpending(
+      tx,
+      booking,
+      scopeDecisions,
+      date,
+      receiptProducts,
+    ))
+  )
+    return unlinkedSpendingConflict(existingRow, observation);
   await applyPurchaseEnrichment(tx, existingRow, enrichment, actor, {
     appendReceiptDateNote: booking.dateFromReceipt,
     provenance,
@@ -4945,6 +5094,7 @@ async function handleZeroExpenseExistingOrderPurchase(
     createdExpenseIds.push(allocExpId);
   }
   const createdEntries = await insertOrderLineRecords(tx, {
+    receiptProducts,
     purchaseId: existingRow.id,
     date: orderDate ?? existingRow.date,
     defaultTrade: scopeDecisions.headerDefaultTrade ?? existingRow.defaultTrade,
@@ -6241,89 +6391,37 @@ async function createNewPurchaseFromOrder(
     }),
   );
 
+  const receiptProducts = await receiptProductDefaults(
+    tx,
+    booking,
+    scopeDecisions.lineChoices,
+  );
   // Check for existing unlinked (orphan) itemized spending matching any principal line's
   // resolved Product, date, and exact positive cost before creating duplicate Expenses.
   if (!reimport && !incomplete && !booking.policy.unpriced && orderDate) {
-    const q = repositoryQueries(tx);
-    const resolvedProductIds: EntityId<"product">[] = [];
-    const lineProductByIndex = new Map<number, EntityId<"product">>();
-    for (const line of booking.lines) {
-      if (
-        line.lineKind !== "principal" ||
-        line.amountMinor === null ||
-        line.amountMinor < 0n
-      ) {
-        continue;
-      }
-      const stableLine = line.binding?.stableLineId ?? String(line.lineIndex);
-      const choice = scopeDecisions.lineChoices.get(stableLine);
-      let rawPid: string | null = null;
-      if (choice?.kind === "existing" && choice.productId) {
-        rawPid = choice.productId;
-      } else if (choice?.kind !== "expense_only" && line.productId) {
-        rawPid = await resolveCanonicalEntityId(tx, line.productId);
-      }
-      if (rawPid) {
-        const pid = parseEntityId("product", rawPid);
-        resolvedProductIds.push(pid);
-        lineProductByIndex.set(line.lineIndex, pid);
-      }
-    }
-    if (resolvedProductIds.length > 0) {
-      const orphanRows = await q
-        .select()
-        .from(expense)
-        .where(
-          and(
-            notDeleted(expense),
-            sql`${expense.purchaseId} IS NULL`,
-            inArray(expense.productId, resolvedProductIds),
-            eq(expense.date, orderDate),
-          ),
-        );
-      const hasUnlinkedSpending = booking.lines.some((line) => {
-        const pid = lineProductByIndex.get(line.lineIndex);
-        if (!pid || line.amountMinor === null) return false;
-        return orphanRows.some(
-          (row) =>
-            row.productId === pid &&
-            row.cost !== null &&
-            row.cost === line.amountMinor &&
-            row.cost >= 0n &&
-            (row.productQuantity ?? 1) > 0,
-        );
-      });
-      if (hasUnlinkedSpending) {
-        if (candidate.orderAliases?.length) {
-          await retainOrderAliases(
-            tx,
-            createdPurchase.id,
-            candidate.orderAliases,
-          );
-        }
-        await linkObservationToPurchase(
+    if (
+      await hasUnlinkedOrderSpending(
+        tx,
+        booking,
+        scopeDecisions,
+        orderDate,
+        receiptProducts,
+      )
+    ) {
+      if (candidate.orderAliases?.length) {
+        await retainOrderAliases(
           tx,
-          observation,
           createdPurchase.id,
-          effectiveVendorId,
+          candidate.orderAliases,
         );
-        const msg =
-          "how this order corresponds to existing unlinked item spending";
-        return {
-          kind: "conflict",
-          reason: msg,
-          purchaseId: createdPurchase.id,
-          purchaseShortcode: createdPurchase.shortcode,
-          observationId: observation.id,
-          gaps: [
-            makeGap(
-              "decision",
-              msg,
-              "purchaseEvent.order.how-order-corresponds-existing-unlinked-item",
-            ),
-          ],
-        };
       }
+      await linkObservationToPurchase(
+        tx,
+        observation,
+        createdPurchase.id,
+        effectiveVendorId,
+      );
+      return unlinkedSpendingConflict(createdPurchase, observation);
     }
   }
 
@@ -6353,6 +6451,7 @@ async function createNewPurchaseFromOrder(
       createdExpenseIds.push(allocId);
     }
     const createdEntries = await insertOrderLineRecords(tx, {
+      receiptProducts,
       purchaseId: createdPurchase.id,
       date: orderDate,
       defaultTrade: createdPurchase.defaultTrade,

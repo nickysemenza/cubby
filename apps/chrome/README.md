@@ -1,6 +1,6 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.6.0 is a private Manifest V3 extension. Build it locally for
+Cubby Capture 0.6.1 is a private Manifest V3 extension. Build it locally for
 the Chrome profile you use for shopping. The automated tests use a disposable
 profile.
 
@@ -53,10 +53,11 @@ links. Items plus printed tax must match the receipt total to the cent.
 
 Open **Capture settings** to opt into any of the following. Each starts off.
 Opening Your Orders also checks approved pages automatically for gaps reported by Cubby.
-Up to ten additional tabs open sequentially. Product IDs must match locally, tracking
+Up to ten additional tabs open sequentially. Each available page type gets a turn
+before the queue repeats a type. Product IDs must match locally, tracking
 and return links come from the order, and gift activity is checked once per batch.
 Only matching facts go to Cubby. Unresolved pages share the bounded retry policy.
-The popup rechecks saved evidence. Complete refers to the supported checks for
+The popup keeps payment review visible when it rechecks saved evidence. Complete refers to the supported checks for
 that list, not financial settlement. The extension keeps the most recent 50 accepted summaries and 50 capture results for
 local matching. Revisit a receipt to refresh the list after updating.
 
@@ -100,7 +101,7 @@ pnpm --dir apps/chrome test
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
-`apps/chrome/out/cubby-capture-0.6.0.zip` for local use. The build uses
+`apps/chrome/out/cubby-capture-0.6.1.zip` for local use. The build uses
 Node 24+ and the repository Rust/WASM toolchain. The module runs locally.
 
 Playwright uses synthetic retailer pages and a local Cubby mock. The mock

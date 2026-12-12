@@ -108,11 +108,17 @@ export function planEvidence(
           ? "Partial"
           : "Complete";
   }
-  // Do not let the first grocery order consume every slot before returns and packages.
+  // Give each approved kind a turn before taking another page of the same kind.
+  // Keep order within a kind and apply the tab budget after cooldown checks.
+  const rounds: Job[][] = [];
+  const counts = new Map<EvidenceKind, number>();
+  for (const job of jobs.values()) {
+    const index = counts.get(job.kind) ?? 0;
+    (rounds[index] ??= []).push(job);
+    counts.set(job.kind, index + 1);
+  }
   return {
-    jobs: [...jobs.values()].sort(
-      (a, b) => Number(a.kind === "product") - Number(b.kind === "product"),
-    ),
+    jobs: rounds.flat(),
     statuses,
   };
 }
@@ -121,7 +127,9 @@ export function summarizeChecks(states: Record<string, string>) {
   const values = Object.values(states);
   const complete = values.filter((v) => v === "Complete").length;
   const enriching = values.filter((v) => v === "Enriching").length;
-  const review = values.filter((v) => v === "Review").length;
+  const review = values.filter(
+    (v) => v === "Review" || v === "Payment needs review",
+  ).length;
   const waiting = values.length - complete - review - enriching;
   return {
     message: [

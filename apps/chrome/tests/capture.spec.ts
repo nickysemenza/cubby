@@ -13,6 +13,7 @@ import {
   type Worker,
 } from "@playwright/test";
 
+import { planEvidence } from "../src/enrichment.ts";
 import { freshReceipt } from "../src/fresh.ts";
 import { extractAmazonOrder } from "../src/extract-amazon.ts";
 import { RETAILERS } from "../src/retailers.ts";
@@ -1472,6 +1473,114 @@ test("a saved order discovers its package link without resending the receipt", a
       detailUrl(FIRST_ORDER),
       "https://www.amazon.com" + tracking,
     ]);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("tracking links cannot consume the entire supporting page budget", () => {
+  const id = FIRST_ORDER;
+  const products = ["B000000001"];
+  const links = Array.from(
+    { length: 12 },
+    (_, i) =>
+      "https://www.amazon.com/progress-tracker/package?orderId=" +
+      id +
+      "&packageIndex=" +
+      i,
+  );
+  const { jobs } = planEvidence(
+    [
+      {
+        orderId: id,
+        kind: "Amazon",
+        url: detailUrl(id),
+        orderedAt: null,
+        total: null,
+        products,
+        links,
+        hasPackage: true,
+      },
+    ],
+    [
+      {
+        orderId: id,
+        products,
+        shipment: true,
+        return: false,
+        gift_card: true,
+        review: false,
+      },
+    ],
+    {
+      connection: null,
+      captures: [],
+      summaries: [],
+      approvals: {
+        amazon: {
+          approvedAt: "",
+          evidence: { shipment: true, product: true, gift_card: true },
+        },
+      },
+    },
+  );
+  expect(jobs.slice(0, 3).map((j) => j.kind)).toEqual([
+    "shipment",
+    "gift_card",
+    "product",
+  ]);
+  expect(jobs.filter((j) => j.kind === "shipment").map((j) => j.url)).toEqual(
+    links,
+  );
+});
+
+test("payment review survives the automatic recheck and cooldown", async () => {
+  const h = await launch("consented");
+  try {
+    const options = await connect(h);
+    await options.locator("#retailers button").click();
+    await options.locator("#settings summary").click();
+    await options.getByLabel("Products from captured orders").check();
+    const html = await readFile(
+      join(fixtures, "amazon-order-details.html"),
+      "utf8",
+    );
+    await h.context.route(HISTORY_URL, (r) =>
+      r.fulfill({ contentType: "text/html", body: historyCard(FIRST_ORDER) }),
+    );
+    await h.context.route(detailUrl(FIRST_ORDER), (r) =>
+      r.fulfill({
+        contentType: "text/html",
+        body: html.replace(
+          '<div data-component="chargeSummary">',
+          '<div data-component="chargeSummary"><div class="od-line-item-row">Gift Card Amount: -$10.00</div>',
+        ),
+      }),
+    );
+    h.mock.respondToHistory = () => ({
+      missing: [FIRST_ORDER],
+      held: [],
+      gaps: [],
+    });
+    const list = await visit(h, HISTORY_URL);
+    const progress = () =>
+      h.worker.evaluate(async () => {
+        const [tab] = await chrome.tabs.query({
+          active: true,
+          currentWindow: true,
+        });
+        const key = "history:" + tab?.id;
+        return (await chrome.storage.session.get(key))[key];
+      });
+    for (const checks of [2, 3]) {
+      if (checks === 3) await list.reload();
+      await expect.poll(() => h.mock.histories.length).toBe(checks);
+      await expect.poll(progress).toMatchObject({
+        message: "1 checked · 0 complete · 1 needs review",
+        states: { [FIRST_ORDER]: "Payment needs review" },
+      });
+    }
+    expect(h.mock.requests).toHaveLength(0);
   } finally {
     await h.cleanup();
   }

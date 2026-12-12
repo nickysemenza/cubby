@@ -79,6 +79,10 @@ Visiting order history saves the supported summaries on that page. Cubby
 requests missing receipts, including changed return status, in background
 tabs. A summary never books a Purchase. Follow the order number to inspect
 the retained items, payment split, and any confirmed gift-card credits.
+For a new item expense, Cubby checks the receipt's exact Amazon product ID
+against the catalog. A unique match can supply a Product link and a missing
+cover photo. Conflicting identifiers or variants stay unlinked. Reopening
+a receipt preserves existing item assignments.
 A stored-value debit preserves the gross price. A credit requires explicit
 refund evidence. A return request alone cannot establish a refund.
 Amazon Fresh uses the paired Amazon account. The receipt must balance after
