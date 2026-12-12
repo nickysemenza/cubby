@@ -92,12 +92,11 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Sources/CubbyKit",
-            // `EntityCatalog`'s descriptors and the native coverage record, written by
-            // `pnpm generate` (gitignored) and decoded by the descriptor types in
-            // Generated/EntityDescriptors.swift and Manifest/NativeCoverage.swift.
+            // Keep generated data out of Swift compilation when only the catalog changes.
             resources: [
                 .copy("Generated/entity-manifest.json"),
                 .copy("Generated/native-coverage.json"),
+                .copy("Generated/operation-catalog.json"),
             ]
         ),
         // Photo library hashing, import staging, and Vision/CoreML image processing. Compiles in

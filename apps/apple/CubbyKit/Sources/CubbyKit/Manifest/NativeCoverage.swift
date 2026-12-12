@@ -82,14 +82,5 @@ public struct NativeCoverageManifest: Decodable, Sendable {
 
     /// Decoded on first use; a missing or undecodable file is a build defect
     /// (`NativeCoverageTests` fails CI).
-    public static let shared: NativeCoverageManifest = {
-        guard let url = Bundle.module.url(forResource: "native-coverage", withExtension: "json") else {
-            fatalError("native-coverage.json is missing from the CubbyKit bundle; run `pnpm generate`.")
-        }
-        do {
-            return try JSONDecoder().decode(NativeCoverageManifest.self, from: Data(contentsOf: url))
-        } catch {
-            fatalError("native-coverage.json does not decode: \(error)")
-        }
-    }()
+    public static let shared: NativeCoverageManifest = bundledJSON("native-coverage")
 }

@@ -54,7 +54,7 @@
         "{workspaceRoot}/apps/apple/Generated",
         "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated",
         "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",
-        "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/OperationCatalog.swift",
+        "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/operation-catalog.json",
         "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/WorkflowCommands.swift",
         "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyAPISupport/Generated",
         "{workspaceRoot}/docs/guide/how-values-are-determined.md"
@@ -106,7 +106,7 @@
       "outputs": [
         "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyAPI/Models",
         "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",
-        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/OperationCatalog.swift",
+        "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/operation-catalog.json",
         "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/WorkflowCommands.swift",
         "{workspaceRoot}/apps/web/src/lib/generated/apple-artifacts.gen.json"
       ]

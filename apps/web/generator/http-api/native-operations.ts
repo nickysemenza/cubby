@@ -39,13 +39,13 @@ export function renderNativeOperations(
     })
     .join("\n\n");
   const catalog = contract.catalog ?? contract.operations;
-  const ids = catalog.map(({ id }) => JSON.stringify(id));
-  const nullInputs = catalog
-    .filter(({ input }) => input === "null")
-    .map(({ id }) => JSON.stringify(id));
-  const queries = catalog
-    .filter(({ kind }) => kind === "query")
-    .map(({ id }) => JSON.stringify(id));
+  const operationCatalog = {
+    all: catalog.map(({ id }) => id),
+    nullInput: catalog
+      .filter(({ input }) => input === "null")
+      .map(({ id }) => id),
+    queries: catalog.filter(({ kind }) => kind === "query").map(({ id }) => id),
+  };
   return [
     {
       relativePath:
@@ -54,8 +54,8 @@ export function renderNativeOperations(
     },
     {
       relativePath:
-        "apps/apple/CubbyKit/Sources/CubbyKit/Generated/OperationCatalog.swift",
-      source: `${generatedHeader}// swift-format-ignore-file\npublic enum OperationCatalog {\n    public static let all: [String] = [${ids.join(", ")}]\n    public static let nullInput: Set<String> = [${nullInputs.join(", ")}]\n    public static let queries: Set<String> = [${queries.join(", ")}]\n}\n`,
+        "apps/apple/CubbyKit/Sources/CubbyKit/Generated/operation-catalog.json",
+      source: `${JSON.stringify(operationCatalog)}\n`,
     },
   ];
 }

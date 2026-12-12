@@ -32,7 +32,7 @@ export interface NativeWorkflowCommand {
  * JSON -> Swift `cubby-checks:gen-apple` target.
  */
 export interface NativeContract {
-  /** Every HTTP query/mutation id/kind/input-shape (for `OperationCatalog.swift`). */
+  /** Every HTTP query/mutation id/kind/input-shape (for `operation-catalog.json`). */
   catalog?: readonly NativeCatalogEntry[];
   /** Native-declared typed operations only (emitted on `CubbyClient` + models). */
   operations: readonly NativeOperation[];
