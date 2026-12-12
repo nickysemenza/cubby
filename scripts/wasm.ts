@@ -24,6 +24,7 @@ const ADAPTER_FILES = [
   "packages/wasm/workerd.js",
   "packages/wasm/media-workerd.js",
   "packages/wasm/html-workerd.js",
+  "packages/wasm/receipt-workerd.js",
 ] as const;
 
 export function prepareWasm(mode: string | undefined, runTarget: () => void) {
@@ -50,9 +51,20 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
     }
     return rustFingerprint(
       join(ROOT, "Cargo.toml"),
-      ["recipebridge", "cubby-media", "cubby-html", "recipebridge-cookbook"],
+      [
+        "recipebridge",
+        "cubby-media",
+        "cubby-html",
+        "cubby-receipt",
+        "recipebridge-cookbook",
+      ],
       tools,
-      ["recipebridge/wasm", "cubby-media/wasm", "cubby-html/wasm"],
+      [
+        "recipebridge/wasm",
+        "cubby-media/wasm",
+        "cubby-html/wasm",
+        "cubby-receipt/wasm",
+      ],
     );
   };
   // Check before delegating too: a nested Nx run hides its task's output. Inside
@@ -68,6 +80,10 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
       ["media", "crates/cubby-media", ["--", "--features", "wasm"]],
       // Worker-only HTML compaction and recipe scraping (`cubby-html`).
       ["html", "crates/cubby-html", ["--", "--features", "wasm"]],
+      // Receipt parsing shared by the Worker and the Chrome extension
+      // (`cubby-receipt`); `apps/chrome/scripts/build.ts` copies it into the
+      // unpacked extension.
+      ["receipt", "crates/cubby-receipt", ["--", "--features", "wasm"]],
       // Browser cookbook Web Worker only.
       ["cookbook", "crates/cookbook-wasm", []],
     ] as const) {

@@ -2,8 +2,9 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { UserId } from "@cubby/schemas/identifiers";
 import {
   createRetailerCaptureGrantInput,
-  retailerIntakeSubmission,
   historySubmission,
+  pageEvidenceSubmission,
+  type PageEvidence,
   type HistorySummary,
   type CreateRetailerCaptureGrantOut,
   type RetailerCaptureGrantStatus,
@@ -24,6 +25,7 @@ import {
   mintCaptureToken,
   presentedCaptureToken,
 } from "../policy/capture-token";
+import { verifiedReceiptSubmission } from "../policy/intake-to-capture";
 import type {
   CaptureBinding,
   CaptureMember,
@@ -40,6 +42,16 @@ export type AuthenticatedMember = {
 };
 
 export type CaptureEndpointDeps = {
+  recordPageEvidence(
+    source: CaptureBinding,
+    grantId: string,
+    items: PageEvidence[],
+  ): Promise<
+    | { saved: number; replayed: number; held: number }
+    | "binding_invalid"
+    | "grant_revoked"
+    | "account_conflict"
+  >;
   recordHistory(
     source: CaptureBinding,
     grantId: string,
@@ -187,54 +199,70 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     };
   }
 
-  const history: HttpRouteHandlers<Record<never, never>, "POST" | "OPTIONS"> = {
-    OPTIONS: preflight,
-    POST: async ({ request }) => {
-      const headers = corsHeaders(request);
-      if (!originAllowed(request))
-        return refuse(
-          "origin_forbidden",
-          "Captures require the extension.",
-          headers,
+  function pageHandler<T>(
+    schema: z.ZodType<T>,
+    record: (
+      binding: CaptureBinding,
+      grantId: string,
+      page: T,
+    ) => Promise<
+      object | "binding_invalid" | "grant_revoked" | "account_conflict"
+    >,
+  ): HttpRouteHandlers<Record<never, never>, "POST" | "OPTIONS"> {
+    return {
+      OPTIONS: preflight,
+      POST: async ({ request }) => {
+        const headers = corsHeaders(request);
+        if (!originAllowed(request))
+          return refuse(
+            "origin_forbidden",
+            "Captures require the extension.",
+            headers,
+          );
+        const body = await readJson(request);
+        if (!body.ok)
+          return refuse(
+            body.tooLarge ? "payload_too_large" : "invalid_payload",
+            "Invalid page payload.",
+            headers,
+          );
+        const parsed = schema.safeParse(body.value);
+        if (!parsed.success)
+          return refuse(
+            "invalid_payload",
+            "Expected supported page evidence.",
+            headers,
+          );
+        const grant = await grantFor(request, headers);
+        if (!grant.ok) return grant.refusal;
+        const { lookup } = grant;
+        if (lookup.kind !== "active")
+          return refuse(
+            lookup.kind === "missing"
+              ? "unauthorized"
+              : lookup.kind === "revoked"
+                ? "grant_revoked"
+                : "binding_invalid",
+            "Check your capture connection.",
+            headers,
+          );
+        const result = await record(
+          lookup.binding,
+          lookup.grantId,
+          parsed.data,
         );
-      const body = await readJson(request);
-      if (!body.ok)
-        return refuse(
-          body.tooLarge ? "payload_too_large" : "invalid_payload",
-          "Invalid history payload.",
-          headers,
-        );
-      const parsed = historySubmission.safeParse(body.value);
-      if (!parsed.success)
-        return refuse(
-          "invalid_payload",
-          "Expected a page of distinct order summaries.",
-          headers,
-        );
-      const grant = await grantFor(request, headers);
-      if (!grant.ok) return grant.refusal;
-      const { lookup } = grant;
-      if (lookup.kind !== "active")
-        return refuse(
-          lookup.kind === "missing"
-            ? "unauthorized"
-            : lookup.kind === "revoked"
-              ? "grant_revoked"
-              : "binding_invalid",
-          "Check your capture connection.",
-          headers,
-        );
-      const result = await deps.recordHistory(
-        lookup.binding,
-        lookup.grantId,
-        parsed.data.orders,
-      );
-      return typeof result === "string"
-        ? refuse(result, "Check your capture account.", headers)
-        : json(result, 200, headers);
-    },
-  };
-
+        return typeof result === "string"
+          ? refuse(result, "Check your capture account.", headers)
+          : json(result, 200, headers);
+      },
+    };
+  }
+  const history = pageHandler(historySubmission, (binding, id, page) =>
+    deps.recordHistory(binding, id, page.orders),
+  );
+  const evidence = pageHandler(pageEvidenceSubmission, (binding, id, page) =>
+    deps.recordPageEvidence(binding, id, page.items),
+  );
   /** `POST /api/capture/retailer`: one order page's facts. */
   const retailer: HttpRouteHandlers<
     Record<never, never>,
@@ -259,7 +287,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
               headers,
             )
           : refuse("invalid_payload", "Body is not JSON.", headers);
-      const parsed = retailerIntakeSubmission.safeParse(body.value);
+      const parsed = verifiedReceiptSubmission.safeParse(body.value);
       if (!parsed.success)
         return json(
           {
@@ -274,7 +302,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           headers,
         );
       const submission = parsed.data;
-
       const grant = await grantFor(request, headers);
       if (!grant.ok) return grant.refusal;
       const { lookup } = grant;
@@ -432,5 +459,5 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     },
   };
 
-  return { history, retailer, grant, grants, grantById };
+  return { evidence, history, retailer, grant, grants, grantById };
 }

@@ -69,6 +69,12 @@ describe("client bundle boundary", () => {
       );
       await rm(path.join(client, "cubby_html_bg-d.wasm"));
 
+      await write(client, "cubby_receipt_bg-f.wasm", "receipt_verdict");
+      await expect(assertWasmSplit(client, server)).rejects.toThrow(
+        /receipt_verdict/,
+      );
+      await rm(path.join(client, "cubby_receipt_bg-f.wasm"));
+
       await write(client, "cubby_media_bg-e.wasm", "prepare_model_image");
       await expect(assertWasmSplit(client, server)).rejects.toThrow(
         /prepare_model_image/,

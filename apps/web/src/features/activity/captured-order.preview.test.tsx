@@ -46,6 +46,34 @@ it("shows the payment split before a purchase exists", async () => {
     summary: null,
     shipments: [],
     emails: 3,
+    pageEvidence: [
+      {
+        kind: "product" as const,
+        orderId,
+        asin: "B000000001",
+        brand: "Example",
+        title: "Test rice",
+      },
+      {
+        kind: "shipment" as const,
+        orderId,
+        tracking: "TEST123456",
+        status: "in_transit" as const,
+      },
+      {
+        kind: "return" as const,
+        orderId,
+        reference: "RET12345",
+        status: "started" as const,
+      },
+      {
+        kind: "gift_card" as const,
+        orderId,
+        reference: "ACT12345",
+        amount: 12,
+        occurredAt: "2026-01-18",
+      },
+    ],
   };
   const options = work.capturedOrder.queryOptions({ orderId });
   vi.spyOn(work.capturedOrder, "queryOptions").mockReturnValue({
@@ -60,6 +88,10 @@ it("shows the payment split before a purchase exists", async () => {
     </QueryClientProvider>,
   );
   expect(await screen.findByText("Waiting for a Purchase link")).toBeVisible();
+  expect(screen.getByText("Product page · Example")).toBeVisible();
+  expect(screen.getByText("Package · in transit")).toBeVisible();
+  expect(screen.getByText("Return · started")).toBeVisible();
+  expect(screen.getByText(/Gift card activity/)).toBeVisible();
   expect(screen.getByText("$0.00")).toBeVisible();
   expect(
     screen.getByRole("link", { name: /Open original/ }).getAttribute("href"),

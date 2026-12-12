@@ -6,6 +6,10 @@
  * stay self-contained: no imports, no references outside its own body. It
  * returns only the fields of `retailerIntakeOrder`; nothing else on the page —
  * addresses, payment details, recommendations, cookies or HTML — leaves it.
+ *
+ * A page function cannot call WebAssembly. It reads and filters; the worker
+ * then passes its result through `validateReceipt`, which decides whether the
+ * amounts add up.
  */
 type ExtractedLine = {
   title: string;
@@ -384,39 +388,10 @@ export function extractAmazonOrder(
   };
   const giftCardRefunds = readRefunds();
 
-  const cents = (amount: number) => Math.round(amount * 100);
-  const hasBalancedPayment = () => {
-    const gross = cents(grandTotal ?? 0) + cents(giftCardApplied ?? 0);
-    const net = [...lines, ...charges].reduce(
-      (sum, row) => sum + cents(row.amount ?? 0),
-      0,
-    );
-    const refunded = giftCardRefunds.reduce(
-      (sum, refund) => sum + cents(refund.amount),
-      0,
-    );
-    return !(
-      !orderedAt ||
-      grandTotal === null ||
-      grandTotal < 0 ||
-      conflictingTotal ||
-      gross <= 0 ||
-      gross > 100_000_000 ||
-      net !== gross ||
-      refunded > gross ||
-      lines.some(
-        (line) =>
-          line.amount === null || line.amount < 0 || line.amount > 1_000_000,
-      ) ||
-      charges.some(
-        (charge) =>
-          Math.abs(charge.amount) > 1_000_000 ||
-          /\bpayment\b/iu.test(charge.label),
-      )
-    );
-  };
-
-  if ((giftCardApplied || giftCardRefunds.length) && !hasBalancedPayment())
+  // Two printed totals that disagree cannot be reconciled against tender.
+  // The reconciliation itself needs no DOM, so the worker's receipt engine
+  // does it (`receipt-engine.ts`), with the arithmetic the server also runs.
+  if ((giftCardApplied || giftCardRefunds.length) && conflictingTotal)
     return paymentReview;
 
   if (lines.length > 200 || charges.length > 20 || giftCardRefunds.length > 50)

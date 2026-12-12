@@ -13,11 +13,14 @@ import {
   retailerTenderEvidence as tender,
 } from "~/server/db/retailer-capture-schema";
 import {
+  purchase,
   shipment,
   sourceOrderObservation as observation,
+  vendorAccount,
 } from "~/server/db/schema";
 import { readCaptureConvergenceReceipt } from "~/server/domains/purchase-import/operations/capture-convergence";
 
+import { readPageEvidence } from "../repo/page-evidence";
 import { readRetainedGiftCardMovements } from "../repo/settle-receipt";
 
 export async function readCapturedOrder(
@@ -27,7 +30,7 @@ export async function readCapturedOrder(
 ) {
   const q = repositoryQueries(db);
   const externalKey = retailerIntakeExternalKey("amazon", orderId);
-  const [[card], [row], [evidence]] = await Promise.all([
+  const [[card], [row], [evidence], pageEvidence] = await Promise.all([
     q
       .select({ summary: summary.summary })
       .from(summary)
@@ -66,6 +69,7 @@ export async function readCapturedOrder(
           eq(grant.ledgerPartyId, partyId),
         ),
       ),
+    readPageEvidence(db, partyId, externalKey),
   ]);
   if (!card && !row) return null;
   const candidate = row?.extraction.candidate;
@@ -94,14 +98,48 @@ export async function readCapturedOrder(
             ),
           )
       : [],
+    // An order number alone names no member or retailer. Reach packages only
+    // through this order's own Purchase: the one the receipt settled to, else
+    // the member's Purchase of this order at this retailer.
     row
       ? q
           .select({ code: shipment.shortcode })
           .from(shipment)
-          .where(and(eq(shipment.orderId, orderId), isNull(shipment.deletedAt)))
+          .innerJoin(purchase, eq(purchase.id, shipment.purchaseId))
+          .leftJoin(
+            vendorAccount,
+            eq(vendorAccount.id, purchase.vendorAccountId),
+          )
+          .where(
+            and(
+              isNull(shipment.deletedAt),
+              isNull(purchase.deletedAt),
+              row.purchaseId
+                ? eq(purchase.id, row.purchaseId)
+                : and(
+                    eq(purchase.vendorId, row.vendorId),
+                    eq(purchase.orderId, orderId),
+                    eq(vendorAccount.ledgerPartyId, partyId),
+                  ),
+            ),
+          )
+          .orderBy(shipment.shortcode)
       : [],
   ]);
   const lines = candidate?.lines ?? [];
+  // A product page may show the image an order page left out. Fill it only
+  // for the line that links the exact same product.
+  const pageImage = (productUrl: string | null | undefined) => {
+    const image = pageEvidence.find(
+      (item) =>
+        item.kind === "product" &&
+        productUrl === "https://www.amazon.com/dp/" + item.asin,
+    );
+    return image?.kind === "product" &&
+      image.imageUrl?.startsWith("https://m.media-amazon.com/images/I/")
+      ? image.imageUrl
+      : null;
+  };
   return {
     summary: card?.summary ?? null,
     receipt:
@@ -142,7 +180,7 @@ export async function readCapturedOrder(
                 "https://m.media-amazon.com/images/I/",
               )
                 ? line.imageUrl
-                : null,
+                : pageImage(line.productUrl),
             })),
             giftHold: evidence?.giftHold ?? null,
             refunds: (evidence?.refunds ?? []).map(
@@ -167,5 +205,6 @@ export async function readCapturedOrder(
     outcome: result.items?.[0] ?? null,
     shipments: packages.map((p) => parseShortcodeFor("shipment", p.code)),
     emails: emails.length,
+    ...(pageEvidence.length ? { pageEvidence } : {}),
   };
 }

@@ -224,3 +224,32 @@ footer {
 #build {
   font-family: var(--brand-font-mono);
 }
+
+#page-access {
+  border: 0;
+  margin: var(--brand-space-3) 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+#page-access legend {
+  padding: 0;
+  font-weight: 600;
+}
+#page-access p {
+  font-size: 0.875rem;
+  color: var(--brand-graphite-secondary);
+}
+#page-types label {
+  display: flex;
+  align-items: center;
+  gap: var(--brand-space-2);
+  min-height: 32px;
+  cursor: pointer;
+}
+#page-types input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--brand-link);
+}

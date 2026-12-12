@@ -173,12 +173,9 @@ export function freshReceipt(
       if (amount) charges.push({ kind, label, amount: amount / 100 } as const);
     }
   }
-  if (
-    subtotal !== net ||
-    net + charges.reduce((sum, c) => sum + Math.round(c.amount * 100), 0) !==
-      total
-  )
-    return fail;
+  // The printed subtotal never leaves the page, so it is compared here.
+  // Whether lines and charges reach the total is the worker's receipt engine's.
+  if (subtotal !== net || !Number.isFinite(total)) return fail;
   return {
     ok: true,
     order: {

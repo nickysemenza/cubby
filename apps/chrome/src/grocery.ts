@@ -41,7 +41,6 @@ export function wholeFoodsReceipt(
   if (!date || !total || !Number.isFinite(Date.parse(date + " UTC")))
     return fail;
   const lines = [];
-  let net = 0;
   const rows = Array.from(
     list.querySelectorAll(".a-row.a-spacing-base"),
   ).filter((row) => /Qty:/u.test(clean(row)));
@@ -74,7 +73,6 @@ export function wholeFoodsReceipt(
     )
       return fail;
     const amount = cents(amounts[0]!.slice(1));
-    net += amount;
     const src = row.querySelector("img")?.src ?? "";
     const img = URL.canParse(src) ? new URL(src) : null;
     const path = img?.pathname.replace(
@@ -97,10 +95,10 @@ export function wholeFoodsReceipt(
     });
   }
   // Promotions are already reflected in printed line totals. Never invent
-  // charges to force an incomplete or differently taxed receipt to balance.
+  // charges to force an incomplete or differently taxed receipt to balance:
+  // the worker's receipt engine refuses one whose lines and tax miss the total.
   const tax = /(?:Sales )?Tax\s*\$([\d,]+\.\d\d)/iu.exec(header)?.[1];
   const taxMinor = tax ? cents(tax) : 0;
-  if (net + taxMinor !== cents(total)) return fail;
   return {
     ok: true,
     order: {

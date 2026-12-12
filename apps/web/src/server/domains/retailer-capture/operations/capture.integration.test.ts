@@ -82,7 +82,14 @@ describe("Member-bound capture", () => {
                 orderedAt: "2026-01-15",
                 currency: "USD",
                 grandTotal: 10,
-                lines: [{ title: "Synthetic Widget", quantity: 1, amount: 10 }],
+                lines: [
+                  {
+                    title: "Synthetic Widget",
+                    quantity: 1,
+                    amount: 10,
+                    productUrl: "https://www.amazon.com/dp/B000000001",
+                  },
+                ],
                 ...overrides,
                 extractorVersion: "amazon-1",
               },
@@ -143,6 +150,31 @@ describe("Member-bound capture", () => {
     expect(
       (await readCaptureSettings(db, member)).grants[0]?.captureCount,
     ).toBe(1);
+    const product = {
+      kind: "product",
+      orderId: id,
+      asin: "B000000001",
+      title: "Synthetic Widget",
+      brand: "Example",
+    };
+    const postProduct = async () => {
+      const result = await endpoint.evidence.POST({
+        params: {},
+        request: new Request(
+          "https://cubby.example.test/api/capture/evidence",
+          {
+            method: "POST",
+            headers: { Authorization: "CubbyCapture " + token },
+            body: JSON.stringify({ version: 1, items: [product] }),
+          },
+        ),
+      });
+      expect(result.status).toBe(200);
+      return result.json();
+    };
+    expect(await postProduct()).toMatchObject({ saved: 1, replayed: 0 });
+    expect(await postProduct()).toMatchObject({ saved: 0, replayed: 1 });
+    expect(await readCapturedOrder(db, other.id, id)).toBeNull();
     const context = requireActor(
       createTestRequestContext(db, { auth: { userId: actor.userId } }),
     );
@@ -161,7 +193,11 @@ describe("Member-bound capture", () => {
     );
     expect(await response.json()).toMatchObject({
       ok: true,
-      data: { receipt: { total: 10 }, summary: { orderId: id } },
+      data: {
+        receipt: { total: 10 },
+        summary: { orderId: id },
+        pageEvidence: [product],
+      },
     });
     const paidId = "111-0000000-0000003";
     const paid = {

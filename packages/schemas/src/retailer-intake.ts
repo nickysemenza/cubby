@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+import {
+  RETAILER_INTAKE_RETAILERS,
+  isRetailerOrderPage,
+  retailerKeys,
+  type RetailerIntakeKey,
+  type RetailerIntakeDefinition,
+} from "./retailer-registry";
 import { plainDate } from "./base-entity";
 import { captureConvergenceItemOut } from "./retailer-capture";
 import { shipmentShortcode, vendorAccountShortcode } from "./identifier-fields";
@@ -14,61 +21,12 @@ import { shipmentShortcode, vendorAccountShortcode } from "./identifier-fields";
 const RETAILER_INTAKE_VERSION = 1 as const;
 
 /** Retailers whose order pages a client may read. Each starts off per member. */
-export const retailerIntakeKey = z.enum(["amazon"]);
-export type RetailerIntakeKey = z.infer<typeof retailerIntakeKey>;
-
-type RetailerIntakeDefinition = {
-  label: string;
-  /** Exact hosts whose order pages are read; no wildcard subdomains. */
-  hosts: readonly string[];
-  /** Chrome optional host permission patterns requested on approval. */
-  originPatterns: readonly string[];
-  /** Order details paths; list pages, search and product pages never match. */
-  orderPathPatterns: readonly RegExp[];
-  orderId: RegExp;
-  /** Vendor domains that prove a Cubby Vendor is this retailer. */
-  vendorDomains: readonly string[];
-};
-
-export const RETAILER_INTAKE_RETAILERS = {
-  amazon: {
-    label: "Amazon",
-    hosts: ["www.amazon.com"],
-    originPatterns: ["https://www.amazon.com/*"],
-    orderPathPatterns: [
-      /^\/uff\/your-account\/order-details\/?$/u,
-      /^\/fopo\/order-details\/?$/u,
-      /^\/gp\/your-account\/order-details\/?$/u,
-      /^\/your-orders\/order-details\/?$/u,
-      /^\/gp\/css\/summary\/edit\.html$/u,
-    ],
-    orderId: /^\d{3}-\d{7}-\d{7}$/u,
-    vendorDomains: ["amazon.com"],
-  },
-} as const satisfies Record<RetailerIntakeKey, RetailerIntakeDefinition>;
-
-/** True only for an https order details page of the retailer. */
-export function isRetailerOrderPage(
-  retailer: RetailerIntakeKey,
-  rawUrl: string,
-): boolean {
-  const definition: RetailerIntakeDefinition =
-    RETAILER_INTAKE_RETAILERS[retailer];
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    return false;
-  }
-  return (
-    url.protocol === "https:" &&
-    !url.port &&
-    url.username === "" &&
-    url.password === "" &&
-    definition.hosts.includes(url.hostname) &&
-    definition.orderPathPatterns.some((pattern) => pattern.test(url.pathname))
-  );
-}
+export const retailerIntakeKey = z.enum(retailerKeys);
+export type { RetailerIntakeKey } from "./retailer-registry";
+export {
+  RETAILER_INTAKE_RETAILERS,
+  isRetailerOrderPage,
+} from "./retailer-registry";
 
 /** The capture identity: one order of one retailer, whatever client saw it. */
 export const retailerIntakeExternalKey = (
@@ -187,6 +145,76 @@ export const historySubmission = z.strictObject({
     ),
 });
 
+/**
+ * Facts a retailer page prints about an order the member already has in
+ * Cubby. Every item names its order and one stable identity inside it (ASIN,
+ * tracking number or the page's own event reference). Evidence is stored and
+ * read back; it never creates an order, posts money or edits a record.
+ */
+const pageText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    // One printed line: no control characters.
+    .regex(/^\P{Cc}+$/u);
+const pageReference = z.string().regex(/^[a-zA-Z0-9_-]{4,100}$/u);
+const pageAmount = money.max(1000000);
+const pageEvidence = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("product"),
+    orderId: amazonOrderNumber,
+    asin: z.string().regex(/^[A-Z0-9]{10}$/u),
+    title: pageText(500),
+    brand: pageText(200).optional(),
+    imageUrl: imageUrl.optional(),
+    model: pageText(100).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("shipment"),
+    orderId: amazonOrderNumber,
+    tracking: z.string().regex(/^[A-Z0-9]{6,40}$/u),
+    status: z.enum([
+      "shipped",
+      "in_transit",
+      "out_for_delivery",
+      "delivered",
+      "delayed",
+    ]),
+  }),
+  z.strictObject({
+    kind: z.literal("return"),
+    orderId: amazonOrderNumber,
+    reference: pageReference,
+    status: z.enum(["started", "received", "refunded"]),
+    amount: pageAmount.positive().optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("gift_card"),
+    orderId: amazonOrderNumber,
+    reference: pageReference,
+    /**
+     * Signed as the balance activity prints it: negative is balance spent on
+     * the order, positive is a credit back to the balance.
+     */
+    amount: pageAmount.min(-1000000).refine((value) => value !== 0),
+    occurredAt: z.iso.date(),
+  }),
+]);
+export type PageEvidence = z.infer<typeof pageEvidence>;
+export const pageEvidenceKind = z.enum([
+  "product",
+  "shipment",
+  "return",
+  "gift_card",
+]);
+
+export const pageEvidenceSubmission = z.strictObject({
+  version: z.literal(1),
+  items: z.array(pageEvidence).min(1).max(50),
+});
+
 const retailerIntakeOrder = z
   .strictObject({
     retailer: retailerIntakeKey,
@@ -224,90 +252,8 @@ const retailerIntakeOrder = z
         message: `Not a ${definition.label} order number.`,
       });
     const page = URL.parse(order.pageUrl);
-    const fresh = page?.pathname.startsWith("/uff/");
-    const grocery = page?.pathname.startsWith("/fopo/");
-    if (
-      order.charges.some((charge) =>
-        /gift[ -]?card|refund|payment applied|reward points|shop with points|balance applied/iu.test(
-          charge.label,
-        ),
-      )
-    )
-      context.addIssue({
-        code: "custom",
-        path: ["charges"],
-        message: "Payments and refunds cannot be submitted as order charges.",
-      });
-    if (order.giftCardApplied || order.giftCardRefunds) {
-      const refunds = order.giftCardRefunds ?? [];
-      const gross =
-        Math.round((order.grandTotal ?? 0) * 100) +
-        Math.round((order.giftCardApplied ?? 0) * 100);
-      const rows = [...order.lines, ...order.charges];
-      if (
-        grocery ||
-        fresh ||
-        !order.orderedAt ||
-        order.currency !== "USD" ||
-        order.grandTotal === null ||
-        order.grandTotal < 0 ||
-        gross <= 0 ||
-        gross > 100000000 ||
-        rows.some(
-          (row) => row.amount === null || Math.abs(row.amount) > 1000000,
-        ) ||
-        order.lines.some((line) => (line.amount ?? 0) < 0) ||
-        order.charges.some((charge) =>
-          charge.kind === "discount" ? charge.amount > 0 : charge.amount < 0,
-        ) ||
-        rows.reduce(
-          (sum, row) => sum + Math.round((row.amount ?? 0) * 100),
-          0,
-        ) !== gross ||
-        new Set(refunds.map((r) => r.reference)).size !== refunds.length ||
-        refunds.some((r) => r.creditedAt < (order.orderedAt ?? "")) ||
-        refunds.reduce((sum, row) => sum + Math.round(row.amount * 100), 0) >
-          gross
-      )
-        context.addIssue({
-          code: "custom",
-          path: ["grandTotal"],
-          message:
-            "Gift card activity requires a balanced USD receipt and distinct confirmed refunds.",
-        });
-    }
-    if (
-      order.lines.some((line) =>
-        line.unit ? !grocery && !fresh : !Number.isInteger(line.quantity),
-      )
-    )
-      context.addIssue({
-        code: "custom",
-        path: ["lines"],
-        message: "Fractional quantities require a supported weight unit.",
-      });
-    if (
-      (grocery || fresh) &&
-      (order.currency !== "USD" ||
-        !order.orderedAt ||
-        order.grandTotal === null ||
-        order.lines.some((line) => line.amount === null || line.amount < 0) ||
-        order.charges.some(
-          (charge) =>
-            (fresh
-              ? !["tax", "shipping", "tip", "fee"].includes(charge.kind)
-              : charge.kind !== "tax") || charge.amount < 0,
-        ) ||
-        [...order.lines, ...order.charges].reduce(
-          (n, line) => n + Math.round((line.amount ?? 0) * 100),
-          0,
-        ) !== Math.round(order.grandTotal * 100))
-    )
-      context.addIssue({
-        code: "custom",
-        path: ["grandTotal"],
-        message: "A complete, balanced store receipt is required.",
-      });
+    // Receipt arithmetic and tender rules run in cubby-receipt, both in
+    // the Chrome worker and in the server's verifiedReceiptSubmission.
     if (
       !page ||
       !isRetailerOrderPage(order.retailer, order.pageUrl) ||
@@ -449,6 +395,8 @@ export const capturedOrderOut = z
     outcome: captureConvergenceItemOut.nullable(),
     shipments: z.array(shipmentShortcode),
     emails: z.number(),
+    /** Accepted page evidence for this member's order; held items never show. */
+    pageEvidence: z.array(pageEvidence).optional(),
   })
   .nullable();
 

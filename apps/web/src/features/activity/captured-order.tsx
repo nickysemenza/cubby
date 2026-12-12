@@ -187,6 +187,7 @@ export function CapturedOrder({ orderId }: { orderId: string }) {
                 <p>Receipt · {formatInstant(receipt.receivedAt, "dateTime")}</p>
               )}
               {summary && <p>Order history</p>}
+              <PageFacts data={read.data} />
               {emails > 0 && (
                 <p>
                   {emails} {emails === 1 ? "email" : "emails"}
@@ -200,6 +201,81 @@ export function CapturedOrder({ orderId }: { orderId: string }) {
         </div>
       </div>
     </article>
+  );
+}
+
+function PageFacts({ data }: { data: CapturedOrderDetail }) {
+  if (!data.pageEvidence?.length) return null;
+  return (
+    <ul aria-label="Details from visited pages" className="divide-y text-sm">
+      {data.pageEvidence.map((fact) => {
+        switch (fact.kind) {
+          case "product":
+            return (
+              <li key={fact.asin} className="captured-order__item">
+                {fact.imageUrl && (
+                  <img
+                    className="captured-order__thumb"
+                    width={48}
+                    height={48}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    alt=""
+                    src={fact.imageUrl}
+                  />
+                )}
+                <div className="captured-order__item-body">
+                  <a
+                    href={`https://www.amazon.com/dp/${fact.asin}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="hover:underline"
+                  >
+                    {fact.title}
+                  </a>
+                  <p className="text-xs text-muted-foreground">
+                    {["Product page", fact.brand, fact.model]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                </div>
+              </li>
+            );
+          case "shipment":
+            return (
+              <li
+                className="py-2"
+                key={`shipment-${fact.tracking}-${fact.status}`}
+              >
+                Package · {fact.status.replaceAll("_", " ")}
+                <p className="font-mono text-xs break-all text-muted-foreground">
+                  {fact.tracking}
+                </p>
+              </li>
+            );
+          case "return":
+            return (
+              <li
+                className="py-2"
+                key={`return-${fact.reference}-${fact.status}`}
+              >
+                Return · {fact.status}
+                {fact.amount !== undefined && " · " + price(fact.amount)}
+              </li>
+            );
+          case "gift_card":
+            return (
+              <li className="py-2" key={`activity-${fact.reference}`}>
+                Gift card activity · {fact.amount > 0 ? "+" : ""}
+                {price(fact.amount)}
+                <p className="text-xs text-muted-foreground">
+                  {formatPlainDate(fact.occurredAt)} · Account activity
+                </p>
+              </li>
+            );
+        }
+      })}
+    </ul>
   );
 }
 

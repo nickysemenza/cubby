@@ -5,9 +5,11 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import {
+  pageEvidenceKind,
   retailerIntakeKey,
   type RetailerIntakeKey,
   type HistorySummary,
+  type PageEvidence,
 } from "@cubby/schemas/retailer-intake";
 import { getTableName, sql } from "drizzle-orm";
 import {
@@ -135,4 +137,37 @@ export const retailerTenderEvidence = pgTable(
     >(),
   },
   (t) => [uniqueIndex("RetailerTenderEvidence_order").on(t.externalKey)],
+);
+
+// What a retailer page printed about a known order: evidence only, never
+// money or a record edit. One accepted row per order, kind and identity (ASIN,
+// tracking number or event reference); a contradicting or unverifiable read
+// is kept beside it with its hold code and never replaces it.
+export const retailerPageEvidence = pgTable(
+  "RetailerPageEvidence",
+  {
+    id: pkUuid(),
+    externalKey: text("externalKey").notNull(),
+    grantId: uuid("grantId")
+      .notNull()
+      .references(() => retailerCaptureGrant.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull().$type<PageEvidence["kind"]>(),
+    identity: text("identity").notNull(),
+    evidence: jsonb("evidence").$type<PageEvidence>().notNull(),
+    hold: text("hold"),
+    observedAt: timestamp("observedAt", { mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("RetailerPageEvidence_accepted_key")
+      .on(t.externalKey, t.kind, t.identity)
+      .where(sql`${t.hold} IS NULL`),
+    index("RetailerPageEvidence_externalKey_idx").on(t.externalKey),
+    index("RetailerPageEvidence_grantId_idx").on(t.grantId),
+    check(
+      "RetailerPageEvidence_kind_check",
+      sql`${t.kind} IN (${sqlEnumList(pageEvidenceKind)})`,
+    ),
+  ],
 );

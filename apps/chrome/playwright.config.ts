@@ -13,5 +13,5 @@ export default defineConfig({
   workers: 1,
   forbidOnly: !!process.env.CI,
   reporter: [["line"]],
-  use: { trace: "retain-on-failure" },
+  use: { channel: "chromium", trace: "retain-on-failure" },
 });

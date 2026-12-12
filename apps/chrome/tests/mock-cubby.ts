@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 
 import {
   historySubmission,
+  pageEvidenceSubmission,
   retailerIntakeExternalKey,
   retailerIntakeSubmission,
   type HistorySummary,
@@ -22,6 +23,7 @@ export type MockCubby = {
   connectionCode: string;
   /** Every accepted capture request, in order. */
   requests: RetailerIntakeOrder[];
+  evidence: unknown[];
   histories: HistorySubmission[];
   respondToHistory?: (input: HistorySubmission) => {
     missing: string[];
@@ -50,6 +52,7 @@ export async function startMockCubby(): Promise<MockCubby> {
   const token = `cct_${"T".repeat(43)}`;
   const state = {
     requests: [] as RetailerIntakeOrder[],
+    evidence: [] as unknown[],
     histories: [] as HistorySubmission[],
     rawBodies: [] as string[],
     orders: new Map<string, RetailerIntakeOrder>(),
@@ -103,6 +106,14 @@ export async function startMockCubby(): Promise<MockCubby> {
           captureCount: state.orders.size,
         });
       }
+      if (path === "/api/capture/evidence" && request.method === "POST") {
+        if (state.revokedBy) return send(401, { error: "grant_revoked" });
+        const body = pageEvidenceSubmission.parse(
+          JSON.parse(await readBody(request)),
+        );
+        state.evidence.push(...body.items);
+        return send(200, { saved: body.items.length, replayed: 0, held: 0 });
+      }
       if (path === "/api/capture/history" && request.method === "POST") {
         if (state.revokedBy) return send(401, { error: "grant_revoked" });
         const parsed = historySubmission.safeParse(
@@ -154,6 +165,9 @@ export async function startMockCubby(): Promise<MockCubby> {
     connectionCode: `cubbycap1.${encodedOrigin}.${token}`,
     get requests() {
       return state.requests;
+    },
+    get evidence() {
+      return state.evidence;
     },
     get histories() {
       return state.histories;

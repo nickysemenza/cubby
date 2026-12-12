@@ -9,8 +9,21 @@ import {
 } from "@cubby/schemas/retailer-capture";
 import {
   retailerIntakeExternalKey,
+  retailerIntakeSubmission,
   type RetailerIntakeOrder,
 } from "@cubby/schemas/retailer-intake";
+
+import { validateReceipt } from "./receipt-engine";
+
+// The shared schema owns the wire format. Run the same receipt arithmetic
+// here as in Chrome, even if the submitting client skipped its own checks.
+export const verifiedReceiptSubmission = retailerIntakeSubmission.refine(
+  ({ order }) => validateReceipt(order),
+  {
+    path: ["order"],
+    message: "Receipt amounts or product identifiers could not be verified.",
+  },
+);
 
 type CaptureTarget = {
   vendorShortcode: VendorShortcode;

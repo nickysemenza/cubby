@@ -1,4 +1,10 @@
 import {
+  evidencePage,
+  evidenceLabels,
+  knownOrders,
+  type EvidenceKind,
+} from "./page-evidence.ts";
+import {
   isOrderHistory,
   orderHistory,
   type HistoryOrder,
@@ -7,9 +13,10 @@ import { orderNumber, RETAILERS, type Retailer } from "./retailers.ts";
 import {
   parseConnectionCode,
   readState,
-  writeApprovals,
+  updateApprovals,
   writeConnection,
   type CaptureRecord,
+  type ExtensionState,
 } from "./state.ts";
 
 const byId = <T extends HTMLElement>(id: string) =>
@@ -346,6 +353,35 @@ function renderProgress(view: HistoryView) {
 }
 
 let revision = 0;
+let accessConnection: ExtensionState["connection"] = null;
+function renderAccess(enabled: boolean, state: ExtensionState) {
+  accessConnection = state.connection;
+  byId("page-access").hidden = !enabled;
+  const container = byId("page-types");
+  const access = state.approvals.amazon?.evidence;
+  for (const [key, name] of Object.entries(evidenceLabels)) {
+    const kind = key as EvidenceKind;
+    const existing = container.querySelector<HTMLInputElement>(
+      `input[name="${key}"]`,
+    );
+    const input = existing ?? document.createElement("input");
+    if (!existing) {
+      const label = document.createElement("label");
+      input.type = "checkbox";
+      input.name = key;
+      label.append(input, document.createTextNode(name));
+      container.append(label);
+      input.addEventListener("change", () => {
+        const checked = input.checked;
+        void updateApprovals(({ amazon }) => {
+          if (amazon) amazon.evidence = { ...amazon.evidence, [kind]: checked };
+        }, accessConnection);
+      });
+    }
+    input.checked = !!access?.[kind];
+  }
+}
+let evidenceKey: string | undefined;
 async function render() {
   const version = ++revision;
   const state = await readState();
@@ -359,6 +395,8 @@ async function render() {
   if (version !== revision) return;
   const enabled = rows.some((row) => row.enabled);
   const active = Boolean(status?.active && enabled);
+  renderAccess(active, state);
+  evidenceKey = undefined;
   connectForm.hidden = Boolean(usable && status?.active);
   byId("settings").hidden = !connection;
   openLink.hidden = !connection;
@@ -383,6 +421,46 @@ async function render() {
   byId("current").hidden = !active;
   return renderPage(state, tabs[0]?.url, tabs[0]?.id, active, version);
 }
+async function renderSupportingPage(
+  page: NonNullable<ReturnType<typeof evidencePage>>,
+  tabId: number,
+  state: Awaited<ReturnType<typeof readState>>,
+  version: number,
+) {
+  history = undefined;
+  orderList.replaceChildren();
+  byId("current-heading").textContent = evidenceLabels[page.kind];
+  result.classList.remove("problem");
+
+  if (!state.approvals.amazon?.evidence?.[page.kind]) {
+    result.textContent = "Off · Enable in Capture settings.";
+  } else if (!knownOrders(page, state).length) {
+    result.textContent = "No matching order captured in this browser.";
+  } else {
+    const key = "evidence:" + tabId;
+    const stored = await chrome.storage.session.get(key);
+    if (version !== revision) return;
+    evidenceKey = key;
+    result.textContent =
+      typeof stored[key] === "string"
+        ? stored[key]
+        : "Revisit this page to check for details.";
+  }
+}
+function showGroceryControl(
+  active: boolean,
+  groceryPage: boolean,
+  historyPage: boolean,
+  allowed: boolean,
+) {
+  const grocery = byId<HTMLButtonElement>("grocery");
+
+  grocery.hidden = !active || (!groceryPage && !historyPage && !allowed);
+  grocery.textContent = allowed
+    ? "Turn off Whole Foods"
+    : "Allow Whole Foods receipts";
+  grocery.classList.toggle("secondary", allowed || !groceryPage);
+}
 async function renderPage(
   state: Awaited<ReturnType<typeof readState>>,
   url: string | undefined,
@@ -400,13 +478,8 @@ async function renderPage(
       ? "Fresh"
       : "Amazon";
   const historyPage = isOrderHistory(url);
-  const grocery = byId<HTMLButtonElement>("grocery");
   const allowed = Boolean(state.approvals.amazon?.wholeFoods);
-  grocery.hidden = !active || (!groceryPage && !historyPage && !allowed);
-  grocery.textContent = allowed
-    ? "Turn off Whole Foods"
-    : "Allow Whole Foods receipts";
-  grocery.classList.toggle("secondary", allowed || !groceryPage);
+  showGroceryControl(active, groceryPage, historyPage, allowed);
   const recent = latestCaptures(captures);
   const latest = recent.get(id);
   capture.hidden =
@@ -420,6 +493,12 @@ async function renderPage(
     return;
   }
 
+  const page = url && evidencePage(url);
+  if (active && page && tabId !== undefined) {
+    renderRecent(connection.origin, recent, new Set());
+    await renderSupportingPage(page, tabId, state, version);
+    return;
+  }
   if (active && historyPage && url && tabId !== undefined) {
     byId("current-heading").textContent = "Orders on this page";
     result.classList.remove("problem");
@@ -494,11 +573,8 @@ async function renderPage(
 
 byId("grocery").addEventListener("click", () => void toggleGrocery());
 async function toggleGrocery() {
-  const { approvals } = await readState();
-  if (!approvals.amazon) return;
-  await writeApprovals({
-    ...approvals,
-    amazon: { ...approvals.amazon, wholeFoods: !approvals.amazon.wholeFoods },
+  await updateApprovals(({ amazon }) => {
+    if (amazon) amazon.wholeFoods = !amazon.wholeFoods;
   });
 }
 
@@ -540,11 +616,10 @@ async function retailerRow(
     // member's gesture and shows its prompt for exactly this retailer's host.
     const request = enabled ? null : chrome.permissions.request({ origins });
     void (async () => {
-      const { approvals } = await readState();
       if (enabled) {
-        const next = { ...approvals };
-        delete next[retailer.key];
-        await writeApprovals(next);
+        await updateApprovals((approvals) => {
+          delete approvals[retailer.key];
+        }, state.connection);
         // Ask Chrome to withdraw the host access too; approval alone already
         // stops capture if Chrome keeps it.
         await chrome.permissions.remove({ origins }).catch(() => false);
@@ -556,10 +631,11 @@ async function retailerRow(
             : "Amazon access is off. Allow access in Chrome to start capture.",
         );
         if (allowed)
-          await writeApprovals({
-            ...approvals,
-            [retailer.key]: { approvedAt: new Date().toISOString() },
-          });
+          await updateApprovals((approvals) => {
+            approvals[retailer.key] ??= {
+              approvedAt: new Date().toISOString(),
+            };
+          }, state.connection);
       }
       await render();
     })();
@@ -600,6 +676,10 @@ disconnect.addEventListener("click", () => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "session" && evidenceKey && changes[evidenceKey]) {
+    const message = changes[evidenceKey]?.newValue;
+    if (typeof message === "string") result.textContent = message;
+  }
   if (area === "session" && history && Object.hasOwn(changes, history.key)) {
     history.progress =
       (changes[history.key]?.newValue as HistoryProgress | undefined) ?? null;

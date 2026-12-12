@@ -1,3 +1,4 @@
+import type { EvidenceAccess } from "./page-evidence.ts";
 import type { RetailerKey } from "./retailers.ts";
 
 /** The member connection is kept in `chrome.storage.local`. */
@@ -17,18 +18,24 @@ export type CaptureRecord = {
   fingerprint: string;
   outcome: "ingested" | "replayed" | "skipped_unchanged" | "refused" | "failed";
   detail: string;
+  products?: string[];
   previews?: { title: string; imageUrl?: string }[];
   total?: number | null;
   kind?: string;
   productCount?: number;
 };
 
+export type KnownOrder = Pick<CaptureRecord, "kind" | "products" | "orderId">;
 export type ExtensionState = {
   connection: Connection | null;
   approvals: Partial<
-    Record<RetailerKey, { approvedAt: string; wholeFoods?: boolean }>
+    Record<
+      RetailerKey,
+      { approvedAt: string; wholeFoods?: boolean; evidence?: EvidenceAccess }
+    >
   >;
   captures: CaptureRecord[];
+  summaries: KnownOrder[];
 };
 
 const MAX_CAPTURES = 50;
@@ -38,46 +45,94 @@ export async function readState(): Promise<ExtensionState> {
     "connection",
     "approvals",
     "captures",
+    "summaries",
   ]);
   return {
     connection: (stored["connection"] as Connection | undefined) ?? null,
     approvals:
       (stored["approvals"] as ExtensionState["approvals"] | undefined) ?? {},
+    summaries: (stored["summaries"] as KnownOrder[] | undefined) ?? [],
     captures: (stored["captures"] as CaptureRecord[] | undefined) ?? [],
   };
 }
 
 export async function writeConnection(connection: Connection | null) {
-  const current = await readState();
-  if (current.connection?.token !== connection?.token) {
-    await chrome.storage.local.remove([
-      "captures",
-      "approvals",
-      "connection",
-      "captureAttempts",
-    ]);
-  }
-  if (connection) await chrome.storage.local.set({ connection });
-}
-
-export async function writeApprovals(approvals: ExtensionState["approvals"]) {
-  await chrome.storage.local.set({ approvals });
-}
-
-// Capture jobs in different tabs share the same local lists.
-let localWrites = Promise.resolve();
-function writeInOrder<T>(write: () => Promise<T>) {
-  const next = localWrites.then(write);
-  localWrites = next.then(
-    () => {},
-    () => {},
-  );
-  return next;
-}
-
-export function appendCapture(record: CaptureRecord) {
   return writeInOrder(async () => {
-    const { captures } = await readState();
+    const current = await readState();
+    if (connection?.refusedAt && current.connection?.token !== connection.token)
+      return;
+    if (
+      current.connection?.token !== connection?.token ||
+      current.connection?.origin !== connection?.origin
+    ) {
+      await chrome.storage.local.remove([
+        "captures",
+        "summaries",
+        "approvals",
+        "connection",
+        "captureAttempts",
+      ]);
+    }
+    if (connection) await chrome.storage.local.set({ connection });
+  });
+}
+
+export function updateApprovals(
+  edit: (approvals: ExtensionState["approvals"]) => void | Promise<void>,
+  expected?: Connection | null,
+) {
+  return writeInOrder(async () => {
+    const { connection, approvals } = await readState();
+    if (
+      expected !== undefined &&
+      (expected?.token !== connection?.token ||
+        expected?.origin !== connection?.origin)
+    )
+      return;
+    await edit(approvals);
+    await chrome.storage.local.set({ approvals });
+  });
+}
+
+// The popup can change accounts while the worker finishes a receipt.
+function writeInOrder<T>(write: () => Promise<T>) {
+  return navigator.locks.request("capture-state", write);
+}
+
+// Cards can identify a product even when Cubby has the full receipt from a
+// different device. Keep only identifiers, never the URLs or preview text.
+export function rememberSummaries(
+  connection: Connection,
+  rows: KnownOrder[],
+  held: Set<string>,
+) {
+  return writeInOrder(async () => {
+    const state = await readState();
+    if (
+      state.connection?.token !== connection.token ||
+      state.connection.refusedAt
+    )
+      return;
+    const ids = new Set(rows.map((r) => r.orderId));
+    const summaries = rows
+      .filter((r) => !held.has(r.orderId))
+      .map(({ orderId, kind, products }) => ({ orderId, kind, products }));
+    await chrome.storage.local.set({
+      summaries: [
+        ...summaries,
+        ...state.summaries.filter((r) => !ids.has(r.orderId)),
+      ].slice(0, MAX_CAPTURES),
+    });
+  });
+}
+export function appendCapture(source: Connection, record: CaptureRecord) {
+  return writeInOrder(async () => {
+    const { captures, connection } = await readState();
+    if (
+      connection?.token !== source.token ||
+      connection.origin !== source.origin
+    )
+      return;
     await chrome.storage.local.set({
       captures: [record, ...captures].slice(0, MAX_CAPTURES),
     });

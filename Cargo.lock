@@ -398,6 +398,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cubby-receipt"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "derive_more"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

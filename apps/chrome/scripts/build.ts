@@ -1,8 +1,8 @@
 /**
- * Builds the unpacked extension into `dist/` with no bundler and no installed
- * dependency (Node 24+ only).
+ * Build the unpacked extension with Node 24+ and the shared receipt WASM.
  */
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
@@ -15,7 +15,9 @@ const dist = join(root, "dist");
 const toJs = async (file: string) =>
   stripTypeScriptTypes(await readFile(file, "utf8"), {
     mode: "strip",
-  }).replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2");
+  })
+    .replaceAll("@cubby/schemas/retailer-registry", "./retailer-registry.js")
+    .replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2");
 
 function gitBuildLabel() {
   const git = (...args: string[]) =>
@@ -40,6 +42,10 @@ const buildLabel = `v${version} · ${gitBuildLabel()}`;
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
+await writeFile(
+  join(dist, "retailer-registry.js"),
+  await toJs(join(repo, "packages/schemas/src/retailer-registry.ts")),
+);
 for (const name of await readdir(src)) {
   const from = join(src, name);
   if (name.endsWith(".d.ts")) continue;
@@ -56,6 +62,22 @@ for (const name of await readdir(src)) {
   else await cp(from, join(dist, name));
 }
 await cp(manifestPath, join(dist, "manifest.json"));
+// The receipt engine (`src/receipt-engine.ts`) loads `cubby-receipt`, the Rust
+// module the server also runs. wasm-pack writes it to `packages/wasm/receipt`.
+const receipt = join(repo, "packages/wasm/receipt");
+const receiptFiles = ["cubby_receipt_bg.js", "cubby_receipt_bg.wasm"];
+const receiptBuilt = () =>
+  receiptFiles.every((name) => existsSync(join(receipt, name)));
+// Restores or builds it; a no-op inside an Nx task, whose graph owns `wasm`.
+execFileSync(process.execPath, [join(repo, "scripts/ensure.ts"), "wasm"], {
+  stdio: "inherit",
+});
+if (!receiptBuilt())
+  throw new Error(
+    `Receipt engine not built: run \`pnpm wasm\` to create ${receipt}`,
+  );
+for (const name of receiptFiles)
+  await cp(join(receipt, name), join(dist, name));
 await cp(
   join(repo, "packages/design-tokens/brand.css"),
   join(dist, "brand.css"),
