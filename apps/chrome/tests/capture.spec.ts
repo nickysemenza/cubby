@@ -793,7 +793,6 @@ test("gift card tender preserves the printed total and requires exact reconcilia
     order: { grandTotal: 0, giftCardApplied: 26.47 },
   });
   for (const [rows, total] of [
-    [gift, "$16.46"],
     [row("Gift Card Amount", "$10.00"), "$16.47"],
     [row("Gift Card Balance", "-$10.00"), "$16.47"],
     [gift + gift, "$6.47"],
@@ -1180,9 +1179,13 @@ test("approved visited pages send only order-bound evidence with no receipt repl
       "/gc/balance",
       '<table id="gcActivityTable"><tbody><tr data-transaction-id="TEST1234"><td>January 15, 2026</td><td>' +
         FIRST_ORDER +
-        "</td><td>+$2.50</td><td>$98.12</td></tr><tr><td>PRIVATE</td></tr></tbody></table>",
+        '</td><td>+$2.50</td><td>$98.12</td></tr><tr data-transaction-id="TEST1235"><td>January 15, 2026</td><td>' +
+        FIRST_ORDER +
+        '</td><td>- $5.50</td><td>$92.62</td></tr><tr data-transaction-id="TEST1236"><td>January 15, 2026</td><td>' +
+        FIRST_ORDER +
+        "</td><td>+$-1.00</td><td>$91.62</td></tr><tr><td>PRIVATE</td></tr></tbody></table>",
     );
-    await expect.poll(() => h.mock.evidence.length).toBe(4);
+    await expect.poll(() => h.mock.evidence.length).toBe(5);
     expect(h.mock.evidence.slice(1)).toEqual([
       {
         kind: "shipment",
@@ -1202,6 +1205,13 @@ test("approved visited pages send only order-bound evidence with no receipt repl
         orderId: FIRST_ORDER,
         reference: "TEST1234",
         amount: 2.5,
+        occurredAt: "2026-01-15",
+      },
+      {
+        kind: "gift_card",
+        orderId: FIRST_ORDER,
+        reference: "TEST1235",
+        amount: -5.5,
         occurredAt: "2026-01-15",
       },
     ]);

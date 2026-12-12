@@ -1,7 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   isRetailerOrderPage,
-  retailerIntakeSubmission,
   vendorMatchesRetailer,
   type RetailerIntakeOrder,
 } from "@cubby/schemas/retailer-intake";
@@ -16,6 +15,7 @@ import {
 import {
   captureInputFromIntake,
   previewInputFromIntake,
+  verifiedReceiptSubmission,
 } from "./intake-to-capture";
 
 const target = {
@@ -51,7 +51,7 @@ const syntheticOrder = {
 };
 
 const submission = (order: Record<string, unknown> = syntheticOrder) =>
-  retailerIntakeSubmission.safeParse({
+  verifiedReceiptSubmission.safeParse({
     version: 1,
     client: "chrome_extension",
     order,
@@ -127,7 +127,7 @@ describe("retailer intake contract", () => {
       submission({ ...syntheticOrder, html: "<html></html>" }).success,
     ).toBe(false);
     expect(
-      retailerIntakeSubmission.safeParse({
+      verifiedReceiptSubmission.safeParse({
         version: 1,
         client: "chrome_extension",
         order: syntheticOrder,

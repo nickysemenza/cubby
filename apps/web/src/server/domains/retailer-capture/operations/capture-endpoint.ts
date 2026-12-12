@@ -2,7 +2,6 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { UserId } from "@cubby/schemas/identifiers";
 import {
   createRetailerCaptureGrantInput,
-  retailerIntakeSubmission,
   historySubmission,
   pageEvidenceSubmission,
   type PageEvidence,
@@ -26,7 +25,7 @@ import {
   mintCaptureToken,
   presentedCaptureToken,
 } from "../policy/capture-token";
-import { validateReceipt } from "../policy/receipt-engine";
+import { verifiedReceiptSubmission } from "../policy/intake-to-capture";
 import type {
   CaptureBinding,
   CaptureMember,
@@ -288,7 +287,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
               headers,
             )
           : refuse("invalid_payload", "Body is not JSON.", headers);
-      const parsed = retailerIntakeSubmission.safeParse(body.value);
+      const parsed = verifiedReceiptSubmission.safeParse(body.value);
       if (!parsed.success)
         return json(
           {
@@ -303,13 +302,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           headers,
         );
       const submission = parsed.data;
-      if (!validateReceipt(submission.order))
-        return refuse(
-          "invalid_payload",
-          "Receipt amounts or product identifiers could not be verified.",
-          headers,
-        );
-
       const grant = await grantFor(request, headers);
       if (!grant.ok) return grant.refusal;
       const { lookup } = grant;

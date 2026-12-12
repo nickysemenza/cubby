@@ -14,9 +14,15 @@ export async function normalizeFacts(
   for (const row of rows) {
     if (row.kind === "gift_card" || row.kind === "return") {
       const { printed, ...fact } = row;
-      const minor = printed
-        ? await parseUsd(printed.replace(/^([+-])\s+(?=\$)/u, "$1"))
-        : NaN;
+      // Activity prints an explicit direction. Keep the parser strict for
+      // receipts and reject conflicting signs such as +$-1.00.
+      const token =
+        fact.kind === "gift_card"
+          ? printed?.replace(/^([+-])\s*(?=\$[0-9])/u, (_, sign: string) =>
+              sign === "+" ? "" : "-",
+            )
+          : printed;
+      const minor = token ? await parseUsd(token) : NaN;
       const valid =
         Number.isSafeInteger(minor) && Math.abs(minor) <= 100_000_000;
       if (fact.kind === "return") {
