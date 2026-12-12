@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
+import { alg, Graph } from "@dagrejs/graphlib";
 import { parseSync } from "oxc-parser";
 import { test } from "vite-plus/test";
 import { z } from "zod";
@@ -227,13 +228,12 @@ test("parse_statement_csv.py emits batches matching recordSourceTransactionRecor
   }
 });
 
-function findStaticImportCycles(options: {
+function staticImportGraph(options: {
   rootDir: string;
   webSrc: string;
   includeFile?: (file: string) => boolean;
-  ignoreCycle?: (component: readonly string[]) => boolean;
-}): string[][] {
-  const { rootDir, webSrc, includeFile, ignoreCycle } = options;
+}) {
+  const { rootDir, webSrc, includeFile } = options;
   const files = globSync("**/*.{ts,tsx}", { cwd: rootDir })
     .map((rel) => join(rootDir, rel))
     .filter(
@@ -261,115 +261,55 @@ function findStaticImportCycles(options: {
     return null;
   };
 
-  const adj = new Map<string, string[]>();
+  const graph = new Graph();
   for (const file of files) {
-    const parsed = parseSync(file, readFileSync(file, "utf8"));
-    const targets: string[] = [];
-    for (const stmt of parsed.program.body) {
-      if (
-        stmt.type === "ImportDeclaration" &&
-        stmt.importKind !== "type" &&
-        stmt.source?.value
-      ) {
-        const hasValueSpecifier =
-          stmt.specifiers.length === 0 ||
-          stmt.specifiers.some(
-            (specifier) =>
-              !("importKind" in specifier) || specifier.importKind !== "type",
-          );
-        if (hasValueSpecifier) {
-          const target = resolveImport(file, String(stmt.source.value));
-          if (target) targets.push(target);
-        }
-      } else if (
-        (stmt.type === "ExportAllDeclaration" ||
-          stmt.type === "ExportNamedDeclaration") &&
-        stmt.exportKind !== "type" &&
-        stmt.source?.value
-      ) {
-        const target = resolveImport(file, String(stmt.source.value));
-        if (target) targets.push(target);
+    const { staticImports, staticExports } = parseSync(
+      file,
+      readFileSync(file, "utf8"),
+    ).module;
+    const add = (spec: string) => {
+      const target = resolveImport(file, spec);
+      if (target) graph.setEdge(file, target);
+    };
+    for (const { entries, moduleRequest } of staticImports) {
+      if (!entries.length || entries.some((entry) => !entry.isType))
+        add(moduleRequest.value);
+    }
+    for (const { entries } of staticExports) {
+      for (const entry of entries) {
+        if (entry.moduleRequest && !entry.isType)
+          add(entry.moduleRequest.value);
       }
     }
-    adj.set(file, targets);
   }
+  return graph;
+}
 
-  let index = 0;
-  const indices = new Map<string, number>();
-  const lowlink = new Map<string, number>();
-  const onStack = new Set<string>();
-  const stack: string[] = [];
-  const cycles: string[][] = [];
-
-  const visit = (node: string) => {
-    indices.set(node, index);
-    lowlink.set(node, index);
-    index++;
-    stack.push(node);
-    onStack.add(node);
-
-    for (const next of adj.get(node) ?? []) {
-      if (!indices.has(next)) {
-        visit(next);
-        lowlink.set(node, Math.min(lowlink.get(node)!, lowlink.get(next)!));
-      } else if (onStack.has(next)) {
-        lowlink.set(node, Math.min(lowlink.get(node)!, indices.get(next)!));
-      }
-    }
-
-    if (lowlink.get(node) === indices.get(node)) {
-      const component: string[] = [];
-      while (stack.length > 0) {
-        const member = stack.pop()!;
-        onStack.delete(member);
-        component.push(member);
-        if (member === node) break;
-      }
-      const isSelfCycle =
-        component.length === 1 && (adj.get(node) ?? []).includes(node);
-      if (
-        (component.length > 1 || isSelfCycle) &&
-        !(ignoreCycle && ignoreCycle(component))
-      ) {
-        cycles.push(
-          component
-            .map((member) =>
-              member.slice(rootDir.length + 1).replaceAll("\\", "/"),
-            )
-            .sort(),
-        );
-      }
-    }
-  };
-
-  for (const file of files) {
-    if (!indices.has(file)) visit(file);
-  }
-  return cycles;
+function importCycles(graph: Graph, rootDir: string) {
+  return alg
+    .findCycles(graph)
+    .map((component) =>
+      component
+        .map((file) => file.slice(rootDir.length + 1).replaceAll("\\", "/"))
+        .sort(),
+    );
 }
 
 function findServerStaticImportCycles(serverRoot: string, webSrc: string) {
   const generatedTablesRel = "generated/entity-table-definitions.gen.ts";
-  const normalizeServerRel = (file: string) =>
-    posix.normalize(file.slice(serverRoot.length + 1).replaceAll("\\", "/"));
-  const isDrizzleTableSchema = (file: string) => {
-    const rel = normalizeServerRel(file);
-    return (
-      rel.startsWith("db/tables/") ||
-      rel === generatedTablesRel ||
-      rel === "db/observability-schema.ts"
-    );
-  };
-  const nonSchemaCycles = findStaticImportCycles({
-    rootDir: serverRoot,
-    webSrc,
-    ignoreCycle: (component) => component.every(isDrizzleTableSchema),
-  });
-  const handWrittenCycles = findStaticImportCycles({
-    rootDir: serverRoot,
-    webSrc,
-    includeFile: (file) => normalizeServerRel(file) !== generatedTablesRel,
-  });
+  const graph = staticImportGraph({ rootDir: serverRoot, webSrc });
+  const nonSchemaCycles = importCycles(graph, serverRoot).filter(
+    (component) =>
+      !component.every(
+        (rel) =>
+          rel.startsWith("db/tables/") ||
+          rel === generatedTablesRel ||
+          rel === "db/observability-schema.ts",
+      ),
+  );
+  // The generated table can join multiple cycles into one component.
+  graph.removeNode(join(serverRoot, generatedTablesRel));
+  const handWrittenCycles = importCycles(graph, serverRoot);
   return { nonSchemaCycles, handWrittenCycles };
 }
 
@@ -425,7 +365,7 @@ test("two-pass cycle guard catches hand-written schema cycles hidden inside a ge
 test("apps/web/src non-server modules have no static import cycles", () => {
   const webSrc = join(repoRoot, "apps/web/src");
   const serverPrefix = `${join(webSrc, "server")}/`;
-  const cycles = findStaticImportCycles({
+  const graph = staticImportGraph({
     rootDir: webSrc,
     webSrc,
     includeFile: (file) =>
@@ -433,6 +373,7 @@ test("apps/web/src non-server modules have no static import cycles", () => {
         .replaceAll("\\", "/")
         .startsWith(serverPrefix.replaceAll("\\", "/")),
   });
+  const cycles = importCycles(graph, webSrc);
   assert.deepEqual(
     cycles,
     [],

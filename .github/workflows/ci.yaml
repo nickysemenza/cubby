@@ -581,8 +581,6 @@ jobs:
       - name: Restore or build web app
         run: pnpm exec nx run @cubby/web:build-cf --outputStyle=stream
       - uses: ./.github/actions/setup-playwright
-        with:
-          save-browser: "false"
       - name: Run Playwright purchase import tests
         run: pnpm exec nx run @cubby/web:e2e-purchase-import --outputStyle=stream
       # Outside Test report, so it keeps its own HTML report and traces.

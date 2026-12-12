@@ -13,8 +13,6 @@ inputs:
   ffi-profile: { default: release, description: build-rust.sh Cargo profile }
   node: { default: "true", description: Install Node and the workspace }
   wasm: { default: "false", description: setup-node-with-deps wasm mode }
-  spm-cache: { default: "true", description: Restore app package clones }
-  xcodegen: { default: "true", description: Install XcodeGen }
   sentry-cli: { default: "false", description: Install sentry-cli for archives }
   build-cache:
     { default: "false", description: Restore simulator compilation cache }
@@ -174,14 +172,13 @@ runs:
         done
         if ((${#triples[@]})); then rustup target add "${triples[@]}"; fi
 
-    # CI and journeys install Nx; archive jobs build before installing JS
-    # deps. Reuse the shared artifact cache whenever the workspace is available.
+    # Journeys install Nx. PR and archive jobs build without JS dependencies.
     - name: Build target-specific Apple FFI
       id: ffi-build
       if: steps.ffi-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        if node --input-type=module -e 'import.meta.resolve("nx/bin/nx.js")' >/dev/null 2>&1; then
+        if [[ -x node_modules/.bin/nx ]]; then
           node scripts/ensure.ts apple-ffi
         else
           node scripts/ensure.ts apple-ffi --build
@@ -215,87 +212,29 @@ runs:
         path: ${{ runner.temp }}/uniffi-bindgen
         key: ${{ steps.bindgen-key.outputs.key }}
 
-    # Cache xcodegen and sentry-cli binaries so jobs skip ~17s of Homebrew setup.
-    - name: Restore cached XcodeGen
-      if: inputs.xcodegen == 'true'
-      id: xcodegen-cache
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-      with:
-        path: ~/.cache/cubby-apple-tools/xcodegen
-        key: apple-tool-xcodegen-v1-${{ runner.os }}-${{ runner.arch }}
-
+    # Install the upstream bundles directly. XcodeGen needs its sibling share/ directory.
     - name: Install XcodeGen
-      if: inputs.xcodegen == 'true'
       shell: bash
-      env:
-        HOMEBREW_NO_AUTO_UPDATE: "1"
-        HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        CACHE_HIT: ${{ steps.xcodegen-cache.outputs.cache-hit }}
+      working-directory: ${{ runner.temp }}
       run: |
-        set -euo pipefail
-        tool_dir="$HOME/.cache/cubby-apple-tools/xcodegen"
-        if [[ "$CACHE_HIT" == "true" && -x "$tool_dir/bin/xcodegen" ]]; then
-          # xcodegen resolves ../share/xcodegen relative to argv[0]; keep it on
-          # PATH directly rather than symlinking into /opt/homebrew/bin.
-          echo "$tool_dir/bin" >> "$GITHUB_PATH"
-        else
-          brew install xcodegen
-          prefix="$(brew --prefix xcodegen)"
-          rm -rf "$tool_dir"
-          mkdir -p "$tool_dir"
-          cp -R "$prefix/bin" "$prefix/share" "$tool_dir/"
-        fi
+        curl -fsSL --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+        echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+        unzip -q xcodegen.zip
+        echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
-    - name: Save cached XcodeGen
-      if: success() && inputs.xcodegen == 'true' && steps.xcodegen-cache.outputs.cache-hit != 'true'
-      continue-on-error: true
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-      with:
-        path: ~/.cache/cubby-apple-tools/xcodegen
-        key: ${{ steps.xcodegen-cache.outputs.cache-primary-key }}
-
-    - name: Restore cached sentry-cli
-      if: inputs.sentry-cli == 'true'
-      id: sentry-cli-cache
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-      with:
-        path: ~/.cache/cubby-apple-tools/sentry-cli
-        key: apple-tool-sentry-cli-v1-${{ runner.os }}-${{ runner.arch }}
-
-    - name: Install sentry-cli
+    - name: Install sentry-cli for the Xcode archive phase
       if: inputs.sentry-cli == 'true'
       shell: bash
-      env:
-        HOMEBREW_NO_AUTO_UPDATE: "1"
-        HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        CACHE_HIT: ${{ steps.sentry-cli-cache.outputs.cache-hit }}
+      working-directory: ${{ runner.temp }}
       run: |
-        set -euo pipefail
-        tool_dir="$HOME/.cache/cubby-apple-tools/sentry-cli"
-        if [[ "$CACHE_HIT" == "true" && -x "$tool_dir/sentry-cli" ]]; then
-          # Xcode archive phases check /opt/homebrew/bin directly.
-          ln -sf "$tool_dir/sentry-cli" /opt/homebrew/bin/sentry-cli
-          echo "$tool_dir" >> "$GITHUB_PATH"
-        else
-          brew install --cask sentry-cli
-          rm -rf "$tool_dir"
-          mkdir -p "$tool_dir"
-          cp -L /opt/homebrew/bin/sentry-cli "$tool_dir/sentry-cli"
-        fi
-
-    - name: Save cached sentry-cli
-      if: success() && inputs.sentry-cli == 'true' && steps.sentry-cli-cache.outputs.cache-hit != 'true'
-      continue-on-error: true
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-      with:
-        path: ~/.cache/cubby-apple-tools/sentry-cli
-        key: ${{ steps.sentry-cli-cache.outputs.cache-primary-key }}
+        curl -fsSL --retry 3 -o sentry-cli https://github.com/getsentry/sentry-cli/releases/download/3.8.4/sentry-cli-Darwin-arm64
+        echo "fb14923cff95ee5192459e56169b1278bcea575817702b549d3f9c34c25e09f4  sentry-cli" | shasum -a 256 -c -
+        install -m 755 sentry-cli /opt/homebrew/bin/sentry-cli
 
     # App package versions are pinned in apps/apple/Package.resolved and
     # apps/apple/Sentry/Package.swift; a warm cache avoids cloning GRDB/Nuke
     # and downloading Sentry.xcframework.
     - name: Restore cached SPM clones
-      if: inputs.spm-cache == 'true'
       id: spm-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:

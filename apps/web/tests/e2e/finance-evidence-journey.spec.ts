@@ -66,15 +66,15 @@ test("source evidence uses generic records while provider facts remain immutable
     page,
     `/source-transaction-records?q=${encodeURIComponent(description)}`,
   );
-  await expect(
-    page
-      .locator(`a[href="/source-transaction-records/${evidence.shortcode}"]`)
-      .first(),
-  ).toBeVisible();
-  await gotoAuthenticatedPage(
-    page,
-    `/source-transaction-records/${evidence.shortcode}`,
-  );
+  const evidencePath = `/source-transaction-records/${evidence.shortcode}`;
+  const evidenceLink = page.locator(`a[href="${evidencePath}"]`).first();
+  await expect(evidenceLink).toBeVisible();
+  await evidenceLink.click();
+  await page
+    .getByRole("dialog", { name: "Source transaction record peek" })
+    .getByRole("button", { name: /^Full dossier/ })
+    .click();
+  await expect(page).toHaveURL(evidencePath);
   await openWholeRecordEditor(page);
   const dialog = page.getByRole("dialog", {
     name: /Edit Source transaction record/i,
@@ -130,22 +130,19 @@ test("source evidence uses generic records while provider facts remain immutable
     page,
     `/transaction-imports?q=${encodeURIComponent(description)}`,
   );
+  const importPath = `/transaction-imports/${collection.shortcode}`;
+  const importLink = page.locator(`a[href="${importPath}"]`).first();
+  await expect(importLink).toBeVisible();
+  await importLink.click();
+  await page
+    .getByRole("dialog", { name: "Transaction import peek" })
+    .getByRole("button", { name: /^Full dossier/ })
+    .click();
+  await expect(page).toHaveURL(importPath);
   await expect(
-    page
-      .locator(`a[href="/transaction-imports/${collection.shortcode}"]`)
-      .first(),
+    page.getByRole("heading", { level: 1, name: description, exact: true }),
   ).toBeVisible();
-  await gotoAuthenticatedPage(
-    page,
-    `/transaction-imports/${collection.shortcode}`,
-  );
   await expect(
     page.getByRole("button", { name: /Edit Transaction import/i }),
   ).toHaveCount(0);
-  await expect(
-    page
-      .getByText(description, { exact: true })
-      .filter({ visible: true })
-      .first(),
-  ).toBeVisible();
 });
