@@ -145,6 +145,32 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
     }
     return node;
   };
+  const itemImage = (item: Element, asin: string | undefined) => {
+    // Amazon can put the thumbnail in a sibling column outside the price
+    // and title container. Only cross that boundary for the exact same ASIN.
+    const grid = item.closest(".a-fixed-left-grid");
+    const linkedPhoto =
+      asin && grid
+        ? Array.from(grid.querySelectorAll<HTMLAnchorElement>("a[href]"))
+            .find((anchor) => {
+              const url = URL.canParse(anchor.href)
+                ? new URL(anchor.href)
+                : null;
+              return (
+                url?.origin === page.origin &&
+                ["/dp/" + asin, "/gp/product/" + asin].includes(
+                  url.pathname.replace(/\/$/u, ""),
+                ) &&
+                anchor.querySelector("img")
+              );
+            })
+            ?.querySelector("img")
+        : null;
+    const image = linkedPhoto ?? item.querySelector("img");
+    return [image?.currentSrc, image?.src, image?.getAttribute("data-src")]
+      .map((value) => productImage(value ?? ""))
+      .find(Boolean);
+  };
   const titled = Array.from(
     root.querySelectorAll('[data-component="itemTitle"]'),
   ).map(itemContainer);
@@ -187,8 +213,7 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
     if (foreign(priceText))
       return { ok: false, reason: "unsupported_currency" };
     const unit = money(priceText);
-    const image = item.querySelector<HTMLImageElement>("img")?.src ?? "";
-    const imageUrl = productImage(image);
+    const imageUrl = itemImage(item, asin);
     const seller = clean(
       item.querySelector(
         '[data-component="orderedMerchant"] a, [data-component="orderedMerchant"] span:last-child',
