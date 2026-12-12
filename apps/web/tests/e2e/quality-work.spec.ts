@@ -53,7 +53,8 @@ test("Quality drills into published checks and returns to the same scorecard", a
   await expect(
     page
       .getByRole("table", { name: /product comparison/i })
-      .or(page.getByText("No matching records.")),
+      .locator("tbody tr")
+      .first(),
   ).toBeVisible();
   await page.getByRole("button", { name: "Back to scorecard" }).click();
   await expect(product).toBeVisible();
