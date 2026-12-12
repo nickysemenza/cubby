@@ -138,7 +138,7 @@ export function detailPage<TQuery extends DetailQueryFactory>({
       <>
         {render(data, shortcode)}
         <QueryRefreshStatus
-          retained
+          retained="page"
           error={detailQuery.isRefetchError ? detailQuery.error : undefined}
           onRetry={() => {
             void detailQuery.refetch();
