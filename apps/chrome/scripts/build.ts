@@ -3,6 +3,7 @@
  * dependency (Node 24+ only).
  */
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
@@ -62,6 +63,23 @@ for (const name of await readdir(src)) {
   else await cp(from, join(dist, name));
 }
 await cp(manifestPath, join(dist, "manifest.json"));
+// The receipt engine (`src/receipt-engine.ts`) loads `cubby-receipt`, the Rust
+// module the server also runs. wasm-pack writes it to `packages/wasm/receipt`.
+const receipt = join(repo, "packages/wasm/receipt");
+const receiptFiles = ["cubby_receipt_bg.js", "cubby_receipt_bg.wasm"];
+const receiptBuilt = () =>
+  receiptFiles.every((name) => existsSync(join(receipt, name)));
+// Restores or builds it; a no-op inside an Nx task, whose graph owns `wasm`.
+if (!receiptBuilt())
+  execFileSync(process.execPath, [join(repo, "scripts/ensure.ts"), "wasm"], {
+    stdio: "inherit",
+  });
+if (!receiptBuilt())
+  throw new Error(
+    `Receipt engine not built: run \`pnpm wasm\` to create ${receipt}`,
+  );
+for (const name of receiptFiles)
+  await cp(join(receipt, name), join(dist, name));
 await cp(
   join(repo, "packages/design-tokens/brand.css"),
   join(dist, "brand.css"),

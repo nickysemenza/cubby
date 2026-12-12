@@ -12,7 +12,7 @@ const HIGH_WATER_MIB_STEPS = [8, 16, 32, 48, 64] as const;
 const MIB = 1024 * 1024;
 const KIB = 1024;
 
-export type WasmModuleName = "recipebridge" | "media" | "html";
+export type WasmModuleName = "recipebridge" | "media" | "html" | "receipt";
 
 interface ModuleTelemetry {
   getMemoryBytes: () => number;

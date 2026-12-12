@@ -1,0 +1,605 @@
+{
+  "$comment": "Synthetic vectors for crates/cubby-receipt, checked natively by the crate's tests and through the compiled module in the Chrome extension's service worker (apps/chrome/tests/receipt-engine.spec.ts) and the Worker (retailer-capture/policy/receipt-engine.unit.test.ts). `usd`, `product_urls` and `image_urls` pair an input with its result, null when refused. A receipt is one of `orders` (`base`) after `set` assigns each JSON Pointer (`/-` appends) and `unset` removes each; `refusal` is the engine's verdict, null when accepted. `fixture` names the synthetic page in apps/chrome/tests/fixtures the payload is read from, after each `edits` pair replaces its first text with its second, and `fingerprint` pins the extension's capture fingerprint for an accepted reading. `beyondSchema` marks a refusal the intake schema alone would not make. Every value is invented.",
+  "usd": [
+    ["$0.00", 0],
+    ["$0.99", 99],
+    ["$9.99", 999],
+    ["$1234.56", 123456],
+    ["$1,234.56", 123456],
+    ["$12,345,678.90", 1234567890],
+    ["$007.00", 700],
+    ["-$5.99", -599],
+    ["$-5.99", -599],
+    ["-$0.00", 0],
+    ["  $26.47\n", 2647],
+    [" $4.50 ", 450],
+    ["$90,071,992,547,409.91", 9007199254740991],
+    ["", null],
+    ["$", null],
+    ["5.99", null],
+    ["$5", null],
+    ["$5.9", null],
+    ["$5.999", null],
+    ["$.99", null],
+    ["$1,23.45", null],
+    ["$12,34.56", null],
+    ["$1234,567.00", null],
+    ["$,123.00", null],
+    ["$1,234,56.00", null],
+    ["$5,99", null],
+    ["$1.2.34", null],
+    ["-$-5.99", null],
+    ["--$5.99", null],
+    ["+$5.99", null],
+    ["$+5.99", null],
+    ["($5.99)", null],
+    ["$ 5.99", null],
+    ["- $5.99", null],
+    ["$5.99 USD", null],
+    ["CAD $5.99", null],
+    ["US$5.99", null],
+    ["C$5.99", null],
+    ["€5.99", null],
+    ["−$5.99", null],
+    ["$５.99", null],
+    ["$1e3.00", null],
+    ["$5.99 $6.99", null],
+    ["$5.99/lb", null],
+    ["$90,071,992,547,409.92", null]
+  ],
+  "product_urls": [
+    [
+      "https://www.amazon.com/dp/B000000001",
+      "https://www.amazon.com/dp/B000000001"
+    ],
+    [
+      "https://www.amazon.com/dp/B000000001/",
+      "https://www.amazon.com/dp/B000000001"
+    ],
+    [
+      "https://www.amazon.com/dp/B000000001?ref=ppx_yo2ov_dt_b_fed_asin_title",
+      "https://www.amazon.com/dp/B000000001"
+    ],
+    [
+      "https://www.amazon.com/gp/product/B000000002#reviews",
+      "https://www.amazon.com/dp/B000000002"
+    ],
+    [
+      "https://www.amazon.com/Synthetic-Widget/dp/B000000001/ref=sr_1_1?k=widget",
+      "https://www.amazon.com/dp/B000000001"
+    ],
+    ["https://www.amazon.com/dp/B00000000", null],
+    ["https://www.amazon.com/dp/b000000001", null],
+    ["https://www.amazon.com/s?k=/dp/B000000001", null],
+    ["https://www.amazon.com.example/dp/B000000001", null],
+    ["https://www.amazon.com:443/dp/B000000001", null],
+    ["/dp/B000000001", null]
+  ],
+  "image_urls": [
+    [
+      "https://m.media-amazon.com/images/I/widget.jpg",
+      "https://m.media-amazon.com/images/I/widget.jpg"
+    ],
+    [
+      "https://m.media-amazon.com/images/I/widget.jpg?tracking=discard#private",
+      "https://m.media-amazon.com/images/I/widget.jpg"
+    ],
+    [
+      "https://m.media-amazon.com/images/W/example/images/I/sample._AC_SX300_.jpg",
+      "https://m.media-amazon.com/images/I/sample._AC_SX300_.jpg"
+    ],
+    [
+      "https://images-na.ssl-images-amazon.com/images/I/a+b%2Bc,1.jpg",
+      "https://images-na.ssl-images-amazon.com/images/I/a+b%2Bc,1.jpg"
+    ],
+    ["https://m.media-amazon.com/images/G/01/sprite.png", null],
+    ["https://m.media-amazon.com/images/I/../G/sprite.png", null],
+    ["https://user:secret@m.media-amazon.com/images/I/widget.jpg", null],
+    ["https://m.media-amazon.com.example/images/I/widget.jpg", null],
+    ["https://example.com/images/I/widget.jpg", null],
+    ["http://m.media-amazon.com/images/I/widget.jpg", null]
+  ],
+  "orders": {
+    "standard": {
+      "retailer": "amazon",
+      "orderId": "111-0000000-0000001",
+      "pageUrl": "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000001",
+      "orderedAt": "2026-01-15",
+      "currency": "USD",
+      "grandTotal": 26.47,
+      "lines": [
+        {
+          "title": "Synthetic Widget, 2-pack",
+          "quantity": 2,
+          "amount": 19.98,
+          "productUrl": "https://www.amazon.com/dp/B000000001",
+          "imageUrl": "https://m.media-amazon.com/images/I/widget.jpg",
+          "seller": "Example Seller"
+        },
+        {
+          "title": "Synthetic Cable, 1 m",
+          "quantity": 1,
+          "amount": 4.5,
+          "productUrl": "https://www.amazon.com/dp/B000000002",
+          "imageUrl": "https://m.media-amazon.com/images/I/cable.jpg"
+        }
+      ],
+      "charges": [
+        { "kind": "shipping", "label": "Shipping & Handling", "amount": 5.99 },
+        { "kind": "discount", "label": "Free Shipping", "amount": -5.99 },
+        {
+          "kind": "tax",
+          "label": "Estimated tax to be collected",
+          "amount": 1.99
+        }
+      ],
+      "extractorVersion": "test"
+    },
+    "fresh": {
+      "retailer": "amazon",
+      "orderId": "111-0000000-0000001",
+      "pageUrl": "https://www.amazon.com/uff/your-account/order-details?orderID=111-0000000-0000001",
+      "orderedAt": "2026-01-15",
+      "currency": "USD",
+      "grandTotal": 34.3,
+      "lines": [
+        {
+          "title": "Synthetic fruit",
+          "quantity": 2.5,
+          "unit": "lb",
+          "amount": 24.47,
+          "productUrl": "https://www.amazon.com/dp/B000000001",
+          "imageUrl": "https://m.media-amazon.com/images/I/fruit.jpg"
+        },
+        {
+          "title": "Synthetic oat drink",
+          "quantity": 2,
+          "amount": 6.99,
+          "productUrl": "https://www.amazon.com/dp/B000000002"
+        }
+      ],
+      "charges": [
+        { "kind": "fee", "label": "Bag Fee", "amount": 0.5 },
+        {
+          "kind": "tax",
+          "label": "Estimated tax to be collected",
+          "amount": 0.84
+        },
+        { "kind": "tip", "label": "Driver tip", "amount": 1.5 }
+      ],
+      "extractorVersion": "test"
+    },
+    "wholeFoods": {
+      "retailer": "amazon",
+      "orderId": "111-0000000-0000001",
+      "pageUrl": "https://www.amazon.com/fopo/order-details?orderID=111-0000000-0000001",
+      "orderedAt": "2026-01-15",
+      "currency": "USD",
+      "grandTotal": 7.02,
+      "lines": [
+        {
+          "title": "Synthetic beans",
+          "quantity": 1,
+          "amount": 4,
+          "productUrl": "https://www.amazon.com/dp/B000000001"
+        },
+        {
+          "title": "Synthetic produce",
+          "quantity": 0.5,
+          "unit": "lb",
+          "amount": 2.5,
+          "productUrl": "https://www.amazon.com/dp/B000000002",
+          "imageUrl": "https://m.media-amazon.com/images/I/produce.jpg"
+        }
+      ],
+      "charges": [{ "kind": "tax", "label": "Tax", "amount": 0.52 }],
+      "extractorVersion": "test"
+    }
+  },
+  "receipts": [
+    {
+      "name": "a marketplace order, as read from its page",
+      "refusal": null,
+      "base": "standard",
+      "fixture": "amazon-order-details.html",
+      "fingerprint": "5ab11535a8ca4ea3c8c5ad76c9dc5a943a5786b8805aeb5557317c66c47a5e76"
+    },
+    {
+      "name": "a marketplace order with an unknown total and line amount",
+      "refusal": null,
+      "base": "standard",
+      "set": { "/grandTotal": null, "/lines/1/amount": null }
+    },
+    {
+      "name": "a marketplace order without tender need not balance",
+      "refusal": null,
+      "base": "standard",
+      "set": { "/grandTotal": 99.99 }
+    },
+    {
+      "name": "an order the server has parsed: no card, charges defaulted",
+      "refusal": null,
+      "base": "standard",
+      "set": { "/cardLastFour": null, "/charges": [] }
+    },
+    {
+      "name": "an order with no charges key",
+      "refusal": null,
+      "base": "standard",
+      "unset": ["/charges"]
+    },
+    {
+      "name": "a gift card covering part of the order",
+      "refusal": null,
+      "base": "standard",
+      "set": { "/grandTotal": 16.47, "/giftCardApplied": 10 },
+      "fixture": "amazon-order-details.html",
+      "edits": [
+        [
+          "<span>Grand Total:</span><span>$26.47</span>",
+          "<span>Grand Total:</span><span>$16.47</span>"
+        ],
+        [
+          "<div data-component=\"chargeSummary\">",
+          "<div data-component=\"chargeSummary\"><div class=\"od-line-item-row\"><span>Gift Card Amount:</span><span>-$10.00</span></div>"
+        ]
+      ],
+      "fingerprint": "7904877cc559581de291d9dbe9b4d0dcbf60b3f7c8cf9ad127003fd154ce046c"
+    },
+    {
+      "name": "a gift card covering the whole order leaves a zero total",
+      "refusal": null,
+      "base": "standard",
+      "set": { "/grandTotal": 0, "/giftCardApplied": 26.47 },
+      "fixture": "amazon-order-details.html",
+      "edits": [
+        [
+          "<span>Grand Total:</span><span>$26.47</span>",
+          "<span>Grand Total:</span><span>$0.00</span>"
+        ],
+        [
+          "<div data-component=\"chargeSummary\">",
+          "<div data-component=\"chargeSummary\"><div class=\"od-line-item-row\"><span>Gift Card Amount:</span><span>-$26.47</span></div>"
+        ]
+      ],
+      "fingerprint": "97e299ba211d5d1d28973cfd9ad91ae8fa83b9f5b40d21125fac599ed78e5b60"
+    },
+    {
+      "name": "gift card tender a cent short of the goods",
+      "refusal": "unsupported_payment",
+      "base": "standard",
+      "set": { "/grandTotal": 16.46, "/giftCardApplied": 10 },
+      "fixture": "amazon-order-details.html",
+      "edits": [
+        [
+          "<span>Grand Total:</span><span>$26.47</span>",
+          "<span>Grand Total:</span><span>$16.46</span>"
+        ],
+        [
+          "<div data-component=\"chargeSummary\">",
+          "<div data-component=\"chargeSummary\"><div class=\"od-line-item-row\"><span>Gift Card Amount:</span><span>-$10.00</span></div>"
+        ]
+      ]
+    },
+    {
+      "name": "gift card tender with an unknown line amount",
+      "refusal": "unsupported_payment",
+      "base": "standard",
+      "set": {
+        "/grandTotal": 16.47,
+        "/giftCardApplied": 10,
+        "/lines/1/amount": null
+      }
+    },
+    {
+      "name": "gift card tender without an order date",
+      "refusal": "unsupported_payment",
+      "base": "standard",
+      "set": {
+        "/grandTotal": 16.47,
+        "/giftCardApplied": 10,
+        "/orderedAt": null
+      }
+    },
+    {
+      "name": "gift card tender in another currency",
+      "refusal": "unsupported_currency",
+      "base": "standard",
+      "set": {
+        "/grandTotal": 16.47,
+        "/giftCardApplied": 10,
+        "/currency": "CAD"
+      }
+    },
+    {
+      "name": "gift card tender beside a charge that names a payment",
+      "refusal": "unsupported_payment",
+      "base": "standard",
+      "set": {
+        "/grandTotal": 17.47,
+        "/giftCardApplied": 10,
+        "/charges/-": {
+          "kind": "fee",
+          "label": "Late payment fee",
+          "amount": 1
+        }
+      },
+      "beyondSchema": true
+    },
+    {
+      "name": "a discount charged as a positive amount beside gift card tender",
+      "refusal": "unsupported_payment",
+      "base": "standard",
+      "set": {
+        "/grandTotal": 28.45,
+        "/giftCardApplied": 10,
+        "/charges/1/amount": 5.99
+      }
+    },
+    {
+      "name": "tender submitted as an order charge",
+      "refusal": "unsupported_payment",
+      "base": "standard",
+      "set": {
+        "/grandTotal": 16.47,
+        "/charges/-": {
+          "kind": "discount",
+          "label": "Gift Card Balance",
+          "amount": -10
+        }
+      }
+    },
+    {
+      "name": "a gift card refund credited after the order",
+      "refusal": null,
+      "base": "standard",
+      "set": {
+        "/giftCardRefunds": [
+          {
+            "reference": "SYN-REF-1",
+            "amount": 5,
+            "creditedAt": "2026-01-21"
+          }
+        ]
+      },
+      "fixture": "amazon-order-details.html",
+      "edits": [
+        [
+          "</body>",
+          "<div data-component=\"refundDetails\">Refund issued to your Amazon Gift Card balance $5.00 January 21, 2026 Refund ID: SYN-REF-1</div></body>"
+        ]
+      ],
+      "fingerprint": "6ef16d731f8d972511e6d6492129bf1d0b06076e3b1b172c66443de15fef5a51"
+    },
+    {
+      "name": "a refund credited before the order was placed",
+      "refusal": "unsupported_payment",
+      "base": "standard",
+      "set": {
+        "/giftCardRefunds": [
+          {
+            "reference": "SYN-REF-1",
+            "amount": 5,
+            "creditedAt": "2026-01-14"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refunds larger than the order",
+      "refusal": "unsupported_payment",
+      "base": "standard",
+      "set": {
+        "/giftCardRefunds": [
+          {
+            "reference": "SYN-REF-1",
+            "amount": 26.48,
+            "creditedAt": "2026-01-21"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one refund reference reported twice",
+      "refusal": "unsupported_payment",
+      "base": "standard",
+      "set": {
+        "/giftCardRefunds": [
+          {
+            "reference": "SYN-REF-1",
+            "amount": 5,
+            "creditedAt": "2026-01-21"
+          },
+          {
+            "reference": "SYN-REF-1",
+            "amount": 1,
+            "creditedAt": "2026-01-21"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a refund on a day that does not exist",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": {
+        "/giftCardRefunds": [
+          {
+            "reference": "SYN-REF-1",
+            "amount": 5,
+            "creditedAt": "2026-02-30"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a weight on a marketplace order",
+      "refusal": "incomplete_receipt",
+      "base": "standard",
+      "set": { "/lines/0/unit": "lb" }
+    },
+    {
+      "name": "a fractional quantity with no unit",
+      "refusal": "incomplete_receipt",
+      "base": "standard",
+      "set": { "/lines/0/quantity": 1.5 }
+    },
+    {
+      "name": "a Fresh delivery, as read from its page",
+      "refusal": null,
+      "base": "fresh",
+      "fixture": "fresh-receipt.html",
+      "fingerprint": "d16f0186de42fcf31d6739aa6b515e864066b9912f137a7c90bfedb353372c9a"
+    },
+    {
+      "name": "a Fresh delivery a cent over its lines and charges",
+      "refusal": "incomplete_receipt",
+      "base": "fresh",
+      "set": { "/grandTotal": 34.31 },
+      "fixture": "fresh-receipt.html",
+      "edits": [["Grand Total: $34.30", "Grand Total: $34.31"]]
+    },
+    {
+      "name": "a Fresh delivery with a discount charge",
+      "refusal": "incomplete_receipt",
+      "base": "fresh",
+      "set": {
+        "/grandTotal": 33.3,
+        "/charges/-": { "kind": "discount", "label": "Promotion", "amount": -1 }
+      }
+    },
+    {
+      "name": "a Fresh delivery with no total",
+      "refusal": "incomplete_receipt",
+      "base": "fresh",
+      "set": { "/grandTotal": null }
+    },
+    {
+      "name": "a Fresh delivery paid in part by gift card",
+      "refusal": "unsupported_payment",
+      "base": "fresh",
+      "set": { "/grandTotal": 24.3, "/giftCardApplied": 10 }
+    },
+    {
+      "name": "a Fresh delivery in another currency",
+      "refusal": "unsupported_currency",
+      "base": "fresh",
+      "set": { "/currency": "CAD" }
+    },
+    {
+      "name": "a Whole Foods receipt, as read from its page",
+      "refusal": null,
+      "base": "wholeFoods",
+      "fixture": "whole-foods-receipt.html",
+      "fingerprint": "84831532b048035fa0eae0440d956eb8f6df9f9e06b321b4b2da08ed80c49de1"
+    },
+    {
+      "name": "a Whole Foods receipt whose lines and tax miss the total",
+      "refusal": "incomplete_receipt",
+      "base": "wholeFoods",
+      "set": { "/grandTotal": 6.5 },
+      "fixture": "whole-foods-receipt.html",
+      "edits": [["Total $7.02", "Total $6.50"]]
+    },
+    {
+      "name": "a Whole Foods receipt with a delivery charge",
+      "refusal": "incomplete_receipt",
+      "base": "wholeFoods",
+      "set": {
+        "/grandTotal": 8.02,
+        "/charges/-": { "kind": "shipping", "label": "Delivery", "amount": 1 }
+      }
+    },
+    {
+      "name": "a Whole Foods receipt with an unknown line amount",
+      "refusal": "incomplete_receipt",
+      "base": "wholeFoods",
+      "set": { "/lines/0/amount": null }
+    },
+    {
+      "name": "a field no page function returns",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": { "/html": "<body>" }
+    },
+    {
+      "name": "a line field no page function returns",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": { "/lines/0/asin": "B000000001" }
+    },
+    {
+      "name": "a line with no amount key",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "unset": ["/lines/0/amount"]
+    },
+    {
+      "name": "an amount that is not whole cents",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": { "/lines/0/amount": 19.985 }
+    },
+    {
+      "name": "a product address carrying tracking",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": {
+        "/lines/0/productUrl": "https://www.amazon.com/dp/B000000001?ref=ppx"
+      }
+    },
+    {
+      "name": "a product address a browser would rewrite",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": {
+        "/lines/0/productUrl": "https://www.amazon.com:443/dp/B000000001"
+      },
+      "beyondSchema": true
+    },
+    {
+      "name": "an image address carrying a signed query",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": {
+        "/lines/0/imageUrl": "https://m.media-amazon.com/images/I/widget.jpg?tracking=discard"
+      }
+    },
+    {
+      "name": "an image address still behind the regional proxy path",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": {
+        "/lines/0/imageUrl": "https://m.media-amazon.com/images/W/example/images/I/widget.jpg"
+      }
+    },
+    {
+      "name": "an image from another host",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": { "/lines/0/imageUrl": "https://example.com/images/I/widget.jpg" }
+    },
+    {
+      "name": "a page address carrying tracking",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": {
+        "/pageUrl": "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000001&ref=ppx_yo_dt_b_order_details_o00"
+      }
+    },
+    {
+      "name": "a page address for another order",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": { "/orderId": "111-0000000-0000002" }
+    },
+    {
+      "name": "an order history page",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": {
+        "/pageUrl": "https://www.amazon.com/gp/css/order-history?orderID=111-0000000-0000001"
+      }
+    }
+  ]
+}
