@@ -18,7 +18,6 @@
     ],
     "formattable": [
       "{workspaceRoot}/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,json,jsonc,json5,css,scss,less,graphql,gql,md,mdx,markdown,yaml,yml,toml}",
-      "{workspaceRoot}/vite.config.ts",
       "{workspaceRoot}/.editorconfig",
       // The same Apple files vite.config.ts fmt.ignorePatterns ignores (its host tooling is checked).
       "!{workspaceRoot}/apps/apple/*.{json,ts,tsx,js,jsx}",

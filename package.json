@@ -47,7 +47,7 @@
     "apple": "node apps/apple/tooling/apple.ts",
     "wasm": "node scripts/ensure.ts wasm --build",
     "deploy:prod": "pnpm --filter @cubby/web run deploy:prod",
-    "prepare": "[ ! -e .git ] || vp config --no-agent",
+    "prepare": "[ ! -e .git ] || { [ \"${HUSKY:-}\" != 0 ] && [ \"${VP_GIT_HOOKS:-}\" != 0 ] && [ \"$(git config --local --get core.hooksPath 2>/dev/null)\" = .husky ] && [ ! -d .husky ] && git config --local --unset core.hooksPath; vp config --no-agent; }",
     "test:services:down": "node apps/web/tooling/dev-services/test-services.ts --down",
     "do-sql": "pnpm --dir apps/web exec vpx tooling/workerd/do-sql.ts",
     "db:generate": "pnpm --filter @cubby/web db:generate",

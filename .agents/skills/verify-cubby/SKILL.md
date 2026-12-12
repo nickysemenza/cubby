@@ -31,7 +31,7 @@ Production runs at `https://cubby.nickysemenza.com`. Nothing launches locally. T
 
 ### macOS
 
-- Isolated native E2E: run `pnpm --dir apps/web exec tsx tooling/native/mac-import-e2e.ts`. It builds and drives a dedicated macOS fixture app without touching `/Applications/Cubby Dev.app`.
+- Isolated native E2E: run `pnpm --dir apps/web exec vpx tooling/native/mac-import-e2e.ts`. It builds and drives a dedicated macOS fixture app without touching `/Applications/Cubby Dev.app`.
 - Manual or live app install: run `pnpm apple mac` to build, team-sign, install `/Applications/Cubby Dev.app`, and relaunch it.
 - Headless Swift client: run `pnpm test:e2e:local headless` or `pnpm apple cli <args>`.
 
