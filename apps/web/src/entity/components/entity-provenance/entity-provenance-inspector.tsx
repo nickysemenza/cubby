@@ -1,210 +1,358 @@
+import type { DataQuality } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
 import type {
   EntityProvenanceGraphInput,
   EntityProvenanceGraphOutput,
-  ProvenanceLayerKey,
-  ProvenanceLayerTier,
+  FieldExplanationOutput,
 } from "@cubby/schemas/field-explanation";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
 
+import {
+  PASSED_SEGMENT,
+  segmentsFromBreakdown,
+  segmentsFromQuality,
+  type ExplainedCheck,
+} from "~/entity/display/quality-segments";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import { toggleInSet } from "~/lib/toggle-in-set";
+import type { PrecedenceLayer } from "~/ui/machinery/precedence-layers";
+import {
+  formatPoints,
+  SegmentedScoreBar,
+} from "~/ui/machinery/score-contribution";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 
-import { ConcentricInfluenceRings } from "./concentric-influence-rings";
-import { LayerPeelXRay } from "./layer-peel-xray";
+import {
+  ByLayerLens,
+  BySourceLens,
+  OverviewLens,
+  type CompositionModel,
+} from "./composition-lenses";
+import { isProvenanceSupportedEntity } from "./provenance-helpers";
+
+type ExplainInput = Parameters<
+  typeof fieldExplanation.explain.queryOptions
+>[0];
+
+export type CompositionLens = "overview" | "layers" | "sources";
 
 export interface EntityProvenanceInspectorProps {
   entity: Entity;
   id: string;
-  /** Default false so entity detail pages never eagerly fetch the provenance graph. */
-  defaultOpen?: boolean;
-  /** Optional test seam overriding the generated query fetcher. */
+  /** The record's own `dataQuality`, drawn at once without any fetch. */
+  quality?: DataQuality | null;
+  /**
+   * The lens open on first render. Null (the default) keeps the composition
+   * folded so a detail page never eagerly loads the provenance graph or the
+   * quality explanation.
+   */
+  defaultLens?: CompositionLens | null;
+  /** Optional test seam overriding the generated provenance fetcher. */
   fetchGraph?: (
     input: EntityProvenanceGraphInput,
   ) => Promise<EntityProvenanceGraphOutput>;
+  /** Optional test seam overriding the generated explanation fetcher. */
+  fetchExplanation?: (input: ExplainInput) => Promise<FieldExplanationOutput>;
 }
 
 const pageParamSchema = z.string().optional();
 const INITIAL_CURSOR: string | undefined = undefined;
 
+const LENSES: readonly {
+  key: CompositionLens;
+  label: string;
+  needsGraph: boolean;
+}[] = [
+  { key: "overview", label: "Overview", needsGraph: false },
+  { key: "layers", label: "Layers (Peel)", needsGraph: true },
+  { key: "sources", label: "By Source", needsGraph: true },
+];
+
 /**
- * Lazy entity-level fact provenance inspector combining Option A (Concentric
- * Influence Rings hero) and Option C (Layer-Peel X-Ray table). Queries the
- * server only once the user explicitly opens the inspector.
+ * Hybrid C: one Record composition & quality header (score, counts and the
+ * segmented bar, drawn from the record at once) over three lenses on one
+ * shared contribution ledger. Overview is the calm list of effective values;
+ * Layers peels the L1–L5 precedence cake; By Source pairs each source with
+ * the fields and checks it supplies or shadows. Nothing loads until a lens
+ * or a bar segment is opened.
  */
 export function EntityProvenanceInspector({
   entity,
   id,
-  defaultOpen = false,
+  quality = null,
+  defaultLens = null,
   fetchGraph,
+  fetchExplanation,
 }: EntityProvenanceInspectorProps) {
-  const [open, setOpen] = useState(defaultOpen);
-  const [selectedTier, setSelectedTier] = useState<ProvenanceLayerTier | null>(
-    null,
-  );
-  const [peeledLayers, setPeeledLayers] = useState<Set<ProvenanceLayerKey>>(
+  const [lens, setLens] = useState<CompositionLens | null>(defaultLens);
+  const [focus, setFocus] = useState<string | null>(null);
+  const [peeled, setPeeled] = useState<ReadonlySet<PrecedenceLayer>>(
     () => new Set(),
   );
+  const supported = isProvenanceSupportedEntity(entity);
+  const scored = quality !== null;
+  const open = lens !== null;
 
-  const initialInput: EntityProvenanceGraphInput = {
-    entity,
-    id,
-    pageSize: 16,
-  };
-
-  const infiniteOptions = fieldExplanation.provenanceGraph.infiniteQueryOptions(
-    initialInput,
-    {
+  const graphInput: EntityProvenanceGraphInput = { entity, id, pageSize: 16 };
+  const graph = useInfiniteQuery({
+    ...fieldExplanation.provenanceGraph.infiniteQueryOptions(graphInput, {
       initialPageParam: INITIAL_CURSOR,
       pageParamSchema,
       page: (first, cursor) => (cursor ? { ...first, cursor } : first),
       getNextPageParam: (page) => page.page.nextCursor ?? undefined,
-    },
-  );
-
-  const query = useInfiniteQuery({
-    ...infiniteOptions,
+    }),
     ...(fetchGraph
       ? {
-          queryFn: ({ pageParam }) =>
+          queryFn: ({ pageParam }: { pageParam: unknown }) =>
             fetchGraph(
               typeof pageParam === "string"
-                ? { ...initialInput, cursor: pageParam }
-                : initialInput,
+                ? { ...graphInput, cursor: pageParam }
+                : graphInput,
             ),
         }
       : {}),
-    enabled: open,
+    enabled: open && supported,
   });
 
-  const handleTogglePeelLayer = (layer: ProvenanceLayerKey) => {
-    setPeeledLayers((prev) => toggleInSet(prev, layer));
+  const explainInput: ExplainInput = {
+    entityKind: entity,
+    entityId: id,
+    field: "dataQuality",
+    surface: "detail",
+  };
+  const explanation = useQuery({
+    ...fieldExplanation.explain.queryOptions(explainInput),
+    ...(fetchExplanation
+      ? { queryFn: () => fetchExplanation(explainInput) }
+      : {}),
+    enabled: open && scored,
+  });
+
+  const pages = graph.data?.pages ?? [];
+  const merged: EntityProvenanceGraphOutput | null = pages[0]
+    ? { ...pages[0], facts: pages.flatMap((page) => page.facts) }
+    : null;
+  const breakdown = explanation.data?.qualityBreakdown ?? null;
+  const checks: readonly ExplainedCheck[] = breakdown?.checks ?? [];
+
+  const counts = breakdown ?? quality;
+  const segments = breakdown
+    ? segmentsFromBreakdown(breakdown)
+    : quality
+      ? segmentsFromQuality(quality)
+      : [];
+
+  const onSegment = (key: string) => {
+    setFocus((current) => (current === key ? null : key));
+    if (!open) setLens("overview");
   };
 
-  const pages = query.data?.pages ?? [];
-  const firstPage = pages[0] ?? null;
-  const mergedGraph: EntityProvenanceGraphOutput | null = firstPage
-    ? {
-        ...firstPage,
-        facts: pages.flatMap((page) => page.facts),
-      }
-    : null;
+  const model: CompositionModel = {
+    entity,
+    id,
+    graph: merged,
+    checks,
+    counts: counts
+      ? { passed: counts.passed, missing: counts.missing }
+      : { passed: 0, missing: 0 },
+    focus: focus === PASSED_SEGMENT ? null : focus,
+    focusPassed: focus === PASSED_SEGMENT,
+    peeled,
+    onTogglePeel: (layer) => setPeeled((prev) => toggleInSet(prev, layer)),
+    onRestoreAll: () => setPeeled(new Set()),
+    breakdown,
+  };
 
-  if (!open) {
-    return (
-      <div
-        data-provenance-collapsed
-        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card/60 px-4 py-3"
-      >
-        <div className="grid gap-0.5">
-          <div className="text-xs font-semibold text-foreground">
-            Fact provenance &amp; ownership layers
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Inspect Concentric Influence Rings, Layer-Peel X-Ray precedence, and
-            Purchaser / Funder / Beneficiary / Owner attribution on demand.
-          </p>
-        </div>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => setOpen(true)}
-          data-provenance-open-trigger
-        >
-          Open provenance X-Ray
-        </Button>
-      </div>
-    );
-  }
+  const loading =
+    open &&
+    ((supported && graph.isPending) || (scored && explanation.isPending));
 
   return (
-    <div data-provenance-inspector className="grid gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground">
-          Showing live provenance &amp; precedence layers for{" "}
-          <span className="font-mono text-foreground">{id}</span>
-        </span>
-        <Button
-          size="xs"
-          variant="ghost"
-          onClick={() => setOpen(false)}
-          data-provenance-close-trigger
-        >
-          Hide provenance
-        </Button>
-      </div>
-
-      {query.isPending ? (
-        <output className="rounded-lg border border-border bg-card px-4 py-6 text-center text-xs text-muted-foreground">
-          Loading provenance graph…
-        </output>
-      ) : query.isError && !mergedGraph ? (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs text-destructive"
-        >
-          <span>Unable to load fact provenance.</span>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => void query.refetch()}
+    <div
+      data-provenance-inspector
+      data-lens={lens ?? "closed"}
+      className="grid min-w-0 gap-3"
+    >
+      <section
+        data-quality-strip
+        aria-label="Record composition and quality"
+        className="grid gap-2 rounded-md border border-border bg-card px-3 py-2.5"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+            {counts ? (
+              <>
+                <strong
+                  data-quality-score
+                  className="font-mono text-xl font-normal text-foreground tabular-nums"
+                >
+                  {counts.score === null
+                    ? counts.exempt
+                      ? "All exempt"
+                      : "Not assessed"
+                    : `${counts.score}/100`}
+                </strong>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  <span className="text-positive">{counts.passed} passed</span>
+                  {" · "}
+                  <span
+                    className={
+                      counts.missing ? "text-warning-ink" : undefined
+                    }
+                  >
+                    {counts.missing} missing
+                  </span>
+                  {" · "}
+                  {counts.exempt} exempt
+                  {counts.passed + counts.missing > 0 ? (
+                    <>
+                      {" · "}
+                      {formatPoints(100 / (counts.passed + counts.missing))}{" "}
+                      pts each
+                    </>
+                  ) : null}
+                </span>
+                {counts.status === "defect" ? (
+                  <Badge variant="destructive">Defect</Badge>
+                ) : null}
+              </>
+            ) : (
+              <span className="text-xs text-muted-foreground">
+                Which source decides each fact, and what overrides it.
+              </span>
+            )}
+          </div>
+          <fieldset
+            aria-label="Composition lens"
+            className="flex flex-wrap items-center gap-1"
           >
-            Retry
-          </Button>
+            {LENSES.filter((item) => !item.needsGraph || supported).map(
+              (item) => (
+                <Button
+                  key={item.key}
+                  size="xs"
+                  variant={lens === item.key ? "default" : "outline"}
+                  aria-pressed={lens === item.key}
+                  data-lens-button={item.key}
+                  onClick={() => setLens(item.key)}
+                >
+                  {item.label}
+                </Button>
+              ),
+            )}
+            {open ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                data-provenance-close-trigger
+                onClick={() => {
+                  setLens(null);
+                  setFocus(null);
+                }}
+              >
+                Hide
+              </Button>
+            ) : null}
+          </fieldset>
         </div>
-      ) : mergedGraph ? (
+        {scored ? (
+          <SegmentedScoreBar
+            segments={segments}
+            label="Score by check"
+            activeKey={focus}
+            onSegmentClick={onSegment}
+          />
+        ) : null}
+      </section>
+
+      {!open ? null : loading ? (
+        <output className="rounded-md border border-border bg-card px-4 py-6 text-center text-xs text-muted-foreground">
+          Loading composition…
+        </output>
+      ) : (
         <>
-          <ConcentricInfluenceRings
-            graph={mergedGraph}
-            selectedTier={selectedTier}
-            onSelectTier={setSelectedTier}
-          />
-          <LayerPeelXRay
-            graph={mergedGraph}
-            selectedTier={selectedTier}
-            peeledLayers={peeledLayers}
-            onTogglePeelLayer={handleTogglePeelLayer}
-            onResetPeel={() => setPeeledLayers(new Set())}
-          />
-          {query.isFetchNextPageError || query.isError ? (
+          {scored && explanation.isError ? (
+            <ErrorDisplay
+              title="quality checks"
+              error={explanation.error}
+              onRetry={() => void explanation.refetch()}
+            />
+          ) : null}
+          {supported && graph.isError && !merged ? (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs text-destructive"
+            >
+              <span>Unable to load fact provenance.</span>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => void graph.refetch()}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : null}
+          {lens === "overview" ? <OverviewLens model={model} /> : null}
+          {lens === "layers" && merged ? <ByLayerLens model={model} /> : null}
+          {lens === "sources" && merged ? (
+            <BySourceLens model={model} />
+          ) : null}
+          {merged && (graph.isFetchNextPageError || graph.isError) ? (
             <div
               role="alert"
               data-provenance-load-more-error
-              className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs text-destructive"
+              className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs text-destructive"
             >
               <span>Unable to load additional provenance facts.</span>
               <Button
                 size="xs"
                 variant="outline"
                 onClick={() =>
-                  void (query.hasNextPage
-                    ? query.fetchNextPage()
-                    : query.refetch())
+                  void (graph.hasNextPage
+                    ? graph.fetchNextPage()
+                    : graph.refetch())
                 }
               >
                 Retry
               </Button>
             </div>
           ) : null}
-          {query.hasNextPage ? (
-            <div className="flex justify-center">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={query.isFetchingNextPage}
-                onClick={() => void query.fetchNextPage()}
-              >
-                {query.isFetchingNextPage
-                  ? "Loading more facts…"
-                  : `Load more facts (${mergedGraph.facts.length}/${mergedGraph.page.totalFacts})`}
-              </Button>
-            </div>
+          {merged && graph.hasNextPage ? (
+            <LoadMore graph={merged} query={graph} />
           ) : null}
         </>
-      ) : null}
+      )}
+    </div>
+  );
+}
+
+function LoadMore({
+  graph,
+  query,
+}: {
+  graph: EntityProvenanceGraphOutput;
+  query: {
+    isFetchingNextPage: boolean;
+    fetchNextPage: () => Promise<unknown>;
+  };
+}) {
+  return (
+    <div className="flex justify-center">
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={query.isFetchingNextPage}
+        onClick={() => void query.fetchNextPage()}
+      >
+        {query.isFetchingNextPage
+          ? "Loading more facts…"
+          : `Load more facts (${graph.facts.length}/${graph.page.totalFacts})`}
+      </Button>
     </div>
   );
 }

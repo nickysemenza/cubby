@@ -1,4 +1,9 @@
-import type { EntityProvenanceGraphOutput } from "@cubby/schemas/field-explanation";
+import type { DataQuality } from "@cubby/schemas/data-quality";
+import {
+  type EntityProvenanceGraphOutput,
+  type FieldExplanationOutput,
+  fieldExplanationOutput,
+} from "@cubby/schemas/field-explanation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -8,6 +13,8 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { mock } from "~/lib/test/mock-schema";
 
 import { EntityProvenanceInspector } from "./entity-provenance-inspector";
 
@@ -241,7 +248,7 @@ function syntheticGraph(): EntityProvenanceGraphOutput {
         state: "resolved",
         winningLayer: "order",
         winningTier: "primary_evidence",
-        whyField: null,
+        whyField: "price",
         candidates: [
           {
             id: "ev:cand:333",
@@ -304,93 +311,288 @@ function syntheticGraph(): EntityProvenanceGraphOutput {
   };
 }
 
+const quality: DataQuality = {
+  status: "needs_data",
+  score: 67,
+  passed: 2,
+  missing: 1,
+  exempt: 1,
+  facets: [],
+  gaps: [
+    {
+      check: "product_category",
+      facet: "identity",
+      kind: "missing",
+      targetType: "product",
+      targetId: "PRD-9J4K",
+      message: "Category missing",
+    },
+  ],
+  exceptions: [
+    {
+      check: "product_external_id",
+      reason: "not_issued",
+      note: "No code issued",
+      targetType: "product",
+      targetId: "PRD-9J4K",
+      state: "active",
+    },
+  ],
+  relatedGaps: [],
+  relatedExceptions: [],
+};
+
+type BreakdownCheck = NonNullable<
+  FieldExplanationOutput["qualityBreakdown"]
+>["checks"][number];
+const explained = (
+  check: string,
+  label: string,
+  state: BreakdownCheck["state"],
+  overrides: Partial<BreakdownCheck> = {},
+): BreakdownCheck => ({
+  check,
+  label,
+  facet: "identity",
+  kind: "missing",
+  weight: 1,
+  scoreCap: 100,
+  state,
+  stateLabel:
+    state === "gap"
+      ? "Missing data"
+      : state === "excepted"
+        ? "Accepted exception"
+        : "Satisfied",
+  weightLabel: "Check",
+  description: `${label} synthetic description`,
+  exceptionReasons: [],
+  ...overrides,
+});
+
+function syntheticExplanation(): FieldExplanationOutput {
+  return {
+    ...mock(fieldExplanationOutput, {
+      overrides: {
+        subject: { entityKind: "product", entityId: "PRD-9J4K" },
+        field: "dataQuality",
+        label: "Quality",
+        evaluatedAt: "2026-12-05T12:00:00.000Z",
+        interpretation: undefined,
+        resolutionEvidence: null,
+        currentQualityControls: undefined,
+        imageChain: undefined,
+        origin: undefined,
+        sources: [],
+        actions: [],
+      },
+    }),
+    qualityBreakdown: {
+      status: "needs_data",
+      score: 67,
+      passed: 2,
+      missing: 1,
+      exempt: 1,
+      weightedScore: null,
+      scoreCap: null,
+      expectedWeight: 3,
+      satisfiedWeight: 2,
+      summary: "1 unresolved: Category.",
+      checks: [
+        explained("product_name", "Name", "satisfied"),
+        explained("product_price", "Valuation price", "satisfied", {
+          facet: "ledger",
+        }),
+        explained("product_category", "Category", "gap"),
+        explained("product_external_id", "External ID", "excepted"),
+        explained("product_orphaned", "Retaining evidence", "satisfied", {
+          kind: "defect",
+          weight: 0,
+          weightLabel: "Diagnostic",
+        }),
+      ],
+    },
+  };
+}
+
+const client = () =>
+  new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const effective = (fact: string) =>
+  document.querySelector(`[data-fact-effective-value="${fact}"]`)
+    ?.textContent;
+
 afterEach(() => {
   cleanup();
 });
 
-describe("EntityProvenanceInspector (Option A + Option C)", () => {
-  it("stays lazy while closed, then loads rings, filters by ring click, peels layers, and opens SourceStack drill-down", async () => {
+describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
+  it("draws the quality strip from the record and loads nothing until a lens opens", async () => {
     const fetchGraph = vi.fn(async () => syntheticGraph());
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
+    const fetchExplanation = vi.fn(async () => syntheticExplanation());
     render(
-      <QueryClientProvider client={client}>
+      <QueryClientProvider client={client()}>
         <EntityProvenanceInspector
           entity="product"
           id="PRD-9J4K"
+          quality={quality}
           fetchGraph={fetchGraph}
+          fetchExplanation={fetchExplanation}
         />
       </QueryClientProvider>,
     );
 
-    // 1. Lazy: never fetches while collapsed
+    expect(
+      document.querySelector("[data-quality-score]")?.textContent,
+    ).toBe("67/100");
+    expect(screen.getByText("2 passed")).toBeTruthy();
+    expect(
+      [...document.querySelectorAll("[data-score-segment]")].map((segment) =>
+        segment.getAttribute("data-segment-state"),
+      ),
+    ).toEqual(["pass", "gap", "exempt"]);
     expect(fetchGraph).not.toHaveBeenCalled();
-    expect(screen.getByText("Open provenance X-Ray")).toBeTruthy();
+    expect(fetchExplanation).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-contribution-ledger]")).toBeNull();
 
-    // 2. Opening triggers lazy load
-    fireEvent.click(screen.getByText("Open provenance X-Ray"));
+    fireEvent.click(document.querySelector('[data-lens-button="overview"]')!);
     await waitFor(() => {
-      expect(fetchGraph).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('[data-lens-body="overview"]')).toBeTruthy();
     });
-    expect(await screen.findByText("Influence rings")).toBeTruthy();
-    expect(screen.getByText("Layer-Peel X-Ray")).toBeTruthy();
+    expect(fetchGraph).toHaveBeenCalledTimes(1);
+    expect(fetchExplanation).toHaveBeenCalledTimes(1);
+
+    // Once explained, the bar draws one segment per counted check.
+    expect(
+      document.querySelectorAll("[data-score-segment]").length,
+    ).toBe(4);
+    // Facts carry their field's points; loose checks get their own rows.
+    const price = document.querySelector(
+      '[data-contribution-row="unit-price"] [data-contribution]',
+    );
+    expect(price?.getAttribute("data-contribution")).toBe("pass");
+    expect(price?.textContent).toContain("+33");
+    expect(
+      document
+        .querySelector(
+          '[data-contribution-row="product_category"] [data-contribution]',
+        )
+        ?.textContent?.startsWith("0/33"),
+    ).toBe(true);
+    expect(
+      document
+        .querySelector(
+          '[data-contribution-row="product_external_id"] [data-contribution]',
+        )
+        ?.getAttribute("data-contribution"),
+    ).toBe("exempt");
+    // A satisfied diagnostic stays out of the ledger.
+    expect(
+      document.querySelector('[data-contribution-row="product_orphaned"]'),
+    ).toBeNull();
     expect(
       screen.getByText("50% Synthetic Alex · 50% Synthetic Jordan"),
     ).toBeTruthy();
 
-    // 3. Option C layer peel: peeling "Member Override" exposes fallback "Synthetic Jordan (Photo)"
-    const ownerValueBefore = document.querySelector(
-      '[data-fact-effective-value="owner"]',
+    // A bar segment highlights and opens the row it lands on.
+    fireEvent.click(
+      document.querySelector('[data-score-segment="product_category"]')!,
     );
-    expect(ownerValueBefore?.textContent).toBe("Synthetic Alex (Manual)");
-
-    const manualChip = document.querySelector('[data-layer-chip="manual"]');
-    expect(manualChip).toBeTruthy();
-    fireEvent.click(manualChip!);
-
-    const ownerValueAfter = document.querySelector(
-      '[data-fact-effective-value="owner"]',
+    const category = document.querySelector(
+      '[data-contribution-row="product_category"]',
     );
-    expect(ownerValueAfter?.textContent).toBe("Synthetic Jordan (Photo)");
-    expect(screen.getByText("Peeled fallback")).toBeTruthy();
-
-    // Restore layers
-    fireEvent.click(screen.getByText("Restore all layers"));
+    expect(category?.hasAttribute("data-highlighted")).toBe(true);
     expect(
-      document.querySelector('[data-fact-effective-value="owner"]')
-        ?.textContent,
-    ).toBe("Synthetic Alex (Manual)");
-
-    // 4. Option A ring filter: clicking Bank & Settlement filters X-Ray down to unit-price only
-    const bankTierBtn = document.querySelector(
-      '[data-tier-button="bank_settlement"]',
-    );
-    expect(bankTierBtn).toBeTruthy();
-    fireEvent.click(bankTierBtn!);
-
-    expect(document.querySelector('[data-fact-row="unit-price"]')).toBeTruthy();
+      document.querySelector('[data-check-controls="product_category"]'),
+    ).toBeTruthy();
     expect(
-      document.querySelector('[data-fact-row="location-stock"]'),
-    ).toBeNull();
-    expect(document.querySelector("[data-ring-inspect]")).toBeTruthy();
-
-    // Clear ring filter restores all rows
-    fireEvent.click(screen.getByText("Clear ring filter"));
-    expect(
-      document.querySelector('[data-fact-row="location-stock"]'),
+      screen.getByText("Category synthetic description"),
     ).toBeTruthy();
 
-    // 5. Clicking fact opens SourceStack drill-down
+    // Expanding a fact shows its waterfall.
     fireEvent.click(screen.getByText("Owner / Wearer"));
-    expect(
-      document.querySelector('[data-fact-drilldown="owner"]'),
-    ).toBeTruthy();
+    expect(document.querySelector('[data-fact-drilldown="owner"]')).toBeTruthy();
     expect(screen.getByText("Explicitly confirmed owner")).toBeTruthy();
   });
 
-  it("displays the winning candidate (not candidates[0]) when unpeeled and surfaces load-more errors inline", async () => {
+  it("peels layers in the Layers lens and cascades fallbacks into the ledger", async () => {
+    render(
+      <QueryClientProvider client={client()}>
+        <EntityProvenanceInspector
+          entity="product"
+          id="PRD-9J4K"
+          quality={quality}
+          defaultLens="layers"
+          fetchGraph={async () => syntheticGraph()}
+          fetchExplanation={async () => syntheticExplanation()}
+        />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(effective("owner")).toBe("Synthetic Alex (Manual)");
+    });
+    expect(
+      [...document.querySelectorAll("[data-layer-band]")].map((band) =>
+        band.getAttribute("data-layer-band"),
+      ),
+    ).toEqual(["member", "evidence", "bank", "inherited", "derived"]);
+
+    fireEvent.click(document.querySelector('[data-layer-peel="member"]')!);
+    expect(effective("owner")).toBe("Synthetic Jordan (Photo)");
+    expect(
+      document.querySelector('[data-peeled-fallback="owner"]')?.textContent,
+    ).toContain("Peeled fallback");
+    // Peeling Primary Evidence exposes the bank settlement under the price.
+    fireEvent.click(document.querySelector('[data-layer-peel="evidence"]')!);
+    expect(effective("unit-price")).toBe("$598.41 lump");
+
+    fireEvent.click(screen.getByText("Restore all layers"));
+    expect(effective("owner")).toBe("Synthetic Alex (Manual)");
+    expect(effective("unit-price")).toBe("$549.00/ea");
+    expect(document.querySelector("[data-peeled-fallback]")).toBeNull();
+  });
+
+  it("highlights the fields a source supplies or shadows in the By Source lens", async () => {
+    render(
+      <QueryClientProvider client={client()}>
+        <EntityProvenanceInspector
+          entity="product"
+          id="PRD-9J4K"
+          quality={quality}
+          defaultLens="sources"
+          fetchGraph={async () => syntheticGraph()}
+          fetchExplanation={async () => syntheticExplanation()}
+        />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(document.querySelector('[data-lens-body="sources"]')).toBeTruthy();
+    });
+    const cards = [...document.querySelectorAll("[data-source-card]")];
+    expect(cards.length).toBeGreaterThan(0);
+    const receipt = document.querySelector(
+      '[data-source-select="evidence:Order Receipt"]',
+    );
+    expect(receipt?.textContent).toContain("+33 pts");
+
+    fireEvent.click(receipt!);
+    expect(
+      document
+        .querySelector('[data-contribution-row="unit-price"]')
+        ?.hasAttribute("data-highlighted"),
+    ).toBe(true);
+    expect(
+      document
+        .querySelector('[data-contribution-row="location-stock"]')
+        ?.className,
+    ).toContain("opacity-45");
+
+    fireEvent.click(
+      document.querySelector('[data-source-select="bank:Bank Charge"]')!,
+    );
+    expect(screen.getByText(/Shadowed: Bank Charge/)).toBeTruthy();
+  });
+
+  it("displays the winning candidate (not candidates[0]) and surfaces load-more errors inline", async () => {
     const base = syntheticGraph();
     const page1: EntityProvenanceGraphOutput = {
       ...base,
@@ -459,46 +661,37 @@ describe("EntityProvenanceInspector (Option A + Option C)", () => {
       return page2;
     });
 
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
     render(
-      <QueryClientProvider client={client}>
+      <QueryClientProvider client={client()}>
         <EntityProvenanceInspector
           entity="inventory"
           id="INV-8P2M"
-          defaultOpen
+          defaultLens="layers"
           fetchGraph={fetchGraph}
         />
       </QueryClientProvider>,
     );
 
     await waitFor(() => {
-      expect(
-        document.querySelector('[data-fact-effective-value="owner"]')
-          ?.textContent,
-      ).toBe("Synthetic Alex (Card Default)");
+      expect(effective("owner")).toBe("Synthetic Alex (Card Default)");
     });
+    // Without record quality there is no score strip or bar.
+    expect(document.querySelector("[data-quality-score]")).toBeNull();
+    expect(document.querySelector("[data-score-bar]")).toBeNull();
 
-    // Peeling an unrelated layer ("manual") keeps the winning candidate intact.
-    fireEvent.click(document.querySelector('[data-layer-chip="manual"]')!);
-    expect(
-      document.querySelector('[data-fact-effective-value="owner"]')
-        ?.textContent,
-    ).toBe("Synthetic Alex (Card Default)");
+    // Peeling a layer that does not decide keeps the winning candidate.
+    fireEvent.click(document.querySelector('[data-layer-peel="evidence"]')!);
+    expect(effective("owner")).toBe("Synthetic Alex (Card Default)");
 
-    // Clicking "Load more facts" when page 2 fails renders an inline error banner with Retry.
     fireEvent.click(screen.getByText("Load more facts (1/2)"));
     expect(
       await screen.findByText("Unable to load additional provenance facts."),
     ).toBeTruthy();
 
-    // Retrying succeeds and appends page 2.
     fireEvent.click(screen.getByText("Retry"));
     await waitFor(() => {
       expect(
-        document.querySelector('[data-fact-row="unit-price"]'),
+        document.querySelector('[data-contribution-row="unit-price"]'),
       ).toBeTruthy();
     });
     expect(
