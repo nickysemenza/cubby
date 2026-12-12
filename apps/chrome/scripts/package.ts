@@ -1,5 +1,5 @@
 /**
- * Private local archive of the unpacked build, for loading into a dedicated
+ * Private local archive of the unpacked build, for loading into your
  * Chrome profile with "Load unpacked". Never uploaded to a store or release.
  */
 import { spawnSync } from "node:child_process";

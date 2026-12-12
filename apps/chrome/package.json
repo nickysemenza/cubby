@@ -1,6 +1,6 @@
 {
   "name": "@cubby/chrome",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "Private Chrome-only MV3 order capture for Cubby. Never published.",
   "type": "module",
@@ -14,5 +14,45 @@
     "@cubby/schemas": "workspace:*",
     "@playwright/test": "1.65.1",
     "@types/node": "^26.6.5"
+  },
+  "nx": {
+    "targets": {
+      "test": {
+        "dependsOn": [
+          {
+            "projects": [
+              "cubby-checks"
+            ],
+            "target": "wasm"
+          }
+        ],
+        "inputs": [
+          "gate",
+          {
+            "dependentTasksOutputFiles": "packages/wasm/receipt/**/*"
+          }
+        ]
+      },
+      "build": {
+        "dependsOn": [
+          {
+            "projects": [
+              "cubby-checks"
+            ],
+            "target": "wasm"
+          }
+        ]
+      },
+      "package": {
+        "dependsOn": [
+          {
+            "projects": [
+              "cubby-checks"
+            ],
+            "target": "wasm"
+          }
+        ]
+      }
+    }
   }
 }
