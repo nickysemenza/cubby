@@ -41,10 +41,12 @@ import type {
 import { purchaseEventTables as purchaseEventTablesImported } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createAppError } from "~/server/errors/app-error";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 type Table<K extends PurchaseEventTable> =
@@ -571,15 +573,37 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
   return withMoneyLock(database, async (tx) => {
     const { table, target } = purchaseEventTablesImported[entity];
     const q = repositoryQueries(tx);
-    const rows = await q.select({ id: table.id }).from(table).where(where);
+    const rows = await q
+      .select({ id: table.id, deletedAt: table.deletedAt })
+      .from(table)
+      .where(where);
     if (rows.length === 0) return;
 
-    const now = new Date();
-    const ids = rows.map((row) => row.id);
-    await q
-      .update(table)
-      .set({ deletedAt: now })
-      .where(sql`${table.id} = ANY(${textArrayParam(ids)}::uuid[])`);
+    const newlyRemovedIds = rows
+      .filter((row) => row.deletedAt === null)
+      .map((row) => row.id);
+    if (newlyRemovedIds.length > 0) {
+      if (entity === "expense") {
+        await deleteByPolicy(tx, {
+          entity: "expense",
+          policy: DECLARED_EDGE_DELETE_POLICIES.expense,
+          ids: newlyRemovedIds.map((id) => parseEntityId("expense", id)),
+          actor,
+        });
+      } else if (entity === "purchase") {
+        throw new Error(
+          "rejectPurchaseEventWhere expects already-removed Purchase rows; call removePurchases first.",
+        );
+      } else {
+        const now = new Date();
+        await q
+          .update(table)
+          .set({ deletedAt: now })
+          .where(
+            sql`${table.id} = ANY(${textArrayParam(newlyRemovedIds)}::uuid[])`,
+          );
+      }
+    }
 
     const subjectEntity = target.entity ?? target.name;
     const actorKind: "system" | "member" =
