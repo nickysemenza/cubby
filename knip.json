@@ -38,8 +38,6 @@
         // Type-only port existence checks; nothing imports them by design.
         "src/entity/generated/entity-port-checks.gen.ts!",
         "src/server/generated/entity-port-checks.gen.ts!",
-        // Loaded via relative template `import()` in read-loaders.ts.
-        "src/server/generated/entity-read-binding.*.gen.ts!",
         // Read only through `import()` types in worker-environment.d.ts.
         "src/server/worker-bindings.ts!",
         // Scripts invoked via Vite+'s `vpx` runner (Knip does not parse `vpx` yet).

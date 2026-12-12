@@ -17,7 +17,6 @@ const EXEMPT = /\.(?:test|spec)\.tsx?$|\.fixtures\.tsx?$|\.live-eval\.ts$/u;
 const SANCTIONED_CORE_REGISTRIES = new Set<string>([
   "apps/web/src/server/entity-kernel/plugins.ts",
   "apps/web/src/server/entity-kernel/scaffolds.ts",
-  "apps/web/src/server/entity-kernel/read-loaders.ts",
 ]);
 
 const baseline: ReadonlySet<string> = new Set<string>(

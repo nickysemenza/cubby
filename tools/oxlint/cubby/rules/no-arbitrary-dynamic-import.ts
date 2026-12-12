@@ -24,7 +24,6 @@ const SANCTIONED_FILES = new Set<string>([
   "apps/web/src/server/workflows/runs/run-purposes.ts",
   "apps/web/src/server/observability/tracing.ts",
   "apps/web/src/server/entity-kernel/plugins.ts",
-  "apps/web/src/server/entity-kernel/read-loaders.ts",
   "apps/web/src/server/entity-kernel/metadata/canonical-edit-validator.server.ts",
   "apps/web/src/features/plugin-loader.ts",
 ]);
