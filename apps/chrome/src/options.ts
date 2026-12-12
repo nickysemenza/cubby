@@ -138,7 +138,7 @@ async function render() {
   );
   byId("current").hidden = !active;
   const url = tabs[0]?.url;
-  const page = url ? URL.parse(url) : null;
+  const page = url && URL.canParse(url) ? new URL(url) : null;
   const groceryPage = page?.pathname.startsWith("/fopo/");
   const historyPage =
     page?.origin === "https://www.amazon.com" &&

@@ -79,7 +79,7 @@ export function captureForDatabase(db: Database) {
           vendorId: binding.vendorId,
           orderId: order.orderId,
         });
-        const denied = await lockCapture(tx, source, key, grantId);
+        const denied = await lockCapture(tx, source, binding, key, grantId);
         if (denied) return denied;
         const current = await receiptBinding(tx, source, order.pageUrl);
         if (

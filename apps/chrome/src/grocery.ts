@@ -65,7 +65,8 @@ export function wholeFoodsReceipt(extractorVersion: string): ExtractionResult {
       return fail;
     const amount = cents(amounts[0]!.slice(1));
     net += amount;
-    const img = URL.parse(row.querySelector("img")?.src ?? "");
+    const src = row.querySelector("img")?.src ?? "";
+    const img = URL.canParse(src) ? new URL(src) : null;
     const path = img?.pathname.replace(
       /^\/images\/W\/[^/]+\/images\/I\//u,
       "/images/I/",

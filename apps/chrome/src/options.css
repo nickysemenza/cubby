@@ -1,10 +1,25 @@
 :root {
   color-scheme: light dark;
-  --muted: light-dark(#58636d, #adb6c0);
-  --line: light-dark(#dee3e6, #373c43);
-  --accent: light-dark(#006958, #80dfc3);
-  --panel: light-dark(#f2f5f6, #23272e);
-  --warn: light-dark(#944c08, #ffc080);
+  --muted: #58636d;
+  --line: #dee3e6;
+  --accent: #006958;
+  --panel: #f2f5f6;
+  --warn: #944c08;
+  --background: white;
+  --text: #192127;
+  --button-text: white;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --muted: #adb6c0;
+    --line: #373c43;
+    --accent: #80dfc3;
+    --panel: #23272e;
+    --warn: #ffc080;
+    --background: #15181c;
+    --text: #f4f6fa;
+    --button-text: #092d26;
+  }
 }
 * {
   box-sizing: border-box;
@@ -14,8 +29,8 @@
 }
 body {
   margin: 0;
-  background: light-dark(white, #15181c);
-  color: light-dark(#192127, #f4f6fa);
+  background: var(--background);
+  color: var(--text);
   font:
     14px/1.45 system-ui,
     sans-serif;
@@ -106,7 +121,7 @@ summary {
 }
 button {
   background: var(--accent);
-  color: light-dark(white, #092d26);
+  color: var(--button-text);
   border: 0;
 }
 button:hover {

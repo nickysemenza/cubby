@@ -58,6 +58,29 @@ const submission = (order: Record<string, unknown> = syntheticOrder) =>
   });
 
 describe("retailer intake contract", () => {
+  it("accepts balanced in-store weights only on the store receipt route", () => {
+    const weighted = {
+      ...syntheticOrder,
+      lines: [
+        { title: "Synthetic produce", quantity: 0.5, unit: "lb", amount: 2.5 },
+      ],
+      charges: [],
+      grandTotal: 2.5,
+    };
+    const receipt = {
+      ...weighted,
+      pageUrl: weighted.pageUrl.replace("/gp/your-account/", "/fopo/"),
+    };
+    expect(submission(receipt).success).toBe(true);
+    expect(submission(weighted).success).toBe(false);
+    expect(submission({ ...receipt, grandTotal: 2.51 }).success).toBe(false);
+    expect(
+      submission({
+        ...receipt,
+        lines: [{ title: "Synthetic produce", quantity: 0.5, amount: 2.5 }],
+      }).success,
+    ).toBe(false);
+  });
   it("accepts order facts and normalizes currency", () => {
     const parsed = submission();
     expect(parsed.success).toBe(true);
