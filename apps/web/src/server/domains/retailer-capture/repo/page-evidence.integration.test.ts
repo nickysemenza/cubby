@@ -89,7 +89,7 @@ describe("recordPageEvidence", () => {
       foreign,
       grant,
       /** A list card: the order is known, with the products it names. */
-      card: (orderId: string, products: string[]) =>
+      card: (orderId: string, products: string[], returnStatus?: "started") =>
         post("history", {
           version: 1,
           orders: [
@@ -99,6 +99,7 @@ describe("recordPageEvidence", () => {
               orderedAt: "2026-01-15",
               total: 10,
               products,
+              returnStatus,
             },
           ],
         }),
@@ -333,6 +334,83 @@ describe("recordPageEvidence", () => {
     expect(
       await s.record({ ...returned, reference: "return-2", amount: 10.01 }),
     ).toMatchObject({ held: 1 });
+  });
+
+  it("reports the pages a ready order still wants and drops them once read", async () => {
+    const s = await setup();
+    const gaps = async (returnStatus?: "started") =>
+      (await (await s.card(PAID, ["B000000001"], returnStatus)).json()).gaps;
+    // No receipt yet: the order is missing, not assessed.
+    expect(await gaps()).toEqual([]);
+    expect(
+      (
+        await s.receipt(PAID, {
+          grandTotal: 0,
+          giftCardApplied: 10,
+          giftCardRefunds: [
+            { reference: "credit-1", amount: 2, creditedAt: "2026-01-18" },
+          ],
+        })
+      ).status,
+    ).toBe(200);
+    const wanted = {
+      orderId: PAID,
+      products: ["B000000001", "B000000002"],
+      shipment: true,
+      return: true,
+      gift_card: true,
+      // The test member has no gift card account, so the tender is held.
+      review: true,
+    };
+    expect(await gaps("started")).toEqual([wanted]);
+
+    expect(
+      await s.record(
+        product({ orderId: PAID }),
+        product({ orderId: PAID, asin: "B000000002" }),
+        giftCard("spend-1", -10, "2026-01-16"),
+        {
+          kind: "shipment",
+          orderId: PAID,
+          tracking: "TBA000000000001",
+          status: "in_transit",
+        },
+        {
+          kind: "return",
+          orderId: PAID,
+          reference: "return-1",
+          status: "started",
+        },
+      ),
+    ).toMatchObject({ saved: 5 });
+    // The refund credit is unread; transit and a started return are stale.
+    expect(await gaps("started")).toEqual([{ ...wanted, products: [] }]);
+
+    // Cubby tracks a package of this order's own Purchase from another source.
+    const [booked] = await repositoryQueries(s.db).select().from(purchase);
+    await insert(s.db, "shipment", {
+      name: "Synthetic package",
+      orderId: PAID,
+      purchaseId: booked!.id,
+    });
+    expect(
+      await s.record(giftCard("credit-1", 2, "2026-01-18"), {
+        kind: "return",
+        orderId: PAID,
+        reference: "return-1",
+        status: "refunded",
+        amount: 10,
+      }),
+    ).toMatchObject({ saved: 2 });
+    expect(await gaps("started")).toEqual([
+      {
+        ...wanted,
+        products: [],
+        shipment: false,
+        return: false,
+        gift_card: false,
+      },
+    ]);
   });
 
   it("holds an order filed under another account and stops with the grant", async () => {
