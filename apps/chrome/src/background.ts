@@ -587,7 +587,7 @@ async function inspectSupportingPage(tabId: number, url: string) {
   const message = [
     body.saved && body.saved + " saved",
     body.replayed && body.replayed + " already saved",
-    body.held && body.held + " held for review",
+    body.held && body.held + " unverified",
   ]
     .filter(Boolean)
     .join(" · ");

@@ -1175,7 +1175,7 @@ test("approved visited pages send only order-bound evidence with no receipt repl
     );
     await expect.poll(() => h.mock.evidence.length).toBe(2);
     await open(
-      "/spr/returns/details?orderId=" + FIRST_ORDER,
+      "/spr/returns/details",
       '<section data-return-id="RET12345">' +
         FIRST_ORDER +
         '<h1>Refund issued</h1><div class="refund-amount">$2.50</div></section>',

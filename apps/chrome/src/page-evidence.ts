@@ -80,7 +80,7 @@ export function evidencePage(raw: string) {
     .map(([, v]) => v);
   if (ids.length > 1 || ids.some((v) => !/^\d{3}-\d{7}-\d{7}$/u.test(v)))
     return null;
-  return { kind, orderId: ids[0] };
+  return { kind, orderId: ids[0] ?? null };
 }
 
 export function knownOrders(
