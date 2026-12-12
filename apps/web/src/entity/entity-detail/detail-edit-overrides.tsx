@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { type ComponentType, useEffect } from "react";
 
 import { entityDetailParams } from "~/entity/entities";
-import { featureRegistry } from "~/entity/feature-registry";
+import { getEntityWebPlugin } from "~/entity/plugin-registry";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 
@@ -35,25 +35,8 @@ export function RecipeEditRedirect({
   return null;
 }
 
-/**
- * The entities whose Edit action does not open the generic `update:full`
- * dialog: recipe edits on its own route; image and cookbook have no create
- * contract, so they edit through their own operation. Product now opens the generic dialog too — its rich fields
- * (`unitMappings`, `labelNutrition`, external IDs) have specialized
- * renderers (`entity-primitive-fields.tsx`'s `controlRendererCoverage`).
- * `features/registry.tsx` fills it.
- */
-export type DetailEditOverrideTable = {
-  [E in GenericDetailEntity]?: DetailEditOverride<DetailRecordOf<E>>;
-};
-
-/** The edit override for one entity, read through the erased map. */
+/** The edit override for one entity, read from its loaded `EntityWebPlugin`. */
 export const detailEditOverrideFor = (
   entity: GenericDetailEntity,
-): DetailEditOverride<never> | undefined => {
-  const detailEditOverrides = featureRegistry().detailEditOverrides;
-  if (!Object.hasOwn(detailEditOverrides, entity)) return undefined;
-  // SAFETY: `hasOwn` proves `entity` is one of the registry's own keys; the
-  // erased override renders only with this same entity's record.
-  return detailEditOverrides[entity] as DetailEditOverride<never> | undefined;
-};
+): DetailEditOverride<never> | undefined =>
+  getEntityWebPlugin(entity)?.detailEditOverride;

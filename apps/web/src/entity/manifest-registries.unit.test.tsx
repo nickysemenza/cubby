@@ -6,8 +6,11 @@ import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { actionVerbs } from "~/entity/actions/action-verbs";
 import { entityActionCatalogDescriptors } from "~/entity/actions/entity-actions";
 import type { GenericDetailEntity } from "~/entity/entity-detail/detail-record";
-import { featureRegistry } from "~/entity/feature-registry";
 import { detailEntities } from "~/entity/model/detail-contracts";
+import {
+  ensureAllEntityWebPlugins,
+  loadedEntityWebPlugins,
+} from "~/entity/plugin-registry";
 import { installFeatures } from "~/features/registry";
 
 import {
@@ -16,12 +19,22 @@ import {
 } from "./display/detail-field-renderers";
 import { isSharedDetailRenderer } from "./display/detail-field-renderers/shared";
 import { listRendererCoverage } from "./display/list-field-renderers";
-
-const queryClient = await metadataQueryClient();
 import { controlRendererCoverage } from "./editing/entity-primitive-fields";
 
+const queryClient = await metadataQueryClient();
+
 installFeatures();
-const { detailSlots, listSlots: listSlotCoverage } = featureRegistry();
+await ensureAllEntityWebPlugins();
+const detailSlots = Object.fromEntries(
+  [...loadedEntityWebPlugins().entries()].flatMap(([entity, plugin]) =>
+    plugin.detailSlots ? [[entity, plugin.detailSlots] as const] : [],
+  ),
+);
+const listSlotCoverage = Object.fromEntries(
+  [...loadedEntityWebPlugins().entries()].flatMap(([entity, plugin]) =>
+    plugin.listSlots ? [[entity, plugin.listSlots] as const] : [],
+  ),
+);
 
 const entities = Object.keys(entitySummary) as Array<
   keyof typeof entitySummary

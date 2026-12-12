@@ -1,5 +1,11 @@
 import { recordCommandSearch } from "~/lib/perf/perf-store";
 
+import { registerFeaturePluginLoader } from "../plugin-loader";
+
+// Register the lazy per-entity web plugin loader before `router.options.hydrate`
+// runs on SSR hydration; `plugin-loader` only contains dynamic `import()`s.
+registerFeaturePluginLoader();
+
 let commandMenuModule: Promise<typeof import("./command-menu")> | undefined;
 
 /** One chunk load shared by the app shell and nav controls, timed once. */

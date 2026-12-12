@@ -1,0 +1,42 @@
+import { defineEntityAction } from "~/entity/actions/entity-action-definition";
+import type { EntityActionHandles } from "~/entity/actions/entity-actions";
+import { useStagedMerge } from "~/entity/actions/merge-entity-actions";
+import { useActionMutation } from "~/entity/hooks/use-action-mutation";
+import { defineEntityWebPlugin } from "~/entity/plugin-types";
+import { ingredient } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
+import { savedWithBackgroundWork } from "~/lib/recompute-summary";
+
+import { detailSlot, named } from "../plugin-helpers";
+import { createUnitMappingsColumn } from "../units/unit-mappings-column";
+
+function useMergeIngredientsEntityAction(): EntityActionHandles {
+  const mutation = useActionMutation({
+    mutationFn: ingredient.merge.mutationOptions,
+    success: (result) =>
+      savedWithBackgroundWork(result.sideEffects, "Ingredients merged"),
+  });
+  return useStagedMerge("ingredient", mutation);
+}
+
+export const plugin = defineEntityWebPlugin("ingredient")({
+  detailSlots: {
+    "nutrition-product": detailSlot(() =>
+      named(import("./slots"), "IngredientNutritionProduct"),
+    ),
+    "recipe-usages": detailSlot(() =>
+      named(import("./slots"), "IngredientRecipeUsages"),
+    ),
+  },
+  unitMappingsColumn: createUnitMappingsColumn,
+  entityActions: [
+    defineEntityAction({
+      verb: "merge",
+      entities: ["ingredient"],
+      arity: "both",
+      minSelection: 2,
+      group: "organize",
+      priority: 100,
+      use: useMergeIngredientsEntityAction,
+    }),
+  ],
+});

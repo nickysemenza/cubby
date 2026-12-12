@@ -1,0 +1,132 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { z } from "zod";
+
+import { defineEntityAction } from "~/entity/actions/entity-action-definition";
+import type { EntityActionHandles } from "~/entity/actions/entity-actions";
+import {
+  kernelMerge,
+  useStagedMerge,
+} from "~/entity/actions/merge-entity-actions";
+import { renderSpendingCategorySummary } from "~/entity/display/detail-field-renderers/spending-category-summary";
+import type { ListRenderer } from "~/entity/display/list-renderer-types";
+import { categorySummaryListRenderer } from "~/entity/display/list-renderers/spending-category-summary";
+import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { entityMergeMutationOptions } from "~/entity/entity-mutation";
+import { useActionMutation } from "~/entity/hooks/use-action-mutation";
+import { defineEntityWebPlugin } from "~/entity/plugin-types";
+import { implemented } from "~/entity/presentation-coverage";
+
+import {
+  detailSlot,
+  headerAction,
+  named,
+  sectionAction,
+} from "../plugin-helpers";
+import { purchaseListRenderers } from "./list-renderers";
+
+const purchaseMergeRowSchema = z.object({ vendorId: z.string() }).passthrough();
+
+function useMergePurchasesEntityAction(): EntityActionHandles {
+  const mutation = useActionMutation({
+    mutationFn: entityMergeMutationOptions("purchase"),
+    success: "Purchases merged",
+  });
+  const action = useStagedMerge("purchase", kernelMerge("purchase", mutation));
+  const baseAvailability = action.availability;
+  return {
+    ...action,
+    availability: (context) => {
+      const base = baseAvailability?.(context);
+      if (base && base.status !== "available") return base;
+      if (context.rows.length < 2) return { status: "available" };
+      const vendorIds = context.rows.map((row) => {
+        const parsed = purchaseMergeRowSchema.safeParse(row);
+        return parsed.success ? parsed.data.vendorId : null;
+      });
+      return vendorIds.every(
+        (vendorId) => vendorId !== null && vendorId === vendorIds[0],
+      )
+        ? { status: "available" }
+        : {
+            status: "disabled",
+            reason: "Purchases must share a vendor before they can be merged.",
+          };
+    },
+  };
+}
+
+export const purchaseMergeEntityActionDefinition = defineEntityAction({
+  verb: "merge",
+  entities: ["purchase"],
+  arity: "both",
+  minSelection: 2,
+  group: "organize",
+  priority: 100,
+  use: useMergePurchasesEntityAction,
+});
+
+export const plugin = defineEntityWebPlugin("purchase")({
+  detailSlots: {
+    runs: detailSlot(() => named(import("./slots"), "Runs")),
+    "project-allocation": detailSlot(() =>
+      named(import("./project-allocation-table"), "PurchaseProjectAllocation"),
+    ),
+    receiving: detailSlot(() =>
+      named(import("./receive-purchase-section"), "PurchaseReceiving"),
+    ),
+    reconciliation: detailSlot(() =>
+      named(import("./slots"), "PurchaseReconciliation"),
+    ),
+    "financial-settlement": detailSlot(() =>
+      named(
+        import("./financial-settlement-body"),
+        "PurchaseFinancialSettlement",
+      ),
+    ),
+  },
+  headerAction: headerAction<"purchase">(() =>
+    named(
+      import("~/entity/entity-detail/report-slot"),
+      "PurchaseDetailActions",
+    ),
+  ),
+  sectionActions: {
+    matchStatement: sectionAction(() =>
+      named(import("./section-actions"), "MatchStatementAction"),
+    ),
+    linkExpenses: sectionAction(() =>
+      named(import("./section-actions"), "LinkExpensesAction"),
+    ),
+    linkProducts: sectionAction(() =>
+      named(import("./section-actions"), "LinkProductsAction"),
+    ),
+  },
+  detailFieldRenderers: {
+    "spending-category-summary": implemented(
+      (record: DetailRecordOf<"purchase">) => {
+        const effectiveRecordSpendingCategorySummary = fieldValueOf(
+          record.fields.spendingCategorySummary,
+        );
+        return {
+          value: renderSpendingCategorySummary(
+            effectiveRecordSpendingCategorySummary,
+          ),
+        };
+      },
+    ),
+  },
+  listRenderers: {
+    "spending-category-summary": implemented<ListRenderer<"purchase">>(
+      (helper) => categorySummaryListRenderer(helper),
+    ),
+    "vendor-cell": implemented(purchaseListRenderers["vendor-cell"]),
+    "order-link": implemented(purchaseListRenderers["order-link"]),
+    "financial-settlement": implemented(
+      purchaseListRenderers["financial-settlement"],
+    ),
+    "reconciliation-status": implemented(
+      purchaseListRenderers["reconciliation-status"],
+    ),
+  },
+  entityActions: [purchaseMergeEntityActionDefinition],
+});

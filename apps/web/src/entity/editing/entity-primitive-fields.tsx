@@ -28,12 +28,15 @@ import {
 } from "react-hook-form";
 
 import { enumFieldOptions } from "~/entity/display/enum-field-display";
-import { featureRegistry } from "~/entity/feature-registry";
 import { FieldProvenance } from "~/entity/fields/field-provenance";
 import { PickerField } from "~/entity/forms/picker-field";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import type { EntitySearchScope } from "~/entity/picker/entity-search-hooks";
 import { requireReferenceEntitySearch } from "~/entity/picker/reference-entity-search";
+import {
+  getEntityWebPlugin,
+  loadedEntityWebPlugins,
+} from "~/entity/plugin-registry";
 import {
   generic,
   implemented,
@@ -894,84 +897,82 @@ function StructuredFieldRenderer({
 }
 
 /**
- * Renderers for `control.kind: "specialized"` fields that are not a
- * singular reference (those are handled generically below). Keyed by
- * `control.renderer`. Populated as bespoke forms move onto
- * `EntityIntentFields` (Lane A5) — an entity whose intent includes a
- * specialized, non-reference field with no entry here fails loudly rather
- * than silently dropping the field.
+ * Built-in generic renderers for `control.kind: "specialized"` fields shared
+ * across entities. Feature-owned controls (such as product's `label-nutrition`,
+ * `external-ids`, `upc-lookup`, `usda-food`, `product-tags`) live on their
+ * entity's lazy `EntityWebPlugin`.
  */
-const buildControlRendererCoverage = () => {
-  const controls = featureRegistry().controlRenderers;
-  return {
-    "entity-select": generic,
-    money: generic,
-    url: generic,
-    "tag-list": implemented(TagListField),
-    "ledger-attributions": implemented(({ entity, field, form, mode }) => (
-      <LedgerAttributionsField
-        form={form}
-        name={field.key}
-        label={field.label}
-        prefillFromVendor={entity === "expense" && mode === "create"}
-      />
-    )),
-    amount: implemented(AmountField),
-    "entity-multi-select": implemented(EntityMultiSelectField),
-    "vendor-name": implemented(VendorNameField),
-    // The gallery block the dialog shell mounts owns reordering (it writes
-    // `imageOrder` through `onExistingImagesReorder`); the field itself has no
-    // control of its own to draw.
-    "image-order": ownedElsewhere,
-    // Drawn from the field's generated `StructuredValueSchema`, the same description native draws.
-    "structured-field": implemented(StructuredFieldRenderer),
-    "unit-mappings": implemented(StructuredFieldRenderer),
-    "label-nutrition": implemented(controls["label-nutrition"]),
-    "external-ids": implemented(controls["external-ids"]),
-    "upc-lookup": implemented(controls["upc-lookup"]),
-    "usda-food": implemented(controls["usda-food"]),
-    "product-tags": implemented(controls["product-tags"]),
-    "source-aliases": implemented(StructuredFieldRenderer),
-    "source-refs": implemented(StructuredFieldRenderer),
-  } satisfies Readonly<
+const genericControlRenderers: Readonly<
+  Partial<
     Record<
       ControlRendererId,
       PresentationCoverage<ComponentType<SpecializedIntentRendererProps>>
     >
-  >;
+  >
+> = {
+  "entity-select": generic,
+  money: generic,
+  url: generic,
+  "tag-list": implemented(TagListField),
+  "ledger-attributions": implemented(({ entity, field, form, mode }) => (
+    <LedgerAttributionsField
+      form={form}
+      name={field.key}
+      label={field.label}
+      prefillFromVendor={entity === "expense" && mode === "create"}
+    />
+  )),
+  amount: implemented(AmountField),
+  "entity-multi-select": implemented(EntityMultiSelectField),
+  "vendor-name": implemented(VendorNameField),
+  // The gallery block the dialog shell mounts owns reordering (it writes
+  // `imageOrder` through `onExistingImagesReorder`); the field itself has no
+  // control of its own to draw.
+  "image-order": ownedElsewhere,
+  // Drawn from the field's generated `StructuredValueSchema`, the same description native draws.
+  "structured-field": implemented(StructuredFieldRenderer),
+  "unit-mappings": implemented(StructuredFieldRenderer),
+  "source-aliases": implemented(StructuredFieldRenderer),
+  "source-refs": implemented(StructuredFieldRenderer),
 };
 
-/** The specialized controls a feature owns (product editor fields). */
-type FeatureControlRendererId =
-  | "label-nutrition"
-  | "external-ids"
-  | "upc-lookup"
-  | "usda-food"
-  | "product-tags";
-export type FeatureControlRenderers = Readonly<
-  Record<
-    FeatureControlRendererId,
-    ComponentType<SpecializedIntentRendererProps>
+export const controlRendererCoverage = (): Readonly<
+  Partial<
+    Record<
+      ControlRendererId,
+      PresentationCoverage<ComponentType<SpecializedIntentRendererProps>>
+    >
   >
->;
+> => {
+  const merged: Partial<
+    Record<
+      ControlRendererId,
+      PresentationCoverage<ComponentType<SpecializedIntentRendererProps>>
+    >
+  > = { ...genericControlRenderers };
+  for (const plugin of loadedEntityWebPlugins().values()) {
+    if (plugin.controlRenderers) {
+      Object.assign(merged, plugin.controlRenderers);
+    }
+  }
+  return merged;
+};
 
-let controlCoverage:
-  | ReturnType<typeof buildControlRendererCoverage>
-  | undefined;
-
-export const controlRendererCoverage = () =>
-  (controlCoverage ??= buildControlRendererCoverage());
-
-/** Looks up a manifest-declared `control.renderer` name, or `undefined` for
- * one this registry doesn't (yet) carry an entry for. */
+/** Looks up a manifest-declared `control.renderer` name on `entity`'s plugin or generic controls. */
 function specializedRendererFor(
+  entity: Entity,
   name: string,
 ): ComponentType<SpecializedIntentRendererProps> | undefined {
-  const coverage = controlRendererCoverage();
-  if (!Object.hasOwn(coverage, name)) return undefined;
-  // SAFETY: the `Object.hasOwn` check above proves `name` is one of
-  // `controlRendererCoverage`'s own declared keys, not an arbitrary string.
-  const disposition = coverage[name as ControlRendererId];
+  const pluginControls = getEntityWebPlugin(entity)?.controlRenderers;
+  const disposition =
+    pluginControls && Object.hasOwn(pluginControls, name)
+      ? // SAFETY: `Object.hasOwn` proves `name` is an own key of `pluginControls`.
+        pluginControls[name as ControlRendererId]
+      : Object.hasOwn(genericControlRenderers, name)
+        ? // SAFETY: `Object.hasOwn` proves `name` is an own key of `genericControlRenderers`.
+          genericControlRenderers[name as ControlRendererId]
+        : undefined;
+  if (!disposition) return undefined;
   if (disposition.kind === "implemented") return disposition.implementation;
   if (disposition.kind === "ownedElsewhere") return () => null;
   return undefined;
@@ -1122,6 +1123,7 @@ export function renderIntentField({
   );
   if (presentation.control.kind === "specialized") {
     const Renderer = specializedRendererFor(
+      entity,
       presentation.control.renderer ?? "",
     );
     if (!Renderer) {

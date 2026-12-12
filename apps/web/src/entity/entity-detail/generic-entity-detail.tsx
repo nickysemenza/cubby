@@ -520,7 +520,7 @@ function useRecordSections<E extends GenericDetailEntity>(
   // Archetype-driven Photos band: ImageChain moves out of the band into the
   // calm "Why this cover" header popover, and non-media entities omit the band.
   if (isGalleryEntity(entity) && isGeneratedBrowserCrudEntity(entity)) {
-    const { EntityPhotosSection } = featureRegistry().components;
+    const { EntityPhotosSection } = featureRegistry();
     // SAFETY: `isGalleryEntity` proves the entity stores a gallery, and a
     // gallery entity's detail id is its own branded shortcode; the record
     // schema above only widens it to string.

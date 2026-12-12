@@ -5,8 +5,10 @@ import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
 import { freezeMetadata } from "~/entity/immutable-metadata";
 import type {
   DependencyMetadataSlice,
+  EntityMetadataBundle,
   EntityMetadataSlice,
 } from "~/entity/model/metadata-types";
+import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
 
 type MetadataModule = { metadata: EntityMetadataSlice };
 type DescriptorModule = { descriptor: EntityMetadataSlice["descriptor"] };
@@ -66,10 +68,9 @@ const publicEntityDependencyMetadataLoaders = Object.fromEntries(
  * (`descriptor`, `summary`, `fields`) for direct dependencies. Opening a
  * dependency as primary loads its full slice on demand.
  */
-export async function loadBrowserEntityMetadata(entity: Entity): Promise<{
-  primary: EntityMetadataSlice;
-  dependencies: DependencyMetadataSlice[];
-}> {
+export async function loadBrowserEntityMetadata(
+  entity: Entity,
+): Promise<EntityMetadataBundle> {
   const [primary, dependencies] = await Promise.all([
     publicEntityMetadataLoaders[entity](),
     Promise.all(
@@ -77,6 +78,7 @@ export async function loadBrowserEntityMetadata(entity: Entity): Promise<{
         publicEntityDependencyMetadataLoaders[dependency](),
       ),
     ),
+    ensureEntityWebPlugin(entity),
   ]);
   return { primary, dependencies };
 }

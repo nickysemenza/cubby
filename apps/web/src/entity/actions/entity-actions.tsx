@@ -4,7 +4,12 @@ import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import type { ReactNode } from "react";
 import { Fragment, Suspense, useContext, useState } from "react";
 
-import { featureRegistry } from "~/entity/feature-registry";
+import {
+  ensureEntityWebPlugin,
+  getEntityWebPlugin,
+  loadedEntityWebPlugins,
+  useEntityWebPlugin,
+} from "~/entity/plugin-registry";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -25,15 +30,7 @@ import {
   bulkEditEntities,
   useBulkEditEntityAction,
 } from "./bulk-edit-entity-action";
-import { declaredEntityActionDefinitions } from "./declared-entity-actions";
 import { deleteEntityActionDefinition } from "./delete-entity-action";
-import {
-  EMAIL_PAIR_READ_FIELDS,
-  reclassifyEmailsAvailability,
-  useDismissEmailForPurchaseAction,
-  useLinkEmailToPurchaseAction,
-  useReclassifyEmailsAction,
-} from "./email-entity-actions";
 import {
   defineEntityAction,
   type EntityActionDefinition,
@@ -58,10 +55,7 @@ import {
   useEntityActionsWithDefinitions,
   type UseEntityActionsReturn,
 } from "./entity-action-runtime";
-import { mergeEntityActionDefinitions } from "./merge-entity-actions";
-import { productRosterEntityActionDefinitions } from "./product-roster-entity-actions";
-import { specialistLifecycleEntityActionDefinitions } from "./specialist-lifecycle-entity-actions";
-import { vendorLogoEntityActionDefinitions } from "./vendor-logo-entity-action";
+import { kernelMergeEntityActionDefinition } from "./merge-entity-actions";
 
 export {
   type EntityActionClipboardPort,
@@ -75,127 +69,92 @@ export {
   type UseEntityActionsReturn,
 };
 
+const leadingGenericEntityActions: readonly EntityActionDefinition[] = [
+  defineEntityAction({
+    id: "copy-shortcodes",
+    verb: "copyCodes",
+    entities: shortcodeEntities,
+    arity: "both",
+    surfaces: ["row", "selection", "inspector", "detail"],
+    group: "primary",
+    priority: 0,
+    placement: { inspector: "overflow", detail: "overflow" },
+    preserveSelection: true,
+    use: () => {
+      const clipboard = useContext(EntityActionClipboardContext);
+      return {
+        run: async (rows) => ({
+          success: await clipboard.copyShortcodes(rows.map((row) => row.id)),
+        }),
+        rowMenuItem: (row) => (
+          <VerbMenuItem
+            verb="copyCodes"
+            onSelect={() => void clipboard.copyShortcodes([row.id])}
+          />
+        ),
+        dialog: null,
+      };
+    },
+  }),
+  defineEntityAction({
+    verb: "copyIdentifiers",
+    entities: ["usda-food"],
+    arity: "both",
+    surfaces: ["row", "selection", "inspector", "detail"],
+    group: "primary",
+    priority: 0,
+    placement: { inspector: "overflow", detail: "overflow" },
+    preserveSelection: true,
+    use: () => {
+      const clipboard = useContext(EntityActionClipboardContext);
+      return {
+        run: async (rows) => ({
+          success: await clipboard.copyIdentifiers(rows.map((row) => row.id)),
+        }),
+        rowMenuItem: (row) => (
+          <VerbMenuItem
+            verb="copyIdentifiers"
+            onSelect={() => void clipboard.copyIdentifiers([row.id])}
+          />
+        ),
+        dialog: null,
+      };
+    },
+  }),
+];
+
+const trailingGenericEntityActions: readonly EntityActionDefinition[] = [
+  kernelMergeEntityActionDefinition,
+  deleteEntityActionDefinition,
+  defineEntityAction({
+    verb: "bulkEdit",
+    entities: bulkEditEntities,
+    arity: "both",
+    group: "organize",
+    priority: 200,
+    use: useBulkEditEntityAction,
+  }),
+];
+
 /**
- * The registry. Order is the order actions appear within their surface, after
- * the generic "Copy codes" and before the contract's "Delete" (see
- * `useListBulkActions`).
+ * Actions for one entity: leading generic actions, this entity's plugin
+ * actions, then trailing generic actions (kernel merge, delete, bulkEdit).
  */
-const buildEntityActions = (): readonly EntityActionDefinition[] => {
-  const features = featureRegistry().entityActions;
-  return [
-    defineEntityAction({
-      id: "copy-shortcodes",
-      verb: "copyCodes",
-      entities: shortcodeEntities,
-      arity: "both",
-      surfaces: ["row", "selection", "inspector", "detail"],
-      group: "primary",
-      priority: 0,
-      placement: { inspector: "overflow", detail: "overflow" },
-      preserveSelection: true,
-      use: () => {
-        const clipboard = useContext(EntityActionClipboardContext);
-        return {
-          run: async (rows) => ({
-            success: await clipboard.copyShortcodes(rows.map((row) => row.id)),
-          }),
-          rowMenuItem: (row) => (
-            <VerbMenuItem
-              verb="copyCodes"
-              onSelect={() => void clipboard.copyShortcodes([row.id])}
-            />
-          ),
-          dialog: null,
-        };
-      },
-    }),
-    defineEntityAction({
-      verb: "copyIdentifiers",
-      entities: ["usda-food"],
-      arity: "both",
-      surfaces: ["row", "selection", "inspector", "detail"],
-      group: "primary",
-      priority: 0,
-      placement: { inspector: "overflow", detail: "overflow" },
-      preserveSelection: true,
-      use: () => {
-        const clipboard = useContext(EntityActionClipboardContext);
-        return {
-          run: async (rows) => ({
-            success: await clipboard.copyIdentifiers(rows.map((row) => row.id)),
-          }),
-          rowMenuItem: (row) => (
-            <VerbMenuItem
-              verb="copyIdentifiers"
-              onSelect={() => void clipboard.copyIdentifiers([row.id])}
-            />
-          ),
-          dialog: null,
-        };
-      },
-    }),
-    features.addToInventory,
-    features.discardInventory,
-    ...features.recipe,
-    ...features.inventoryLocation,
-    ...mergeEntityActionDefinitions,
-    ...productRosterEntityActionDefinitions,
-    ...vendorLogoEntityActionDefinitions,
-    ...specialistLifecycleEntityActionDefinitions,
-    ...declaredEntityActionDefinitions,
-    deleteEntityActionDefinition,
-    features.markExpensePurchased,
-    features.receiveExpense,
-    defineEntityAction({
-      verb: "bulkEdit",
-      entities: bulkEditEntities,
-      arity: "both",
-      group: "organize",
-      priority: 200,
-      use: useBulkEditEntityAction,
-    }),
-    features.createProjectFromTasks,
-    defineEntityAction({
-      id: "reclassify-emails",
-      verb: "reclassify",
-      entities: ["email"],
-      arity: "both",
-      surfaces: ["selection"],
-      group: "organize",
-      priority: 500,
-      availability: reclassifyEmailsAvailability,
-      use: useReclassifyEmailsAction,
-    }),
-    // Pair actions: they appear only inside a Purchase's Emails section.
-    defineEntityAction({
-      id: "link-email-purchase",
-      verb: "linkToPurchase",
-      entities: ["email"],
-      arity: "single",
-      surfaces: ["row"],
-      readFields: EMAIL_PAIR_READ_FIELDS,
-      group: "primary",
-      priority: 10,
-      use: useLinkEmailToPurchaseAction,
-    }),
-    defineEntityAction({
-      id: "dismiss-email-purchase",
-      verb: "dismissForPurchase",
-      entities: ["email"],
-      arity: "single",
-      surfaces: ["row"],
-      readFields: EMAIL_PAIR_READ_FIELDS,
-      group: "primary",
-      priority: 11,
-      use: useDismissEmailForPurchaseAction,
-    }),
-  ];
-};
+const entityActionsFor = (
+  entity: Entity,
+): readonly EntityActionDefinition[] => [
+  ...leadingGenericEntityActions,
+  ...(getEntityWebPlugin(entity)?.entityActions ?? []),
+  ...trailingGenericEntityActions,
+];
 
-let registeredActions: readonly EntityActionDefinition[] | undefined;
-
-/** The registry, built on first use: feature-owned actions come from the installed feature registry. */
-const entityActions = () => (registeredActions ??= buildEntityActions());
+const allLoadedEntityActions = (): readonly EntityActionDefinition[] => [
+  ...leadingGenericEntityActions,
+  ...[...loadedEntityWebPlugins().values()].flatMap(
+    (plugin) => plugin.entityActions ?? [],
+  ),
+  ...trailingGenericEntityActions,
+];
 
 export interface EntityActionCatalogDescriptor extends Omit<
   EntityActionDefinition,
@@ -207,18 +166,22 @@ export interface EntityActionCatalogDescriptor extends Omit<
 /** Read-only production roster for audits and contract tests; hooks stay private. */
 export const entityActionCatalogDescriptors =
   (): readonly EntityActionCatalogDescriptor[] =>
-    entityActions().map(
+    allLoadedEntityActions().map(
       ({ use: _use, preload: _preload, surfaces, ...definition }) => ({
         ...definition,
         surfaces: surfaces ?? DEFAULT_ENTITY_ACTION_SURFACES,
       }),
     );
 
-/** Prime matching hook modules together when an entity surface is known. */
-export function preloadEntityActions(
+/** Prime an entity's web plugin and matching lazy action hook modules together. */
+export async function preloadEntityActions(
   entity: Entity,
-  definitions = entityActions(),
+  definitions?: readonly EntityActionDefinition[],
 ) {
+  if (definitions === undefined) {
+    await ensureEntityWebPlugin(entity);
+    return preloadEntityActionDefinitions(entity, entityActionsFor(entity));
+  }
   return preloadEntityActionDefinitions(entity, definitions);
 }
 
@@ -227,7 +190,7 @@ export const entityRowActionReadFields = (
   entity: Entity,
 ): readonly string[] => [
   ...new Set(
-    entityActions()
+    entityActionsFor(entity)
       .filter(
         (definition) =>
           appliesToEntityAction(definition, entity, "row") &&
@@ -239,12 +202,13 @@ export const entityRowActionReadFields = (
 
 export function useEntityActions<TRow extends EntityActionRow>(
   entity: Entity,
-  registry: readonly EntityActionDefinition[] = entityActions(),
+  registry?: readonly EntityActionDefinition[],
   additionalDefinitions: readonly EntityActionDefinition[] = NO_ADDITIONAL_ACTIONS,
 ): UseEntityActionsReturn<TRow> {
+  useEntityWebPlugin(entity, registry === undefined);
   return useEntityActionsWithDefinitions(
     entity,
-    registry,
+    registry ?? entityActionsFor(entity),
     additionalDefinitions,
   );
 }

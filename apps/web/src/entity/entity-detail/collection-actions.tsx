@@ -2,7 +2,7 @@ import type { CollectionActionId } from "@cubby/schemas/entity-definitions/colle
 import type { ReportRecordRow } from "@cubby/schemas/entity-report";
 import type { FunctionComponent, LazyExoticComponent } from "react";
 
-import { featureRegistry } from "~/entity/feature-registry";
+import { loadedEntityWebPlugins } from "~/entity/plugin-registry";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 
@@ -15,17 +15,14 @@ export type CollectionActionProps<E extends GenericDetailEntity> = {
   item: ReportRecordRow | null;
 };
 
-/**
- * The web fill for every action a report `records` block can offer (native has a plan in
- * `nativeCollectionActionPlans`). Keyed by `CollectionActionId`, so a declared action without a
- * browser implementation fails to compile in `features/registry.tsx`. Each is lazy: a detail
- * route loads only the dialogs of the actions its own sections declare. A component reads the
- * record's entity, so the map is erased to `never` for the section that renders any of them.
- */
-export type CollectionActionTable = Record<
-  CollectionActionId,
-  LazyExoticComponent<FunctionComponent<CollectionActionProps<never>>>
->;
-
-export const collectionActionFor = (action: CollectionActionId) =>
-  featureRegistry().collectionActions[action];
+export const collectionActionFor = (
+  action: CollectionActionId,
+): LazyExoticComponent<FunctionComponent<CollectionActionProps<never>>> => {
+  for (const plugin of loadedEntityWebPlugins().values()) {
+    const handler = plugin.collectionActions?.[action];
+    if (handler) return handler;
+  }
+  throw new Error(
+    `Collection action "${action}" has no loaded EntityWebPlugin handler`,
+  );
+};

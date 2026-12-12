@@ -31,9 +31,9 @@ import {
 import { browserEntityDefinition, getSortableFields } from "~/entity/entities";
 import { identityWidthClassName } from "~/entity/entity-list/identity-list-config";
 import { readRecordField } from "~/entity/entity-references";
-import { featureRegistry } from "~/entity/feature-registry";
 import { manifestFilterConfig } from "~/entity/filter-manifest";
 import { useEntityMetadata, listFieldPresentation } from "~/entity/metadata";
+import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { readPathValue } from "~/entity/read-path";
 import {
   createActionsColumn,
@@ -464,17 +464,17 @@ export function useStandardColumns<TData extends BaseListRow>({
           only: ["dataQuality"],
         },
       ),
-      mappings:
-        shouldUseMappings && hasMappings
-          ? featureRegistry().components.createUnitMappingsColumn(
-              columnHelper,
-              mappingsFor,
-              {
-                id: mappingsId,
-                enableSorting: false,
-              },
-            )
-          : null,
+      mappings: (() => {
+        if (!shouldUseMappings || !hasMappings) return null;
+        const createUnitMappingsColumn =
+          getEntityWebPlugin(entity)?.unitMappingsColumn;
+        return createUnitMappingsColumn
+          ? createUnitMappingsColumn(columnHelper, mappingsFor, {
+              id: mappingsId,
+              enableSorting: false,
+            })
+          : null;
+      })(),
       createdAt: createTimestampColumn(columnHelper, "createdAt"),
       updatedAt: createTimestampColumn(columnHelper, "updatedAt"),
       actions: createActionsColumn(columnHelper, entity, {

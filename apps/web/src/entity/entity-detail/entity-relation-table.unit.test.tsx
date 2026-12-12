@@ -20,6 +20,7 @@ import {
 } from "#web/tests/editor-metadata.fixtures.ts";
 import { createEntityMutationPort } from "~/entity/editing/use-entity-commands";
 import type { EntityListInputByEntity } from "~/entity/model/list-contracts";
+import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { installFeatures } from "~/features/registry";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
@@ -36,6 +37,7 @@ import {
 } from "./entity-relation-table";
 
 installFeatures();
+await ensureAllEntityWebPlugins();
 const queryClient = createEditorTestQueryClient();
 
 const relationSection = (entity: keyof typeof entitySummary, id: string) => {
