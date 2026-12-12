@@ -1,5 +1,7 @@
 import CubbyAppCore
+import CubbyDesignSystem
 import CubbyKit
+import CubbyPhotoServices
 import SwiftUI
 
 struct PhotoGridMatchIndicator: View {
@@ -50,5 +52,17 @@ struct PhotoGridMatchIndicator: View {
         case .unmatched: "photo.badge.plus"
         case .unavailable: "exclamationmark.triangle.fill"
         }
+    }
+}
+
+/// The grid badge's category tint: the first `PhotoImportCatalog.categories` entry a photo's hits contain,
+/// colored by its *index* into the category ramp — never by category key, so no category name is a
+/// Swift literal here.
+enum PhotoCategoryTint {
+    static func color(for categories: [String]) -> Color? {
+        guard
+            let index = PhotoImportCatalog.categories.firstIndex(where: { categories.contains($0.key) })
+        else { return nil }
+        return CubbyTokens.categoryRamp[index % CubbyTokens.categoryRamp.count]
     }
 }

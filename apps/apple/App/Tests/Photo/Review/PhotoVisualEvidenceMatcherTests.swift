@@ -4,6 +4,7 @@ import Testing
 
 @testable import Cubby
 @testable import CubbyAppCore
+@testable import CubbyPhotoServices
 
 struct PhotoVisualEvidenceMatcherTests {
     private func field(_ value: JSONValue) -> JSONValue {

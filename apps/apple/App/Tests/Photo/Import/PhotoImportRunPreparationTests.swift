@@ -5,6 +5,7 @@ import Testing
 
 @testable import Cubby
 @testable import CubbyAppCore
+@testable import CubbyPhotoServices
 
 @MainActor
 @Suite("Photo import preparation")

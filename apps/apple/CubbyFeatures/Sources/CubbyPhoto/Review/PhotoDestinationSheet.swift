@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyPhotoServices
 import SwiftUI
 
 /// One review surface for routing, staging, and atomically committing a selected photo batch.

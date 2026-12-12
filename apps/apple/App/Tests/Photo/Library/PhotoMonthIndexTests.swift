@@ -3,6 +3,7 @@ import Testing
 
 @testable import Cubby
 @testable import CubbyAppCore
+@testable import CubbyPhotoServices
 
 private struct FakeAsset: PhotoMonthAsset, Equatable {
     let localIdentifier: String

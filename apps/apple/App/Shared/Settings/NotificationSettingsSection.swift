@@ -1,4 +1,5 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
@@ -90,7 +91,7 @@ struct NotificationSettingsSection: View {
         Task {
             defer { requestingPermission = false }
             do {
-                let allowed = try await PhotoImportNotificationCoordinator.shared.requestPermission()
+                let allowed = try await NotificationSystemPermission.request()
                 NotificationPreferences.shared.importNotificationsEnabled = allowed
                 if !allowed { permissionError = "Notifications are disabled in system settings." }
             } catch {
@@ -109,7 +110,7 @@ struct NotificationSettingsSection: View {
             do {
                 let allowed: Bool
                 if enabled {
-                    allowed = try await PhotoImportNotificationCoordinator.shared.requestPermission()
+                    allowed = try await NotificationSystemPermission.request()
                 } else {
                     allowed = false
                 }

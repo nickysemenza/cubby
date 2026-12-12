@@ -5,6 +5,7 @@ import Testing
 
 @testable import Cubby
 @testable import CubbyAppCore
+@testable import CubbyAppServices
 @testable import CubbyKit
 
 @MainActor

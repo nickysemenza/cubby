@@ -1,7 +1,9 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyPhotoServices
 import CubbyRecordUI
+import CubbyRecordWorkflows
 import SwiftUI
 
 struct PhotoMatchInspectionView: View {

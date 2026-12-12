@@ -6,6 +6,7 @@ import Testing
 @testable import CubbyAppCore
 @testable import CubbyDesignSystem
 @testable import CubbyRecordUI
+@testable import CubbyRecordWorkflows
 
 @MainActor
 @Suite("Navigation")

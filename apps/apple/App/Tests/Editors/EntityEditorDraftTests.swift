@@ -6,6 +6,7 @@ import Testing
 @testable import CubbyAppCore
 @testable import CubbyDesignSystem
 @testable import CubbyRecordUI
+@testable import CubbyRecordWorkflows
 
 /// The editor's Save/Cancel gating: create is blocked until every `requiredOnCreate` field has a
 /// value, and a changed draft must go through the discard confirmation to dismiss.

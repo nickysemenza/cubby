@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
+import CubbyRecordWorkflows
 import SwiftUI
 
 /// The list's active filters as removable chips under search, one per "is" and "is not" side

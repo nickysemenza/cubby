@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import CubbyPhoto
+import CubbyPhotoServices
 import SwiftUI
 
 /// Camera: one shared scanner under four modes (Code, Count, Photo, Identify) and one location.

@@ -6,6 +6,7 @@ import Testing
 @testable import Cubby
 @testable import CubbyAppCore
 @testable import CubbyPhoto
+@testable import CubbyPhotoServices
 
 @MainActor
 struct PhotoMatchInspectionTests {

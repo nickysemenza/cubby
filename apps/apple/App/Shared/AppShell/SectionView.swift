@@ -1,5 +1,6 @@
 import CubbyAppCore
 import CubbyCalendar
+import CubbyCooking
 import CubbyDesignSystem
 import CubbyDesignSystemKitchenSink
 import CubbyKit

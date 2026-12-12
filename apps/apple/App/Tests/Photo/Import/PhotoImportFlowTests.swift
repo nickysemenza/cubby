@@ -7,6 +7,7 @@ import Testing
 @testable import Cubby
 @testable import CubbyAppCore
 @testable import CubbyPhoto
+@testable import CubbyPhotoServices
 
 @MainActor
 @Suite("Photo import flow", .serialized)

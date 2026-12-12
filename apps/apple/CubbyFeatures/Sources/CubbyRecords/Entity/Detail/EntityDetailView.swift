@@ -1,7 +1,10 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
+import CubbyPhotoServices
 import CubbyRecordUI
+import CubbyRecordWorkflows
 import SwiftUI
 
 /// One entity's detail screen, rendered from the catalog's `presentation`: hero, the declared

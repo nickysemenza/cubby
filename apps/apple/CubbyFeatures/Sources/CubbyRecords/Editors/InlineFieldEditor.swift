@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
+import CubbyRecordWorkflows
 import SwiftUI
 
 extension FieldDescriptor {

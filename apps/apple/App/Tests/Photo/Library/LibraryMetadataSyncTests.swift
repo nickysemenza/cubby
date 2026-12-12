@@ -5,6 +5,7 @@ import Testing
 
 @testable import Cubby
 @testable import CubbyAppCore
+@testable import CubbyPhotoServices
 
 private struct TestFacts: LibraryAssetFacts {
     var localIdentifier: String

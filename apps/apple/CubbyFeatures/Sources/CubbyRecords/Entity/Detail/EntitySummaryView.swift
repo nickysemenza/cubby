@@ -1,7 +1,10 @@
 import CubbyAppCore
+import CubbyCooking
 import CubbyDesignSystem
+import CubbyFinance
 import CubbyKit
 import CubbyRecordUI
+import CubbyRecordWorkflows
 import SwiftUI
 
 /// The Summary lens: one curated sheet on the canvas that answers the human question a record
@@ -60,8 +63,10 @@ struct EntitySummaryView: View {
         case .recipe:
             RecipeSummaryView(row: row)
         case .project:
-            ProjectSummaryView(descriptor: descriptor, row: row, facts: facts, openFullRecord: openFullRecord)
-            {
+            ProjectSummaryView(
+                descriptor: descriptor, row: row, photos: facts.photos, notes: facts.notes, arc: facts.arc,
+                openRelations: { openFullRecord(DetailBandID.relations) }
+            ) {
                 select($0, in: facts)
             }
         case .meal:

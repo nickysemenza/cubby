@@ -1,7 +1,9 @@
 import CubbyAppCore
 import CubbyDesignSystem
+import CubbyFinance
 import CubbyKit
 import CubbyRecordUI
+import CubbyRecordWorkflows
 import SwiftUI
 
 /// The renderers for a detail screen's declared parts: the hero, a `fields` section, a

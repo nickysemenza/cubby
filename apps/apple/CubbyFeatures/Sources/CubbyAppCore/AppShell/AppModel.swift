@@ -1,6 +1,8 @@
 import CoreGraphics
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
+import CubbyPhotoServices
 import Foundation
 import Nuke
 import Observation
@@ -102,8 +104,9 @@ package final class AppModel {
     /// The latest Needs You total, written by Today and read by the iPhone Work tab badge and the
     /// Mac sidebar, so every shell shows the same live count without fetching it twice.
     package var needsYouCount = 0
-    // BackgroundActivityCenter holds sources weakly; this adapter lives as long as the model.
+    // BackgroundActivityCenter holds sources weakly; both adapters live as long as the model.
     @ObservationIgnored private var companionActivitySource: CompanionActivitySource?
+    @ObservationIgnored private var metadataActivitySource: LibraryMetadataSyncActivitySource?
     @ObservationIgnored private var companionImageWorker: CompanionImageWorker?
     @ObservationIgnored private var companionImageWorkerGeneration = UUID()
     package private(set) var companionImageActivity = CompanionImageWorkerActivity(phase: .stopped)
@@ -356,10 +359,11 @@ package final class AppModel {
         }
         companionActivitySource = companionSource
         backgroundActivity.register(companionSource)
-        backgroundActivity.register(
-            LibraryMetadataSyncActivitySource { [weak self] in
-                self?.storedLibraryMetadataSync?.currentActivities ?? []
-            })
+        let metadataSource = LibraryMetadataSyncActivitySource { [weak self] in
+            self?.storedLibraryMetadataSync?.currentActivities ?? []
+        }
+        metadataActivitySource = metadataSource
+        backgroundActivity.register(metadataSource)
         backgroundActivity.register(
             cancel: { [weak self] in self?.storedLibraryMetadataSync?.cancel() },
             for: "library-metadata-sync")

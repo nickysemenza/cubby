@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
+import CubbyRecordWorkflows
 import Foundation
 
 /// What a generic Summary layout can say about a record, projected once from its manifest and
