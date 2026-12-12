@@ -1,0 +1,559 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "b8f12956-7615-40bf-aea4-11de0ac8489f",
+  "prevIds": [
+    "e26e1762-9f4c-442b-a5a8-5d8e0577aebd"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerCaptureGrant"
+      ],
+      "writes": [
+        "s|tbl|public.RetailerCaptureGrant",
+        "n|tbl|public.RetailerCaptureGrant",
+        "e|tbl|public.RetailerCaptureGrant",
+        "n|rel|public.RetailerCaptureGrant",
+        "n|type|public.RetailerCaptureGrant",
+        "n|rel|public.RetailerCaptureGrant_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RetailerCaptureGrant",
+        "RetailerCaptureGrant_tokenHash_key"
+      ],
+      "writes": [
+        "s|idx|public.RetailerCaptureGrant_tokenHash_key",
+        "n|idx|public.RetailerCaptureGrant_tokenHash_key",
+        "e|idx|public.RetailerCaptureGrant_tokenHash_key",
+        "n|rel|public.RetailerCaptureGrant_tokenHash_key"
+      ],
+      "reads": [
+        "n|tbl|public.RetailerCaptureGrant",
+        "n|sch|public",
+        "n|col|public.RetailerCaptureGrant.tokenHash"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RetailerCaptureGrant",
+        "RetailerCaptureGrant_live_account_key"
+      ],
+      "writes": [
+        "s|idx|public.RetailerCaptureGrant_live_account_key",
+        "n|idx|public.RetailerCaptureGrant_live_account_key",
+        "e|idx|public.RetailerCaptureGrant_live_account_key",
+        "n|rel|public.RetailerCaptureGrant_live_account_key"
+      ],
+      "reads": [
+        "n|tbl|public.RetailerCaptureGrant",
+        "n|sch|public",
+        "n|col|public.RetailerCaptureGrant.userId",
+        "n|col|public.RetailerCaptureGrant.vendorAccountId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RetailerCaptureGrant",
+        "RetailerCaptureGrant_userId_idx"
+      ],
+      "writes": [
+        "s|idx|public.RetailerCaptureGrant_userId_idx",
+        "n|idx|public.RetailerCaptureGrant_userId_idx",
+        "e|idx|public.RetailerCaptureGrant_userId_idx",
+        "n|rel|public.RetailerCaptureGrant_userId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RetailerCaptureGrant",
+        "n|sch|public",
+        "n|col|public.RetailerCaptureGrant.userId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerCaptureGrant"
+      ],
+      "writes": [
+        "s|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_userId_user_id_fk",
+        "n|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_userId_user_id_fk",
+        "e|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_userId_user_id_fk",
+        "n|con|public.RetailerCaptureGrant.RetailerCaptureGrant_userId_user_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.RetailerCaptureGrant",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.RetailerCaptureGrant.userId",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerCaptureGrant"
+      ],
+      "writes": [
+        "s|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_ledgerPartyId_LedgerParty_id_fk",
+        "n|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_ledgerPartyId_LedgerParty_id_fk",
+        "e|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_ledgerPartyId_LedgerParty_id_fk",
+        "n|con|public.RetailerCaptureGrant.RetailerCaptureGrant_ledgerPartyId_LedgerParty_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.RetailerCaptureGrant",
+        "n|sch|public",
+        "n|tbl|public.LedgerParty",
+        "n|sch|public",
+        "n|col|public.RetailerCaptureGrant.ledgerPartyId",
+        "n|col|public.LedgerParty.id",
+        "e|uniqueness|public.LedgerParty.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerCaptureGrant"
+      ],
+      "writes": [
+        "s|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_vendorId_Vendor_id_fk",
+        "n|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_vendorId_Vendor_id_fk",
+        "e|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_vendorId_Vendor_id_fk",
+        "n|con|public.RetailerCaptureGrant.RetailerCaptureGrant_vendorId_Vendor_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.RetailerCaptureGrant",
+        "n|sch|public",
+        "n|tbl|public.Vendor",
+        "n|sch|public",
+        "n|col|public.RetailerCaptureGrant.vendorId",
+        "n|col|public.Vendor.id",
+        "e|uniqueness|public.Vendor.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerCaptureGrant"
+      ],
+      "writes": [
+        "s|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_vendorAccountId_VendorAccount_id_fk",
+        "n|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_vendorAccountId_VendorAccount_id_fk",
+        "e|fk|public.RetailerCaptureGrant.RetailerCaptureGrant_vendorAccountId_VendorAccount_id_fk",
+        "n|con|public.RetailerCaptureGrant.RetailerCaptureGrant_vendorAccountId_VendorAccount_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.RetailerCaptureGrant",
+        "n|sch|public",
+        "n|tbl|public.VendorAccount",
+        "n|sch|public",
+        "n|col|public.RetailerCaptureGrant.vendorAccountId",
+        "n|col|public.VendorAccount.id",
+        "e|uniqueness|public.VendorAccount.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "RetailerCaptureGrant",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "userId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "ledgerPartyId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "vendorId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "vendorAccountId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "retailer",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "tokenHash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "revokedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "lastCaptureAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "captureCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "RetailerCaptureGrant_tokenHash_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "tokenHash",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "RetailerCaptureGrant_live_account_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "userId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "vendorAccountId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"revokedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "RetailerCaptureGrant_userId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "userId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "RetailerCaptureGrant_userId_user_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "userId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "RetailerCaptureGrant_ledgerPartyId_LedgerParty_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "ledgerPartyId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "LedgerParty",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "RetailerCaptureGrant_vendorId_Vendor_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "vendorId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Vendor",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "RetailerCaptureGrant_vendorAccountId_VendorAccount_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "vendorAccountId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "VendorAccount",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "RetailerCaptureGrant_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "RetailerCaptureGrant_retailer_check",
+        "value": "\"retailer\" IN ('amazon')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RetailerCaptureGrant",
+        "name": "RetailerCaptureGrant_tokenHash_check",
+        "value": "\"tokenHash\" ~ '^[a-f0-9]{64}$'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

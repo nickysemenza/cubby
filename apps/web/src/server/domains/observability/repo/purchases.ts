@@ -96,20 +96,24 @@ export async function readRecovery(db: Database) {
     ),
     readRetailerShortlist(
       db,
-      retailerShortlistInput.parse({ limit: 50, ordersPerRetailer: 1 }),
+      retailerShortlistInput.parse({
+        lane: "laptop",
+        limit: 50,
+        ordersPerRetailer: 1,
+      }),
     ),
   ]);
   return [
     ...gaps,
     ...shortlist.retailers.map((r) => ({
       kind: "retailer_shortlist" as const,
-      vendorName: r.vendorName,
+      vendorName: `${r.vendorName} · ${r.account?.memberName ?? "Account unconfirmed"}`,
       vendorShortcode: r.vendorId,
       orderCount: r.openPurchaseCount,
       totalCents: Math.round(100 * r.openTotalAmount),
       effort: "high" as const,
-      actionLabel: "Review retailer",
-      targetLink: "/vendors/" + r.vendorId,
+      actionLabel: "Review session",
+      targetLink: "/work?tab=laptop",
     })),
   ]
     .sort(

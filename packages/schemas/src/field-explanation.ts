@@ -11,7 +11,11 @@ export {
   type FieldDecisionStep,
 } from "./field-explanation-evidence";
 import { fieldEnvelope } from "./field-envelope";
-import { dataExceptionReason, dataQualityStatus } from "./data-quality-shape";
+import {
+  dataExceptionReason,
+  dataQualityStatus,
+  qualityCounts,
+} from "./data-quality-shape";
 import { entityRefSchema } from "./entity-core";
 import {
   entityImageCoverMode,
@@ -42,12 +46,11 @@ export const fieldExplanationInput = entityRefSchema.extend({
 });
 
 export const qualityBreakdown = z.object({
-  /** Shipped native builds decode these keys; only `status` and `summary` carry meaning. */
-  score: z.number().nullable(),
+  ...qualityCounts,
   status: dataQualityStatus,
   weightedScore: z.number().nullable(),
   scoreCap: z.number().nullable(),
-  /** Applicable checks that count toward suggestion, and those not currently gaps. */
+  /** Counted and passed checks for shipped native clients. */
   expectedWeight: z.number(),
   satisfiedWeight: z.number(),
   /** What is missing, as display text; clients render it verbatim. */
@@ -84,6 +87,7 @@ export const qualityBreakdown = z.object({
       exception: z
         .object({
           reason: dataExceptionReason,
+          recordedAt: z.iso.datetime().optional(),
           note: z.string(),
           state: z.enum(["active", "stale"]),
         })

@@ -40,6 +40,12 @@ import { ingestRetailerCapture } from "./ingest-retailer-capture";
 const makeUuid = (prefix: number, index: number): string =>
   `${String(prefix).padStart(8, "0")}-0000-4000-8000-${String(index).padStart(12, "0")}`;
 
+/** The capturing member, who owns the synthetic Vendor account. */
+const SYNTHETIC_MEMBER_PARTY_ID = parseEntityId(
+  "ledgerParty",
+  makeUuid(8, 1),
+) as LedgerPartyId;
+
 const makeShortcode = <
   E extends
     | "vendor"
@@ -71,6 +77,7 @@ interface SyntheticFixtureState {
     id: VendorAccountId;
     shortcode: string;
     vendorId: VendorId;
+    ledgerPartyId: LedgerPartyId;
   }>;
   purchases: Array<{
     id: PurchaseId;
@@ -160,6 +167,9 @@ function createInstrumentedDb(state: SyntheticFixtureState) {
         return state.purchases.map((row) => ({
           purchaseId: row.id,
           expenseCount: row.expenseCount,
+          itemLines: 1,
+          linkedProductLines: 1,
+          identifiedLines: 1,
           itemized: row.itemized,
           netSpendMinor: row.netSpendMinor,
         }));
@@ -184,6 +194,7 @@ function createInstrumentedDb(state: SyntheticFixtureState) {
     const promise = Promise.resolve(rowsForTable(tableName));
     const chain = Object.assign(promise, {
       innerJoin: () => chain,
+      leftJoin: () => chain,
       where: () => chain,
       orderBy: () => chain,
       groupBy: () => chain,
@@ -379,7 +390,12 @@ function buildSyntheticCohort(orderCount: number) {
       { id: vendorId, shortcode: vendorShortcode, name: "Synthetic Retailer" },
     ],
     vendorAccounts: [
-      { id: vendorAccountId, shortcode: vendorAccountShortcode, vendorId },
+      {
+        id: vendorAccountId,
+        shortcode: vendorAccountShortcode,
+        vendorId,
+        ledgerPartyId: SYNTHETIC_MEMBER_PARTY_ID,
+      },
     ],
     purchases,
     projects: [{ id: projectId, shortcode: projectShortcode }],
@@ -404,10 +420,7 @@ function buildSyntheticCohort(orderCount: number) {
 describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark", () => {
   it("scales ref-resolution SQL queries O(1), cuts MCP round-trips >=75%, and returns compact convergence receipts", async () => {
     const actor = buildActorContext(testUserId("bench-user"), "mcp");
-    const memberPartyId = parseEntityId(
-      "ledgerParty",
-      makeUuid(8, 1),
-    ) as LedgerPartyId;
+    const memberPartyId = SYNTHETIC_MEMBER_PARTY_ID;
 
     const results: Array<{
       orders: number;
@@ -656,12 +669,9 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
     console.info("[synthetic-benchmark]", JSON.stringify(results));
   });
 
-  it("attaches targeted capture line images after commit without failing the capture", async () => {
+  it("records bound capture line covers by observation, not title, in the capture transaction", async () => {
     const actor = buildActorContext(testUserId("bench-user"), "mcp");
-    const memberPartyId = parseEntityId(
-      "ledgerParty",
-      makeUuid(11, 1),
-    ) as LedgerPartyId;
+    const memberPartyId = SYNTHETIC_MEMBER_PARTY_ID;
     const cohort = buildSyntheticCohort(1);
     const instrumented = createInstrumentedDb(cohort.state);
     const order = cohort.captureOrders[0]!;
@@ -678,9 +688,9 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
       ),
     };
     const committed: string[] = [];
-    const attachLineThumbnails = vi.fn(async () => {
-      committed.push("thumbnails");
-      throw new Error("image host down");
+    const requestLineEnrichment = vi.fn(async () => {
+      committed.push("enrichment");
+      return { requestedCovers: [], conflicts: [] };
     });
 
     const result = await ingestRetailerCapture(
@@ -712,22 +722,14 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
         decide: async () => {
           committed.push("decisions");
         },
-        attachLineThumbnails,
+        requestLineEnrichment,
       },
     );
 
     expect(result.ingestedCount).toBe(1);
-    expect(committed).toEqual(["decisions", "thumbnails"]);
-    expect(attachLineThumbnails).toHaveBeenCalledWith(expect.anything(), {
-      purchaseId: cohort.state.purchases[0]!.id,
-      lines: [
-        {
-          title: order.lines[0]!.title,
-          imageUrl:
-            "https://cdn.shopify.com/files/synthetic_compact_cropped.jpg",
-          productUrl: undefined,
-        },
-      ],
+    expect(committed).toEqual(["decisions", "enrichment"]);
+    expect(requestLineEnrichment).toHaveBeenCalledWith(expect.anything(), {
+      observationIds: [makeUuid(12, 1)],
     });
   });
 });

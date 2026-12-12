@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cubby Capture</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Cubby Capture</h1>
+      <p class="quiet">
+        Sends order facts from order pages you open on retailers you approve. It
+        never reads cookies, passwords, other pages or your browsing.
+      </p>
+
+      <section aria-labelledby="connection-heading">
+        <h2 id="connection-heading">Connection</h2>
+        <p id="connection-status" role="status">Not connected.</p>
+        <form id="connect-form">
+          <label for="connection-code">Connection code from Cubby</label>
+          <input
+            id="connection-code"
+            name="code"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="cubbycap1.…"
+          />
+          <button type="submit">Connect</button>
+        </form>
+        <p id="connect-error" role="alert" class="error" hidden></p>
+        <button id="disconnect" type="button" hidden>
+          Disconnect and revoke key
+        </button>
+      </section>
+
+      <section aria-labelledby="retailers-heading">
+        <h2 id="retailers-heading">Retailers</h2>
+        <ul id="retailers"></ul>
+      </section>
+
+      <section aria-labelledby="captures-heading">
+        <h2 id="captures-heading">Recent captures</h2>
+        <ol id="captures"></ol>
+        <p id="captures-empty" class="quiet">Nothing captured yet.</p>
+      </section>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

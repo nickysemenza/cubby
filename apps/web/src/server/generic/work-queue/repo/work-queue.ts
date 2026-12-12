@@ -358,7 +358,10 @@ async function queryRecordWork(
     (item, quality, gaps) => {
       item.dataQuality = {
         status: quality.status,
-        score: null,
+        score: quality.score,
+        passed: quality.passed,
+        missing: quality.missing,
+        exempt: quality.exempt,
         gaps: quality.gaps,
       };
       if (gaps) {

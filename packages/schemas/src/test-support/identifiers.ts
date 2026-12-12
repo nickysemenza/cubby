@@ -107,7 +107,10 @@ export function testShortcode<E extends ShortcodeEntity>(
 export function testCompleteDataQuality(): DataQuality {
   return {
     status: "complete",
-    score: null,
+    score: 100,
+    passed: 1,
+    missing: 0,
+    exempt: 0,
     facets: [],
     gaps: [],
     exceptions: [],

@@ -31,6 +31,8 @@ import {
   needsYouTriageQueryOptions,
   useNeedsYouDecision,
 } from "~/entity/machinery/needs-you-triage";
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { StuckWork } from "~/features/system/stuck-work";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
@@ -38,6 +40,7 @@ import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
+import { Picker } from "~/ui/forms/picker";
 import { RunningPulse } from "~/ui/machinery/running-pulse";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -46,6 +49,11 @@ import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
+
+import { CaptureSettings } from "./capture-settings";
+import { MemberPi } from "./member-pi";
+import { OrderExportImport } from "./order-export-import";
+import { RetailerSessions } from "./retailer-sessions";
 
 const STATUS_INPUT = {};
 const statusQueryOptions = () => ({
@@ -221,7 +229,7 @@ const EMPTY_BAND: Record<NeedsYouBand, string> = {
  * record). Nothing applies on a timer; every answer is a member's keypress or
  * click.
  */
-function NeedsYouInbox() {
+function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
   const hydrated = useHydrated();
   const now = useDisplayNow();
   const [band, setBand] = useState<NeedsYouBand>("all");
@@ -396,14 +404,26 @@ function NeedsYouInbox() {
       </div>
       <div ref={sheetRef} className="min-w-0 scroll-mt-4">
         {current && !switching ? (
-          <DecisionSheet
-            key={current.id}
-            item={current}
-            now={now}
-            decision={decision}
-            onSkip={skip}
-            onOpenRecord={openRecord}
-          />
+          <>
+            <DecisionSheet
+              key={current.id}
+              item={current}
+              now={now}
+              decision={decision}
+              onSkip={skip}
+              onOpenRecord={openRecord}
+            />
+            <MemberPi
+              onStarted={onStarted}
+              key={current.clusterKey}
+              records={[
+                ...new Set([
+                  current.primaryRef.id,
+                  ...comparedRefs(current).map((ref) => ref.id),
+                ]),
+              ].slice(0, 20)}
+            />
+          </>
         ) : null}
       </div>
     </section>
@@ -603,12 +623,29 @@ function DecisionSheet({
   );
 }
 
-/**
- * Work: one quiet line for background work, then Needs you as a split inbox.
- * Stuck work is the operator's; it shows as a count with its detail one click
- * away in Pipelines.
- */
-export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
+const workTabs = [
+  { value: "decide", label: "Decide" },
+  { value: "laptop", label: "Laptop" },
+  { value: "engineering", label: "Engineering" },
+] as const;
+
+type WorkTab = (typeof workTabs)[number]["value"];
+export function WorkPage({
+  fromRetiredJobs,
+  piRecord,
+  piRun,
+  onStarted,
+  tab,
+  setTab,
+}: {
+  fromRetiredJobs: boolean;
+  piRecord?: string;
+  piRun?: string;
+  onStarted: (run: string) => void;
+  tab: WorkTab;
+  setTab: (next: WorkTab) => void;
+}) {
+  const now = useDisplayNow();
   return (
     <div className="flex min-w-0 flex-col gap-3 pb-8">
       {fromRetiredJobs ? (
@@ -617,7 +654,52 @@ export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
         </p>
       ) : null}
       <BackgroundStatus />
-      <NeedsYouInbox />
+      <Picker
+        mode="segmented"
+        label="Work queue"
+        compact
+        options={workTabs}
+        value={tab}
+        onValueChange={(value) => {
+          const next = workTabs.find((option) => option.value === value);
+          if (next) setTab(next.value);
+        }}
+      />
+      {tab === "decide" &&
+        (piRun || piRecord ? (
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setTab("decide")}>
+              Back to decisions
+            </Button>
+            {piRecord && !piRun ? (
+              <ShortcodeProse>{piRecord}</ShortcodeProse>
+            ) : null}
+            <MemberPi
+              key={piRun ?? piRecord}
+              records={piRecord ? [piRecord] : []}
+              run={piRun}
+              onStarted={onStarted}
+            />
+          </>
+        ) : (
+          <NeedsYouInbox onStarted={onStarted} />
+        ))}
+      {tab === "laptop" && (
+        <>
+          <RetailerSessions lane="laptop" />
+          <CaptureSettings />
+          <OrderExportImport />
+          <Disclosure summary="Purchases without a verified account">
+            <RetailerSessions lane="unassigned" />
+          </Disclosure>
+        </>
+      )}
+      {tab === "engineering" && (
+        <>
+          <RetailerSessions lane="engineering" />
+          {now !== undefined && <StuckWork now={now} />}
+        </>
+      )}
     </div>
   );
 }

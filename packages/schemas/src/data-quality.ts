@@ -29,7 +29,12 @@ export {
   type DataCheckOf,
   type ScoredEntity,
 } from "./generated/data-quality-checks.gen";
-export { qualityStatusOf, type QualityTerm } from "./data-quality-score";
+export {
+  completenessScore,
+  qualityCompleteness,
+  qualityStatusOf,
+  type QualityTerm,
+} from "./data-quality-score";
 export {
   dataExceptionReasonLabel,
   dataQuality,
@@ -62,6 +67,7 @@ export const dataExceptionEntity = z.enum(dataExceptionEntities);
 export const dataException = z.object({
   check: dataCheck,
   reason: dataExceptionReason,
+  recordedAt: z.iso.datetime().optional(),
   note: z.string().trim().min(1),
 });
 

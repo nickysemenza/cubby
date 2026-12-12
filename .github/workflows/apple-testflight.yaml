@@ -315,6 +315,17 @@ jobs:
           api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           api-private-key: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
 
+      - name: Download Order Share provisioning profile
+        id: order-share-profile
+        if: matrix.platform == 'ios'
+        uses: apple-actions/download-provisioning-profiles@233aa54e59082c0e8a8cf8b0b02c72dea2422ef9 # v7.1.0
+        with:
+          bundle-id: com.nickysemenza.cubby.OrderShare
+          profile-type: IOS_APP_STORE
+          issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          api-private-key: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+
       # The archive replays unchanged compiler work, packages included, from
       # the newest main release's content-addressed cache; singlefile mode
       # gives per-file CAS hits on the Xcode app targets while keeping -O.
@@ -333,6 +344,7 @@ jobs:
           NOTIFICATION_PROFILES_JSON: ${{ steps.notification-profile.outputs.profiles }}
           PROFILES_JSON: ${{ steps.profile.outputs.profiles }}
           IOS_LIVE_ACTIVITY_PROFILES_JSON: ${{ steps.live-activity-profile.outputs.profiles }}
+          IOS_ORDER_SHARE_PROFILES_JSON: ${{ steps.order-share-profile.outputs.profiles }}
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           GITHUB_TOKEN: ${{ github.token }}

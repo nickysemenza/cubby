@@ -15,9 +15,15 @@ export const researchWaitReasons = [
 export const isResearchWaitReason = (reason: string) =>
   researchWaitReasons.some((candidate) => candidate === reason);
 
-export const researchDistinctReason = "research_duplicate_distinct";
-
 export const researchDuplicateReason = "research_duplicate_pending";
+export const waitingQualityReasons = [
+  ...researchWaitReasons,
+  researchDuplicateReason,
+] as const satisfies readonly DataExceptionReason[];
+export const isWaitingQualityReason = (reason: string) =>
+  waitingQualityReasons.some((candidate) => candidate === reason);
+
+export const researchDistinctReason = "research_duplicate_distinct";
 
 export const isResearchOutcome = (reason: string) =>
   isResearchWaitReason(reason) ||

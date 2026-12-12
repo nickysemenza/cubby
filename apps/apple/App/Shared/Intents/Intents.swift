@@ -323,3 +323,52 @@ nonisolated struct CubbyShortcuts: AppShortcutsProvider {
         )
     }
 }
+
+/// Reads the same assessment as the detail checklist. Opening a shortcut never grants write access.
+struct RecordQualityIntent: AppIntent {
+    static let title: LocalizedStringResource = "Check Record Quality"
+    static let description = IntentDescription("Read a Cubby record’s completeness and outstanding checks.")
+    static let supportedModes: IntentModes = .background
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+    @Parameter(title: "Record")
+    var record: CubbyEntity
+
+    func perform() async throws -> some ProvidesDialog {
+        let client = try await IntentContext.client()
+        let explanation = try await client.fieldExplanation(
+            subject: EntityRef(entity: record.kind, id: record.id), field: "dataQuality")
+        guard let quality = explanation.qualityBreakdown else {
+            return .result(dialog: "No assessment for \(record.title).")
+        }
+        let gaps = quality.checks.filter { $0.state == .gap }
+        var parts = [record.title]
+        if let score = quality.score {
+            parts.append("\(score)/100 · \(quality.passed) of \(quality.passed + quality.missing)")
+        } else {
+            parts.append(quality.exempt > 0 ? "All exempt" : "Not assessed")
+        }
+        if quality.exempt > 0 { parts.append("\(quality.exempt) exempt") }
+        if quality.status == .defect { parts.append("Defect") }
+        parts.append(contentsOf: gaps.prefix(3).map(\.label))
+        if gaps.count > 3 { parts.append("\(gaps.count - 3) more checks") }
+        return .result(dialog: "\(parts.joined(separator: ". "))")
+    }
+}
+
+/// Hand off to the signed-in review surface before starting any model turn.
+struct OpenRecordPiIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open a Record in Cubby Pi"
+    static let description = IntentDescription("Choose a record and open Work to ask Pi about it.")
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+    @Parameter(title: "Record")
+    var record: CubbyEntity
+
+    func perform() async throws -> some OpensIntent {
+        let client = try await IntentContext.client()
+        let url = await client.baseURL.appending(path: "work").appending(
+            queryItems: [URLQueryItem(name: "piRecord", value: record.id)])
+        return .result(opensIntent: OpenURLIntent(url))
+    }
+}

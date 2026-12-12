@@ -1,4 +1,5 @@
 import {
+  completenessScore,
   dataCheck,
   dataExceptionReasonLabel,
   setDataExceptionInput,
@@ -8,6 +9,7 @@ import { lazy, Suspense, useId, useMemo, useState } from "react";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { dataQuality } from "~/integrations/tanstack-query/generated/domains/dataQuality.gen";
+import { formatInstant } from "~/lib/date-format";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
@@ -32,7 +34,9 @@ type ExplainedCheck = NonNullable<
 export function ExceptionControls({
   entityId,
   check,
+  counts,
 }: {
+  counts?: NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
   entityId: string;
   check: ExplainedCheck;
 }) {
@@ -75,6 +79,12 @@ export function ExceptionControls({
             ? "Evidence changed since this exception was recorded: "
             : "Recorded as "}
           {dataExceptionReasonLabel[check.exception.reason]}
+          {check.exception.recordedAt && (
+            <span>
+              {" "}
+              · {formatInstant(check.exception.recordedAt, "timestampExact")}
+            </span>
+          )}
           <Suspense fallback={check.exception.note}>
             <MarkdownText className="text-xs">
               {check.exception.note}
@@ -87,7 +97,7 @@ export function ExceptionControls({
           disabled={clear.isPending}
           onClick={() => clear.mutate({ entityId: target, check: checkId })}
         >
-          Clear exception
+          {check.state === "excepted" ? "Reopen check" : "Clear exception"}
         </Button>
       </div>
     );
@@ -98,7 +108,7 @@ export function ExceptionControls({
   if (!accepting) {
     return (
       <Button size="xs" variant="ghost" onClick={() => setAccepting(true)}>
-        Accept as…
+        Exempt…
       </Button>
     );
   }
@@ -116,6 +126,14 @@ export function ExceptionControls({
         });
       }}
     >
+      {counts && check.weight > 0 && counts.missing > 0 && (
+        <p className="text-xs">
+          {counts.passed + counts.missing === 1
+            ? "All checks would be exempt. No score would be shown."
+            : `After exemption · ${completenessScore(counts.passed, counts.missing - 1)}/100 · ${counts.passed} of ${counts.passed + counts.missing - 1}`}{" "}
+          Applies only to this check on this record.
+        </p>
+      )}
       <div className="grid gap-1 text-xs">
         <label htmlFor={`${fieldId}-reason`}>Reason</label>
         <Picker

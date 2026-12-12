@@ -1,3 +1,5 @@
+import { runShortcode } from "@cubby/schemas/identifiers";
+import { parseShortcode } from "@cubby/shared";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
@@ -8,6 +10,17 @@ import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/work/")({
   validateSearch: z.object({
+    piRecord: z
+      .string()
+      .max(40)
+      .refine((value) => !!parseShortcode(value))
+      .optional()
+      .catch(undefined),
+    piRun: runShortcode.optional().catch(undefined),
+    tab: z
+      .enum(["decide", "laptop", "engineering"])
+      .optional()
+      .catch(undefined),
     /** A Needs you cluster key to review question by question. */
     cluster: z.string().min(1).max(512).optional().catch(undefined),
     /** Arrived from a retired Jobs link, which the page explains once. */
@@ -22,7 +35,8 @@ export const Route = createFileRoute("/_authenticated/work/")({
 });
 
 function WorkRoute() {
-  const { from, cluster } = Route.useSearch();
+  const { from, cluster, tab, piRecord, piRun } = Route.useSearch();
+  const navigate = Route.useNavigate();
   return (
     <Page
       variant="list"
@@ -38,7 +52,20 @@ function WorkRoute() {
           <ClusterRecords key={cluster} cluster={cluster} />
         </>
       ) : (
-        <WorkPage fromRetiredJobs={from === "jobs"} />
+        <WorkPage
+          piRecord={piRecord}
+          piRun={piRun}
+          onStarted={(run) =>
+            void navigate({ search: { piRun: runShortcode.parse(run) } })
+          }
+          fromRetiredJobs={from === "jobs"}
+          tab={tab ?? "decide"}
+          setTab={(next) =>
+            void navigate({
+              search: { tab: next === "decide" ? undefined : next },
+            })
+          }
+        />
       )}
     </Page>
   );

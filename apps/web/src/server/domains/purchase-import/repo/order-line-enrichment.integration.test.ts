@@ -1,0 +1,728 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+  type ProductId,
+} from "@cubby/schemas/identifiers";
+import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
+import { and, eq, sql } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
+import {
+  entityAttachment,
+  entityExternalId,
+  expense,
+  ledgerParty,
+  productCatalogLookup,
+  productCoverLookup,
+  purchase,
+  qualitySnapshot,
+  sourceOrderObservation,
+} from "~/server/db/schema";
+import { updateExpense } from "~/server/domains/expense/repo/crud";
+import {
+  createImageStorageService,
+  productionImageStoragePorts,
+} from "~/server/domains/image/repo/image-storage";
+import { ORDER_LINE_BINDING_CHANGED_MESSAGE } from "~/server/domains/product/repo/cover-lookup";
+import {
+  runCatalogPage,
+  fillProductIdentityFromCatalog,
+  type CatalogVariant,
+} from "~/server/domains/product/service/catalog-identity";
+import {
+  runProductCoverLookupPage,
+  type ProductCoverLookupPorts,
+} from "~/server/domains/product/service/cover-lookup";
+import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
+import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
+import { commitOrderEvidence } from "~/server/domains/purchase-money/repo/order-purchase-settlement";
+import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
+
+import { requestOrderLineEnrichment } from "./order-line-enrichment";
+
+const ONE_PIXEL_PNG = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  ),
+  (character) => character.charCodeAt(0),
+);
+const IMAGE = (name: string) => `https://img.gear.example.test/${name}.png`;
+const PAGE = (name: string) => `https://gear.example.test/products/${name}`;
+
+type CaptureLine = {
+  title: string;
+  amount: number;
+  imageUrl?: string;
+  productUrl?: string;
+  sku?: string;
+  productCode?: string;
+};
+
+/** Only object storage and the image host are fake; staging runs the real repository. */
+class ImageSeams {
+  fetched: string[] = [];
+  duringFetch: (() => Promise<void>) | null = null;
+
+  readonly storage = createImageStorageService({
+    ...productionImageStoragePorts,
+    objectStorage: {
+      ...productionImageStoragePorts.objectStorage,
+      upload: async () => undefined,
+      deleteObject: async () => undefined,
+    },
+    externalFetch: {
+      ...productionImageStoragePorts.externalFetch,
+      fetchResponse: async () =>
+        new Response(new Uint8Array(ONE_PIXEL_PNG), {
+          headers: { "content-type": "image/png" },
+        }),
+    },
+  });
+
+  readonly ports: ProductCoverLookupPorts = {
+    imageUrlFor: async () => {
+      throw new Error("an order-line request never asks the UPC catalog");
+    },
+    stage: async (db, input) => {
+      this.fetched.push(input.sourceUrl);
+      await this.duringFetch?.();
+      return this.storage.stageCatalogImage(db, input);
+    },
+    discard: (db, staged) => this.storage.discardStagedCatalogImage(db, staged),
+  };
+}
+
+describe("order-line enrichment", () => {
+  const ctx = withTestDb();
+  const q = () => repositoryQueries(ctx.db);
+
+  async function world(actor: ActorContext) {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic capture member",
+      kind: "member",
+      userId: actor.userId,
+    });
+    const otherMember = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other member",
+      kind: "member",
+    });
+    const retailer = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Gear Shop",
+      website: "https://gear.example.test",
+      orderEvidence: "online_account",
+    });
+    const product = async (name: string) =>
+      insertWithShortcode(ctx.db, "product", { name });
+    return { member, otherMember, retailer, product };
+  }
+
+  const order = (
+    retailerCode: string,
+    orderId: string,
+    lines: CaptureLine[],
+    extra: { vendorAccountId?: string } = {},
+  ) => {
+    const total = lines.reduce((sum, line) => sum + line.amount, 0);
+    return {
+      vendorId: retailerCode,
+      ...extra,
+      source: { externalKey: `synthetic-gear:${orderId}` },
+      orderId,
+      orderedAt: "2026-10-14",
+      currency: "USD",
+      printedGrandTotal: total,
+      lines: lines.map(({ productCode: _code, ...line }) => ({
+        ...line,
+        lineKind: "principal" as const,
+        costType: "tools" as const,
+      })),
+      payments: [
+        {
+          amount: total,
+          chargedAt: "2026-10-14T12:00:00Z",
+          tender: "card" as const,
+          cardLastFour: "4242",
+        },
+      ],
+      productResolutions: lines.flatMap((line, lineIndex) =>
+        line.productCode
+          ? [
+              {
+                kind: "existing" as const,
+                lineIndex,
+                productId: line.productCode,
+              },
+            ]
+          : [],
+      ),
+    };
+  };
+
+  const capture = (
+    memberId: string,
+    orders: ReturnType<typeof order>[],
+    runId?: string,
+  ) =>
+    ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      parseEntityId("ledgerParty", memberId) as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        ...(runId ? { runId } : {}),
+        orders,
+      }),
+    );
+
+  const observation = async (orderId: string) => {
+    const [row] = await q()
+      .select()
+      .from(sourceOrderObservation)
+      .where(
+        eq(
+          sourceOrderObservation.sourceExternalKey,
+          `synthetic-gear:${orderId}`,
+        ),
+      );
+    if (!row) throw new Error(`No observation for ${orderId}`);
+    return row;
+  };
+
+  const settle = async (orderId: string) =>
+    settleOrderEvidence(ctx.db, [await observation(orderId)], {
+      actor: ctx.actor,
+    });
+
+  const coverRequest = async (productId: string) =>
+    (
+      await q()
+        .select()
+        .from(productCoverLookup)
+        .where(
+          eq(productCoverLookup.productId, parseEntityId("product", productId)),
+        )
+    )[0];
+
+  const itemCovers = (productId: string) =>
+    q()
+      .select({ id: entityAttachment.id })
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityId, productId),
+          eq(entityAttachment.purpose, "item"),
+          notDeleted(entityAttachment),
+        ),
+      );
+
+  const runCoverPass = (seams: ImageSeams) =>
+    runProductCoverLookupPage(
+      ctx.db,
+      seams.ports,
+      <T>(work: (tx: Database) => Promise<T>) =>
+        repositoryTransactionDatabase(ctx.db, work),
+      { limit: 5 },
+    );
+
+  it("records one binding-keyed cover request with settlement and none again on replay", async () => {
+    const { member, retailer, product } = await world(ctx.actor);
+    const mug = await product("Synthetic enamel mug");
+    const kettle = await product("Synthetic camp kettle");
+    const captured = order(retailer.shortcode, "SYN-ENR-1", [
+      {
+        title: "Synthetic enamel mug",
+        amount: 12,
+        imageUrl: IMAGE("mug"),
+        productCode: mug.shortcode,
+      },
+      {
+        title: "Synthetic camp kettle",
+        amount: 30,
+        productCode: kettle.shortcode,
+      },
+    ]);
+    await capture(member.id, [captured]);
+    // Capture alone writes no request: nothing binds a line to an Expense yet.
+    expect(await coverRequest(mug.id)).toBeUndefined();
+
+    await q()
+      .insert(productCoverLookup)
+      .values({
+        productId: mug.id,
+        gtin: "00012345678905",
+        lookupCode: "012345678905",
+        galleryFingerprint: sql`md5('##')`,
+        status: "pending",
+        attempts: 0,
+        nextAttemptAt: new Date(),
+      });
+    const [settled] = await settle("SYN-ENR-1");
+    expect(settled?.status).toBe("settled");
+    const held = await observation("SYN-ENR-1");
+    const request = await coverRequest(mug.id);
+    expect(request).toMatchObject({
+      status: "pending",
+      attempts: 0,
+      sourceUrl: IMAGE("mug"),
+    });
+    expect(request?.lookupCode).toMatch(
+      new RegExp(`^order-line:${held.id}:[a-f0-9]{64}:0$`),
+    );
+    // The image-less line asks for nothing.
+    expect(await coverRequest(kettle.id)).toBeUndefined();
+
+    // A second settlement and a repeated delivery of the same capture keep
+    // the one request: same evidence, same request id.
+    await settle("SYN-ENR-1");
+    await capture(member.id, [captured]);
+    expect((await coverRequest(mug.id))?.requestId).toBe(request?.requestId);
+    expect(
+      await q()
+        .select({ productId: productCoverLookup.productId })
+        .from(productCoverLookup),
+    ).toHaveLength(1);
+  });
+
+  it("publishes the bound line's image once, and refuses it when the line is relinked during the fetch", async () => {
+    const { member, retailer, product } = await world(ctx.actor);
+    const lantern = await product("Synthetic lantern");
+    const stove = await product("Synthetic stove");
+    const other = await product("Synthetic other stove");
+    await capture(member.id, [
+      order(retailer.shortcode, "SYN-ENR-2", [
+        {
+          title: "Synthetic lantern",
+          amount: 25,
+          imageUrl: IMAGE("lantern"),
+          productCode: lantern.shortcode,
+        },
+      ]),
+      order(retailer.shortcode, "SYN-ENR-3", [
+        {
+          title: "Synthetic stove",
+          amount: 40,
+          imageUrl: IMAGE("stove"),
+          productCode: stove.shortcode,
+        },
+      ]),
+    ]);
+    await settle("SYN-ENR-2");
+    await settle("SYN-ENR-3");
+
+    const seams = new ImageSeams();
+    // While the stove image is fetched, a member relinks its line's Expense
+    // to another Product. The cover must not land on either Product.
+    seams.duringFetch = async () => {
+      if (seams.fetched.at(-1) !== IMAGE("stove")) return;
+      await q()
+        .update(expense)
+        .set({ productId: parseEntityId("product", other.id) })
+        .where(eq(expense.productId, parseEntityId("product", stove.id)));
+    };
+    const page = await runCoverPass(seams);
+    expect(page.failures).toEqual([]);
+    expect(seams.fetched.toSorted()).toEqual([
+      IMAGE("lantern"),
+      IMAGE("stove"),
+    ]);
+
+    expect(await coverRequest(lantern.id)).toMatchObject({
+      status: "attached",
+    });
+    expect(await itemCovers(lantern.id)).toHaveLength(1);
+    expect(await coverRequest(stove.id)).toMatchObject({
+      status: "cancelled",
+      lastError: ORDER_LINE_BINDING_CHANGED_MESSAGE,
+    });
+    expect(await itemCovers(stove.id)).toHaveLength(0);
+    expect(await itemCovers(other.id)).toHaveLength(0);
+
+    // A later pass and a replayed settlement add nothing: the published cover
+    // and the refused request both stand.
+    await settle("SYN-ENR-2");
+    const again = await runCoverPass(new ImageSeams());
+    expect(again.claimed).toBe(0);
+    expect(await itemCovers(lantern.id)).toHaveLength(1);
+  });
+
+  it("refuses a Product bound to two lines that show different variants", async () => {
+    const { member, retailer, product } = await world(ctx.actor);
+    const tee = await product("Synthetic trail tee");
+    await capture(member.id, [
+      order(retailer.shortcode, "SYN-ENR-4", [
+        {
+          title: "Synthetic trail tee S",
+          amount: 20,
+          imageUrl: IMAGE("tee-small"),
+          productCode: tee.shortcode,
+        },
+        {
+          title: "Synthetic trail tee M",
+          amount: 20,
+          imageUrl: IMAGE("tee-medium"),
+          productCode: tee.shortcode,
+        },
+      ]),
+    ]);
+    await settle("SYN-ENR-4");
+    expect(await coverRequest(tee.id)).toBeUndefined();
+    expect(
+      await requestOrderLineEnrichment(ctx.db, {
+        productIds: [parseEntityId("product", tee.id)],
+      }),
+    ).toEqual({
+      requestedCovers: [],
+      conflicts: [{ productId: tee.id, reason: "variant_images" }],
+    });
+  });
+
+  it("requests a cover when a Product is linked to a settled line later", async () => {
+    const { member, retailer, product } = await world(ctx.actor);
+    const tarp = await product("Synthetic tarp");
+    await capture(member.id, [
+      order(retailer.shortcode, "SYN-ENR-5", [
+        { title: "Synthetic tarp", amount: 18, imageUrl: IMAGE("tarp") },
+      ]),
+    ]);
+    await settle("SYN-ENR-5");
+    const held = await observation("SYN-ENR-5");
+    const [line] = await q()
+      .select({ code: expense.shortcode, productId: expense.productId })
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, held.purchaseId!), notDeleted(expense)),
+      );
+    expect(await coverRequest(tarp.id)).toBeUndefined();
+
+    await updateExpense(
+      ctx.db,
+      parseShortcodeFor("expense", line!.code),
+      { productId: parseShortcodeFor("product", tarp.shortcode) },
+      ctx.actor,
+    );
+    expect(await coverRequest(tarp.id)).toMatchObject({
+      status: "pending",
+      sourceUrl: IMAGE("tarp"),
+    });
+  });
+
+  it("rolls back a binding transaction if its durable request fails", async () => {
+    const name = "Synthetic rollback member";
+    await expect(
+      repositoryTransactionDatabase(ctx.db, async (tx) => {
+        await insertWithShortcode(tx, "ledgerParty", { name, kind: "member" });
+        await requestOrderLineEnrichment(tx, {
+          observationIds: ["not-a-uuid"],
+        });
+      }),
+    ).rejects.toThrow(/uuid|query/i);
+    expect(
+      await q()
+        .select({ id: ledgerParty.id })
+        .from(ledgerParty)
+        .where(eq(ledgerParty.name, name)),
+    ).toHaveLength(0);
+  });
+
+  it("refuses another member's account at ingest and never infers a sole account at settlement", async () => {
+    const { member, otherMember, retailer, product } = await world(ctx.actor);
+    const otherRetailer = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Other Gear",
+      orderEvidence: "online_account",
+    });
+    const memberAccount = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: retailer.id,
+      ledgerPartyId: member.id,
+    });
+    const otherMemberAccount = await insertWithShortcode(
+      ctx.db,
+      "vendorAccount",
+      { vendorId: retailer.id, ledgerPartyId: otherMember.id },
+    );
+    const memberOtherVendorAccount = await insertWithShortcode(
+      ctx.db,
+      "vendorAccount",
+      { vendorId: otherRetailer.id, ledgerPartyId: member.id },
+    );
+    const pack = await product("Synthetic daypack");
+    const lines = [
+      { title: "Synthetic daypack", amount: 55, productCode: pack.shortcode },
+    ];
+
+    await expect(
+      capture(member.id, [
+        order(retailer.shortcode, "SYN-ACC-0", lines, {
+          vendorAccountId: otherMemberAccount.shortcode,
+        }),
+      ]),
+    ).rejects.toThrow(/belongs to another household member/);
+    const mismatchedRun = await startImportRunFixture(ctx.db, {
+      ledgerPartyId: parseEntityId("ledgerParty", member.id) as LedgerPartyId,
+      vendorAccountId: parseEntityId(
+        "vendorAccount",
+        memberOtherVendorAccount.id,
+      ),
+      trigger: "manual",
+    });
+    await expect(
+      capture(
+        member.id,
+        [order(retailer.shortcode, "SYN-ACC-0", lines)],
+        parseShortcodeFor("run", mismatchedRun.publicId),
+      ),
+    ).rejects.toThrow(/not this member's account/);
+    expect(
+      await q()
+        .select({ id: sourceOrderObservation.id })
+        .from(sourceOrderObservation),
+    ).toHaveLength(0);
+
+    const commit = async (orderId: string) =>
+      commitOrderEvidence(ctx.db, ctx.actor, {
+        observations: [await observation(orderId)],
+        decisions: [],
+        acceptedReplayObservations: new Set(),
+        reimportProofs: [],
+        explicitReceiptObservationIds: [],
+        applyDefaultTrade: false,
+      });
+    const accountOf = async (orderId: string) => {
+      const held = await observation(orderId);
+      const [row] = await q()
+        .select({ vendorAccountId: purchase.vendorAccountId })
+        .from(purchase)
+        .where(eq(purchase.id, held.purchaseId!));
+      return row?.vendorAccountId ?? null;
+    };
+
+    // The member's only account at this retailer is not proof of ownership.
+    await capture(member.id, [order(retailer.shortcode, "SYN-ACC-1", lines)]);
+    await commit("SYN-ACC-1");
+    expect(await accountOf("SYN-ACC-1")).toBeNull();
+
+    // A capture Run explicitly bound to the member's account at this retailer is.
+    const boundRun = await startImportRunFixture(ctx.db, {
+      ledgerPartyId: parseEntityId("ledgerParty", member.id) as LedgerPartyId,
+      vendorAccountId: parseEntityId("vendorAccount", memberAccount.id),
+      trigger: "manual",
+    });
+    await capture(
+      member.id,
+      [order(retailer.shortcode, "SYN-ACC-2", lines)],
+      parseShortcodeFor("run", boundRun.publicId),
+    );
+    await commit("SYN-ACC-2");
+    expect(await accountOf("SYN-ACC-2")).toBe(memberAccount.id);
+  });
+
+  it("fills an absent GTIN only from one exact catalog variant and returns contradictions", async () => {
+    const { member, retailer, product } = await world(ctx.actor);
+    const stove = await product("Synthetic alcohol stove");
+    const twin = await product("Synthetic stove twin");
+    const hazy = await product("Synthetic hazy listing");
+    await capture(member.id, [
+      order(retailer.shortcode, "SYN-CAT-1", [
+        {
+          title: "Synthetic alcohol stove",
+          amount: 22,
+          productUrl: PAGE("stove"),
+          productCode: stove.shortcode,
+        },
+        {
+          title: "Synthetic stove twin",
+          amount: 22,
+          productUrl: PAGE("twin"),
+          productCode: twin.shortcode,
+        },
+        {
+          title: "Synthetic hazy listing",
+          amount: 9,
+          productUrl: PAGE("hazy"),
+          productCode: hazy.shortcode,
+        },
+      ]),
+    ]);
+    await settle("SYN-CAT-1");
+    const offline = {
+      lookupVariants: async () => {
+        throw new Error("Synthetic timeout");
+      },
+    };
+    await runCatalogPage(ctx.db, offline);
+    const pending = await q().select().from(productCatalogLookup);
+    expect(pending).toHaveLength(3);
+    for (const row of pending) {
+      expect(row.outcome).toMatchObject({ status: "awaiting_quality" });
+      expect(row.nextAttemptAt).not.toBeNull();
+    }
+    for (const item of [stove, twin, hazy])
+      await q()
+        .insert(qualitySnapshot)
+        .values({
+          entityId: item.id,
+          kind: "product",
+          rulesVersion: 7,
+          checks: { product_external_id: "gap" },
+        });
+
+    const due = () =>
+      q()
+        .update(productCatalogLookup)
+        .set({ nextAttemptAt: new Date(0) });
+    await due();
+    await runCatalogPage(ctx.db, offline);
+    for (const row of await q().select().from(productCatalogLookup)) {
+      expect(row.outcome).toMatchObject({ status: "failed" });
+      expect(row.nextAttemptAt).not.toBeNull();
+    }
+    await due();
+    const gtin = "012345678905";
+    const asked: string[][] = [];
+    const variants: CatalogVariant[] = [
+      {
+        variantId: "gid://shopify/ProductVariant/11",
+        gtin,
+        productUrl: PAGE("stove"),
+        inputs: [
+          { id: PAGE("stove"), match: "exact" },
+          // The same barcode answers the twin's page too.
+          { id: PAGE("twin"), match: "exact" },
+        ],
+      },
+      {
+        variantId: "gid://shopify/ProductVariant/12",
+        gtin: "036000291452",
+        productUrl: PAGE("hazy"),
+        inputs: [{ id: PAGE("hazy"), match: "exact" }],
+      },
+      {
+        variantId: "gid://shopify/ProductVariant/13",
+        gtin: "042100005264",
+        productUrl: PAGE("hazy"),
+        inputs: [{ id: PAGE("hazy"), match: "exact" }],
+      },
+    ];
+    const ports = {
+      lookupVariants: async (identifiers: string[]) => {
+        asked.push(identifiers);
+        return variants;
+      },
+    };
+    const ids = [stove, twin, hazy].map((item) =>
+      parseEntityId("product", item.id),
+    ) as ProductId[];
+    await runCatalogPage(ctx.db, ports);
+    await runCatalogPage(ctx.db, ports);
+    const outcomes = await q().select().from(productCatalogLookup);
+    // One batched, deduplicated call for every candidate's inputs.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.toSorted()).toEqual(
+      [PAGE("hazy"), PAGE("stove"), PAGE("twin")].toSorted(),
+    );
+    // One variant matched by two Products fills neither, whatever the order.
+    const byProduct = new Map(
+      outcomes.map((row) => [row.productId, row.outcome]),
+    );
+    const pair = [ids[0]!, ids[1]!].toSorted();
+    for (const id of pair)
+      expect(byProduct.get(id)).toEqual({
+        productId: id,
+        status: "possible_duplicate",
+        gtin: "00012345678905",
+        productIds: pair,
+      });
+    expect(byProduct.get(ids[2]!)).toMatchObject({ status: "ambiguous" });
+    const filledIds = () =>
+      q()
+        .select({
+          entityId: entityExternalId.entityId,
+          externalId: entityExternalId.externalId,
+          url: entityExternalId.url,
+        })
+        .from(entityExternalId)
+        .where(notDeleted(entityExternalId));
+    expect(await filledIds()).toEqual([]);
+
+    // Alone, the stove fills; the twin then contradicts the stove's GTIN.
+    expect(
+      await fillProductIdentityFromCatalog(ctx.db, [ids[0]!], { ports }),
+    ).toEqual([
+      {
+        productId: ids[0],
+        status: "filled",
+        gtin: "00012345678905",
+        sourceUrl: PAGE("stove"),
+      },
+    ]);
+    expect(
+      await fillProductIdentityFromCatalog(ctx.db, [ids[1]!], { ports }),
+    ).toEqual([
+      {
+        productId: ids[1],
+        status: "conflict",
+        recorded: { productId: stove.id, gtin: "00012345678905" },
+        catalog: { gtin: "00012345678905", sourceUrl: PAGE("stove") },
+      },
+    ]);
+    expect(await filledIds()).toEqual([
+      {
+        entityId: stove.id,
+        externalId: "00012345678905",
+        url: PAGE("stove"),
+      },
+    ]);
+
+    // A repeat delivery changes nothing; a provider outage is returned for retry.
+    const repeat = await fillProductIdentityFromCatalog(ctx.db, [ids[0]!], {
+      ports,
+    });
+    expect(repeat).toEqual([
+      { productId: ids[0], status: "unchanged", reason: "gtin_present" },
+    ]);
+    await q()
+      .update(qualitySnapshot)
+      .set({
+        checks: { product_external_id: "pass", product_nutrition: "gap" },
+      })
+      .where(eq(qualitySnapshot.entityId, stove.id));
+    expect(
+      await fillProductIdentityFromCatalog(ctx.db, [ids[0]!], {
+        ports: {
+          ...ports,
+          foodIds: async (codes) => {
+            expect(codes).toEqual(["00012345678905"]);
+            return [123];
+          },
+        },
+      }),
+    ).toMatchObject([
+      { status: "review", provider: "usda_branded", reason: "USDA FDC 123" },
+    ]);
+    await q()
+      .update(qualitySnapshot)
+      .set({ checks: { product_external_id: "pass", product_brand: "gap" } })
+      .where(eq(qualitySnapshot.entityId, stove.id));
+    expect(
+      await fillProductIdentityFromCatalog(ctx.db, [ids[0]!], { ports }),
+    ).toMatchObject([{ status: "no_match", provider: "upc_catalog" }]);
+    const outage = await fillProductIdentityFromCatalog(ctx.db, [ids[2]!], {
+      ports: {
+        lookupVariants: async () => {
+          throw new Error("catalog unavailable");
+        },
+      },
+    });
+    expect(outage).toEqual([
+      expect.objectContaining({ productId: ids[2], status: "failed" }),
+    ]);
+  });
+});

@@ -481,3 +481,30 @@ export const productCoverLookup = pgTable(
     check("ProductCoverLookup_attempts_check", sql`${table.attempts} >= 0`),
   ],
 );
+
+/** One durable lookup for each Product's latest accepted evidence. */
+export const productCatalogLookup = pgTable(
+  "ProductCatalogLookup",
+  {
+    productId: uuid("productId").primaryKey().$type<ProductId>(),
+    evidence: text("evidence").notNull(),
+    requestId: uuid("requestId").notNull().defaultRandom(),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("nextAttemptAt", { mode: "date" }).defaultNow(),
+    requestedAt: timestamp("requestedAt", { mode: "date" })
+      .notNull()
+      .defaultNow(),
+    attemptedAt: timestamp("attemptedAt", { mode: "date" }),
+    outcome: jsonb("outcome"),
+  },
+  (t) => [
+    foreignKey({
+      name: "ProductCatalogLookup_productId_Entity_id_fk",
+      columns: [t.productId],
+      foreignColumns: [entityIdentity.id],
+    }).onDelete("cascade"),
+    index("ProductCatalogLookup_due_idx")
+      .on(t.nextAttemptAt)
+      .where(sql`${t.nextAttemptAt} is not null`),
+  ],
+);

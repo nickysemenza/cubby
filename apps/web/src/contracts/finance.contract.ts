@@ -3,6 +3,15 @@ import {
   cashFlowProjectionOut,
 } from "@cubby/schemas/cash-flow";
 import {
+  financialAmountRevisionInput,
+  financialAmountRevisionPreview,
+  financialAmountRevisionResult,
+  financialAmountRevisionUndoInput,
+  financialAmountRevisionUndoResult,
+  financialBookingBatchInput,
+  financialBookingBatchPreview,
+  financialBookingBatchPreviewInput,
+  financialBookingBatchResult,
   financialBookingInput,
   financialBookingPreview,
   financialBookingResult,
@@ -161,6 +170,60 @@ export const financialTransactionContract = defineContract(
       input: financialBookingPreview,
       output: financialBookingResult,
       invalidates: ["financialTransaction", "purchase", "expense"],
+    }),
+    previewBookTransactions: query({
+      description:
+        "Preview up to 25 bookings in one read without writing. Each item is ready with its preview or refused with its reason; a transaction named twice or two bookings into one existing Purchase are refused. Pass the ready previews unchanged to book_transactions.",
+      input: financialBookingBatchPreviewInput,
+      output: financialBookingBatchPreview,
+    }),
+    bookTransactions: mutation({
+      description:
+        "Book up to 25 reviewed previews from preview_book_transactions atomically under one money lock with the queued write budget. Every item is re-validated under the lock before any write; one stale, refused or failed item rolls the whole batch back and each item reports booked, replayed, refused, rolled_back or not_attempted with its reason. Resubmitting a committed batch replays. Reports the lock wait and hold in milliseconds. Split larger submissions.",
+      command: { label: "Book transactions", confirmation: null },
+      input: financialBookingBatchInput,
+      output: financialBookingBatchResult,
+      invalidates: ["financialTransaction", "purchase", "expense"],
+    }),
+    previewAmountRevision: query({
+      description:
+        "Preview the tip revision of an accepted pending charge whose provider later posted a higher amount. Read-only. Refuses unless one provider occurrence holds exactly one pending row at the charge amount and one later posted row for the same provider transaction and account, the increase is positive and at most 35% of the pending amount in whole cents, the charge settles exactly one Purchase at a restaurant or coffee shop Vendor, and either the Purchase's tip lines already total the increase or a ready retained receipt prints exactly that tip and the posted total.",
+      input: financialAmountRevisionInput,
+      output: financialAmountRevisionPreview,
+      cache: {
+        tags: [
+          ["financialTransaction"],
+          ["purchase"],
+          ["expense"],
+          ["sourceTransactionRecord"],
+        ],
+      },
+    }),
+    reviseAmount: mutation({
+      description:
+        "Apply a reviewed preview_amount_revision atomically under the money lock: add the receipt's tip as one Expense when the Purchase lacks it, move the charge and its sole allocation to the posted amount, and make the posted observation current. Statement rows and principal lines are kept. Replays an identical revision; refuses when anything changed after review. Returns the revision token that undo_amount_revision takes.",
+      command: { label: "Revise amount", confirmation: null },
+      input: financialAmountRevisionPreview,
+      output: financialAmountRevisionResult,
+      invalidates: [
+        "financialTransaction",
+        "purchase",
+        "expense",
+        "sourceTransactionRecord",
+      ],
+    }),
+    undoAmountRevision: mutation({
+      description:
+        "Undo the live amount revision: restore the pending amount, status and allocation, retire the tip Expense it created and return the source occurrence to its prior review state. Refuses when the charge, its Purchase lines or allocations, or the occurrence changed since the revision. Replays an identical Undo.",
+      command: { label: "Undo amount revision", confirmation: null },
+      input: financialAmountRevisionUndoInput,
+      output: financialAmountRevisionUndoResult,
+      invalidates: [
+        "financialTransaction",
+        "purchase",
+        "expense",
+        "sourceTransactionRecord",
+      ],
     }),
     sourceOptions: query({
       exposure: "view",

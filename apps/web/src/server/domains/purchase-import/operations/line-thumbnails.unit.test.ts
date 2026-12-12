@@ -2,19 +2,17 @@ import type { PurchaseId } from "@cubby/schemas/identifiers";
 import { fromAny } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  attachRetailerCaptureLineThumbnails,
-  attachShopOrderLineThumbnails,
-  upgradeShopifyThumbnailUrl,
-} from "./line-thumbnails";
+import { upgradeShopifyThumbnailUrl } from "~/server/domains/product/repo/order-line-cover";
+
+import { attachShopOrderLineThumbnails } from "./line-thumbnails";
 
 const PRODUCT_ID = "00000000-0000-4000-8000-000000000001";
 const PURCHASE_ID = fromAny<PurchaseId, string>(
   "00000000-0000-4000-8000-000000000003",
 );
 
-type Ports = Parameters<typeof attachRetailerCaptureLineThumbnails>[2];
-type Db = Parameters<typeof attachRetailerCaptureLineThumbnails>[0];
+type Ports = Parameters<typeof attachShopOrderLineThumbnails>[2];
+type Db = Parameters<typeof attachShopOrderLineThumbnails>[0];
 
 const db = fromAny<Db, object>({});
 
@@ -22,7 +20,7 @@ const db = fromAny<Db, object>({});
 function fakeCovers() {
   const attached: Array<{ productId: string; imageId: string }> = [];
   const covers: NonNullable<NonNullable<Ports>["covers"]> = {
-    lineProduct: async () => PRODUCT_ID,
+    lineProduct: vi.fn(async () => PRODUCT_ID),
     hasCover: async () => false,
     attachCover: async ({ productId, imported }) => {
       attached.push({ productId, imageId: imported.imageId });
@@ -94,7 +92,7 @@ describe("line thumbnail import", () => {
       .mockRejectedValueOnce(new Error("404"))
       .mockResolvedValueOnce({ imageId: "IMG-SYN2", created: false });
 
-    await attachRetailerCaptureLineThumbnails(
+    await attachShopOrderLineThumbnails(
       db,
       {
         purchaseId: PURCHASE_ID,
@@ -117,22 +115,21 @@ describe("line thumbnail import", () => {
     expect(attached).toEqual([{ productId: PRODUCT_ID, imageId: "IMG-SYN2" }]);
   });
 
-  it("takes only public https capture images and never throws on a failed fetch", async () => {
+  it("takes only Shopify CDN images and never throws on a failed fetch", async () => {
     const { covers, attached } = fakeCovers();
     const importImage = vi.fn(async () => {
       throw new Error("fetch failed");
     });
 
     await expect(
-      attachRetailerCaptureLineThumbnails(
+      attachShopOrderLineThumbnails(
         db,
         {
           purchaseId: PURCHASE_ID,
           lines: [
-            { title: "Plain http", imageUrl: "http://img.example.test/a.jpg" },
-            { title: "Private", imageUrl: "https://127.0.0.1/a.jpg" },
+            { title: "Other host", imageUrl: "https://img.example.test/a.jpg" },
             { title: "No image" },
-            { title: "Public", imageUrl: "https://img.example.test/a.jpg" },
+            { title: "Shop", imageUrl: "https://cdn.shopify.com/files/a.jpg" },
           ],
         },
         { importImage, covers },
@@ -141,9 +138,33 @@ describe("line thumbnail import", () => {
 
     expect(importImage).toHaveBeenCalledTimes(1);
     expect(importImage).toHaveBeenCalledWith(db, {
-      sourceUrl: "https://img.example.test/a.jpg",
+      sourceUrl: "https://cdn.shopify.com/files/a.jpg",
       filenamePrefix: `order-line-${PRODUCT_ID}`,
     });
+    expect(attached).toEqual([]);
+  });
+
+  it("never guesses a Product for a title two lines share", async () => {
+    const { covers, attached } = fakeCovers();
+    const importImage = vi.fn(async () => ({
+      imageId: "IMG-SYN4",
+      created: true,
+    }));
+
+    await attachShopOrderLineThumbnails(
+      db,
+      {
+        purchaseId: PURCHASE_ID,
+        lines: [
+          { title: "Synthetic Tee", imageUrl: "https://cdn.shopify.com/s.jpg" },
+          { title: "Synthetic Tee", imageUrl: "https://cdn.shopify.com/m.jpg" },
+        ],
+      },
+      { importImage, covers },
+    );
+
+    expect(covers.lineProduct).not.toHaveBeenCalled();
+    expect(importImage).not.toHaveBeenCalled();
     expect(attached).toEqual([]);
   });
 
@@ -154,12 +175,12 @@ describe("line thumbnail import", () => {
       created: true,
     }));
 
-    await attachRetailerCaptureLineThumbnails(
+    await attachShopOrderLineThumbnails(
       db,
       {
         purchaseId: PURCHASE_ID,
         lines: [
-          { title: "Covered", imageUrl: "https://img.example.test/c.jpg" },
+          { title: "Covered", imageUrl: "https://cdn.shopify.com/c.jpg" },
         ],
       },
       { importImage, covers: { ...covers, hasCover: async () => true } },

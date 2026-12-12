@@ -12,6 +12,7 @@ import {
   emailShortcode,
   ledgerPartyShortcode,
 } from "./identifiers";
+import { shortcodeSchema } from "./identifier-fields";
 import { tradeSchema } from "./task-fields";
 import { wholeCentAmount } from "./money";
 import { financialTransactionAllocationInput } from "./financial-transaction";
@@ -195,4 +196,183 @@ export type FinancialBookingCorrectionInput = z.infer<
 >;
 export type FinancialBookingCorrectionPreview = z.infer<
   typeof financialBookingCorrectionPreview
+>;
+
+/**
+ * The most reviewed bookings one atomic batch commits. Each booking re-reads
+ * its graph under the money lock, so the bound keeps one batch inside the
+ * queued write budget (`QUEUED_WRITE_LIMITS`: 20 s per statement, 25 s per
+ * transaction). Split larger submissions.
+ */
+const FINANCIAL_BOOKING_BATCH_LIMIT = 25;
+
+const bookingBatchItems = <T extends z.ZodType>(item: T) =>
+  z
+    .array(item)
+    .min(1)
+    .max(
+      FINANCIAL_BOOKING_BATCH_LIMIT,
+      `Submit at most ${FINANCIAL_BOOKING_BATCH_LIMIT} bookings per batch; split the rest into further batches.`,
+    );
+
+export const financialBookingBatchPreviewInput = z.strictObject({
+  items: bookingBatchItems(financialBookingInput),
+});
+export type FinancialBookingBatchPreviewInput = z.infer<
+  typeof financialBookingBatchPreviewInput
+>;
+
+export const financialBookingBatchPreview = z.object({
+  /** True only when every item previewed; commit the previews unchanged. */
+  ready: z.boolean(),
+  items: z.array(
+    z.discriminatedUnion("status", [
+      z.object({
+        status: z.literal("ready"),
+        index: z.number().int().nonnegative(),
+        transactionId: financialTransactionShortcode,
+        preview: financialBookingPreview,
+      }),
+      z.object({
+        status: z.literal("refused"),
+        index: z.number().int().nonnegative(),
+        transactionId: financialTransactionShortcode,
+        reason: z.string(),
+      }),
+    ]),
+  ),
+});
+export type FinancialBookingBatchPreview = z.infer<
+  typeof financialBookingBatchPreview
+>;
+
+export const financialBookingBatchInput = z.strictObject({
+  items: bookingBatchItems(financialBookingPreview),
+});
+export type FinancialBookingBatchInput = z.infer<
+  typeof financialBookingBatchInput
+>;
+
+const moneyLockTimings = z.object({
+  waitMs: z.number().nonnegative(),
+  holdMs: z.number().nonnegative(),
+});
+
+const financialBookingBatchItemOutcome = z.enum([
+  /** Written by this batch. */
+  "booked",
+  /** The identical reviewed booking was already recorded; nothing written. */
+  "replayed",
+  /** Its own check failed; the reason says what to re-review. */
+  "refused",
+  /** Valid, but undone because another item failed. */
+  "rolled_back",
+  /** Never reached because an earlier item failed. */
+  "not_attempted",
+]);
+
+export const financialBookingBatchResult = z.object({
+  /**
+   * `committed`: every item booked or replayed. `refused`: a check failed
+   * before any write. `rolled_back`: a write failed and every item was undone.
+   */
+  status: z.enum(["committed", "refused", "rolled_back"]),
+  items: z.array(
+    z.object({
+      index: z.number().int().nonnegative(),
+      transactionId: financialTransactionShortcode,
+      outcome: financialBookingBatchItemOutcome,
+      purchaseId: purchaseShortcode.nullable(),
+      expenseId: expenseShortcode.nullable(),
+      reason: z.string().nullable(),
+    }),
+  ),
+  /** Null when the batch was refused before it requested the lock. */
+  lock: moneyLockTimings.nullable(),
+});
+export type FinancialBookingBatchResult = z.infer<
+  typeof financialBookingBatchResult
+>;
+
+/**
+ * The largest tip a pending→posted amount revision accepts, as a percentage of
+ * the pending amount: `0 < delta × 100 ≤ 35 × pending` in minor units.
+ */
+export const AMOUNT_REVISION_TIP_CEILING_PERCENT = 35;
+
+export const financialAmountRevisionInput = z.strictObject({
+  transactionId: financialTransactionShortcode,
+});
+export type FinancialAmountRevisionInput = z.infer<
+  typeof financialAmountRevisionInput
+>;
+
+const amountRevisionEvidence = z.discriminatedUnion("kind", [
+  z.object({
+    /** A ready retained receipt bound to the Purchase prints this tip and total. */
+    kind: z.literal("receipt"),
+    /** The retained receipt's content checksum; receipts carry no public shortcode. */
+    receiptChecksum: z.string(),
+    tipAmount: wholeCentAmount,
+    printedGrandTotal: wholeCentAmount,
+  }),
+  z.object({
+    /** The Purchase's itemized tip lines already total the delta. */
+    kind: z.literal("tip_lines"),
+    expenseIds: z.array(expenseShortcode).min(1),
+    tipAmount: wholeCentAmount,
+  }),
+]);
+
+export const financialAmountRevisionPreview =
+  financialAmountRevisionInput.extend({
+    /** The provider occurrence whose pending observation the transaction accepted. */
+    occurrenceId: shortcodeSchema("sourceTransactionRecord"),
+    pendingObservationId: shortcodeSchema("sourceTransactionRecord"),
+    postedObservationId: shortcodeSchema("sourceTransactionRecord"),
+    purchaseId: purchaseShortcode,
+    originalAmount: wholeCentAmount,
+    revisedAmount: wholeCentAmount,
+    delta: wholeCentAmount,
+    evidence: amountRevisionEvidence,
+    /** `create` adds one tip Expense for the delta; `existing` writes no Expense. */
+    tipLine: z.enum(["create", "existing"]),
+    snapshot: z.string(),
+  });
+export type FinancialAmountRevisionPreview = z.infer<
+  typeof financialAmountRevisionPreview
+>;
+
+/** The digest naming one applied revision; Undo names it. */
+const amountRevisionToken = z.string().regex(/^[0-9a-f]{64}$/u);
+
+export const financialAmountRevisionResult = z.object({
+  revision: amountRevisionToken,
+  transactionId: financialTransactionShortcode,
+  originalAmount: wholeCentAmount,
+  revisedAmount: wholeCentAmount,
+  tipExpenseId: expenseShortcode.nullable(),
+  replayed: z.boolean(),
+});
+export type FinancialAmountRevisionResult = z.infer<
+  typeof financialAmountRevisionResult
+>;
+
+export const financialAmountRevisionUndoInput = z.strictObject({
+  transactionId: financialTransactionShortcode,
+  revision: amountRevisionToken,
+});
+export type FinancialAmountRevisionUndoInput = z.infer<
+  typeof financialAmountRevisionUndoInput
+>;
+
+export const financialAmountRevisionUndoResult = z.object({
+  revision: amountRevisionToken,
+  transactionId: financialTransactionShortcode,
+  restoredAmount: wholeCentAmount,
+  retiredExpenseIds: z.array(expenseShortcode),
+  replayed: z.boolean(),
+});
+export type FinancialAmountRevisionUndoResult = z.infer<
+  typeof financialAmountRevisionUndoResult
 >;

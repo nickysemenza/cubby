@@ -20,18 +20,16 @@ import type {
   RetailerCaptureOrderInput,
 } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
-import {
-  runAfterCommit,
-  withTransactionDatabase,
-} from "~/server/db/helpers/core";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { sourceOrderObservation } from "~/server/db/schema";
+import { sourceOrderObservation, vendorAccount } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { requestOrderLineEnrichment } from "~/server/domains/purchase-import/repo/order-line-enrichment";
 import {
   appendOrderEvidence,
   orderEventKey,
@@ -41,7 +39,6 @@ import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-orde
 import { createAppError } from "~/server/errors/app-error";
 import {
   resolveAllOrThrow,
-  resolveOrThrow,
   resolveRowsOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -50,9 +47,25 @@ import {
   sha256CanonicalJson,
 } from "~/server/lib/canonical-json";
 
-import { attachRetailerCaptureLineThumbnails } from "./line-thumbnails";
-
-const log = createLogger("retailer-capture");
+/** The capture Run's explicit Vendor account; a deleted account owns nothing. */
+async function readRunAccount(
+  db: Database,
+  accountId: VendorAccountId | null | undefined,
+) {
+  if (!accountId) return null;
+  const [account] = await repositoryQueries(db)
+    .select({
+      ledgerPartyId: vendorAccount.ledgerPartyId,
+      vendorId: vendorAccount.vendorId,
+    })
+    .from(vendorAccount)
+    .where(and(eq(vendorAccount.id, accountId), notDeleted(vendorAccount)));
+  return {
+    vendorAccountId: accountId,
+    accountPartyId: account?.ledgerPartyId ?? null,
+    accountVendorId: account?.vendorId ?? null,
+  };
+}
 
 type CaptureDecisionInput = {
   channel: "assignment";
@@ -201,7 +214,7 @@ export async function ingestRetailerCapture(
       decisions: CaptureDecisionInput[],
     ) => Promise<unknown>;
     wakeAfterCommit?: (tx: Database) => Promise<void>;
-    attachLineThumbnails?: typeof attachRetailerCaptureLineThumbnails;
+    requestLineEnrichment?: typeof requestOrderLineEnrichment;
   },
 ): Promise<IngestRetailerCaptureOut> {
   // Set-based ref resolution: at most one SELECT per distinct entity kind
@@ -237,7 +250,7 @@ export async function ingestRetailerCapture(
   );
 
   const [
-    runId,
+    runsByCode,
     vendorsByCode,
     vendorAccountsByCode,
     purchaseIds,
@@ -245,9 +258,7 @@ export async function ingestRetailerCapture(
     imageIds,
     productIds,
   ] = await Promise.all([
-    input.runId
-      ? resolveOrThrow(db, "run", input.runId)
-      : Promise.resolve<RunId | null>(null),
+    resolveRowsOrThrow(db, "run", input.runId ? [input.runId] : []),
     resolveRowsOrThrow(db, "vendor", vendorCodes),
     resolveRowsOrThrow(db, "vendorAccount", vendorAccountCodes),
     resolveAllOrThrow(db, "purchase", targetPurchaseCodes),
@@ -255,6 +266,10 @@ export async function ingestRetailerCapture(
     resolveAllOrThrow(db, "image", imageCodes),
     resolveAllOrThrow(db, "product", productCodes),
   ]);
+
+  const runRow = input.runId ? runsByCode.get(input.runId)! : null;
+  const runId: RunId | null = runRow ? parseEntityId("run", runRow.id) : null;
+  const runAccount = await readRunAccount(db, runRow?.vendorAccountId);
 
   const purchasesByCode = new Map(
     targetPurchaseCodes.map((code, index) => [code, purchaseIds[index]!]),
@@ -274,6 +289,8 @@ export async function ingestRetailerCapture(
     const vendorRow = vendorsByCode.get(order.vendorId)!;
     const resolvedVendorId = parseEntityId("vendor", vendorRow.id);
 
+    // An account is ownership evidence only when the capturing member owns
+    // it at this Vendor; a mismatch is refused, never silently recorded.
     let resolvedAccountId: VendorAccountId | null = null;
     if (order.vendorAccountId) {
       const accountRow = vendorAccountsByCode.get(order.vendorAccountId)!;
@@ -283,7 +300,33 @@ export async function ingestRetailerCapture(
           `VendorAccount ${order.vendorAccountId} does not belong to Vendor ${order.vendorId}.`,
         );
       }
+      if (accountRow.ledgerPartyId !== memberPartyId) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `VendorAccount ${order.vendorAccountId} belongs to another household member.`,
+        );
+      }
       resolvedAccountId = parseEntityId("vendorAccount", accountRow.id);
+    }
+    if (runAccount) {
+      if (
+        runAccount.accountPartyId !== memberPartyId ||
+        runAccount.accountVendorId !== resolvedVendorId
+      ) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `Run ${input.runId} is bound to a VendorAccount that is not this member's account at Vendor ${order.vendorId}.`,
+        );
+      }
+      if (
+        resolvedAccountId &&
+        resolvedAccountId !== runAccount.vendorAccountId
+      ) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `VendorAccount ${order.vendorAccountId} disagrees with the account Run ${input.runId} is bound to.`,
+        );
+      }
     }
 
     const targetPurchaseId = order.targetPurchaseId
@@ -567,38 +610,24 @@ export async function ingestRetailerCapture(
       await deps.wakeAfterCommit(tx);
     }
 
-    // A capture that already reached a Purchase (a targeted capture, or a
-    // replay of one the kernel converged) offers its line images as Product
-    // covers. They are fetched after commit and never fail the capture.
-    const thumbnailTasks = prepared.flatMap((item, index) => {
-      const purchaseId =
-        observations[index]!.purchaseId ?? item.targetPurchaseId;
-      const lines = item.raw.lines.flatMap((line) =>
-        line.imageUrl
-          ? [
-              {
-                title: line.title,
-                imageUrl: line.imageUrl,
-                productUrl: line.productUrl,
-              },
-            ]
-          : [],
-      );
-      return purchaseId && lines.length ? [{ purchaseId, lines }] : [];
-    });
-    if (thumbnailTasks.length) {
-      const attach =
-        deps?.attachLineThumbnails ?? attachRetailerCaptureLineThumbnails;
-      await runAfterCommit(tx, async (committedDb) => {
-        for (const task of thumbnailTasks)
-          await attach(committedDb, task).catch((error: unknown) => {
-            log.warn("Retailer capture line thumbnails skipped", {
-              purchaseId: task.purchaseId,
-              error,
-            });
-          });
+    // A capture that already reached a Purchase (a replay of one the kernel
+    // converged) offers its line images as Product covers. The request is
+    // recorded with this capture from the lines' Expense bindings, never their
+    // titles; the cover Pass fetches it later and a failure never fails the
+    // capture. A first capture gets the same request when it settles.
+    const boundObservationIds = observations.flatMap((observation, index) =>
+      observation.purchaseId &&
+      prepared[index]!.raw.lines.some(
+        (line) =>
+          line.imageUrl || line.productUrl || line.sku || line.itemNumber,
+      )
+        ? [observation.id]
+        : [],
+    );
+    if (boundObservationIds.length)
+      await (deps?.requestLineEnrichment ?? requestOrderLineEnrichment)(tx, {
+        observationIds: boundObservationIds,
       });
-    }
 
     return {
       ingestedCount,

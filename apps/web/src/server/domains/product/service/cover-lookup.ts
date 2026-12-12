@@ -7,9 +7,14 @@
  * provider or storage failure spends one bounded attempt, keeps its raw
  * message on the request and surfaces as the page's item error; it never
  * touches the Product or any derived read.
+ *
+ * An order-line request already names its image: the retained line's URL,
+ * tried at full resolution first for a sized Shopify thumbnail. Its binding is
+ * re-read before the fetch, and again under the money lock at publication.
  */
 import { systemActor } from "@cubby/schemas/context";
 import { getErrorMessage } from "@cubby/shared";
+import { createLogger } from "@cubby/worker-tracing";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
@@ -23,12 +28,20 @@ import {
   claimDueProductCoverLookups,
   nextProductCoverLookupAt,
   type ProductCoverLookupClaim,
+  productCoverLookupFence,
   productCoverLookupRefusal,
   publishProductCoverLookup,
   recordProductCoverLookupFailure,
   settleProductCoverLookupWithoutImage,
 } from "~/server/domains/product/repo/cover-lookup";
+import {
+  isOrderLineCoverCode,
+  upgradeShopifyThumbnailUrl,
+} from "~/server/domains/product/repo/order-line-cover";
+import { runCatalogPage } from "~/server/domains/product/service/catalog-identity";
 import { createUpcLookupService } from "~/server/domains/product/service/upc-lookup";
+
+const log = createLogger("product-cover-lookup");
 
 /** Each request may fetch and upload an image, so pages stay small. */
 const PRODUCT_COVER_LOOKUP_PAGE_SIZE = 3;
@@ -64,6 +77,26 @@ export interface ProductCoverLookupPage {
   nextAt: Date | null;
 }
 
+/** Stage an order-line image, preferring a sized Shopify thumbnail's original. */
+async function stageOrderLineImage(
+  db: Database,
+  ports: ProductCoverLookupPorts,
+  sourceUrl: string,
+  filename: string,
+): Promise<StagedCatalogImage> {
+  const upgraded = upgradeShopifyThumbnailUrl(sourceUrl);
+  if (upgraded) {
+    try {
+      return await ports.stage(db, { sourceUrl: upgraded, filename });
+    } catch (error) {
+      log.info("Full-resolution Shopify image unavailable; using thumbnail", {
+        error,
+      });
+    }
+  }
+  return ports.stage(db, { sourceUrl, filename });
+}
+
 async function lookupAndPublish(
   db: Database,
   ports: ProductCoverLookupPorts,
@@ -76,15 +109,25 @@ async function lookupAndPublish(
     await fenced((tx) => cancelProductCoverLookup(tx, claim, refusal));
     return;
   }
-  const sourceUrl = await ports.imageUrlFor(claim.lookupCode);
+  const orderLine = isOrderLineCoverCode(claim.lookupCode);
+  const sourceUrl = orderLine
+    ? claim.sourceUrl
+    : await ports.imageUrlFor(claim.lookupCode);
   if (!sourceUrl) {
     await fenced((tx) => settleProductCoverLookupWithoutImage(tx, claim));
     return;
   }
-  const staged = await ports.stage(db, {
-    sourceUrl,
-    filename: `upc-${claim.lookupCode}`,
-  });
+  const staged = orderLine
+    ? await stageOrderLineImage(
+        db,
+        ports,
+        sourceUrl,
+        `order-line-${claim.productId}`,
+      )
+    : await ports.stage(db, {
+        sourceUrl,
+        filename: `upc-${claim.lookupCode}`,
+      });
   let published = false;
   try {
     published = (
@@ -157,10 +200,12 @@ export async function runProductCoverLookupPage(
 export async function runDirectProductCoverLookup(
   db: Database,
 ): Promise<ProductCoverLookupPage> {
-  return runProductCoverLookupPage(
+  const catalogFull = await runCatalogPage(db);
+  const page = await runProductCoverLookupPage(
     db,
     productCoverLookupPorts(db),
-    async (work) => work(db),
+    productCoverLookupFence(db),
     { limit: PRODUCT_COVER_LOOKUP_PAGE_SIZE },
   );
+  return { ...page, more: page.more || catalogFull };
 }

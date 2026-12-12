@@ -64,6 +64,28 @@ const holdsMoneyLock = (db: Database): boolean => {
 };
 
 /**
+ * How long one money-lock holder waited for the lock and then held it. `hold`
+ * runs from acquisition until the transaction settles (commit or rollback),
+ * which is when Postgres releases a transaction-scoped advisory lock. A call
+ * that joined a caller already holding the lock waited for nothing and reports
+ * only its own share of the caller's hold.
+ */
+export type MoneyLockMetrics = {
+  waitMs: number;
+  holdMs: number;
+  joined: boolean;
+};
+
+export type MoneyLockOptions = {
+  limits?: "queued";
+  /** Receives the wait and hold timings once the lock scope settles, even on failure. */
+  onMetrics?: (metrics: MoneyLockMetrics) => void;
+};
+
+const elapsedMs = (from: number) =>
+  Math.max(0, Math.round((performance.now() - from) * 1000) / 1000);
+
+/**
  * Runs `fn` inside a database transaction serialized under the money lock.
  * On a handle that already holds the lock, `fn` joins the caller's
  * transaction: no savepoint and no second lock round-trip, so a thrown error
@@ -72,19 +94,44 @@ const holdsMoneyLock = (db: Database): boolean => {
 export async function withMoneyLock<T>(
   db: Database,
   fn: (tx: Database) => Promise<T>,
-  options: { limits?: "queued" } = {},
+  options: MoneyLockOptions = {},
 ): Promise<T> {
+  const { onMetrics } = options;
   // Queued limits are SET LOCAL on a fresh boundary; keep that path whole.
-  if (options.limits !== "queued" && holdsMoneyLock(db)) return fn(db);
-  return repositoryTransactionDatabase(db, async (tx) => {
-    const q = repositoryQueries(tx);
-    if (options.limits === "queued") await q.execute(queuedWriteLimits);
-    await q.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
-    );
-    moneyLockedClients.add(q);
-    return fn(tx);
-  });
+  if (options.limits !== "queued" && holdsMoneyLock(db)) {
+    if (!onMetrics) return fn(db);
+    const joinedAt = performance.now();
+    try {
+      return await fn(db);
+    } finally {
+      onMetrics({ waitMs: 0, holdMs: elapsedMs(joinedAt), joined: true });
+    }
+  }
+  let requestedAt: number | undefined;
+  let lockedAt: number | undefined;
+  try {
+    return await repositoryTransactionDatabase(db, async (tx) => {
+      const q = repositoryQueries(tx);
+      if (options.limits === "queued") await q.execute(queuedWriteLimits);
+      requestedAt = performance.now();
+      await q.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
+      );
+      lockedAt = performance.now();
+      moneyLockedClients.add(q);
+      return fn(tx);
+    });
+  } finally {
+    if (onMetrics && requestedAt !== undefined)
+      onMetrics({
+        waitMs:
+          lockedAt === undefined
+            ? elapsedMs(requestedAt)
+            : Math.max(0, Math.round((lockedAt - requestedAt) * 1000) / 1000),
+        holdMs: lockedAt === undefined ? 0 : elapsedMs(lockedAt),
+        joined: false,
+      });
+  }
 }
 
 const MONEY_ENTITIES: ReadonlySet<string> = new Set([

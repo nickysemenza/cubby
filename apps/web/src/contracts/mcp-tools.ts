@@ -578,6 +578,65 @@ export const MCP_ACTION_OVERRIDES = {
   ),
 } satisfies Readonly<Record<string, McpActionOverride>>;
 
+/**
+ * Member Pi policy for MCP actions that no contract member's `piRisk`
+ * declares (ADR 0031; enforced by `server/mcp/member-pi-gate.ts`). Keys are
+ * `tool` (every action) or `tool.action`.
+ *
+ * - `kernel` ceilings for the entity verbs. `reversible` lets the gate grant
+ *   `auto` to an `entity.update` whose fields are all reversible non-money
+ *   fields (`MEMBER_PI_REVERSIBLE_FIELDS`); otherwise it is `approve`.
+ * - `never`: raw database access, credentials and provider gates, upload
+ *   plumbing, and mail-history switches stay with the member.
+ * - Direct reads are limited to member-authored fields. Search, imported
+ *   records and newly introduced queries must pass through extraction.
+ */
+export const MCP_PI_POLICY = {
+  kernel: {
+    "entity.create": { risk: "approve", reason: "create" },
+    "entity.update": { risk: "reversible", reason: "reversible_edit" },
+    "entity.delete": { risk: "approve", reason: "delete" },
+    "entity.merge": { risk: "approve", reason: "merge" },
+    "entity.bulkUpdate": { risk: "approve", reason: "bulk" },
+    "entity.commands": { risk: "approve", reason: "bulk" },
+    "entity.link": { risk: "approve", reason: "relation" },
+    "entity.unlink": { risk: "approve", reason: "relation" },
+    "entity.resolve": { risk: "approve", reason: "create" },
+  },
+  never: [
+    "maintenance",
+    "maintenance_read",
+    "ai_funding",
+    "activity.delete_unused",
+    "image.create_file_upload",
+    "image.attach_file",
+    "machinery.run_scheduled_job_now",
+    "purchase_import.set_mail_history",
+    "purchase_import.set_mail_import",
+    "purchase_import.crawl_mail_history",
+    "purchase_import.advance_mail_backfill",
+  ],
+  directRead: "entity_read.get",
+} as const satisfies {
+  kernel: Readonly<
+    Record<
+      string,
+      {
+        risk: "approve" | "reversible";
+        reason:
+          | "create"
+          | "reversible_edit"
+          | "delete"
+          | "merge"
+          | "bulk"
+          | "relation";
+      }
+    >
+  >;
+  never: readonly string[];
+  directRead: string;
+};
+
 export const MCP_TOOLS = defineMcpTools({
   entity_read: {
     actions: {

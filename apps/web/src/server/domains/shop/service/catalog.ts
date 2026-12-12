@@ -35,7 +35,11 @@ const product = z.object({
 });
 const catalog = z.object({ products: z.array(product) });
 
-function publicIdentifier(id: string) {
+/**
+ * The identifier as the catalog receives it (a public URL is scrubbed), so a
+ * caller can match a variant's `inputs` back to what it asked for.
+ */
+export function catalogInputIdentifier(id: string) {
   if (!/^https?:/iu.test(id)) return id;
   const url = new URL(id);
   if (url.username || url.password)
@@ -44,7 +48,10 @@ function publicIdentifier(id: string) {
 }
 
 export async function lookupShopifyVariants(ids: string[]) {
-  const identifiers = [...new Set(ids.map(publicIdentifier))].slice(0, 50);
+  const identifiers = [...new Set(ids.map(catalogInputIdentifier))].slice(
+    0,
+    50,
+  );
   if (!identifiers.length)
     throw new Error(
       "No Shopify variant, GTIN or public URL is recorded on this Product.",

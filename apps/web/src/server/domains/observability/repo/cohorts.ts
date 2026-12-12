@@ -1,4 +1,6 @@
 import {
+  completenessScore,
+  dataCheckAssessed,
   dataChecksByEntity,
   scoredEntities,
 } from "@cubby/schemas/data-quality";
@@ -14,7 +16,10 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { waitingQualityReasons } from "~/server/generic/data-quality/repo/exception-reasons";
+import { heldHistoryChecks } from "~/server/generic/data-quality/repo/stored-sql";
 
 import { reportRows } from "./query";
 const shape = qualityOverviewData.shape;
@@ -23,7 +28,9 @@ const researchCheckKeys = [...researchChecks];
 export async function readCohorts(db: Database) {
   const day = householdLocalDate();
   const entitySpecs = scoredEntities.map((kind) => {
-    const keys = dataChecksByEntity[kind].options;
+    const keys = dataChecksByEntity[kind].options.filter(
+      (check) => dataCheckAssessed[check],
+    );
     return {
       kind,
       label: entityKernelFacts[kind].singular,
@@ -32,27 +39,47 @@ export async function readCohorts(db: Database) {
       keys,
     };
   });
-  const entityScorecard = await reportRows(
+  // Group the smaller sets once so the per-record aggregate never probes
+  // Email or DataException for each snapshot or multiplies a check by its history.
+  const counts = await reportRows(
     db,
-    shape.entityScorecard.element,
+    shape.entityScorecard.element.omit({ completenessPct: true }),
     sql`WITH specs AS (
  SELECT r.kind, r.label, r.version, r."checkCount",
    ARRAY(SELECT jsonb_array_elements_text(r.keys)) AS keys
  FROM jsonb_to_recordset(${JSON.stringify(entitySpecs)}::jsonb)
    AS r(kind text, label text, version int, "checkCount" int, keys jsonb)),
  records AS (SELECT kind, count(*)::int AS n FROM "Entity" WHERE ${notDeleted("Entity")} GROUP BY kind),
+ held AS MATERIALIZED (
+ SELECT mail.id FROM "Email" mail WHERE ${historyHeldEmailSql("mail")}),
+ waits AS MATERIALIZED (
+ SELECT wait."entityId", array_agg(wait."check") AS keys
+ FROM "DataException" wait
+ WHERE wait.reason = ANY(${textArrayParam([...waitingQualityReasons])})
+ GROUP BY wait."entityId"),
  assessed AS (
- SELECT q.kind,
-   count(*) FILTER (WHERE c.val = ${state.pass})::int AS satisfied,
-   count(*) FILTER (WHERE c.val = ${state.gap})::int AS open,
-   count(*) FILTER (WHERE c.val = ${state.waived})::int AS excepted,
-   count(*) FILTER (WHERE c.val IS NOT NULL)::int AS assessed_checks,
-   count(*) FILTER (WHERE c.val = ${state.gap} AND c.key = ANY(${textArrayParam(researchCheckKeys)}))::int AS research_gaps
+ SELECT q.kind, count(*)::int AS published,
+   sum(f.satisfied)::int AS satisfied, sum(f.open)::int AS open,
+   sum(f.excepted)::int AS excepted, sum(f.waiting)::int AS waiting,
+   sum(f.assessed_checks)::int AS assessed_checks,
+   sum(f.research_gaps)::int AS research_gaps,
+   count(*) FILTER (WHERE f.satisfied>0 AND f.open=0 AND f.diagnostics=0)::int AS complete
  FROM "QualitySnapshot" q
  JOIN specs s ON s.kind = q.kind AND s.version = q."rulesVersion"
  JOIN "Entity" e ON e.id = q."entityId" AND e.kind = q.kind AND ${notDeleted("e")}
- CROSS JOIN LATERAL jsonb_each_text(q.checks) AS c(key, val)
- WHERE c.key = ANY(s.keys)
+ LEFT JOIN waits w ON w."entityId" = q."entityId"
+ LEFT JOIN held mail ON q.kind = ${"email"} AND mail.id = q."entityId"
+ CROSS JOIN LATERAL (
+   SELECT count(*) FILTER (WHERE c.val = ${state.pass} AND c.key=ANY(s.keys)) AS satisfied,
+     count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND c.key=ANY(w.keys))) AND c.key=ANY(s.keys)) AS open,
+     count(*) FILTER (WHERE c.val = ${state.waived} AND (w.keys IS NULL OR NOT c.key=ANY(w.keys)) AND c.key=ANY(s.keys)) AS excepted,
+     count(*) FILTER (WHERE c.val = ${state.waived} AND c.key=ANY(w.keys) AND c.key=ANY(s.keys)) AS waiting,
+     count(*) FILTER (WHERE c.val <> ${state.not_applicable} AND c.key=ANY(s.keys)) AS assessed_checks,
+     count(*) FILTER (WHERE c.val = ${state.gap} AND NOT c.key=ANY(s.keys)) AS diagnostics,
+     count(*) FILTER (WHERE c.val = ${state.gap} AND c.key=ANY(s.keys) AND c.key = ANY(${textArrayParam(researchCheckKeys)})) AS research_gaps
+   FROM jsonb_each_text(CASE WHEN mail.id IS NOT NULL
+     THEN q.checks - ${heldHistoryChecks[0]} - ${heldHistoryChecks[1]} ELSE q.checks END) AS c(key, val)
+ ) f
  GROUP BY q.kind),
  work AS (SELECT n."primaryEntity" AS entity, count(*)::int AS member
  FROM "NeedsYouQuestion" n WHERE n.status = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)} GROUP BY n."primaryEntity")
@@ -60,11 +87,12 @@ export async function readCohorts(db: Database) {
    coalesce(a.open, 0)::int AS open, coalesce(a.satisfied, 0)::int AS satisfied,
    coalesce(a.excepted, 0)::int AS excepted,
    greatest(0, coalesce(records.n, 0) * s."checkCount" - coalesce(a.assessed_checks, 0))::int AS unassessed,
-   round(100.0 * coalesce(a.satisfied, 0) / nullif(coalesce(a.open, 0) + coalesce(a.satisfied, 0), 0), 1)::float8 AS "completenessPct",
+   coalesce(a.complete,0)::int AS "completeRecords",
+   greatest(0,coalesce(records.n,0)-coalesce(a.published,0))::int AS "unavailableRecords",
    jsonb_build_object(
-     'autoEnrichable', coalesce(a.research_gaps, 0),
+     'researchGaps', coalesce(a.research_gaps, 0),
      'needsYou', coalesce(work.member, 0),
-     'waitingEvidence', 0,
+     'waitingEvidence', coalesce(a.waiting, 0),
      'terminalExempt', coalesce(a.excepted, 0)
    ) AS blockers
  FROM specs s
@@ -73,6 +101,10 @@ export async function readCohorts(db: Database) {
  LEFT JOIN work ON work.entity = s.kind
  ORDER BY s.kind`,
   );
+  const entityScorecard = counts.map((row) => ({
+    ...row,
+    completenessPct: completenessScore(row.satisfied, row.open),
+  }));
   const historicalTrend = await reportRows(
     db,
     shape.cohortTrend.element,

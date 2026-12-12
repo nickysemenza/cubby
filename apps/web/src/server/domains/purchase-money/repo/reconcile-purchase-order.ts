@@ -6589,16 +6589,29 @@ async function loadObservationReconcileContext(
     extraScopeKeys,
   });
 
+  // A retained claim may have gained an account after booking. Replaying
+  // its linked observation must not change the Purchase ownership or
+  // invalidate a prepared target. Explicit decisions still take precedence.
+  const bookingClaim =
+    !observation.purchaseId &&
+    sourceClaim?.ledgerPartyId === observation.ledgerPartyId
+      ? sourceClaim
+      : null;
   const resolvedVaId =
-    scopeDecisions.headerVendorAccountId ??
-    sourceClaim?.vendorAccountId ??
-    null;
+    scopeDecisions.headerVendorAccountId ?? bookingClaim?.vendorAccountId;
   const vaRow = resolvedVaId
     ? await q
         .select()
         .from(vendorAccount)
         .where(
-          and(eq(vendorAccount.id, resolvedVaId), notDeleted(vendorAccount)),
+          and(
+            eq(vendorAccount.id, resolvedVaId),
+            eq(vendorAccount.vendorId, effectiveVendorId),
+            bookingClaim && !scopeDecisions.headerVendorAccountId
+              ? eq(vendorAccount.ledgerPartyId, bookingClaim.ledgerPartyId)
+              : undefined,
+            notDeleted(vendorAccount),
+          ),
         )
         .limit(1)
         .then((rows) => rows[0] ?? null)

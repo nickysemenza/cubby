@@ -901,21 +901,10 @@ export async function bookUnconfirmedOrder(
     partyId: input.ledgerPartyId,
   });
   if (owner.kind !== "new") return null;
-  const accounts = await tx
-    .select({ id: vendorAccount.id })
-    .from(vendorAccount)
-    .where(
-      and(
-        eq(vendorAccount.vendorId, input.vendorId),
-        eq(vendorAccount.ledgerPartyId, input.ledgerPartyId),
-        notDeleted(vendorAccount),
-      ),
-    )
-    .limit(2);
   const created = await createPurchaseEventRecord(tx, "purchase", {
     vendorId: input.vendorId,
-    // One account names the member; several leave it to the confirmation.
-    vendorAccountId: accounts.length === 1 ? accounts[0]!.id : null,
+    // A shipping notice identifies the recipient, not a retailer account.
+    vendorAccountId: null,
     runId: input.actor.runId,
     orderId: input.orderKey,
     date: input.day,

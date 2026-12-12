@@ -1023,7 +1023,17 @@ function explainPublication({
           .filter(([, state]) => state !== "not_applicable")
           .map(([check]) => dataCheck.parse(check)),
         checkEntries
-          .filter(([, state]) => state === "gap")
+          .filter(
+            ([key, state]) =>
+              state === "gap" ||
+              (state === "waived" &&
+                currentQualityControls?.some(
+                  (control) =>
+                    control.check === key &&
+                    control.state === "gap" &&
+                    control.exception?.state === "active",
+                )),
+          )
           .map(([check]) => dataCheck.parse(check)),
         checkEntries
           .filter(([, state]) => state === "waived")

@@ -1,6 +1,6 @@
 import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
-import { eq, getTableColumns, sql, Subquery } from "drizzle-orm";
+import { and, inArray, eq, getTableColumns, sql, Subquery } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -135,5 +135,15 @@ async function loadEmailQualityRecords(
       completedImport: sql<boolean>`"Email"."completedImport"`,
     })
     .from(scopedEmails)
-    .leftJoin(orderMail, eq(orderMail.id, email.orderMailId));
+    .leftJoin(
+      orderMail,
+      and(
+        eq(orderMail.id, email.orderMailId),
+        inArray(email.classification, [
+          mailboxClassification.enum.related,
+          mailboxClassification.enum.uncertain,
+        ]),
+        sql`${email.contentClearedAt} IS NULL`,
+      ),
+    );
 }

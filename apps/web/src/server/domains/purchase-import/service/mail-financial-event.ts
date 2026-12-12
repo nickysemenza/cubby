@@ -21,6 +21,7 @@ import { MAIL_FINANCIAL_EVENT_FEATURE } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { AiRunContext } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
+import { parseSettlementNotice } from "~/server/domains/message-intake/policy/settlement-notice";
 import { readMailOwnerEvidence } from "~/server/domains/purchase-import/repo/mail-owner";
 import {
   missingMailFinancialLiteral,
@@ -149,13 +150,27 @@ export async function prepareMailFinancialEvent(
       status: "unverified",
       reason: `The Email's transaction is not attributed to its recipient (${attribution ? describeMailAttribution(attribution) : "uncertain"}); a forwarded copy alone never proves ownership.`,
     };
-  const request = MAIL_FINANCIAL_EVENT_FEATURE.request(
-    JSON.stringify(mailJudgmentEvidence(mail)),
-    paymentNotice,
-  );
-  const output = ports.extract
-    ? await ports.extract(request, usage)
-    : await runStructuredFeature(MAIL_FINANCIAL_EVENT_FEATURE, request, usage);
+  const evidence = mailJudgmentEvidence(mail);
+  const notice = parseSettlementNotice(evidence);
+  if (notice?.status === "review")
+    return {
+      status: "unverified",
+      reason: notice.reason ?? "Review the settlement notice.",
+    };
+  let output = notice?.event;
+  if (!output) {
+    const request = MAIL_FINANCIAL_EVENT_FEATURE.request(
+      JSON.stringify(evidence),
+      paymentNotice,
+    );
+    output = ports.extract
+      ? await ports.extract(request, usage)
+      : await runStructuredFeature(
+          MAIL_FINANCIAL_EVENT_FEATURE,
+          request,
+          usage,
+        );
+  }
   if (output.kind === "none" || output.confidence !== "high")
     return {
       status: "unverified",

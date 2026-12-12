@@ -83,6 +83,7 @@ import {
 import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { acquireMoneyLock } from "~/server/db/money-lock";
+import { retailerCaptureGrant } from "~/server/db/retailer-capture-schema";
 import {
   financialTransaction,
   purchase,
@@ -137,6 +138,7 @@ import {
 } from "~/server/entity-kernel/reference-universe.fixtures";
 import { generatedEntityKernelContractCases } from "~/server/generated/entity-kernel-entities.gen";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
+import { vendorAccount } from "~/server/generated/entity-table-definitions.gen";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -1400,6 +1402,29 @@ async function seedDeletePolicyStagingRows(
       transactionId: ids.financialTransactionId,
       amountMinor: parent!.amount,
     });
+  }
+  // Generic FK synthesis cannot supply a valid retailer and token digest.
+  if (ids.vendorAccountId) {
+    const [account] = await getDb(db)
+      .select()
+      .from(vendorAccount)
+      .where(
+        eq(
+          vendorAccount.id,
+          parseEntityId("vendorAccount", ids.vendorAccountId),
+        ),
+      );
+    if (account?.ledgerPartyId)
+      await getDb(db)
+        .insert(retailerCaptureGrant)
+        .values({
+          userId: buildKernelContext(db).actorContext.userId,
+          ledgerPartyId: parseEntityId("ledgerParty", account.ledgerPartyId),
+          vendorId: parseEntityId("vendor", account.vendorId),
+          vendorAccountId: parseEntityId("vendorAccount", account.id),
+          retailer: "amazon",
+          tokenHash: "a".repeat(64),
+        });
   }
   await seedMealChildRows(db, ids);
   const ingredientCode = shortcodeByPrefix.get("ING-");

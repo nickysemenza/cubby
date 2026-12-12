@@ -44,7 +44,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
       orderEvidence: "not_expected",
     });
 
-    const hardwareAccount = await insertWithShortcode(ctx.db, "vendorAccount", {
+    await insertWithShortcode(ctx.db, "vendorAccount", {
       vendorId: bigRetailer.id,
       ledgerPartyId: member.id,
     });
@@ -164,13 +164,13 @@ describe("retailer shortlist and durable retailer capture intake", () => {
       orderEvidence: "online_account",
       openPurchaseCount: 1,
       openTotalAmount: 120,
-      accounts: [
-        { id: hardwareAccount.shortcode, memberName: "Synthetic Buyer" },
-      ],
+      // A single live account at this retailer is insufficient evidence of ownership.
+      account: null,
     });
     expect(byAmount.retailers[0]?.purchases).toEqual([
       expect.objectContaining({
         purchaseId: openBig.shortcode,
+        blocker: "account_unresolved",
         amount: 120,
         orderNumber: "SYN-HW-100",
       }),
@@ -187,6 +187,18 @@ describe("retailer shortlist and durable retailer capture intake", () => {
       smallRetailer.shortcode,
       bigRetailer.shortcode,
     ]);
+
+    const laterOrders = await readRetailerShortlist(ctx.db, {
+      includeReceiptOnly: false,
+      order: "open_count",
+      limit: 1,
+      ordersPerRetailer: 1,
+      orderOffset: 1,
+    });
+    expect(laterOrders.retailers[0]?.purchases).toEqual(
+      byCount.retailers[0]?.purchases.slice(1),
+    );
+    expect(laterOrders.retailers[0]?.openPurchaseCount).toBe(2);
 
     // includeReceiptOnly brings in cafeRetailer while still excluding not_expected.
     const withReceiptOnly = await readRetailerShortlist(ctx.db, {
@@ -212,6 +224,87 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     expect(filtered.totalRetailers).toBe(1);
     expect(filtered.retailers[0]?.purchases).toHaveLength(1);
     expect(filtered.retailers[0]?.purchases[0]?.orderNumber).toBe("SYN-BK-2");
+  });
+
+  it("separates verified sessions before pagination and keeps an unproven legacy assignment unresolved", async () => {
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic retailer",
+      orderEvidence: "online_account",
+      agentHints: { ordersListUrl: "https://store.example.test/orders" },
+    });
+    for (const name of ["First", "Second"]) {
+      const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+        kind: "member",
+        name,
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: vendor.id,
+        ledgerPartyId: member.id,
+      });
+      const run = await insertWithShortcode(ctx.db, "run", {
+        ledgerPartyId: member.id,
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        actorUserId: ctx.actor.userId,
+        actorName: name,
+        actorEmail: "buyer@example.test",
+        actorLedgerPartyShortcode: member.shortcode,
+        actorLedgerPartyName: name,
+        actorLedgerPartyKind: "member",
+        purpose: "file_import",
+        trigger: "manual",
+        status: "completed",
+      });
+      for (const verified of name === "First" ? [true, false] : [true]) {
+        const order = await insertWithShortcode(ctx.db, "purchase", {
+          vendorId: vendor.id,
+          vendorAccountId: account.id,
+          ...(verified ? { runId: run.id } : {}),
+          date: "2026-10-05",
+          orderId: name + String(verified),
+          displayLabel: name,
+          itemizationExpectation: "required",
+        });
+        await insertWithShortcode(ctx.db, "expense", {
+          purchaseId: order.id,
+          name,
+          date: "2026-10-05",
+          cost: 2000n,
+          economicRole: "vendor",
+          lineKind: "principal",
+          costType: "materials",
+          lineBasis: "allocation",
+        });
+      }
+    }
+    const options = {
+      includeReceiptOnly: false,
+      order: "unitemized_amount",
+      limit: 1,
+      ordersPerRetailer: 10,
+    } as const;
+    const first = await readRetailerShortlist(ctx.db, {
+      ...options,
+      lane: "laptop",
+    });
+    const second = await readRetailerShortlist(ctx.db, {
+      ...options,
+      lane: "laptop",
+      offset: 1,
+    });
+    expect(first.totalRetailers).toBe(1);
+    expect(first.totalSessions).toBe(2);
+    expect(
+      [first, second]
+        .map((page) => page.retailers[0]?.account?.memberName)
+        .sort((a, b) => (a ?? "").localeCompare(b ?? "")),
+    ).toEqual(["First", "Second"]);
+    const unknown = await readRetailerShortlist(ctx.db, {
+      ...options,
+      lane: "unassigned",
+    });
+    expect(unknown.totalOpenPurchases).toBe(1);
+    expect(unknown.retailers[0]?.account).toBeNull();
   });
 
   it("durably ingests retailer captures without inline settlement and replays idempotently", async () => {

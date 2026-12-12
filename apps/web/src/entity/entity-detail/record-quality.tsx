@@ -132,6 +132,7 @@ function QualityCheckRows({
                     id={context.id}
                     field="dataQuality"
                     label={check.label}
+                    focusCheck={check.check}
                     resolution={context.resolution}
                   />
                 </div>
@@ -176,6 +177,7 @@ interface QualityAssessment {
   entity: Entity;
   id: string;
   status?: DataQuality["status"];
+  quality?: DataQuality | null;
   resolution?: ReadableFieldEnvelope;
   /** Gaps and recorded exceptions carried by the detail projection. */
   all: readonly RecordQualityCheck[];
@@ -276,8 +278,7 @@ function AssessedRecordQuality({
     );
   };
   const checks = allChecks.filter(placed);
-  // An unscored check only caps a record just short of 100, so it stays
-  // beside its evidence rather than asking the member for anything here.
+  // Diagnostics stay beside their evidence. Defects always require attention.
   const unresolved = allChecks.filter((check) => check.state === "gap");
   const attention = unresolved.filter(
     (check) => check.weight > 0 || check.kind === "defect",
@@ -304,6 +305,7 @@ function AssessedRecordQuality({
           entity,
           id,
           status: quality?.status,
+          quality,
           resolution,
           all: allChecks,
           checks,
@@ -325,6 +327,7 @@ export function useQualityTally() {
     label: assessment.status
       ? dataQualityStatusLabel(assessment.status)
       : "Waiting",
+    quality: assessment.quality,
     gaps: assessment.unresolved.length,
     asking: assessment.attention.length > 0,
   };
@@ -332,7 +335,9 @@ export function useQualityTally() {
 
 export function QualityTally() {
   const tally = useQualityTally();
-  return (
+  const assessment = useContext(AssessmentContext);
+  if (!assessment || !tally) return null;
+  const label = (
     <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5">
       Quality
       {tally && (
@@ -342,10 +347,35 @@ export function QualityTally() {
             tally.asking ? "text-warning-ink" : "text-muted-foreground",
           )}
         >
-          {tally.gaps ? countLabel(tally.gaps, "gap") : tally.label}
+          {tally.quality && tally.quality.score !== null
+            ? `${tally.quality.score}/100 · ${tally.quality.passed} of ${tally.quality.passed + tally.quality.missing} · `
+            : tally.quality?.exempt
+              ? "All exempt · "
+              : null}
+          {tally.quality?.exempt ? `${tally.quality.exempt} exempt · ` : null}
+          {tally.quality?.status === "defect"
+            ? "Defect"
+            : tally.gaps
+              ? countLabel(tally.gaps, "gap")
+              : tally.label}
         </span>
       )}
     </span>
+  );
+  return (
+    <WhyValue
+      entity={assessment.entity}
+      id={assessment.id}
+      surface="detail"
+      field="dataQuality"
+      label="Quality checks"
+      trigger={label}
+      resolution={assessment.resolution}
+      anchorFor={(key) => {
+        const check = assessment.checks.find((item) => item.check === key);
+        return check ? assessment.anchor(check) : undefined;
+      }}
+    />
   );
 }
 

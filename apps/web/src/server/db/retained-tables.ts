@@ -6,6 +6,7 @@ export {
 } from "./observability-schema";
 export { derivedDrain, derivedWrite } from "./derived-write-schema";
 export { qualitySnapshot } from "./quality-snapshot-schema";
+export { retailerCaptureGrant } from "./retailer-capture-schema";
 export { answer, decision } from "./tables/field-provenance";
 export { needsYouQuestion } from "./tables/needs-you";
 export { standingRule } from "./tables/standing-rules";

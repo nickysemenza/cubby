@@ -79,6 +79,7 @@ import {
   productCategory,
   purchase,
   vendor,
+  vendorAccount,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -98,7 +99,6 @@ import {
   assertBookingFolds,
   bookingFoldBlockers,
   bookingSum,
-  planBookingFolds,
   planFold,
   readPurchaseBookings,
   type BookingFold,
@@ -1272,6 +1272,7 @@ async function planVendorPurchaseFolds(
       id: purchase.id,
       shortcode: purchase.shortcode,
       vendorId: purchase.vendorId,
+      vendorAccountId: purchase.vendorAccountId,
       orderId: purchase.orderId,
       notes: purchase.notes,
     })
@@ -1319,17 +1320,79 @@ async function planVendorPurchaseFolds(
     ),
   ];
   const bookings = await readPurchaseBookings(db, ids, foldIds);
-  const folds = planBookingFolds(bookings, foldsToPreview);
+  const accountIds = [
+    ...new Set(
+      foldsToPreview.flatMap(({ deadId, survivorId }) => {
+        const donor = byId.get(deadId)!.vendorAccountId;
+        const keeper = byId.get(survivorId)!.vendorAccountId;
+        return donor === null
+          ? []
+          : keeper === null
+            ? [donor]
+            : [donor, keeper];
+      }),
+    ),
+  ];
+  const accountQuery = unwrapDb(db)
+    .select({
+      id: vendorAccount.id,
+      vendorId: vendorAccount.vendorId,
+      ledgerPartyId: vendorAccount.ledgerPartyId,
+    })
+    .from(vendorAccount)
+    .where(
+      and(inArray(vendorAccount.id, accountIds), notDeleted(vendorAccount)),
+    )
+    .orderBy(vendorAccount.createdAt);
+  const accounts = new Map(
+    (accountIds.length
+      ? await (lock ? accountQuery.for("update") : accountQuery)
+      : []
+    ).map((row) => [row.id, row]),
+  );
+  const current = new Map(bookings);
   const folded: VendorMergePlan["folded"] = [];
-  for (const [index, slot] of foldsToPreview.entries()) {
-    const booking = folds[index];
-    if (!booking) throw new Error("Missing Purchase fold plan");
+  for (const slot of foldsToPreview) {
+    const survivor = current.get(slot.survivorId);
+    const absorbed = current.get(slot.deadId);
+    if (!survivor || !absorbed)
+      throw new Error("Purchase fold requires two live records");
+    const booking = planFold(survivor, absorbed);
     const entry: VendorMergePlan["folded"][number] = {
       booking,
       notes: slot.notes,
       orderId: slot.orderId,
     };
     folded.push(entry);
+    const donor = byId.get(slot.deadId)!;
+    if (donor.vendorAccountId) {
+      const keeper = byId.get(slot.survivorId)!;
+      const donorAccount = accounts.get(donor.vendorAccountId);
+      const keeperAccount = keeper.vendorAccountId
+        ? accounts.get(keeper.vendorAccountId)
+        : undefined;
+      // The Purchase fold keeps the survivor's assignment. A donor assignment
+      // survives only if both live accounts will fold into the same party's account.
+      if (
+        !donorAccount ||
+        !keeperAccount ||
+        donorAccount.vendorId !== donor.vendorId ||
+        keeperAccount.vendorId !== keeper.vendorId ||
+        donorAccount.ledgerPartyId !== keeperAccount.ledgerPartyId
+      ) {
+        entry.booking = {
+          survivor,
+          absorbed,
+          rule: "c",
+          reasons: [
+            ...(booking.rule === "c" ? booking.reasons : []),
+            "The fold would discard the absorbed Purchase's recorded Vendor Account assignment. Review both Purchases' accounts before folding.",
+          ],
+        };
+        continue;
+      }
+    }
+    if (booking.rule !== "c") current.set(slot.survivorId, booking.after);
     if (
       booking.rule !== "c" ||
       !booking.reasons.some((reason) =>

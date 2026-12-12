@@ -64,6 +64,7 @@ async function loadExceptions(
       check: dataExceptionRecord.check,
       reason: dataExceptionRecord.reason,
       note: dataExceptionRecord.note,
+      recordedAt: sql<string>`to_char(${dataExceptionRecord.updatedAt},'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
       waitCurrent: currentQualityException(),
     })
     .from(dataExceptionRecord)
@@ -146,8 +147,8 @@ export async function loadPublishedQuality(
   const [result, exceptions] = await Promise.all([
     unwrapDb(db).execute(
       sql`SELECT ${t.id}::text AS id, ${t.shortcode} AS shortcode,
-      ${visibleQualityChecksSql(kind, t, sql`(coalesce(q.checks, '{}'::jsonb)${overlay})`)} AS checks
-      FROM ${t} LEFT JOIN "QualitySnapshot" q ON q."entityId" = ${t.id} AND q.kind = ${kind}
+      ${visibleQualityChecksSql(kind, t, sql`(CASE WHEN q.checks IS NULL THEN '{}'::jsonb ELSE q.checks${overlay} END)`)} AS checks
+      FROM ${t} LEFT JOIN "QualitySnapshot" q ON q."entityId" = ${t.id} AND q.kind = ${kind} AND q."rulesVersion" = ${entry.rulesVersion}
       WHERE ${t.id} = ANY(${uuidArrayParam(ids)}) AND ${liveQualityRow(t)}`,
       "objects",
     ),

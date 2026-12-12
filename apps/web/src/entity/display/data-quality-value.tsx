@@ -31,7 +31,8 @@ export function DataQualityValue({
   scored = true,
   compact,
 }: {
-  quality?: Pick<DataQuality, "status"> & { missing: number };
+  quality?: Pick<DataQuality, "status" | "missing"> &
+    Partial<Pick<DataQuality, "score" | "passed" | "exempt">>;
   scored?: boolean;
   /** Force compact icon-only presentation outside a table cell (e.g. shelf cards). */
   compact?: boolean;
@@ -48,6 +49,52 @@ export function DataQualityValue({
       </span>
     );
   const label = dataQualityStatusLabel(quality.status);
+  if (
+    quality.passed !== undefined &&
+    (quality.score != null || quality.exempt)
+  ) {
+    const summary =
+      quality.score == null
+        ? "All exempt"
+        : `${quality.score}/100 · ${quality.passed} of ${quality.passed + quality.missing}`;
+    const description = [
+      summary,
+      quality.exempt && `${quality.exempt} exempt`,
+      label,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const defect = quality.status === "defect";
+    const warning = quality.status === "needs_data";
+    const Icon = defect
+      ? XCircleIcon
+      : warning
+        ? WarningCircleIcon
+        : quality.exempt
+          ? SealCheckIcon
+          : CheckCircleIcon;
+    return (
+      <LazyTooltip content={description}>
+        <span
+          data-quality-status={quality.status}
+          className={cn(
+            "inline-flex items-center gap-1 text-xs tabular-nums",
+            defect
+              ? "text-destructive"
+              : warning
+                ? "text-warning-ink"
+                : "text-muted-foreground",
+          )}
+        >
+          <Icon aria-hidden className="size-3.5 shrink-0" />
+          <span aria-hidden>
+            {dense && quality.score != null ? `${quality.score}/100` : summary}
+          </span>
+          <span className="sr-only">{description}</span>
+        </span>
+      </LazyTooltip>
+    );
+  }
   if (quality.status === "not_assessed") {
     if (dense) {
       return (
@@ -140,7 +187,7 @@ export function EntityQualityFact({
   const parsed = envelope
     ? dataQuality.safeParse(fieldValueOf(envelope)).data
     : undefined;
-  const quality = parsed && { ...parsed, missing: parsed.gaps.length };
+  const quality = parsed;
   return (
     <div className="flex items-center gap-1.5 text-xs">
       <FieldValueMark envelope={envelope}>

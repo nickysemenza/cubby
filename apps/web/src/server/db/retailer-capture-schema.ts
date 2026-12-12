@@ -1,0 +1,95 @@
+import type {
+  LedgerPartyId,
+  UserId,
+  VendorAccountId,
+  VendorId,
+} from "@cubby/schemas/identifiers";
+import {
+  retailerIntakeKey,
+  type RetailerIntakeKey,
+} from "@cubby/schemas/retailer-intake";
+import { getTableName, sql } from "drizzle-orm";
+import {
+  type PgTableExtraConfigValue,
+  check,
+  foreignKey,
+  index,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+import { user } from "~/server/db/auth.schema";
+import { pkUuid } from "~/server/db/schema-primitives";
+import { sqlEnumList } from "~/server/db/sql-enum";
+import {
+  ledgerParty,
+  vendorAccount,
+} from "~/server/generated/entity-table-definitions.gen";
+import { vendor } from "~/server/generated/identity-storage-tables.gen";
+
+const fk = (column: string, target: string) =>
+  ["RetailerCaptureGrant", column, target, "id", "fk"].join("_").slice(0, 63);
+
+/**
+ * A member's revocable, capture-only credential for one retailer account. It
+ * authorizes nothing but `POST /api/capture/retailer` for the bound member and
+ * VendorAccount; the token itself is never stored, only its SHA-256. The
+ * binding is re-read on every capture, so a deleted or reassigned account
+ * stops the grant without a separate revocation.
+ */
+export const retailerCaptureGrant = pgTable(
+  "RetailerCaptureGrant",
+  {
+    id: pkUuid(),
+    userId: text("userId").notNull().$type<UserId>(),
+    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    vendorId: uuid("vendorId").notNull().$type<VendorId>(),
+    vendorAccountId: uuid("vendorAccountId").notNull().$type<VendorAccountId>(),
+    retailer: text("retailer").notNull().$type<RetailerIntakeKey>(),
+    tokenHash: text("tokenHash").notNull(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    revokedAt: timestamp("revokedAt", { mode: "date" }),
+    lastCaptureAt: timestamp("lastCaptureAt", { mode: "date" }),
+    captureCount: integer("captureCount").notNull().default(0),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: fk("userId", getTableName(user)),
+      columns: [table.userId],
+      foreignColumns: [user.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: fk("ledgerPartyId", getTableName(ledgerParty)),
+      columns: [table.ledgerPartyId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    foreignKey({
+      name: fk("vendorId", getTableName(vendor)),
+      columns: [table.vendorId],
+      foreignColumns: [vendor.id],
+    }),
+    foreignKey({
+      name: fk("vendorAccountId", getTableName(vendorAccount)),
+      columns: [table.vendorAccountId],
+      foreignColumns: [vendorAccount.id],
+    }),
+    uniqueIndex("RetailerCaptureGrant_tokenHash_key").on(table.tokenHash),
+    // One live grant per member and account: issuing a new one revokes the old.
+    uniqueIndex("RetailerCaptureGrant_live_account_key")
+      .on(table.userId, table.vendorAccountId)
+      .where(sql`${table.revokedAt} IS NULL`),
+    index("RetailerCaptureGrant_userId_idx").on(table.userId),
+    check(
+      "RetailerCaptureGrant_retailer_check",
+      sql`${table.retailer} IN (${sqlEnumList(retailerIntakeKey)})`,
+    ),
+    check(
+      "RetailerCaptureGrant_tokenHash_check",
+      sql`${table.tokenHash} ~ '^[a-f0-9]{64}$'`,
+    ),
+  ],
+);

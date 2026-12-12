@@ -83,6 +83,7 @@ export type DataQualityGap = z.infer<typeof dataQualityGap>;
 export const dataQualityException = z.object({
   check: z.string(),
   reason: dataExceptionReason,
+  recordedAt: z.iso.datetime().optional(),
   note: z.string().trim().min(1),
   targetType: z.string(),
   targetId: z.string(),
@@ -98,12 +99,15 @@ const dataQualityFacet = z
   })
   .meta({ id: "DataQualityFacet" });
 
+export const qualityCounts = {
+  passed: z.int().nonnegative(),
+  missing: z.int().nonnegative(),
+  exempt: z.int().nonnegative(),
+  score: z.int().min(0).max(100).nullable(),
+};
 export const dataQuality = z.object({
   status: dataQualityStatus,
-  /**
-   * Always null. Shipped native builds decode this key; `gaps` is the content.
-   */
-  score: z.number().min(0).max(100).nullable(),
+  ...qualityCounts,
   facets: z.array(dataQualityFacet),
   gaps: z.array(dataQualityGap),
   exceptions: z.array(dataQualityException),

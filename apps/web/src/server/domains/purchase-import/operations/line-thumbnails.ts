@@ -1,14 +1,14 @@
 import type { PurchaseId } from "@cubby/schemas/identifiers";
-import { validateExternalHttpUrl } from "@cubby/shared/external-fetch";
 import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, isNotNull } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityAttachment, expense, image } from "~/server/db/schema";
 import { importImageFromUrl } from "~/server/domains/image/repo/image-storage";
 import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
+import { upgradeShopifyThumbnailUrl } from "~/server/domains/product/repo/order-line-cover";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { retainLiteralLineLinks } from "./agents/extract";
@@ -26,8 +26,10 @@ type ThumbnailCovers = {
     title: string,
   ) => Promise<string | null>;
   hasCover: (productId: string) => Promise<boolean>;
+  /** Attach under the Product lock only if the line still names that Product. */
   attachCover: (input: {
     purchaseId: PurchaseId;
+    title: string;
     productId: string;
     imported: ImportedThumbnail;
     productUrl: string | undefined;
@@ -49,6 +51,12 @@ const THUMBNAIL_ATTACHMENT_PREFIX = "order-line-thumbnail:";
  * verified catalog image from enrichment later takes cover ahead of it. Runs
  * outside the import transaction because it fetches over the network, and is
  * best-effort per line: a failed fetch never fails the import.
+ *
+ * Mail and Shop lines reach their Product by title, so a title shared by two
+ * lines, or by Expenses bound to different Products, is skipped rather than
+ * guessed, and the Product is re-read under its lock before attaching so a
+ * concurrent relink wins. Retailer captures and settled Shop orders also get
+ * binding-keyed durable requests (`order-line-enrichment.ts`).
  */
 export async function attachOrderLineThumbnails(
   db: Database,
@@ -92,58 +100,6 @@ export async function attachShopOrderLineThumbnails(
     },
     ports,
   );
-}
-
-/**
- * After a retailer capture commits against a known Purchase, give each
- * image-less Product its capture line image as the item cover: the order
- * line shows the exact variant bought. Only a public `https:` URL is taken;
- * the importer re-validates it against the external-fetch SSRF policy. Runs
- * outside the capture transaction, best-effort per line.
- */
-export async function attachRetailerCaptureLineThumbnails(
-  db: Database,
-  input: {
-    purchaseId: PurchaseId;
-    lines: readonly ThumbnailLine[];
-  },
-  ports: ThumbnailPorts = { importImage: importImageFromUrl },
-) {
-  await attachVerifiedThumbnails(
-    db,
-    input.purchaseId,
-    input.lines,
-    (raw) => {
-      if (!raw.imageUrl) return null;
-      try {
-        const url = validateExternalHttpUrl(raw.imageUrl);
-        return url.protocol === "https:" ? url.href : null;
-      } catch {
-        return null;
-      }
-    },
-    ports,
-  );
-}
-
-// Shopify's legacy size suffixes, e.g. `name_compact_cropped.jpg` or
-// `name_100x100.jpg`; the unsuffixed file is the full-resolution original.
-const SHOPIFY_THUMBNAIL_SUFFIX =
-  /_(?:pico|icon|thumb|small|compact|medium|\d{2,4}x\d{0,4})(?:_crop(?:ped|_center))?(?=\.[a-z0-9]{2,5}$)/iu;
-
-/**
- * The full-resolution twin of a Shopify CDN thumbnail URL, or null when the
- * URL is not a sized Shopify thumbnail. The query (`?v=`) is kept.
- */
-export function upgradeShopifyThumbnailUrl(imageUrl: string): string | null {
-  if (!URL.canParse(imageUrl)) return null;
-  const url = new URL(imageUrl);
-  if (url.protocol !== "https:" || url.hostname !== "cdn.shopify.com")
-    return null;
-  const upgraded = url.pathname.replace(SHOPIFY_THUMBNAIL_SUFFIX, "");
-  if (upgraded === url.pathname) return null;
-  url.pathname = upgraded;
-  return url.href;
 }
 
 /** Import the full-resolution twin first, falling back to the URL as given. */
@@ -198,6 +154,7 @@ async function attachVerifiedThumbnails(
       if (!imported) continue;
       await covers.attachCover({
         purchaseId,
+        title: raw.title,
         productId,
         imported,
         productUrl: raw.productUrl,
@@ -216,14 +173,16 @@ function databaseCovers(db: Database): ThumbnailCovers {
   return {
     lineProduct: (purchaseId, title) => lineProduct(db, purchaseId, title),
     hasCover: (productId) => hasImage(db, productId),
-    async attachCover({ purchaseId, productId, imported, productUrl }) {
+    async attachCover({ purchaseId, title, productId, imported, productUrl }) {
       const imageId = await resolveOrThrow(db, "image", imported.imageId);
       await withTransaction(db, async (tx) => {
         await lockProductIdentifierParents(tx, [
           { entityId: productId, entityKind: "product" },
         ]);
-        // A concurrent edit may have added an image since the check above.
+        // A concurrent edit may have added an image, or relinked the line to
+        // another Product, while the image was fetched.
         if (await hasImage(tx, productId)) return;
+        if ((await lineProduct(tx, purchaseId, title)) !== productId) return;
         if (imported.created)
           await tx
             .update(image)
@@ -247,13 +206,14 @@ function databaseCovers(db: Database): ThumbnailCovers {
   };
 }
 
+/** The one Product the Purchase's same-titled Expenses name, or null when none or several. */
 async function lineProduct(
-  db: Database,
+  db: Database | DrizzleTransaction,
   purchaseId: PurchaseId,
   title: string,
 ) {
-  const [row] = await getDb(db)
-    .select({ productId: expense.productId })
+  const rows = await unwrapDb(db)
+    .selectDistinct({ productId: expense.productId })
     .from(expense)
     .where(
       and(
@@ -263,8 +223,8 @@ async function lineProduct(
         notDeleted(expense),
       ),
     )
-    .limit(1);
-  return row?.productId ?? null;
+    .limit(2);
+  return rows.length === 1 ? (rows[0]!.productId ?? null) : null;
 }
 
 async function hasImage(db: Database | DrizzleTransaction, productId: string) {

@@ -374,6 +374,18 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "immutable prepared evidence retains its browser screenshot",
   },
+  "RetailerCaptureGrant.ledgerPartyId": {
+    classification: "metadata",
+    reason: "restricts a capture credential to its issuing member",
+  },
+  "RetailerCaptureGrant.vendorId": {
+    classification: "metadata",
+    reason: "restricts a capture credential to one approved retailer",
+  },
+  "RetailerCaptureGrant.vendorAccountId": {
+    classification: "metadata",
+    reason: "binds a capture credential to the approved retailer login",
+  },
   "ImportSourceClaim.ledgerPartyId": {
     classification: "metadata",
     reason: "scopes import provenance to a household member",

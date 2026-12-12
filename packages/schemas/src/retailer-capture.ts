@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { qualityCounts, dataQualityStatus } from "./data-quality-shape";
 import { plainDate } from "./base-entity";
 import { externalIdKind, externalIdSource } from "./external-id";
 import {
@@ -30,8 +31,11 @@ const retailerShortlistOrder = z.enum([
 export const retailerShortlistInput = z.strictObject({
   vendorIds: z.array(vendorShortcode).min(1).max(50).optional(),
   includeReceiptOnly: z.boolean().default(false),
+  lane: z.enum(["laptop", "engineering", "unassigned"]).optional(),
+  offset: z.int().nonnegative().optional(),
   order: retailerShortlistOrder.default("unitemized_amount"),
   limit: z.number().int().min(1).max(50).default(20),
+  orderOffset: z.int().nonnegative().optional(),
   ordersPerRetailer: z.number().int().min(1).max(25).default(10),
 });
 export type RetailerShortlistInput = z.infer<typeof retailerShortlistInput>;
@@ -42,7 +46,19 @@ const retailerShortlistPurchase = z.object({
   amount: z.number(),
   orderNumber: z.string().nullable(),
   description: z.string().nullable(),
-  hasWorkItemGap: z.boolean(),
+  lastAttemptAt: z.iso.datetime().nullable(),
+  source: z.string().nullable(),
+  quality: z.object({ ...qualityCounts, status: dataQualityStatus }).nullable(),
+  blocker: z.enum([
+    "account_unresolved",
+    "review_extraction",
+    "pending_reconciliation",
+    "needs_order_history",
+    "needs_export",
+    "needs_receipt",
+    "no_attempt",
+  ]),
+  evidence: z.string(),
 });
 
 const retailerShortlistAccount = z.object({
@@ -60,12 +76,13 @@ const retailerShortlistRetailer = z.object({
   openTotalAmount: z.number(),
   oldestPurchaseDate: plainDate.nullable(),
   newestPurchaseDate: plainDate.nullable(),
-  accounts: z.array(retailerShortlistAccount),
+  account: retailerShortlistAccount.nullable(),
   purchases: z.array(retailerShortlistPurchase),
 });
 
 export const retailerShortlistOut = z.object({
   totalRetailers: z.number().int().nonnegative(),
+  totalSessions: z.number().int().nonnegative(),
   totalOpenPurchases: z.number().int().nonnegative(),
   totalOpenAmount: z.number(),
   retailers: z.array(retailerShortlistRetailer),
@@ -334,6 +351,10 @@ const captureConvergenceItemOut = z.object({
   purchaseId: purchaseShortcode.nullable(),
   lifecycleDisposition: z.string().nullable(),
   itemized: z.boolean(),
+  itemLines: z.number().int().nonnegative(),
+  linkedProductLines: z.number().int().nonnegative(),
+  identifiedLines: z.number().int().nonnegative(),
+  paymentSettled: z.boolean(),
   expenseCount: z.number().int().nonnegative(),
   netSpend: z.number(),
   settledAmount: z.number(),

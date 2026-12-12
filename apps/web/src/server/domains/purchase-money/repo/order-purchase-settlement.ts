@@ -209,10 +209,13 @@ export async function commitOrderEvidence(
   });
   if (lineRecords.length)
     await getDb(database).insert(decision).values(lineRecords);
-  // A settled Purchase names the member's Vendor account: the capture Run's
-  // own account, else the member's only live account at that Vendor. Only an
-  // unset account is filled. A receipt explicitly attached to an existing
-  // Purchase keeps that Purchase's ownership, including a blank account.
+  // A settled Purchase names the member's Vendor account only when the
+  // capture Run was explicitly bound to one, and that account is live, at the
+  // Purchase's Vendor and owned by the observation's party. Being a party's
+  // only account at a Vendor proves nothing, so an unbound capture leaves the
+  // account unset (unresolved) rather than inferring one. Only an unset
+  // account is filled. A receipt explicitly attached to an existing Purchase
+  // keeps that Purchase's ownership, including a blank account.
   const explicitReceiptObservations = new Set(
     input.explicitReceiptObservationIds,
   );
@@ -234,17 +237,12 @@ export async function commitOrderEvidence(
     JOIN "Purchase" p ON p.id = settled."purchaseId"
       AND p."vendorAccountId" IS NULL
       AND ${notDeleted("p")}
-    LEFT JOIN "Run" capture ON capture.id = observation."runId"
-    JOIN LATERAL (
-      SELECT (array_agg(candidate.id))[1] AS id
-      FROM "VendorAccount" candidate
-      WHERE candidate."vendorId" = p."vendorId"
-        AND candidate."ledgerPartyId" = observation."ledgerPartyId"
-        AND ${notDeleted("candidate")}
-        AND (capture."vendorAccountId" IS NULL
-          OR candidate.id = capture."vendorAccountId")
-      HAVING count(*) = 1
-    ) account ON true`);
+    JOIN "Run" capture ON capture.id = observation."runId"
+      AND capture."vendorAccountId" IS NOT NULL
+    JOIN "VendorAccount" account ON account.id = capture."vendorAccountId"
+      AND account."vendorId" = p."vendorId"
+      AND account."ledgerPartyId" = observation."ledgerPartyId"
+      AND ${notDeleted("account")}`);
   for (const row of capturedAccounts.rows)
     await updatePurchaseEventWhere(
       database,

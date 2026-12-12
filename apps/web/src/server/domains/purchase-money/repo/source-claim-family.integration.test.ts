@@ -25,6 +25,7 @@ import { prepareSourceOrderReconciliation } from "~/server/domains/purchase-impo
 import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
 import { runFinding } from "~/server/testing/run-finding.fixtures";
 
+import { reconcilePurchaseOrder } from "./reconcile-purchase-order";
 import { readImportSourceClaimFamily } from "./source-claim-family";
 
 // A canonical source must replay its historical associations before any write;
@@ -221,6 +222,28 @@ describe("canonical source claim families", () => {
       prepare,
     };
   }
+
+  it("keeps an unassigned Purchase unchanged when replaying the retained observation directly", async () => {
+    const f = await world();
+    await f.canonicalize();
+    expect(f.firstPurchase.vendorAccountId).toBeNull();
+    const [retained] = await f.db
+      .select()
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.sourceClaimId, f.firstAlias.id));
+    if (!retained) throw new Error("Missing retained observation");
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: retained.id },
+      { actor: ctx.actor },
+    );
+    expect(
+      await f.db
+        .select()
+        .from(purchase)
+        .where(eq(purchase.id, f.firstPurchase.id)),
+    ).toEqual([f.firstPurchase]);
+  });
 
   it("replays canonical orders with historical IDs, payment bytes, money and preparation fingerprint intact", async () => {
     const f = await world();

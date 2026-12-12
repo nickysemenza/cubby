@@ -1,5 +1,6 @@
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import {
+  purchaseId,
   purchaseShortcode,
   vendorAccountShortcode,
   vendorShortcode,
@@ -9,13 +10,13 @@ import {
   type RetailerShortlistInput,
   type RetailerShortlistOut,
 } from "@cubby/schemas/retailer-capture";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
-import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
@@ -23,6 +24,7 @@ import {
   purchaseItemizationExpectationSql,
   purchaseListsItemsSql,
 } from "~/server/domains/purchase/repo/purchase-evidence-policy";
+import { loadPageDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 
 type ShortlistPurchaseRow = {
   vendorUuid: string;
@@ -31,31 +33,85 @@ type ShortlistPurchaseRow = {
   website: string | null;
   ordersListUrl: string | null;
   orderEvidence: "online_account" | "receipt_only" | "not_expected" | null;
+  purchaseUuid: string;
+  source: string | null;
   purchaseShortcode: string;
   purchaseDate: string | null;
   amountMinor: string;
   orderNumber: string | null;
   description: string | null;
-  hasWorkItemGap: boolean;
+  accountCode: string | null;
+  memberName: string | null;
+  lastAttemptAt: string | null;
+  extractionStatus: string | null;
+  hasDocument: boolean;
 };
 
-type VendorAccountRow = {
-  vendorUuid: string;
-  shortcode: string;
-  memberName: string;
-};
+type SessionPurchase =
+  RetailerShortlistOut["retailers"][number]["purchases"][number];
+
+function retailerBlocker(
+  row: Pick<
+    ShortlistPurchaseRow,
+    | "accountCode"
+    | "orderEvidence"
+    | "lastAttemptAt"
+    | "extractionStatus"
+    | "hasDocument"
+    | "ordersListUrl"
+  >,
+): Pick<SessionPurchase, "blocker" | "evidence"> {
+  if (
+    row.extractionStatus === "needs_review" ||
+    row.extractionStatus === "unreadable"
+  )
+    return {
+      blocker: "review_extraction",
+      evidence:
+        "An existing order capture needs review. Inspect its extraction before collecting more evidence.",
+    };
+  if (row.hasDocument || row.extractionStatus)
+    return {
+      blocker: "pending_reconciliation",
+      evidence:
+        "Evidence is already attached. Check reconciliation before requesting another copy.",
+    };
+  if (row.orderEvidence === "receipt_only")
+    return {
+      blocker: "needs_receipt",
+      evidence: "This retailer issues receipts without online order history.",
+    };
+  if (!row.accountCode)
+    return {
+      blocker: "account_unresolved",
+      evidence:
+        "No verified retailer account. Confirm the account on the purchase.",
+    };
+  if (!row.lastAttemptAt)
+    return {
+      blocker: "no_attempt",
+      evidence: "No recorded intake attempt yet.",
+    };
+  return row.ordersListUrl
+    ? {
+        blocker: "needs_order_history",
+        evidence:
+          "Intake left the purchase unitemized. Open the account’s order history.",
+      }
+    : {
+        blocker: "needs_export",
+        evidence:
+          "Intake left the purchase unitemized. Supply an order export.",
+      };
+}
 
 const minorToDollars = (minor: number): number => Math.round(minor) / 100;
 
-/**
- * Ranked shortlist of retailers with unitemized Purchases awaiting order
- * capture. Combines effective Purchase itemization policy with open
- * `WorkItem` purchaseEvent paperwork gaps while excluding already-itemized
- * Purchases and `not_expected` Vendors.
- */
+/** Rank distinct verified sessions before pagination. Never infer a buyer from a vendor's account list. */
 export async function readRetailerShortlist(
   db: Database,
   input: RetailerShortlistInput,
+  purchaseCode?: string,
 ): Promise<RetailerShortlistOut> {
   const q = repositoryQueries(db);
   const vendorFilter = input.vendorIds?.length
@@ -70,6 +126,10 @@ export async function readRetailerShortlist(
     expenseEconomicRoleSchema.enum.vendor,
   );
 
+  const completedIntake = sql`intake.status = ${runStatus.enum.completed}
+      AND intake.purpose IN (${runPurpose.enum.mail_import},${runPurpose.enum.file_import},${runPurpose.enum.shop_sync},${runPurpose.enum.account_sync})
+      AND intake."vendorAccountId" = va.id AND intake."vendorId" = va."vendorId"
+      AND intake."ledgerPartyId" = va."ledgerPartyId"`;
   const result = await q.execute<ShortlistPurchaseRow>(sql`
     WITH candidate_purchases AS (
       SELECT
@@ -84,7 +144,12 @@ export async function readRetailerShortlist(
         p.date::text AS "purchaseDate",
         p."orderId" AS "orderNumber",
         p."displayLabel" AS description,
-        false AS "hasWorkItemGap",
+        CASE WHEN proof.confirmed AND NOT proof.conflicting AND party.id IS NOT NULL THEN va.shortcode END AS "accountCode",
+        CASE WHEN proof.confirmed AND NOT proof.conflicting AND party.id IS NOT NULL THEN party.name END AS "memberName",
+        CASE WHEN proof.at IS NOT NULL THEN ${"Order observation"} WHEN ${completedIntake} THEN intake.purpose END AS source,
+        to_char(coalesce(proof.at, CASE WHEN ${completedIntake} THEN intake."startedAt" END), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "lastAttemptAt",
+        proof.status AS "extractionStatus",
+        ${purchaseHasPrimaryDocumentSql("p")} AS "hasDocument",
         coalesce(
           (SELECT sum(abs(e."costMinor"))::bigint FROM "Expense" e
             WHERE e."purchaseId" = p.id
@@ -96,11 +161,34 @@ export async function readRetailerShortlist(
         ) AS "amountMinor"
       FROM "Purchase" p
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+      LEFT JOIN "Run" intake ON intake.id = p."runId" AND ${notDeleted("intake")}
+      LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND va."vendorId" = p."vendorId" AND ${notDeleted("va")}
+      LEFT JOIN "LedgerParty" party ON party.id = va."ledgerPartyId" AND ${notDeleted("party")}
+      LEFT JOIN LATERAL (
+        SELECT max(o."createdAt") AS at,
+          (array_agg(o.extraction->>'status' ORDER BY o."createdAt" DESC,o.id DESC))[1] AS status,
+          coalesce(bool_or(o."ledgerPartyId" = va."ledgerPartyId" AND
+            ((capture."vendorAccountId" = va.id AND capture."vendorId"=va."vendorId" AND capture."ledgerPartyId"=va."ledgerPartyId") OR assignment.account = va.id::text)), false)
+            OR coalesce(intake."vendorAccountId" = va.id AND intake."ledgerPartyId" = va."ledgerPartyId" AND intake."vendorId" = va."vendorId", false) AS confirmed,
+          coalesce(bool_or((o."ledgerPartyId" IS NOT NULL AND o."ledgerPartyId" <> va."ledgerPartyId")
+            OR capture."vendorAccountId" <> va.id OR capture."ledgerPartyId" <> va."ledgerPartyId" OR assignment.account <> va.id::text), false)
+            OR coalesce(intake."vendorAccountId" <> va.id OR intake."ledgerPartyId" <> va."ledgerPartyId" OR intake."vendorId" <> va."vendorId", false) AS conflicting
+        FROM "SourceOrderObservation" o
+        LEFT JOIN "Run" capture ON capture.id=o."runId" AND ${notDeleted("capture")}
+        LEFT JOIN LATERAL (
+          SELECT CASE WHEN d.kind = ${"set"} THEN d.value #>> '{}' END AS account
+          FROM "Decision" d WHERE d.channel = ${"assignment"} AND d.slot = ${"vendorAccountId"}
+            AND d.subject = 'purchaseEvent:' || o."factKeys"[1]
+          ORDER BY d.at DESC,d.id DESC LIMIT 1
+        ) assignment ON true
+        WHERE o."purchaseId"=p.id AND o."vendorId"=p."vendorId"
+      ) proof ON true
       WHERE ${notDeleted("p")}
+        ${purchaseCode ? sql`AND p.shortcode = ${purchaseCode}` : sql``}
         ${vendorFilter}
         ${evidenceFilter}
         AND NOT ${purchaseListsItemsSql("p")}
-        AND NOT ${purchaseHasPrimaryDocumentSql("p")}
+        AND (NOT ${purchaseHasPrimaryDocumentSql("p")} OR proof.status IN (${"needs_review"}, ${"unreadable"}))
         AND ${purchaseItemizationExpectationSql("p")} = ${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}
     )
     SELECT
@@ -110,17 +198,17 @@ export async function readRetailerShortlist(
       website,
       "ordersListUrl",
       "orderEvidence",
-      "purchaseShortcode",
+      "purchaseUuid", source, "purchaseShortcode",
       "purchaseDate",
       "amountMinor"::text AS "amountMinor",
       "orderNumber",
       description,
-      "hasWorkItemGap"
+      "accountCode", "memberName", "lastAttemptAt", "extractionStatus", "hasDocument"
     FROM candidate_purchases
     ORDER BY "purchaseDate" DESC NULLS LAST, "amountMinor" DESC, "purchaseShortcode" ASC
   `);
 
-  const byVendor = new Map<
+  const sessions = new Map<
     string,
     {
       vendorUuid: string;
@@ -129,6 +217,7 @@ export async function readRetailerShortlist(
       website: string | null;
       ordersListUrl: string | null;
       orderEvidence: "online_account" | "receipt_only" | "not_expected" | null;
+      account: RetailerShortlistOut["retailers"][number]["account"];
       openPurchaseCount: number;
       openTotalMinor: number;
       oldestPurchaseDate: string | null;
@@ -141,10 +230,29 @@ export async function readRetailerShortlist(
   let totalOpenMinor = 0;
 
   for (const row of result.rows) {
+    const { blocker } = retailerBlocker(row);
+    if (
+      input.lane === "laptop" &&
+      blocker !== "needs_order_history" &&
+      blocker !== "needs_export"
+    )
+      continue;
+    if (input.lane === "engineering" && blocker !== "review_extraction")
+      continue;
+    if (input.lane === "unassigned" && blocker !== "account_unresolved")
+      continue;
     const amountMinor = Number(row.amountMinor);
     totalOpenPurchases++;
     totalOpenMinor += amountMinor;
-    const group = byVendor.get(row.vendorUuid) ?? {
+    const session = row.vendorUuid + "/" + (row.accountCode ?? "unresolved");
+    const group = sessions.get(session) ?? {
+      account:
+        row.accountCode && row.memberName
+          ? {
+              id: vendorAccountShortcode.parse(row.accountCode),
+              memberName: row.memberName,
+            }
+          : null,
       vendorUuid: row.vendorUuid,
       vendorShortcode: row.vendorShortcode,
       vendorName: row.vendorName,
@@ -172,10 +280,10 @@ export async function readRetailerShortlist(
         group.newestPurchaseDate = row.purchaseDate;
     }
     group.purchases.push(row);
-    byVendor.set(row.vendorUuid, group);
+    sessions.set(session, group);
   }
 
-  const ranked = [...byVendor.values()].sort((a, b) => {
+  const ranked = [...sessions.values()].sort((a, b) => {
     if (input.order === "open_count") {
       return (
         b.openPurchaseCount - a.openPurchaseCount ||
@@ -200,40 +308,28 @@ export async function readRetailerShortlist(
     );
   });
 
-  const page = ranked.slice(0, input.limit);
-  const vendorUuids = page.map((group) => group.vendorUuid);
-  const accountsByVendor = new Map<
-    string,
-    {
-      id: ReturnType<typeof vendorAccountShortcode.parse>;
-      memberName: string;
-    }[]
-  >();
-
-  if (vendorUuids.length) {
-    const accounts = await q.execute<VendorAccountRow>(sql`
-      SELECT
-        va."vendorId"::text AS "vendorUuid",
-        va.shortcode,
-        lp.name AS "memberName"
-      FROM "VendorAccount" va
-      JOIN "LedgerParty" lp ON lp.id = va."ledgerPartyId" AND ${notDeleted("lp")}
-      WHERE ${notDeleted("va")}
-        AND va."vendorId" = ANY(${uuidArrayParam(canonicalUuids(vendorUuids))})
-      ORDER BY lp.name ASC, va.shortcode ASC
-    `);
-    for (const row of accounts.rows) {
-      const list = accountsByVendor.get(row.vendorUuid) ?? [];
-      list.push({
-        id: vendorAccountShortcode.parse(row.shortcode),
-        memberName: row.memberName,
-      });
-      accountsByVendor.set(row.vendorUuid, list);
-    }
+  const offset = input.offset ?? 0;
+  const page = ranked.slice(offset, offset + input.limit);
+  const visibleOrders = (group: (typeof page)[number]) => {
+    const start = input.orderOffset ?? 0;
+    return group.purchases.slice(start, start + input.ordersPerRetailer);
+  };
+  const published = await loadPageDataQualities(
+    db,
+    "purchase",
+    page.flatMap((group) =>
+      visibleOrders(group).map((row) => purchaseId.parse(row.purchaseUuid)),
+    ),
+  );
+  function counts(id: string) {
+    const row = published.get(purchaseId.parse(id));
+    if (!row) return null;
+    const { score, passed, missing, exempt, status } = row;
+    return { score, passed, missing, exempt, status };
   }
-
   return {
-    totalRetailers: byVendor.size,
+    totalRetailers: new Set(ranked.map((group) => group.vendorUuid)).size,
+    totalSessions: sessions.size,
     totalOpenPurchases,
     totalOpenAmount: minorToDollars(totalOpenMinor),
     retailers: page.map((group) => ({
@@ -246,17 +342,18 @@ export async function readRetailerShortlist(
       openTotalAmount: minorToDollars(group.openTotalMinor),
       oldestPurchaseDate: group.oldestPurchaseDate,
       newestPurchaseDate: group.newestPurchaseDate,
-      accounts: accountsByVendor.get(group.vendorUuid) ?? [],
-      purchases: group.purchases
-        .slice(0, input.ordersPerRetailer)
-        .map((row) => ({
-          purchaseId: purchaseShortcode.parse(row.purchaseShortcode),
-          purchaseDate: row.purchaseDate,
-          amount: minorToDollars(Number(row.amountMinor)),
-          orderNumber: row.orderNumber,
-          description: row.description,
-          hasWorkItemGap: row.hasWorkItemGap,
-        })),
+      account: group.account,
+      purchases: visibleOrders(group).map((row) => ({
+        purchaseId: purchaseShortcode.parse(row.purchaseShortcode),
+        purchaseDate: row.purchaseDate,
+        amount: minorToDollars(Number(row.amountMinor)),
+        orderNumber: row.orderNumber,
+        description: row.description,
+        source: row.source,
+        lastAttemptAt: row.lastAttemptAt,
+        quality: counts(row.purchaseUuid),
+        ...retailerBlocker(row),
+      })),
     })),
   };
 }

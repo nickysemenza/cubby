@@ -240,6 +240,7 @@ targets:
     # Appended to the template's sources.
     sources:
       - path: App/LiveActivity/Shared
+      - path: App/OrderShare/SharedOrder.swift
     # Home-screen Quick Actions. `AppDelegate`/`SceneDelegate` (App/iOS/AppDelegate.swift) map
     # `shortcutItem.type` back through `CubbyLink`, so each type here must be a valid `cubby://`
     # link. iOS-only: merged (deep-merge, not replaced) with the shared template's `info.properties`.
@@ -281,6 +282,44 @@ targets:
         embed: true
       - target: CubbyLiveActivity
         embed: true
+      - target: CubbyOrderShare
+        embed: true
+  CubbyOrderShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../chrome/build/ios/CubbyCaptureSharePreprocessing.js
+        buildPhase: resources
+      - path: App/OrderShare
+        excludes: ["Info.plist"]
+    info:
+      path: App/OrderShare/Info.plist
+      properties:
+        CFBundleDisplayName: Save order to Cubby
+        CubbySharedKeychainGroup: $(DEVELOPMENT_TEAM).com.nickysemenza.cubby.shared
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionJavaScriptPreprocessingFile: CubbyCaptureSharePreprocessing
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsFileWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 1
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nickysemenza.cubby.OrderShare
+        CODE_SIGN_ENTITLEMENTS: App/LiveActivity/LiveActivity.entitlements
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        APPLICATION_EXTENSION_API_ONLY: YES
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: "$(CUBBY_SHARE_PROVISIONING_PROFILE_SPECIFIER)"
   CubbyLiveActivity:
     type: app-extension
     platform: iOS

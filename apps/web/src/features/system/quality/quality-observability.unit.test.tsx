@@ -1,5 +1,5 @@
 import type { QualityOverview } from "@cubby/schemas/observability";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -32,9 +32,11 @@ const DATA: NonNullable<QualityOverview["data"]> = {
       open: 40,
       excepted: 5,
       unassessed: 15,
-      completenessPct: 88.2,
+      completeRecords: 80,
+      unavailableRecords: 0,
+      completenessPct: 88,
       blockers: {
-        autoEnrichable: 12,
+        researchGaps: 12,
         needsYou: 7,
         waitingEvidence: 3,
         terminalExempt: 2,
@@ -48,9 +50,11 @@ const DATA: NonNullable<QualityOverview["data"]> = {
       open: 0,
       excepted: 0,
       unassessed: 0,
+      completeRecords: 30,
+      unavailableRecords: 0,
       completenessPct: 100,
       blockers: {
-        autoEnrichable: 0,
+        researchGaps: 0,
         needsYou: 0,
         waitingEvidence: 0,
         terminalExempt: 0,
@@ -160,7 +164,9 @@ beforeEach(() => {
   restoreDispatch = overrideOperationDispatch(async (operation) =>
     operation === "observability.qualityOverview"
       ? { ok: true, data: answer }
-      : Promise.reject(new Error(`unexpected ${operation}`)),
+      : operation === "observability.qualityComparison"
+        ? { ok: true, data: { rows: [], hasMore: false } }
+        : Promise.reject(new Error(`unexpected ${operation}`)),
   );
 });
 
@@ -186,11 +192,27 @@ describe("/system/quality console", () => {
     const product = within(scorecardTable)
       .getByText("Product")
       .closest("tr") as HTMLElement;
-    expect(within(product).getByText("88.2%")).toBeVisible();
+    expect(within(product).getByText("88%")).toBeVisible();
     expect(screen.getByText("Open checks")).toBeVisible();
     expect(screen.getByText("Fix once, show impact")).toBeVisible();
     expect(screen.getByText("Unblocks 14 recipe lines")).toBeVisible();
     expect(screen.getByRole("button", { name: /Refresh/ })).toBeEnabled();
+  });
+
+  it("keeps the open-only filter across comparison and return", async () => {
+    answer = { meta: META, data: DATA };
+    renderView("scorecard");
+    const toggle = await screen.findByRole("button", {
+      name: "With open checks",
+    });
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: "Product" }));
+    expect(await screen.findByText(/Product checks/i)).toBeVisible();
+    expect(await screen.findByText("No matching records.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Back to scorecard" }));
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Product" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Recipe" })).toBeNull();
   });
 
   it("renders the external ID matrix, evidence adapters and disagreements", async () => {

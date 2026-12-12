@@ -12,6 +12,10 @@
  * clearing it) cancels a late automatic result instead of racing it. Deleting
  * an Image erases its attachment rows, so that path cancels directly
  * (`cover-lookup-intent.ts`).
+ *
+ * An order-line request (`order-line-cover.ts`) is keyed by its line evidence
+ * instead of the GTIN: it publishes the retained line image only while the
+ * line still binds the Product, re-read under the money lock relinks take.
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import {
@@ -19,13 +23,15 @@ import {
   type ImageId,
   type ProductId,
 } from "@cubby/schemas/identifiers";
-import { and, asc, eq, isNotNull, lte, min, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, lte, min, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryAfterCommit,
   repositoryQueries,
+  repositoryTransactionDatabase,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import {
@@ -41,6 +47,12 @@ import {
 } from "~/server/domains/image/repo/image-storage";
 import { GALLERY_CHANGED_MESSAGE } from "~/server/domains/product/repo/cover-lookup-intent";
 import { loadPrimaryGtins } from "~/server/domains/product/repo/gtin";
+import {
+  isOrderLineCoverCode,
+  orderLineCoverBindingChanged,
+  orderLineCoverCode,
+  type OrderLineCoverPlan,
+} from "~/server/domains/product/repo/order-line-cover";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -62,17 +74,24 @@ export type ProductCoverLookupClaim = {
   galleryFingerprint: string;
   attempts: number;
   requestId: string;
+  /** An order-line request's retained image URL; null for a catalog code. */
+  sourceUrl: string | null;
 };
 
 export type ProductCoverLookupRefusal =
   | "product_deleted"
   | "code_changed"
-  | "gallery_changed";
+  | "gallery_changed"
+  | "binding_changed";
+
+export const ORDER_LINE_BINDING_CHANGED_MESSAGE =
+  "The order line no longer binds this Product to that image";
 
 const REFUSAL_MESSAGE: Record<ProductCoverLookupRefusal, string> = {
   product_deleted: "The Product was deleted before its cover arrived",
   code_changed: "The Product's catalog code changed before its cover arrived",
   gallery_changed: GALLERY_CHANGED_MESSAGE,
+  binding_changed: ORDER_LINE_BINDING_CHANGED_MESSAGE,
 };
 
 /**
@@ -114,6 +133,25 @@ async function productGalleryFingerprint(
   const fingerprint = rows[0]?.fingerprint;
   if (!fingerprint) throw new Error("Gallery fingerprint query returned none");
   return fingerprint;
+}
+
+/** A live item image; a label photo is never a cover, so it does not count. */
+async function hasLiveItemCover(
+  db: RepositoryQueryInput,
+  productId: ProductId,
+): Promise<boolean> {
+  const [row] = await repositoryQueries(db)
+    .select({ id: entityAttachment.id })
+    .from(entityAttachment)
+    .where(
+      and(
+        eq(entityAttachment.entityId, productId),
+        eq(entityAttachment.purpose, "item"),
+        notDeleted(entityAttachment),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }
 
 async function hasLiveGalleryAttachment(
@@ -174,6 +212,64 @@ export async function requestProductCoverLookup(
   return true;
 }
 
+const wakeCoverLookupAfterCommit = (db: Database) =>
+  repositoryAfterCommit(db, async () => {
+    await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "product_cover_lookup",
+    });
+  });
+
+/**
+ * Record order-line cover requests in the caller's transaction (the one that
+ * wrote the line binding), then wake the Pass after commit; the scheduled Pass
+ * repairs a lost wake. Only a Product with no item cover is asked for. An
+ * new binding supersedes a pending request by rotating its request id, so
+ * a stale worker cannot publish. Replays and gallery edits stay untouched.
+ */
+export async function requestOrderLineCoverLookups(
+  db: Database,
+  plans: readonly OrderLineCoverPlan[],
+): Promise<ProductId[]> {
+  if (plans.length === 0) return [];
+  const productIds = plans.map((plan) => plan.productId);
+  const gtins = await loadPrimaryGtins(db, productIds);
+  const requested: ProductId[] = [];
+  for (const plan of plans) {
+    if (await hasLiveItemCover(db, plan.productId)) continue;
+    const request = {
+      gtin: gtins.get(plan.productId) ?? "",
+      lookupCode: orderLineCoverCode(plan.observationId, plan.lineKey),
+      galleryFingerprint: await productGalleryFingerprint(db, plan.productId),
+      status: "pending" as const,
+      attempts: 0,
+      nextAttemptAt: sql`now()`,
+      lastError: null,
+      sourceUrl: plan.sourceUrl,
+      imageId: null,
+      requestId: sql`gen_random_uuid()`,
+      requestedAt: sql`now()`,
+      completedAt: null,
+    };
+    const rows = await repositoryQueries(db)
+      .insert(productCoverLookup)
+      .values({ productId: plan.productId, ...request })
+      .onConflictDoUpdate({
+        target: productCoverLookup.productId,
+        set: request,
+        setWhere: sql`${productCoverLookup.lookupCode} IS DISTINCT FROM excluded."lookupCode"
+          AND ${productCoverLookup.galleryFingerprint} = excluded."galleryFingerprint"
+          AND (${inArray(productCoverLookup.status, ["pending", "no_image", "failed"])}
+            OR (${productCoverLookup.status} = ${"cancelled"}
+              AND ${productCoverLookup.lastError} IS DISTINCT FROM ${GALLERY_CHANGED_MESSAGE}))`,
+      })
+      .returning({ productId: productCoverLookup.productId });
+    if (rows.length > 0) requested.push(plan.productId);
+  }
+  if (requested.length > 0) await wakeCoverLookupAfterCommit(db);
+  return requested;
+}
+
 const claimColumns = {
   productId: productCoverLookup.productId,
   gtin: productCoverLookup.gtin,
@@ -181,6 +277,7 @@ const claimColumns = {
   galleryFingerprint: productCoverLookup.galleryFingerprint,
   attempts: productCoverLookup.attempts,
   requestId: productCoverLookup.requestId,
+  sourceUrl: productCoverLookup.sourceUrl,
 };
 
 const sameRequest = (claim: ProductCoverLookupClaim) =>
@@ -267,10 +364,14 @@ export async function productCoverLookupRefusal(
     .from(product)
     .where(and(eq(product.id, claim.productId), notDeleted(product)));
   if (!live) return "product_deleted";
-  const gtin = (await loadPrimaryGtins(db, [claim.productId])).get(
-    claim.productId,
-  );
-  if (gtin !== claim.gtin) return "code_changed";
+  if (isOrderLineCoverCode(claim.lookupCode)) {
+    if (await orderLineCoverBindingChanged(db, claim)) return "binding_changed";
+  } else {
+    const gtin = (await loadPrimaryGtins(db, [claim.productId])).get(
+      claim.productId,
+    );
+    if (gtin !== claim.gtin) return "code_changed";
+  }
   if (
     (await productGalleryFingerprint(db, claim.productId)) !==
     claim.galleryFingerprint
@@ -332,20 +433,42 @@ export async function recordProductCoverLookupFailure(
   return "retrying";
 }
 
+/** The Pass's fence: each claim, settlement and publication is one transaction. */
+export const productCoverLookupFence =
+  (db: Database) =>
+  <T>(work: (tx: Database) => Promise<T>): Promise<T> =>
+    repositoryTransactionDatabase(db, work);
+
+type PublishOutcome =
+  | { published: true; imageId: ImageId }
+  | { published: false; refusal: ProductCoverLookupRefusal | "superseded" };
+
 /**
  * Publish a staged cover in one transaction: lock the request and the Product,
  * re-check the input identity, attach, and record the Product/Image endpoints
- * and the attachment's input (code and source URL) on the request.
+ * and the attachment's input (code and source URL) on the request. An
+ * order-line request first takes the money lock, as relinks do, so its binding
+ * re-read cannot interleave with a rebind. The image was fetched before.
  */
 export async function publishProductCoverLookup(
   tx: Database,
   claim: ProductCoverLookupClaim,
   staged: StagedCatalogImage,
   actor: ActorContext,
-): Promise<
-  | { published: true; imageId: ImageId }
-  | { published: false; refusal: ProductCoverLookupRefusal | "superseded" }
-> {
+): Promise<PublishOutcome> {
+  if (isOrderLineCoverCode(claim.lookupCode))
+    return withMoneyLock(tx, (locked) =>
+      publishLocked(locked, claim, staged, actor),
+    );
+  return publishLocked(tx, claim, staged, actor);
+}
+
+async function publishLocked(
+  tx: Database,
+  claim: ProductCoverLookupClaim,
+  staged: StagedCatalogImage,
+  actor: ActorContext,
+): Promise<PublishOutcome> {
   // Product first, as member gallery writes take it: an Image delete that
   // cancels this request then queues behind us instead of deadlocking.
   await repositoryQueries(tx)

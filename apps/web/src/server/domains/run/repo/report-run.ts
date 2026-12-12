@@ -580,13 +580,22 @@ export const runTimelineBlocks = (
   records(
     run.operations.map((operation) => {
       const state = statusState(operation.state, operation.state);
+      const settlement = operation.kind === "ebay_settlement_evidence";
       return row(operation.operationId, {
-        title: operation.kind,
+        title: settlement ? "eBay seller settlement evidence" : operation.kind,
         at: operation.startedAt,
         state,
         // A state with no mark keeps its own word as a chip.
         badges: state ? [] : [badge(operation.state)],
         lines: [
+          ...(settlement && operation.state === "completed"
+            ? [
+                line(
+                  "Seller report retained for review. Payment allocations unchanged.",
+                  "muted",
+                ),
+              ]
+            : []),
           line(operation.operationId, "muted"),
           ...(operation.error
             ? [line(sanitizeRunErrorText(operation.error), "destructive")]

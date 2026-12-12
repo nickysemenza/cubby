@@ -68,6 +68,16 @@ export interface OperationContractDefaults {
   readonly readPolicy?: QueryReadPolicy;
 }
 
+/**
+ * The most a member Pi session may do with this operation without the
+ * member (ADR 0031, `server/mcp/member-pi-gate.ts`). `approve` stages the
+ * exact call on an approval card; `never` keeps it out of Pi sessions even
+ * with a card. Absent, a mutation is `approve` and a query runs as a read.
+ * `auto` is not declarable: only a reversible non-money edit with Undo earns
+ * it, which the gate decides from the call itself.
+ */
+export type PiRiskDeclaration = "approve" | "never";
+
 /** A client-facing wire projection for a type-only carrier operation. */
 export interface OperationWire {
   readonly input: z.ZodTypeAny;
@@ -116,6 +126,8 @@ export interface QueryContract<
   readonly openWorld?: true;
   readonly modelBacked?: true;
   readonly readPolicy?: QueryReadPolicy;
+  /** Member Pi ceiling; see `PiRiskDeclaration`. */
+  readonly piRisk?: PiRiskDeclaration;
   /** Browser cache tags and freshness profile; see `QueryCachePolicy`. */
   readonly cache?: QueryCachePolicy;
 }
@@ -140,6 +152,8 @@ export interface MutationContract<
   readonly destructive?: true;
   readonly openWorld?: true;
   readonly modelBacked?: true;
+  /** Member Pi ceiling; see `PiRiskDeclaration`. */
+  readonly piRisk?: PiRiskDeclaration;
   /**
    * The browser fan-out rows a successful call invalidates. Absent or empty
    * invalidates nothing (a mutation that writes no cache-backed state, or whose
