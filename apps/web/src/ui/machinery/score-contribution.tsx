@@ -194,7 +194,7 @@ export function ContributionPoints({
   );
 }
 
-/** A compact `L1 Override` tag in its layer's ink. */
+/** A compact `L1 Override` tag: the layer's ink on its own tinted surface. */
 export function LayerTag({
   layer,
   peeled = false,
@@ -211,9 +211,9 @@ export function LayerTag({
     <span
       data-layer-tag={layer}
       title={`${visual.tag} · ${visual.name}`}
-      style={{ color: visual.ink, borderColor: visual.ink }}
+      style={{ color: visual.ink, backgroundColor: visual.surface }}
       className={cn(
-        "inline-flex shrink-0 items-baseline gap-1 rounded-sm border border-l-2 border-y-transparent border-r-transparent bg-card px-1 text-2xs leading-4 font-medium whitespace-nowrap",
+        "inline-flex shrink-0 items-baseline gap-1 rounded-sm px-1 text-2xs leading-4 font-medium whitespace-nowrap",
         peeled && "line-through opacity-50",
         className,
       )}

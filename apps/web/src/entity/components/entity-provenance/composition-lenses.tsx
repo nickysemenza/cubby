@@ -512,9 +512,8 @@ export function ByLayerLens({ model }: { model: CompositionModel }) {
               key={layer}
               data-layer-band={layer}
               data-peeled={isPeeled || undefined}
-              style={{ borderLeftColor: visual.ink }}
               className={cn(
-                "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-sm border border-l-[3px] border-border bg-card px-2.5 py-1.5 text-xs sm:grid-cols-[10rem_minmax(0,1fr)_auto]",
+                "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-sm border border-border bg-card px-2.5 py-1.5 text-xs sm:grid-cols-[10rem_minmax(0,1fr)_auto]",
                 isPeeled && "border-dashed bg-muted/40 opacity-60",
                 empty && "opacity-60",
               )}
@@ -584,16 +583,14 @@ export function BySourceLens({ model }: { model: CompositionModel }) {
     >
       <ul aria-label="Contributing sources" className="grid gap-1.5">
         {sources.map((source) => {
-          const visual = PRECEDENCE_LAYERS[source.layer];
           const isActive = selected === source.id;
           const points = earned(source);
           return (
             <li
               key={source.id}
               data-source-card={source.id}
-              style={{ borderLeftColor: visual.ink }}
               className={cn(
-                "grid gap-1 rounded-sm border border-l-[3px] border-border bg-card px-2.5 py-2 text-xs",
+                "grid gap-1 rounded-sm border border-border bg-card px-2.5 py-2 text-xs",
                 isActive && "bg-row-current",
               )}
             >
