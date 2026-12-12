@@ -75,7 +75,10 @@ In Laptop, preview an Amazon order-history export or eBay transaction report.
 Review every unmatched row, duplicate and conflicting itemization. eBay seller
 payouts, fees and refunds supply settlement evidence only. An approved Amazon
 visit can also supply order details through the [private Chrome package](../../apps/chrome/README.md).
-Turn off Amazon or revoke its grant to stop capture.
+Order history previews stay in Chrome. Enable Whole Foods separately for
+in-store receipts hosted by Amazon. Cubby requires a single matching grocery
+account for the paired member. Turn off Amazon or revoke the pairing to stop
+both readers.
 
 After authorized intake, read `work.capture_convergence` and check Purchase
 itemization, Product identity and payment allocations independently. An accepted

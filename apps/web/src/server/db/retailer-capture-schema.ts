@@ -35,9 +35,9 @@ const fk = (column: string, target: string) =>
   ["RetailerCaptureGrant", column, target, "id", "fk"].join("_").slice(0, 63);
 
 /**
- * A member's revocable, capture-only credential for one retailer account. It
- * authorizes nothing but `POST /api/capture/retailer` for the bound member and
- * VendorAccount; the token itself is never stored, only its SHA-256. The
+ * A revocable capture credential anchored to the member’s source account.
+ * Hosted receipts can resolve to a separate merchant account of that member.
+ * Only the token’s SHA-256 is stored. The
  * binding is re-read on every capture, so a deleted or reassigned account
  * stops the grant without a separate revocation.
  */

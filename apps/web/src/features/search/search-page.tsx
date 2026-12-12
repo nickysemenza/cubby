@@ -32,6 +32,7 @@ import {
   SearchFacts,
   SearchShortcode,
 } from "~/entity/presentation/search-facts";
+import { OrderReadback } from "~/features/activity/order-readback";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import { Button } from "~/ui/primitives/button";
@@ -147,6 +148,29 @@ function searchCountText(
   return `${shown} ${noun[shown === 1 ? 0 : 1]}`;
 }
 
+function orderSearch(
+  draft: string,
+  debouncedDraft: string,
+  relatedDraft: string,
+  type: SearchType,
+  mode: SearchMode,
+) {
+  const amazonOrder =
+    draft === debouncedDraft &&
+    type === "all" &&
+    mode === "all" &&
+    /^\d{3}-\d{7}-\d{7}$/u.test(draft.trim())
+      ? draft.trim()
+      : null;
+  const relatedShouldSearch =
+    !amazonOrder && relatedDraft.trim().length >= 3 && relatedDraft === draft;
+
+  return {
+    relatedShouldSearch,
+    receipt: amazonOrder ? <OrderReadback amazonOrder={amazonOrder} /> : null,
+  };
+}
+
 export function SearchPage({ query = "", type }: SearchPageProps) {
   const navigate = useNavigate();
   const { onRowClick, onRowHover, onRowHoverEnd, PreviewSheet } =
@@ -176,8 +200,13 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
   const [relatedDraft] = useDebouncedValue(draft, { wait: 400 });
   const entityKinds = type === "all" ? undefined : [type];
   const primaryShouldSearch = debouncedDraft.trim().length > 0;
-  const relatedShouldSearch =
-    relatedDraft.trim().length >= 3 && relatedDraft === draft;
+  const { relatedShouldSearch, receipt } = orderSearch(
+    draft,
+    debouncedDraft,
+    relatedDraft,
+    type,
+    mode,
+  );
 
   useEffect(() => setDraft(query), [query]);
   useEffect(() => {
@@ -469,6 +498,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
         </div>
       </div>
 
+      {receipt}
       {hasQuery && (
         <>
           <div className="flex flex-wrap items-center gap-2 border-b border-border pb-1 text-xs text-muted-foreground">

@@ -12,6 +12,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { useGlobalSearch } from "~/features/command-menu/use-global-search";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
+import { work } from "~/integrations/tanstack-query/generated/domains/work.gen";
 
 import { SearchPage } from "./search-page";
 
@@ -143,6 +144,63 @@ it("reports skipped fallback lanes when Command-K already has four lexical resul
     expect(client.isFetching()).toBe(0);
   } finally {
     hook.unmount();
+    client.clear();
+  }
+});
+
+it("shows the capture receipt before a Purchase exists without requesting unrelated photos", async () => {
+  const orderId = "111-0000000-0000001";
+  const externalKey = "amazon:" + orderId;
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  client.setQueryData(search.grouped.queryKey({ query: orderId, limit: 50 }), {
+    groups: [],
+    diagnostics,
+    countsByKind: {},
+  });
+  client.setQueryData(
+    work.captureConvergence.queryKey({
+      externalKeys: [externalKey],
+      includeItems: true,
+    }),
+    {
+      items: [
+        {
+          orderId,
+          externalKey,
+          status: "pending_reconcile",
+          purchaseId: null,
+          itemized: false,
+          itemLines: 0,
+          paymentSettled: false,
+        },
+      ],
+    },
+  );
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routeTree: createRootRoute({
+      component: () => <SearchPage query={orderId} type="all" />,
+    }),
+  });
+  const ui = render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  try {
+    expect(
+      await screen.findByText("Waiting for a Purchase link"),
+    ).toBeVisible();
+    expect(screen.getByText("Payment unconfirmed")).toBeVisible();
+    expect(
+      client.getQueryState(
+        search.photos.queryKey({ query: orderId, limit: 12 }),
+      )?.fetchStatus,
+    ).not.toBe("fetching");
+  } finally {
+    ui.unmount();
     client.clear();
   }
 });

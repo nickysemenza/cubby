@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Cubby Capture",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Sends order facts from retailer order pages you open to your own Cubby. Private build; not distributed.",
   "minimum_chrome_version": "120",
   "permissions": ["storage", "scripting"],

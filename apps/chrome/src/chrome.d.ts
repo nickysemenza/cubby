@@ -51,6 +51,10 @@ declare namespace chrome {
   }
 
   namespace tabs {
+    function query(options: {
+      active: true;
+      currentWindow: true;
+    }): Promise<Tab[]>;
     interface Tab {
       id?: number;
       url?: string;

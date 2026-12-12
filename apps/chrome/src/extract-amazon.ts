@@ -10,6 +10,7 @@
 type ExtractedLine = {
   title: string;
   quantity: number;
+  unit?: "lb";
   amount: number | null;
   productUrl?: string;
   imageUrl?: string;
@@ -80,6 +81,10 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
     // Keep only a first-party product image path. Signed query values,
     // credentials and fragments never enter the capture or its fingerprint.
     const photo = URL.canParse(image) ? new URL(image) : null;
+    const path = photo?.pathname.replace(
+      /^\/images\/W\/[^/]+\/images\/I\//u,
+      "/images/I/",
+    );
     return photo &&
       !photo.username &&
       !photo.password &&
@@ -87,8 +92,8 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
         "https://m.media-amazon.com",
         "https://images-na.ssl-images-amazon.com",
       ].includes(photo.origin) &&
-      photo.pathname.startsWith("/images/I/")
-      ? photo.origin + photo.pathname
+      path?.startsWith("/images/I/")
+      ? photo.origin + path
       : null;
   };
   const orderPage = (page: URL) => {
@@ -145,6 +150,32 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
     }
     return node;
   };
+  const itemImage = (item: Element, asin: string | undefined) => {
+    // Amazon can put the thumbnail in a sibling column outside the price
+    // and title container. Only cross that boundary for the exact same ASIN.
+    const grid = item.closest(".a-fixed-left-grid");
+    const linkedPhoto =
+      asin && grid
+        ? Array.from(grid.querySelectorAll<HTMLAnchorElement>("a[href]"))
+            .find((anchor) => {
+              const url = URL.canParse(anchor.href)
+                ? new URL(anchor.href)
+                : null;
+              return (
+                url?.origin === page.origin &&
+                ["/dp/" + asin, "/gp/product/" + asin].includes(
+                  url.pathname.replace(/\/$/u, ""),
+                ) &&
+                anchor.querySelector("img")
+              );
+            })
+            ?.querySelector("img")
+        : null;
+    const image = linkedPhoto ?? item.querySelector("img");
+    return [image?.currentSrc, image?.src, image?.getAttribute("data-src")]
+      .map((value) => productImage(value ?? ""))
+      .find(Boolean);
+  };
   const titled = Array.from(
     root.querySelectorAll('[data-component="itemTitle"]'),
   ).map(itemContainer);
@@ -187,8 +218,7 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
     if (foreign(priceText))
       return { ok: false, reason: "unsupported_currency" };
     const unit = money(priceText);
-    const image = item.querySelector<HTMLImageElement>("img")?.src ?? "";
-    const imageUrl = productImage(image);
+    const imageUrl = itemImage(item, asin);
     const seller = clean(
       item.querySelector(
         '[data-component="orderedMerchant"] a, [data-component="orderedMerchant"] span:last-child',
@@ -222,6 +252,15 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
       rowText.replace(/-?\s*\$\s*-?[\d,]+\.\d{2}/u, ""),
     ).replace(/:$/u, "");
     const lower = label.toLowerCase();
+    // The intake has no payment field. A tender reduces the balance due,
+    // never the price of the goods, even if it covers the whole order.
+    if (
+      amount !== 0 &&
+      /gift[ -]?card|reward points|shop with points|balance applied|payment applied/u.test(
+        lower,
+      )
+    )
+      return { ok: false, reason: "unsupported_payment" };
     if (/grand total|order total/u.test(lower)) grandTotal = amount;
     else if (/subtotal|before tax/u.test(lower) || amount === 0) continue;
     else if (amount < 0) charges.push({ kind: "discount", label, amount });

@@ -224,11 +224,36 @@ export async function lookupGrant(
   };
 }
 
+// Amazon hosts both its own receipts and in-store grocery receipts. The
+// server maps supported paths to merchants. No client-selected account IDs.
+export async function receiptBinding(
+  db: Database,
+  source: CaptureBinding,
+  pageUrl: string,
+) {
+  if (!new URL(pageUrl).pathname.startsWith("/fopo/")) return source;
+  const matches = (await memberAccounts(db, source)).filter((row) => {
+    const url = row.website ? URL.parse(row.website) : null;
+    return (
+      url &&
+      ["wholefoodsmarket.com", "www.wholefoodsmarket.com"].includes(
+        url.hostname,
+      ) &&
+      url.pathname === "/" &&
+      row.vendorId !== source.vendorId
+    );
+  });
+  return matches.length === 1
+    ? toBinding(source, source.retailer, matches[0]!)
+    : null;
+}
+
 /** Serialize simultaneous captures of one retailer order. Revalidate the grant
  * under a row lock, so a completed revocation also fences in-flight requests. */
 export async function lockCapture(
   db: Database,
   binding: CaptureBinding,
+  destination: CaptureBinding,
   orderKey: string,
   grantId: string,
 ) {
@@ -249,20 +274,24 @@ export async function lockCapture(
     )
     .for("update");
   if (!live) return "grant_revoked" as const;
-  const [owner] = await q
+  const accountIds = [
+    ...new Set([binding.vendorAccountId, destination.vendorAccountId]),
+  ];
+  const owners = await q
     .select({ id: vendorAccount.id })
     .from(vendorAccount)
     .innerJoin(ledgerParty, eq(ledgerParty.id, vendorAccount.ledgerPartyId))
     .innerJoin(vendor, eq(vendor.id, vendorAccount.vendorId))
     .where(
       and(
-        eq(vendorAccount.id, binding.vendorAccountId),
+        inArray(vendorAccount.id, accountIds),
+        eq(vendorAccount.ledgerPartyId, binding.ledgerPartyId),
         eq(ledgerParty.userId, binding.userId),
       ),
     )
     .for("share");
   if (
-    !owner ||
+    owners.length !== accountIds.length ||
     !(await resolveMemberBinding(
       db,
       binding,

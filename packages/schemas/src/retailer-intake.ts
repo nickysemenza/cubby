@@ -35,6 +35,7 @@ export const RETAILER_INTAKE_RETAILERS = {
     hosts: ["www.amazon.com"],
     originPatterns: ["https://www.amazon.com/*"],
     orderPathPatterns: [
+      /^\/fopo\/order-details\/?$/u,
       /^\/gp\/your-account\/order-details\/?$/u,
       /^\/your-orders\/order-details\/?$/u,
       /^\/gp\/css\/summary\/edit\.html$/u,
@@ -139,7 +140,8 @@ const imageUrl = z
 
 const retailerIntakeLine = z.strictObject({
   title: z.string().trim().min(1).max(500),
-  quantity: z.number().int().positive().max(10_000),
+  quantity: z.number().positive().max(10_000),
+  unit: z.literal("lb").optional(),
   /** The line's printed total (unit price × quantity), in the order currency. */
   amount: money.nullable(),
   productUrl: productPageUrl.optional(),
@@ -189,6 +191,36 @@ const retailerIntakeOrder = z
         message: `Not a ${definition.label} order number.`,
       });
     const page = URL.parse(order.pageUrl);
+    const grocery = page?.pathname.startsWith("/fopo/");
+    if (
+      order.lines.some((line) =>
+        line.unit ? !grocery : !Number.isInteger(line.quantity),
+      )
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["lines"],
+        message: "Fractional quantities require a supported weight unit.",
+      });
+    if (
+      grocery &&
+      (order.currency !== "USD" ||
+        !order.orderedAt ||
+        order.grandTotal === null ||
+        order.lines.some((line) => line.amount === null || line.amount < 0) ||
+        order.charges.some(
+          (charge) => charge.kind !== "tax" || charge.amount < 0,
+        ) ||
+        [...order.lines, ...order.charges].reduce(
+          (n, line) => n + Math.round((line.amount ?? 0) * 100),
+          0,
+        ) !== Math.round(order.grandTotal * 100))
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["grandTotal"],
+        message: "A complete, balanced store receipt is required.",
+      });
     if (
       !page ||
       !isRetailerOrderPage(order.retailer, order.pageUrl) ||

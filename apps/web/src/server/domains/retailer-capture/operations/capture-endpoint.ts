@@ -243,7 +243,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       if (await deps.orderAccountConflict(binding, submission.order))
         return refuse(
           "account_conflict",
-          "This order is already filed under a different account; review it in Cubby.",
+          "No unique matching account or an ownership conflict. Review this order in Cubby.",
           headers,
         );
 

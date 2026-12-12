@@ -117,7 +117,11 @@ async function connect(harness: Harness) {
     .fill(harness.mock.connectionCode);
   await options.getByRole("button", { name: "Connect" }).click();
   await expect(options.locator("#connection-status")).toContainText(
-    "Active for Example Retailer",
+    "Connected · Capture off",
+  );
+  await expect(options.locator("#connect-form")).toBeHidden();
+  await expect(options.locator("#account")).toHaveText(
+    "Example Retailer · Member",
   );
   return options;
 }
@@ -159,7 +163,9 @@ test("without a grant, a connected extension reads no retailer page", async () =
   const harness = await launch("store");
   try {
     const options = await connect(harness);
-    await expect(options.locator("#retailers")).toContainText("Amazon: off");
+    await expect(options.locator("#retailers")).toContainText(
+      "Allow Amazon order pages",
+    );
     expect(
       await harness.worker.evaluate(() =>
         chrome.permissions.contains({ origins: ["https://www.amazon.com/*"] }),
@@ -188,7 +194,7 @@ test("after opt-in, a visited order page is captured once and replays converge",
       .getByRole("button", { name: "Allow Amazon order pages" })
       .click();
     await expect(options.locator("#retailers")).toContainText(
-      "Amazon: capturing order pages you open",
+      "Turn off Amazon",
     );
 
     await visit(harness, ORDER_URL);
@@ -265,8 +271,15 @@ test("after opt-in, a visited order page is captured once and replays converge",
       .toBe("replayed");
     expect(harness.mock.orders.size).toBe(1);
     await options.reload();
+    await expect(options.locator("#captures a").first()).toHaveAttribute(
+      "href",
+      new URL(
+        "/search?q=111-0000000-0000001",
+        new URL(harness.mock.origin).origin,
+      ).href,
+    );
     await expect(options.locator("#captures")).toContainText(
-      "111-0000000-0000001 · Already in Cubby",
+      "Already in Cubby",
     );
   } finally {
     await harness.cleanup();
@@ -318,7 +331,9 @@ test("turning a retailer off, or disconnecting, stops collection", async () => {
       .getByRole("button", { name: "Allow Amazon order pages" })
       .click();
     await options.getByRole("button", { name: "Turn off Amazon" }).click();
-    await expect(options.locator("#retailers")).toContainText("Amazon: off");
+    await expect(options.locator("#retailers")).toContainText(
+      "Allow Amazon order pages",
+    );
     await visit(harness, ORDER_URL);
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(harness.mock.requests).toHaveLength(0);
@@ -326,6 +341,7 @@ test("turning a retailer off, or disconnecting, stops collection", async () => {
     await options
       .getByRole("button", { name: "Allow Amazon order pages" })
       .click();
+    await options.locator("summary").click();
     await options
       .getByRole("button", { name: "Disconnect and revoke key" })
       .click();
@@ -359,5 +375,104 @@ test("refuses foreign prices and totals before USD capture", async ({
       ok: false,
       reason: "unsupported_currency",
     });
+  }
+});
+
+test("manual capture works on an already open order and holds gift card payments", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    const page = await visit(harness, ORDER_URL);
+    await options.locator("#retailers button").click();
+    await page.bringToFront();
+    await options.reload();
+    await expect(options.locator("#capture")).toBeVisible();
+    await options
+      .locator("#capture")
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(options.locator("#result")).toContainText("Sent");
+    await expect(options.locator("#order a")).toHaveText(
+      "111-0000000-0000001 ↗",
+    );
+    await page.evaluate(() => {
+      const total = Array.from(document.querySelectorAll("span")).find(
+        (node) => node.textContent === "Grand Total:",
+      )!;
+      const payment = total.parentElement!.cloneNode(true) as HTMLElement;
+      payment.innerHTML = "<span>Gift Card Amount:</span><span>-$26.47</span>";
+      total.parentElement!.before(payment);
+      total.nextElementSibling!.textContent = "$0.00";
+    });
+    await options
+      .locator("#capture")
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(options.locator("#result")).toContainText("Nothing sent");
+    expect(harness.mock.requests).toHaveLength(1);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("order history previews locally and grocery capture reads hidden weights once approved", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    const id = "111-0000000-0000002";
+    const path = "/fopo/order-details?orderID=" + id;
+    const history = "https://www.amazon.com/gp/css/order-history";
+    const receipt = "https://www.amazon.com" + path;
+    await harness.context.route(history, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<div class="order-card"><div class="order-header"><span class="aok-break-word">January 15, 2026</span><span class="aok-break-word">$6.50</span>${id}<a href="${path}&ref=discard">Details</a></div><a href="/dp/B000000001"><img/></a></div><a href="/dp/B000000003">Recommendation</a>`,
+      }),
+    );
+    await harness.context.route(receipt, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<div id="f3_food_ItemList"><div class="a-row a-spacing-base"><a href="/dp/B000000001">Fixture beans</a><span>$4.00</span><span>Qty: 1</span><span>$1.00 promotions applied</span></div><div hidden><div class="a-row a-spacing-base"><a href="/dp/B000000002">Fixture produce</a><img src="https://m.media-amazon.com/images/W/test/images/I/item.jpg?private"><span>$2.50</span><span>Qty: 0.5 lb</span><span>$5.00/lb</span></div></div></div><div id="f3_food_WfmInStoreOrderSummary">Order #: ${id} Purchased Thursday, January 15, 2026 Total Savings -$1.00 Grand Total $6.50 Payment Methods Private</div>`,
+      }),
+    );
+    const list = await visit(harness, history);
+    await list.bringToFront();
+    await options.reload();
+    await expect(options.locator("#orders a")).toHaveAttribute("href", receipt);
+    await expect(options.locator("#orders")).toContainText("Whole Foods");
+    const page = await visit(harness, receipt);
+    await page.bringToFront();
+    await options.reload();
+    await expect(options.locator("#grocery")).toBeVisible();
+    expect(harness.mock.requests).toHaveLength(0);
+    await options
+      .locator("#grocery")
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(options.locator("#capture")).toBeVisible();
+    await page.reload();
+    await expect.poll(() => harness.mock.requests.length).toBe(1);
+    expect(harness.mock.requests[0]).toMatchObject({
+      grandTotal: 6.5,
+      lines: [
+        { amount: 4 },
+        {
+          amount: 2.5,
+          unit: "lb",
+          quantity: 0.5,
+          imageUrl: "https://m.media-amazon.com/images/I/item.jpg",
+        },
+      ],
+      charges: [],
+    });
+    await page
+      .locator("[hidden]")
+      .first()
+      .evaluate((e) => e.remove());
+    await options
+      .locator("#capture")
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(options.locator("#result")).toContainText("Nothing sent");
+    expect(harness.mock.requests).toHaveLength(1);
+  } finally {
+    await harness.cleanup();
   }
 });
