@@ -145,6 +145,76 @@ export const historySubmission = z.strictObject({
     ),
 });
 
+/**
+ * Facts a retailer page prints about an order the member already has in
+ * Cubby. Every item names its order and one stable identity inside it (ASIN,
+ * tracking number or the page's own event reference). Evidence is stored and
+ * read back; it never creates an order, posts money or edits a record.
+ */
+const pageText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    // One printed line: no control characters.
+    .regex(/^\P{Cc}+$/u);
+const pageReference = z.string().regex(/^[a-zA-Z0-9_-]{4,100}$/u);
+const pageAmount = money.max(1000000);
+const pageEvidence = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("product"),
+    orderId: amazonOrderNumber,
+    asin: z.string().regex(/^[A-Z0-9]{10}$/u),
+    title: pageText(500),
+    brand: pageText(200).optional(),
+    imageUrl: imageUrl.optional(),
+    model: pageText(100).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("shipment"),
+    orderId: amazonOrderNumber,
+    tracking: z.string().regex(/^[A-Z0-9]{6,40}$/u),
+    status: z.enum([
+      "shipped",
+      "in_transit",
+      "out_for_delivery",
+      "delivered",
+      "delayed",
+    ]),
+  }),
+  z.strictObject({
+    kind: z.literal("return"),
+    orderId: amazonOrderNumber,
+    reference: pageReference,
+    status: z.enum(["started", "received", "refunded"]),
+    amount: pageAmount.positive().optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("gift_card"),
+    orderId: amazonOrderNumber,
+    reference: pageReference,
+    /**
+     * Signed as the balance activity prints it: negative is balance spent on
+     * the order, positive is a credit back to the balance.
+     */
+    amount: pageAmount.min(-1000000).refine((value) => value !== 0),
+    occurredAt: z.iso.date(),
+  }),
+]);
+export type PageEvidence = z.infer<typeof pageEvidence>;
+export const pageEvidenceKind = z.enum([
+  "product",
+  "shipment",
+  "return",
+  "gift_card",
+]);
+
+export const pageEvidenceSubmission = z.strictObject({
+  version: z.literal(1),
+  items: z.array(pageEvidence).min(1).max(50),
+});
+
 const retailerIntakeOrder = z
   .strictObject({
     retailer: retailerIntakeKey,
@@ -407,6 +477,8 @@ export const capturedOrderOut = z
     outcome: captureConvergenceItemOut.nullable(),
     shipments: z.array(shipmentShortcode),
     emails: z.number(),
+    /** Accepted page evidence for this member's order; held items never show. */
+    pageEvidence: z.array(pageEvidence).optional(),
   })
   .nullable();
 
