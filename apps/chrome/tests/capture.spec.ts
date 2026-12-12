@@ -784,6 +784,10 @@ test("gift card tender preserves the printed total and requires exact reconcilia
     order: {
       grandTotal: 16.47,
       giftCardApplied: 10,
+      lines: [
+        { quantity: 2, amount: 19.98 },
+        { quantity: 1, amount: 4.5 },
+      ],
       charges: [
         { kind: "shipping", amount: 5.99 },
         { kind: "discount", amount: -5.99 },
@@ -1174,12 +1178,18 @@ test("approved visited pages send only order-bound evidence with no receipt repl
       imageUrl: "https://m.media-amazon.com/images/I/fruit.jpg",
     });
     await open(
+      "/progress-tracker/package?orderId=" + FIRST_ORDER + "&packageIndex=2",
+      "<h1>Delivered December 1</h1><div>Tracking ID: wrong123</div>" +
+        '<a href="/gp/your-account/order-details?orderId=111-0000000-0000002">View order details</a>',
+    );
+    await open(
       "/progress-tracker/package?orderId=" + FIRST_ORDER,
       '<div id="tracking-page">' +
         FIRST_ORDER +
         '<div id="primaryStatus">Out for delivery</div><div>Tracking ID: example123</div></div>',
     );
     await expect.poll(() => h.mock.evidence.length).toBe(2);
+    expect(h.mock.evidence[1]).toMatchObject({ tracking: "EXAMPLE123" });
     await open(
       "/spr/returns/details",
       '<section data-return-id="RET12345">' +
@@ -1447,9 +1457,10 @@ test("a saved order discovers its package link without resending the receipt", a
         body:
           url === detailUrl(FIRST_ORDER)
             ? '<a href="' + tracking + '">Track</a>'
-            : '<div id="tracking-page">' +
+            : "<h1>Delivered  February 12</h1><section>Tracking ID: example123</section>" +
+              '<a href="/gp/your-account/order-details?orderId=' +
               FIRST_ORDER +
-              '<div id="primaryStatus">Delivered</div><div>Tracking ID: example123</div></div>',
+              '">View order details</a>',
       });
     });
     h.mock.respondToHistory = () => ({

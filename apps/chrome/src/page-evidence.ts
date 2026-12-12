@@ -196,8 +196,9 @@ export function collectPageEvidence(
       'a[href*="order-details"]',
     )) {
       if (link.origin !== location.origin) continue;
-      const id = new URL(link.href).searchParams.get("orderID");
-      if (id) ids.add(id);
+      for (const [key, value] of new URL(link.href).searchParams) {
+        if (key.toLowerCase() === "orderid") ids.add(value);
+      }
     }
     const [id] = ids;
     return ids.size === 1 &&
@@ -263,11 +264,32 @@ export function collectPageEvidence(
     return items;
   };
   if (page.kind === "gift_card") return activity();
-  const panel = document.querySelector(
-    page.kind === "shipment"
-      ? "#tracking-page, #progress-tracker, #pt-delivery-card, #primaryStatus + .tracking-details"
-      : "#return-details, #returnStatus, [data-return-id]",
-  );
+  // The package page also renders status, tracking and order links in
+  // separate sections. Require the URL and a visible order link to agree.
+  const packageLayout =
+    page.kind === "shipment" &&
+    page.orderId &&
+    location.pathname === "/progress-tracker/package" &&
+    [
+      ...document.querySelectorAll<HTMLAnchorElement>(
+        'a[href*="order-details"]',
+      ),
+    ].some(
+      (link) =>
+        link.origin === location.origin &&
+        visible(link) &&
+        [...new URL(link.href).searchParams].some(
+          ([key, value]) =>
+            key.toLowerCase() === "orderid" && value === page.orderId,
+        ),
+    );
+  const panel = packageLayout
+    ? document.body
+    : document.querySelector(
+        page.kind === "shipment"
+          ? "#tracking-page, #progress-tracker, #pt-delivery-card, #primaryStatus + .tracking-details"
+          : "#return-details, #returnStatus, [data-return-id]",
+      );
   if (!panel || !visible(panel)) return [];
   const orderId = orderNumber(panel);
   if (!orderId) return [];
@@ -279,11 +301,16 @@ export function collectPageEvidence(
       ).matchAll(/Tracking (?:ID|number)\s*:\s*([A-Z0-9]{6,40})(?=\s|$)/giu),
     ];
     const tracking = trackingIds[0]?.[1]?.toUpperCase();
-    const label = text(
-      panel.querySelector(
-        "#primaryStatus, .delivery-status, [data-shipment-status]",
+    const statuses = [
+      ...panel.querySelectorAll(
+        packageLayout
+          ? "h1, #primaryStatus, .delivery-status, [data-shipment-status]"
+          : "#primaryStatus, .delivery-status, [data-shipment-status]",
       ),
-    );
+    ].filter(visible);
+    const labels = new Set(statuses.map(text).filter(Boolean));
+    if (labels.size !== 1) return [];
+    const label = text(statuses[0] ?? null);
     const status = /^Delivered(?:$| on |,| \w+ \d)/iu.test(label)
       ? "delivered"
       : /^Out for delivery$/iu.test(label)
