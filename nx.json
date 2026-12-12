@@ -110,6 +110,18 @@
   },
   "analytics": false,
   "targetDefaults": {
+    // Override options.command in individual crates. Top-level command selects
+    // the nx:run-commands defaults instead, bypassing rustGate and cwd.
+    "rust": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": ["rustGate"],
+      "outputs": [],
+      "options": {
+        "cwd": "{projectRoot}",
+        "command": "failed=0; cargo fmt --check || failed=1; cargo clippy --locked --profile ci --all-targets --features wasm -- -D warnings || failed=1; cargo clippy --locked --profile ci --all-targets --no-default-features -- -D warnings || failed=1; cargo test --locked --profile ci || failed=1; exit $failed"
+      }
+    },
     "nx:run-commands": {
       "inputs": ["default"],
       "outputs": []

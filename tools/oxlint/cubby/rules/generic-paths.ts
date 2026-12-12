@@ -24,48 +24,50 @@ function identifierMember(
   return { object: node.object.name, property };
 }
 
+function createElementRule({
+  tag,
+  description,
+  messageId,
+  message,
+}: {
+  tag: string;
+  description: string;
+  messageId: string;
+  message: string;
+}) {
+  return defineRule({
+    meta: {
+      type: "suggestion",
+      docs: { description },
+      messages: { [messageId]: message },
+    },
+    createOnce(context) {
+      return {
+        JSXOpeningElement(node) {
+          if (node.name.type === "JSXIdentifier" && node.name.name === tag)
+            context.report({ node, messageId });
+        },
+      };
+    },
+  });
+}
+
 /** Raw `<table>` outside the shared table components. */
-export const noRawTableRule = defineRule({
-  meta: {
-    type: "suggestion",
-    docs: {
-      description: "Render tabular data through RTable or the relation table.",
-    },
-    messages: {
-      rawTable:
-        "Use RTable or the generic relation table instead of a raw <table>; raw tables are for matrices, cross-tabs, and debug views (baseline them).",
-    },
-  },
-  createOnce(context) {
-    return {
-      JSXOpeningElement(node) {
-        if (node.name.type === "JSXIdentifier" && node.name.name === "table")
-          context.report({ node, messageId: "rawTable" });
-      },
-    };
-  },
+export const noRawTableRule = createElementRule({
+  tag: "table",
+  description: "Render tabular data through RTable or the relation table.",
+  messageId: "rawTable",
+  message:
+    "Use RTable or the generic relation table instead of a raw <table>; raw tables are for matrices, cross-tabs, and debug views (baseline them).",
 });
 
 /** Native `<select>`: every value choice renders through the one `Picker`. */
-export const noNativeSelectRule = defineRule({
-  meta: {
-    type: "suggestion",
-    docs: {
-      description: "Choose values through Picker instead of a native select.",
-    },
-    messages: {
-      nativeSelect:
-        'Use Picker (mode="choose" for a short fixed list) or PickerField instead of a native <select>; it shows option icons and record pictures.',
-    },
-  },
-  createOnce(context) {
-    return {
-      JSXOpeningElement(node) {
-        if (node.name.type === "JSXIdentifier" && node.name.name === "select")
-          context.report({ node, messageId: "nativeSelect" });
-      },
-    };
-  },
+export const noNativeSelectRule = createElementRule({
+  tag: "select",
+  description: "Choose values through Picker instead of a native select.",
+  messageId: "nativeSelect",
+  message:
+    'Use Picker (mode="choose" for a short fixed list) or PickerField instead of a native <select>; it shows option icons and record pictures.',
 });
 
 /** A JSX attribute's string literal value, if it has one. */
@@ -122,23 +124,12 @@ export const noNativeNumberDateInputRule = defineRule({
 });
 
 /** Raw `<details>`: collapsible detail renders through the one Disclosure. */
-export const noRawDetailsRule = defineRule({
-  meta: {
-    type: "suggestion",
-    docs: { description: "Collapse detail through Disclosure." },
-    messages: {
-      details:
-        "Use Disclosure (ui/surfaces/disclosure) instead of a raw <details>; it owns the chevron, focus ring and lazy body.",
-    },
-  },
-  createOnce(context) {
-    return {
-      JSXOpeningElement(node) {
-        if (node.name.type === "JSXIdentifier" && node.name.name === "details")
-          context.report({ node, messageId: "details" });
-      },
-    };
-  },
+export const noRawDetailsRule = createElementRule({
+  tag: "details",
+  description: "Collapse detail through Disclosure.",
+  messageId: "details",
+  message:
+    "Use Disclosure (ui/surfaces/disclosure) instead of a raw <details>; it owns the chevron, focus ring and lazy body.",
 });
 
 /** Class builders carry classes in their arguments, including standalone .ts recipes. */
@@ -1032,23 +1023,12 @@ export const preferSizeUtilityRule = defineRule({
 });
 
 /** Raw `<kbd>` outside `ui/primitives/kbd.tsx`. */
-export const noRawKbdRule = defineRule({
-  meta: {
-    type: "suggestion",
-    docs: { description: "Render keyboard hints through Kbd." },
-    messages: {
-      rawKbd:
-        "Use `Kbd` from `~/ui/primitives/kbd` instead of a raw `<kbd>` element.",
-    },
-  },
-  createOnce(context) {
-    return {
-      JSXOpeningElement(node) {
-        if (node.name.type === "JSXIdentifier" && node.name.name === "kbd")
-          context.report({ node, messageId: "rawKbd" });
-      },
-    };
-  },
+export const noRawKbdRule = createElementRule({
+  tag: "kbd",
+  description: "Render keyboard hints through Kbd.",
+  messageId: "rawKbd",
+  message:
+    "Use `Kbd` from `~/ui/primitives/kbd` instead of a raw `<kbd>` element.",
 });
 
 /** Direct TanStack table column order/pin mutations outside `column-layout.ts`. */
