@@ -287,10 +287,18 @@ struct DetailActionBar: View {
                         Text(action.label)
                     }
                     .fixedSize()
-                    VStack(spacing: 2) {
-                        Image(systemName: action.symbol)
-                        Text(action.label).multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if actions.count <= 2 || dynamicTypeSize.isAccessibilitySize {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            Image(systemName: action.symbol)
+                            Text(action.label).multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        VStack(spacing: 2) {
+                            Image(systemName: action.symbol)
+                            Text(action.label).multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 24)

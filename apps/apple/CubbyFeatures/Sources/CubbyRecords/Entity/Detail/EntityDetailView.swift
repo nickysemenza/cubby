@@ -213,9 +213,12 @@ package struct EntityDetailView: View {
                 }
             }
             #if os(iOS)
-                ToolbarItem {
-                    ShareLink(item: appModel.webHandoff.url(.record(key: key, id: row.id))) {
-                        Label("Share", systemImage: "square.and.arrow.up")
+                // Full Record adds the section navigator. Share remains in More.
+                if !lensBelowToolbar || lens == .summary {
+                    ToolbarItem {
+                        ShareLink(item: appModel.webHandoff.url(.record(key: key, id: row.id))) {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                        }
                     }
                 }
             #endif

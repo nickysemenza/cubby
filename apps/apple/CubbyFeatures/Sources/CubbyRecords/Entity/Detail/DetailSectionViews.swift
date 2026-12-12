@@ -377,6 +377,7 @@ struct RecordBreadcrumb: View {
                                 .foregroundStyle(.secondary).accessibilityHidden(true)
                         }
                         RecordReferenceLink(ref: link, style: .field).font(.footnote)
+                            .navigationLinkIndicatorVisibility(.hidden)
                     }
                 }
             }

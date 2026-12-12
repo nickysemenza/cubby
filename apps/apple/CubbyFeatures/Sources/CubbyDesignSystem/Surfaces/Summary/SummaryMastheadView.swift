@@ -37,7 +37,12 @@ package struct SummaryMastheadView<Pills: View>: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack(spacing: CubbyTokens.Space.xs) {
                 DomainMark(domain, size: 8, hued: true)
-                Text(eyebrow).cubbyEyebrow().lineLimit(1)
+                Text(eyebrow).cubbyEyebrow()
+                    #if os(iOS)
+                        .fixedSize(horizontal: false, vertical: true)
+                    #else
+                        .lineLimit(1)
+                    #endif
             }
             Text(title)
                 .font(titleFont)
