@@ -8,6 +8,7 @@ import {
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
+import { withTransactionOn } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -39,7 +40,7 @@ import {
   resolveEntityIdentityById,
 } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
-import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
@@ -265,29 +266,6 @@ export async function decideStatement(
       });
 
       const now = new Date();
-      if (transaction && removable) {
-        await q.insert(decision).values({
-          channel: "rejection",
-          subject: `financialTransaction:${transaction.id}`,
-          slot: "",
-          field: null,
-          kind: "reject",
-          value: null,
-          actorKind: "member",
-          actorId: actor.userId,
-        });
-        await q
-          .update(financialTransaction)
-          .set({ deletedAt: now, updatedAt: now })
-          .where(eq(financialTransaction.id, transaction.id));
-        await logAuditEntry(tx, actor, {
-          entityKind: "financialTransaction",
-          entityId: transaction.id,
-          action: "update",
-          changes: { deletedAt: { from: null, to: now.toISOString() } },
-        });
-      }
-
       if (occurrence.acceptedTransactionId) {
         await q
           .update(sourceTransactionRecord)
@@ -307,6 +285,30 @@ export async function decideStatement(
             dispositionNote: "Rejected statement observation.",
           })
           .where(eq(sourceTransactionRecord.id, occurrence.id));
+      }
+
+      if (transaction && removable) {
+        await q.insert(decision).values({
+          channel: "rejection",
+          subject: `financialTransaction:${transaction.id}`,
+          slot: "",
+          field: null,
+          kind: "reject",
+          value: null,
+          actorKind: "member",
+          actorId: actor.userId,
+        });
+        await q
+          .update(financialTransaction)
+          .set({ deletedAt: now, updatedAt: now })
+          .where(eq(financialTransaction.id, transaction.id));
+        await withTransactionOn(tx, (innerTx) =>
+          cascadeRemoval(innerTx, {
+            entity: "financialTransaction",
+            ids: [parseEntityId("financialTransaction", transaction.id)],
+            audit: { actor },
+          }),
+        );
       }
 
       await dismissNeedsYouForRecord(

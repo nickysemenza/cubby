@@ -1700,6 +1700,14 @@ const { definition, readSchemas } = defineEntityModel({
         where: "{deletedAt} IS NULL",
       },
       {
+        // Kernel health's stuck-Run outer scan: bound active failed/paused_auth
+        // Runs by `updatedAt` without fetching historical unretired failures.
+        name: "Run_live_stuck_updatedAt_idx",
+        on: ["status", { column: "updatedAt", desc: true }],
+        where:
+          "{deletedAt} IS NULL AND {retiredAt} IS NULL AND {status} IN ('failed', 'dispatch_failed', 'paused_auth')",
+      },
+      {
         // Kernel health's stuck-Run probe: a later completed Run of the same
         // purpose and party (`NOT EXISTS`) resolves from the index.
         name: "Run_live_purpose_party_status_createdAt_idx",

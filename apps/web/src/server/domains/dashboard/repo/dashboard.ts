@@ -16,22 +16,19 @@ import {
 } from "~/entity/model/list-contracts";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 type LocalCountEntity = keyof DashboardLocalCounts;
 
 /**
- * The WHERE behind each entity's homepage/footer/`/system/schema` total: the
- * entity's own list scaffold over its declared opening filter
+ * Resolve an entity's list scaffold and declared opening filter
  * (`presentation.list.initialFilter`), so a total counts exactly what the
  * list opens on. Opening filters use column IDs; the shared compiler maps
  * those to request filter keys before validation.
  */
-const countWhere = async (
-  db: Database,
-  entity: LocalCountEntity,
-): Promise<SQL | undefined> => {
+const openingFilterFor = (entity: LocalCountEntity) => {
   const listEntity = listEntities.find((candidate) => candidate === entity);
   const scaffold = kernelScaffold(entity);
   if (!listEntity || !scaffold)
@@ -45,7 +42,7 @@ const countWhere = async (
       ),
     ),
   });
-  return scaffold.prepareWhere(db, filters);
+  return { scaffold, filters };
 };
 
 type EntityCounts = Record<LocalCountEntity, number>;
@@ -54,24 +51,36 @@ const localCountEntities = dashboardLocalCounts.keyof().options;
 const entityCountsSchema = dashboardLocalCounts;
 
 /**
- * Live row counts prepare each declared opening filter, then share one query
- * of scalar `COUNT(*)` subqueries, without list fetches or USDA enrichment. Driven by the
- * shared dashboard local-count schema;
- * one query (not N) because N parallel counts overran the per-request pool
- * (max 5). The homepage still reads only `countableEntities` from this result.
- * Filtered counts stay on the `*.list` procedures.
+ * Live row counts share one SQL round trip without list fetches or USDA
+ * enrichment. Entities whose opening list shows all live rows (`deletedAt IS
+ * NULL` with no extra opening filter, scope, or population predicate) are
+ * counted together in one `GROUP BY kind` scan of `"Entity"` instead of
+ * scanning each payload table's heap; filtered entities keep their own
+ * scaffold `COUNT(*)` subquery. Driven by the shared dashboard local-count
+ * schema; one query (not N) because N parallel counts overran the per-request
+ * pool (max 5). The homepage still reads only `countableEntities` from this
+ * result. Filtered counts stay on the `*.list` procedures.
  */
 export const getEntityCounts = async (db: Database): Promise<EntityCounts> => {
-  const whereByEntity = new Map(
-    await Promise.all(
-      localCountEntities.map(
-        async (entity) => [entity, await countWhere(db, entity)] as const,
-      ),
-    ),
+  const plainEntities = new Set<LocalCountEntity>();
+  const filteredWheres = new Map<LocalCountEntity, SQL | undefined>();
+
+  await Promise.all(
+    localCountEntities.map(async (entity) => {
+      const { scaffold, filters } = openingFilterFor(entity);
+      if (scaffold.countsAllLiveRows(filters)) {
+        plainEntities.add(entity);
+        return;
+      }
+      filteredWheres.set(entity, await scaffold.prepareWhere(db, filters));
+    }),
   );
 
   const countCol = (entity: LocalCountEntity): SQL => {
-    const where = whereByEntity.get(entity);
+    if (plainEntities.has(entity)) {
+      return sql`coalesce((SELECT count FROM live_entity_counts WHERE kind = ${entity}), 0)`;
+    }
+    const where = filteredWheres.get(entity);
     const from = sql`${SHORTCODE_TABLE[entity]}`;
     return where
       ? sql`(SELECT count(*)::int FROM ${from} WHERE ${where})`
@@ -82,9 +91,18 @@ export const getEntityCounts = async (db: Database): Promise<EntityCounts> => {
     (entity) => sql`${countCol(entity)} AS ${sql.identifier(entity)}`,
   );
 
-  const res = await getDb(db).execute<Record<string, number>>(
-    sql`SELECT ${sql.join(fragments, sql`, `)}`,
-  );
+  const query =
+    plainEntities.size > 0
+      ? sql`WITH live_entity_counts AS MATERIALIZED (
+          SELECT kind, count(*)::int AS count
+          FROM "Entity"
+          WHERE ${notDeleted("Entity")}
+          GROUP BY kind
+        )
+        SELECT ${sql.join(fragments, sql`, `)}`
+      : sql`SELECT ${sql.join(fragments, sql`, `)}`;
+
+  const res = await getDb(db).execute<Record<string, number>>(query);
   const row = res.rows[0];
 
   return entityCountsSchema.parse(
