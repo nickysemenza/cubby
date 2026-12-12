@@ -348,7 +348,7 @@ function renderProgress(view: HistoryView) {
     status.classList.toggle(
       "problem",
       live
-        ? ["Failed", "Review", "Partial"].includes(live)
+        ? ["Failed", "Review", "Payment needs review", "Partial"].includes(live)
         : status.dataset["problem"] === "true",
     );
   }

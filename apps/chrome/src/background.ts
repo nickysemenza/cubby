@@ -504,17 +504,24 @@ async function captureHistory(
       const ready = orders.filter(
         (o) => !blocked.has(o.orderId) && !held.has(o.orderId),
       );
-      const next = planEvidence(ready, result.body.gaps, await readState());
+      const local = await readState();
+      const next = planEvidence(ready, result.body.gaps, local);
       for (const id of result.body.held)
         if (typeof id === "string" && Object.hasOwn(states, id))
           states[id] = "Review";
-      for (const id of result.body.missing)
+      for (const id of result.body.missing) {
         if (
-          typeof id === "string" &&
-          Object.hasOwn(states, id) &&
-          states[id] !== "Review"
+          typeof id !== "string" ||
+          !Object.hasOwn(states, id) ||
+          states[id] === "Review"
         )
+          continue;
+        const last = local.captures.find((record) => record.orderId === id);
+        if (last?.outcome === "failed" && last.detail === "unsupported_payment")
+          states[id] = "Payment needs review";
+        else if (states[id] !== "Failed" && states[id] !== "Retry later")
           states[id] = "Pending";
+      }
       Object.assign(states, next.statuses);
       return next;
     };
@@ -586,7 +593,9 @@ async function captureHistory(
     const saved = values.filter(
       (v) => v === "Saved" || v === "Already saved",
     ).length;
-    const review = values.filter((v) => v === "Review").length;
+    const review = values.filter(
+      (v) => v === "Review" || v === "Payment needs review",
+    ).length;
     const waiting = values.length - saved - review;
     await progress(
       [
@@ -699,9 +708,11 @@ async function captureHistory(
           ? "Retry later"
           : sent(record)
             ? "Saved"
-            : record.outcome === "refused"
-              ? "Review"
-              : "Failed";
+            : record.detail === "unsupported_payment"
+              ? "Payment needs review"
+              : record.outcome === "refused"
+                ? "Review"
+                : "Failed";
         if (!proceed) return;
       }
       await enrich(opened > 0);
