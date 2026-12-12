@@ -100,11 +100,12 @@ struct RecordHeaderFacts: View {
         if let reference = EntityFieldValue.reference(in: row.raw, field: field) {
             RecordReferenceLink(
                 ref: RecordReference(
-                    entity: reference.entity, id: reference.id, title: text, emoji: reference.emoji))
+                    entity: reference.entity, id: reference.id, title: text, emoji: reference.emoji),
+                style: .field)
         } else if let entity = value?["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:)),
             let id = value?["id"]?.stringValue
         {
-            RecordReferenceLink(ref: RecordReference(entity: entity, id: id, title: text))
+            RecordReferenceLink(ref: RecordReference(entity: entity, id: id, title: text), style: .field)
         } else {
             Text(text).textSelection(.enabled)
         }

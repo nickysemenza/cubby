@@ -135,6 +135,14 @@ package enum CubbyTokens {
         package static let xxl = CubbyMetrics.space6
     }
 
+    #if os(iOS)
+        package static let sectionGap = Space.sm
+        package static let sheetInset = Space.sm
+    #else
+        package static let sectionGap = Space.xl
+        package static let sheetInset = Space.lg
+    #endif
+
     /// Minimum interactive height on phone.
     package static let touchTarget: CGFloat = 44
     /// Minimum interactive size on this platform: 44pt for touch, 24pt for a pointer (WCAG 2.5.8).
@@ -265,7 +273,7 @@ package extension View {
                     bottom: 2, trailing: CubbyTokens.Space.md)
             )
             #if os(iOS)
-                .listSectionSpacing(.compact)
+                .listSectionSpacing(CubbyTokens.sectionGap)
             #else
                 .contentMargins(.horizontal, CubbyTokens.Space.md, for: .scrollContent)
             #endif

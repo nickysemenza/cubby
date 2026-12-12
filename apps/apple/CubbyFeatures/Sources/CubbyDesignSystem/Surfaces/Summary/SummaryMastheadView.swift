@@ -25,14 +25,27 @@ package struct SummaryMastheadView<Pills: View>: View {
         self.pills = pills()
     }
 
+    private var titleFont: Font {
+        #if os(iOS)
+            editorial ? .system(.title2, design: .serif).weight(.semibold) : .title2.weight(.semibold)
+        #else
+            editorial ? .cubbyEditorialDisplay : .cubbyDisplay
+        #endif
+    }
+
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack(spacing: CubbyTokens.Space.xs) {
                 DomainMark(domain, size: 8, hued: true)
-                Text(eyebrow).cubbyEyebrow().lineLimit(1)
+                Text(eyebrow).cubbyEyebrow()
+                    #if os(iOS)
+                        .fixedSize(horizontal: false, vertical: true)
+                    #else
+                        .lineLimit(1)
+                    #endif
             }
             Text(title)
-                .font(editorial ? .cubbyEditorialDisplay : .cubbyDisplay)
+                .font(titleFont)
                 .foregroundStyle(CubbyTokens.foreground)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)

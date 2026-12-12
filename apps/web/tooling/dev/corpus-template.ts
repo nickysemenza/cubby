@@ -23,6 +23,7 @@ import {
   templateConnectionUrl,
 } from "../db/schema-template";
 import { hashSchemaTemplateInputs } from "../db/schema-template-inputs";
+import { registerSeedWasm } from "../scenarios/seed-wasm";
 import { seedUpcLookupFixture } from "./upc-fixture";
 import { createPostgresPool } from "../db/postgres-pool";
 import {
@@ -171,6 +172,7 @@ export async function prepareDevDatabase(
         });
         storage.listen(0, "127.0.0.1");
         await once(storage, "listening");
+        const hooks = registerSeedWasm();
         try {
           const address = storage.address();
           if (!address || typeof address === "string")
@@ -235,6 +237,7 @@ export async function prepareDevDatabase(
             [LOCAL_FIXTURE_VERSION],
           );
         } finally {
+          hooks.deregister();
           setCfEnv(undefined);
           await pool.end();
           await new Promise<void>((resolve, reject) =>

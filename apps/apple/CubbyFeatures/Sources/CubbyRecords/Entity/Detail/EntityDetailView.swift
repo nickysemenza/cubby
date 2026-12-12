@@ -38,6 +38,7 @@ package struct EntityDetailView: View {
     /// The Full Record band a Summary bridge chip asked for, consumed when the Full Record mounts.
     @State private var fullRecordTarget: String?
     #if os(iOS)
+        @Environment(\.horizontalSizeClass) private var widthClass
         @State private var showingConnections = false
     #endif
 
@@ -188,13 +189,21 @@ package struct EntityDetailView: View {
             }
     }
 
+    private var lensBelowToolbar: Bool {
+        #if os(iOS)
+            widthClass == .compact
+        #else
+            false
+        #endif
+    }
+
     @ToolbarContentBuilder
     private var detailToolbar: some ToolbarContent {
         if developerOverlays, let row = model?.row {
             ToolbarItem { copyDiagnosticsButton(row: row, fetchedAt: model?.fetchedAt) }
         }
-        if model?.row != nil {
-            ToolbarItem(placement: .principal) { lensPicker }
+        if model?.row != nil, !lensBelowToolbar {
+            ToolbarItem(placement: .principal) { lensPicker.fixedSize() }
         }
         if let row = model?.row {
             if key.nativeActions.contains(.update) {
@@ -204,9 +213,12 @@ package struct EntityDetailView: View {
                 }
             }
             #if os(iOS)
-                ToolbarItem {
-                    ShareLink(item: appModel.webHandoff.url(.record(key: key, id: row.id))) {
-                        Label("Share", systemImage: "square.and.arrow.up")
+                // Full Record adds the section navigator. Share remains in More.
+                if !lensBelowToolbar || lens == .summary {
+                    ToolbarItem {
+                        ShareLink(item: appModel.webHandoff.url(.record(key: key, id: row.id))) {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                        }
                     }
                 }
             #endif
@@ -221,7 +233,7 @@ package struct EntityDetailView: View {
         }
     }
 
-    /// Summary | Full Record: the native segmented control in the bar's centre.
+    /// Keep both segments clear of navigation actions on compact screens.
     private var lensPicker: some View {
         Picker("View", selection: lensBinding) {
             Text("Summary").tag(DetailLens.summary)
@@ -229,7 +241,6 @@ package struct EntityDetailView: View {
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        .fixedSize()
         .help("Switch between the curated Summary and the Full Record (⇧⌘L)")
         .accessibilityIdentifier("detail.\(key.rawValue).lens")
     }
@@ -362,6 +373,9 @@ package struct EntityDetailView: View {
     private var content: some View {
         if let model, let row = model.row {
             VStack(spacing: 0) {
+                if lensBelowToolbar {
+                    lensPicker.padding(.horizontal, CubbyTokens.Space.md)
+                }
                 if let error = model.refreshError {
                     InlineLoadFailure(message: error) { await model.refresh(id: row.id) }
                         .frame(maxWidth: .infinity, alignment: .leading)

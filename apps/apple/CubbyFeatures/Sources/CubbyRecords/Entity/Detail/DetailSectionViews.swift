@@ -222,7 +222,9 @@ struct EntityHeroView<Actions: View>: View {
 
     @ViewBuilder private var headerMetadata: some View {
         // The record code lives in More → Copy shortcode, not the header line.
-        if let line = DetailHeaderLine.text(descriptor: descriptor, row: row) {
+        let path = RecordBreadcrumb(row: row)
+        path
+        if let line = DetailHeaderLine.text(descriptor: descriptor, row: row, showsPath: path.links.isEmpty) {
             Text(line)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -348,12 +350,49 @@ enum DetailHeroMedia {
     }
 }
 
+/// The server supplies the path in ancestor order, including each navigation target.
+struct RecordBreadcrumb: View {
+    let links: [RecordReference]
+
+    init(row: EntityRow) {
+        #if os(iOS)
+            links = (row.raw["breadcrumb"]?.arrayValue ?? []).compactMap { crumb in
+                guard let key = crumb["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:)),
+                    let id = crumb["id"]?.stringValue, let name = crumb["name"]?.stringValue
+                else { return nil }
+                return RecordReference(entity: key, id: id, title: name)
+            }
+        #else
+            links = []
+        #endif
+    }
+
+    var body: some View {
+        if !links.isEmpty {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                ForEach(links, id: \.self) { link in
+                    HStack(spacing: CubbyTokens.Space.xs) {
+                        if link != links.first {
+                            Image(systemName: "chevron.forward").font(.caption2)
+                                .foregroundStyle(.secondary).accessibilityHidden(true)
+                        }
+                        RecordReferenceLink(ref: link, style: .field).font(.footnote)
+                            .navigationLinkIndicatorVisibility(.hidden)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The hero's caption: "Home › Shelf B · Ordered 2026-09-08" from the detail read's projected
 /// breadcrumb and the declared `hero.when`; the record's first summary fact when it has neither.
 /// `hero.when` reads in the date's tense: its `futureLabel` ("Planned") while the date is ahead
 /// of the household's today, its `label` ("Eaten") from that day on — as web's header does.
 enum DetailHeaderLine {
-    static func text(descriptor: EntityDescriptor, row: EntityRow, now: Date = .now) -> String? {
+    static func text(descriptor: EntityDescriptor, row: EntityRow, now: Date = .now, showsPath: Bool = true)
+        -> String?
+    {
         let crumbs = (row.raw["breadcrumb"]?.arrayValue ?? []).compactMap { $0["name"]?.stringValue }
         let when = descriptor.presentation.heroWhen.flatMap { when -> String? in
             guard let field = descriptor.field(when.field),
@@ -367,6 +406,7 @@ enum DetailHeaderLine {
             let label = (future ? when.futureLabel : nil) ?? when.label ?? field.label
             return "\(label) \(value)"
         }
+        if !showsPath { return when }
         let parts = [crumbs.isEmpty ? nil : crumbs.joined(separator: " › "), when].compactMap { $0 }
         if !parts.isEmpty { return parts.joined(separator: " · ") }
         func addsContext(_ value: String) -> Bool {
@@ -699,7 +739,8 @@ struct FieldsSectionView: View {
         } else if let reference = EntityFieldValue.reference(in: row.raw, field: field) {
             LabeledContent {
                 RecordReferenceLink(
-                    ref: RecordReference(reference), showsMark: reference.emoji != nil, alignment: .trailing,
+                    ref: RecordReference(reference), style: .field, showsMark: reference.emoji != nil,
+                    alignment: .trailing,
                     hasMenu: false)
             } label: {
                 FieldExplanationLabel(

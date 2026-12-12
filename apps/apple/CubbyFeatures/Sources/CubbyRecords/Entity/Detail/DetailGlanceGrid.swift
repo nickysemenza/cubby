@@ -84,10 +84,14 @@ struct DetailGlanceGrid: View {
         .onPreferenceChange(GlanceCellWide.self) { wide = $0 }
     }
 
-    /// The glance is flat on every platform: open cells on a 12pt grid. On iPhone and iPad the
+    /// The glance is flat on every platform: open cells on a shared grid. On iPhone and iPad the
     /// cells sit inside the grouped List's own sheet, so they part on hairlines rather than drawing
     /// nested rounded wells inside that rounded sheet.
-    private static let spacing = CubbyTokens.Space.md
+    #if os(iOS)
+        private static let spacing = CubbyTokens.sectionGap
+    #else
+        private static let spacing = CubbyTokens.Space.md
+    #endif
 
     /// The hairline between glance rows on iPhone and iPad; the Mac keeps open rows.
     @ViewBuilder private static var rowDivider: some View {
@@ -309,14 +313,18 @@ private struct GlanceFieldCell: View {
                     .help(reason)
                     .accessibilityLabel("\(field.label): Not applicable. \(reason)")
             } else if let reference {
-                NavigationLink(value: reference.route) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        GlanceFigure(figure: reference.label, linked: true)
+                #if os(iOS)
+                    RecordReferenceLink(ref: reference, style: .field, hasMenu: false)
+                #else
+                    NavigationLink(value: reference.route) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            GlanceFigure(figure: reference.label, linked: true)
+                        }
+                        .frame(minHeight: CubbyTokens.touchTarget, alignment: .topLeading)
+                        .contentShape(Rectangle())
                     }
-                    .frame(minHeight: CubbyTokens.touchTarget, alignment: .topLeading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                    .buttonStyle(.plain)
+                #endif
             } else {
                 GlanceFigure(figure: text ?? "Unknown", muted: text == nil)
                     .textSelection(.enabled)

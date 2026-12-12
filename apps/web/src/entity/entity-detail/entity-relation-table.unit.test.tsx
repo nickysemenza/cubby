@@ -4,15 +4,14 @@ import {
   productPurchaseOut,
 } from "@cubby/schemas/purchase";
 import { testShortcode } from "@cubby/schemas/testing";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vite-plus/test";
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
   createEditorBrowserTestHarness as createBrowserTestHarness,
@@ -172,15 +171,18 @@ describe("EntityRelationTable", () => {
   });
 
   it("shows the same movement evidence on inverse product purchase rows", async () => {
-    // jsdom has no layout. Give the pane room to paint the trailing Movement column.
-    using _width = vi
-      .spyOn(HTMLElement.prototype, "clientWidth", "get")
-      .mockReturnValue(8192);
+    // Keep the row title and Movement cell in the same viewport in jsdom.
+    const plan = {
+      ...planFor("product", "purchases"),
+      columns: ["displayLabel"],
+    };
+    const recordId = testShortcode("product", "PRD-ROLE");
     const row = mock(purchaseListItem, {
       seed: 11,
       overrides: {
         id: testShortcode("purchase", "PUR-RLAA"),
         displayLabel: "Role order",
+        displayName: "Role order",
       },
     });
     const list = entityList.list.withTransport(async ({ input }) => ({
@@ -194,34 +196,43 @@ describe("EntityRelationTable", () => {
         sums: {},
       },
     }));
-    const relation = entityGraph.relation.withTransport(async () => ({
-      entity: "product",
-      relation: "purchases",
-      id: "PRD-ROLE",
-      totalCount: 1,
-      items: [
-        mock(productPurchaseOut, {
-          seed: 11,
-          overrides: {
-            purchaseId: row.id,
-            source: "expense",
-            movementKinds: ["discarded", "unknown"],
-            hasPlanned: false,
-          },
-        }),
-      ],
-    }));
+    const relation = entityGraph.relation.withTransport(async ({ input }) => {
+      expect(input).toMatchObject({
+        entity: "product",
+        relation: "purchases",
+        id: recordId,
+        targetIds: [row.id],
+      });
+      return {
+        entity: "product",
+        relation: "purchases",
+        id: recordId,
+        totalCount: 1,
+        items: [
+          mock(productPurchaseOut, {
+            seed: 11,
+            overrides: {
+              purchaseId: row.id,
+              source: "expense",
+              movementKinds: ["discarded", "unknown"],
+              hasPlanned: false,
+            },
+          }),
+        ],
+      };
+    });
     render(
       <EntityRelationTable
-        plan={planFor("product", "purchases")}
-        recordId={testShortcode("product", "PRD-ROLE")}
+        plan={plan}
+        recordId={recordId}
         title="Related orders"
         operations={{ list, relation }}
       />,
       { wrapper: harness.wrapper },
     );
-    expect(await screen.findByText("Discarded")).toBeVisible();
-    expect(screen.getByText("Unknown movement")).toBeVisible();
+    const purchase = await screen.findByRole("row", { name: /Role order/ });
+    expect(await within(purchase).findByText("Discarded")).toBeVisible();
+    expect(within(purchase).getByText("Unknown movement")).toBeVisible();
   });
 
   it("issues the scoped list read, sorted, grouped and filtered per the plan", async () => {
