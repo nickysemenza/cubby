@@ -13,6 +13,7 @@ package struct ImageEntityDetailView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
     @State private var detail: ImageDetailOut?
+    @State private var row: EntityRow?
     @State private var error: String?
     @State private var diagnostics = ImageDiagnosticsCompareModel()
     @State private var processing = ImageProcessingHistoryModel()
@@ -24,9 +25,9 @@ package struct ImageEntityDetailView: View {
 
     package var body: some View {
         List {
-            if let detail {
+            if let detail, let row {
                 PhotoTab(
-                    detail: detail, appModel: appModel, onChanged: { Task { await load() } },
+                    detail: detail, row: row, appModel: appModel, onChanged: { Task { await load() } },
                     preferredAnalysis: processing.preferred,
                     confirmation: processing.confirmation,
                     history: processing.entries,
@@ -124,9 +125,14 @@ package struct ImageEntityDetailView: View {
     private func load() async {
         error = nil
         do {
-            async let detail = appModel.client.imageDetail(id: id.rawValue)
+            async let loadedRow = appModel.client.row(EntityCatalog[.image], id: id.rawValue)
             async let analyses = processing.load(id: id, client: appModel.client)
-            self.detail = try await detail
+            guard let resolvedRow = try await loadedRow else {
+                throw DecodingError.dataCorrupted(
+                    .init(codingPath: [], debugDescription: "Image detail returned null"))
+            }
+            self.detail = try resolvedRow.decode(ImageDetailOut.self)
+            self.row = resolvedRow
             await analyses
         } catch {
             self.error = error.localizedDescription
@@ -137,6 +143,7 @@ package struct ImageEntityDetailView: View {
 
 private struct PhotoTab: View {
     let detail: ImageDetailOut
+    let row: EntityRow
     let appModel: AppModel
     /// Reloads the image after a verb on its sections changed it.
     let onChanged: () -> Void
@@ -147,7 +154,7 @@ private struct PhotoTab: View {
     @Binding var showingAllAnalyses: Bool
 
     var body: some View {
-        let record = (try? JSONValue(encoding: detail)) ?? .null
+        let record = row.raw
         ContinuousDetailSection(title: "Preferred representation") {
             if let url = detail.imageURL {
                 ZoomablePhoto(
@@ -258,8 +265,7 @@ private struct PhotoTab: View {
         ContinuousDetailSection(title: "Used in") {
             ReportDetailSlot(
                 slot: .imageAssociations, id: detail.id.rawValue,
-                host: EntityCatalog[.image].row(from: (try? JSONValue(encoding: detail)) ?? .null)
-                    .map { ReportHost(entity: .image, row: $0, onChanged: onChanged) })
+                host: ReportHost(entity: .image, row: row, onChanged: onChanged))
         }.detailContentsAnchor("used-in")
     }
 

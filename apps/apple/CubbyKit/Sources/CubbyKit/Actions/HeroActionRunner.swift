@@ -363,7 +363,7 @@ public struct HeroActionRunner: Sendable {
         }
         let result: ImageAttachExistingOutput = try await client.request(
             "image.attachExisting", body: JSONValue.object(fields))
-        let reused = try JSONValue(encoding: result)["reused"]?.boolValue == true
+        let reused = result.reused
         var touched: Set<EntityKey> = [changed]
         if let key = EntityCatalog.descriptor(forShortcode: target)?.key { touched.insert(key) }
         return .completed(reused ? "Image was already attached" : "Image attached", changed: touched)
@@ -377,8 +377,8 @@ public struct HeroActionRunner: Sendable {
         guard case .editRecord(let field) = continuation else {
             throw HeroActionError.unsupported("continuation")
         }
-        let status = try JSONValue(
-            encoding: try await client.imageProcessingStatus(.init(id: .init(imageID))))
+        let status: JSONValue = try await client.request(
+            "imageProcessing.status", body: ImageProcessingStatusInput(id: .init(imageID)))
         let detected = try Self.detectedValue(in: status, imageID: imageID, saved: row.raw[field])
         return .editRecord(entity: entity, id: row.id, staged: [field: detected])
     }

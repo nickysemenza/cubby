@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { relationshipWitnessSchema } from "./entity-integrity";
 import { z } from "zod";
 import { valueListFilterFields } from "./filter-sentinel-fields";
@@ -68,20 +69,23 @@ const entityGraphEdgeSchema = relationshipWitnessSchema
   .meta({ id: "EntityGraphEdge" });
 export type EntityGraphEdge = z.infer<typeof entityGraphEdgeSchema>;
 
-const entityGraphBranchSchema = z
-  .object({
-    root: entityRefSchema,
-    relationshipKey: z.string(),
-    label: z.string(),
-    target: entitySchema,
-    totalCount: z.number().int().nonnegative(),
-    nextOffset: z.number().int().nonnegative().nullable(),
-    /** The page's members, retained in branch order for list rendering. */
-    items: z.array(entityRefSchema),
-    /** Canonical graph edges represented by this page, in item order. */
-    edgeIds: z.array(z.string()),
-  })
-  .meta({ id: "EntityGraphBranch" });
+const entityGraphBranchSchema = withNativeMeta(
+  z
+    .object({
+      root: entityRefSchema,
+      relationshipKey: z.string(),
+      label: z.string(),
+      target: entitySchema,
+      totalCount: z.number().int().nonnegative(),
+      nextOffset: z.number().int().nonnegative().nullable(),
+      /** The page's members, retained in branch order for list rendering. */
+      items: z.array(entityRefSchema),
+      /** Canonical graph edges represented by this page, in item order. */
+      edgeIds: z.array(z.string()),
+    })
+    .meta({ id: "EntityGraphBranch" }),
+  { nativeConstructible: true },
+);
 export type EntityGraphBranch = z.infer<typeof entityGraphBranchSchema>;
 
 const entityGraphNodesSchema = z
@@ -94,12 +98,15 @@ const entityGraphBranchesSchema = z
   .array(entityGraphBranchSchema)
   .meta({ id: "EntityGraphBranches" });
 
-export const entityGraphOutputSchema = z.object({
-  nodes: entityGraphNodesSchema,
-  edges: entityGraphEdgesSchema,
-  branches: entityGraphBranchesSchema,
-  truncated: z.boolean(),
-});
+export const entityGraphOutputSchema = withNativeMeta(
+  z.object({
+    nodes: entityGraphNodesSchema,
+    edges: entityGraphEdgesSchema,
+    branches: entityGraphBranchesSchema,
+    truncated: z.boolean(),
+  }),
+  { nativeConstructible: true },
+);
 export type EntityGraphOutput = z.infer<typeof entityGraphOutputSchema>;
 
 export const entityGraphExploreInputSchema = z.object({
@@ -112,18 +119,21 @@ export type EntityGraphExploreInput = z.input<
   typeof entityGraphExploreInputSchema
 >;
 
-const entityGraphExploreCompletionSchema = z
-  .object({
-    status: z.enum([
-      "exhausted",
-      "depth-limit",
-      "pagination-limit",
-      "budget-limit",
-    ]),
-    requestedDepth: z.number().int().min(1).max(4),
-    reachedDepth: z.number().int().min(0).max(4),
-  })
-  .meta({ id: "EntityGraphExploreCompletion" });
+const entityGraphExploreCompletionSchema = withNativeMeta(
+  z
+    .object({
+      status: z.enum([
+        "exhausted",
+        "depth-limit",
+        "pagination-limit",
+        "budget-limit",
+      ]),
+      requestedDepth: z.number().int().min(1).max(4),
+      reachedDepth: z.number().int().min(0).max(4),
+    })
+    .meta({ id: "EntityGraphExploreCompletion" }),
+  { nativeConstructible: true },
+);
 
 export const entityGraphPathsInputSchema = z.object({
   start: entityGraphRootSchema,
@@ -131,14 +141,17 @@ export const entityGraphPathsInputSchema = z.object({
 });
 export type EntityGraphPathsInput = z.infer<typeof entityGraphPathsInputSchema>;
 
-const entityGraphPathSchema = z
-  .object({
-    /** Ordered from start through destination, inclusive. */
-    nodeRefs: z.array(entityRefSchema).min(1).max(9),
-    /** Ordered edges between adjacent node refs. */
-    edgeIds: z.array(z.string()).max(8),
-  })
-  .meta({ id: "EntityGraphPath" });
+const entityGraphPathSchema = withNativeMeta(
+  z
+    .object({
+      /** Ordered from start through destination, inclusive. */
+      nodeRefs: z.array(entityRefSchema).min(1).max(9),
+      /** Ordered edges between adjacent node refs. */
+      edgeIds: z.array(z.string()).max(8),
+    })
+    .meta({ id: "EntityGraphPath" }),
+  { nativeConstructible: true },
+);
 export type EntityGraphPath = z.infer<typeof entityGraphPathSchema>;
 
 export const entityGraphExploreOutputSchema = entityGraphOutputSchema.extend({

@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { suggestionReviewReference } from "./suggestion-reference";
 import { z } from "zod";
 import { entitySchema, type Entity } from "./entity-core";
@@ -108,8 +109,11 @@ const relatednessItemSchema = z
   })
   .meta({ id: "RelatednessItem" });
 
-export const relatednessOutSchema = z.object({
-  status: embeddingReadinessSchema,
-  items: z.array(relatednessItemSchema),
-});
+export const relatednessOutSchema = withNativeMeta(
+  z.object({
+    status: embeddingReadinessSchema,
+    items: z.array(relatednessItemSchema),
+  }),
+  { nativeConstructible: true },
+);
 export type RelatednessOut = z.infer<typeof relatednessOutSchema>;

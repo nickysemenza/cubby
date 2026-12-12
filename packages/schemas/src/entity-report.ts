@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { connectedPathNodeSchema } from "./connected-records";
 import { entityGraphRootSchema } from "./entity-graph";
 import { z } from "zod";
@@ -541,21 +542,24 @@ export const worseOperatorHealth = (
  * the diagnostics behind it. Clients open the Operator section by default whenever `health` is
  * not `ok`.
  */
-const operatorSummary = z
-  .object({
-    health: operatorHealth,
-    /** One line, worded by the server ("Stalled at quote proof · 2 attempts · 142ms"). */
-    summary: z.string(),
-    /** The Sentry event or search behind the latest failure. */
-    sentryUrl: z.httpUrl().nullable(),
-    /** Cloudflare Workers observability for the failing request. */
-    cloudflareUrl: z.httpUrl().nullable(),
-    /** Real wall time of the latest pipeline step, in milliseconds. */
-    durationMs: z.number().int().nonnegative().nullable(),
-    /** The Run the summary speaks for (RUN- code). */
-    runId: z.string().nullable(),
-  })
-  .meta({ id: "OperatorSummary" });
+const operatorSummary = withNativeMeta(
+  z
+    .object({
+      health: operatorHealth,
+      /** One line, worded by the server ("Stalled at quote proof · 2 attempts · 142ms"). */
+      summary: z.string(),
+      /** The Sentry event or search behind the latest failure. */
+      sentryUrl: z.httpUrl().nullable(),
+      /** Cloudflare Workers observability for the failing request. */
+      cloudflareUrl: z.httpUrl().nullable(),
+      /** Real wall time of the latest pipeline step, in milliseconds. */
+      durationMs: z.number().int().nonnegative().nullable(),
+      /** The Run the summary speaks for (RUN- code). */
+      runId: z.string().nullable(),
+    })
+    .meta({ id: "OperatorSummary" }),
+  { nativeCodable: true },
+);
 export type OperatorSummary = z.infer<typeof operatorSummary>;
 
 export const entityReportOut = z.object({

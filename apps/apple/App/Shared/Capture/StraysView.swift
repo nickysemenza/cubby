@@ -34,7 +34,7 @@ struct StraysView: View {
                                             StatusPill(text: "More than one unit", tone: .warning)
                                         }
                                         FieldValueStatus(
-                                            raw: (try? JSONValue(encoding: row)) ?? .null,
+                                            raw: .object(["fields": .object(["amount": row.fields.amount])]),
                                             field: EntityCatalog[.inventory].field("amount"))
                                     }
                                 }

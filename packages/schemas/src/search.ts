@@ -207,23 +207,26 @@ export type SearchDiagnostics = z.infer<typeof searchDiagnosticsSchema>;
  * beside it, plus `entityKindMap` in `search/search-utils.tsx` for the client
  * route/icon side.
  */
-export const searchHitSchema = z.object({
-  id: searchableEntityIdSchema,
-  entityKind: searchableEntitySchema,
-  title: z.string(),
-  subtitle: z.string().nullable(),
-  emoji: z.string().nullable().optional(),
-  typeHint: z.string().nullable(),
-  imageUrl: z.string().nullable(),
-  facts: z.array(z.string()).max(3).default([]),
-  fieldFacts: z.record(z.string(), z.json()).optional(),
-  scores: searchHitScoresSchema.optional(),
-  matchKind: searchMatchKindSchema,
-  matchField: searchMatchFieldSchema,
-  matchReason: z.string(),
-  matchTerms: z.array(z.string()),
-  matchSnippet: z.string().nullable().optional(),
-});
+export const searchHitSchema = withNativeMeta(
+  z.object({
+    id: searchableEntityIdSchema,
+    entityKind: searchableEntitySchema,
+    title: z.string(),
+    subtitle: z.string().nullable(),
+    emoji: z.string().nullable().optional(),
+    typeHint: z.string().nullable(),
+    imageUrl: z.string().nullable(),
+    facts: z.array(z.string()).max(3).default([]),
+    fieldFacts: z.record(z.string(), z.json()).optional(),
+    scores: searchHitScoresSchema.optional(),
+    matchKind: searchMatchKindSchema,
+    matchField: searchMatchFieldSchema,
+    matchReason: z.string(),
+    matchTerms: z.array(z.string()),
+    matchSnippet: z.string().nullable().optional(),
+  }),
+  { nativeConstructible: true },
+);
 export type SearchHit = z.infer<typeof searchHitSchema>;
 
 export const searchHitsOut = z.array(searchHitSchema);

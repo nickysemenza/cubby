@@ -16,7 +16,7 @@ struct AuditEntryFoldingTests {
         let before: JSONValue = .array([row("OLD", primary: true), row("KEEP", primary: false)])
         let after: JSONValue = .array(
             [row("KEEP", primary: true)] + (0..<30).map { row("CODE-\($0)", primary: false) })
-        var raw = try #require(try JSONValue(encoding: audit("a", minute: 0)).objectValue)
+        var raw = auditObject("a", minute: 0)
         raw["changes"] = ["externalIds": ["from": before, "to": after]]
         let entry = try JSONValue.object(raw).decoded(AuditLogEntryOut.self)
         let effects = entry.identifierEffects
@@ -53,7 +53,7 @@ struct AuditEntryFoldingTests {
     }
 
     @Test func entriesWithProvenanceDoNotFold() throws {
-        var rawA = try #require(try JSONValue(encoding: audit("a", minute: 0)).objectValue)
+        var rawA = auditObject("a", minute: 0)
         rawA["provenance"] = [
             "scope": ["kind": "record", "key": "PRD-4K7M"],
             "version": 1,
@@ -65,19 +65,30 @@ struct AuditEntryFoldingTests {
         #expect(groups.count == 2)
     }
 
+    private func auditObject(
+        _ key: String, minute: Int, action: String = "update", id: String = "PRD-4K7M",
+        user: String = "user-a", channel: String = "web", field: String = "name"
+    ) -> [String: JSONValue] {
+        let second = 12 * 3600 - minute * 60
+        let time = String(format: "2026-10-11T%02d:%02d:%02dZ", second / 3600, second / 60 % 60, second % 60)
+        return [
+            "entryKey": .string(key), "entityKind": "product", "entityId": .string(id),
+            "canonicalEntityId": .null, "entityName": "Synthetic oat milk", "displayImage": .null,
+            "action": .string(action), "changes": [field: ["from": "a", "to": "b"]],
+            "references": [:], "userId": .string(user), "channel": .string(channel),
+            "oauthClient": .null, "device": .null, "runId": .null, "createdAt": .string(time),
+            "user": .null,
+        ]
+    }
+
     private func audit(
         _ key: String, minute: Int, action: String = "update", id: String = "PRD-4K7M",
         user: String = "user-a", channel: String = "web", field: String = "name"
     ) throws -> AuditLogEntryOut {
-        let second = 12 * 3600 - minute * 60
-        let time = String(format: "2026-10-11T%02d:%02d:%02dZ", second / 3600, second / 60 % 60, second % 60)
-        let json = """
-            {"entryKey":"\(key)","entityKind":"product","entityId":"\(id)","canonicalEntityId":null,
-             "entityName":"Synthetic oat milk","displayImage":null,"action":"\(action)",
-             "changes":{"\(field)":{"from":"a","to":"b"}},"references":{},"userId":"\(user)","channel":"\(channel)",
-             "oauthClient":null,"device":null,"runId":null,"createdAt":"\(time)","user":null}
-            """
-        return try JSONDecoder.cubby().decode(AuditLogEntryOut.self, from: Data(json.utf8))
+        try JSONValue.object(
+            auditObject(
+                key, minute: minute, action: action, id: id, user: user, channel: channel, field: field)
+        ).decoded()
     }
 
     @Test func foldsABurstOfUpdatesBySameWriterAndCountsDistinctFields() throws {

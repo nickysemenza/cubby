@@ -162,6 +162,7 @@ struct WhyThisValueView: View {
 
     @Environment(AppModel.self) private var appModel
     @State private var resolved: FieldExplanationOutput?
+    @State private var resolvedRaw: JSONValue?
     @State private var authorityPending = false
     @State private var authorityNotice: String?
     @State private var authorityError: ErrorDiagnostic?
@@ -770,7 +771,7 @@ struct WhyThisValueView: View {
                     }
                 }
                 DisclosureGroup("Raw evidence and check identifiers") {
-                    RawRecordDisclosure(raw: (try? JSONValue(encoding: explanation)) ?? .null)
+                    RawRecordDisclosure(raw: resolvedRaw ?? .null)
                 }
                 .font(.caption)
             }
@@ -837,6 +838,7 @@ struct WhyThisValueView: View {
 
     private func reload() {
         resolved = nil
+        resolvedRaw = nil
         Task { await load() }
     }
 
@@ -844,10 +846,11 @@ struct WhyThisValueView: View {
         guard !notAssessed, resolved == nil else { return }
         loadError = nil
         do {
-            let result = try await appModel.client.fieldExplanation(
+            let result = try await appModel.client.fieldExplanationWithRaw(
                 subject: subject, field: field.key, surface: surface, scope: scope)
             try Task.checkCancellation()
-            resolved = result
+            resolved = result.explanation
+            resolvedRaw = result.raw
         } catch  where error.isCancellation {
         } catch {
             guard !Task.isCancelled else { return }

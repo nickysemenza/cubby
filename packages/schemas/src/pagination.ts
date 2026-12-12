@@ -420,25 +420,28 @@ export function buildPaginatedResponse<T>(
 }
 
 /** One page's metadata; a single component every list page shares. */
-export const paginatedMetaSchema = z
-  .object({
-    pageIndex: z.number().int().nonnegative(),
-    /** Zero for a summary-only grouped read: counts and groups, no rows. */
-    pageSize: z.number().int().nonnegative().max(MAX_PAGE_SIZE),
-    totalCount: z.number().int().nonnegative().optional(),
-    hasNextPage: z.boolean(),
-    unresolvedCount: z.number().int().nonnegative().optional(),
-    incompleteSums: z.array(z.string()).optional(),
-    sums: z.record(z.string(), z.number()).optional(),
-    totalLabels: z.record(z.string(), z.string()).optional(),
-    groups: z.array(listGroupSummarySchema).optional(),
-    margins: z.array(listGroupMarginSchema).optional(),
-    metrics: z.record(z.string(), listGroupMetricSchema).optional(),
-    memberships: z.array(listGroupMembershipSchema).optional(),
-    membershipCount: z.number().int().nonnegative().optional(),
-    batches: z.array(listBatchSchema).optional(),
-  })
-  .meta({ id: "ListPageMeta" });
+export const paginatedMetaSchema = withNativeMeta(
+  z
+    .object({
+      pageIndex: z.number().int().nonnegative(),
+      /** Zero for a summary-only grouped read: counts and groups, no rows. */
+      pageSize: z.number().int().nonnegative().max(MAX_PAGE_SIZE),
+      totalCount: z.number().int().nonnegative().optional(),
+      hasNextPage: z.boolean(),
+      unresolvedCount: z.number().int().nonnegative().optional(),
+      incompleteSums: z.array(z.string()).optional(),
+      sums: z.record(z.string(), z.number()).optional(),
+      totalLabels: z.record(z.string(), z.string()).optional(),
+      groups: z.array(listGroupSummarySchema).optional(),
+      margins: z.array(listGroupMarginSchema).optional(),
+      metrics: z.record(z.string(), listGroupMetricSchema).optional(),
+      memberships: z.array(listGroupMembershipSchema).optional(),
+      membershipCount: z.number().int().nonnegative().optional(),
+      batches: z.array(listBatchSchema).optional(),
+    })
+    .meta({ id: "ListPageMeta" }),
+  { nativeRecord: true, nativeCodable: true, nativeConstructible: true },
+);
 
 export function createPaginatedResponseSchema<Entry extends z.ZodTypeAny>(
   entrySchema: Entry,

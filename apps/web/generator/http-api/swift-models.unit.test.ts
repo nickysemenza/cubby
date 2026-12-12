@@ -147,8 +147,8 @@ describe("native model generation guards", () => {
       .artifacts.map((artifact) => artifact.source)
       .join("\n");
     expect(source).toContain("public var `value`: NativeField<MaybeText>");
-    expect(source).toContain("`value`: NativeField<MaybeText> = .absent");
     expect(source).toContain("container.decodeField(MaybeText.self");
+    expect(source).not.toContain("encode(to encoder:");
   });
 
   it("generates fixed tuple models that preserve the array wire shape", () => {
@@ -256,9 +256,13 @@ describe("native model generation guards", () => {
     );
     expect(source).not.toContain("NativeWireShapes.matches");
     expect(source).not.toContain("container.contains(");
-    // Single-case const fields inline to scalar types with default init literals.
+    // Output-only struct is Decodable-only with no encode(to:) or memberwise init.
+    expect(source).toContain(
+      "public struct ExampleSubmitOutput: Decodable, Hashable, Sendable",
+    );
+    expect(source).toContain("public var `ok`: Bool");
+    // Single-case const fields inline to scalar types with default init literals on inputs.
     expect(source).toContain('`kind`: String = "submit"');
-    expect(source).toContain("`ok`: Bool = true");
     expect(source).not.toContain(": OpenEnum");
   });
 

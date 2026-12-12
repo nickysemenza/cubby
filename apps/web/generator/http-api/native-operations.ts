@@ -24,22 +24,18 @@ export function renderNativeOperations(
   };
   const parameter = (operation: NativeOperation) =>
     operation.input === "body" ? `body: ${type(operation.body!)}` : "";
-  const argument = (operation: NativeOperation) => {
-    if (operation.input === "body") return ", body: body";
+  const argument = (operation: NativeOperation, bodyName: string) => {
+    if (operation.input === "body") return `, body: ${bodyName}`;
     if (operation.input === "null") return ", nullInput: true";
     return "";
   };
   const methods = contract.operations
-    .map(
-      (operation) =>
-        `    package func native_${swiftId(operation.id)}(${parameter(operation)}) async throws -> ${type(operation.output)} {\n        try await request(${JSON.stringify(operation.id)}${argument(operation)})\n    }`,
-    )
-    .join("\n\n");
-  const conveniences = contract.operations
-    .filter((operation) => operation.method !== undefined)
     .map((operation) => {
-      const input = operation.input === "body" ? operation.body : undefined;
-      return `${operation.doc ? `    /// ${operation.doc}\n` : ""}    public func ${operation.method}(${input ? `_ input: ${type(input)}` : ""}) async throws -> ${type(operation.output)} {\n        try await native_${swiftId(operation.id)}(${input ? "body: input" : ""})\n    }`;
+      if (operation.method !== undefined) {
+        const input = operation.input === "body" ? operation.body : undefined;
+        return `${operation.doc ? `    /// ${operation.doc}\n` : ""}    public func ${operation.method}(${input ? `_ input: ${type(input)}` : ""}) async throws -> ${type(operation.output)} {\n        try await request(${JSON.stringify(operation.id)}${argument(operation, "input")})\n    }`;
+      }
+      return `    package func native_${swiftId(operation.id)}(${parameter(operation)}) async throws -> ${type(operation.output)} {\n        try await request(${JSON.stringify(operation.id)}${argument(operation, "body")})\n    }`;
     })
     .join("\n\n");
   const catalog = contract.catalog ?? contract.operations;
@@ -54,7 +50,7 @@ export function renderNativeOperations(
     {
       relativePath:
         "apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",
-      source: `${generatedHeader}// swift-format-ignore-file\nimport CubbyAPI\n\nextension CubbyClient {\n${methods}\n\n${conveniences}\n}\n`,
+      source: `${generatedHeader}// swift-format-ignore-file\nimport CubbyAPI\n\nextension CubbyClient {\n${methods}\n}\n`,
     },
     {
       relativePath:

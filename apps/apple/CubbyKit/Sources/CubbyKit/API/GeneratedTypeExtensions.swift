@@ -46,14 +46,6 @@ extension EntityRef: Identifiable {
 }
 
 extension EntityGraphNode: Identifiable {
-    /// Fixtures and previews build nodes from a reference; the wire carries the parts.
-    public init(reference: EntityRef, label: String, metadata: [String: String] = [:], imageURL: URL? = nil) {
-        self.init(
-            entityKind: reference.entityKind, entityId: reference.entityId, label: label,
-            metadata: metadata,
-            image: imageURL.map { .init(url: $0.absoluteString) })
-    }
-
     public var reference: EntityRef { EntityRef(entityKind: entityKind, entityId: entityId) }
     public var id: String { reference.stableKey }
     public var imageURL: URL? { image.flatMap { URL(string: $0.url) } }
@@ -123,9 +115,7 @@ extension UpcLookupOutputValue {
 extension NutritionMeal {
     public var displayName: String {
         if let name, !name.isEmpty { return name }
-        if let raw = try? JSONValue(encoding: self),
-            let mealType = FieldEnvelope.of(raw, key: "mealType")?.effectiveValue?.stringValue
-        {
+        if let mealType = FieldEnvelope(fields.mealType)?.effectiveValue?.stringValue {
             return mealType.capitalized
         }
         return "Meal"
@@ -281,7 +271,12 @@ extension FinanceCategoryApplyInput {
 }
 
 extension FinanceCategoryApplyOut {
-    func reviewedValue(_ key: String) throws -> String? {
-        try JSONValue(encoding: self).objectValue?[key]?.stringValue
+    func reviewedValue(_ key: String) -> String? {
+        switch key {
+        case "spendingCategoryId": spendingCategoryId
+        case "defaultSpendingCategoryId": defaultSpendingCategoryId
+        case "spendingProfile": spendingProfile?.rawValue
+        default: nil
+        }
     }
 }

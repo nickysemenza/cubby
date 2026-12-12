@@ -33,31 +33,52 @@ final class StubScanService: ScanService, Sendable {
     }
 
     func resolveStrays(to target: LocationCode, moves: [StrayMove]) async throws -> ResolveScanStraysOut {
-        ResolveScanStraysOut(moved: moves.count, skipped: [], sideEffects: .init())
+        Self.resolved(moved: moves.count)
+    }
+
+    static func resolved(moved: Int) -> ResolveScanStraysOut {
+        try! JSONValue.object([
+            "moved": .number(Double(moved)),
+            "skipped": [],
+            "sideEffects": [:],
+        ]).decoded()
+    }
+
+    static func stray(
+        _ entry: String, locationID: String = "LOC-9999", locationName: String = "Elsewhere",
+        ambiguous: Bool = false
+    ) -> JSONValue {
+        .object([
+            "entryId": .string(entry),
+            "location": ["id": .string(locationID), "name": .string(locationName)],
+            "ambiguousQuantity": .bool(ambiguous),
+            "fields": scanAmountFieldsJSON(),
+        ])
     }
 
     static func result(
         _ outcome: ScanAtLocationOutOutcome, id: String = "PRD-2345", name: String = "Sample",
-        strays: [ScanStrayOut] = []
+        strays: [JSONValue] = []
     ) -> ScanAtLocationOut {
-        ScanAtLocationOut(
-            outcome: outcome,
-            sideEffects: .init(),
-            product: .init(
-                id: ProductCode(id), name: name, created: false,
-                fields: try! JSONValue.object([
+        try! JSONValue.object([
+            "outcome": .string(outcome.rawValue),
+            "sideEffects": [:],
+            "product": [
+                "id": .string(id),
+                "name": .string(name),
+                "created": false,
+                "fields": [
                     "brandName": FieldEnvelopeFixture.envelope(
                         result: FieldEnvelopeFixture.live(FieldEnvelopeFixture.emptyDecision("unset")))
-                ]).decoded()),
-            strays: strays
-        )
+                ],
+            ],
+            "strays": .array(strays),
+        ]).decoded()
     }
 }
 
-private func stray(_ entry: String, ambiguous: Bool = false) -> ScanStrayOut {
-    ScanStrayOut(
-        entryId: InventoryEntryCode(entry), location: .init(id: LocationCode("LOC-9999"), name: "Elsewhere"),
-        ambiguousQuantity: ambiguous, fields: scanAmountFields())
+private func stray(_ entry: String, ambiguous: Bool = false) -> JSONValue {
+    StubScanService.stray(entry, ambiguous: ambiguous)
 }
 
 @Suite("ScanSession", .timeLimit(.minutes(1)))
@@ -224,8 +245,8 @@ struct ScanSessionTests {
 }
 
 /// Canonical stock response fixture; scan quantity ambiguity remains separate observation evidence.
-func scanAmountFields<T: Decodable>() -> T {
-    try! JSONValue.object([
+func scanAmountFieldsJSON() -> JSONValue {
+    .object([
         "amount": FieldEnvelopeFixture.envelope(
             assignment: FieldEnvelopeFixture.value(["value": 1, "unit": "each"]),
             controls: FieldEnvelopeFixture.editable(),
@@ -233,5 +254,5 @@ func scanAmountFields<T: Decodable>() -> T {
                 FieldEnvelopeFixture.decision(
                     ["value": 1, "unit": "each"], provenance: FieldEnvelopeFixture.own))
         )
-    ]).decoded()
+    ])
 }

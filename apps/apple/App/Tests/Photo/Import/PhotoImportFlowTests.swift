@@ -64,23 +64,26 @@ struct PhotoImportFlowTests {
                 == .waitingForPhotos)
     }
 
+    private func runImage(
+        _ id: String, url: String, describe: ImageProcessingJobState, localAnalysisReady: Bool
+    ) -> PhotoRunImage {
+        try! JSONValue.object([
+            "id": .string(id), "position": .null, "capturedAt": .null, "capturedAtOffsetMinutes": .null,
+            "targetState": "pending", "skipReason": .null, "originalUrl": .string(url),
+            "cutoutUrl": .null, "cutout": .null, "describe": .string(describe.rawValue),
+            "describeStartedAt": .null, "describeCompletedAt": .null,
+            "describeAttemptMs": .null, "describeWaitingMs": .null,
+            "localAnalysisReady": .bool(localAnalysisReady), "cutoutReason": .null,
+            "describeReason": .null, "description": .null, "recognizedText": .null,
+            "deviceWorkState": .null, "deviceWorkError": .null, "deviceWorkAttempts": 0,
+        ]).decoded()
+    }
+
     @Test func groupingReadinessWaitsForDescriptionsToSettleBeforeOfferingToStart() {
-        let pending = PhotoRunImage(
-            id: ImageCode("IMG-2345"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
-            targetState: .pending, skipReason: nil, originalUrl: "synthetic://shirt",
-            cutoutUrl: nil, cutout: nil, describe: .pending,
-            describeStartedAt: nil, describeCompletedAt: nil,
-            describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: false, cutoutReason: nil,
-            describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,
-            deviceWorkError: nil, deviceWorkAttempts: 0)
-        let working = PhotoRunImage(
-            id: ImageCode("IMG-2346"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
-            targetState: .pending, skipReason: nil, originalUrl: "synthetic://label",
-            cutoutUrl: nil, cutout: nil, describe: .leased,
-            describeStartedAt: nil, describeCompletedAt: nil,
-            describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: false, cutoutReason: nil,
-            describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,
-            deviceWorkError: nil, deviceWorkAttempts: 0)
+        let pending = runImage(
+            "IMG-2345", url: "synthetic://shirt", describe: .pending, localAnalysisReady: false)
+        let working = runImage(
+            "IMG-2346", url: "synthetic://label", describe: .leased, localAnalysisReady: false)
 
         #expect(
             PhotoGroupingReadiness(
@@ -91,14 +94,8 @@ struct PhotoImportFlowTests {
     }
 
     @Test func groupingReadinessKeepsQueuedDescriptionsProcessing() {
-        let queued = PhotoRunImage(
-            id: ImageCode("IMG-2345"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
-            targetState: .pending, skipReason: nil, originalUrl: "synthetic://shirt",
-            cutoutUrl: nil, cutout: nil, describe: .pending,
-            describeStartedAt: nil, describeCompletedAt: nil,
-            describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: true, cutoutReason: nil,
-            describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,
-            deviceWorkError: nil, deviceWorkAttempts: 0)
+        let queued = runImage(
+            "IMG-2345", url: "synthetic://shirt", describe: .pending, localAnalysisReady: true)
 
         #expect(
             PhotoGroupingReadiness(
@@ -106,22 +103,10 @@ struct PhotoImportFlowTests {
     }
 
     @Test func groupingReadinessOffersStartOnceSettledAndRunning() {
-        let ready = PhotoRunImage(
-            id: ImageCode("IMG-2345"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
-            targetState: .pending, skipReason: nil, originalUrl: "synthetic://shirt",
-            cutoutUrl: nil, cutout: nil, describe: .ready,
-            describeStartedAt: nil, describeCompletedAt: nil,
-            describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: true, cutoutReason: nil,
-            describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,
-            deviceWorkError: nil, deviceWorkAttempts: 0)
-        let skipped = PhotoRunImage(
-            id: ImageCode("IMG-2346"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
-            targetState: .pending, skipReason: nil, originalUrl: "synthetic://label",
-            cutoutUrl: nil, cutout: nil, describe: .skipped,
-            describeStartedAt: nil, describeCompletedAt: nil,
-            describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: true, cutoutReason: nil,
-            describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,
-            deviceWorkError: nil, deviceWorkAttempts: 0)
+        let ready = runImage(
+            "IMG-2345", url: "synthetic://shirt", describe: .ready, localAnalysisReady: true)
+        let skipped = runImage(
+            "IMG-2346", url: "synthetic://label", describe: .skipped, localAnalysisReady: true)
 
         var excluded = skipped
         excluded.targetState = .skipped
@@ -136,14 +121,8 @@ struct PhotoImportFlowTests {
     }
 
     @Test func groupingReadinessSendsToWebWhenRunNeedsReviewAndPhotosExist() {
-        let ready = PhotoRunImage(
-            id: ImageCode("IMG-2345"), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
-            targetState: .pending, skipReason: nil, originalUrl: "synthetic://shirt",
-            cutoutUrl: nil, cutout: nil, describe: .ready,
-            describeStartedAt: nil, describeCompletedAt: nil,
-            describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: true, cutoutReason: nil,
-            describeReason: nil, description: nil, recognizedText: nil, deviceWorkState: nil,
-            deviceWorkError: nil, deviceWorkAttempts: 0)
+        let ready = runImage(
+            "IMG-2345", url: "synthetic://shirt", describe: .ready, localAnalysisReady: true)
 
         #expect(
             PhotoGroupingReadiness(

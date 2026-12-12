@@ -35,10 +35,11 @@ struct CodeLookupTests {
         EntityRow(id: id, title: title, subtitle: nil, imageURL: nil, raw: .object(["id": .string(id)]))
     }
 
-    private static let bulbs = UpcLookupOutputValue(
-        upc: "00012345678905", name: "LED bulbs", manufacturer: nil, brand: nil, category: nil,
-        description: nil,
-        priceDollars: nil, imageUrl: nil, source: .upcitemdb, cached: false)
+    private static let bulbs: UpcLookupOutputValue = try! JSONValue.object([
+        "upc": "00012345678905", "name": "LED bulbs", "manufacturer": .null, "brand": .null,
+        "category": .null, "description": .null, "priceDollars": .null, "imageUrl": .null,
+        "source": "upcitemdb", "cached": false,
+    ]).decoded()
 
     @Test func labelsOfAnyKindResolveOfflineToALink() async throws {
         let service = StubLookupService()
