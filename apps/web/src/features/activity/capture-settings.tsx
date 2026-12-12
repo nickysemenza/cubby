@@ -98,7 +98,7 @@ export function CaptureSettings() {
       headingAs="h2"
       title="Desktop order capture"
       count={live.length}
-      caption="The private Cubby Capture extension reads order facts from order pages you open on approved retailers. It never reads cookies, passwords or other pages."
+      caption="Pair Chrome with your Amazon account. In-store receipts on Amazon go to your Whole Foods Market account only when exactly one matches."
     >
       {settings.isError ? (
         <InlineLoadFailure

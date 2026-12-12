@@ -1,3 +1,4 @@
+import { orderHistory } from "./grocery.ts";
 import { orderNumber, RETAILERS, type Retailer } from "./retailers.ts";
 import {
   parseConnectionCode,
@@ -85,6 +86,22 @@ function outcome(record: CaptureRecord) {
   return OUTCOME_LABELS[record.outcome];
 }
 
+function captureMessage(id: string, latest: CaptureRecord | null | undefined) {
+  if (latest?.detail === "incomplete_receipt")
+    return "Couldn’t verify every item against the receipt total. Nothing sent.";
+  return !id
+    ? "Open an Amazon order details page to capture it automatically."
+    : !latest
+      ? "Ready to capture this order."
+      : latest.detail === "unsupported_payment"
+        ? "Gift card or points payment needs review. Nothing sent."
+        : latest.outcome === "failed"
+          ? outcome(latest) + ". Check the order details and try again."
+          : latest.outcome === "refused"
+            ? "Cubby refused this capture. Check the account in Cubby."
+            : outcome(latest) + " · Purchase status isn’t verified here.";
+}
+
 let revision = 0;
 async function render() {
   const version = ++revision;
@@ -120,28 +137,39 @@ async function render() {
     ...(status?.active ? rows.map((row) => row.item) : []),
   );
   byId("current").hidden = !active;
-  const id = orderNumber(tabs[0]?.url ?? "");
+  const url = tabs[0]?.url;
+  const page = url ? URL.parse(url) : null;
+  const groceryPage = page?.pathname.startsWith("/fopo/");
+  const historyPage =
+    page?.origin === "https://www.amazon.com" &&
+    /^\/gp\/css\/order-history\/?$/u.test(page.pathname);
+  const id = orderNumber(url ?? "");
+  const grocery = byId<HTMLButtonElement>("grocery");
+  const allowed = Boolean(state.approvals.amazon?.wholeFoods);
+  grocery.hidden = !active || (!groceryPage && !historyPage && !allowed);
+  grocery.textContent = allowed
+    ? "Turn off Whole Foods"
+    : "Allow Whole Foods receipts";
+  grocery.classList.toggle("secondary", allowed);
+  byId("orders").replaceChildren();
   const latest = id ? captures.find((record) => record.orderId === id) : null;
   byId("order").replaceChildren(
     ...(connection && id ? [orderLink(connection.origin, id)] : []),
   );
   const result = byId("result");
-  result.textContent = !id
-    ? "Open an Amazon order details page to capture it automatically."
-    : !latest
-      ? "Ready to capture this order."
-      : latest.detail === "unsupported_payment"
-        ? "Gift card or points payment needs review. Nothing sent."
-        : latest.outcome === "failed"
-          ? outcome(latest) + ". Check the order details and try again."
-          : latest.outcome === "refused"
-            ? "Cubby refused this capture. Check the account in Cubby."
-            : outcome(latest) + " · Purchase status isn’t verified here.";
+  result.textContent = captureMessage(id, latest);
   result.classList.toggle(
     "problem",
     latest?.outcome === "failed" || latest?.outcome === "refused",
   );
-  capture.hidden = !active || !id;
+  if (groceryPage && !allowed)
+    result.textContent =
+      "Whole Foods capture is off. Allow it to send complete receipts to your matching Cubby account.";
+  capture.hidden = !active || !id || Boolean(groceryPage && !allowed);
+  if (active && historyPage && tabs[0]?.id) {
+    result.textContent = "Reading order summaries…";
+    void showOrders(tabs[0].id, version, allowed);
+  }
   capture.dataset["order"] = id;
   byId("history").hidden = !connection;
   captureList.replaceChildren(
@@ -173,6 +201,49 @@ async function render() {
     }),
   );
   capturesEmpty.hidden = captures.length > 0;
+}
+
+async function showOrders(tabId: number, version: number, allowed: boolean) {
+  const [scan] = await chrome.scripting
+    .executeScript({ target: { tabId }, func: orderHistory, args: [] })
+    .catch(() => []);
+  if (version !== revision) return;
+  const orders = scan?.result ?? [];
+  byId("result").textContent = orders.length
+    ? `${orders.length} orders on this page. Open a receipt to capture it.`
+    : "No supported order cards found.";
+  const list = document.createElement("ol");
+  for (const order of orders) {
+    const row = document.createElement("li");
+    const info = document.createElement("div");
+    const link = document.createElement("a");
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.href = order.url;
+    link.textContent = order.kind + " · " + order.id + " ↗";
+    const note = document.createElement("time");
+    const status =
+      order.kind === "Fresh"
+        ? "Preview only"
+        : order.kind === "Whole Foods" && !allowed
+          ? "Capture off"
+          : order.products.length + " product links";
+    note.textContent = [order.date, status].filter(Boolean).join(" · ");
+    info.append(link, note);
+    row.append(info, order.total ?? "");
+    list.append(row);
+  }
+  byId("orders").replaceChildren(list);
+}
+
+byId("grocery").addEventListener("click", () => void toggleGrocery());
+async function toggleGrocery() {
+  const { approvals } = await readState();
+  if (!approvals.amazon) return;
+  await writeApprovals({
+    ...approvals,
+    amazon: { ...approvals.amazon, wholeFoods: !approvals.amazon.wholeFoods },
+  });
 }
 
 capture.addEventListener("click", () => void captureCurrent());

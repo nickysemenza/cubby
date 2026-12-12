@@ -10,6 +10,7 @@
 type ExtractedLine = {
   title: string;
   quantity: number;
+  unit?: "lb";
   amount: number | null;
   productUrl?: string;
   imageUrl?: string;
@@ -80,6 +81,10 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
     // Keep only a first-party product image path. Signed query values,
     // credentials and fragments never enter the capture or its fingerprint.
     const photo = URL.canParse(image) ? new URL(image) : null;
+    const path = photo?.pathname.replace(
+      /^\/images\/W\/[^/]+\/images\/I\//u,
+      "/images/I/",
+    );
     return photo &&
       !photo.username &&
       !photo.password &&
@@ -87,8 +92,8 @@ export function extractAmazonOrder(extractorVersion: string): ExtractionResult {
         "https://m.media-amazon.com",
         "https://images-na.ssl-images-amazon.com",
       ].includes(photo.origin) &&
-      photo.pathname.startsWith("/images/I/")
-      ? photo.origin + photo.pathname
+      path?.startsWith("/images/I/")
+      ? photo.origin + path
       : null;
   };
   const orderPage = (page: URL) => {

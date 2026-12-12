@@ -12,8 +12,9 @@ in your usual Chrome profile. Only the automated tests need an isolated profile.
   `scripting`; there are no content scripts and no broad host access.
 - With a retailer on, the background worker reads a tab only when it finishes
   loading an order details page of that retailer or when you click **Capture now**
-  on that page (`src/retailers.ts`). Search,
-  product, list and every other page is ignored, and without the host grant
+  on that page (`src/retailers.ts`). Opening the popup on Your Orders previews
+  visible order cards locally. It never follows a link automatically. Search
+  and product pages are ignored. Without the host grant
   Chrome does not tell the extension a tab's URL at all.
 - On such a page it runs `src/extract-amazon.ts` and sends only the
   allowlisted fields of `retailerIntakeOrder`
@@ -25,6 +26,13 @@ in your usual Chrome profile. Only the automated tests need an isolated profile.
   crawl: only pages the member opens are read.
 - An unchanged revisit is not re-sent (SHA-256 of the facts, kept locally);
   Cubby also treats a repeated order as a replay.
+
+## Grocery receipts
+
+The Whole Foods reader includes collapsed rows in the existing page. It keeps
+printed line totals after promotions, weights in pounds and product links. It
+requires items plus printed tax to match the receipt total in cents. Fresh
+order cards are preview-only. No list is submitted as purchase evidence.
 
 ## Checking a capture
 
@@ -41,8 +49,10 @@ one-time connection code (`cubbycap1.<base64url origin>.<token>`). The
 extension sends it as `Authorization: CubbyCapture <token>`. The key can only
 call `POST /api/capture/retailer` and read or revoke itself
 (`GET|DELETE /api/capture/grant`). Cubby stores only its SHA-256, re-checks the
-member and the account on every capture, and files captures under that
-account. The client never chooses a Purchase, Project or Product. Revoking the
+member and the account on every capture. Amazon hosts in-store Whole Foods
+receipts too. Enable them separately in the popup. The server routes those
+receipts only to a unique live Whole Foods Market account of that member.
+Missing or competing accounts block the capture. The client never chooses a Purchase, Project or Product. Revoking the
 key in Cubby, turning the retailer off, or using **Disconnect and revoke key**
 stops capture.
 

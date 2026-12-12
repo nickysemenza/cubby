@@ -224,6 +224,30 @@ export async function lookupGrant(
   };
 }
 
+// Amazon hosts both its own receipts and in-store grocery receipts. The
+// server maps supported paths to merchants. No client-selected account IDs.
+export async function receiptBinding(
+  db: Database,
+  source: CaptureBinding,
+  pageUrl: string,
+) {
+  if (!new URL(pageUrl).pathname.startsWith("/fopo/")) return source;
+  const matches = (await memberAccounts(db, source)).filter((row) => {
+    const url = row.website ? URL.parse(row.website) : null;
+    return (
+      url &&
+      ["wholefoodsmarket.com", "www.wholefoodsmarket.com"].includes(
+        url.hostname,
+      ) &&
+      url.pathname === "/" &&
+      row.vendorId !== source.vendorId
+    );
+  });
+  return matches.length === 1
+    ? toBinding(source, source.retailer, matches[0]!)
+    : null;
+}
+
 /** Serialize simultaneous captures of one retailer order. Revalidate the grant
  * under a row lock, so a completed revocation also fences in-flight requests. */
 export async function lockCapture(

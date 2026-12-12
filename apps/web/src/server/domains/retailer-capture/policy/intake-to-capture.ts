@@ -44,7 +44,9 @@ export function captureInputFromIntake(
         printedGrandTotal: order.grandTotal,
         lines: [
           ...order.lines.map((line) => ({
-            title: line.title,
+            title: line.unit
+              ? `${line.title} (${line.quantity} ${line.unit})`
+              : line.title,
             amount: line.amount,
             lineKind: "principal" as const,
             quantity: line.quantity,

@@ -1,3 +1,4 @@
+import { wholeFoodsReceipt } from "./grocery.ts";
 import { extractAmazonOrder, type ExtractionResult } from "./extract-amazon.ts";
 import {
   orderNumber,
@@ -22,8 +23,16 @@ const TERMINAL_REFUSALS = new Set([
   "binding_invalid",
 ]);
 
-async function retailerEnabled(retailer: Retailer): Promise<boolean> {
+async function retailerEnabled(
+  retailer: Retailer,
+  url: string,
+): Promise<boolean> {
   const { approvals } = await readState();
+  if (
+    new URL(url).pathname.startsWith("/fopo/") &&
+    !approvals.amazon?.wholeFoods
+  )
+    return false;
   if (!approvals[retailer.key]) return false;
   // The member can also withdraw site access from Chrome's own menus.
   return chrome.permissions.contains({ origins: [...retailer.originPatterns] });
@@ -48,7 +57,7 @@ async function badge(tabId: number, text: string, color: string) {
 async function captureTab(tabId: number, url: string) {
   const retailer = retailerForOrderPage(url);
   if (!retailer) return;
-  if (!(await retailerEnabled(retailer))) return;
+  if (!(await retailerEnabled(retailer, url))) return;
   const { connection, captures } = await readState();
   if (!connection || connection.refusedAt) return;
 
@@ -65,7 +74,7 @@ async function captureTab(tabId: number, url: string) {
     return (
       latest.connection?.token === connection.token &&
       !latest.connection.refusedAt &&
-      (await retailerEnabled(retailer))
+      (await retailerEnabled(retailer, url))
     );
   };
   if (!(await stillApproved())) return;
@@ -94,7 +103,9 @@ async function captureTab(tabId: number, url: string) {
   }
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId },
-    func: extractAmazonOrder,
+    func: new URL(url).pathname.startsWith("/fopo/")
+      ? wholeFoodsReceipt
+      : extractAmazonOrder,
     args: [EXTRACTOR_VERSION],
   });
   if (!(await stillApproved())) return;
@@ -224,7 +235,7 @@ function captureOnce(tabId: number, url: string) {
       if (
         !connection ||
         connection.refusedAt ||
-        !(await retailerEnabled(retailerByKey("amazon")))
+        !(await retailerEnabled(retailerByKey("amazon"), url))
       )
         return;
       await appendCapture({

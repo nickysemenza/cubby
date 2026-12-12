@@ -412,3 +412,67 @@ test("manual capture works on an already open order and holds gift card payments
     await harness.cleanup();
   }
 });
+
+test("order history previews locally and grocery capture reads hidden weights once approved", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    await options.locator("#retailers button").click();
+    const id = "111-0000000-0000002";
+    const path = "/fopo/order-details?orderID=" + id;
+    const history = "https://www.amazon.com/gp/css/order-history";
+    const receipt = "https://www.amazon.com" + path;
+    await harness.context.route(history, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<div class="order-card"><div class="order-header"><span class="aok-break-word">January 15, 2026</span><span class="aok-break-word">$6.50</span>${id}<a href="${path}&ref=discard">Details</a></div><a href="/dp/B000000001"><img/></a></div><a href="/dp/B000000003">Recommendation</a>`,
+      }),
+    );
+    await harness.context.route(receipt, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<div id="f3_food_ItemList"><div class="a-row a-spacing-base"><a href="/dp/B000000001">Fixture beans</a><span>$4.00</span><span>Qty: 1</span><span>$1.00 promotions applied</span></div><div hidden><div class="a-row a-spacing-base"><a href="/dp/B000000002">Fixture produce</a><img src="https://m.media-amazon.com/images/W/test/images/I/item.jpg?private"><span>$2.50</span><span>Qty: 0.5 lb</span><span>$5.00/lb</span></div></div></div><div id="f3_food_WfmInStoreOrderSummary">Order #: ${id} Purchased Thursday, January 15, 2026 Total Savings -$1.00 Grand Total $6.50 Payment Methods Private</div>`,
+      }),
+    );
+    const list = await visit(harness, history);
+    await list.bringToFront();
+    await options.reload();
+    await expect(options.locator("#orders a")).toHaveAttribute("href", receipt);
+    await expect(options.locator("#orders")).toContainText("Whole Foods");
+    const page = await visit(harness, receipt);
+    await page.bringToFront();
+    await options.reload();
+    await expect(options.locator("#grocery")).toBeVisible();
+    expect(harness.mock.requests).toHaveLength(0);
+    await options
+      .locator("#grocery")
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(options.locator("#capture")).toBeVisible();
+    await page.reload();
+    await expect.poll(() => harness.mock.requests.length).toBe(1);
+    expect(harness.mock.requests[0]).toMatchObject({
+      grandTotal: 6.5,
+      lines: [
+        { amount: 4 },
+        {
+          amount: 2.5,
+          unit: "lb",
+          quantity: 0.5,
+          imageUrl: "https://m.media-amazon.com/images/I/item.jpg",
+        },
+      ],
+      charges: [],
+    });
+    await page
+      .locator("[hidden]")
+      .first()
+      .evaluate((e) => e.remove());
+    await options
+      .locator("#capture")
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(options.locator("#result")).toContainText("Nothing sent");
+    expect(harness.mock.requests).toHaveLength(1);
+  } finally {
+    await harness.cleanup();
+  }
+});

@@ -21,6 +21,7 @@ import {
   lookupGrant,
   orderAccountConflict,
   readCaptureSettings,
+  receiptBinding,
   recordGrantCapture,
   resolveMemberBinding,
   revokeGrantByToken,
@@ -55,21 +56,37 @@ export function captureForDatabase(db: Database) {
     browserMember: memberFrom,
     resolveMemberBinding: (member, retailer, shortcode) =>
       resolveMemberBinding(db, member, retailer, { shortcode }),
-    orderAccountConflict: (binding, order) =>
-      orderAccountConflict(
-        db,
-        binding,
-        sourceOrderKey({ vendorId: binding.vendorId, orderId: order.orderId }),
-        order.orderId,
-      ),
-    previewAndIngest: (binding, actor, order, grantId) =>
+    orderAccountConflict: async (source, order) => {
+      const binding = await receiptBinding(db, source, order.pageUrl);
+      return (
+        !binding ||
+        orderAccountConflict(
+          db,
+          binding,
+          sourceOrderKey({
+            vendorId: binding.vendorId,
+            orderId: order.orderId,
+          }),
+          order.orderId,
+        )
+      );
+    },
+    previewAndIngest: (source, actor, order, grantId) =>
       withTransactionDatabase(db, async (tx) => {
+        const binding = await receiptBinding(tx, source, order.pageUrl);
+        if (!binding) return "account_conflict" as const;
         const key = sourceOrderKey({
           vendorId: binding.vendorId,
           orderId: order.orderId,
         });
-        const denied = await lockCapture(tx, binding, key, grantId);
+        const denied = await lockCapture(tx, source, key, grantId);
         if (denied) return denied;
+        const current = await receiptBinding(tx, source, order.pageUrl);
+        if (
+          current?.vendorAccountId !== binding.vendorAccountId ||
+          current.vendorId !== binding.vendorId
+        )
+          return "account_conflict" as const;
         if (await orderAccountConflict(tx, binding, key, order.orderId))
           return "account_conflict" as const;
 

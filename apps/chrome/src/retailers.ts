@@ -21,6 +21,7 @@ export const RETAILERS: readonly Retailer[] = [
     hosts: ["www.amazon.com"],
     originPatterns: ["https://www.amazon.com/*"],
     orderPathPatterns: [
+      /^\/fopo\/order-details\/?$/u,
       /^\/gp\/your-account\/order-details\/?$/u,
       /^\/your-orders\/order-details\/?$/u,
       /^\/gp\/css\/summary\/edit\.html$/u,

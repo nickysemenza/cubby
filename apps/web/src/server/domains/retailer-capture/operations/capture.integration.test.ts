@@ -54,7 +54,7 @@ describe("Member-bound capture", () => {
       await captureTokenHash(token),
     );
     const endpoint = captureForDatabase(db);
-    const submit = () =>
+    const submit = (overrides: Record<string, unknown> = {}) =>
       endpoint.retailer.POST({
         params: {},
         request: new Request(
@@ -78,6 +78,7 @@ describe("Member-bound capture", () => {
                 currency: "USD",
                 grandTotal: 10,
                 lines: [{ title: "Synthetic Widget", quantity: 1, amount: 10 }],
+                ...overrides,
                 extractorVersion: "amazon-1",
               },
             }),
@@ -89,12 +90,60 @@ describe("Member-bound capture", () => {
     expect(
       (await readCaptureSettings(db, member)).grants[0]?.captureCount,
     ).toBe(1);
+    const grocery = {
+      orderId: "111-0000000-0000002",
+      pageUrl:
+        "https://www.amazon.com/fopo/order-details?orderID=111-0000000-0000002",
+      lines: [
+        { title: "Synthetic produce", quantity: 0.5, unit: "lb", amount: 10 },
+      ],
+    };
+    expect((await submit(grocery)).status).toBe(409);
+    const store = await insert(db, "vendor", {
+      name: "Fixture grocery",
+      website: "https://www.wholefoodsmarket.com/",
+    });
+    await insert(db, "vendorAccount", {
+      ledgerPartyId: other.id,
+      vendorId: store.id,
+    });
+    expect((await submit(grocery)).status).toBe(409);
+    await insert(db, "vendorAccount", {
+      ledgerPartyId: party.id,
+      vendorId: store.id,
+    });
+    expect(await (await submit(grocery)).json()).toMatchObject({
+      status: "ingested",
+    });
+    expect(await (await submit(grocery)).json()).toMatchObject({
+      status: "replayed",
+    });
+    const rows = await repositoryQueries(db)
+      .select()
+      .from(sourceOrderObservation);
+    expect(
+      rows.find((row) => row.vendorId === store.id)?.extraction.candidate
+        ?.lines[0],
+    ).toMatchObject({
+      quantity: 0.5,
+      amount: 10,
+      title: "Synthetic produce (0.5 lb)",
+    });
+    const second = await insert(db, "vendor", {
+      name: "Second grocery fixture",
+      website: "https://wholefoodsmarket.com/",
+    });
+    await insert(db, "vendorAccount", {
+      ledgerPartyId: party.id,
+      vendorId: second.id,
+    });
+    expect((await submit(grocery)).status).toBe(409);
     expect(await revokeMemberGrant(db, actor.userId, grant.id)).toBe(true);
     expect((await submit()).status).toBe(401);
     expect(
       await repositoryQueries(db)
         .select({ id: sourceOrderObservation.id })
         .from(sourceOrderObservation),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   });
 });

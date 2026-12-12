@@ -21,7 +21,9 @@ export type CaptureRecord = {
 
 export type ExtensionState = {
   connection: Connection | null;
-  approvals: Partial<Record<RetailerKey, { approvedAt: string }>>;
+  approvals: Partial<
+    Record<RetailerKey, { approvedAt: string; wholeFoods?: boolean }>
+  >;
   captures: CaptureRecord[];
 };
 
