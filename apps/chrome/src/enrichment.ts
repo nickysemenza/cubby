@@ -21,7 +21,7 @@ export function needsLinks(
   gap: OrderGap | undefined,
   access: EvidenceAccess | undefined,
 ) {
-  if (!gap || gap.review) return false;
+  if (!gap) return false;
   return (["shipment", "return"] as const).some(
     (kind) =>
       access?.[kind] &&
@@ -50,10 +50,9 @@ export function planEvidence(
     const id = order.orderId;
     const gap = gaps.find((g) => g.orderId === id);
     if (!gap || (order.kind === "Whole Foods" && !access?.wholeFoods)) continue;
-    if (gap.review) {
-      statuses[id] = "Review";
-      continue;
-    }
+    // Ownership holds never reach this planner. A tender under review does
+    // not prevent a verified product or package from supplying other facts.
+    if (gap.review) statuses[id] = "Review";
     const localProducts = new Set(order.products);
     for (const record of state.captures) {
       if (
@@ -80,7 +79,7 @@ export function planEvidence(
       };
       if (!job.ids.includes(id)) job.ids.push(id);
       jobs.set(url, job);
-      statuses[id] = "Pending";
+      if (!gap.review) statuses[id] = "Pending";
     };
     for (const link of order.links) {
       const page = evidencePage(link);
@@ -130,7 +129,7 @@ export function summarizeChecks(states: Record<string, string>) {
       complete + " complete",
       enriching && enriching + " enriching",
       waiting && waiting + " pending",
-      review && review + " need review",
+      review && review + (review === 1 ? " needs review" : " need review"),
     ]
       .filter(Boolean)
       .join(" · "),
