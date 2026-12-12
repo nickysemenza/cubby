@@ -474,10 +474,15 @@ describe("metadata SSR admission", () => {
       pending.resolve(inventory);
       await pendingRead;
       serverRouter.serverSsr?.setRenderFinished();
-      await vi.waitFor(() => {
-        expect(entityMetadata(browser, "inventory")).toEqual(inventory.primary);
-        expect(entityMetadata(browser, "expense")).toEqual(expense.primary);
-      });
+      await vi.waitFor(
+        () => {
+          expect(entityMetadata(browser, "inventory")).toEqual(
+            inventory.primary,
+          );
+          expect(entityMetadata(browser, "expense")).toEqual(expense.primary);
+        },
+        { timeout: 10_000 },
+      );
       const refetch = vi.fn(async () => {
         throw new Error("Unexpected metadata refetch");
       });

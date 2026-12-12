@@ -206,15 +206,12 @@ export function compactListPresentation<E extends string = Entity>(
     if (entry.target !== null) item.target = entry.target;
     if (entry.cardinality !== "one") item.cardinality = entry.cardinality;
 
-    if (
-      entry.sort.supported !== false ||
-      entry.sort.reason !== UNAVAILABLE_SORT_REASON
-    ) {
+    if (entry.sort.supported || entry.sort.reason !== UNAVAILABLE_SORT_REASON) {
       item.sort = entry.sort;
     }
 
     if (
-      entry.group.supported !== false ||
+      entry.group.supported ||
       entry.group.reason !== UNAVAILABLE_GROUP_REASON ||
       entry.group.valueType !== entry.valueType ||
       entry.group.target !== entry.target
@@ -223,7 +220,7 @@ export function compactListPresentation<E extends string = Entity>(
     }
 
     if (
-      entry.filter.supported !== false ||
+      entry.filter.supported ||
       entry.filter.reason !== UNAVAILABLE_FILTER_REASON ||
       entry.filter.label !== entry.label
     ) {
