@@ -270,6 +270,19 @@ type DefinedEntity<T> = Omit<T, "relations" | "edges"> & {
   relations: EntityDeclaration["relations"];
 };
 
+/** Typed aspect helpers so large entity declarations can split cleanly into sibling modules. */
+export const defineEntityPresentation = <
+  const T extends EntityDeclaration["presentation"],
+>(
+  value: T,
+): T => value;
+
+export const defineEntityFilters = <
+  const T extends EntityDeclaration["filters"],
+>(
+  value: T,
+): T => value;
+
 /** Source facts and read schemas are inferred independently of relationship graph construction. */
 export function defineEntityModel<
   const T extends EntityInput,
