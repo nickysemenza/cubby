@@ -49,6 +49,12 @@ import type {
   KernelMcpAction,
   KernelUnitRunner,
 } from "~/server/mcp/kernel-actions";
+import {
+  gateMemberPiCall,
+  memberPiBindingOf,
+  type MemberPiGateOutcome,
+  stagedAnswer,
+} from "~/server/mcp/member-pi-gate";
 import { assertPiWriteScope } from "~/server/mcp/pi-write-scope";
 import {
   executePurchaseAgentMutation,
@@ -97,6 +103,10 @@ const requiredRunExecutionSchema = z.object({
   _runExecution: purchaseImportRunExecution,
 });
 const emptyInputSchema = z.object({});
+/** A contract member's declared member Pi ceiling; kernel verbs have none. */
+const declaredPiRisk = z.looseObject({
+  piRisk: z.enum(["approve", "never"]).optional(),
+});
 
 export type ToolArguments = AgentToolArguments;
 /** Every distinct entity a call acted on, in input order. */
@@ -1239,6 +1249,24 @@ function registerCompiledTool(
               );
           }
         }
+        // A member Pi session's call is held to its server-side risk class
+        // before any writer runs (ADR 0031, `member-pi-gate.ts`).
+        const piBinding = memberPiBindingOf(principal);
+        let piGate: MemberPiGateOutcome = { kind: "run" };
+        if (piBinding) {
+          piGate = await gateMemberPiCall(piBinding, {
+            name: action.name,
+            kind: action.kind,
+            declared: declaredPiRisk.safeParse(action.spec.op).data?.piRisk,
+            openWorld: action.spec.openWorld === true,
+            destructive: action.spec.destructive === true,
+            // The caller's published arguments, so an approved card replays
+            // exactly the call the Pi made.
+            args: actionArguments(action, parsed.args(), undefined),
+          });
+          if (piGate.kind === "staged")
+            return structuredSuccess(stagedAnswer(piGate.change), undefined);
+        }
         const checkScope = async (
           db: Principal["context"]["db"],
           item?: { action: string; args: ToolArguments },
@@ -1345,7 +1373,12 @@ function registerCompiledTool(
                 }),
                 expired: (error) => ({ ok: false, error }),
               })
-            : { ok: true as const, value: await invoke(call) };
+            : {
+                ok: true as const,
+                value: await (piGate.kind === "auto"
+                  ? piGate.around(() => invoke(call))
+                  : invoke(call)),
+              };
         if (!outcome.ok) return answer(outcome.error);
         stage = "output";
         return structuredSuccess(
