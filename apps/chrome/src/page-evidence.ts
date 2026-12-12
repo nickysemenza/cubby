@@ -39,7 +39,7 @@ export type EvidenceKind = keyof typeof evidenceLabels;
 export type EvidenceAccess = Partial<Record<EvidenceKind, boolean>>;
 
 export function evidencePage(raw: string) {
-  const url = URL.parse(raw);
+  const url = URL.canParse(raw) ? new URL(raw) : null;
   if (
     !url ||
     url.origin !== "https://www.amazon.com" ||
@@ -123,7 +123,9 @@ export function collectPageEvidence(
       : null;
     if (
       (canonical &&
-        (!asin || URL.parse(canonical)?.origin !== location.origin)) ||
+        (!asin ||
+          !URL.canParse(canonical) ||
+          new URL(canonical).origin !== location.origin)) ||
       (selected && selected !== page.asin) ||
       (asin && asin !== page.asin) ||
       !(selected || asin)
@@ -156,12 +158,12 @@ export function collectPageEvidence(
     const image = document.querySelector<HTMLImageElement>(
       "#landingImage, #imgBlkFront",
     );
-    const img = URL.parse(
+    const src =
       image?.getAttribute("data-old-hires") ||
-        image?.currentSrc ||
-        image?.src ||
-        "",
-    );
+      image?.currentSrc ||
+      image?.src ||
+      "";
+    const img = URL.canParse(src) ? new URL(src) : null;
     const imageUrl =
       img?.origin === "https://m.media-amazon.com" &&
       img.pathname.startsWith("/images/I/")

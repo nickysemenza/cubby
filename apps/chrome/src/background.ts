@@ -26,7 +26,7 @@ import {
   rememberSummaries,
   readState,
   updateCaptureAttempts,
-  writeApprovals,
+  updateApprovals,
   writeConnection,
   type CaptureRecord,
   type Connection,
@@ -141,14 +141,15 @@ const sent = (record: CaptureRecord) =>
   record.outcome === "skipped_unchanged";
 
 async function recordOutcome(
-  connection:Connection,  tabId: number,
+  connection: Connection,
+  tabId: number,
   orderId: string,
   outcome: CaptureRecord["outcome"],
   detail: string,
   fingerprint = "",
   preview?: Pick<CaptureRecord, "kind" | "total" | "previews">,
 ) {
-  await appendCapture(connection,{
+  await appendCapture(connection, {
     retailer: "amazon",
     orderId,
     at: new Date().toISOString(),
@@ -200,7 +201,13 @@ async function captureTab(
         state.connection?.token === connection.token &&
         (await stillOn(tabId, url))
       )
-        await recordOutcome(connection,tabId, id, "refused", "Reconnect in Cubby.");
+        await recordOutcome(
+          connection,
+          tabId,
+          id,
+          "refused",
+          "Reconnect in Cubby.",
+        );
     }
     if (!grant.active || !(await approved())) return false;
     const [injected] = await chrome.scripting.executeScript({
@@ -218,7 +225,7 @@ async function captureTab(
       : undefined;
     if (!extraction?.ok) {
       const reason = extraction?.reason ?? "no_result";
-      await recordOutcome(connection,tabId, id, "failed", reason);
+      await recordOutcome(connection, tabId, id, "failed", reason);
       return [
         "unsupported_payment",
         "unsupported_currency",
@@ -261,7 +268,8 @@ async function captureTab(
           sent(record),
       )
     ) {
-      await recordOutcome(connection,
+      await recordOutcome(
+        connection,
         tabId,
         id,
         "skipped_unchanged",
@@ -283,7 +291,8 @@ async function captureTab(
       response.ok &&
       (body.status === "ingested" || body.status === "replayed")
     ) {
-      await recordOutcome(connection,
+      await recordOutcome(
+        connection,
         tabId,
         id,
         body.status,
@@ -296,7 +305,8 @@ async function captureTab(
     }
     if (TERMINAL_REFUSALS.has(body.error ?? ""))
       await stopRevoked(connection, body.message ?? body.error!);
-    await recordOutcome(connection,
+    await recordOutcome(
+      connection,
       tabId,
       id,
       "refused",
@@ -306,7 +316,7 @@ async function captureTab(
     return false;
   } catch {
     if (await approved())
-      await recordOutcome(connection,tabId, id, "failed", "capture_failed");
+      await recordOutcome(connection, tabId, id, "failed", "capture_failed");
     return false;
   }
 }
@@ -757,11 +767,8 @@ chrome.permissions.onRemoved.addListener((removed) => {
   )
     return;
   for (const id of histories.keys()) stopHistory(id);
-  void (async () => {
-    const { approvals } = await readState();
-    const next = { ...approvals };
+  void updateApprovals(async (next) => {
     for (const key of Object.keys(next) as RetailerKey[])
       if (!(await permission(retailerByKey(key)))) delete next[key];
-    await writeApprovals(next);
-  })();
+  });
 });

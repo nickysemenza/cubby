@@ -57,29 +57,46 @@ export async function readState(): Promise<ExtensionState> {
 }
 
 export async function writeConnection(connection: Connection | null) {
-  return writeInOrder(async()=>{
-  const current = await readState();
-  if(connection?.refusedAt && current.connection?.token!==connection.token)return;
-  if (current.connection?.token !== connection?.token || current.connection?.origin !== connection?.origin) {
-    await chrome.storage.local.remove([
-      "captures",
-      "summaries",
-      "approvals",
-      "connection",
-      "captureAttempts",
-    ]);
-  }
-  if (connection) await chrome.storage.local.set({ connection });
- });
+  return writeInOrder(async () => {
+    const current = await readState();
+    if (connection?.refusedAt && current.connection?.token !== connection.token)
+      return;
+    if (
+      current.connection?.token !== connection?.token ||
+      current.connection?.origin !== connection?.origin
+    ) {
+      await chrome.storage.local.remove([
+        "captures",
+        "summaries",
+        "approvals",
+        "connection",
+        "captureAttempts",
+      ]);
+    }
+    if (connection) await chrome.storage.local.set({ connection });
+  });
 }
 
-export async function writeApprovals(approvals: ExtensionState["approvals"]) {
-  await chrome.storage.local.set({ approvals });
+export function updateApprovals(
+  edit: (approvals: ExtensionState["approvals"]) => void | Promise<void>,
+  expected?: Connection | null,
+) {
+  return writeInOrder(async () => {
+    const { connection, approvals } = await readState();
+    if (
+      expected !== undefined &&
+      (expected?.token !== connection?.token ||
+        expected?.origin !== connection?.origin)
+    )
+      return;
+    await edit(approvals);
+    await chrome.storage.local.set({ approvals });
+  });
 }
 
 // The popup can change accounts while the worker finishes a receipt.
 function writeInOrder<T>(write: () => Promise<T>) {
-  return navigator.locks.request("capture-state",write);
+  return navigator.locks.request("capture-state", write);
 }
 
 // Cards can identify a product even when Cubby has the full receipt from a
@@ -108,10 +125,14 @@ export function rememberSummaries(
     });
   });
 }
-export function appendCapture(source:Connection, record: CaptureRecord) {
+export function appendCapture(source: Connection, record: CaptureRecord) {
   return writeInOrder(async () => {
-    const { captures,connection } = await readState();
-    if(connection?.token!==source.token||connection.origin!==source.origin)return;
+    const { captures, connection } = await readState();
+    if (
+      connection?.token !== source.token ||
+      connection.origin !== source.origin
+    )
+      return;
     await chrome.storage.local.set({
       captures: [record, ...captures].slice(0, MAX_CAPTURES),
     });

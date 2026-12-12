@@ -3,7 +3,6 @@ import {
   evidenceLabels,
   knownOrders,
   type EvidenceKind,
-  type EvidenceAccess,
 } from "./page-evidence.ts";
 import {
   isOrderHistory,
@@ -14,9 +13,10 @@ import { orderNumber, RETAILERS, type Retailer } from "./retailers.ts";
 import {
   parseConnectionCode,
   readState,
-  writeApprovals,
+  updateApprovals,
   writeConnection,
   type CaptureRecord,
+  type ExtensionState,
 } from "./state.ts";
 
 const byId = <T extends HTMLElement>(id: string) =>
@@ -353,33 +353,33 @@ function renderProgress(view: HistoryView) {
 }
 
 let revision = 0;
-function renderAccess(enabled: boolean, access: EvidenceAccess = {}) {
+let accessConnection: ExtensionState["connection"] = null;
+function renderAccess(enabled: boolean, state: ExtensionState) {
+  accessConnection = state.connection;
   byId("page-access").hidden = !enabled;
-  const labels = Object.entries(evidenceLabels).map(([key, name]) => {
+  const container = byId("page-types");
+  const access = state.approvals.amazon?.evidence;
+  for (const [key, name] of Object.entries(evidenceLabels)) {
     const kind = key as EvidenceKind;
-    const label = document.createElement("label");
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.checked = !!access[kind];
-    input.addEventListener(
-      "change",
-      () =>
-        void (async () => {
-          const { approvals } = await readState();
-          if (!approvals.amazon) return;
-          await writeApprovals({
-            ...approvals,
-            amazon: {
-              ...approvals.amazon,
-              evidence: { ...approvals.amazon.evidence, [kind]: input.checked },
-            },
-          });
-        })(),
+    const existing = container.querySelector<HTMLInputElement>(
+      `input[name="${key}"]`,
     );
-    label.append(input, document.createTextNode(name));
-    return label;
-  });
-  byId("page-types").replaceChildren(...labels);
+    const input = existing ?? document.createElement("input");
+    if (!existing) {
+      const label = document.createElement("label");
+      input.type = "checkbox";
+      input.name = key;
+      label.append(input, document.createTextNode(name));
+      container.append(label);
+      input.addEventListener("change", () => {
+        const checked = input.checked;
+        void updateApprovals(({ amazon }) => {
+          if (amazon) amazon.evidence = { ...amazon.evidence, [kind]: checked };
+        }, accessConnection);
+      });
+    }
+    input.checked = !!access?.[kind];
+  }
 }
 let evidenceKey: string | undefined;
 async function render() {
@@ -395,7 +395,7 @@ async function render() {
   if (version !== revision) return;
   const enabled = rows.some((row) => row.enabled);
   const active = Boolean(status?.active && enabled);
-  renderAccess(active, state.approvals.amazon?.evidence);
+  renderAccess(active, state);
   evidenceKey = undefined;
   connectForm.hidden = Boolean(usable && status?.active);
   byId("settings").hidden = !connection;
@@ -573,11 +573,8 @@ async function renderPage(
 
 byId("grocery").addEventListener("click", () => void toggleGrocery());
 async function toggleGrocery() {
-  const { approvals } = await readState();
-  if (!approvals.amazon) return;
-  await writeApprovals({
-    ...approvals,
-    amazon: { ...approvals.amazon, wholeFoods: !approvals.amazon.wholeFoods },
+  await updateApprovals(({ amazon }) => {
+    if (amazon) amazon.wholeFoods = !amazon.wholeFoods;
   });
 }
 
@@ -619,11 +616,10 @@ async function retailerRow(
     // member's gesture and shows its prompt for exactly this retailer's host.
     const request = enabled ? null : chrome.permissions.request({ origins });
     void (async () => {
-      const { approvals } = await readState();
       if (enabled) {
-        const next = { ...approvals };
-        delete next[retailer.key];
-        await writeApprovals(next);
+        await updateApprovals((approvals) => {
+          delete approvals[retailer.key];
+        }, state.connection);
         // Ask Chrome to withdraw the host access too; approval alone already
         // stops capture if Chrome keeps it.
         await chrome.permissions.remove({ origins }).catch(() => false);
@@ -635,10 +631,11 @@ async function retailerRow(
             : "Amazon access is off. Allow access in Chrome to start capture.",
         );
         if (allowed)
-          await writeApprovals({
-            ...approvals,
-            [retailer.key]: { approvedAt: new Date().toISOString() },
-          });
+          await updateApprovals((approvals) => {
+            approvals[retailer.key] ??= {
+              approvedAt: new Date().toISOString(),
+            };
+          }, state.connection);
       }
       await render();
     })();
