@@ -7,9 +7,9 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { cookbook } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { cookbookSourceRecipeCountSql } from "~/server/domains/cookbook/repo/cookbook-source-count";
-import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
+import { loadFieldExplanationEvidenceHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
+import { displayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
@@ -46,6 +46,8 @@ async function loadCookbookQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
+  const { cookbookSourceRecipeCountSql } =
+    await loadFieldExplanationEvidenceHooks();
   return unwrapDb(db)
     .select({
       id: cookbook.id,

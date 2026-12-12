@@ -13,25 +13,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, vendor } from "~/server/db/schema";
-import { emailLinkDecisionsForPurchasesSql } from "~/server/domains/email/repo/email-decision-sql";
-import {
-  outstandingSettlementSql,
-  postedRefundPredicate,
-  settlementReferencePredicate,
-  vendorExpenseAggregate,
-} from "~/server/domains/financial-transaction/repo/financial-reconciliation";
-import {
-  purchaseMailMembersFromPartiesSql,
-  purchaseMembersSql,
-  purchasePayingAccountIdsSql,
-  settlementPartyConflictSql,
-} from "~/server/domains/financial-transaction/repo/settlement-conflicts";
-import { acceptedOrdersBoundToSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
-import {
-  purchaseItemizationExpectationSql,
-  purchaseHasItemizationSql,
-  purchaseHasPrimaryDocumentSql,
-} from "~/server/domains/purchase/repo/purchase-evidence-policy";
+import { loadPurchaseQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/purchase-paperwork";
@@ -122,6 +104,21 @@ async function loadPurchaseQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
+  const {
+    emailLinkDecisionsForPurchasesSql,
+    outstandingSettlementSql,
+    postedRefundPredicate,
+    settlementReferencePredicate,
+    vendorExpenseAggregate,
+    purchaseMailMembersFromPartiesSql,
+    purchaseMembersSql,
+    purchasePayingAccountIdsSql,
+    settlementPartyConflictSql,
+    acceptedOrdersBoundToSql,
+    purchaseItemizationExpectationSql,
+    purchaseHasItemizationSql,
+    purchaseHasPrimaryDocumentSql,
+  } = await loadPurchaseQualityCheckHooks();
   // The page owns both grouped scans. List and queue reads consume the
   // published checks.
   const client = unwrapDb(db);

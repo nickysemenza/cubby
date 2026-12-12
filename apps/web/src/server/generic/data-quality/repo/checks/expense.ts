@@ -6,8 +6,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expense } from "~/server/db/schema";
-import { expenseDerivedReadSql } from "~/server/domains/expense/repo/expense-derived-read";
-import { expenseProductExpectedSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
+import { loadExpenseQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
@@ -59,6 +58,8 @@ async function loadExpenseQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
+  const { expenseDerivedReadSql, expenseProductExpectedSql } =
+    await loadExpenseQualityCheckHooks();
   // Resolve allocations and inherited category policy for this page only. The
   // domain owners retain sibling weighting, rounding and ancestor precedence.
   const categories = sql`(SELECT "expenseId",

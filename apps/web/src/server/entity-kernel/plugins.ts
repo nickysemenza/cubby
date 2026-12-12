@@ -935,3 +935,113 @@ export async function loadPurchaseAgentProtocolHooks() {
     await import("~/server/domains/run/repo/run-operation");
   return { completeOperation, failOperation, insertOperation, readOperation };
 }
+
+export async function loadEmailQualityCheckHooks() {
+  const { emailLinkedSql, historyHeldEmailSql } =
+    await import("~/server/domains/email/repo/email-sql");
+  return { emailLinkedSql, historyHeldEmailSql };
+}
+
+export async function loadExpenseQualityCheckHooks() {
+  const [{ expenseDerivedReadSql }, { expenseProductExpectedSql }] =
+    await Promise.all([
+      import("~/server/domains/expense/repo/expense-derived-read"),
+      import("~/server/domains/purchase/repo/purchase-evidence-policy"),
+    ]);
+  return { expenseDerivedReadSql, expenseProductExpectedSql };
+}
+
+export async function loadFinancialTransactionQualityCheckHooks() {
+  const [
+    { allocationIntegrityDefectSql },
+    {
+      financialTransactionBookingSql,
+      financialTransactionCoverageAxisSql,
+      financialTransactionItemizationExpectationSql,
+      financialTransactionRequiresBookingSql,
+    },
+  ] = await Promise.all([
+    import("~/server/domains/financial-transaction/repo/financial-allocation-integrity"),
+    import("~/server/domains/purchase/repo/purchase-evidence-policy"),
+  ]);
+  return {
+    allocationIntegrityDefectSql,
+    financialTransactionBookingSql,
+    financialTransactionCoverageAxisSql,
+    financialTransactionItemizationExpectationSql,
+    financialTransactionRequiresBookingSql,
+  };
+}
+
+export async function loadIngredientQualityCheckHooks() {
+  const [{ loadProductPricing }, { getProductUnitMappingsByProductIds }] =
+    await Promise.all([
+      import("~/server/domains/product/repo/pricing"),
+      import("~/server/domains/product/repo/unit-mappings"),
+    ]);
+  return { loadProductPricing, getProductUnitMappingsByProductIds };
+}
+
+export async function loadProductCategoryQualityCheckHooks() {
+  const { categoryMappingSql } =
+    await import("~/server/domains/product-category/repo/category-connections");
+  return { categoryMappingSql };
+}
+
+export async function loadPurchaseQualityCheckHooks() {
+  const [
+    { emailLinkDecisionsForPurchasesSql },
+    {
+      outstandingSettlementSql,
+      postedRefundPredicate,
+      settlementReferencePredicate,
+      vendorExpenseAggregate,
+    },
+    {
+      purchaseMailMembersFromPartiesSql,
+      purchaseMembersSql,
+      purchasePayingAccountIdsSql,
+      settlementPartyConflictSql,
+    },
+    { acceptedOrdersBoundToSql },
+    {
+      purchaseItemizationExpectationSql,
+      purchaseHasItemizationSql,
+      purchaseHasPrimaryDocumentSql,
+    },
+  ] = await Promise.all([
+    import("~/server/domains/email/repo/email-decision-sql"),
+    import("~/server/domains/financial-transaction/repo/financial-reconciliation"),
+    import("~/server/domains/financial-transaction/repo/settlement-conflicts"),
+    import("~/server/domains/purchase-money/repo/accepted-order-read"),
+    import("~/server/domains/purchase/repo/purchase-evidence-policy"),
+  ]);
+  return {
+    emailLinkDecisionsForPurchasesSql,
+    outstandingSettlementSql,
+    postedRefundPredicate,
+    settlementReferencePredicate,
+    vendorExpenseAggregate,
+    purchaseMailMembersFromPartiesSql,
+    purchaseMembersSql,
+    purchasePayingAccountIdsSql,
+    settlementPartyConflictSql,
+    acceptedOrdersBoundToSql,
+    purchaseItemizationExpectationSql,
+    purchaseHasItemizationSql,
+    purchaseHasPrimaryDocumentSql,
+  };
+}
+
+export async function loadShipmentQualityCheckHooks() {
+  const {
+    reconcileShipmentTimeline,
+    shipmentEventSummary,
+    shipmentMilestones,
+  } = await import("~/server/domains/shipment/repo/timeline");
+  return {
+    reconcileShipmentTimeline,
+    shipmentEventSummary,
+    shipmentMilestones,
+  };
+}

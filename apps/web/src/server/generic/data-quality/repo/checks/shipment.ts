@@ -9,11 +9,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, shipment, shipmentObservation } from "~/server/db/schema";
-import {
-  reconcileShipmentTimeline,
-  shipmentEventSummary,
-  shipmentMilestones,
-} from "~/server/domains/shipment/repo/timeline";
+import { loadShipmentQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
@@ -72,6 +68,11 @@ async function loadShipmentQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
+  const {
+    reconcileShipmentTimeline,
+    shipmentEventSummary,
+    shipmentMilestones,
+  } = await loadShipmentQualityCheckHooks();
   // One source query for the whole page, including parcels with no observations.
   const rows = await unwrapDb(db)
     .select({

@@ -6,7 +6,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { productCategory } from "~/server/db/retained-tables";
-import { categoryMappingSql } from "~/server/domains/product-category/repo/category-connections";
+import { loadProductCategoryQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
@@ -43,6 +43,7 @@ async function loadProductCategoryQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
+  const { categoryMappingSql } = await loadProductCategoryQualityCheckHooks();
   return unwrapDb(db)
     .select({
       id: productCategory.id,

@@ -57,14 +57,16 @@ const records =
   >(
     entity: Entity,
     table: T,
-    columns: C,
+    columns: C | (() => Promise<C>),
   ) =>
   async (db: Database | DrizzleTransaction, ids: readonly string[]) => {
     if (!ids.length) return [];
     const source: PgTable = table;
+    const resolvedColumns =
+      typeof columns === "function" ? await columns() : columns;
     return unwrapDb(db)
       .select({
-        ...columns,
+        ...resolvedColumns,
         id: table.id,
         shortcode: table.shortcode,
         hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(entity, sql`${table.id}`)}`,
