@@ -12,6 +12,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
 
+import { storedEntryFor } from "./entry";
 import { waitingQualityReasons } from "./exception-reasons";
 
 export const heldHistoryChecks = [
@@ -42,7 +43,7 @@ export const storedCheckStateSql = (
   t: ScoredTable,
 ): SQL =>
   sql`(SELECT ${visibleQualityChecksSql(kind, t, sql`dq.checks`)}->>${check} FROM "QualitySnapshot" dq
-      WHERE dq."entityId" = ${t.id} AND dq.kind = ${kind})`;
+      WHERE dq."entityId" = ${t.id} AND dq.kind = ${kind} AND dq."rulesVersion" = ${storedEntryFor(kind).rulesVersion})`;
 
 /** A parked lookup is still missing in the checklist. Work eligibility
  * deliberately reads the original waiver through storedCheckStateSql. */
@@ -70,7 +71,7 @@ export const storedGapCountSql = (kind: ScoredEntity, t: ScoredTable): SQL =>
   sql`(SELECT nullif(count(*) FILTER (WHERE c.value <> ${"not_applicable"}), 0) * 0
         + count(*) FILTER (WHERE c.value = ${"gap"})
       FROM "QualitySnapshot" dq, jsonb_each_text(${checklistStatesSql(kind, t)}) c
-      WHERE dq."entityId" = ${t.id} AND dq.kind = ${kind}
+      WHERE dq."entityId" = ${t.id} AND dq.kind = ${kind} AND dq."rulesVersion" = ${storedEntryFor(kind).rulesVersion}
         AND c.key = ANY(ARRAY[${sql.join(
           dataChecksByEntity[kind].options.map((check) => sql`${check}`),
           sql`, `,

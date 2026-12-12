@@ -355,3 +355,20 @@ struct RecordQualityIntent: AppIntent {
         return .result(dialog: "\(parts.joined(separator: ". "))")
     }
 }
+
+/// Hand off to the signed-in review surface before starting any model turn.
+struct OpenRecordPiIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open a Record in Cubby Pi"
+    static let description = IntentDescription("Choose a record and open Work to ask Pi about it.")
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+    @Parameter(title: "Record")
+    var record: CubbyEntity
+
+    func perform() async throws -> some OpensIntent {
+        let client = try await IntentContext.client()
+        let url = await client.baseURL.appending(path: "work").appending(
+            queryItems: [URLQueryItem(name: "piRecord", value: record.id)])
+        return .result(opensIntent: OpenURLIntent(url))
+    }
+}

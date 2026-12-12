@@ -60,8 +60,8 @@ export function QualityComparison({
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">
-        Published checks, most gaps first. Select a score or check for current
-        evidence and exceptions. Diagnostics appear outside the score.
+        Published checks by record. Select a score or check for current evidence
+        and exceptions. Diagnostics appear outside the score.
       </p>
       {result.isError ? (
         <ErrorDisplay

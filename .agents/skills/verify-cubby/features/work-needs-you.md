@@ -30,6 +30,8 @@ Preconditions:
 - **Run scripted Playwright proof.** Execute `pnpm --dir apps/web run test:e2e -- tests/e2e/work-operations.spec.ts` to exercise Needs you navigation, Pipelines cause drill-down, and a manual repair preview end to end.
 - **Proof.** Save `/work` and `/system/pipelines` snapshots and PNGs into `/tmp/cubby-verify/<run-id>/work-needs-you/`. On live production, record `cubby_activity_read` `action: "status"` and `cubby_machinery_read` `action: "needs_you"` counts alongside the UI screenshots.
 
+- **Check routing.** Decide opens by default. Reload Laptop and Engineering independently. Unassigned purchases stay outside verified account groups. Check that an existing failed extraction goes to Engineering. Use synthetic data for intake and Pi approval tests. Follow [Retailer intake](../../../../docs/guide/work-queue.md#retailer-intake) for the independent outcome checks.
+
 ## Gotchas
 
 - `/system/pipelines?view=human` redirects to `/work` because member review rows belong on Needs you.

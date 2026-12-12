@@ -1,7 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { captureHandlers } from "~/server/domains/retailer-capture/operations/capture-routes";
-
 export const Route = createFileRoute("/api/capture/grants")({
-  server: { handlers: captureHandlers.grants },
+  server: {
+    handlers: {
+      GET: async (ctx) =>
+        (
+          await import("~/server/domains/retailer-capture/operations/capture-routes")
+        ).captureHandlers.grants.GET(ctx),
+      POST: async (ctx) =>
+        (
+          await import("~/server/domains/retailer-capture/operations/capture-routes")
+        ).captureHandlers.grants.POST(ctx),
+    },
+  },
 });

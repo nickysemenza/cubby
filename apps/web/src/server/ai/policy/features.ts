@@ -37,6 +37,10 @@ import {
   mailFinancialEventModelOutput,
   type MailFinancialEventModelOutput,
 } from "@cubby/schemas/mailbox-research";
+import {
+  MEMBER_PI_TURN_FEATURE,
+  MEMBER_PI_EXTRACT_FEATURE,
+} from "@cubby/schemas/member-pi";
 import { merchantIdentityProposal } from "@cubby/schemas/merchant-identity";
 import {
   smsShipmentExtraction,
@@ -912,6 +916,8 @@ export const SEARCH_RERANK_FEATURE = defineFeature({
  * Decision targets reuse the field/selection declarations rendered by decision-catalog.ts.
  * Embeddings have no authored prompt. */
 export const AI_FEATURES = [
+  MEMBER_PI_TURN_FEATURE,
+  MEMBER_PI_EXTRACT_FEATURE,
   MERCHANT_IDENTITY_FEATURE,
   MERCHANT_IDENTITY_SUPPORT_FEATURE,
   MAILBOX_TRIAGE_FEATURE,

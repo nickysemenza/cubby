@@ -19,11 +19,10 @@ import { runShortcode } from "./identifier-fields";
  * Once a session has seen untrusted content it is tainted: nothing in it runs
  * automatically again, so injected text can at most propose a card.
  */
-export const memberPiRisk = z.enum(["auto", "approve", "never"]);
-export type MemberPiRisk = z.infer<typeof memberPiRisk>;
+const memberPiRisk = z.enum(["auto", "approve", "never"]);
 
 /** Why a call was classified as it was; stable codes for cards and telemetry. */
-export const memberPiRiskReason = z.enum([
+const memberPiRiskReason = z.enum([
   "read",
   "untrusted_read",
   "reversible_edit",
@@ -44,7 +43,7 @@ export const memberPiRiskReason = z.enum([
 ]);
 export type MemberPiRiskReason = z.infer<typeof memberPiRiskReason>;
 
-export const memberPiClassification = z.object({
+const memberPiClassification = z.object({
   risk: memberPiRisk,
   reason: memberPiRiskReason,
   detail: z.string(),
@@ -105,7 +104,7 @@ export function reversibleEditFields(
 const reversibleValue = z.union([z.string().max(20_000), z.null()]);
 
 /** What Undo writes back, and what it expects to find before it does. */
-export const memberPiUndo = z.object({
+const memberPiUndo = z.object({
   entity: z.string(),
   id: z.string(),
   before: z.record(z.string(), reversibleValue),
@@ -113,7 +112,7 @@ export const memberPiUndo = z.object({
 });
 export type MemberPiUndo = z.infer<typeof memberPiUndo>;
 
-export const memberPiChangeStatus = z.enum([
+const memberPiChangeStatus = z.enum([
   "pending",
   /** Approved; its writer is running. A crash leaves the outcome to read back. */
   "applying",
@@ -128,10 +127,10 @@ export const memberPiChangeStatus = z.enum([
 export type MemberPiChangeStatus = z.infer<typeof memberPiChangeStatus>;
 
 /** Who supplied the content behind a change, for the card's warning. */
-export const memberPiProvenance = z.enum(["member", "untrusted"]);
+const memberPiProvenance = z.enum(["member", "untrusted"]);
 
 /** One staged or applied call, exactly as the Pi made it. */
-export const memberPiCall = z.object({
+const memberPiCall = z.object({
   tool: z.string().min(1).max(80),
   action: z.string().min(1).max(80),
   input: z.record(z.string(), z.unknown()),

@@ -11,6 +11,8 @@ For a repayment use the [household ledger](references/household-ledger.md).
 Follow Cubby's source convergence rules
 and [session authority](../../../docs/guide/work-queue.md#session-authority).
 
+For existing captures, account verification, file preview and outcome checks, follow [Retailer intake](../../../docs/guide/work-queue.md#retailer-intake).
+
 ## Choose the original
 
 | Source                                   | Procedure                                                                                                                                                                                                                                                                                                                                          |

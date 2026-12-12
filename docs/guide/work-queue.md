@@ -1,7 +1,9 @@
 # One view of the work
 
-The household hub **Needs you** (`/work`) has three tabs: **Needs you**
-(`/work`), **Handled** (`/work/handled`) and **Rules** (`/work/standing-rules`).
+**Work** opens on **Decide** (`/work`). **Laptop** (`/work?tab=laptop`)
+groups unresolved orders by verified retailer account. **Engineering**
+(`/work?tab=engineering`) shows extraction failures and stuck work.
+**Handled** (`/work/handled`) and **Rules** (`/work/standing-rules`) remain available.
 Operator machinery lives in **System** (`/system`). The Needs you badge reads
 `needsYouCount` and the System badge reads `stuckCount` from `workQueue.status`
 in one query. Today on web and Apple shows the first five groups from the same
@@ -60,6 +62,35 @@ Live updates refresh admitted rows in place. **Show new items** adds arrivals.
 Selected rows take precedence over the active view when applying a batch. The
 impact summary and current action basis precede publication. Retry keeps the
 original Run and its receipts readable.
+
+## Retailer intake
+
+Read retained observations and the current Purchase first. When an original
+already exists, inspect its extraction or pending reconciliation. Check
+`work.retailer_shortlist` before asking for an export or browser visit.
+A conflicting or unproven account stays unassigned. Payment ownership cannot
+establish who placed the order.
+
+In Laptop, preview an Amazon order-history export or eBay transaction report.
+Review every unmatched row, duplicate and conflicting itemization. eBay seller
+payouts, fees and refunds supply settlement evidence only. An approved Amazon
+visit can also supply order details through the [private Chrome package](../../apps/chrome/README.md).
+Turn off Amazon or revoke its grant to stop capture. iOS Share saves one
+local draft for review in Cubby. A shared URL alone contains no line evidence.
+
+After authorized intake, read `work.capture_convergence` and check Purchase
+itemization, Product identity and payment allocations independently. An accepted
+observation or a queued job cannot close an outstanding check by itself.
+
+## Member Pi
+
+Open a question in Decide and choose **Ask Pi about these records**. The
+session URL reopens its transcript for the same member. Review the exact
+arguments on a change card before approving. Pi can edit selected text fields
+with Undo. Extracting from an outside source makes every subsequent change
+require approval. End the session to expire pending cards. Undo refuses to
+overwrite a later edit. The Apple shortcut opens the selected record in Work
+and leaves starting the session to the member.
 
 ## Shared work, different ways to complete it
 

@@ -46,6 +46,7 @@ import {
   readPiMessages,
   requirePiSession,
   transitionPiChange,
+  withPiEditLock,
 } from "../repo/session-store";
 
 /** Model steps one member message may take, and tool calls across them. */
@@ -314,45 +315,57 @@ export async function sendPiMessage(
     { role: "member", text: message },
   ]);
   let summary = "";
-  const binding: MemberPiBinding = {
-    run: session.run,
-    leased,
-    tainted: () => isPiTainted(db, session.runId),
-    stage: async ({ name, args, classification }) => {
-      const [tool = "", action = ""] = name.split(".");
-      return insertPiChange(db, session.runId, {
-        call: { tool, action, input: { ...args } },
-        classification,
-        summary: summary || `${name} staged for approval.`,
-        tainted: await isPiTainted(db, session.runId),
-        status: "pending",
-        undo: null,
-      });
-    },
-    snapshot: (edit) =>
-      ports.tools(memberPrincipal(context, session), session.runId, (call) =>
-        readFields(call, edit.entity, edit.id, Object.keys(edit.after)),
-      ),
-    recordAuto: async ({ name, args, classification, undo }) => {
-      const [tool = "", action = ""] = name.split(".");
-      const change = await insertPiChange(db, session.runId, {
-        call: { tool, action, input: { ...args } },
-        classification,
-        summary: summary || `${name} applied.`,
-        tainted: false,
-        status: "applied",
-        undo,
-      });
-      return change.id;
-    },
-    failAuto: async (change, error) => {
-      await transitionPiChange(db, session.runId, change, ["applied"], () => ({
-        status: "failed",
-        error: error instanceof Error ? error.message : String(error),
-      }));
-    },
+  const bindingFor = (
+    context: HandlerContext,
+    locked: boolean,
+  ): MemberPiBinding => {
+    const { db } = context;
+    return {
+      run: session.run,
+      leased,
+      tainted: async () => !locked || isPiTainted(db, session.runId),
+      stage: async ({ name, args, classification }) => {
+        const [tool = "", action = ""] = name.split(".");
+        return insertPiChange(db, session.runId, {
+          call: { tool, action, input: { ...args } },
+          classification,
+          summary: summary || `${name} staged for approval.`,
+          tainted: await isPiTainted(db, session.runId),
+          status: "pending",
+          undo: null,
+        });
+      },
+      snapshot: (edit) =>
+        ports.tools(memberPrincipal(context, session), session.runId, (call) =>
+          readFields(call, edit.entity, edit.id, Object.keys(edit.after)),
+        ),
+      recordAuto: async ({ name, args, classification, undo }) => {
+        const [tool = "", action = ""] = name.split(".");
+        const change = await insertPiChange(db, session.runId, {
+          call: { tool, action, input: { ...args } },
+          classification,
+          summary: summary || `${name} applied.`,
+          tainted: false,
+          status: "applied",
+          undo,
+        });
+        return change.id;
+      },
+      failAuto: async (change, error) => {
+        await transitionPiChange(
+          db,
+          session.runId,
+          change,
+          ["applied"],
+          () => ({
+            status: "failed",
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      },
+    };
   };
-  const principal = piPrincipal(context, session, binding);
+  const principal = piPrincipal(context, session, bindingFor(context, false));
   let calls = 0;
   await ports.tools(principal, session.runId, async (callTool) => {
     for (let step = 0; step < MAX_STEPS; step++) {
@@ -392,10 +405,19 @@ export async function sendPiMessage(
           continue;
         }
         summary = call.summary;
-        const answer = await callTool(call.tool, {
-          action: call.action,
-          input,
-        });
+        const args = { action: call.action, input };
+        const edit = editOf({ tool: call.tool, ...args });
+        const answer =
+          edit && leased.has(edit.id)
+            ? await withPiEditLock(db, session.runId, edit, (tx) => {
+                const locked = { ...context, db: tx };
+                return ports.tools(
+                  piPrincipal(locked, session, bindingFor(locked, true)),
+                  session.runId,
+                  (invoke) => invoke(call.tool, args),
+                );
+              })
+            : await callTool(call.tool, args);
         summary = "";
         lines.push({
           role: "tool",
@@ -418,7 +440,9 @@ export async function sendPiMessage(
       };
     // Taint first: once untrusted text is read, nothing auto-applies again,
     // even if the extractor or this turn fails.
-    await markPiTainted(db, session.runId, request.record);
+    await withPiEditLock(db, session.runId, null, (tx) =>
+      markPiTainted(tx, session.runId, request.record),
+    );
     const source = await ports.tools(
       memberPrincipal(context, session),
       session.runId,
@@ -515,26 +539,31 @@ export async function decidePiChange(
   );
   const edit = editOf(claimed.call);
   const outcome = await settleOnThrow(
-    () =>
-      ports.tools(
-        memberPrincipal(context, session),
-        session.runId,
-        async (call) => {
-          const before = edit
-            ? await readFields(
-                call,
-                edit.entity,
-                edit.id,
-                Object.keys(edit.after),
-              )
-            : null;
-          const answer = await call(claimed.call.tool, {
-            action: claimed.call.action,
-            input: claimed.call.input,
-          });
-          return { answer, before };
-        },
-      ),
+    () => {
+      const execute = (db: HandlerContext["db"]) =>
+        ports.tools(
+          memberPrincipal({ ...context, db }, session),
+          session.runId,
+          async (call) => {
+            const before = edit
+              ? await readFields(
+                  call,
+                  edit.entity,
+                  edit.id,
+                  Object.keys(edit.after),
+                )
+              : null;
+            const answer = await call(claimed.call.tool, {
+              action: claimed.call.action,
+              input: claimed.call.input,
+            });
+            return { answer, before };
+          },
+        );
+      return edit
+        ? withPiEditLock(db, session.runId, edit, execute)
+        : execute(db);
+    },
     (error) =>
       transitionPiChange(db, session.runId, input.change, ["applying"], () => ({
         status: "failed",
@@ -595,33 +624,38 @@ export async function undoPiChange(
   const undo = claimed.undo;
   if (!undo) throw refusedApproval("This change has no Undo.");
   const outcome = await settleOnThrow(
-    () =>
-      ports.tools(
-        memberPrincipal(context, session),
-        session.runId,
-        async (call) => {
-          const current = await readFields(
-            call,
-            undo.entity,
-            undo.id,
-            Object.keys(undo.after),
-          );
-          if (
-            !current ||
-            Object.entries(undo.after).some(
-              ([field, value]) => current[field] !== value,
+    () => {
+      const execute = (db: HandlerContext["db"]) =>
+        ports.tools(
+          memberPrincipal({ ...context, db }, session),
+          session.runId,
+          async (call) => {
+            const current = await readFields(
+              call,
+              undo.entity,
+              undo.id,
+              Object.keys(undo.after),
+            );
+            if (
+              !current ||
+              Object.entries(undo.after).some(
+                ([field, value]) => current[field] !== value,
+              )
             )
-          )
-            return {
-              ok: false as const,
-              error: `${undo.id} changed after this edit; Undo would overwrite the newer value. Edit the record instead.`,
-            };
-          return call("entity", {
-            action: "update",
-            input: { entity: undo.entity, id: undo.id, data: undo.before },
-          });
-        },
-      ),
+              return {
+                ok: false as const,
+                error: `${undo.id} changed after this edit; Undo would overwrite the newer value. Edit the record instead.`,
+              };
+            return call("entity", {
+              action: "update",
+              input: { entity: undo.entity, id: undo.id, data: undo.before },
+            });
+          },
+        );
+      return undo
+        ? withPiEditLock(db, session.runId, undo, execute)
+        : execute(db);
+    },
     (error) =>
       transitionPiChange(db, session.runId, input.change, ["undoing"], () => ({
         status: prior,

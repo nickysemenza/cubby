@@ -1,3 +1,5 @@
+import { runShortcode } from "@cubby/schemas/identifiers";
+import { parseShortcode } from "@cubby/shared";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
@@ -8,6 +10,13 @@ import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/work/")({
   validateSearch: z.object({
+    piRecord: z
+      .string()
+      .max(40)
+      .refine((value) => !!parseShortcode(value))
+      .optional()
+      .catch(undefined),
+    piRun: runShortcode.optional().catch(undefined),
     tab: z
       .enum(["decide", "laptop", "engineering"])
       .optional()
@@ -26,7 +35,7 @@ export const Route = createFileRoute("/_authenticated/work/")({
 });
 
 function WorkRoute() {
-  const { from, cluster, tab } = Route.useSearch();
+  const { from, cluster, tab, piRecord, piRun } = Route.useSearch();
   const navigate = Route.useNavigate();
   return (
     <Page
@@ -44,6 +53,11 @@ function WorkRoute() {
         </>
       ) : (
         <WorkPage
+          piRecord={piRecord}
+          piRun={piRun}
+          onStarted={(run) =>
+            void navigate({ search: { piRun: runShortcode.parse(run) } })
+          }
           fromRetiredJobs={from === "jobs"}
           tab={tab ?? "decide"}
           setTab={(next) =>

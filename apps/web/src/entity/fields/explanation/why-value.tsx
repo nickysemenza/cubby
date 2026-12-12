@@ -1,4 +1,6 @@
 import {
+  dataCheck,
+  dataCheckPresentation,
   scoredEntities,
   dataQualityGap,
   dataQualityException,
@@ -236,12 +238,14 @@ type ExplainedCheck = NonNullable<
 >["checks"][number];
 
 function QualityCheckRow({
+  evidence,
   check,
   entityId,
   controls = true,
   controlCheck,
   counts,
 }: {
+  evidence?: ReactNode;
   check: ExplainedCheck;
   entityId: string;
   controls?: boolean;
@@ -274,9 +278,9 @@ function QualityCheckRow({
           {check.stateLabel}
         </Badge>
       </LedgerCell>
-      {check.state === "gap" ? (
+      {check.state === "gap" || evidence ? (
         <LedgerCell as="div" slot="detail" className="text-xs leading-5">
-          {check.description}
+          {check.state === "gap" && check.description} {evidence}
         </LedgerCell>
       ) : null}
       <LedgerCell as="div" slot="actions">
@@ -331,11 +335,17 @@ function PropertyQualityChecks({
 }
 
 function QualityCalculation({
+  entity,
+  anchorFor,
+  onClose,
   focusCheck,
   breakdown,
   entityId,
   currentControls,
 }: {
+  entity: Entity;
+  anchorFor?: WhyValueProps["anchorFor"];
+  onClose?: () => void;
   focusCheck?: string;
   breakdown: NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
   entityId: string;
@@ -367,9 +377,47 @@ function QualityCalculation({
   const visible = assessed.filter(
     (check) => filter === "all" || check.state === filter,
   );
+  const metadata = useEntityMetadata(entity);
+  const evidence = (check: ExplainedCheck) => {
+    const parsed = dataCheck.safeParse(check.check);
+    if (!parsed.success) return null;
+    const placement = dataCheckPresentation[parsed.data].placement;
+    const source =
+      placement && "field" in placement
+        ? metadata.fields.fields.find((field) => field.key === placement.field)
+        : undefined;
+    const anchor = anchorFor?.(check.check);
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1 text-muted-foreground">
+        {source?.label ??
+          (placement && "section" in placement
+            ? placement.section
+            : check.facet)}
+        {source?.explanation && source.key !== "dataQuality" && (
+          <WhyValue
+            entity={entity}
+            id={entityId}
+            label={source.label}
+            field={source.key}
+            surface="detail"
+          />
+        )}
+        {anchor && check.state === "gap" && (
+          <a
+            className="text-link hover:underline"
+            href={`#${anchor}`}
+            onClick={onClose}
+          >
+            Fix
+          </a>
+        )}
+      </span>
+    );
+  };
   const row = (check: ExplainedCheck) => (
     <QualityCheckRow
       key={check.check}
+      evidence={evidence(check)}
       check={check}
       entityId={entityId}
       controls={
@@ -480,6 +528,7 @@ type WhyValueProps = {
   pendingSuggestion?: ReactNode;
   qualityChecks?: readonly Pick<ExplainedCheck, "check">[];
   trigger?: ReactNode;
+  anchorFor?: (key: string) => string | undefined;
   focusCheck?: string;
 };
 
@@ -493,6 +542,7 @@ export function WhyValue({
   onSet,
   resolution,
   trigger,
+  anchorFor,
   focusCheck,
 }: WhyValueProps) {
   const [open, setOpen] = useState(false);
@@ -524,10 +574,18 @@ export function WhyValue({
             scope={scope}
             onSet={onSet}
             resolution={resolution}
+            anchorFor={anchorFor}
+            focusCheck={focusCheck}
             inDrill
           />
         ),
       });
+    if (trigger)
+      return (
+        <Button variant="ghost" size="xs" onClick={openDrill}>
+          {trigger}
+        </Button>
+      );
     return glyph ? (
       <button
         type="button"
@@ -617,6 +675,7 @@ export function WhyValue({
             onSet={onSet}
             resolution={resolution}
             focusCheck={focusCheck}
+            anchorFor={anchorFor}
             onClose={() => setOpen(false)}
           />
         ) : null}
@@ -634,6 +693,7 @@ export function WhyValueContents({
   surface = "detail",
   onSet,
   qualityChecks,
+  anchorFor,
   focusCheck,
   pendingSuggestion,
   scope,
@@ -837,6 +897,9 @@ export function WhyValueContents({
             ) : null}
             {result.data.qualityBreakdown ? (
               <QualityCalculation
+                entity={entity}
+                anchorFor={anchorFor}
+                onClose={onClose}
                 focusCheck={focusCheck}
                 breakdown={result.data.qualityBreakdown}
                 entityId={id}

@@ -17,7 +17,15 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { run, runOperation } from "~/server/db/schema";
+import {
+  run,
+  runOperation,
+  task,
+  project,
+  location,
+  plant,
+  recipe,
+} from "~/server/db/schema";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
@@ -142,6 +150,44 @@ export async function readPiMessages(
     .flatMap((row) => storedMessage.safeParse(row.result).data ?? [])
     .sort((a, b) => a.at.localeCompare(b.at) || a.seq - b.seq)
     .map(({ seq: _seq, ...message }) => message);
+}
+
+/** Serialize text edits with session ending, extractor taint and other record
+ * writers. The model and extractor themselves never run under these locks. */
+export function withPiEditLock<T>(
+  db: Database,
+  runId: RunId,
+  edit: { entity: string; id: string } | null,
+  work: (tx: Database) => Promise<T>,
+) {
+  return withTransactionDatabase(db, async (tx) => {
+    const [active] = await getDb(tx)
+      .select({ id: run.id })
+      .from(run)
+      .where(
+        and(
+          eq(run.id, runId),
+          eq(run.status, "running"),
+          isNull(run.retiredAt),
+          notDeleted(run),
+        ),
+      )
+      .for("update");
+    if (!active) throw notAvailable();
+    if (edit) {
+      const table = new Map(
+        Object.entries({ task, project, location, plant, recipe }),
+      ).get(edit.entity);
+      if (!table) throw notAvailable();
+      const [row] = await getDb(tx)
+        .select({ id: table.id })
+        .from(table)
+        .where(eq(table.shortcode, edit.id))
+        .for("update");
+      if (!row) throw notAvailable();
+    }
+    return work(tx);
+  });
 }
 
 /** Mark the session as having seen untrusted content. Idempotent and permanent. */

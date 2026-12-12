@@ -217,7 +217,7 @@ const storedGapCondition = (
   const probe = JSON.stringify({ [check]: entityQualityCheckState.enum.gap });
   const rawGap = sql`EXISTS (
     SELECT 1 FROM "QualitySnapshot" dq
-    WHERE dq.kind = ${entity}
+    WHERE dq.kind = ${entity} AND dq."rulesVersion" = ${storedEntryFor(entity).rulesVersion}
       AND dq."entityId" = ${t.id}
       AND jsonb_path_exists(dq.checks, '$.* ? (@ == "gap")')
       AND dq.checks @> ${probe}::jsonb
@@ -307,7 +307,7 @@ export const statusSql = (
     (SELECT ${statusExpr}
      FROM "QualitySnapshot" dq,
      LATERAL (SELECT ${visibleChecks} AS checks) v
-     WHERE dq."entityId" = ${t.id} AND dq.kind = ${entity}),
+     WHERE dq."entityId" = ${t.id} AND dq.kind = ${entity} AND dq."rulesVersion" = ${storedEntryFor(entity).rulesVersion}),
     ${sqlEnumConstant(dataQualityStatus, "not_assessed")}
   )`);
 };
@@ -332,7 +332,7 @@ export const relatedGapCondition = (
   const probe = JSON.stringify({ [check]: entityQualityCheckState.enum.gap });
   return group(sql`EXISTS (
     SELECT 1 FROM (${link.pairs((ownerId) => sql`${ownerId} = ${t.id}`)}) pairs
-    JOIN "QualitySnapshot" dq ON dq."entityId" = pairs."relatedId" AND dq.kind = ${target}
+    JOIN "QualitySnapshot" dq ON dq."entityId" = pairs."relatedId" AND dq.kind = ${target} AND dq."rulesVersion" = ${storedEntryFor(target).rulesVersion}
     WHERE jsonb_path_exists(dq.checks, '$.* ? (@ == "gap")')
       AND dq.checks @> ${probe}::jsonb
   )`);

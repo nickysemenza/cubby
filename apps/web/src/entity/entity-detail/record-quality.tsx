@@ -132,6 +132,7 @@ function QualityCheckRows({
                     id={context.id}
                     field="dataQuality"
                     label={check.label}
+                    focusCheck={check.check}
                     resolution={context.resolution}
                   />
                 </div>
@@ -334,7 +335,9 @@ export function useQualityTally() {
 
 export function QualityTally() {
   const tally = useQualityTally();
-  return (
+  const assessment = useContext(AssessmentContext);
+  if (!assessment || !tally) return null;
+  const label = (
     <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5">
       Quality
       {tally && (
@@ -349,10 +352,30 @@ export function QualityTally() {
             : tally.quality?.exempt
               ? "All exempt · "
               : null}
-          {tally.gaps ? countLabel(tally.gaps, "gap") : tally.label}
+          {tally.quality?.exempt ? `${tally.quality.exempt} exempt · ` : null}
+          {tally.quality?.status === "defect"
+            ? "Defect"
+            : tally.gaps
+              ? countLabel(tally.gaps, "gap")
+              : tally.label}
         </span>
       )}
     </span>
+  );
+  return (
+    <WhyValue
+      entity={assessment.entity}
+      id={assessment.id}
+      surface="detail"
+      field="dataQuality"
+      label="Quality checks"
+      trigger={label}
+      resolution={assessment.resolution}
+      anchorFor={(key) => {
+        const check = assessment.checks.find((item) => item.check === key);
+        return check ? assessment.anchor(check) : undefined;
+      }}
+    />
   );
 }
 

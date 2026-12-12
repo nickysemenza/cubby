@@ -1,7 +1,5 @@
-import PDFKit
 import UIKit
 import UniformTypeIdentifiers
-import Vision
 
 final class ShareViewController: UIViewController {
     private let label = UILabel()
@@ -55,27 +53,12 @@ final class ShareViewController: UIViewController {
             source.hasItemConformingToTypeIdentifier($0.identifier)
         }) {
             source.loadDataRepresentation(forTypeIdentifier: type.identifier) { [weak self] data, _ in
-                let text = data.flatMap { Self.readDocument($0, pdf: type == .pdf) }
+                let text = data.flatMap { OrderDocument.readDocument($0, pdf: type == .pdf) }
                 Task { @MainActor in self?.show(text.flatMap { try? OrderDocument.parse($0) }) }
             }
         } else {
             unsupported()
         }
-    }
-
-    nonisolated private static func readDocument(_ data: Data, pdf: Bool) -> String? {
-        guard data.count <= 12 * 1024 * 1024 else { return nil }
-        if pdf {
-            guard let document = PDFDocument(data: data), document.pageCount <= 8 else { return nil }
-            return document.string
-        }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        do {
-            try VNImageRequestHandler(data: data).perform([request])
-            return request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-        } catch { return nil }
     }
 
     private func unsupported() {

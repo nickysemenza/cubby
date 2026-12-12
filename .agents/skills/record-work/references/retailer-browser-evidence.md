@@ -4,6 +4,8 @@ Shared across `record-work`, `product-enrichment`, and `purchase-import` for any
 retailer or site account needed to verify an order, purchaser, or exact product
 variant.
 
+Start with [Retailer intake](../../../../docs/guide/work-queue.md#retailer-intake). Use CDP for an authorized backlog or exception after retained evidence and exports fall short. An extension grant never authorizes crawling.
+
 ## Use Google Chrome (prefer persistent CDP over computer use)
 
 When evidence requires a retailer or site account, inspect it in the member's

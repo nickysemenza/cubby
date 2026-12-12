@@ -31,6 +31,7 @@ import {
   needsYouTriageQueryOptions,
   useNeedsYouDecision,
 } from "~/entity/machinery/needs-you-triage";
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { StuckWork } from "~/features/system/stuck-work";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
@@ -50,6 +51,7 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import { CaptureSettings } from "./capture-settings";
+import { MemberPi } from "./member-pi";
 import { OrderExportImport } from "./order-export-import";
 import { RetailerSessions } from "./retailer-sessions";
 
@@ -227,7 +229,7 @@ const EMPTY_BAND: Record<NeedsYouBand, string> = {
  * record). Nothing applies on a timer; every answer is a member's keypress or
  * click.
  */
-function NeedsYouInbox() {
+function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
   const hydrated = useHydrated();
   const now = useDisplayNow();
   const [band, setBand] = useState<NeedsYouBand>("all");
@@ -402,14 +404,26 @@ function NeedsYouInbox() {
       </div>
       <div ref={sheetRef} className="min-w-0 scroll-mt-4">
         {current && !switching ? (
-          <DecisionSheet
-            key={current.id}
-            item={current}
-            now={now}
-            decision={decision}
-            onSkip={skip}
-            onOpenRecord={openRecord}
-          />
+          <>
+            <DecisionSheet
+              key={current.id}
+              item={current}
+              now={now}
+              decision={decision}
+              onSkip={skip}
+              onOpenRecord={openRecord}
+            />
+            <MemberPi
+              onStarted={onStarted}
+              key={current.clusterKey}
+              records={[
+                ...new Set([
+                  current.primaryRef.id,
+                  ...comparedRefs(current).map((ref) => ref.id),
+                ]),
+              ].slice(0, 20)}
+            />
+          </>
         ) : null}
       </div>
     </section>
@@ -618,10 +632,16 @@ const workTabs = [
 type WorkTab = (typeof workTabs)[number]["value"];
 export function WorkPage({
   fromRetiredJobs,
+  piRecord,
+  piRun,
+  onStarted,
   tab,
   setTab,
 }: {
   fromRetiredJobs: boolean;
+  piRecord?: string;
+  piRun?: string;
+  onStarted: (run: string) => void;
   tab: WorkTab;
   setTab: (next: WorkTab) => void;
 }) {
@@ -645,7 +665,25 @@ export function WorkPage({
           if (next) setTab(next.value);
         }}
       />
-      {tab === "decide" && <NeedsYouInbox />}
+      {tab === "decide" &&
+        (piRun || piRecord ? (
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setTab("decide")}>
+              Back to decisions
+            </Button>
+            {piRecord && !piRun ? (
+              <ShortcodeProse>{piRecord}</ShortcodeProse>
+            ) : null}
+            <MemberPi
+              key={piRun ?? piRecord}
+              records={piRecord ? [piRecord] : []}
+              run={piRun}
+              onStarted={onStarted}
+            />
+          </>
+        ) : (
+          <NeedsYouInbox onStarted={onStarted} />
+        ))}
       {tab === "laptop" && (
         <>
           <RetailerSessions lane="laptop" />

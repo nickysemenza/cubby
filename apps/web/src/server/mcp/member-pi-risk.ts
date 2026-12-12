@@ -67,7 +67,7 @@ const text = (value: unknown) =>
   typeof value === "string" ? value : undefined;
 
 /** Whether a read returns text from outside the household. */
-export function untrustedRead(facts: MemberPiCallFacts): boolean {
+function untrustedRead(facts: MemberPiCallFacts): boolean {
   if (facts.openWorld || listed(MCP_PI_POLICY.untrusted, facts.name))
     return true;
   const [tool] = facts.name.split(".");

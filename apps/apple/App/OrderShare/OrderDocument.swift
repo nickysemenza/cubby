@@ -1,8 +1,25 @@
 import Foundation
+import PDFKit
+import Vision
 
 /// Conservative single-order receipt format. Reject partial reads, adjustments,
 /// conflicting identifiers and unbalanced totals before presenting any draft.
 enum OrderDocument {
+    nonisolated static func readDocument(_ data: Data, pdf: Bool) -> String? {
+        guard data.count <= 12 * 1024 * 1024 else { return nil }
+        if pdf {
+            guard let document = PDFDocument(data: data), document.pageCount <= 8 else { return nil }
+            return document.string
+        }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        do {
+            try VNImageRequestHandler(data: data).perform([request])
+            return request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        } catch { return nil }
+    }
+
     static func parse(_ text: String) throws -> SharedOrder.Order {
         let bad = SharedOrder.Failure.invalid
         let rows = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }

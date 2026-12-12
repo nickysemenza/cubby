@@ -3,9 +3,13 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import { qualitySnapshot } from "~/server/db/schema";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { listGmailSyncTargets } from "~/server/domains/purchase-import/repo/gmail/targets";
 import { upsertRecipe } from "~/server/domains/recipe/repo/crud";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { loadPublishedQuality } from "~/server/generic/data-quality/repo/stored";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createIngredients,
@@ -19,6 +23,53 @@ import { readSourcesOverview } from "./sources";
 
 describe("observability overview", () => {
   const ctx = withTestDb();
+
+  it("weights checks equally and excludes old rule versions from lists and comparison", async () => {
+    const rulesVersion = storedEntryFor("product").rulesVersion;
+    const records = [];
+    for (const name of ["Single", "Multiple", "Obsolete"]) {
+      const product = await insertFieldsFixture(ctx.db, "product", { name });
+      records.push(product);
+      await getDb(ctx.db)
+        .insert(qualitySnapshot)
+        .values({
+          entityId: product.id,
+          kind: "product",
+          rulesVersion: name === "Obsolete" ? rulesVersion - 1 : rulesVersion,
+          checks:
+            name === "Multiple"
+              ? {
+                  product_name: "pass",
+                  product_brand: "gap",
+                  product_external_id: "gap",
+                }
+              : { product_name: "pass" },
+        });
+    }
+    const overview = await readQualityOverview(ctx.db);
+    expect(
+      overview.entityScorecard.find((row) => row.entityType === "product"),
+    ).toMatchObject({
+      satisfied: 2,
+      open: 2,
+      completenessPct: 50,
+      unavailableRecords: 1,
+      completeRecords: 1,
+    });
+    const obsolete = records[2]!;
+    const page = await readQualityComparison(ctx.db, {
+      entity: "product",
+      openOnly: false,
+      offset: 0,
+    });
+    expect(
+      page.rows.find((row) => row.shortcode === obsolete.shortcode),
+    ).toMatchObject({ computedAt: null, score: null });
+    const [stored] = await loadPublishedQuality(ctx.db, "product", [
+      obsolete.id,
+    ]);
+    expect(stored?.checks.product_name).toBe("not_applicable");
+  });
 
   it("compares each scored type and reconciles published counts against the scorecard", async () => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);

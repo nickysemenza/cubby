@@ -10,6 +10,16 @@ struct SharedOrder: Codable, Identifiable {
         var productUrl: String?
         var imageUrl: String?
         var seller: String?
+
+        func encode(to encoder: any Encoder) throws {
+            var box = encoder.container(keyedBy: CodingKeys.self)
+            try box.encode(title, forKey: .title)
+            try box.encode(quantity, forKey: .quantity)
+            try box.encode(amount, forKey: .amount)
+            try box.encodeIfPresent(productUrl, forKey: .productUrl)
+            try box.encodeIfPresent(imageUrl, forKey: .imageUrl)
+            try box.encodeIfPresent(seller, forKey: .seller)
+        }
     }
     struct Charge: Codable {
         let kind: String
@@ -26,6 +36,19 @@ struct SharedOrder: Codable, Identifiable {
         let lines: [Line]
         let charges: [Charge]
         let extractorVersion: String
+
+        func encode(to encoder: any Encoder) throws {
+            var box = encoder.container(keyedBy: CodingKeys.self)
+            try box.encode(retailer, forKey: .retailer)
+            try box.encode(orderId, forKey: .orderId)
+            try box.encode(pageUrl, forKey: .pageUrl)
+            try box.encode(orderedAt, forKey: .orderedAt)
+            try box.encode(currency, forKey: .currency)
+            try box.encode(grandTotal, forKey: .grandTotal)
+            try box.encode(lines, forKey: .lines)
+            try box.encode(charges, forKey: .charges)
+            try box.encode(extractorVersion, forKey: .extractorVersion)
+        }
     }
     let id: UUID
     let created: Date

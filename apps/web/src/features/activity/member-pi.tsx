@@ -48,16 +48,21 @@ function ErrorLine({ error }: { error: Error | null }) {
 export function MemberPi({
   records,
   run: initialRun,
+  onStarted,
 }: {
   /** The records a new session leases; ignored once `run` is known. */
   records: readonly string[];
   /** Resume an existing session. */
   run?: string;
+  onStarted?: (run: string) => void;
 }) {
   const [run, setRun] = useState(initialRun);
   const start = useMutation(
     memberPi.start.mutationOptions({
-      onSuccess: (started) => setRun(started.run),
+      onSuccess: (started) => {
+        setRun(started.run);
+        onStarted?.(started.run);
+      },
     }),
   );
   if (!run)

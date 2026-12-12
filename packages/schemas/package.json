@@ -27,6 +27,7 @@
     "./image-policy": "./src/generated/image-policy.gen.ts",
     "./image-identification": "./src/image-identification.ts",
     "./extracted-order": "./src/extracted-order.ts",
+    "./member-pi": "./src/member-pi.ts",
     "./order-export": "./src/order-export.ts",
     "./retailer-intake": "./src/retailer-intake.ts",
     "./retailer-capture": "./src/retailer-capture.ts",
