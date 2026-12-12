@@ -1166,7 +1166,7 @@ test("approved visited pages send only order-bound evidence with no receipt repl
       "/progress-tracker/package?orderId=" + FIRST_ORDER,
       '<div id="tracking-page">' +
         FIRST_ORDER +
-        '<div id="primaryStatus">Out for delivery</div><div>Tracking ID: EXAMPLE123</div></div>',
+        '<div id="primaryStatus">Out for delivery</div><div>Tracking ID: example123</div></div>',
     );
     await expect.poll(() => h.mock.evidence.length).toBe(2);
     await open(

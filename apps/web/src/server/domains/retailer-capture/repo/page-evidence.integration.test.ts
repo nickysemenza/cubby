@@ -1,4 +1,5 @@
 import type { PageEvidence } from "@cubby/schemas/retailer-intake";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -375,5 +376,23 @@ describe("recordPageEvidence", () => {
     expect(
       (await readCapturedOrder(s.db, s.party.id, ORDER))?.shipments,
     ).toEqual([linked.shortcode]);
+
+    // Without a settlement link, the same order number needs both vendor
+    // and member proof. Losing that proof must hide the package again.
+    const q = repositoryQueries(s.db);
+    await q
+      .update(sourceOrderObservation)
+      .set({ purchaseId: null })
+      .where(eq(sourceOrderObservation.purchaseId, own));
+    expect(
+      (await readCapturedOrder(s.db, s.party.id, ORDER))?.shipments,
+    ).toEqual([linked.shortcode]);
+    await q
+      .update(purchase)
+      .set({ vendorAccountId: s.foreign.id })
+      .where(eq(purchase.id, own));
+    expect(
+      (await readCapturedOrder(s.db, s.party.id, ORDER))?.shipments,
+    ).toEqual([]);
   });
 });

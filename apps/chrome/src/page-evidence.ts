@@ -267,11 +267,12 @@ export function collectPageEvidence(
   if (!orderId) return [];
   if (page.kind === "shipment") {
     const trackingIds = [
-      ...text(panel).matchAll(
-        /Tracking (?:ID|number)\s*:\s*([A-Z0-9-]{6,50})\b/giu,
-      ),
+      ...(panel instanceof HTMLElement
+        ? panel.innerText
+        : text(panel)
+      ).matchAll(/Tracking (?:ID|number)\s*:\s*([A-Z0-9]{6,40})(?=\s|$)/giu),
     ];
-    const tracking = trackingIds[0]?.[1];
+    const tracking = trackingIds[0]?.[1]?.toUpperCase();
     const label = text(
       panel.querySelector(
         "#primaryStatus, .delivery-status, [data-shipment-status]",
@@ -305,14 +306,13 @@ export function collectPageEvidence(
       : /^Return (started|requested|in progress)$/iu.test(label)
         ? "started"
         : null;
-  if (!reference || !status) return [];
+  if (!reference || !/^[A-Za-z0-9_-]{4,100}$/u.test(reference) || !status)
+    return [];
   const printed =
     status === "refunded"
-      ? text(panel.querySelector(".refund-amount, [data-refund-amount]")).slice(
-          0,
-          40,
-        )
+      ? text(panel.querySelector(".refund-amount, [data-refund-amount]"))
       : null;
+  if (printed && printed.length > 40) return [];
   return [
     {
       kind: "return",
