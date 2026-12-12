@@ -85,7 +85,7 @@ async function launch(variant: "store" | "consented"): Promise<Harness> {
       return route.fulfill({ contentType: "text/html", body: searchHtml });
     return route.fulfill({ status: 404, body: "" });
   });
-  await context.route("https://images.example.test/**", (route) =>
+  await context.route("https://m.media-amazon.com/images/I/**", (route) =>
     route.fulfill({ status: 404, body: "" }),
   );
   const worker =
@@ -210,7 +210,7 @@ test("after opt-in, a visited order page is captured once and replays converge",
           quantity: 2,
           amount: 19.98,
           productUrl: "https://www.amazon.com/dp/B000000001",
-          imageUrl: "https://images.example.test/widget.jpg",
+          imageUrl: "https://m.media-amazon.com/images/I/widget.jpg",
           seller: "Example Seller",
         },
         {
@@ -364,7 +364,7 @@ test("the Safari preprocessing script yields a valid iOS intake payload", async 
   await page.route("https://www.amazon.com/**", (route) =>
     route.fulfill({ contentType: "text/html", body: orderHtml }),
   );
-  await page.route("https://images.example.test/**", (route) =>
+  await page.route("https://m.media-amazon.com/images/I/**", (route) =>
     route.fulfill({ status: 404, body: "" }),
   );
   await page.goto(ORDER_URL);

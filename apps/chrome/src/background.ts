@@ -151,6 +151,7 @@ async function captureTab(tabId: number, url: string) {
       }),
     });
   } catch (error) {
+    if (!(await stillApproved())) return;
     await appendCapture({
       retailer: retailer.key,
       orderId: order.orderId,
@@ -169,6 +170,7 @@ async function captureTab(tabId: number, url: string) {
     error?: string;
     message?: string;
   };
+  if (!(await stillApproved())) return;
   if (response.ok && body.status) {
     await appendCapture({
       retailer: retailer.key,

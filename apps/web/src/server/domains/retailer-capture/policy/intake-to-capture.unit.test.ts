@@ -38,7 +38,7 @@ const syntheticOrder = {
       quantity: 2,
       amount: 19.98,
       productUrl: "https://www.amazon.com/dp/B000000001",
-      imageUrl: "https://images.example.test/widget.jpg",
+      imageUrl: "https://m.media-amazon.com/images/I/widget.jpg",
       seller: "Example Seller",
     },
   ],
@@ -77,6 +77,25 @@ describe("retailer intake contract", () => {
     expect(submission({ ...syntheticOrder, pageUrl }).success).toBe(false);
   });
 
+  it("rejects tracked, mismatched and non-retailer URLs", () => {
+    for (const suffix of ["&ref=tracking", "#fragment", "2"])
+      expect(
+        submission({
+          ...syntheticOrder,
+          pageUrl: syntheticOrder.pageUrl + suffix,
+        }).success,
+      ).toBe(false);
+    for (const imageUrl of [
+      "https://example.test/photo",
+      "https://m.media-amazon.com/images/I/item.jpg?signature=value",
+    ])
+      expect(
+        submission({
+          ...syntheticOrder,
+          lines: [{ ...syntheticOrder.lines[0], imageUrl }],
+        }).success,
+      ).toBe(false);
+  });
   it("refuses anything beyond allowlisted facts", () => {
     expect(
       submission({ ...syntheticOrder, cookies: "session-id=x" }).success,

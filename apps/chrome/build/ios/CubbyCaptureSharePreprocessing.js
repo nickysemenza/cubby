@@ -38,7 +38,16 @@ var ExtensionPreprocessingJS = {
   };
 
   const page = new URL(location.href);
-  if (page.protocol !== "https:" || page.hostname !== "www.amazon.com")
+  if (
+    page.origin !== "https://www.amazon.com" ||
+    page.username ||
+    page.password ||
+    ![
+      "/gp/your-account/order-details",
+      "/your-orders/order-details",
+      "/gp/css/summary/edit.html",
+    ].includes(page.pathname.replace(/\/$/u, ""))
+  )
     return { ok: false, reason: "not_an_order_page" };
   const root = document.body;
   if (!root) return { ok: false, reason: "no_document" };
@@ -116,6 +125,20 @@ var ExtensionPreprocessingJS = {
     );
     const unit = money(priceText);
     const image = item.querySelector                  ("img")?.src ?? "";
+    // Keep only a first-party product image path. Signed query values,
+    // credentials and fragments never enter the capture or its fingerprint.
+    const photo = URL.canParse(image) ? new URL(image) : null;
+    const imageUrl =
+      photo &&
+      !photo.username &&
+      !photo.password &&
+      [
+        "https://m.media-amazon.com",
+        "https://images-na.ssl-images-amazon.com",
+      ].includes(photo.origin) &&
+      photo.pathname.startsWith("/images/I/")
+        ? photo.origin + photo.pathname
+        : null;
     const seller = clean(
       item.querySelector(
         '[data-component="orderedMerchant"] a, [data-component="orderedMerchant"] span:last-child',
@@ -126,9 +149,7 @@ var ExtensionPreprocessingJS = {
       quantity,
       amount: unit === null ? null : Math.round(unit * quantity * 100) / 100,
       ...(asin ? { productUrl: `https://www.amazon.com/dp/${asin}` } : {}),
-      ...(image.startsWith("https://")
-        ? { imageUrl: image.slice(0, 1000) }
-        : {}),
+      ...(imageUrl && imageUrl.length <= 1000 ? { imageUrl } : {}),
       ...(seller ? { seller: clean(seller).slice(0, 300) } : {}),
     });
   }

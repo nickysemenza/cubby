@@ -60,6 +60,7 @@ export function isRetailerOrderPage(
   }
   return (
     url.protocol === "https:" &&
+    !url.port &&
     url.username === "" &&
     url.password === "" &&
     definition.hosts.includes(url.hostname) &&
@@ -115,11 +116,27 @@ const productPageUrl = z
   .url({ protocol: /^https$/u })
   .max(300)
   .refine((value) => {
-    const url = new URL(value);
-    return url.search === "" && url.hash === "";
+    const url = URL.parse(value);
+    return (
+      !!url && /^https:\/\/www\.amazon\.com\/dp\/[A-Z0-9]{10}$/u.test(url.href)
+    );
   }, "send the canonical product URL without query or fragment");
 
-const imageUrl = z.url({ protocol: /^https$/u }).max(1_000);
+const imageUrl = z
+  .url({ protocol: /^https$/u })
+  .max(1_000)
+  .refine((value) => {
+    const url = URL.parse(value);
+    return (
+      !!url &&
+      [
+        "https://m.media-amazon.com",
+        "https://images-na.ssl-images-amazon.com",
+      ].includes(url.origin) &&
+      url.pathname.startsWith("/images/I/") &&
+      value === url.origin + url.pathname
+    );
+  });
 
 const retailerIntakeLine = z.strictObject({
   title: z.string().trim().min(1).max(500),
@@ -172,7 +189,13 @@ const retailerIntakeOrder = z
         path: ["orderId"],
         message: `Not a ${definition.label} order number.`,
       });
-    if (!isRetailerOrderPage(order.retailer, order.pageUrl))
+    const page = URL.parse(order.pageUrl);
+    if (
+      !page ||
+      !isRetailerOrderPage(order.retailer, order.pageUrl) ||
+      order.pageUrl !==
+        page.origin + page.pathname + "?orderID=" + order.orderId
+    )
       context.addIssue({
         code: "custom",
         path: ["pageUrl"],
