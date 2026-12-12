@@ -1,6 +1,7 @@
 /** The native manifest wire contract drives JSON validation and generated Swift Codable.
- * `?` allows omission; `~` carries null. Neither supplies a decode default. Initializer defaults
- * are separate. Keep catalog data bundled as JSON to avoid the Release/WMO COWArrayOpt stall.
+ * `?` allows omission; `~` carries null. Neither supplies a decode default. The bundled JSON
+ * also leaves out a struct's required member at its `wireDefault`. Initializer defaults are
+ * separate. Keep catalog data bundled as JSON to avoid the Release/WMO COWArrayOpt stall.
  */
 export const structuredTextFormats = [
   "uri",
@@ -30,6 +31,22 @@ export const fieldDisplayWire = {
   itemsPath: "string~",
   inlineEdit: "boolean~",
 } as const;
+
+/**
+ * The value a struct's required member decodes to when the bundled JSON leaves it out: `false`
+ * for a `boolean`, empty for a list or map. The manifest renderer omits a member holding exactly
+ * this value and the generated Swift decoder restores it. Optional members have none: absent
+ * already decodes as nil.
+ */
+export const wireDefault = (
+  type: string,
+): false | readonly [] | Readonly<Record<string, never>> | undefined => {
+  if (type.endsWith("?") || type.endsWith("~")) return undefined;
+  if (type === "boolean") return false;
+  if (type.startsWith("[string:")) return {};
+  if (type.startsWith("[")) return [];
+  return undefined;
+};
 
 const codable = ["Codable", "Sendable"] as const;
 const hashable = [...codable, "Hashable"] as const;
