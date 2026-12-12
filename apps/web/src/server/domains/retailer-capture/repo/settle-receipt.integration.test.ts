@@ -1,0 +1,480 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
+import { and, eq } from "drizzle-orm";
+import { createRepoEntity } from "tooling/factories/repo";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  financialTransaction,
+  financialTransactionAllocation,
+} from "~/server/db/schema";
+import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
+
+import {
+  readRetainedGiftCardMovements,
+  settleCapturedReceipt,
+} from "./settle-receipt";
+
+// All parties, vendors, accounts, orders and amounts are synthetic.
+describe("settleCapturedReceipt", () => {
+  const ctx = withTestDb();
+
+  async function setup(
+    options: { storedValueAccounts?: number; vendorName?: string } = {},
+  ) {
+    const { output: member, entityId: memberId } = await createRepoEntity(
+      ctx,
+      "ledgerParty",
+      { name: "Synthetic member", kind: "member" },
+    );
+    const { output: vendor, entityId: vendorId } = await createRepoEntity(
+      ctx,
+      "vendor",
+      { name: options.vendorName ?? "Synthetic Outfitters" },
+    );
+    const { output: vendorAccount, entityId: vendorAccountId } =
+      await createRepoEntity(ctx, "vendorAccount", {
+        vendorId: vendor.id,
+        ledgerPartyId: member.id,
+      });
+    const giftCards = [];
+    for (let index = 0; index < (options.storedValueAccounts ?? 1); index++)
+      giftCards.push(
+        await createRepoEntity(ctx, "financialAccount", {
+          name: `Synthetic gift balance ${index + 1}`,
+          identity: { kind: "stored_value" },
+          providerVendorId: vendor.id,
+          ledgerPartyId: member.id,
+        }),
+      );
+    const { output: card, entityId: cardId } = await createRepoEntity(
+      ctx,
+      "financialAccount",
+      {
+        name: "Synthetic card",
+        identity: { kind: "credit_card", network: "visa" },
+        ledgerPartyId: member.id,
+        primaryCardholderId: member.id,
+      },
+    );
+    return {
+      member,
+      memberId,
+      vendor,
+      vendorId,
+      vendorAccount,
+      vendorAccountId,
+      giftCard: giftCards[0],
+      giftCards,
+      card,
+      cardId,
+    };
+  }
+  type Setup = Awaited<ReturnType<typeof setup>>;
+
+  const order = (
+    s: Setup,
+    overrides: Record<string, unknown> = {},
+  ): Record<string, unknown> => ({
+    vendorId: s.vendor.id,
+    vendorAccountId: s.vendorAccount.id,
+    source: { externalKey: "synthetic:SYN-1001:v1" },
+    orderId: "SYN-1001",
+    orderedAt: "2026-03-10",
+    printedGrandTotal: 50,
+    lines: [{ title: "Synthetic lamp", quantity: 1, amount: 50 }],
+    payments: [
+      { tender: "stored_value", amount: 20 },
+      { tender: "unknown", amount: 30 },
+    ],
+    ...overrides,
+  });
+
+  /** The parent's contract: ingest, then settle in the same money transaction. */
+  async function capture(
+    s: Setup,
+    raw: Record<string, unknown>,
+    money: {
+      giftCardApplied?: number;
+      giftCardRefunds?: {
+        reference: string;
+        amount: number;
+        creditedAt: string;
+      }[];
+    } = {},
+  ) {
+    return withMoneyLock(ctx.db, async (tx) => {
+      const ingested = await ingestRetailerCapture(
+        tx,
+        ctx.actor,
+        s.memberId,
+        ingestRetailerCaptureInput.parse({ orders: [raw] }),
+      );
+      const item = ingested.items[0]!;
+      return settleCapturedReceipt(tx, ctx.actor, {
+        vendorId: s.vendorId,
+        vendorAccountId: s.vendorAccountId,
+        ledgerPartyId: s.memberId,
+        orderId: item.orderId!,
+        externalKey: item.externalKey,
+        checksum: item.checksum,
+        ...money,
+      });
+    });
+  }
+
+  const transactionsOn = (accountId: string) =>
+    repositoryQueries(ctx.db)
+      .select()
+      .from(financialTransaction)
+      .where(
+        and(
+          eq(
+            financialTransaction.accountId,
+            parseEntityId("financialAccount", accountId),
+          ),
+          notDeleted(financialTransaction),
+        ),
+      );
+
+  const allocationsOf = (transactionId: string) =>
+    repositoryQueries(ctx.db)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(
+            financialTransactionAllocation.transactionId,
+            parseEntityId("financialTransaction", transactionId),
+          ),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+
+  const seedCharge = (
+    s: Setup,
+    values: { amount: number; date: string; status?: string },
+  ) =>
+    createRepoEntity(ctx, "financialTransaction", {
+      accountId: s.card.id,
+      amount: values.amount,
+      kind: "purchase",
+      status: values.status ?? "posted",
+      transactionDate: values.date,
+      postedDate: values.date,
+      merchant: "Synthetic Outfitters",
+    } as never);
+
+  it("settles a normal card order through settleOrderEvidence", async () => {
+    const s = await setup();
+    const { entityId: chargeId } = await seedCharge(s, {
+      amount: 50,
+      date: "2026-03-11",
+    });
+    const result = await capture(
+      s,
+      order(s, { payments: [{ tender: "unknown", amount: 50 }] }),
+    );
+    expect(result).toMatchObject({
+      status: "settled",
+      order: { status: "settled" },
+      giftCard: null,
+    });
+    expect(await allocationsOf(chargeId)).toEqual([
+      expect.objectContaining({
+        purchaseId: result.purchaseId,
+        amountMinor: 5000n,
+      }),
+    ]);
+  });
+
+  it("debits the gift card, attaches the card residual, and replays idempotently", async () => {
+    const s = await setup();
+    const { entityId: chargeId } = await seedCharge(s, {
+      amount: 30,
+      date: "2026-03-11",
+    });
+    const first = await capture(s, order(s), { giftCardApplied: 20 });
+    expect(first).toMatchObject({
+      status: "settled",
+      giftCard: { status: "created" },
+      residualTransactionIds: [chargeId],
+    });
+    const [debit, ...extra] = await transactionsOn(s.giftCard!.entityId);
+    expect(extra).toEqual([]);
+    expect(debit).toMatchObject({
+      amount: 2000n,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-03-10",
+    });
+    expect(await allocationsOf(debit!.id)).toEqual([
+      expect.objectContaining({
+        purchaseId: first.purchaseId,
+        amountMinor: 2000n,
+      }),
+    ]);
+    expect(await allocationsOf(chargeId)).toEqual([
+      expect.objectContaining({
+        purchaseId: first.purchaseId,
+        amountMinor: 3000n,
+      }),
+    ]);
+
+    const replay = await capture(s, order(s), { giftCardApplied: 20 });
+    expect(replay).toMatchObject({
+      status: "settled",
+      purchaseId: first.purchaseId,
+      order: { status: "replayed" },
+      giftCard: {
+        status: "already_settled",
+        transactionShortcode: debit!.shortcode,
+      },
+    });
+    expect(await transactionsOn(s.giftCard!.entityId)).toHaveLength(1);
+    expect(await allocationsOf(chargeId)).toHaveLength(1);
+  });
+
+  it("records explicit refund credits once and reads them back by reference", async () => {
+    const s = await setup();
+    const settled = await capture(s, order(s), { giftCardApplied: 20 });
+    expect(settled.giftCard).toMatchObject({ status: "created" });
+    const refunds = [
+      { reference: "RFD-A", amount: 5, creditedAt: "2026-03-20" },
+      { reference: "RFD-B", amount: 5, creditedAt: "2026-03-21" },
+    ];
+    const refunded = await capture(s, order(s), {
+      giftCardApplied: 20,
+      giftCardRefunds: refunds,
+    });
+    expect(refunded).toMatchObject({
+      status: "settled",
+      giftCard: { status: "already_settled" },
+      refunds: [
+        { reference: "RFD-A", status: "created" },
+        { reference: "RFD-B", status: "created" },
+      ],
+    });
+    const again = await capture(s, order(s), {
+      giftCardApplied: 20,
+      giftCardRefunds: refunds,
+    });
+    expect(again.refunds.map((refund) => refund.status)).toEqual([
+      "already_settled",
+      "already_settled",
+    ]);
+    const credits = (await transactionsOn(s.giftCard!.entityId)).filter(
+      (row) => row.kind === "refund",
+    );
+    expect(credits.map((row) => row.amount)).toEqual([-500n, -500n]);
+
+    const retained = await readRetainedGiftCardMovements(ctx.db, {
+      vendorId: s.vendorId,
+      ledgerPartyId: s.memberId,
+      orderId: "SYN-1001",
+    });
+    expect(
+      retained
+        .map(({ kind, reference, amount, date, purchaseIds }) => ({
+          kind,
+          reference,
+          amount,
+          date,
+          purchaseIds,
+        }))
+        .sort((a, b) => String(a.reference).localeCompare(String(b.reference))),
+    ).toEqual(
+      [
+        {
+          kind: "refund",
+          reference: "RFD-A",
+          amount: -5,
+          date: "2026-03-20",
+          purchaseIds: [settled.purchaseId],
+        },
+        {
+          kind: "refund",
+          reference: "RFD-B",
+          amount: -5,
+          date: "2026-03-21",
+          purchaseIds: [settled.purchaseId],
+        },
+        {
+          kind: "debit",
+          reference: null,
+          amount: 20,
+          date: "2026-03-10",
+          purchaseIds: [settled.purchaseId],
+        },
+      ].sort((a, b) => String(a.reference).localeCompare(String(b.reference))),
+    );
+
+    // A refund larger than the order's printed total is never invented.
+    const excessive = await capture(s, order(s), {
+      giftCardRefunds: [
+        { reference: "RFD-C", amount: 45, creditedAt: "2026-03-22" },
+      ],
+    });
+    expect(excessive.refunds[0]).toMatchObject({
+      status: "held",
+      reason: "refund_exceeds_order",
+    });
+  });
+
+  it("reuses a sole unallocated statement debit instead of duplicating it", async () => {
+    const s = await setup();
+    const { entityId: statementDebitId } = await createRepoEntity(
+      ctx,
+      "financialTransaction",
+      {
+        accountId: s.giftCard!.output.id,
+        amount: 20,
+        kind: "purchase",
+        status: "posted",
+        transactionDate: "2026-03-11",
+        postedDate: "2026-03-11",
+        merchant: "Synthetic Outfitters",
+      } as never,
+    );
+    const result = await capture(s, order(s), { giftCardApplied: 20 });
+    expect(result.giftCard).toMatchObject({
+      status: "allocated_existing",
+      transactionId: statementDebitId,
+    });
+    const rows = await transactionsOn(s.giftCard!.entityId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      amount: 2000n,
+      transactionDate: "2026-03-11",
+    });
+    expect(
+      (await capture(s, order(s), { giftCardApplied: 20 })).giftCard,
+    ).toMatchObject({ status: "already_settled" });
+  });
+
+  it("holds when the stored-value account is missing or ambiguous", async () => {
+    const none = await setup({ storedValueAccounts: 0 });
+    expect(
+      await capture(none, order(none), { giftCardApplied: 20 }),
+    ).toMatchObject({
+      status: "held",
+      giftCard: { status: "held", reason: "no_stored_value_account" },
+    });
+
+    const many = await setup({
+      storedValueAccounts: 2,
+      vendorName: "Synthetic Second Outfitters",
+    });
+    const held = await capture(many, order(many), { giftCardApplied: 20 });
+    expect(held).toMatchObject({
+      status: "held",
+      giftCard: { status: "held", reason: "ambiguous_stored_value_account" },
+    });
+    for (const account of many.giftCards)
+      expect(await transactionsOn(account.entityId)).toEqual([]);
+  });
+
+  it("never rewrites a recorded debit when a corrected receipt changes the tender", async () => {
+    const s = await setup();
+    const first = await capture(s, order(s), { giftCardApplied: 20 });
+    expect(first.giftCard).toMatchObject({ status: "created" });
+    const corrected = await capture(
+      s,
+      order(s, {
+        source: { externalKey: "synthetic:SYN-1001:v2" },
+        payments: [
+          { tender: "stored_value", amount: 25 },
+          { tender: "unknown", amount: 25 },
+        ],
+      }),
+      { giftCardApplied: 25 },
+    );
+    expect(corrected).toMatchObject({
+      status: "conflict",
+      giftCard: { status: "held", reason: "order_not_settled" },
+    });
+    // Replaying the conflict-bound capture skips reconciliation; the keyed
+    // debit still refuses a different amount.
+    const replayed = await capture(
+      s,
+      order(s, {
+        source: { externalKey: "synthetic:SYN-1001:v2" },
+        payments: [
+          { tender: "stored_value", amount: 25 },
+          { tender: "unknown", amount: 25 },
+        ],
+      }),
+      { giftCardApplied: 25 },
+    );
+    expect(replayed).toMatchObject({
+      status: "held",
+      order: { status: "replayed" },
+      giftCard: { status: "held", reason: "movement_changed" },
+    });
+    const rows = await transactionsOn(s.giftCard!.entityId);
+    expect(rows.map((row) => row.amount)).toEqual([2000n]);
+    expect(await allocationsOf(rows[0]!.id)).toEqual([
+      expect.objectContaining({
+        purchaseId: first.purchaseId,
+        amountMinor: 2000n,
+      }),
+    ]);
+  });
+
+  it("holds a corrected gross receipt over a pending legacy discount booking", async () => {
+    const s = await setup();
+    const { entityId: pendingId } = await seedCharge(s, {
+      amount: 30,
+      date: "2026-03-11",
+      status: "pending",
+    });
+    const legacy = await capture(
+      s,
+      order(s, {
+        source: { externalKey: "synthetic:SYN-1001:legacy" },
+        printedGrandTotal: 30,
+        lines: [
+          { title: "Synthetic lamp", quantity: 1, amount: 50 },
+          { title: "Gift card", amount: -20, lineKind: "discount" },
+        ],
+        payments: [{ tender: "unknown", amount: 30 }],
+      }),
+    );
+    expect(legacy.status).toBe("settled");
+    const pendingBefore = await allocationsOf(pendingId);
+    expect(pendingBefore).toEqual([
+      expect.objectContaining({
+        purchaseId: legacy.purchaseId,
+        amountMinor: 3000n,
+      }),
+    ]);
+
+    const corrected = await capture(
+      s,
+      order(s, { source: { externalKey: "synthetic:SYN-1001:corrected" } }),
+      { giftCardApplied: 20 },
+    );
+    expect(corrected).toMatchObject({
+      status: "conflict",
+      giftCard: { status: "held", reason: "order_not_settled" },
+    });
+    // A replay of the conflict-bound capture reaches the Purchase, whose net
+    // discount booking still refuses the gross gift card debit.
+    const replayed = await capture(
+      s,
+      order(s, { source: { externalKey: "synthetic:SYN-1001:corrected" } }),
+      { giftCardApplied: 20 },
+    );
+    expect(replayed).toMatchObject({
+      status: "held",
+      order: { status: "replayed" },
+      giftCard: { status: "held", reason: "legacy_discount_review" },
+    });
+    expect(await transactionsOn(s.giftCard!.entityId)).toEqual([]);
+    expect(await allocationsOf(pendingId)).toEqual(pendingBefore);
+  });
+});

@@ -3585,6 +3585,64 @@ async function tryAttachUnallocatedTransactionsForOrder(
   return { matchedTransactionIds: attachedIds, paymentOutcomes: [] };
 }
 
+/**
+ * A receipt whose stored-value leg was settled from that receipt attaches its
+ * remaining payment lines only as one complete, unique set, under the same
+ * merchant, purchaser, contender and distinct-decision gates as order
+ * convergence. Nothing attaches when any line lacks a sole charge.
+ */
+export async function attachResidualOrderPayments(
+  tx: Database,
+  input: {
+    observation: typeof sourceOrderObservation.$inferSelect;
+    purchaseId: PurchaseId;
+    purchaseDate: string | null;
+    purchaserId: LedgerPartyId | null;
+    payments: readonly {
+      amount: number;
+      chargedAt?: string | null;
+      cardLastFour?: string | null;
+      tender?: "card" | "stored_value" | "unknown";
+    }[];
+    actor: ActorContext;
+  },
+): Promise<{
+  matchedTransactionIds: string[];
+  paymentOutcomes: OrderRelatedPaymentOutcome[];
+}> {
+  const none = { matchedTransactionIds: [], paymentOutcomes: [] };
+  const candidate = input.observation.extraction.candidate;
+  if (!input.payments.length || !candidate) return none;
+  const effectiveVendorId = parseEntityId(
+    "vendor",
+    await resolveCanonicalEntityId(tx, input.observation.vendorId),
+  );
+  const [vendorRow] = await repositoryQueries(tx)
+    .select()
+    .from(vendor)
+    .where(and(eq(vendor.id, effectiveVendorId), notDeleted(vendor)))
+    .limit(1);
+  if (!vendorRow) return none;
+  return tryAttachUnallocatedTransactionsForOrder(tx, {
+    observation: input.observation,
+    effectiveVendorId,
+    vendorRow,
+    candidateMerchant: candidate.merchant ?? vendorRow.name,
+    eventKey: orderEventKey({
+      ...input.observation,
+      orderVendorId: effectiveVendorId,
+    }),
+    purchaseId: input.purchaseId,
+    orderDate: candidate.orderedAt?.slice(0, 10) ?? input.purchaseDate,
+    orderTotalMinor: sumMinor(
+      input.payments.map((payment) => moneyToMinor(payment.amount)),
+    ),
+    purchaserId: input.purchaserId,
+    payments: input.payments,
+    actor: input.actor,
+  });
+}
+
 async function executeSouvlaDuplicateMerge(
   tx: Database,
   input: {
