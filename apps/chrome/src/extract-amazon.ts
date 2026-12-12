@@ -119,7 +119,9 @@ export function extractAmazonOrder(
         "/gp/your-account/order-details",
         "/your-orders/order-details",
         "/gp/css/summary/edit.html",
-      ].includes(page.pathname.replace(/\/$/u, ""))
+      ].includes(
+        page.pathname.replace(/\/ref=[^/]*\/?$/u, "").replace(/\/$/u, ""),
+      )
     );
   };
   const page = new URL(location.href);
@@ -184,9 +186,9 @@ export function extractAmazonOrder(
                 : null;
               return (
                 url?.origin === page.origin &&
-                ["/dp/" + asin, "/gp/product/" + asin].includes(
-                  url.pathname.replace(/\/$/u, ""),
-                ) &&
+                /^\/(?:[^/]+\/)?(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/ref=[^/]*)?\/?$/u.exec(
+                  url.pathname,
+                )?.[1] === asin &&
                 anchor.querySelector("img")
               );
             })
@@ -296,7 +298,26 @@ export function extractAmazonOrder(
     for (const row of rows) {
       // Only count the innermost summary rows if the site nests its layouts.
       if (rows.some((child) => child !== row && row.contains(child))) continue;
-      const rowText = clean(row.textContent);
+      if (
+        !row.checkVisibility({ checkVisibilityCSS: true }) ||
+        row.closest('[hidden],[aria-hidden="true"]')
+      )
+        continue;
+      // The accessible and visual spans of a single price repeat the amount.
+      const copy = row.cloneNode(true) as HTMLElement;
+      for (const price of copy.querySelectorAll(".a-price")) {
+        const accessible = price.querySelector(".a-offscreen");
+        if (!accessible) continue;
+        const visual = price.querySelector('[aria-hidden="true"]');
+        if (
+          visual &&
+          money(clean(visual.textContent)) !==
+            money(clean(accessible.textContent))
+        )
+          return paymentReview;
+        price.textContent = accessible.textContent;
+      }
+      const rowText = clean(copy.textContent);
       const amounts = rowText.match(printedMoney) ?? [];
       const label = clean(rowText.replace(printedMoney, "")).replace(/:$/u, "");
       const lower = label.toLowerCase();
@@ -305,7 +326,7 @@ export function extractAmazonOrder(
       if (foreign(rowText))
         return { ok: false, reason: "unsupported_currency" } as const;
       const amount = money(rowText);
-      if (lower === "gift card amount") {
+      if (lower === "gift card amount" || lower === "gift card") {
         if (
           amounts.length !== 1 ||
           amount === null ||
@@ -420,7 +441,9 @@ export function extractAmazonOrder(
   if (lines.length > 200 || charges.length > 20 || giftCardRefunds.length > 50)
     return { ok: false, reason: "order_too_large" };
   // Only the order details path and its order number; no tracking parameters.
-  const pageUrl = new URL(page.origin + page.pathname);
+  const pageUrl = new URL(
+    page.origin + page.pathname.replace(/\/ref=[^/]*\/?$/u, ""),
+  );
   pageUrl.searchParams.set("orderID", orderId);
   return {
     ok: true,

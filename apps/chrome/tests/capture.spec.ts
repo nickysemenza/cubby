@@ -13,6 +13,7 @@ import {
   type Worker,
 } from "@playwright/test";
 
+import { sameDestination } from "../src/history-tabs.ts";
 import { planEvidence } from "../src/enrichment.ts";
 import { freshReceipt } from "../src/fresh.ts";
 import { extractAmazonOrder } from "../src/extract-amazon.ts";
@@ -628,6 +629,20 @@ test("a history detail redirected to sign-in stays open and stops the batch", as
     await expect.poll(openSignIn).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(openSignIn()).toBe(true);
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(async () => {
+          const [list] = await chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
+          const key = "history:" + list?.id;
+          return (await chrome.storage.session.get(key))[key];
+        }),
+      )
+      .toMatchObject({
+        states: { [FIRST_ORDER]: "Retry later", [next]: "Retry later" },
+      });
     expect(harness.mock.requests).toHaveLength(0);
   } finally {
     await harness.cleanup();
@@ -779,6 +794,19 @@ test("gift card tender preserves the printed total and requires exact reconcilia
   const gift = row("Gift Card Amount", "-$10.00");
   await page.setContent(withPayment(gift, "$16.47"));
   const partial = await page.evaluate(extractAmazonOrder, "test");
+  await page.setContent(
+    withPayment(
+      row(
+        "Gift Card",
+        '<span class="a-price"><span class="a-offscreen">-$10.00</span><span aria-hidden="true">-$10.00</span></span>',
+      ) +
+        "<div hidden>" +
+        gift +
+        "</div>",
+      "$16.47",
+    ),
+  );
+  expect(await page.evaluate(extractAmazonOrder, "test")).toEqual(partial);
   expect(partial).toMatchObject({
     ok: true,
     order: {
@@ -1031,6 +1059,7 @@ test("a timed-out history load cannot capture when the inactive tab eventually f
 });
 
 const freshFixture = `
+ <h2>Delivered January 16</h2>
  <section id="order-summary">
  <div class="a-row">Order #: ${FIRST_ORDER} Ordered January 15, 2026 2:34PM</div>
  <div class="a-row">Item(s) Subtotal: $24.47</div>
@@ -1062,6 +1091,8 @@ test("Fresh holds unsupported payment details and mismatched item counts", async
     .locator("#order-summary")
     .evaluate((el) => el.append("Payment methods Gift Card: $26.47"));
   expect(await read()).toEqual({ ok: false, reason: "unsupported_payment" });
+  await page.setContent(freshFixture.replace("Delivered", "Arriving"));
+  expect(await read()).toEqual({ ok: false, reason: "incomplete_receipt" });
   await page.setContent(freshFixture.replace("(1)", "(2)"));
   expect(await read()).toEqual({ ok: false, reason: "incomplete_receipt" });
 });
@@ -1184,7 +1215,9 @@ test("approved visited pages send only order-bound evidence with no receipt repl
     );
     await open(
       "/progress-tracker/package?orderId=" + FIRST_ORDER,
-      '<div id="tracking-page">' +
+      '<h1>Track package</h1><a href="/your-orders/order-details?orderID=' +
+        FIRST_ORDER +
+        '">Order</a><div id="tracking-page">' +
         FIRST_ORDER +
         '<div id="primaryStatus">Out for delivery</div><div>Tracking ID: example123</div></div>',
     );
@@ -1595,4 +1628,109 @@ test("payment review survives the automatic recheck and cooldown", async () => {
   } finally {
     await h.cleanup();
   }
+});
+
+test("a same-order rewrite finishes the managed receipt and advances the list", async () => {
+  const h = await launch("consented");
+  try {
+    const options = await connect(h);
+    await options.locator("#retailers button").click();
+    const next = orderId(2);
+    const list = "https://www.amazon.com/your-orders/orders/ref=test";
+    await h.context.route(list, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: historyCard(FIRST_ORDER) + historyCard(next),
+      }),
+    );
+    const html = await readFile(
+      join(fixtures, "amazon-order-details.html"),
+      "utf8",
+    );
+    await h.context.route(detailUrl(FIRST_ORDER), (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: html.replace(
+          "<head>",
+          '<head><script>history.replaceState(null,"","/your-orders/order-details?orderID=' +
+            FIRST_ORDER +
+            '&ref=test")</script>',
+        ),
+      }),
+    );
+    h.mock.respondToHistory = () => ({
+      missing: [FIRST_ORDER, next],
+      held: [],
+    });
+    await visit(h, list);
+    await expect
+      .poll(() => h.mock.requests.map((r) => r.orderId), { timeout: 15000 })
+      .toEqual([FIRST_ORDER, next]);
+    await expect
+      .poll(() =>
+        h.context.pages().some((p) => p.url().includes("/order-details")),
+      )
+      .toBe(false);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("disabled checks and absent packages do not keep a saved order pending", () => {
+  const order = {
+    orderId: FIRST_ORDER,
+    kind: "Amazon" as const,
+    url: detailUrl(FIRST_ORDER),
+    orderedAt: null,
+    total: null,
+    products: ["B000000001"],
+    links: [] as string[],
+    hasPackage: false,
+  };
+  const gap = {
+    orderId: FIRST_ORDER,
+    products: order.products,
+    shipment: true,
+    return: true,
+    gift_card: true,
+    review: false,
+  };
+  const state = {
+    connection: null,
+    captures: [],
+    summaries: [],
+    approvals: { amazon: { approvedAt: "", evidence: { shipment: true } } },
+  };
+  expect(planEvidence([order], [gap], state).statuses[FIRST_ORDER]).toBe(
+    "Complete",
+  );
+  const tracking =
+    "https://www.amazon.com/progress-tracker/package/ref=test?orderId=" +
+    FIRST_ORDER;
+  expect(
+    planEvidence(
+      [{ ...order, hasPackage: true, links: [tracking] }],
+      [gap],
+      state,
+    ).jobs,
+  ).toEqual([{ kind: "shipment", url: tracking, ids: [FIRST_ORDER] }]);
+});
+
+test("managed rewrites keep the merchant, order and package identity", () => {
+  const root = "https://www.amazon.com";
+  const track = root + "/progress-tracker/package";
+  const query = "?orderID=" + FIRST_ORDER + "&packageIndex=1";
+  expect(
+    sameDestination(track + query, track + "/ref=test" + query + "&ref=extra"),
+  ).toBe(true);
+  expect(
+    sameDestination(track + query, track + query.replace("Index=1", "Index=2")),
+  ).toBe(false);
+  expect(
+    sameDestination(ORDER_URL, root + "/gp/css/summary/edit.html" + query),
+  ).toBe(true);
+  expect(sameDestination(ORDER_URL, root + "/fopo/order-details" + query)).toBe(
+    false,
+  );
+  expect(sameDestination(ORDER_URL, detailUrl(orderId(2)))).toBe(false);
 });

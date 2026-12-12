@@ -129,14 +129,17 @@ export async function readCapturedOrder(
   const lines = candidate?.lines ?? [];
   // A product page may show the image an order page left out. Fill it only
   // for the line that links the exact same product.
+  const receiptImage = (url?: string | null): url is string =>
+    typeof url === "string" &&
+    (url.startsWith("https://m.media-amazon.com/images/I/") ||
+      url.startsWith("https://images-na.ssl-images-amazon.com/images/I/"));
   const pageImage = (productUrl: string | null | undefined) => {
     const image = pageEvidence.find(
       (item) =>
         item.kind === "product" &&
         productUrl === "https://www.amazon.com/dp/" + item.asin,
     );
-    return image?.kind === "product" &&
-      image.imageUrl?.startsWith("https://m.media-amazon.com/images/I/")
+    return image?.kind === "product" && receiptImage(image.imageUrl)
       ? image.imageUrl
       : null;
   };
@@ -176,9 +179,7 @@ export async function readCapturedOrder(
               )
                 ? line.productUrl
                 : null,
-              imageUrl: line.imageUrl?.startsWith(
-                "https://m.media-amazon.com/images/I/",
-              )
+              imageUrl: receiptImage(line.imageUrl)
                 ? line.imageUrl
                 : pageImage(line.productUrl),
             })),

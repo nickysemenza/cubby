@@ -4,7 +4,7 @@ import {
   retailerIntakeExternalKey,
   type PageEvidence,
 } from "@cubby/schemas/retailer-intake";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, isNull } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 
 import type { Database } from "~/server/db";
@@ -259,7 +259,12 @@ export async function recordPageEvidence(
       extraction: observation.extraction,
     })
     .from(observation)
-    .where(inArray(observation.orderKey, keys))
+    .where(
+      or(
+        inArray(observation.orderKey, keys),
+        inArray(observation.sourceExternalKey, externalKeys),
+      ),
+    )
     .orderBy(desc(observation.createdAt), desc(observation.id));
   const purchases = await q
     .select({
@@ -316,14 +321,16 @@ export async function recordPageEvidence(
     if (
       (card && foreign(card)) ||
       receipts.some(
+        (row) => row.external === externalKey && row.orderKey !== destKey,
+      ) ||
+      receipts.some(
         (row) => row.orderKey === destKey && row.party !== source.ledgerPartyId,
       ) ||
       purchases.some(
         (row) =>
           row.orderId === orderId &&
-          row.vendor === dest.vendorId &&
-          row.account &&
-          row.account !== dest.vendorAccountId,
+          (row.vendor !== dest.vendorId ||
+            (row.account && row.account !== dest.vendorAccountId)),
       ) ||
       tenders.some((row) => row.externalKey === externalKey && foreign(row)) ||
       prior.some((row) => row.externalKey === externalKey && foreign(row))

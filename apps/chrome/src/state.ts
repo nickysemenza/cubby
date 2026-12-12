@@ -139,7 +139,12 @@ export function appendCapture(source: Connection, record: CaptureRecord) {
   });
 }
 
-type Attempt = { firstAt: number; lastAt: number; count: number };
+type Attempt = {
+  version: string;
+  firstAt: number;
+  lastAt: number;
+  count: number;
+};
 const ATTEMPT_WINDOW = 24 * 60 * 60_000;
 const ATTEMPT_COOLDOWN = 60_000;
 const MAX_ATTEMPTS = 3;
@@ -176,8 +181,11 @@ export function updateCaptureAttempts(
       }
       return true;
     }
+    const version = chrome.runtime.getManifest().version;
     const current =
-      prior && now - prior.firstAt < ATTEMPT_WINDOW ? prior : null;
+      prior && prior.version === version && now - prior.firstAt < ATTEMPT_WINDOW
+        ? prior
+        : null;
     if (
       current &&
       (current.count >= MAX_ATTEMPTS || now - current.lastAt < ATTEMPT_COOLDOWN)
@@ -197,6 +205,7 @@ export function updateCaptureAttempts(
         [
           orderId,
           {
+            version,
             firstAt: current?.firstAt ?? now,
             lastAt: now,
             count: (current?.count ?? 0) + 1,

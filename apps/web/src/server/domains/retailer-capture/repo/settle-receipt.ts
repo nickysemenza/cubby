@@ -6,14 +6,17 @@ import type {
   VendorAccountId,
   VendorId,
 } from "@cubby/schemas/identifiers";
-import { minorToMoney, moneyToMinor } from "@cubby/shared";
+import { generateShortcode, minorToMoney, moneyToMinor } from "@cubby/shared";
 import { and, desc, eq, inArray } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries,
+  repositoryTransaction,
+} from "~/server/db/repository-access.boundary";
 import {
   expense,
   financialTransaction,
@@ -38,6 +41,11 @@ import {
   soleStoredValueAccount,
   type StoredValueMovementOutcome,
 } from "~/server/domains/purchase-money/repo/stored-value-movement";
+import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
+import {
+  computeChanges,
+  logAuditEntry,
+} from "~/server/generic/audit-log/repo/audit-log";
 
 export type SettleCapturedReceiptInput = {
   vendorId: VendorId;
@@ -147,6 +155,7 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
     q
       .select({
         cost: expense.cost,
+        booking: expense.bookingTransactionCode,
         lineKind: expense.lineKind,
         future: expense.future,
       })
@@ -155,6 +164,8 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
     q
       .select({
         transactionId: financialTransactionAllocation.transactionId,
+        code: financialTransaction.shortcode,
+        kind: financialTransaction.kind,
         amountMinor: financialTransactionAllocation.amountMinor,
         accountId: financialTransaction.accountId,
       })
@@ -174,7 +185,23 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
         ),
       ),
   ]);
-  const live = expenses.filter((line) => !line.future);
+  // Compare the original receipt with gross expenses. Exclude only an
+  // exact, allocated refund adjustment. Discounts stay in the gross total.
+  const live = expenses.filter(
+    (line) =>
+      !line.future &&
+      !(
+        line.lineKind === "other_adjustment" &&
+        line.booking &&
+        allocations.some(
+          (a) =>
+            a.kind === "refund" &&
+            a.code === line.booking &&
+            a.amountMinor < 0n &&
+            a.amountMinor === line.cost,
+        )
+      ),
+  );
   return {
     ...row,
     expenseTotalMinor: live.some((line) => line.cost === null)
@@ -183,7 +210,13 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
     discountMinor: live
       .filter((line) => line.lineKind === "discount")
       .reduce((sum, line) => sum + (line.cost ?? 0n), 0n),
-    allocations,
+    allocations: allocations.map(
+      ({ transactionId, amountMinor, accountId }) => ({
+        transactionId,
+        amountMinor,
+        accountId,
+      }),
+    ),
   };
 }
 
@@ -324,7 +357,15 @@ export async function settleCapturedReceipt(
         movementBase,
         orderId: input.orderId,
       });
-      if (result.giftCard.status !== "held" && books.allocations.length === 0) {
+      const debit = result.giftCard;
+      if (
+        debit.status !== "held" &&
+        books.allocations.every(
+          (row) =>
+            row.transactionId === debit.transactionId &&
+            row.amountMinor === giftMinor,
+        )
+      ) {
         const residual = candidate.payments.filter(
           (payment) => payment.tender !== "stored_value",
         );
@@ -465,6 +506,12 @@ async function settleGiftCardRefund(
   },
 ): Promise<ReceiptMovementResult> {
   const { refund, books } = input;
+  // A replay can be linked to a Purchase before its expense conflict is resolved.
+  if (input.grossMinor === null || books.expenseTotalMinor !== input.grossMinor)
+    return held(
+      "purchase_total_mismatch",
+      "The Purchase expenses must match the receipt total before a refund can post.",
+    );
   const amountMinor = moneyToMinor(refund.amount);
   const creditedOn = refund.creditedAt.slice(0, 10);
   if (
@@ -480,9 +527,7 @@ async function settleGiftCardRefund(
     .filter((row) => row.amountMinor < 0n)
     .reduce((sum, row) => sum + row.amountMinor, 0n);
   const outcome = await ensureStoredValueMovement(db, actor, {
-    allowNewAllocation:
-      input.grossMinor !== null &&
-      refundedMinor + amountMinor <= input.grossMinor,
+    allowNewAllocation: refundedMinor + amountMinor <= input.grossMinor,
     ...input.movementBase,
     key: input.key,
     kind: "refund",
@@ -490,6 +535,41 @@ async function settleGiftCardRefund(
     date: creditedOn,
     description: `Gift card refund ${refund.reference} for order ${input.orderId}`,
   });
+  // Only a newly issued credit gets a new expense. An adopted statement
+  // row or a replay must never silently repair historical books.
+  if (outcome.status === "created") {
+    const adjustment = await repositoryTransaction(db, (tx) =>
+      insertPayloadWithIdentity(tx, expense, "expense", {
+        shortcode: generateShortcode("expense"),
+        purchaseId: books.id,
+        name: "Gift card refund",
+        date: creditedOn,
+        cost: -amountMinor,
+        lineKind: "other_adjustment",
+        lineBasis: "item_line",
+        economicRole: "vendor",
+        costType: "materials",
+        trade: "other",
+        bookingTransactionCode: outcome.transactionShortcode,
+        future: false,
+      }),
+    );
+    await logAuditEntry(db, actor, {
+      entityKind: "expense",
+      entityId: adjustment.id,
+      action: "create",
+      changes: computeChanges(
+        {},
+        {
+          purchaseId: books.id,
+          cost: (-amountMinor).toString(),
+          date: creditedOn,
+          bookingTransactionCode: outcome.transactionShortcode,
+        },
+        ["purchaseId", "cost", "date", "bookingTransactionCode"],
+      ),
+    });
+  }
   if (
     outcome.status !== "held" &&
     !books.allocations.some((a) => a.transactionId === outcome.transactionId)

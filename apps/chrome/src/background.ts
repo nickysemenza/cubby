@@ -15,6 +15,7 @@ import { freshReceipt } from "./fresh.ts";
 import { wholeFoodsReceipt } from "./grocery.ts";
 import { extractAmazonOrder, type ExtractionResult } from "./extract-amazon.ts";
 import {
+  sameDestination,
   forgetHistoryDetail,
   ignoreHistoryDetail,
   withHistoryDetail,
@@ -73,11 +74,26 @@ async function connected(connection: Connection) {
   );
 }
 
-async function stillOn(tabId: number, url: string) {
+async function managedUrl(tabId: number, expected: string) {
+  const tab = await chrome.tabs.get(tabId);
+  if (
+    !tab.url ||
+    tab.active ||
+    tab.pendingUrl ||
+    !sameDestination(expected, tab.url)
+  )
+    throw new Error("Managed tab changed");
+  return tab.url;
+}
+
+async function stillOn(tabId: number, url: string, managed = false) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   return (
-    tab?.url === url &&
-    (tab.status === "complete" || isOrderHistory(url)) &&
+    !!tab?.url &&
+    (managed ? sameDestination(url, tab.url) : tab.url === url) &&
+    (tab.status === "complete" ||
+      isOrderHistory(url) ||
+      (managed && !tab.active)) &&
     !tab.pendingUrl
   );
 }
@@ -190,7 +206,7 @@ async function captureTab(
     !signal?.aborted &&
     (await connected(connection)) &&
     (await retailerEnabled(retailer, url)) &&
-    (await stillOn(tabId, url)) &&
+    (await stillOn(tabId, url, mode === "history")) &&
     !signal?.aborted;
   if (!(await approved())) return false;
 
@@ -206,7 +222,7 @@ async function captureTab(
       const state = await readState();
       if (
         state.connection?.token === connection.token &&
-        (await stillOn(tabId, url))
+        (await stillOn(tabId, url, mode === "history"))
       )
         await recordOutcome(
           connection,
@@ -224,7 +240,10 @@ async function captureTab(
         : new URL(url).pathname.startsWith("/uff/")
           ? freshReceipt
           : extractAmazonOrder,
-      args: [EXTRACTOR_VERSION, url],
+      args: [
+        EXTRACTOR_VERSION,
+        mode === "history" ? await managedUrl(tabId, url) : url,
+      ],
     });
     if (!(await approved())) return false;
     const extraction = injected?.result
@@ -238,6 +257,7 @@ async function captureTab(
         "unsupported_currency",
         "incomplete_receipt",
         "invalid_receipt",
+        "no_items_found",
       ].includes(reason);
     }
 
@@ -320,7 +340,11 @@ async function captureTab(
       body.message ?? `HTTP ${response.status}`,
       fingerprint,
     );
-    return false;
+    return [
+      "account_conflict",
+      "invalid_payload",
+      "payload_too_large",
+    ].includes(body.error ?? "");
   } catch {
     if (await approved())
       await recordOutcome(connection, tabId, id, "failed", "capture_failed");
@@ -493,6 +517,14 @@ async function captureHistory(
       )
         return;
       const result = refresh ? await check() : { response, body };
+      if (TERMINAL_REFUSALS.has(result.body.error ?? "")) {
+        await progress("Reconnect to Cubby.", {}, "!");
+        await stopRevoked(
+          connection,
+          result.body.message ?? result.body.error!,
+        );
+        return;
+      }
       if (
         !result.response.ok ||
         !Array.isArray(result.body.gaps) ||
@@ -539,12 +571,18 @@ async function captureHistory(
         );
       };
       if (!(await allowed())) continue;
-      const key = job.kind + ":" + (await sha256(job.url));
+      const key =
+        job.kind +
+        ":" +
+        (await sha256(
+          job.kind === "gift_card" ? job.ids.toSorted().join(",") : job.url,
+        ));
       if (!(await updateCaptureAttempts(connection, key, true))) continue;
       if (!(await activeGrant(connection, signal)).active || !(await allowed()))
         return;
       count++;
-      for (const id of job.ids) states[id] = "Enriching";
+      for (const id of job.ids)
+        if (states[id] !== "Review") states[id] = "Enriching";
       await progress(
         summarizeChecks(states).message +
           " · " +
@@ -560,9 +598,9 @@ async function captureHistory(
         tab.windowId,
         job.url,
         signal,
-        async (detailTab, lifetime) => {
+        async (detailTab, lifetime, landed) => {
           if (!(await allowed())) return false;
-          const result = await inspectSupportingPage(detailTab, job.url, {
+          const result = await inspectSupportingPage(detailTab, landed, {
             signal: lifetime,
             ids: job.ids,
             allowed,
@@ -570,12 +608,31 @@ async function captureHistory(
           return result === "saved" || result === "empty" || result === "held";
         },
       );
-      for (const id of job.ids) states[id] = "Pending";
-      if (!proceed) break;
+      for (const id of job.ids)
+        if (states[id] === "Enriching") states[id] = "Pending";
+      if (!proceed) {
+        interrupted = true;
+        break;
+      }
     }
     if (count) await plan(true);
   };
+  let interrupted = false;
+  let failed = false;
   const finish = async () => {
+    if (!(await approved())) return;
+    if (interrupted || failed) {
+      for (const id in states)
+        if (["Reading", "Queued", "Enriching"].includes(states[id] ?? ""))
+          states[id] = "Retry later";
+      return progress(
+        failed
+          ? "List check failed. Revisit this page to retry."
+          : "Check paused. A page did not finish or changed. Revisit the list to retry.",
+        states,
+        "!",
+      );
+    }
     if (
       body.gaps &&
       Object.values(approvals.amazon?.evidence ?? {}).some(Boolean)
@@ -660,15 +717,15 @@ async function captureHistory(
           tab.windowId,
           order.url,
           signal,
-          async (detailTab, lifetime) => {
+          async (detailTab, lifetime, landed) => {
             const captured =
               linksOnly ||
-              (await captureOnce(detailTab, order.url, "history", lifetime));
+              (await captureOnce(detailTab, landed, "history", lifetime));
+            const evidence = (await readState()).approvals.amazon?.evidence;
             if (
               captured &&
               !lifetime.aborted &&
-              (approvals.amazon?.evidence?.shipment ||
-                approvals.amazon?.evidence?.return) &&
+              (evidence?.shipment || evidence?.return) &&
               (await approved()) &&
               (await retailerEnabled(amazon, order.url))
             ) {
@@ -688,7 +745,7 @@ async function captureHistory(
                         .map((a) => a.href)
                         .slice(0, 25)
                     : null,
-                args: [order.url],
+                args: [await managedUrl(detailTab, landed)],
               });
               if (!scan?.result) return false;
               order.links.push(...scan.result);
@@ -698,7 +755,10 @@ async function captureHistory(
         );
         if (linksOnly) {
           states[order.orderId] = "Partial";
-          if (!proceed) return;
+          if (!proceed) {
+            interrupted = true;
+            return;
+          }
           continue;
         }
         const record = (await readState()).captures.find(
@@ -713,9 +773,17 @@ async function captureHistory(
               : record.outcome === "refused"
                 ? "Review"
                 : "Failed";
-        if (!proceed) return;
+        if (!proceed) {
+          interrupted = true;
+          return;
+        }
       }
       await enrich(opened > 0);
+    })
+    // A managed tab can disappear between the ownership check and injection.
+    // Finish the current list so its active rows never look like running jobs.
+    .catch(() => {
+      failed = true;
     })
     .then(finish);
   const work = backfill;
@@ -739,9 +807,7 @@ async function inspectSupportingPage(
   const access = approvals.amazon;
   if (!connection || connection.refusedAt || !access?.evidence?.[page.kind])
     return;
-  const orders = knownOrders(page, state).filter(
-    (id) => !managed || managed.ids.includes(id),
-  );
+  const orders = knownOrders(page, state, managed?.ids);
   if (!orders.length) return;
   const active = async () => {
     const { approvals: current } = await readState();
@@ -751,7 +817,7 @@ async function inspectSupportingPage(
       !!current.amazon.wholeFoods === !!access.wholeFoods &&
       (await permission(amazon)) &&
       (await connected(connection)) &&
-      (await stillOn(tabId, url)) &&
+      (await stillOn(tabId, url, !!managed)) &&
       !managed?.signal.aborted
     );
   };
@@ -764,7 +830,7 @@ async function inspectSupportingPage(
   const [read] = await chrome.scripting.executeScript({
     target: { tabId },
     func: collectPageEvidence,
-    args: [url, page, orders],
+    args: [managed ? await managedUrl(tabId, url) : url, page, orders],
   });
   if (!(await active())) return;
   if (!read?.result) return;
@@ -904,10 +970,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
     previous.wholeFoods === current.wholeFoods &&
     !changes.connection
   ) {
+    // Evidence access is rechecked for every page. Let an in-flight receipt
+    // finish instead of charging an attempt each time a checkbox changes.
     void chrome.tabs
       .query({ active: true, currentWindow: true })
       .then(([tab]) => {
         if (tab?.id === undefined || !tab.url) return;
+        if (isOrderHistory(tab.url)) {
+          inspectTab(tab.id, tab);
+          return;
+        }
         const page = evidencePage(tab.url);
         if (
           page &&

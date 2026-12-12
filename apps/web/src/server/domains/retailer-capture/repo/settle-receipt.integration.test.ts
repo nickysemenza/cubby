@@ -376,6 +376,51 @@ describe("settleCapturedReceipt", () => {
     expect(await allocationsOf(chargeId)).toHaveLength(1);
   });
 
+  it("holds a split receipt if a statement Purchase already covers the residual", async () => {
+    const s = await setup();
+    const lump = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: s.vendorId,
+      date: "2026-03-11",
+      purchaserOverrideId: s.memberId,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      name: "Statement",
+      costType: "materials",
+      cost: 3000n,
+      date: "2026-03-11",
+      purchaseId: lump.id,
+      lineBasis: "allocation",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    const result = await capture(s, order(s), { giftCardApplied: 20 });
+    expect(result.status).toBe("conflict");
+    expect(await transactionsOn(s.giftCard!.entityId)).toEqual([]);
+    expect(
+      await repositoryQueries(ctx.db)
+        .select({ id: purchase.id })
+        .from(purchase)
+        .where(eq(purchase.vendorId, s.vendorId)),
+    ).toEqual([{ id: lump.id }]);
+  });
+
+  it("attaches a late card leg once on replay", async () => {
+    const s = await setup();
+    const first = await capture(s, order(s), { giftCardApplied: 20 });
+    const { entityId } = await seedCharge(s, {
+      amount: 30,
+      date: "2026-03-11",
+    });
+    const replay = await capture(s, order(s), { giftCardApplied: 20 });
+    expect(replay.residualTransactionIds).toEqual([entityId]);
+    expect(await allocationsOf(entityId)).toEqual([
+      expect.objectContaining({
+        purchaseId: first.purchaseId,
+        amountMinor: 3000n,
+      }),
+    ]);
+  });
+
   it("records explicit refund credits once and reads them back by reference", async () => {
     const s = await setup();
     const settled = await capture(s, order(s), { giftCardApplied: 20 });
@@ -450,6 +495,13 @@ describe("settleCapturedReceipt", () => {
       ].sort((a, b) => String(a.reference).localeCompare(String(b.reference))),
     );
 
+    const costs = await repositoryQueries(ctx.db)
+      .select({ cost: expense.cost })
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, settled.purchaseId!), notDeleted(expense)),
+      );
+    expect(costs.reduce((total, row) => total + row.cost!, 0n)).toBe(4000n);
     // A refund larger than the order's printed total is never invented.
     const excessive = await capture(s, order(s), {
       giftCardRefunds: [
@@ -630,9 +682,15 @@ describe("settleCapturedReceipt", () => {
     const replayed = await capture(
       s,
       order(s, { source: { externalKey: "synthetic:SYN-1001:corrected" } }),
-      { giftCardApplied: 20 },
+      {
+        giftCardApplied: 20,
+        giftCardRefunds: [
+          { reference: "RFD-A", amount: 5, creditedAt: "2026-03-20" },
+        ],
+      },
     );
     expect(replayed).toMatchObject({
+      refunds: [{ status: "held", reason: "purchase_total_mismatch" }],
       status: "held",
       order: { status: "replayed" },
       giftCard: { status: "held", reason: "legacy_discount_review" },

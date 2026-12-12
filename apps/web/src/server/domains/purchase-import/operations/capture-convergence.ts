@@ -1,6 +1,13 @@
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
-import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
+import {
+  expenseLineBasisSchema,
+  expenseLineKindSchema,
+} from "@cubby/schemas/expense-line-kind";
+import {
+  financialTransactionKind,
+  financialTransactionStatus,
+} from "@cubby/schemas/financial-transaction";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
@@ -22,6 +29,7 @@ import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
+  financialTransaction,
   financialTransactionAllocation,
   purchase,
   product,
@@ -73,6 +81,7 @@ function classifyConvergenceRow(
       }
     >;
     settledByPurchase: ReadonlyMap<PurchaseId, bigint>;
+    fullyRefunded: ReadonlySet<PurchaseId>;
   },
 ) {
   const key = row.sourceExternalKey || row.orderKey;
@@ -113,7 +122,11 @@ function classifyConvergenceRow(
     netSpendMinor === 0n;
   const isSettled =
     purchaseRow !== undefined &&
-    netSpendMinor !== 0n &&
+    (netSpendMinor !== 0n ||
+      (!!resolvedPurchaseId &&
+        !isCancelledZeroNet &&
+        itemized &&
+        lookup.fullyRefunded.has(resolvedPurchaseId))) &&
     settledMinor === netSpendMinor;
 
   let status: CaptureConvergenceItemOut["status"];
@@ -261,6 +274,9 @@ export async function readCaptureConvergenceReceipt(
     expenseLineBasisSchema.enum.item_line,
   );
 
+  // A refund adjustment changes net spend without adding another product.
+  const productLine = sql`${expense.lineBasis} = ${itemLineBasis} AND ${expense.lineKind} IN (${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.principal)},${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.unclassified)})`;
+
   const materializedPurchaseIds = uniq(
     latest.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
   );
@@ -284,9 +300,9 @@ export async function readCaptureConvergenceReceipt(
           q
             .select({
               purchaseId: expense.purchaseId,
-              itemLines: sql<number>`count(*) filter (where ${expense.lineBasis} = ${itemLineBasis})::int`,
-              linkedProductLines: sql<number>`count(${product.id}) filter (where ${expense.lineBasis} = ${itemLineBasis})::int`,
-              identifiedLines: sql<number>`count(*) filter (where ${expense.lineBasis} = ${itemLineBasis} and ${qualitySnapshot.checks}->>'product_external_id' = ${sqlEnumConstant(entityQualityCheckState, entityQualityCheckState.enum.pass)})::int`,
+              itemLines: sql<number>`count(*) filter (where ${productLine})::int`,
+              linkedProductLines: sql<number>`count(${product.id}) filter (where ${productLine})::int`,
+              identifiedLines: sql<number>`count(*) filter (where ${productLine} and ${qualitySnapshot.checks}->>'product_external_id' = ${sqlEnumConstant(entityQualityCheckState, entityQualityCheckState.enum.pass)})::int`,
               expenseCount: sql<number>`count(*)::int`,
               itemized: sql<boolean>`bool_or(${expense.lineBasis} = ${itemLineBasis})`,
               netSpendMinor: sql<string>`coalesce(sum(${expense.cost}), 0)::text`,
@@ -319,9 +335,20 @@ export async function readCaptureConvergenceReceipt(
           q
             .select({
               purchaseId: financialTransactionAllocation.purchaseId,
+              refunded: sql<boolean>`bool_and(${financialTransaction.status} = ${financialTransactionStatus.enum.posted}) AND bool_or(${financialTransactionAllocation.amountMinor} > 0) AND bool_or(${financialTransactionAllocation.amountMinor} < 0 AND ${financialTransaction.kind} = ${financialTransactionKind.enum.refund})`,
               settledMinor: sql<string>`coalesce(sum(${financialTransactionAllocation.amountMinor}), 0)::text`,
             })
             .from(financialTransactionAllocation)
+            .innerJoin(
+              financialTransaction,
+              and(
+                eq(
+                  financialTransaction.id,
+                  financialTransactionAllocation.transactionId,
+                ),
+                notDeleted(financialTransaction),
+              ),
+            )
             .where(
               and(
                 inArray(
@@ -358,6 +385,11 @@ export async function readCaptureConvergenceReceipt(
     purchaseById,
     expensesByPurchase,
     settledByPurchase,
+    fullyRefunded: new Set(
+      allocationRows
+        .filter((r) => r.refunded && BigInt(r.settledMinor) === 0n)
+        .map((r) => r.purchaseId),
+    ),
   };
 
   for (const row of latest) {

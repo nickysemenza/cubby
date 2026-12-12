@@ -20,7 +20,9 @@ export function wholeFoodsReceipt(
   if (
     (expectedUrl && page.href !== expectedUrl) ||
     page.origin !== "https://www.amazon.com" ||
-    !/^\/fopo\/order-details\/?$/u.test(page.pathname) ||
+    !/^\/fopo\/order-details\/?$/u.test(
+      page.pathname.replace(/\/ref=[^/]*\/?$/u, ""),
+    ) ||
     !/^\d{3}-\d{7}-\d{7}$/u.test(orderId) ||
     !list ||
     !summary
@@ -97,14 +99,22 @@ export function wholeFoodsReceipt(
   // Promotions are already reflected in printed line totals. Never invent
   // charges to force an incomplete or differently taxed receipt to balance:
   // the worker's receipt engine refuses one whose lines and tax miss the total.
-  const tax = /(?:Sales )?Tax\s*\$([\d,]+\.\d\d)/iu.exec(header)?.[1];
+  const taxes = [
+    ...header.matchAll(/(?<!before )\b(?:Sales )?Tax:?\s*\$([\d,]+\.\d\d)/giu),
+  ];
+  if (taxes.length > 1) return fail;
+  const tax = taxes[0]?.[1];
   const taxMinor = tax ? cents(tax) : 0;
   return {
     ok: true,
     order: {
       retailer: "amazon",
       orderId,
-      pageUrl: page.origin + page.pathname + "?orderID=" + orderId,
+      pageUrl:
+        page.origin +
+        page.pathname.replace(/\/ref=[^/]*\/?$/u, "") +
+        "?orderID=" +
+        orderId,
       orderedAt: new Date(date + " UTC").toISOString().slice(0, 10),
       currency: "USD",
       grandTotal: cents(total) / 100,

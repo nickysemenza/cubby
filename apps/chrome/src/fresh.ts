@@ -18,7 +18,9 @@ export function freshReceipt(
   if (
     page.href !== expectedUrl ||
     page.origin !== "https://www.amazon.com" ||
-    !/^\/uff\/your-account\/order-details\/?$/u.test(page.pathname) ||
+    !/^\/uff\/your-account\/order-details\/?$/u.test(
+      page.pathname.replace(/\/ref=[^/]*\/?$/u, ""),
+    ) ||
     !/^\d{3}-\d{7}-\d{7}$/u.test(id) ||
     page.searchParams.getAll("orderID").length !== 1
   )
@@ -28,6 +30,28 @@ export function freshReceipt(
   if (!summary || !list) return fail;
   const clean = (n: Element | undefined | null) =>
     (n?.textContent ?? "").replace(/\s+/gu, " ").trim();
+  // An order placed with estimated weights can balance before fulfilment.
+  const statuses = [
+    ...document.querySelectorAll<HTMLElement>(
+      'h1, h2, h3, [role="heading"], #delivery-status, .delivery-status, [data-component="deliveryStatus"]',
+    ),
+  ]
+    .filter(
+      (el) =>
+        el.checkVisibility() && !el.closest('[hidden],[aria-hidden="true"]'),
+    )
+    .map((el) => el.innerText.trim());
+  if (
+    !statuses.some((value) =>
+      /^(?:Delivered|Picked up)(?:$| on |,| \w+ \d)/iu.test(value),
+    ) ||
+    statuses.some((value) =>
+      /^(?:Arriving|Out for delivery|Preparing|Cancelled|Ready for pickup|Scheduled for)\b/iu.test(
+        value,
+      ),
+    )
+  )
+    return fail;
   const header = summary.innerText.replace(/\s+/gu, " ");
   // Check unsupported tender even below the printed total. Only the item
   // and charge fields below are returned to the worker.
@@ -181,7 +205,11 @@ export function freshReceipt(
     order: {
       retailer: "amazon",
       orderId: id,
-      pageUrl: page.origin + page.pathname + "?orderID=" + id,
+      pageUrl:
+        page.origin +
+        page.pathname.replace(/\/ref=[^/]*\/?$/u, "") +
+        "?orderID=" +
+        id,
       orderedAt: new Date(date + " UTC").toISOString().slice(0, 10),
       currency: "USD",
       grandTotal: total / 100,

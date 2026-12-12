@@ -1,6 +1,6 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.6.2 is a private Manifest V3 extension. Build it locally for
+Cubby Capture 0.6.3 is a private Manifest V3 extension. Build it locally for
 the Chrome profile you use for shopping. The automated tests use a disposable
 profile.
 
@@ -40,7 +40,7 @@ refund requires an explicit completed credit, a positive printed amount,
 a credit date and a stable printed refund reference. Pending and unknown
 refunds do not change charges.
 
-The Fresh reader checks the item count, printed line totals, delivery and bag
+The Fresh reader requires a visible delivery or pickup confirmation. It checks the item count, printed line totals, delivery and bag
 fees, tax and driver tip. It skips unsupported payments and unbalanced orders.
 The popup shows the build version and Git revision at the bottom. Product
 previews from list cards stay local. Receipt photos are part of receipt intake.
@@ -101,7 +101,7 @@ pnpm --dir apps/chrome test
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
-`apps/chrome/out/cubby-capture-0.6.2.zip` for local use. The build uses
+`apps/chrome/out/cubby-capture-0.6.3.zip` for local use. The build uses
 Node 24+ and the repository Rust/WASM toolchain. The module runs locally.
 
 Playwright uses synthetic retailer pages and a local Cubby mock. The mock

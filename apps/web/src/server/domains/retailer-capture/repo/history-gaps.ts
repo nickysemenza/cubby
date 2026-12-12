@@ -74,9 +74,7 @@ export type GapInputs = {
 function describedPages(items: PageEvidence[]) {
   return new Set(
     items.flatMap((item) =>
-      item.kind === "product" && item.brand && item.imageUrl && item.model
-        ? [item.asin]
-        : [],
+      item.kind === "product" && item.brand && item.imageUrl ? [item.asin] : [],
     ),
   );
 }

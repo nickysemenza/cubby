@@ -87,6 +87,20 @@ describe("assessGap", () => {
     expect(
       gap({ accepted: [product(CARD)], described: new Set([LINE]) }).products,
     ).toEqual([CARD]);
+    expect(
+      gap({
+        accepted: [
+          {
+            kind: "product",
+            orderId,
+            asin: CARD,
+            title: "Example",
+            brand: "Farm",
+            imageUrl: "https://m.media-amazon.com/images/I/example.jpg",
+          },
+        ],
+      }).products,
+    ).toEqual([LINE]);
     expect(gap({ returnPackage: true }).return).toBe(true);
     // A read kept aside before the card named its product is wanted again.
     expect(gap({ held: [product(CARD)] })).toMatchObject({
