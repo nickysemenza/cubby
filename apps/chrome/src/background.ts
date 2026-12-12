@@ -61,7 +61,11 @@ async function connected(connection: Connection) {
 
 async function stillOn(tabId: number, url: string) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  return tab?.url === url && tab.status === "complete" && !tab.pendingUrl;
+  return (
+    tab?.url === url &&
+    (tab.status === "complete" || isOrderHistory(url)) &&
+    !tab.pendingUrl
+  );
 }
 
 async function request(
@@ -218,13 +222,12 @@ async function captureTab(
         : url.includes("/fopo/")
           ? "Whole Foods"
           : "Amazon",
+      productCount: order.lines.length,
       total: order.grandTotal,
-      previews: order.lines
-        .slice(0, 4)
-        .map(({ title, imageUrl }) => ({
-          title,
-          ...(imageUrl ? { imageUrl } : {}),
-        })),
+      previews: order.lines.slice(0, 4).map(({ title, imageUrl }) => ({
+        title,
+        ...(imageUrl ? { imageUrl } : {}),
+      })),
     };
     // Preserve the original fingerprint format across extension upgrades.
     const fingerprint = await sha256(
@@ -347,7 +350,13 @@ async function captureHistory(
     (await retailerEnabled(amazon, url)) &&
     (await stillOn(tabId, url)) &&
     !signal.aborted;
-  if (!(await approved())) return;
+  const paused = () =>
+    progress(
+      "List check paused. Check site access and revisit this page.",
+      {},
+      "!",
+    );
+  if (!(await approved())) return paused();
   await progress("Checking this page…");
   if (!(await activeGrant(connection, signal)).active)
     return progress("Check your Cubby connection.", {}, "!");
@@ -376,7 +385,7 @@ async function captureHistory(
         "https://www.amazon.com/fopo/order-details",
       )))
   )
-    return;
+    return paused();
   await progress("Checking " + orders.length + " orders with Cubby…");
   const { response, body } = await request(connection, "history", signal, {
     version: 1,
@@ -542,7 +551,7 @@ async function resumeHistory(tabId?: number) {
     tab?.id === undefined ||
     (tabId !== undefined && tab.id !== tabId) ||
     !isOrderHistory(tab.url) ||
-    tab.status !== "complete" ||
+    tab.pendingUrl ||
     histories.has(tab.id)
   )
     return;
@@ -558,6 +567,12 @@ chrome.tabs.onActivated.addListener(({ tabId }) => void resumeHistory(tabId));
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.url || changeInfo.status === "loading") stopHistory(tabId);
   if (changeInfo.status === "complete") inspectTab(tabId, tab);
+  else if (
+    (changeInfo.url || changeInfo.status === "loading") &&
+    isOrderHistory(tab.url) &&
+    tab.active
+  )
+    setTimeout(() => void resumeHistory(tabId), 1200);
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   stopHistory(tabId);
@@ -575,11 +590,17 @@ chrome.storage.onChanged.addListener((changes, area) => {
   const current = (
     changes.approvals?.newValue as ExtensionState["approvals"] | undefined
   )?.amazon;
-  if (current && (!previous || (current.wholeFoods && !previous.wholeFoods))) {
+  if (current || changes.connection?.newValue) {
     void chrome.tabs
       .query({ active: true, currentWindow: true })
       .then(([tab]) => {
-        if (tab?.id !== undefined && tab.status === "complete")
+        if (tab?.id === undefined) return;
+        if (
+          isOrderHistory(tab.url) ||
+          (tab.status === "complete" &&
+            current &&
+            (!previous || (current.wholeFoods && !previous.wholeFoods)))
+        )
           inspectTab(tab.id, tab);
       })
       .catch(() => {});

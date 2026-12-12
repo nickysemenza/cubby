@@ -41,6 +41,11 @@ refund requires an explicit completed credit, a positive printed amount,
 a credit date and a stable printed refund reference. Pending and unknown
 refunds do not change charges.
 
+The Fresh reader checks the item count, printed line totals, delivery and bag
+fees, tax and driver tip. It skips unsupported payments and unbalanced orders.
+The popup shows the build version and Git revision at the bottom. Product
+previews from list cards stay local. Receipt photos are part of receipt intake.
+
 The Whole Foods reader includes collapsed rows already on the receipt page.
 It keeps printed line totals after promotions, weights in pounds and product
 links. Items plus printed tax must match the receipt total to the cent.

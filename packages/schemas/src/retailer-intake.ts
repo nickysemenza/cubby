@@ -246,6 +246,7 @@ const retailerIntakeOrder = z
       const rows = [...order.lines, ...order.charges];
       if (
         grocery ||
+        fresh ||
         !order.orderedAt ||
         order.currency !== "USD" ||
         order.grandTotal === null ||

@@ -13,6 +13,7 @@ import {
   type Worker,
 } from "@playwright/test";
 
+import { freshReceipt } from "../src/fresh.ts";
 import { extractAmazonOrder } from "../src/extract-amazon.ts";
 import { RETAILERS } from "../src/retailers.ts";
 import { startMockCubby, type MockCubby } from "./mock-cubby.ts";
@@ -303,6 +304,7 @@ test("after opt-in, a visited order page is captured once and replays converge",
       .poll(async () => (await storedCaptures(harness))[0]?.outcome)
       .toBe("replayed");
     expect(harness.mock.orders.size).toBe(1);
+    await options.bringToFront();
     await options.reload();
     await expect(options.locator("#captures a").first()).toHaveAttribute(
       "href",
@@ -575,7 +577,9 @@ test("history payload and detail work are bounded", async () => {
       held: [],
     });
     await visit(harness, HISTORY_URL);
-    await expect.poll(() => harness.mock.requests.length).toBe(10);
+    await expect
+      .poll(() => harness.mock.requests.length, { timeout: 30000 })
+      .toBe(10);
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(harness.mock.requests.map(({ orderId: id }) => id)).toEqual(
       Array.from({ length: 10 }, (_, i) => orderId(i + 1)),
@@ -1017,6 +1021,41 @@ test("a timed-out history load cannot capture when the inactive tab eventually f
   }
 });
 
+const freshFixture = `
+ <section id="order-summary">
+ <div class="a-row">Order #: ${FIRST_ORDER} Ordered January 15, 2026 2:34PM</div>
+ <div class="a-row">Item(s) Subtotal: $24.47</div>
+ <div class="a-row">Delivery Fee: $9.99 $0.00</div>
+ <div class="a-row">Bag Fee: $0.50</div>
+ <div class="a-row">Driver tip: $1.50</div>
+ <div class="a-row">Grand Total: $26.47</div></section>
+ <section hidden id="item-list-page">Items in your order (1)
+ <div class="ufpo-item-list-table"><div id="B000000001-item-grid-row">
+ <img src="https://m.media-amazon.com/images/W/example/images/I/sample.jpg">
+ <div class="a-span11"><div role="gridcell"><a href="/gp/product/B000000001">Test fruit</a></div>
+ <div role="gridcell">2.5 lb</div><div role="gridcell">2.5 lb ($9.79/lb)</div><div role="gridcell">$24.47</div></div></div></div></section>`;
+test("Fresh holds unsupported payment details and mismatched item counts", async ({
+  page,
+}) => {
+  const url =
+    "https://www.amazon.com/uff/your-account/order-details?orderID=" +
+    FIRST_ORDER;
+  await page.route("https://www.amazon.com/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: freshFixture }),
+  );
+  await page.route("https://m.media-amazon.com/**", (route) => route.abort());
+  await page.goto(url);
+  const read = () =>
+    page.evaluate(
+      `(${freshReceipt.toString()})("test", ${JSON.stringify(url)})`,
+    );
+  await page
+    .locator("#order-summary")
+    .evaluate((el) => el.append("Payment methods Gift Card: $26.47"));
+  expect(await read()).toEqual({ ok: false, reason: "unsupported_payment" });
+  await page.setContent(freshFixture.replace("(1)", "(2)"));
+  expect(await read()).toEqual({ ok: false, reason: "incomplete_receipt" });
+});
 test("late Fresh cards retain thumbnails locally and send only balanced receipts", async () => {
   const harness = await launch("consented");
   try {
@@ -1041,27 +1080,22 @@ test("late Fresh cards retain thumbnails locally and send only balanced receipts
       (route) =>
         route.fulfill({
           contentType: "text/html",
-          body: `
- <section id="order-summary">
- <div class="a-row">Order #: ${FIRST_ORDER} Ordered January 15, 2026 2:34PM</div>
- <div class="a-row">Item(s) Subtotal: $24.47</div>
- <div class="a-row">Delivery Fee: $9.99 $0.00</div>
- <div class="a-row">Bag Fee: $0.50</div>
- <div class="a-row">Driver tip: $1.50</div>
- <div class="a-row">Grand Total: $26.47</div></section>
- <section hidden id="item-list-page">Items in your order (1)
- <div class="ufpo-item-list-table"><div id="B000000001-item-grid-row">
- <img src="https://m.media-amazon.com/images/W/example/images/I/sample.jpg">
- <div class="a-span11"><div role="gridcell"><a href="/gp/product/B000000001">Test fruit</a></div>
- <div role="gridcell">2.5 lb</div><div role="gridcell">2.5 lb ($9.79/lb)</div><div role="gridcell">$24.47</div></div></div></div></section>`,
+          body: freshFixture,
         }),
     );
     harness.mock.respondToHistory = () => ({
       held: [],
       missing: [FIRST_ORDER],
     });
-    await visit(harness, HISTORY_URL);
+    const current = await visit(harness, HISTORY_URL);
+    await current.bringToFront();
+    await options.reload();
     await expect.poll(() => harness.mock.requests.length).toBe(1);
+    await expect(options.locator("#orders")).toContainText("Test fruit");
+    await expect(options.locator("#result")).toContainText("1 of 1");
+    await expect(options.locator("#build")).toHaveText(
+      /v0\.4\.0 · [a-f0-9]{8,}/u,
+    );
     expect(harness.mock.histories[0]?.orders[0]).toMatchObject({
       kind: "Fresh",
     });

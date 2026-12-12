@@ -20,6 +20,7 @@ export type CaptureRecord = {
   previews?: { title: string; imageUrl?: string }[];
   total?: number | null;
   kind?: string;
+  productCount?: number;
 };
 
 export type ExtensionState = {

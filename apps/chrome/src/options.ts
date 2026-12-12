@@ -107,6 +107,7 @@ function captureMessage(id: string, latest: CaptureRecord | null | undefined) {
 }
 
 type OrderPresentation = {
+  productCount?: number;
   kind?: string;
   total?: number | null;
   previews?: { title: string; imageUrl?: string }[];
@@ -207,7 +208,17 @@ function orderRow(origin: string, order: OrderRow, current = false) {
       item.className = "captured-order__item";
       if (product.imageUrl && URL.canParse(product.imageUrl)) {
         const url = new URL(product.imageUrl);
-        if (url.protocol === "https:" && !url.username && !url.password) {
+        if (
+          [
+            "https://m.media-amazon.com",
+            "https://images-na.ssl-images-amazon.com",
+          ].includes(url.origin) &&
+          url.pathname.startsWith("/images/I/") &&
+          !url.username &&
+          !url.password &&
+          !url.search &&
+          !url.hash
+        ) {
           const image = document.createElement("img");
           image.className = "captured-order__thumb";
           image.alt = "";
@@ -225,10 +236,10 @@ function orderRow(origin: string, order: OrderRow, current = false) {
       products.append(item);
     }
     row.append(products);
-    if (previews.length > 2) {
+    if ((order.productCount ?? previews.length) > 2) {
       const more = document.createElement("p");
       more.className = "order-more";
-      more.textContent = `+${previews.length - 2} more`;
+      more.textContent = `+${(order.productCount ?? previews.length) - 2} more`;
       row.append(more);
     }
   }
@@ -338,7 +349,7 @@ let revision = 0;
 async function render() {
   const version = ++revision;
   const state = await readState();
-  const { connection, captures } = state;
+  const { connection } = state;
   const usable = connection && !connection.refusedAt;
   const [status, rows, tabs] = await Promise.all([
     usable ? serverStatus(connection.origin, connection.token) : null,
@@ -370,8 +381,16 @@ async function render() {
     ...(status?.active ? rows.map((row) => row.item) : []),
   );
   byId("current").hidden = !active;
-  const tab = tabs[0];
-  const url = tab?.url;
+  return renderPage(state, tabs[0]?.url, tabs[0]?.id, active, version);
+}
+async function renderPage(
+  state: Awaited<ReturnType<typeof readState>>,
+  url: string | undefined,
+  tabId: number | undefined,
+  active: boolean,
+  version: number,
+) {
+  const { connection, captures } = state;
   const id = orderNumber(url ?? "");
   const orderPath = id && url ? new URL(url).pathname : "";
   const groceryPage = orderPath.startsWith("/fopo/");
@@ -401,17 +420,17 @@ async function render() {
     return;
   }
 
-  if (active && historyPage && url && tab?.id !== undefined) {
+  if (active && historyPage && url && tabId !== undefined) {
     byId("current-heading").textContent = "Orders on this page";
     result.classList.remove("problem");
-    const view = historyView(tab.id, url, allowed);
+    const view = historyView(tabId, url, allowed);
     result.textContent = view.progress?.message || view.fallback;
     const orders = await view.orders;
     if (version !== revision) return;
     view.fallback = !orders
       ? "Couldn’t read this order page."
       : orders.length
-        ? "Approved orders are checked automatically."
+        ? "Waiting for Cubby to check this list…"
         : "No approved order summaries found.";
     const onPage = new Set<string>();
     const entries = [];
@@ -423,6 +442,10 @@ async function render() {
       entries.push(
         orderRow(connection.origin, {
           ...order,
+          productCount: Math.max(
+            order.products.length,
+            presentation?.productCount ?? 0,
+          ),
           date: order.orderedAt,
           total: order.total ?? presentation?.total,
           previews: order.previews?.length
@@ -580,7 +603,19 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && history && Object.hasOwn(changes, history.key)) {
     history.progress =
       (changes[history.key]?.newValue as HistoryProgress | undefined) ?? null;
-    renderProgress(history);
+    const view = history;
+    renderProgress(view);
+    const ids = Object.keys(view.progress?.states ?? {});
+    if (ids.length)
+      void view.orders.then((rows) => {
+        if (
+          history === view &&
+          ids.some((id) => !rows?.some((r) => r.orderId === id))
+        ) {
+          history = undefined;
+          void render();
+        }
+      });
   }
   if (
     area === "local" &&

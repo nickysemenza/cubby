@@ -1,5 +1,4 @@
 import "../../../../../packages/shared/src/captured-order.css";
-
 import type { CapturedOrderDetail } from "@cubby/schemas/retailer-intake";
 import { useQuery } from "@tanstack/react-query";
 
@@ -52,16 +51,7 @@ export function CapturedOrder({ orderId }: { orderId: string }) {
     receipt?.giftHold || receipt?.refunds.some((r) => !r.posted);
   const review =
     tenderReview || receipt?.legacyGift || outcome?.status === "needs_review";
-  const grocery =
-    summary?.kind === "Whole Foods" ||
-    receipt?.merchant.toLowerCase().includes("whole foods");
-  const fresh =
-    summary?.kind === "Fresh" || receipt?.merchant === "Amazon Fresh";
-  const orderPath = grocery
-    ? "/fopo/order-details"
-    : fresh
-      ? "/uff/your-account/order-details"
-      : "/your-orders/order-details";
+  const orderPath = originalOrderPath(read.data);
   const status = orderStatus(read.data, !!review);
   const items = receipt?.lines.filter((l) => l.kind === "principal") ?? [];
   const total = receipt ? receipt.total : summary?.total;
@@ -314,4 +304,17 @@ function orderStatus(
           : outcome?.purchaseId
             ? "Payment pending"
             : "Waiting for a Purchase link";
+}
+
+function originalOrderPath({ summary, receipt }: CapturedOrderDetail) {
+  const grocery =
+    summary?.kind === "Whole Foods" ||
+    receipt?.merchant.toLowerCase().includes("whole foods");
+  const fresh =
+    summary?.kind === "Fresh" || receipt?.merchant === "Amazon Fresh";
+  return grocery
+    ? "/fopo/order-details"
+    : fresh
+      ? "/uff/your-account/order-details"
+      : "/your-orders/order-details";
 }

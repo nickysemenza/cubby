@@ -36,6 +36,10 @@ export function orderHistory(
   )
     return [];
 
+  const validTotal = (value: number | null) =>
+    value !== null && Number.isFinite(value) && value <= 1_000_000
+      ? value
+      : null;
   const visible = (el: Element) =>
     el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true }) &&
     !el.closest('[hidden], [aria-hidden="true"]');
@@ -165,10 +169,7 @@ export function orderHistory(
       kind,
       ...(returnStatus ? { returnStatus } : {}),
       orderedAt,
-      total:
-        total !== null && Number.isFinite(total) && total <= 1_000_000
-          ? total
-          : null,
+      total: validTotal(total),
       products: [...products],
       previews,
       url:

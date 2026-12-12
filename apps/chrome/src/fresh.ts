@@ -4,7 +4,7 @@ import type { ExtractionResult } from "./extract-amazon.ts";
 // full item grid in a hidden sibling of the delivery summary.
 export function freshReceipt(
   extractorVersion: string,
-  expectedUrl?: string,
+  expectedUrl: string,
 ): ExtractionResult {
   const page = new URL(location.href);
   const id = page.searchParams.get("orderID") ?? "";
@@ -28,9 +28,9 @@ export function freshReceipt(
   if (!summary || !list) return fail;
   const clean = (n: Element | undefined | null) =>
     (n?.textContent ?? "").replace(/\s+/gu, " ").trim();
-  const header = summary.innerText
-    .split(/Payment methods?/iu)[0]!
-    .replace(/\s+/gu, " ");
+  const header = summary.innerText.replace(/\s+/gu, " ");
+  // Check unsupported tender even below the printed total. Only the item
+  // and charge fields below are returned to the worker.
   const printed = /Order\s*#:\s*(\d{3}-\d{7}-\d{7})/u.exec(header)?.[1];
   const date = /Ordered\s+([A-Za-z]+ \d{1,2}, \d{4})/u.exec(header)?.[1];
   const count = Number(
@@ -45,7 +45,7 @@ export function freshReceipt(
   )
     return fail;
   if (
-    /gift card|refund|reward points|substitution|cancelled|pending|estimated total/iu.test(
+    /gift[ -]?card|refund|reward points|shop with points|balance applied|substitution|cancelled|pending|estimated total/iu.test(
       header,
     )
   )
@@ -54,72 +54,79 @@ export function freshReceipt(
     /^\$(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/u.test(raw)
       ? Number(raw.slice(1).replace(/[,.]/gu, ""))
       : NaN;
-  const rows = list.querySelectorAll<HTMLElement>(
-    '.ufpo-item-list-table > [id$="-item-grid-row"]',
-  );
-  const lines = [];
-  let units = 0,
-    net = 0;
-  for (const row of rows) {
-    const [product, qty, weight, price, ...extra] = row.querySelectorAll(
-      '.a-span11 [role="gridcell"]',
+  const readItems = () => {
+    const rows = list.querySelectorAll<HTMLElement>(
+      '.ufpo-item-list-table > [id$="-item-grid-row"]',
     );
-    const link = product?.querySelector<HTMLAnchorElement>("a");
-    const asin = /^([A-Z0-9]{10})-item-grid-row$/u.exec(row.id)?.[1];
-    const title = clean(link);
-    const quantityText = clean(qty);
-    const pounds = /^(\d+(?:\.\d+)?) lb$/u.exec(quantityText);
-    const measured = /^(\d+(?:\.\d+)?) lb \(\$\d+\.\d{2}\/lb\)$/u.exec(
-      clean(weight),
-    );
-    if (
-      (clean(weight) && !measured) ||
-      (pounds && pounds[1] !== measured?.[1]) ||
-      extra.some(
-        (n) =>
-          clean(n) && !/^Weight adjusted from est\. [\d.]+ lb$/u.test(clean(n)),
+    const lines = [];
+    let units = 0,
+      net = 0;
+    for (const row of rows) {
+      const [product, qty, weight, price, ...extra] = row.querySelectorAll(
+        '.a-span11 [role="gridcell"]',
+      );
+      const link = product?.querySelector<HTMLAnchorElement>("a");
+      const asin = /^([A-Z0-9]{10})-item-grid-row$/u.exec(row.id)?.[1];
+      const title = clean(link);
+      const quantityText = clean(qty);
+      const pounds = /^(\d+(?:\.\d+)?) lb$/u.exec(quantityText);
+      const measured = /^(\d+(?:\.\d+)?) lb \(\$\d+\.\d{2}\/lb\)$/u.exec(
+        clean(weight),
+      );
+      if (
+        (clean(weight) && !measured) ||
+        (pounds && pounds[1] !== measured?.[1]) ||
+        extra.some(
+          (n) =>
+            clean(n) &&
+            !/^Weight adjusted from est\. [\d.]+ lb$/u.test(clean(n)),
+        )
       )
-    )
-      return fail;
-    const quantity = Number(pounds?.[1] ?? quantityText);
-    const amount = cents(clean(price));
-    if (
-      !asin ||
-      !link ||
-      link.origin !== page.origin ||
-      !["/gp/product/" + asin, "/dp/" + asin].includes(
-        link.pathname.replace(/\/$/u, ""),
-      ) ||
-      !title ||
-      !Number.isFinite(quantity) ||
-      quantity <= 0 ||
-      (!pounds && !Number.isSafeInteger(quantity)) ||
-      !Number.isFinite(amount)
-    )
-      return fail;
-    const src = row.querySelector("img")?.src ?? "";
-    const img = URL.canParse(src) ? new URL(src) : null;
-    const path = img?.pathname.replace(
-      /^\/images\/W\/[^/]+\/images\/I\//u,
-      "/images/I/",
-    );
-    const imageUrl =
-      img?.origin === "https://m.media-amazon.com" &&
-      path?.startsWith("/images/I/")
-        ? img.origin + path
-        : undefined;
-    lines.push({
-      title,
-      quantity,
-      ...(pounds ? { unit: "lb" as const } : {}),
-      amount: amount / 100,
-      productUrl: page.origin + "/dp/" + asin,
-      ...(imageUrl ? { imageUrl } : {}),
-    });
-    units += pounds ? 1 : quantity;
-    net += amount;
-  }
-  if (units !== count || !lines.length || lines.length > 200) return fail;
+        return fail;
+      const quantity = Number(pounds?.[1] ?? quantityText);
+      const amount = cents(clean(price));
+      if (
+        !asin ||
+        !link ||
+        link.origin !== page.origin ||
+        !["/gp/product/" + asin, "/dp/" + asin].includes(
+          link.pathname.replace(/\/$/u, ""),
+        ) ||
+        !title ||
+        !Number.isFinite(quantity) ||
+        quantity <= 0 ||
+        (!pounds && !Number.isSafeInteger(quantity)) ||
+        !Number.isFinite(amount)
+      )
+        return fail;
+      const src = row.querySelector("img")?.src ?? "";
+      const img = URL.canParse(src) ? new URL(src) : null;
+      const path = img?.pathname.replace(
+        /^\/images\/W\/[^/]+\/images\/I\//u,
+        "/images/I/",
+      );
+      const imageUrl =
+        img?.origin === "https://m.media-amazon.com" &&
+        path?.startsWith("/images/I/")
+          ? img.origin + path
+          : undefined;
+      lines.push({
+        title,
+        quantity,
+        ...(pounds ? { unit: "lb" as const } : {}),
+        amount: amount / 100,
+        productUrl: page.origin + "/dp/" + asin,
+        ...(imageUrl ? { imageUrl } : {}),
+      });
+      units += pounds ? 1 : quantity;
+      net += amount;
+    }
+    if (units !== count || !lines.length || lines.length > 200) return fail;
+    return { ok: true, lines, net } as const;
+  };
+  const items = readItems();
+  if (!items.ok) return items;
+  const { lines, net } = items;
   const charges = [];
   let subtotal = NaN,
     total = NaN;
