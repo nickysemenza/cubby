@@ -1,1 +1,1 @@
-export type { ShopAccountRpc } from "~/server/entity-kernel/ports";
+export type { ShopAccountRpc } from "~/server/generic/external-account/rpc";
