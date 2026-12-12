@@ -13,6 +13,7 @@
         "{projectRoot}/CubbyKit/Package.swift",
         "{projectRoot}/CubbyKit/Sources/CubbyKit/**/*.swift",
         "!{projectRoot}/CubbyKit/Sources/CubbyKit/Generated/**/*.swift",
+        "{projectRoot}/CubbyKit/Sources/CubbyHTTP/**/*.swift",
         "{projectRoot}/CubbyKit/Sources/CubbyKitPhoto/**/*.swift",
         "{projectRoot}/CubbyKit/Sources/CubbyKitWorkflows/**/*.swift",
         "{projectRoot}/CubbyKit/Sources/CubbyKitUmbrella/**/*.swift",

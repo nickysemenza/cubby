@@ -79,6 +79,13 @@ let package = Package(
             ],
             path: "Sources/CubbyAPI/Umbrella"
         ),
+        // Operation envelopes, authenticated POSTs and batch NDJSON.
+        // A leaf below Core with a non-inlinable `package` API, so a transport edit recompiles
+        // only this module instead of re-emitting CubbyKitCore.
+        .target(
+            name: "CubbyHTTP",
+            dependencies: [.product(name: "HTTPTypes", package: "swift-http-types")]
+        ),
         // Core client, manifest, auth, records, and generated operation helpers. Keeps path
         // `Sources/CubbyKit` so `Sources/CubbyKit/Generated/` stays in place.
         .target(
@@ -87,6 +94,7 @@ let package = Package(
                 "CubbyAPI",
                 "CubbyAPISupport",
                 "CubbyFFI",
+                "CubbyHTTP",
                 .product(name: "HTTPTypes", package: "swift-http-types"),
                 .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
                 .product(name: "GRDB", package: "GRDB.swift"),
@@ -144,6 +152,7 @@ let package = Package(
         .testTarget(
             name: "CubbyKitTests",
             dependencies: [
+                "CubbyHTTP",
                 "CubbyKit",
                 "CubbyKitCore",
                 "CubbyKitPhoto",

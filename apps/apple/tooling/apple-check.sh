@@ -31,7 +31,7 @@ for entry in "$kit_dir"/*; do
   [ "$name" = "Generated" ] && continue
   targets+=("$entry")
 done
-targets+=(apps/apple/App apps/apple/CubbyFeatures/Package.swift apps/apple/CubbyFeatures/Sources apps/apple/CubbyFeatures/Tests apps/apple/CubbyKit/Package.swift apps/apple/CubbyKit/Sources/cubby apps/apple/CubbyKit/Sources/CubbyAPISupport apps/apple/CubbyKit/Sources/CubbyKitPhoto apps/apple/CubbyKit/Sources/CubbyKitWorkflows apps/apple/CubbyKit/Sources/CubbyKitUmbrella apps/apple/CubbyKit/Tests)
+targets+=(apps/apple/App apps/apple/CubbyFeatures/Package.swift apps/apple/CubbyFeatures/Sources apps/apple/CubbyFeatures/Tests apps/apple/CubbyKit/Package.swift apps/apple/CubbyKit/Sources/cubby apps/apple/CubbyKit/Sources/CubbyAPISupport apps/apple/CubbyKit/Sources/CubbyHTTP apps/apple/CubbyKit/Sources/CubbyKitPhoto apps/apple/CubbyKit/Sources/CubbyKitWorkflows apps/apple/CubbyKit/Sources/CubbyKitUmbrella apps/apple/CubbyKit/Tests)
 swift format lint --parallel --strict --configuration apps/apple/.swift-format --recursive "${targets[@]}"
 
 # Generated id enums carry every manifest and wire vocabulary; a string compare on
@@ -66,8 +66,8 @@ if grep -rnE --include='*.swift' '\.currency\(code:|numberStyle\s*=\s*\.currency
   exit 1
 fi
 
-if grep -rnE --include='*.swift' 'api/operations/' "${targets[@]}" | grep -v '/Tests/' | grep -v 'NativeHTTPTransport\.swift'; then
-  echo "Route all /api/operations requests through NativeHTTPTransport." >&2
+if grep -rnE --include='*.swift' 'api/operations/' "${targets[@]}" | grep -v '/Tests/' | grep -v '^apps/apple/CubbyKit/Sources/CubbyHTTP/OperationHTTPClient\.swift:'; then
+  echo "Only CubbyHTTP/OperationHTTPClient.swift may construct operation URLs." >&2
   exit 1
 fi
 
