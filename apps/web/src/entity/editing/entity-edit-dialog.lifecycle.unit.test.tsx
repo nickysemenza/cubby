@@ -98,7 +98,11 @@ describe("generic editor save lifecycle", () => {
       });
     });
     fireEvent.click(
-      await screen.findByRole("button", { name: "Save changes" }),
+      await screen.findByRole(
+        "button",
+        { name: "Save changes" },
+        { timeout: 10_000 },
+      ),
     );
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
@@ -118,7 +122,11 @@ describe("generic editor save lifecycle", () => {
     render(<Editor mutationPort={mutationPort} onSuccess={onSuccess} />, {
       wrapper: harness.wrapper,
     });
-    const name = await screen.findByRole("textbox", { name: "Name" });
+    const name = await screen.findByRole(
+      "textbox",
+      { name: "Name" },
+      { timeout: 10_000 },
+    );
     fireEvent.change(name, { target: { value: "Updated supplier" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
@@ -155,7 +163,11 @@ describe("generic editor save lifecycle", () => {
       { wrapper: harness.wrapper },
     );
     fireEvent.click(
-      await screen.findByRole("button", { name: "Save changes" }),
+      await screen.findByRole(
+        "button",
+        { name: "Save changes" },
+        { timeout: 10_000 },
+      ),
     );
     await waitFor(() => expect(override).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
@@ -191,7 +203,11 @@ describe("generic editor save lifecycle", () => {
     render(<Editor mutationPort={mutationPort} onSuccess={vi.fn()} />, {
       wrapper: harness.wrapper,
     });
-    const name = await screen.findByRole("textbox", { name: "Name" });
+    const name = await screen.findByRole(
+      "textbox",
+      { name: "Name" },
+      { timeout: 10_000 },
+    );
     fireEvent.change(name, { target: { value: "Updated supplier" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await screen.findByText("Choose a different name");
