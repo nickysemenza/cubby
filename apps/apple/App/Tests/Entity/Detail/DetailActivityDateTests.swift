@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyRecordUI
 @testable import CubbyRecords
 
 @Suite("Detail activity dates")

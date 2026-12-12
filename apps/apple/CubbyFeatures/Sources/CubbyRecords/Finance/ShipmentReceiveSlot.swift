@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// `shipment.tracking`'s Receive call to action: once the Household Pulse says this box was

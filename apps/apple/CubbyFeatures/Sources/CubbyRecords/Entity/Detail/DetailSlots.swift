@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// Which declared detail slots native fills. A `handoff` slot draws its `OpenOnWebButton` row in
@@ -270,4 +271,20 @@ struct MealNutritionSlot: View {
         }
     }
 
+}
+
+extension NativePresentationCoverage {
+    /// Every handoff a record's detail screen draws, in declaration order: detail fields, the
+    /// slots that apply to this row, then hero actions. The More menu lists each once.
+    package static func recordHandoffs(_ descriptor: EntityDescriptor, row: EntityRow) -> [NativeWebHandoff] {
+        let fields = descriptor.fields.filter(\.showInDetail).compactMap(detailHandoff)
+        let slots = descriptor.presentation.detailSections.compactMap { section -> NativeWebHandoff? in
+            guard case .slot = section.kind else { return nil }
+            return DetailSlotRegistry.handoff(slot: section.id, row: row)
+        }
+        let controls = descriptor.fields.compactMap { controlHandoff($0, entity: descriptor.key) }
+        let actions = descriptor.presentation.heroActions.compactMap(heroActionHandoff)
+        var seen = Set<String>()
+        return (fields + controls + slots + actions).filter { seen.insert($0.label).inserted }
+    }
 }

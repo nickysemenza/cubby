@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// The record's Operator Inspector (docs/guide/operator-inspector.md), web's `OperatorSection`:

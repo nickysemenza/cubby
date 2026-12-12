@@ -2,6 +2,7 @@ import CubbyAPI
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// Lazy detail section for Product, Purchase, Expense, and Inventory records.

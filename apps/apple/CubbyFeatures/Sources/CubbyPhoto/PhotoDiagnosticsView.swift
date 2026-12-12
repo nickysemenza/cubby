@@ -1,7 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyRecordUI
 import SwiftUI
 
 /// Runs the same six-section debug report `cubby photo analyze` prints, on-device, for a single

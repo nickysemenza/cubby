@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyRecordUI
 @testable import CubbyRecords
 
 /// The classification lives in `packages/schemas/src/native-coverage.ts`. The generated

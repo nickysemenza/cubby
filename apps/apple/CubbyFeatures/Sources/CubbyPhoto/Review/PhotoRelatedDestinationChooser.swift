@@ -1,7 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyRecordUI
 import SwiftUI
 
 /// Resolves an existing destination through the route's manifest-owned relationship path.

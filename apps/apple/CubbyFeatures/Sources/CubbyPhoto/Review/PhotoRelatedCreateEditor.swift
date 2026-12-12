@@ -1,7 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyRecordUI
 import SwiftUI
 
 /// What the editor is producing: an existing source's related record (today's flow), a type's own

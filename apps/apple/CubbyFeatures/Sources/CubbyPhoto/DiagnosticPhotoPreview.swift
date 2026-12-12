@@ -1,7 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyRecordUI
 import SwiftUI
 
 /// Display-only images stay separate from fingerprint evidence: a CDN rendition is not hash input.

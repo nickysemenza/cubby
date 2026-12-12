@@ -1,5 +1,6 @@
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// The record header under the title, from the declarations: progress, the declared

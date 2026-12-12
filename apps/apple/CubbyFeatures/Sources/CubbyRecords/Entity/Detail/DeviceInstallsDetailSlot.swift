@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// Renders the `device.installs` detail slot natively: lists every live `DeviceInstall` attached

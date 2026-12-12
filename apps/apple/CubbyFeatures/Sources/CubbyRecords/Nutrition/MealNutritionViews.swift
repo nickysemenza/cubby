@@ -1,5 +1,6 @@
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// Per-person macros with each entered food underneath. `.panels` (inside a record's Form

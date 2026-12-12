@@ -1,70 +1,13 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 extension EntityDescriptor {
     /// What the record declares as waiting on a member (`detail.side.needs`), in the server's words.
     func declaredNeeds(in raw: JSONValue) -> [DetailDisplayRow] {
         presentation.detailNeeds.flatMap(field)?.detailItems(in: raw) ?? []
-    }
-}
-
-/// The record's failing data-quality checks, read from the same field explanation Why this value
-/// opens. A record whose row already says its data is complete is not asked.
-@MainActor
-@Observable
-final class DetailQualityModel {
-    struct Check: Identifiable, Hashable {
-        let id: String
-        let label: String
-        let detail: String
-    }
-
-    static let fieldKey = "dataQuality"
-
-    let subject: EntityRef
-    private let client: CubbyClient
-    private(set) var failing: [Check] = []
-    /// How many checks the record is scored on; nil until its breakdown has been read.
-    private(set) var checkCount: Int?
-    private(set) var error: String?
-
-    init(subject: EntityRef, client: CubbyClient, failing: [Check] = []) {
-        self.subject = subject
-        self.client = client
-        self.failing = failing
-    }
-
-    /// Only an entity with quality checks can fail one.
-    static func applies(to descriptor: EntityDescriptor) -> Bool {
-        descriptor.field(fieldKey) != nil
-    }
-
-    func load(row: EntityRow) async {
-        // Web's rule: only a record short of data or carrying a defect has a failing check.
-        let status = row.raw.recordValue(Self.fieldKey)?["status"]?.stringValue
-        guard status == "needs_data" || status == "defect" else {
-            failing = []
-            checkCount = nil
-            error = nil
-            return
-        }
-        do {
-            let explanation = try await client.fieldExplanation(subject: subject, field: Self.fieldKey)
-            checkCount = explanation.qualityBreakdown?.checks.count
-            failing = (explanation.qualityBreakdown?.checks ?? []).filter {
-                // Diagnostics remain visible in the checklist.
-                $0.state == .gap && ($0.weight > 0 || $0.kind == .defect)
-            }.map {
-                Check(id: $0.check, label: $0.label, detail: $0.description)
-            }
-            error = nil
-        } catch is CancellationError {
-        } catch {
-            self.error = error.userMessage
-            Diagnostics.report(error, context: "detail.quality")
-        }
     }
 }
 

@@ -2,7 +2,7 @@ import CoreLocation
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyRecordUI
 import MapKit
 import SwiftUI
 

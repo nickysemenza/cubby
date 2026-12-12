@@ -2,6 +2,7 @@ import Charts
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// The record's glance under the action bar: one hero figure (the first declared summary cell,
@@ -196,19 +197,6 @@ private struct GlanceUnconfirmedNote: View {
     }
 }
 
-extension EnvironmentValues {
-    /// The glance's first cell reads its figure at the display figure size.
-    @Entry var glanceFigureIsHero = false
-}
-
-/// Cells that cannot be read as one figure ask the grid for a full row.
-struct GlanceCellWide: PreferenceKey {
-    static let defaultValue: Set<String> = []
-    static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) {
-        value.formUnion(nextValue())
-    }
-}
-
 extension View {
     /// One glance cell's frame: an open, flat cell that fills its grid row so a pair of stats
     /// reads as one even band. No well, no rounded tile.
@@ -230,62 +218,6 @@ extension View {
             self
         #endif
     }
-}
-
-/// The glance cell frame: a quiet label over its content.
-struct GlanceCell<Content: View>: View {
-    let label: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.cubbyLabel)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                .lineLimit(1)
-            content
-        }
-    }
-}
-
-/// One figure and its context line, the shape every loaded glance cell resolves to.
-struct GlanceFigure: View {
-    let figure: String
-    var context: String? = nil
-    var muted = false
-    /// A figure that opens a record reads in the link colour.
-    var linked = false
-    @Environment(\.glanceFigureIsHero) private var isHero
-
-    var body: some View {
-        Text(figure)
-            .font(isHero ? .cubbyFigure : Self.figureFont)
-            .monospacedDigit()
-            .foregroundStyle(
-                muted
-                    ? AnyShapeStyle(.secondary)
-                    : linked ? AnyShapeStyle(CubbyTokens.interaction) : AnyShapeStyle(.primary)
-            )
-            .lineLimit(2)
-            .minimumScaleFactor(0.85)
-            .fixedSize(horizontal: false, vertical: true)
-        if let context, !context.isEmpty {
-            Text(context)
-                .font(.caption)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                .lineLimit(Self.contextLines)
-        }
-    }
-
-    /// A phone cell is half a screen wide: a headline figure keeps a breadcrumb such as
-    /// `Home › Cedar Pantry` on one line where the title3 figure wrapped it.
-    #if os(iOS)
-        private static let figureFont = Font.headline
-        private static let contextLines = 1
-    #else
-        private static let figureFont = Font.title3.weight(.semibold)
-        private static let contextLines = 2
-    #endif
 }
 
 /// A one-field cell: the field's value as the figure. A reference stays a link to its record,

@@ -6,7 +6,8 @@ import Testing
 @testable import Cubby
 @testable import CubbyAppCore
 @testable import CubbyDesignSystem
-@testable import CubbyRecords
+@testable import CubbyRecordLists
+@testable import CubbyRecordUI
 
 @Suite("Entity card rendering")
 @MainActor

@@ -9,7 +9,9 @@ import PackageDescription
 //                                 compiles in parallel with CubbyKitPhoto and CubbyKitWorkflows)
 //   CubbyDesignSystemKitchenSink  Sunroom gallery & catalog (compiles in parallel with upper stack)
 //   CubbyAppCore                  AppModel, navigation, diagnostics, background activity, photo services
-//   CubbyRecords                  record lists and detail, editors, reports and detail-slot features
+//   CubbyRecordUI                 shared record controls, editors, reports and actions
+//   CubbyRecordLists              browsing, filtering, selection and timelines
+//   CubbyRecords                  record detail, summaries and detail slots
 //   CubbyCalendar                 household calendar screen (compiles in parallel with CubbyRecords)
 //   CubbyPhoto                    the Photos library, review and import screens
 //
@@ -40,6 +42,8 @@ let package = Package(
                 "CubbyDesignSystem",
                 "CubbyDesignSystemKitchenSink",
                 "CubbyAppCore",
+                "CubbyRecordUI",
+                "CubbyRecordLists",
                 "CubbyRecords",
                 "CubbyCalendar",
                 "CubbyPhoto",
@@ -81,13 +85,33 @@ let package = Package(
             swiftSettings: appSettings
         ),
         .target(
-            name: "CubbyRecords",
+            name: "CubbyRecordUI",
             dependencies: [
                 "CubbyDesignSystem",
                 "CubbyAppCore",
                 .product(name: "CubbyKit", package: "CubbyKit"),
                 .product(name: "Nuke", package: "Nuke"),
                 .product(name: "NukeUI", package: "Nuke"),
+            ],
+            swiftSettings: appSettings
+        ),
+        .target(
+            name: "CubbyRecordLists",
+            dependencies: [
+                "CubbyDesignSystem",
+                "CubbyAppCore",
+                "CubbyRecordUI",
+                .product(name: "CubbyKit", package: "CubbyKit"),
+            ],
+            swiftSettings: appSettings
+        ),
+        .target(
+            name: "CubbyRecords",
+            dependencies: [
+                "CubbyDesignSystem",
+                "CubbyAppCore",
+                "CubbyRecordUI",
+                .product(name: "CubbyKit", package: "CubbyKit"),
             ],
             swiftSettings: appSettings
         ),
@@ -105,7 +129,7 @@ let package = Package(
             dependencies: [
                 "CubbyDesignSystem",
                 "CubbyAppCore",
-                "CubbyRecords",
+                "CubbyRecordUI",
                 .product(name: "CubbyKit", package: "CubbyKit"),
             ],
             swiftSettings: appSettings

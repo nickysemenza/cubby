@@ -1,7 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyRecordUI
 import Photos
 import SwiftUI
 
@@ -897,7 +897,7 @@ private struct PhotoLibraryPreview: View {
                 ForEach(owners, id: \.self) { owner in
                     if let descriptor = EntityCatalog.descriptor(forShortcode: owner) {
                         NavigationLink {
-                            EntityDetailView(key: descriptor.key, id: owner)
+                            RouteDestinationView(route: .entityDetail(descriptor.key, id: owner))
                         } label: {
                             Text(owner).font(.subheadline.monospaced())
                         }

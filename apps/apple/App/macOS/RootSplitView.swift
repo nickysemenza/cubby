@@ -3,7 +3,8 @@ import CubbyAppCore
 import CubbyCalendar
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyRecordLists
+import CubbyRecordUI
 import SwiftUI
 
 struct RootSplitView: View {

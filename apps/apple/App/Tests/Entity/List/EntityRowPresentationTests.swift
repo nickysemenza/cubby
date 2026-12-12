@@ -4,7 +4,7 @@ import Testing
 
 @testable import Cubby
 @testable import CubbyAppCore
-@testable import CubbyRecords
+@testable import CubbyRecordUI
 
 @Suite("Entity row presentation")
 struct EntityRowPresentationTests {

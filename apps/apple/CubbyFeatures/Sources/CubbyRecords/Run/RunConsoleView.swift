@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// A Run's detail, for every Run purpose: the manifest-declared hero and `run` detail slots

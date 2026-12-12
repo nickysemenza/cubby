@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyCalendar
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import CubbyRecords
 import SwiftUI
 

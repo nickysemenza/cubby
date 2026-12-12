@@ -1,25 +1,12 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 package struct SpendingCategorySummaryView: View {
     package let summary: SpendingCategorySummary
     package let contextOnly: Bool
-
-}
-
-extension SpendingCategorySummary {
-    var classificationLabel: String {
-        switch state {
-        case .single: "Single category"
-        case .mixed: "Mixed categories"
-        case .partial: "Partially classified"
-        case .unclassified: "Unclassified"
-        case .notApplicable: "Not applicable"
-        case .unrecognized(let raw): "Unsupported classification (\(raw))"
-        }
-    }
 
 }
 
