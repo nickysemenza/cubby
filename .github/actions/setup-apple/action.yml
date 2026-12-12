@@ -269,6 +269,8 @@ runs:
         # Both host tests and simulator builds share this content-addressed CAS.
         # Only successful compiler cache entries cross runners.
         key: xcode-apple-v9-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('apps/apple/project.yml', 'apps/apple/App/**', 'apps/apple/CubbyFeatures/**', '!apps/apple/CubbyFeatures/.build/**', 'apps/apple/CubbyKit/**', '!apps/apple/CubbyKit/.build/**') }}-${{ hashFiles('apps/apple/tooling/apple-check.sh', 'apps/apple/tooling/apple-build-check.ts', 'apps/apple/tooling/apple.ts') }}
-        # Keep incomplete entries from earlier generations out of the restore.
+        # Prefer the same package graph, then reuse matching compiler entries
+        # across graph changes. Never restore a different toolchain or build database.
         restore-keys: |
           xcode-apple-v9-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-
+          xcode-apple-v9-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-

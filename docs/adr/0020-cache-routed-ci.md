@@ -30,7 +30,10 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
   filter. Validation on main caches the hash after successful generation.
   On a miss, Linux regenerates the base in a temporary directory using its
   own lockfile and the shared Nx cache. Changed or unverifiable inputs run
-  Apple. Missing generated directories fail the PR before upload.
+  Apple. When only the contents of the bundled operation catalog, entity
+  manifest or native coverage JSON change, the host tests check the resources
+  and CI skips simulator compilation. A new, missing or renamed file still
+  triggers both checks. Missing generated directories fail the PR before upload.
 - Host tests and simulator compilation share one Mac and one compiler
   cache per run, leaving capacity for concurrent PRs and releases.
 - Journeys move to `journeys.yaml`, triggered by a label or a dispatch, outside

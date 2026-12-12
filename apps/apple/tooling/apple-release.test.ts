@@ -365,12 +365,41 @@ test("hashAppleGeneratedArtifacts hashes generated directories deterministically
     assert.throws(() => hashAppleGeneratedArtifacts(root), /Models/u);
     writeFileSync(path.join(dirB, "b.swift"), "let b = 2\n");
     const first = hashAppleGeneratedArtifacts(root);
-    assert.match(first, /^[0-9a-f]{64}$/u);
-    assert.equal(hashAppleGeneratedArtifacts(root), first);
+    assert.match(first.full, /^[0-9a-f]{64}$/u);
+    assert.deepEqual(hashAppleGeneratedArtifacts(root), first);
 
     writeFileSync(path.join(dirB, "b.swift"), "let b = 3\n");
     const second = hashAppleGeneratedArtifacts(root);
-    assert.notEqual(second, first);
+    assert.notEqual(second.full, first.full);
+    assert.notEqual(second.compiled, first.compiled);
+
+    const resources = path.join(
+      root,
+      "apps/apple/CubbyKit/Sources/CubbyKit/Generated",
+    );
+    for (const name of [
+      "operation-catalog",
+      "entity-manifest",
+      "native-coverage",
+    ]) {
+      const file = path.join(resources, `${name}.json`);
+      const before = hashAppleGeneratedArtifacts(root);
+      writeFileSync(file, "{}");
+      const added = hashAppleGeneratedArtifacts(root);
+      assert.notEqual(added.compiled, before.compiled);
+      writeFileSync(file, "[]");
+      const changed = hashAppleGeneratedArtifacts(root);
+      assert.notEqual(changed.full, added.full);
+      assert.equal(changed.compiled, added.compiled);
+    }
+    const other = path.join(resources, "unknown.json");
+    writeFileSync(other, "{}");
+    const previous = hashAppleGeneratedArtifacts(root);
+    writeFileSync(other, "[]");
+    assert.notEqual(
+      hashAppleGeneratedArtifacts(root).compiled,
+      previous.compiled,
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
