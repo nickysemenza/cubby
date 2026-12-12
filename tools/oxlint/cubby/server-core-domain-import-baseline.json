@@ -1,12 +1,8 @@
 [
-  "apps/web/src/server/generic/data-quality/repo/checks/product.ts",
-  "apps/web/src/server/generic/data-quality/repo/checks/run.ts",
   "apps/web/src/server/generic/data-quality/repo/sql.ts",
   "apps/web/src/server/generic/data-quality/repo/stored-sql.ts",
   "apps/web/src/server/generic/data-quality/repo/stored.ts",
-  "apps/web/src/server/generic/external-account/rpc.ts",
   "apps/web/src/server/generic/relatedness/repo/relationship-query.ts",
   "apps/web/src/server/generic/relatedness/repo/traversal.ts",
-  "apps/web/src/server/mcp/pi-write-scope.ts",
   "apps/web/src/server/mcp/purchase-agent-protocol.ts"
 ]

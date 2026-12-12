@@ -23,12 +23,10 @@ struct GenericEntityListModelTests {
     @Test func unresolvedMembershipReplaysBaseAndSearchWithoutChangingFilters() async throws {
         defer { ListStub.handler.withLock { $0 = nil } }
         let requests = Mutex<[JSONValue]>([])
-        let meta = ListPageMeta(
-            pageIndex: 0, pageSize: 50, totalCount: 0, hasNextPage: false, unresolvedCount: 1)
-        let body = try JSONEncoder().encode(
-            JSONValue.object([
-                "items": .array([]), "meta": try JSONValue(encoding: meta),
-            ]))
+        let meta: JSONValue = [
+            "pageIndex": 0, "pageSize": 50, "totalCount": 0, "hasNextPage": false, "unresolvedCount": 1,
+        ]
+        let body = try JSONEncoder().encode(JSONValue.object(["items": .array([]), "meta": meta]))
         ListStub.handler.withLock { handler in
             handler = { request in
                 requests.withLock { $0.append(Self.body(of: request)) }

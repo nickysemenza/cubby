@@ -5,9 +5,19 @@ import CubbyAPI
 public struct ListPage<T: Sendable>: Sendable {
     public let items: [T]
     public let meta: ListPageMeta
-    public init(items: [T], meta: ListPageMeta) {
+    /// The server's `meta` exactly as sent, for raw JSON output (`cubby entity list --with-meta`).
+    /// `nil` for a page assembled on device.
+    public let rawMeta: JSONValue?
+
+    public init(items: [T], meta: ListPageMeta, rawMeta: JSONValue? = nil) {
         self.items = items
         self.meta = meta
+        self.rawMeta = rawMeta
+    }
+
+    /// A page read off the wire: decodes `meta` and keeps it verbatim.
+    init(items: [T], wireMeta: JSONValue) throws {
+        self.init(items: items, meta: try wireMeta.decoded(), rawMeta: wireMeta)
     }
 
     /// Pages through `fetch(page, pageSize)` until a short page, the server total, or `limit`

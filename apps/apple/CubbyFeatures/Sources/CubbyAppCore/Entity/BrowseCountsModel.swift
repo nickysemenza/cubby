@@ -15,9 +15,9 @@ package final class BrowseCountsModel {
         guard force || requestedHost != host else { return }
         requestedHost = host
         do {
-            let loaded = try await client.dashboardCounts()
+            let loaded = try await client.entityCounts()
             guard requestedHost == host else { return }
-            counts = loaded.entityCounts
+            counts = loaded
         } catch {
             guard requestedHost == host else { return }
             requestedHost = nil

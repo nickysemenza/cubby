@@ -55,7 +55,7 @@ extension Entity {
                     let items = JSONValue.array(result.items.map(\.raw))
                     let output: JSONValue
                     if withMeta {
-                        output = .object(["items": items, "meta": try JSONValue(encoding: result.meta)])
+                        output = .object(["items": items, "meta": result.rawMeta ?? .null])
                     } else {
                         output = items
                     }

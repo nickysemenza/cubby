@@ -3,13 +3,18 @@ import {
   type EntityQualityCheckState,
 } from "@cubby/schemas/data-quality-shape";
 import { externalIdKind } from "@cubby/schemas/external-id";
-import type { ProductCategoryFeature } from "@cubby/schemas/product-category-fields";
+import {
+  type ProductCategoryFeature,
+  productCategoryFeatureValues,
+  SERVICE_PRODUCT_FEATURES,
+} from "@cubby/schemas/product-category-fields";
 import { productKindSchema } from "@cubby/schemas/product-fields";
 import { type InventoryPlacement } from "@cubby/shared";
-import { and, sql } from "drizzle-orm";
+import { and, type SQL, sql } from "drizzle-orm";
 
 import { hasText } from "~/lib/text-whitespace";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { effectiveFieldInSql } from "~/server/db/computed/effective-field";
 import { expenseAcquisitionSql } from "~/server/db/computed/expense-aggregate-sql";
 import { hasTextSql } from "~/server/db/computed/text-whitespace";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -19,19 +24,13 @@ import { outer } from "~/server/db/helpers/related";
 import { imageDerivative } from "~/server/db/retained-tables";
 import { product } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { readyCutoutWhere } from "~/server/domains/image-processing/repo/image-representations";
-import { compatibleSubjectLiftOutputs } from "~/server/domains/image-processing/repo/processor-policy";
-import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
-import { commodityCategorySql } from "~/server/domains/product-category/repo/category-commodity";
-import {
-  categoryFeatureInSql,
-  categoryFeatureSql,
-} from "~/server/domains/product-category/repo/category-feature";
-import { orphanedProductCondition } from "~/server/domains/product/repo/orphan-condition";
-import { loadProductPricing } from "~/server/domains/product/repo/pricing";
-import { serviceCategorySql } from "~/server/domains/product/repo/service-category";
-import { getProductUnitMappingsByProductIds } from "~/server/domains/product/repo/unit-mappings";
+import { loadProductQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
+import {
+  compatibleSubjectLiftOutputs,
+  productHasDisplayableImageSql,
+  readyCutoutWhere,
+} from "~/server/entity-kernel/repo/image-media-sql";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
@@ -46,6 +45,46 @@ const consumableKind = sqlEnumConstant(
   productKindSchema,
   productKindSchema.enum.consumable,
 );
+
+function categoryFeatureLiteral(feature: ProductCategoryFeature): SQL {
+  if (!productCategoryFeatureValues.includes(feature)) {
+    throw new Error(`Invalid product category feature: ${String(feature)}`);
+  }
+  return sql.raw(`'${feature}'`);
+}
+
+const categoryFeatureInSql = (
+  categoryIdExpr: SQL,
+  features: readonly ProductCategoryFeature[],
+): SQL<boolean> => {
+  if (features.length === 0) return sql<boolean>`false`;
+  const matches = effectiveFieldInSql(
+    "productCategory",
+    "feature",
+    categoryIdExpr,
+    sql.join(features.map(categoryFeatureLiteral), sql`, `),
+  );
+  if (matches === null)
+    throw new Error("productCategory.feature no longer inherits by hierarchy");
+  return matches;
+};
+
+const commodityCategorySql = (categoryIdExpr: SQL): SQL<boolean> => {
+  const matches = effectiveFieldInSql(
+    "productCategory",
+    "commodity",
+    categoryIdExpr,
+    sql.raw("true"),
+  );
+  if (matches === null)
+    throw new Error(
+      "productCategory.commodity no longer inherits by hierarchy",
+    );
+  return matches;
+};
+
+const serviceCategorySql = (categoryIdExpr: SQL): SQL<boolean> =>
+  categoryFeatureInSql(categoryIdExpr, SERVICE_PRODUCT_FEATURES);
 
 type Product = typeof product;
 
@@ -343,6 +382,11 @@ async function loadProductQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
+  const {
+    orphanedProductCondition,
+    loadProductPricing,
+    getProductUnitMappingsByProductIds,
+  } = await loadProductQualityCheckHooks();
   // One source page and one batched pricing read. Domain SQL owners preserve
   // attachment liveness, acquisition policy, orphan retention and kit pricing.
   const rows = await unwrapDb(db)
@@ -361,7 +405,7 @@ async function loadProductQualityRecords(
       ...liveChecks(product),
       hasProductImage: sql<boolean>`${hasDisplayableImage(product)}`,
       hasCutout: sql<boolean>`${hasCutout(product)}`,
-      apparel: sql<boolean>`${categoryFeatureSql(sql`${product.categoryId}`, "apparel")}`,
+      apparel: sql<boolean>`${categoryFeatureInSql(sql`${product.categoryId}`, ["apparel"])}`,
       hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql("product", sql`${product.id}`)}`,
       hasAmazonPurchase: sql<boolean>`${hasAmazonPurchase(product)}`,
       hasAmazonId: sql<boolean>`${hasAmazonId(product)}`,

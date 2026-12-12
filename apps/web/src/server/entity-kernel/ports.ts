@@ -188,3 +188,20 @@ export interface AvailabilityPort {
     decisionNodes: DecisionNode[];
   }>;
 }
+
+/** Order-level open-Shipment resolution shape shared with delegated package checks. */
+export type OrderShipmentMatch<
+  TShipment extends { shortcode: string } = { shortcode: string },
+> =
+  | {
+      kind: "unique";
+      shipment: TShipment;
+      basis: "sole_open" | "items";
+    }
+  | {
+      kind: "ambiguous";
+      candidates: string[];
+      /** `partial_order`: one open box, but the order still has unshipped items. */
+      reason: "several_open" | "partial_order";
+    }
+  | { kind: "none" };

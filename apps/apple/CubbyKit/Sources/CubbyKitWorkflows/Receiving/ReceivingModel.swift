@@ -224,15 +224,12 @@ extension CubbyClient: ReceivingService {
             productID: productID,
             productName: productRow?.title ?? productID.rawValue,
             stock: try loaded.stock.map { entry in
-                let raw = try JSONValue(encoding: entry)
-                let amountField = FieldEnvelope.of(raw, key: "amount")
-                let locationField = FieldEnvelope.of(raw, key: "locationId")
-                guard let amountValue = amountField?.effectiveValue,
-                    let locationValue = locationField?.effectiveValue
+                guard let amountValue = FieldEnvelope(entry.fields.amount)?.effectiveValue,
+                    let locationValue = FieldEnvelope(entry.fields.locationId)?.effectiveValue
                 else {
                     throw UnsupportedNativeResponse(
                         context: "Inventory stock amount or location is unavailable",
-                        raw: raw)
+                        raw: ["amount": entry.fields.amount, "locationId": entry.fields.locationId])
                 }
                 let amount = try amountValue.decoded(Amount.self)
                 let locationID = try locationValue.decoded(LocationCode.self)

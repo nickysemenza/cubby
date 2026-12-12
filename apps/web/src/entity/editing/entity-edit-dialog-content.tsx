@@ -1,32 +1,19 @@
-import { entityImageOf, type ImageEntity } from "@cubby/schemas/entity";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import {
-  publicImageUrl,
-  publicImageUrlSummary,
-} from "@cubby/schemas/image-summary";
 import { getErrorMessage } from "@cubby/shared";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { isEqual } from "es-toolkit";
 import {
+  lazy,
   type ReactNode,
-  useCallback,
   useEffect,
   useId,
   useMemo,
-  useRef,
   useState,
 } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
-import {
-  PendingImageUpload,
-  type PendingImage,
-} from "~/entity/entity-media/pending-image-upload";
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
-import { fieldSuggestionBasisFromRecord } from "~/entity/suggestions/field-suggestion";
-import { FieldSuggestionProvider } from "~/entity/suggestions/field-suggestion-provider";
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
 import type { UnparsedError } from "~/lib/error-utils";
 import { toastMutationWarnings } from "~/lib/recompute-summary";
@@ -36,16 +23,18 @@ import { Popover, PopoverContent } from "~/ui/primitives/popover";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import {
-  type EntityEditorPresentation,
-  getEntityEditorPresentation,
-} from "./editor-presentations";
+  loadDialogFieldSuggestionProvider,
+  loadEntityEditorImages,
+  preloadEntityFieldExtensions,
+  warmLazyModule,
+} from "./dialog-lazy-loaders";
+import { getEntityEditorPresentation } from "./editor-presentations";
 import type { EntityEditDialogProps } from "./entity-edit-dialog";
 import {
   EntityEditFieldScopeProvider,
-  EntityIntentFields,
-} from "./entity-primitive-fields";
+  EntityIntentFieldsCore as EntityIntentFields,
+} from "./entity-primitive-fields-core";
 import { isResolvedEntityEdit, resolveEntityEdit } from "./kernel";
-import { mergeOwnedIds } from "./shared-id-field";
 import type {
   EditableEntity,
   EntityEditRecord,
@@ -53,221 +42,23 @@ import type {
 } from "./types";
 import {
   entityEditBannerIssues,
-  type EntityEditSession,
   useEntityEditSession,
 } from "./use-entity-edit-session";
 import { entityEditValueBagSchema } from "./value-schema";
 
-type ImagePurpose = NonNullable<PendingImage["purpose"]>;
-type ImagePurposes = Record<string, ImagePurpose>;
-const NO_PURPOSES: ImagePurposes = {};
-const NO_IMAGES: readonly PendingImage[] = [];
 const NO_FIELDS: readonly string[] = [];
-/**
- * A gallery entity's selected images in the shape the upload block edits. A
- * product image carries `purpose: null` for "no explicit role", which the
- * block spells as an absent `purpose`.
- */
-const recordImagesSchema = z
-  .array(
-    publicImageUrlSummary
-      .extend({
-        id: z.string(),
-        filename: z.string(),
-        key: z.string(),
-        purpose: z.enum(["item", "label"]).nullish(),
-      })
-      .transform(({ purpose, ...image }): PendingImage => ({
-        id: image.id,
-        url: publicImageUrl(image) ?? "",
-        filename: image.filename,
-        key: image.key,
-        ...(purpose ? { purpose } : {}),
-      })),
-  )
-  .catch([]);
 
-/**
- * The write-only image instructions the gallery block feeds the form. An
- * explicit role correction on an already-attached image rides
- * `pendingImageIds` on purpose: the repository accepts an active attachment
- * there and applies its `pendingImagePurposes` value without detaching or
- * reordering it (the contract `useImageState` documents).
- */
-function imageFieldValues(
-  pendingImages: readonly PendingImage[],
-  existingPurposes: ImagePurposes,
-  withPurposes: boolean,
-) {
-  const pendingImageIds = [
-    ...pendingImages.map((image) => image.id),
-    ...(withPurposes ? Object.keys(existingPurposes) : []),
-  ];
-  const pendingImagePurposes = { ...existingPurposes };
-  for (const image of pendingImages) {
-    if (image.purpose) pendingImagePurposes[image.id] = image.purpose;
-  }
-  return { pendingImageIds, pendingImagePurposes };
-}
+const LazyEntityEditorImages = lazy(() =>
+  loadEntityEditorImages().then((module) => ({
+    default: module.EntityEditorImages,
+  })),
+);
 
-/** Keeps a structurally-equal value referentially stable across renders. */
-function useStableValue<T>(value: T): T {
-  const last = useRef(value);
-  if (!isEqual(last.current, value)) last.current = value;
-  return last.current;
-}
-
-/**
- * The image block plus the presentation's `media` extension. A component of
- * its own (rather than inline in the shell) so the hook is called from one
- * fixed place in the tree: the presentation is a module constant or a cached
- * generic, so `media`'s presence never changes for a mounted dialog and its
- * own hooks keep their order. Exported for its unit test only; the dialog
- * shell below is its one production mount.
- */
-export function EntityEditorImages<E extends EditableEntity>({
-  entity,
-  operation,
-  presentation,
-  session,
-  record,
-  withRemoval,
-  withReorder,
-  withPurposes,
-}: {
-  entity: E;
-  operation: "create" | "update";
-  presentation: EntityEditorPresentation<E>;
-  session: EntityEditSession<E>;
-  record?: EntityEditRecord;
-  withRemoval: boolean;
-  withReorder: boolean;
-  withPurposes: boolean;
-}) {
-  const [pendingImages, setPendingImages] =
-    useState<readonly PendingImage[]>(NO_IMAGES);
-  const [existingPurposes, setExistingPurposes] =
-    useState<ImagePurposes>(NO_PURPOSES);
-  const form = session.form;
-  // A presentation's `media` extension (product's manuals dropzone) also
-  // writes the shared image id fields; see `mergeOwnedIds`.
-  const ownPendingImageIds = useRef<readonly string[]>([]);
-  const ownRemovedImageIds = useRef<readonly string[]>([]);
-  const sync = useCallback(
-    (images: readonly PendingImage[], purposes: ImagePurposes) => {
-      const values = imageFieldValues(images, purposes, withPurposes);
-      mergeOwnedIds(
-        form,
-        "pendingImageIds",
-        ownPendingImageIds,
-        values.pendingImageIds,
-      );
-      if (withPurposes) {
-        form.setValue("pendingImagePurposes", values.pendingImagePurposes, {
-          shouldDirty: true,
-        });
-      }
-    },
-    [form, withPurposes],
-  );
-  // The record's own gallery only matters for an update; a create has none.
-  const recordImages = useStableValue(
-    operation === "update" && record
-      ? readRecordField(record, "images", recordImagesSchema)
-      : [],
-  );
-  const media = presentation.media?.({
-    form,
-    record,
-    pendingImages,
-    existingImages: recordImages,
-  });
-  const extra = useStableValue(media?.extraExistingImages ?? NO_IMAGES);
-  // `PendingImageUpload` re-seeds its gallery whenever this prop's identity
-  // changes, so the merged list must only change when its contents do.
-  const existingImages = useMemo(() => {
-    const seen = new Set(recordImages.map((image) => image.id));
-    return [
-      ...recordImages,
-      ...extra.filter((image) => {
-        if (seen.has(image.id)) return false;
-        seen.add(image.id);
-        return true;
-      }),
-    ];
-  }, [recordImages, extra]);
-
-  return (
-    <>
-      <PendingImageUpload
-        // SAFETY: the shell mounts this block only when the resolved intent's
-        // field roster carries `pendingImageIds`, which only an image-bearing
-        // entity declares.
-        entityKind={entityImageOf(entity as ImageEntity)}
-        existingImages={existingImages}
-        onImagesChange={(images) => {
-          setPendingImages(images);
-          sync(images, existingPurposes);
-        }}
-        onExistingImagesRemove={
-          withRemoval
-            ? (removedImageIds) =>
-                mergeOwnedIds(
-                  form,
-                  "removeImageIds",
-                  ownRemovedImageIds,
-                  removedImageIds,
-                )
-            : undefined
-        }
-        onExistingImagesPurposeChange={
-          withPurposes
-            ? (purposes) => {
-                setExistingPurposes(purposes);
-                sync(pendingImages, purposes);
-              }
-            : undefined
-        }
-        onExistingImagesReorder={
-          withReorder
-            ? (orderedImageIds) =>
-                form.setValue("imageOrder", orderedImageIds, {
-                  shouldDirty: true,
-                })
-            : undefined
-        }
-      />
-      {media?.actions}
-      {media?.documents}
-    </>
-  );
-}
-
-/**
- * Basis values a suggest target needs that this intent does not render — a
- * record-only evidence field (product `classificationEvidence`) has no form
- * path to watch, so its value comes off the record for the mount. `undefined`
- * when every basis key is a rendered field (the provider watches them all).
- */
-export function staticSuggestionBasisFor(
-  queryClient: QueryClient,
-  entity: ShortcodeEntity,
-  intentFields: readonly string[],
-  record: EntityEditRecord | undefined,
-): Readonly<Record<string, string | null>> | undefined {
-  if (!record) return undefined;
-  const targets = suggestTargetsFor(queryClient, entity, intentFields);
-  const outside = targets.basisKeys.filter(
-    (key) => !intentFields.includes(key),
-  );
-  if (outside.length === 0) return undefined;
-  return fieldSuggestionBasisFromRecord(
-    queryClient,
-    entity,
-    { targets: targets.targets, basisKeys: outside },
-    record,
-  );
-}
+const LazyDialogFieldSuggestionProvider = lazy(() =>
+  loadDialogFieldSuggestionProvider().then((module) => ({
+    default: module.DialogFieldSuggestionProvider,
+  })),
+);
 
 /** The record's own title — which record an update dialog edits. */
 function recordIdentityLine(
@@ -355,16 +146,27 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   // image/usda-food/cookbook, and every entity with the standard
   // create/update editing surface carries a shortcode prefix.
   const suggestionEntity = request.entity as ShortcodeEntity;
-  const staticBasis = useMemo(
+  const activeFieldModels = useMemo(
     () =>
-      staticSuggestionBasisFor(
-        queryClient,
-        suggestionEntity,
-        intentFields,
-        record,
+      entityMetadata(queryClient, request.entity).fields.fields.filter(
+        (field) => intentFields.includes(field.key),
       ),
-    [queryClient, suggestionEntity, intentFields, record],
+    [queryClient, request.entity, intentFields],
   );
+  const needsSuggestions = useMemo(() => {
+    if (
+      suggestTargetsFor(queryClient, suggestionEntity, intentFields).targets
+        .length > 0
+    ) {
+      return true;
+    }
+    return activeFieldModels.some((field) => field.resolution !== null);
+  }, [queryClient, suggestionEntity, intentFields, activeFieldModels]);
+  // Kick off only the lazy modules this intent actually uses in parallel so a
+  // suspending suggestion provider never serializes field-control loads.
+  preloadEntityFieldExtensions(activeFieldModels);
+  if (needsSuggestions) warmLazyModule(loadDialogFieldSuggestionProvider);
+  if (showPendingImageUpload) warmLazyModule(loadEntityEditorImages);
   // A failure after the submit itself succeeded (the shell's own invariant,
   // a caller's `onSuccess`) still has to be seen; it joins the banner.
   const formId = useId();
@@ -395,6 +197,24 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     if (!next) session.reset();
     onOpenChange(next);
   };
+  const fieldsNode = (
+    <EntityEditFieldScopeProvider fieldScope={request.fieldScope}>
+      {request.fieldScope ? (
+        <EntityIntentFields
+          entity={request.entity}
+          intent={request.intent}
+          mode="edit"
+          record={record}
+        />
+      ) : (
+        <presentation.Fields
+          form={session.form}
+          context={context}
+          record={record}
+        />
+      )}
+    </EntityEditFieldScopeProvider>
+  );
   const form = (
     <FormWrapper
       form={session.form}
@@ -455,38 +275,26 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       fieldLayout="ledger"
     >
       {evidence}
-      <FieldSuggestionProvider
-        entity={suggestionEntity}
-        mode={request.operation === "create" ? "create" : "edit"}
-        fieldKeys={intentFields}
-        staticBasis={staticBasis}
-        record={record}
-        scopeKey={JSON.stringify([
-          request.entity,
-          request.operation,
-          request.intent,
-          "dialog",
-        ])}
-      >
-        <EntityEditFieldScopeProvider fieldScope={request.fieldScope}>
-          {request.fieldScope ? (
-            <EntityIntentFields
-              entity={request.entity}
-              intent={request.intent}
-              mode="edit"
-              record={record}
-            />
-          ) : (
-            <presentation.Fields
-              form={session.form}
-              context={context}
-              record={record}
-            />
-          )}
-        </EntityEditFieldScopeProvider>
-      </FieldSuggestionProvider>
+      {needsSuggestions ? (
+        <LazyDialogFieldSuggestionProvider
+          entity={suggestionEntity}
+          mode={request.operation === "create" ? "create" : "edit"}
+          fieldKeys={intentFields}
+          record={record}
+          scopeKey={JSON.stringify([
+            request.entity,
+            request.operation,
+            request.intent,
+            "dialog",
+          ])}
+        >
+          {fieldsNode}
+        </LazyDialogFieldSuggestionProvider>
+      ) : (
+        fieldsNode
+      )}
       {showPendingImageUpload && (
-        <EntityEditorImages
+        <LazyEntityEditorImages
           entity={request.entity}
           operation={request.operation}
           presentation={presentation}

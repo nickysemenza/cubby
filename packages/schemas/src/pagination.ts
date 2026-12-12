@@ -440,7 +440,7 @@ export const paginatedMetaSchema = withNativeMeta(
       batches: z.array(listBatchSchema).optional(),
     })
     .meta({ id: "ListPageMeta" }),
-  { nativeRecord: true, nativeCodable: true, nativeConstructible: true },
+  { nativeRecord: true, nativeConstructible: true },
 );
 
 export function createPaginatedResponseSchema<Entry extends z.ZodTypeAny>(

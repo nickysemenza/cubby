@@ -1,9 +1,10 @@
 // The global Worker binding types reach this contract. Keep its imports
 // type-only and independent of the Durable Object implementation.
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
+import type { shopRateLimitSource } from "@cubby/schemas/shop-fields";
 import type { z } from "zod";
 
-import type { ShopAccountRpc } from "~/server/domains/shop/operations/rpc";
+import type { ShopStatus } from "~/contracts/shop.contract";
 
 /** A provider account Cubby holds per member: `${provider}:${ledgerPartyId}`. */
 export type ExternalAccountProvider = "shop" | "parcel";
@@ -172,6 +173,75 @@ export interface ExternalAccountCoreRpc {
   clearBurstAlarm(): Promise<void>;
   /** The armed daytime burst, or null when none is armed. */
   burstState(): Promise<ExternalAccountBurst | null>;
+}
+
+export type ShopOrderSearch = {
+  query?: string;
+  filters?: {
+    status?: "all" | "in_progress";
+    date?: { from?: string; to?: string };
+  };
+  pagination?: { cursor?: string; limit?: number };
+};
+
+export type ShopSyncMode = "incremental" | "backfill" | "tracking";
+
+export type ShopPendingFetchInput = {
+  runId: string;
+  generation: number;
+  mode: ShopSyncMode;
+  request: ShopOrderSearch;
+  readyAt: number;
+};
+
+export type ShopRecord = Record<string, z.JSONType>;
+
+export type ShopOrders = ShopRecord & {
+  orders?: ShopRecord[];
+  shipments?: ShopRecord[];
+};
+
+export type ShopRead<T> =
+  | { ok: true; data: T }
+  | {
+      ok: false;
+      code: "shop_rate_limited";
+      source: z.infer<typeof shopRateLimitSource>;
+      retryAfterMs: number;
+      detail?: string;
+    }
+  | {
+      ok: false;
+      code: "upstream_response_rejected";
+      detail?: string;
+    };
+
+/** What the account DO holds for one Run's next page. */
+export type ShopPrefetchState =
+  | { state: "ready"; response: ShopRead<ShopOrders> }
+  | { state: "pending"; readyAt: number }
+  | { state: "none" };
+
+/**
+ * Shop's RPC on its `ExternalAccountDurableObject` (`shop:<ledgerPartyId>`).
+ * The gate, `clearRateLimit` and `disconnect` are the account object's own.
+ */
+export interface ShopAccountRpc {
+  status(): Promise<ShopStatus>;
+  startDevice(): Promise<ShopStatus>;
+  pollDevice(): Promise<ShopStatus>;
+  searchOrders(
+    input: ShopOrderSearch,
+    options?: { paced?: boolean },
+  ): Promise<ShopRead<ShopOrders>>;
+  schedulePendingFetch(input: ShopPendingFetchInput): Promise<void>;
+  consumePrefetchedOrders(
+    runId: string,
+    request: ShopOrderSearch,
+    generation?: number,
+  ): Promise<ShopPrefetchState>;
+  cancelPendingFetch(runId: string, generation?: number): Promise<void>;
+  getOrder(id: string): Promise<ShopRead<ShopOrders>>;
 }
 
 export interface ExternalAccountRpc

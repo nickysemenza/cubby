@@ -21,6 +21,7 @@ import {
   recordShipmentEvidenceInput,
   type RetainedShipmentEvidence,
 } from "@cubby/schemas/shipment-evidence";
+import { shipmentTrackingIdentityNumber } from "@cubby/schemas/shipment-fields";
 import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { escapeRegExp } from "es-toolkit";
 import { z } from "zod";
@@ -46,32 +47,14 @@ import {
   entityExternalId,
 } from "~/server/db/schema";
 import {
-  readEmailPurchaseAssociations,
-  readEmailAcceptedSourceOrders,
-} from "~/server/domains/email/repo/email-purchase-associations";
-import { RETAINED_MAIL_PROVIDERS } from "~/server/domains/mail/repo/retained-mail";
-import { readRemainingPhotoRunContext } from "~/server/domains/photo-import/repo/run/proposals";
-import { readOfferedPhotoPage } from "~/server/domains/photo-import/repo/run/run-state";
-import {
-  externalIdKey,
-  findProductsByExternalIds,
-} from "~/server/domains/product/repo/find-by-external-ids";
-import { previewMergeProducts } from "~/server/domains/product/repo/merge";
-import { lookupProductIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
-import { loadProductIdentifierClaims } from "~/server/domains/product/repo/product-identity-claims";
-import {
-  loadSellerVendor,
-  proveOrderLine,
-} from "~/server/domains/purchase-import/repo/order-line-proof";
-import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
-import { provenEmailSettlement } from "~/server/domains/purchase-money/repo/settlement-proof";
-import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/writer-decisions";
-import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
-import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
-import {
-  type OrderShipmentMatch,
-  resolveOrderShipmentTargets,
-} from "~/server/domains/shipment/repo/delivery-state";
+  loadPiWriteScopeAuthHooks,
+  loadPiWriteScopeCommitHooks,
+  loadPiWriteScopeMailHooks,
+  loadPiWriteScopePhotoHooks,
+  loadPiWriteScopeProductMergeHooks,
+  loadPiWriteScopeSettlementHooks,
+} from "~/server/entity-kernel/plugins";
+import type { OrderShipmentMatch } from "~/server/entity-kernel/ports";
 import { createAppError } from "~/server/errors/app-error";
 import {
   resolveOrThrow,
@@ -217,6 +200,7 @@ export async function assertPiWriteScope(
     throw notAssigned(
       "the delegated Run is no longer running or was dispatched again.",
     );
+  const { findActivePurchaseAgentGrant } = await loadPiWriteScopeAuthHooks();
   if (
     !owner.userId ||
     !(await findActivePurchaseAgentGrant(db, owner.userId, delegation.grantId))
@@ -298,6 +282,12 @@ async function checkMailScope(
     throw notAssigned(
       "this Run holds no claimed Email; claim the next work item.",
     );
+  const {
+    RETAINED_MAIL_PROVIDERS,
+    normalizeOrderKey,
+    readEmailPurchaseAssociations,
+    resolveOrderShipmentTargets,
+  } = await loadPiWriteScopeMailHooks();
   const [source] = await q
     .select({
       id: email.id,
@@ -480,6 +470,7 @@ async function checkMailScope(
       externalKey,
       known?.senderVendor,
       known?.orderIds ?? [],
+      normalizeOrderKey,
       checkPackages,
       verifyLine,
       permittedOrderTarget,
@@ -587,6 +578,8 @@ async function checkPhotoScope(
   args: AgentToolArguments,
   unchanged: (ids: string[]) => Promise<void>,
 ) {
+  const { readOfferedPhotoPage, readRemainingPhotoRunContext } =
+    await loadPiWriteScopePhotoHooks();
   const page = await readRemainingPhotoRunContext(db, runCode);
   const offered = await readOfferedPhotoPage(db, id, claimId, generation);
   if (!offered) throw notAssigned();
@@ -684,6 +677,11 @@ async function checkProductMerge(
   const retire = lines.find((row) => row.productCode === mergeIds[0])?.product;
   if (!keep || !retire || keep === retire) throw noProof();
   await unchanged([keep, retire]);
+  const {
+    loadProductIdentifierClaims,
+    previewMergeProducts,
+    readEmailAcceptedSourceOrders,
+  } = await loadPiWriteScopeProductMergeHooks();
   const impacts = await previewMergeProducts(db, {
     keepId: keep,
     mergeIds: [retire],
@@ -794,6 +792,8 @@ async function checkSettlement(
     "financialTransaction",
   );
   if (!txId) throw noProof();
+  const { provenEmailSettlement, readEmailAcceptedSourceOrders } =
+    await loadPiWriteScopeSettlementHooks();
   const proven = await provenEmailSettlement(db, source.id, txId);
   if (!proven) {
     const orders = await readEmailAcceptedSourceOrders(db, source.id);
@@ -835,6 +835,7 @@ async function checkPreparedSource(
   externalKey: string,
   vendor: { id: string; name: string } | null | undefined,
   orderKeys: readonly string[],
+  normalizeOrderKey: (value: string) => string,
   checkPackages: (
     packets: readonly RetainedShipmentEvidence[],
     purchaseCode?: string | null,
@@ -1008,6 +1009,14 @@ async function checkCommit(
   requireAssigned(choices.size === 0);
   const first = keyed[0];
   if (!first) return;
+  const {
+    externalIdKey,
+    findProductsByExternalIds,
+    lineIdentifierRequests,
+    loadSellerVendor,
+    lookupProductIdentifierSources,
+    proveOrderLine,
+  } = await loadPiWriteScopeCommitHooks();
   // All keyed lines belong to the one sender-proven Vendor checked above.
   const [issuer] = await lookupProductIdentifierSources(db, [
     { vendorId: first.vendorId },
@@ -1060,7 +1069,7 @@ function printedTrackingNumber(
   number: string,
   printed: Pick<RetainedMailRead, "bodyText" | "links"> | null | undefined,
 ) {
-  const wanted = trackingIdentityNumber(number);
+  const wanted = shipmentTrackingIdentityNumber(number);
   if (!printed || wanted.length < 8 || !/\d/u.test(wanted)) return false;
   const pattern = new RegExp(
     `(?<![A-Z0-9])${Array.from(wanted, escapeRegExp).join("[\\s-]*")}(?![A-Z0-9])`,
@@ -1097,7 +1106,7 @@ export function verifyClaimedPackages(
   } = {},
 ) {
   const hasNumber = (number: string) =>
-    keys.some((key) => key.number === trackingIdentityNumber(number)) ||
+    keys.some((key) => key.number === shipmentTrackingIdentityNumber(number)) ||
     printedTrackingNumber(number, proof.printed);
   const retained = keys.length
     ? `the claimed Email's retained tracking numbers are ${keys

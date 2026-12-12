@@ -26,8 +26,6 @@ extension CubbyClient {
     }
 
     public func locationTree() async throws -> LocationTree {
-        let roots = try await native_location_makeTree()
-        return LocationTree(
-            roots: try roots.map { try JSONValue(encoding: $0).decoded(LocationTreeNode.self) })
+        LocationTree(roots: try await locationTreeRoots())
     }
 }

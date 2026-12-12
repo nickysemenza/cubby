@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, type SQL, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import { hasText } from "~/lib/text-whitespace";
@@ -7,7 +7,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { photoRunImage, run, runOperation } from "~/server/db/retained-tables";
-import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { loadRunQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
@@ -17,6 +17,10 @@ type RunQualityRecord = Awaited<
   ReturnType<typeof loadRunQualityRecords>
 >[number];
 const observed = qualityCheck.observed<RunQualityRecord>;
+
+// `related.expense` is `detailOnly: true`, so only live detail hydration invokes
+// `pairs`, immediately after `loadRunQualityRecords` primes this lazy hook.
+let acceptedOrderLinesForObservations: ((observations: SQL) => SQL) | undefined;
 
 export const runChecks = defineStoredEntityChecks({
   entity: "run",
@@ -28,13 +32,20 @@ export const runChecks = defineStoredEntityChecks({
       // Retained observations can outlive import receipts. Only detail pays the
       // single scan for runId until it has a leading index.
       detailOnly: true,
-      pairs: (requested) => sql`WITH lines AS MATERIALIZED (
+      pairs: (requested) => {
+        if (!acceptedOrderLinesForObservations) {
+          throw new Error(
+            "Run quality hooks were not loaded before resolving related expenses.",
+          );
+        }
+        return sql`WITH lines AS MATERIALIZED (
         SELECT line."runId", line."expenseId", line."purchaseId"
-        FROM ${acceptedOrderLinesForObservationsSql(requested(sql`observation."runId"`))} line
+        FROM ${acceptedOrderLinesForObservations(requested(sql`observation."runId"`))} line
       )
       SELECT DISTINCT lines."runId" AS "ownerId", bound.id AS "relatedId"
       FROM lines JOIN "Expense" bound ON bound.id=lines."expenseId"
-        AND bound."purchaseId"=lines."purchaseId" AND ${notDeleted("bound")}`,
+        AND bound."purchaseId"=lines."purchaseId" AND ${notDeleted("bound")}`;
+      },
     },
   },
   checks: {
@@ -76,7 +87,10 @@ async function loadRunQualityRecords(
 ) {
   if (!ids.length) return [];
   const database = unwrapDb(db);
-  const [runs, receipts, photos] = await Promise.all([
+  const [hooks, runs, receipts, photos] = await Promise.all([
+    acceptedOrderLinesForObservations
+      ? Promise.resolve(undefined)
+      : loadRunQualityCheckHooks(),
     database
       .select({
         id: run.id,
@@ -126,6 +140,10 @@ async function loadRunQualityRecords(
       .from(photoRunImage)
       .where(sql`${photoRunImage.runId} = ANY(${uuidArrayParam(ids)})`),
   ]);
+  if (hooks) {
+    acceptedOrderLinesForObservations =
+      hooks.acceptedOrderLinesForObservationsSql;
+  }
   const genericByRun = groupBy(receipts, (row) => row.runId);
   const photoByRun = groupBy(photos, (row) => row.runId);
   return runs.map((row) => ({

@@ -6,6 +6,7 @@ import {
   manifestWire,
   type ManifestWire,
   type ManifestWireName,
+  wireDefault,
 } from "@cubby/schemas/compiler/manifest-wire";
 import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
 import { capitalize } from "@cubby/shared/text-case";
@@ -222,7 +223,8 @@ type EntityKeyLookup = (raw: string, context: string) => string;
 // their raw value, an enum case with associated values as
 // `{"case": {"label": value}}` (`_0` for an unlabelled one), a payload-less
 // case as `{"case": {}}`. Nullable fields use `null`; optional members can be absent.
-// `renderEntityManifest` leaves both out of the bundled JSON (`compactWire`).
+// `renderEntityManifest` leaves both out of the bundled JSON (`compactWire`), along with a
+// struct member at its `wireDefault`, which the generated decoders restore.
 
 const options = (
   values:
@@ -1035,10 +1037,13 @@ const isOptionalWire = (type: string) =>
   type.endsWith("?") || type.endsWith("~");
 
 /**
- * `value` as Swift's synthesized `Codable` reads it back unchanged, walked
- * along its manifest-wire `type`: an optional member (`?` or `~`) that is null,
- * or holds its `ABSENT_MEANS` value, is left out, because Swift decodes an
- * absent optional as nil. `Json` payloads keep their nulls, which are data.
+ * `value` as the generated Swift decoders read it back unchanged, walked along
+ * its manifest-wire `type`: an optional member (`?` or `~`) that is null, or
+ * holds its `ABSENT_MEANS` value, is left out, because Swift decodes an absent
+ * optional as nil; so is a struct member at its `wireDefault`, which
+ * `renderManifestWireDecoders` restores. Enum payloads keep synthesized
+ * decoding, so their members stay. `Json` payloads keep their nulls, which are
+ * data.
  */
 const compactWire = (type: string, value: unknown): unknown => {
   if (value === null || typeof value !== "object") return value;
@@ -1063,14 +1068,14 @@ const compactWire = (type: string, value: unknown): unknown => {
       ...definition.fields,
       ...definition.wireOnly,
     };
-    return compactMembers(type, members, value);
+    return compactMembers(type, members, value, true);
   }
   const cases: Readonly<Record<string, Readonly<Record<string, string>>>> =
     definition.cases;
   return Object.fromEntries(
     Object.entries(value).map(([tag, payload]) => [
       tag,
-      compactMembers(`${type}.${tag}`, cases[tag] ?? {}, payload),
+      compactMembers(`${type}.${tag}`, cases[tag] ?? {}, payload, false),
     ]),
   );
 };
@@ -1079,21 +1084,73 @@ const compactMembers = (
   owner: string,
   members: Readonly<Record<string, string>>,
   value: unknown,
+  struct: boolean,
 ): Record<string, unknown> =>
   Object.fromEntries(
     Object.entries(value ?? {}).flatMap(([key, member]) => {
       const type = members[key];
       if (type === undefined)
         throw new Error(`${owner}.${key} is not a manifest-wire member.`);
-      const absent = ABSENT_MEANS[`${owner}.${key}`];
-      return isOptionalWire(type) &&
-        (member === null ||
-          member === undefined ||
-          (absent !== undefined && isDeepStrictEqual(member, absent)))
-        ? []
-        : [[key, compactWire(type, member)]];
+      const optional = isOptionalWire(type);
+      const absent = optional
+        ? ABSENT_MEANS[`${owner}.${key}`]
+        : struct
+          ? wireDefault(type)
+          : undefined;
+      const omit =
+        (optional && (member === null || member === undefined)) ||
+        (absent !== undefined && isDeepStrictEqual(member, absent));
+      return omit ? [] : [[key, compactWire(type, member)]];
     }),
   );
+
+/**
+ * The Swift `init(from:)` for each manifest-wire struct with a member that
+ * has a `wireDefault`: synthesized decoding, except that member may be absent.
+ * Declared in extensions in the same file as the structs, so the memberwise
+ * initializers and the synthesized `CodingKeys` and `encode(to:)` stay.
+ */
+const renderManifestWireDecoders = (): string => {
+  const swiftLiteral = (value: unknown) =>
+    value === false ? "false" : Array.isArray(value) ? "[]" : "[:]";
+  const decoders = Object.entries(manifestWire).flatMap(
+    ([name, definition]) => {
+      if (definition.kind !== "struct") return [];
+      const members: readonly (readonly [string, string])[] = Object.entries(
+        definition.fields,
+      );
+      if (!members.some(([, type]) => wireDefault(type) !== undefined))
+        return [];
+      const reads = members.map(([key, type]) => {
+        const fallback = wireDefault(type);
+        const read =
+          isOptionalWire(type) || fallback !== undefined
+            ? "ifPresent"
+            : "value";
+        return `        self.${key} = try container.${read}(.${key})${fallback === undefined ? "" : ` ?? ${swiftLiteral(fallback)}`}`;
+      });
+      return [
+        [
+          `extension ${name} {`,
+          "    public init(from decoder: any Decoder) throws {",
+          "        let container = try decoder.container(keyedBy: CodingKeys.self)",
+          ...reads,
+          "    }",
+          "}",
+        ].join("\n"),
+      ];
+    },
+  );
+  return [
+    "// The bundled JSON leaves out a struct member at its `wireDefault`",
+    "// (packages/schemas/src/manifest-wire.ts); these decoders restore it.",
+    "extension KeyedDecodingContainer {",
+    "    fileprivate func value<T: Decodable>(_ key: Key) throws -> T { try decode(T.self, forKey: key) }",
+    "    fileprivate func ifPresent<T: Decodable>(_ key: Key) throws -> T? { try decodeIfPresent(T.self, forKey: key) }",
+    "}",
+    ...decoders,
+  ].join("\n\n");
+};
 
 /**
  * One entity's native kernel capabilities as `EntityKernel.swift` decodes
@@ -1138,6 +1195,7 @@ export const renderEntityManifest = (
       "EntityDescriptor",
       manifestWire.EntityDescriptor.fields,
       descriptor,
+      true,
     ),
     ...(Object.hasOwn(kernel, descriptor.key)
       ? { kernel: kernel[descriptor.key] }
@@ -1455,7 +1513,7 @@ export const renderSwiftEntityCatalog = (
     {
       relativePath:
         "apps/apple/CubbyKit/Sources/CubbyKit/Generated/EntityDescriptors.swift",
-      source: renderManifestWire(),
+      source: `${renderManifestWire()}\n${renderManifestWireDecoders()}\n`,
     },
     {
       relativePath:
