@@ -1,5 +1,10 @@
 import type { RowData } from "@tanstack/react-table";
-import { type RefObject, useEffect, useEffectEvent, useState } from "react";
+import {
+  type RefObject,
+  useLayoutEffect,
+  useEffectEvent,
+  useState,
+} from "react";
 
 import { isLockedColumn, MIN_COLUMN_WIDTH } from "./column-layout";
 import type { CubbyTable } from "./table-features";
@@ -164,7 +169,7 @@ export function useRenderedColumnWidths<TData extends RowData>(
   const completeLocalData = Boolean(table.options.meta?.completeLocalData);
   const currentColumn = useEffectEvent((id: string) => table.getColumn(id));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pane = container.current;
     if (!enabled || !pane) return;
     const host = document.createElement("div");
@@ -339,15 +344,19 @@ export function useRenderedColumnWidths<TData extends RowData>(
       attributes: true,
       attributeFilter: [SCROLLING],
     });
-    schedule();
-    void document.fonts?.ready.then(() => {
-      if (!stopped) {
-        measured = new WeakMap();
-        measuredRows.clear();
-        typography.clear();
-        schedule();
-      }
-    });
+    // Fit the first painted rows in the same commit as the pane geometry.
+    // Later mutations still batch on a frame and stay off the scroll path.
+    if (!pane.hasAttribute(SCROLLING)) measure();
+    else schedule();
+    if (document.fonts?.status === "loading")
+      void document.fonts.ready.then(() => {
+        if (!stopped) {
+          measured = new WeakMap();
+          measuredRows.clear();
+          typography.clear();
+          schedule();
+        }
+      });
     return () => {
       host.remove();
       stopped = true;
