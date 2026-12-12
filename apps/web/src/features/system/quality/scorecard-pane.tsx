@@ -88,7 +88,19 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
       size: 90,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
-      cell: ({ row }) => <Count value={row.original.totalRecords} />,
+      cell: ({ row }) => (
+        <div>
+          <Count value={row.original.totalRecords} />
+          <div className="text-xs text-muted-foreground">
+            {formatCount(row.original.completeRecords)} complete
+          </div>
+          {row.original.unavailableRecords > 0 && (
+            <div className="text-xs text-warning-ink">
+              {formatCount(row.original.unavailableRecords)} unavailable
+            </div>
+          )}
+        </div>
+      ),
     }),
   );
   add(
@@ -121,7 +133,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
   add(
     scoreHelper.accessor((row) => row.completenessPct ?? -1, {
       id: "completenessPct",
-      header: "Complete",
+      header: "Checks passed",
       size: 95,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
@@ -266,11 +278,12 @@ function BurnDownStrip({
     [scorecard],
   );
 
-  const delta = first && last ? last.totalOpen - first.totalOpen : null;
+  const previous = ordered.at(-2);
+  const delta = first && previous ? previous.totalOpen - first.totalOpen : null;
   const day = (date: string) => formatCalendarDay(date, "dateShort");
   const rangeLabel =
-    first && last
-      ? `${day(first.cohortDate)} → ${day(last.cohortDate)} (${ordered.length}d)`
+    first && previous
+      ? `Legacy rules · ${day(first.cohortDate)} → ${day(previous.cohortDate)}`
       : undefined;
 
   return (
@@ -284,13 +297,16 @@ function BurnDownStrip({
           value: formatCount(last?.totalOpen ?? totals.open),
           tone: (last?.totalOpen ?? totals.open) > 0 ? "warning" : "positive",
           spark:
-            ordered.length > 1 ? (
-              <SparkBars values={ordered.map((cohort) => cohort.totalOpen)} />
+            ordered.length > 2 ? (
+              <SparkBars
+                values={ordered.slice(0, -1).map((cohort) => cohort.totalOpen)}
+              />
             ) : undefined,
           context:
-            first && last && delta !== null ? (
+            first && previous && delta !== null ? (
               <span className={MONO}>
-                {formatCount(first.totalOpen)} → {formatCount(last.totalOpen)}{" "}
+                Legacy · {formatCount(first.totalOpen)} →{" "}
+                {formatCount(previous.totalOpen)}{" "}
                 <StatusText
                   tone={
                     delta > 0 ? "warning" : delta < 0 ? "positive" : "muted"
@@ -310,8 +326,8 @@ function BurnDownStrip({
           value: formatCount(last?.totalSatisfied ?? totals.satisfied),
           tone: "positive",
           context:
-            first && last
-              ? `${formatCount(first.totalSatisfied)} → ${formatCount(last.totalSatisfied)}`
+            first && previous
+              ? `Legacy · ${formatCount(first.totalSatisfied)} → ${formatCount(previous.totalSatisfied)}`
               : undefined,
         },
         {

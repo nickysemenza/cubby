@@ -280,6 +280,22 @@ struct NativeHTTPTransport: Sendable {
                 throw NativeRequestError.invalidIdempotencyKey
             }
         }
+        return try await sendRequest(request, operationName: operationName)
+    }
+
+    func capture(body: Data?) async throws -> Data {
+        let path = body == nil ? "api/capture/grants" : "api/capture/retailer"
+        var request = URLRequest(url: baseURL.appending(path: path))
+        request.httpMethod = body == nil ? "GET" : "POST"
+        request.httpBody = body
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try await sendRequest(request, operationName: "retailerCapture").0
+    }
+
+    private func sendRequest(_ input: URLRequest, operationName: String) async throws -> (Data, Int) {
+        var request = input
+        let url = request.url ?? baseURL
         let authentication = await credentials.requestState()
         var fields = HTTPFields()
         NativeRequestHeaders.apply(authentication, identity: identity, to: &fields)
@@ -449,5 +465,26 @@ private final class NativeResponseDelegate: NSObject, URLSessionDataDelegate, Se
                 state.continuation = nil
             }
         }
+    }
+}
+
+extension CubbyClient {
+    public struct CaptureAccount: Decodable, Identifiable, Sendable {
+        public let vendorAccountId: String
+        public let accountLabel: String
+        public let retailer: String
+        public var id: String { vendorAccountId }
+    }
+
+    public func orderCaptureAccounts() async throws -> [CaptureAccount] {
+        struct Accounts: Decodable { let eligibleAccounts: [CaptureAccount] }
+        let data = try await nativeTransport.capture(body: nil)
+        return try JSONDecoder().decode(Accounts.self, from: data).eligibleAccounts
+    }
+
+    public func submitSharedOrder(_ body: Data) async throws -> String {
+        struct Receipt: Decodable { let status: String }
+        let data = try await nativeTransport.capture(body: body)
+        return try JSONDecoder().decode(Receipt.self, from: data).status
     }
 }

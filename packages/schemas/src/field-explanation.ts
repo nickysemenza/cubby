@@ -87,6 +87,7 @@ export const qualityBreakdown = z.object({
       exception: z
         .object({
           reason: dataExceptionReason,
+          recordedAt: z.iso.datetime().optional(),
           note: z.string(),
           state: z.enum(["active", "stale"]),
         })

@@ -11,7 +11,7 @@ usage() {
   echo "env: RELEASE_VERSION RELEASE_BUILD_NUMBER TESTFLIGHT_OUTPUT_DIR PROFILES_JSON" >&2
   echo "     ASC_API_KEY_PATH APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID" >&2
   echo "     GITHUB_TOKEN plus the run's GITHUB_* variables (the pre-upload guard)" >&2
-  echo "  (iOS also needs IOS_LIVE_ACTIVITY_PROFILES_JSON)" >&2
+  echo "  (iOS also needs IOS_LIVE_ACTIVITY_PROFILES_JSON and IOS_ORDER_SHARE_PROFILES_JSON)" >&2
   echo "  (macOS also needs MAC_INSTALLER_SIGNING_CERTIFICATE)" >&2
 }
 
@@ -53,6 +53,7 @@ if [[ -z "$team_id" || -z "$bundle_id" ]]; then
   exit 1
 fi
 readonly notification_bundle_id="$bundle_id.NotificationService"
+readonly share_bundle_id="$bundle_id.OrderShare"
 readonly live_activity_bundle_id="$bundle_id.LiveActivity"
 readonly project="apps/apple/Cubby.xcodeproj"
 readonly derived_data="$TESTFLIGHT_OUTPUT_DIR/DerivedData"
@@ -127,6 +128,7 @@ write_export_options() {
   /usr/libexec/PlistBuddy -c 'Add :provisioningProfiles dict' "$path"
   /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:$bundle_id string $profile_uuid" "$path"
   if [[ -n "$live_activity_profile_uuid" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:$share_bundle_id string $share_profile_uuid" "$path"
     /usr/libexec/PlistBuddy \
       -c "Add :provisioningProfiles:$live_activity_bundle_id string $live_activity_profile_uuid" "$path"
   fi
@@ -202,7 +204,7 @@ verify_archive() {
       echo "error: $extension_info is missing CFBundleDisplayName" >&2
       exit 1
     }
-    if [[ "$(basename "$extension")" == "CubbyLiveActivity.appex" ]]; then
+    if [[ "$(basename "$extension")" == "CubbyLiveActivity.appex" || "$(basename "$extension")" == "CubbyOrderShare.appex" ]]; then
       local expected_keychain_group="$team_id.com.nickysemenza.cubby.shared"
       local app_keychain_group ext_keychain_group
       app_keychain_group="$(plutil -extract CubbySharedKeychainGroup raw -o - "$info" 2>/dev/null || true)"
@@ -252,11 +254,14 @@ export_options="$TESTFLIGHT_OUTPUT_DIR/ExportOptions-$platform.plist"
 case "$platform" in
   ios)
     require IOS_LIVE_ACTIVITY_PROFILES_JSON
+    require IOS_ORDER_SHARE_PROFILES_JSON
+    share_profile_uuid="$(resolve_profile "$IOS_ORDER_SHARE_PROFILES_JSON" "AppStore $share_bundle_id iOS" IOS_APP_STORE mobileprovision "$share_bundle_id")"
     profile_uuid="$(resolve_profile "$PROFILES_JSON" "AppStore $bundle_id iOS" IOS_APP_STORE mobileprovision)"
     live_activity_profile_uuid="$(resolve_live_activity_profile)"
     notification_profile_uuid="$(resolve_profile "$NOTIFICATION_PROFILES_JSON" "AppStore Cubby Notification Service iOS" IOS_APP_STORE mobileprovision "$notification_bundle_id")"
     archive_platform Cubby-iOS 'generic/platform=iOS' "$ios_archive" "$profile_uuid" \
       CUBBY_NOTIFICATION_PROVISIONING_PROFILE_SPECIFIER="$notification_profile_uuid" \
+      CUBBY_SHARE_PROVISIONING_PROFILE_SPECIFIER="$share_profile_uuid" \
       CUBBY_LIVE_ACTIVITY_PROVISIONING_PROFILE_SPECIFIER="$live_activity_profile_uuid"
     verify_archive \
       "$ios_archive" \

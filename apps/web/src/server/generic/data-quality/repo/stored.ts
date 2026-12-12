@@ -64,6 +64,7 @@ async function loadExceptions(
       check: dataExceptionRecord.check,
       reason: dataExceptionRecord.reason,
       note: dataExceptionRecord.note,
+      recordedAt: sql<string>`to_char(${dataExceptionRecord.updatedAt},'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
       waitCurrent: currentQualityException(),
     })
     .from(dataExceptionRecord)

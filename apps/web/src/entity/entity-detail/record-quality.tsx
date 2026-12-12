@@ -277,8 +277,7 @@ function AssessedRecordQuality({
     );
   };
   const checks = allChecks.filter(placed);
-  // An unscored check only caps a record just short of 100, so it stays
-  // beside its evidence rather than asking the member for anything here.
+  // Diagnostics stay beside their evidence. Defects always require attention.
   const unresolved = allChecks.filter((check) => check.state === "gap");
   const attention = unresolved.filter(
     (check) => check.weight > 0 || check.kind === "defect",

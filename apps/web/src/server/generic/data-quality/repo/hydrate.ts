@@ -28,7 +28,6 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   exceptionReasonsFor,
-  isResearchWaitReason,
   isWaitingQualityReason,
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import {
@@ -56,6 +55,7 @@ const exceptionOf = (
         exception: {
           reason: found.reason,
           note: found.note,
+          recordedAt: found.recordedAt,
           state: found.state,
         },
       }
@@ -130,7 +130,7 @@ export const buildQualityBreakdown = (
       weightLabel: dataCheckAssessed[check] ? "Check" : "Diagnostic",
       description: dataCheckMessage[check],
       exceptionReasons: exceptionReasonsFor(check)
-        .filter((reason) => !isResearchWaitReason(reason))
+        .filter((reason) => !isWaitingQualityReason(reason))
         .map((reason) => ({
           reason,
           label: dataExceptionReasonLabel[reason],

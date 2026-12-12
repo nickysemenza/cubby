@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { qualityCounts, dataQualityStatus } from "./data-quality-shape";
 import { plainDate } from "./base-entity";
 import { externalIdKind, externalIdSource } from "./external-id";
 import {
@@ -45,6 +46,8 @@ const retailerShortlistPurchase = z.object({
   orderNumber: z.string().nullable(),
   description: z.string().nullable(),
   lastAttemptAt: z.iso.datetime().nullable(),
+  source: z.string().nullable(),
+  quality: z.object({ ...qualityCounts, status: dataQualityStatus }).nullable(),
   blocker: z.enum([
     "account_unresolved",
     "review_extraction",

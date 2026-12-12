@@ -83,6 +83,7 @@ export type DataQualityGap = z.infer<typeof dataQualityGap>;
 export const dataQualityException = z.object({
   check: z.string(),
   reason: dataExceptionReason,
+  recordedAt: z.iso.datetime().optional(),
   note: z.string().trim().min(1),
   targetType: z.string(),
   targetId: z.string(),

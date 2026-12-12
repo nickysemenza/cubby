@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { work } from "~/integrations/tanstack-query/generated/domains/work.gen";
 import { formatInstant, formatPlainDate } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
@@ -145,9 +146,28 @@ export function RetailerSessions({ lane }: { lane: keyof typeof labels }) {
                   <span className="ml-auto font-mono tabular-nums">
                     {formatCurrency(item.amount)}
                   </span>
+                  {item.quality && (
+                    <WhyValue
+                      entity="purchase"
+                      id={item.purchaseId}
+                      field="dataQuality"
+                      label="Purchase checks"
+                      surface="list"
+                      trigger={
+                        item.quality.score == null
+                          ? item.quality.exempt
+                            ? "All exempt"
+                            : "Not assessed"
+                          : `${item.quality.score}/100 · ${item.quality.passed} of ${item.quality.passed + item.quality.missing}`
+                      }
+                    />
+                  )}
+                  {item.evidence !== active.purchases[0]?.evidence && (
+                    <span className="basis-full text-xs">{item.evidence}</span>
+                  )}
                   {item.lastAttemptAt && (
                     <span className="basis-full text-xs text-muted-foreground">
-                      Last intake{" "}
+                      {item.source?.replaceAll("_", " ") ?? "Last intake"} ·{" "}
                       {formatInstant(item.lastAttemptAt, "timestampExact")}
                     </span>
                   )}

@@ -70,6 +70,7 @@ struct RootView: View {
             Group {
                 #if os(iOS)
                     RootTabsView()
+                        .modifier(SharedOrderReview())
                 #else
                     RootSplitView()
                 #endif

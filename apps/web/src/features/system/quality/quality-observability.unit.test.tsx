@@ -32,7 +32,9 @@ const DATA: NonNullable<QualityOverview["data"]> = {
       open: 40,
       excepted: 5,
       unassessed: 15,
-      completenessPct: 88.2,
+      completeRecords: 80,
+      unavailableRecords: 0,
+      completenessPct: 88,
       blockers: {
         researchGaps: 12,
         needsYou: 7,
@@ -48,6 +50,8 @@ const DATA: NonNullable<QualityOverview["data"]> = {
       open: 0,
       excepted: 0,
       unassessed: 0,
+      completeRecords: 30,
+      unavailableRecords: 0,
       completenessPct: 100,
       blockers: {
         researchGaps: 0,
@@ -186,7 +190,7 @@ describe("/system/quality console", () => {
     const product = within(scorecardTable)
       .getByText("Product")
       .closest("tr") as HTMLElement;
-    expect(within(product).getByText("88.2%")).toBeVisible();
+    expect(within(product).getByText("88%")).toBeVisible();
     expect(screen.getByText("Open checks")).toBeVisible();
     expect(screen.getByText("Fix once, show impact")).toBeVisible();
     expect(screen.getByText("Unblocks 14 recipe lines")).toBeVisible();

@@ -198,7 +198,9 @@ export const qualityOverviewData = z.object({
       open: count,
       excepted: count,
       unassessed: count,
-      completenessPct: z.number().nullable(),
+      completeRecords: count,
+      unavailableRecords: count,
+      completenessPct: z.int().nullable(),
       blockers: z.object({
         researchGaps: count,
         needsYou: count,

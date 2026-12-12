@@ -37,12 +37,17 @@ export function qualityCompleteness(terms: readonly QualityTerm[]) {
     if (term.state === "gap") missing++;
     if (term.state === "excepted") exempt++;
   }
+  return { passed, missing, exempt, score: completenessScore(passed, missing) };
+}
+
+export function completenessScore(
+  passed: number,
+  missing: number,
+): number | null {
   const counted = passed + missing;
-  const score =
-    counted === 0
-      ? null
-      : missing === 0
-        ? 100
-        : Math.min(99, Math.round((100 * passed) / counted));
-  return { passed, missing, exempt, score };
+  return counted === 0
+    ? null
+    : missing === 0
+      ? 100
+      : Math.min(99, Math.round((100 * passed) / counted));
 }

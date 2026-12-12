@@ -103,7 +103,7 @@ export async function readRecovery(db: Database) {
     ...gaps,
     ...shortlist.retailers.map((r) => ({
       kind: "retailer_shortlist" as const,
-      vendorName: r.vendorName,
+      vendorName: `${r.vendorName} · ${r.account?.memberName ?? "Account unconfirmed"}`,
       vendorShortcode: r.vendorId,
       orderCount: r.openPurchaseCount,
       totalCents: Math.round(100 * r.openTotalAmount),

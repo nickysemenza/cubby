@@ -1,5 +1,6 @@
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import {
+  purchaseId,
   purchaseShortcode,
   vendorAccountShortcode,
   vendorShortcode,
@@ -9,6 +10,7 @@ import {
   type RetailerShortlistInput,
   type RetailerShortlistOut,
 } from "@cubby/schemas/retailer-capture";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import { sql } from "drizzle-orm";
 
@@ -22,6 +24,7 @@ import {
   purchaseItemizationExpectationSql,
   purchaseListsItemsSql,
 } from "~/server/domains/purchase/repo/purchase-evidence-policy";
+import { loadPageDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 
 type ShortlistPurchaseRow = {
   vendorUuid: string;
@@ -30,6 +33,8 @@ type ShortlistPurchaseRow = {
   website: string | null;
   ordersListUrl: string | null;
   orderEvidence: "online_account" | "receipt_only" | "not_expected" | null;
+  purchaseUuid: string;
+  source: string | null;
   purchaseShortcode: string;
   purchaseDate: string | null;
   amountMinor: string;
@@ -56,7 +61,10 @@ function retailerBlocker(
     | "ordersListUrl"
   >,
 ): Pick<SessionPurchase, "blocker" | "evidence"> {
-  if (row.extractionStatus === "needs_review")
+  if (
+    row.extractionStatus === "needs_review" ||
+    row.extractionStatus === "unreadable"
+  )
     return {
       blocker: "review_extraction",
       evidence:
@@ -118,6 +126,10 @@ export async function readRetailerShortlist(
     expenseEconomicRoleSchema.enum.vendor,
   );
 
+  const completedIntake = sql`intake.status = ${runStatus.enum.completed}
+      AND intake.purpose IN (${runPurpose.enum.mail_import},${runPurpose.enum.file_import},${runPurpose.enum.shop_sync},${runPurpose.enum.account_sync})
+      AND intake."vendorAccountId" = va.id AND intake."vendorId" = va."vendorId"
+      AND intake."ledgerPartyId" = va."ledgerPartyId"`;
   const result = await q.execute<ShortlistPurchaseRow>(sql`
     WITH candidate_purchases AS (
       SELECT
@@ -134,7 +146,8 @@ export async function readRetailerShortlist(
         p."displayLabel" AS description,
         CASE WHEN proof.confirmed AND NOT proof.conflicting AND party.id IS NOT NULL THEN va.shortcode END AS "accountCode",
         CASE WHEN proof.confirmed AND NOT proof.conflicting AND party.id IS NOT NULL THEN party.name END AS "memberName",
-        to_char(greatest(proof.at, intake."startedAt"), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "lastAttemptAt",
+        CASE WHEN proof.at IS NOT NULL THEN ${"Order observation"} WHEN ${completedIntake} THEN intake.purpose END AS source,
+        to_char(coalesce(proof.at, CASE WHEN ${completedIntake} THEN intake."startedAt" END), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "lastAttemptAt",
         proof.status AS "extractionStatus",
         ${purchaseHasPrimaryDocumentSql("p")} AS "hasDocument",
         coalesce(
@@ -155,11 +168,11 @@ export async function readRetailerShortlist(
         SELECT max(o."createdAt") AS at,
           (array_agg(o.extraction->>'status' ORDER BY o."createdAt" DESC,o.id DESC))[1] AS status,
           coalesce(bool_or(o."ledgerPartyId" = va."ledgerPartyId" AND
-            (capture."vendorAccountId" = va.id OR assignment.account = va.id::text)), false)
+            ((capture."vendorAccountId" = va.id AND capture."vendorId"=va."vendorId" AND capture."ledgerPartyId"=va."ledgerPartyId") OR assignment.account = va.id::text)), false)
             OR coalesce(intake."vendorAccountId" = va.id AND intake."ledgerPartyId" = va."ledgerPartyId" AND intake."vendorId" = va."vendorId", false) AS confirmed,
           coalesce(bool_or((o."ledgerPartyId" IS NOT NULL AND o."ledgerPartyId" <> va."ledgerPartyId")
             OR capture."vendorAccountId" <> va.id OR capture."ledgerPartyId" <> va."ledgerPartyId" OR assignment.account <> va.id::text), false)
-            OR coalesce(intake."vendorAccountId" <> va.id, false) AS conflicting
+            OR coalesce(intake."vendorAccountId" <> va.id OR intake."ledgerPartyId" <> va."ledgerPartyId" OR intake."vendorId" <> va."vendorId", false) AS conflicting
         FROM "SourceOrderObservation" o
         LEFT JOIN "Run" capture ON capture.id=o."runId" AND ${notDeleted("capture")}
         LEFT JOIN LATERAL (
@@ -175,7 +188,7 @@ export async function readRetailerShortlist(
         ${vendorFilter}
         ${evidenceFilter}
         AND NOT ${purchaseListsItemsSql("p")}
-        AND (NOT ${purchaseHasPrimaryDocumentSql("p")} OR proof.status = ${"needs_review"})
+        AND (NOT ${purchaseHasPrimaryDocumentSql("p")} OR proof.status IN (${"needs_review"}, ${"unreadable"}))
         AND ${purchaseItemizationExpectationSql("p")} = ${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}
     )
     SELECT
@@ -185,7 +198,7 @@ export async function readRetailerShortlist(
       website,
       "ordersListUrl",
       "orderEvidence",
-      "purchaseShortcode",
+      "purchaseUuid", source, "purchaseShortcode",
       "purchaseDate",
       "amountMinor"::text AS "amountMinor",
       "orderNumber",
@@ -297,6 +310,21 @@ export async function readRetailerShortlist(
 
   const offset = input.offset ?? 0;
   const page = ranked.slice(offset, offset + input.limit);
+  const published = await loadPageDataQualities(
+    db,
+    "purchase",
+    page.flatMap((group) =>
+      group.purchases
+        .slice(0, input.ordersPerRetailer)
+        .map((row) => purchaseId.parse(row.purchaseUuid)),
+    ),
+  );
+  function counts(id: string) {
+    const row = published.get(purchaseId.parse(id));
+    if (!row) return null;
+    const { score, passed, missing, exempt, status } = row;
+    return { score, passed, missing, exempt, status };
+  }
   return {
     totalRetailers: new Set(ranked.map((group) => group.vendorUuid)).size,
     totalSessions: sessions.size,
@@ -321,7 +349,9 @@ export async function readRetailerShortlist(
           amount: minorToDollars(Number(row.amountMinor)),
           orderNumber: row.orderNumber,
           description: row.description,
+          source: row.source,
           lastAttemptAt: row.lastAttemptAt,
+          quality: counts(row.purchaseUuid),
           ...retailerBlocker(row),
         })),
     })),
