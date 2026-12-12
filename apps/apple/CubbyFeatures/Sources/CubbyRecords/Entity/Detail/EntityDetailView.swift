@@ -202,8 +202,19 @@ package struct EntityDetailView: View {
         if developerOverlays, let row = model?.row {
             ToolbarItem { copyDiagnosticsButton(row: row, fetchedAt: model?.fetchedAt) }
         }
-        if model?.row != nil, !lensBelowToolbar {
-            ToolbarItem(placement: .principal) { lensPicker.fixedSize() }
+        if model?.row != nil {
+            ToolbarItem(placement: .principal) {
+                if lensBelowToolbar {
+                    Text(descriptor.singular)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .accessibilityAddTraits(.isHeader)
+                } else {
+                    lensPicker.fixedSize()
+                }
+            }
         }
         if let row = model?.row {
             if key.nativeActions.contains(.update) {
