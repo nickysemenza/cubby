@@ -15,7 +15,7 @@ import { CONTENT_GENERATED_FILES } from "./gen-content.ts";
 /** Files inside shared generated directories owned by separate Nx stages. */
 const SEPARATE_STAGE_GENERATED_FILES = new Set([
   "apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",
-  "apps/apple/CubbyKit/Sources/CubbyKit/Generated/OperationCatalog.swift",
+  "apps/apple/CubbyKit/Sources/CubbyKit/Generated/operation-catalog.json",
   "apps/apple/CubbyKit/Sources/CubbyKit/Generated/WorkflowCommands.swift",
   ...CONTENT_GENERATED_FILES,
 ]);

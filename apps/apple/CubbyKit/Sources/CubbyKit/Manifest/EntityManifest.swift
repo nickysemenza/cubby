@@ -113,21 +113,14 @@ public enum EntityCatalog {
     /// Decoded from the bundled manifest on first use; a manifest that does not decode is a build
     /// defect (`EntityManifestTests` fails CI).
     private static let manifest: (all: [EntityDescriptor], kernels: [EntityKey: EntityKernelCapabilities]) = {
-        guard let url = Bundle.module.url(forResource: "entity-manifest", withExtension: "json") else {
-            fatalError("entity-manifest.json is missing from the CubbyKit bundle; run `pnpm generate`.")
-        }
-        do {
-            let entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: url))
-            return (
-                entries.map(\.descriptor),
-                Dictionary(
-                    uniqueKeysWithValues: entries.compactMap { entry in
-                        entry.kernel.map { (entry.descriptor.key, $0) }
-                    })
-            )
-        } catch {
-            fatalError("entity-manifest.json does not decode: \(error)")
-        }
+        let entries: [Entry] = bundledJSON("entity-manifest")
+        return (
+            entries.map(\.descriptor),
+            Dictionary(
+                uniqueKeysWithValues: entries.compactMap { entry in
+                    entry.kernel.map { (entry.descriptor.key, $0) }
+                })
+        )
     }()
 
     /// Every declared entity, in declaration order.
