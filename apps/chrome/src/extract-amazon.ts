@@ -171,7 +171,7 @@ export function extractAmazonOrder(
     }
     return node;
   };
-  const itemImage = (item: Element, asin: string | undefined) => {
+  const itemPhoto = (item: Element, asin: string | undefined) => {
     // Amazon can put the thumbnail in a sibling column outside the price
     // and title container. Only cross that boundary for the exact same ASIN.
     const grid = item.closest(".a-fixed-left-grid");
@@ -192,10 +192,43 @@ export function extractAmazonOrder(
             })
             ?.querySelector("img")
         : null;
-    const image = linkedPhoto ?? item.querySelector("img");
+    return linkedPhoto ?? null;
+  };
+  const itemImage = (image: HTMLImageElement | null) => {
     return [image?.currentSrc, image?.src, image?.getAttribute("data-src")]
       .map((value) => productImage(value ?? ""))
       .find(Boolean);
+  };
+  const itemQuantity = (item: Element, photo: HTMLImageElement | null) => {
+    // A quantity badge can live beside the thumbnail, outside the price row.
+    // Only use a sibling badge for a single title and an exact photo link.
+    const grid = photo?.closest(".a-fixed-left-grid");
+    const badges = [
+      ...(grid?.querySelectorAll(
+        ".product-image__qty, .item-view-qty, .od-item-view-qty, [data-component='itemQuantity']",
+      ) ?? []),
+    ].filter(
+      (el) => !el.parentElement?.closest('[data-component="itemQuantity"]'),
+    );
+    const badge =
+      grid?.querySelectorAll('[data-component="itemTitle"]').length === 1 &&
+      badges.length === 1
+        ? clean(badges[0]?.textContent)
+        : "";
+    const quantityText = clean(
+      item.querySelector(
+        '[data-component="itemQuantity"], .product-image__qty, .item-view-qty',
+      )?.textContent,
+    );
+    const itemText = clean(item.textContent);
+    return (
+      Number(
+        /(\d+)/u.exec(quantityText)?.[1] ??
+          (/^[1-9]\d*$/u.test(badge) ? badge : undefined) ??
+          /Qty:\s*(\d+)/iu.exec(itemText)?.[1] ??
+          1,
+      ) || 1
+    );
   };
   const titled = Array.from(
     root.querySelectorAll('[data-component="itemTitle"]'),
@@ -219,18 +252,8 @@ export function extractAmazonOrder(
     const asin = /\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:[/?]|$)/u.exec(
       link?.getAttribute("href") ?? "",
     )?.[1];
-    const quantityText = clean(
-      item.querySelector(
-        '[data-component="itemQuantity"], .product-image__qty, .item-view-qty',
-      )?.textContent,
-    );
-    const itemText = clean(item.textContent);
-    const quantity =
-      Number(
-        /(\d+)/u.exec(quantityText)?.[1] ??
-          /Qty:\s*(\d+)/iu.exec(itemText)?.[1] ??
-          1,
-      ) || 1;
+    const photo = itemPhoto(item, asin);
+    const quantity = itemQuantity(item, photo);
     const priceText = clean(
       item.querySelector(
         '[data-component="unitPrice"] .a-offscreen, .a-price .a-offscreen, .a-color-price, [data-component="unitPrice"]',
@@ -239,7 +262,7 @@ export function extractAmazonOrder(
     if (foreign(priceText))
       return { ok: false, reason: "unsupported_currency" };
     const unit = money(priceText);
-    const imageUrl = itemImage(item, asin);
+    const imageUrl = itemImage(photo ?? item.querySelector("img"));
     const seller = clean(
       item.querySelector(
         '[data-component="orderedMerchant"] a, [data-component="orderedMerchant"] span:last-child',

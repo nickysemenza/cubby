@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Cubby Capture",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Checks order lists and opens approved receipts, products, tracking, returns and gift card activity to fill gaps in Cubby.",
   "minimum_chrome_version": "120",
   "permissions": ["storage", "scripting"],

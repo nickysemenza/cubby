@@ -1,6 +1,6 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.6.1 is a private Manifest V3 extension. Build it locally for
+Cubby Capture 0.6.2 is a private Manifest V3 extension. Build it locally for
 the Chrome profile you use for shopping. The automated tests use a disposable
 profile.
 
@@ -101,7 +101,7 @@ pnpm --dir apps/chrome test
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
-`apps/chrome/out/cubby-capture-0.6.1.zip` for local use. The build uses
+`apps/chrome/out/cubby-capture-0.6.2.zip` for local use. The build uses
 Node 24+ and the repository Rust/WASM toolchain. The module runs locally.
 
 Playwright uses synthetic retailer pages and a local Cubby mock. The mock

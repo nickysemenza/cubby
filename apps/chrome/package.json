@@ -1,6 +1,6 @@
 {
   "name": "@cubby/chrome",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "private": true,
   "description": "Private Chrome-only MV3 order capture for Cubby. Never published.",
   "type": "module",
