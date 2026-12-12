@@ -1,6 +1,5 @@
 /**
- * Builds the unpacked extension into `dist/` with no bundler and no installed
- * dependency (Node 24+ only).
+ * Build the unpacked extension with Node 24+ and the shared receipt WASM.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -70,10 +69,9 @@ const receiptFiles = ["cubby_receipt_bg.js", "cubby_receipt_bg.wasm"];
 const receiptBuilt = () =>
   receiptFiles.every((name) => existsSync(join(receipt, name)));
 // Restores or builds it; a no-op inside an Nx task, whose graph owns `wasm`.
-if (!receiptBuilt())
-  execFileSync(process.execPath, [join(repo, "scripts/ensure.ts"), "wasm"], {
-    stdio: "inherit",
-  });
+execFileSync(process.execPath, [join(repo, "scripts/ensure.ts"), "wasm"], {
+  stdio: "inherit",
+});
 if (!receiptBuilt())
   throw new Error(
     `Receipt engine not built: run \`pnpm wasm\` to create ${receipt}`,

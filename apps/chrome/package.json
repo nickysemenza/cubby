@@ -8,6 +8,7 @@
     "build": "node scripts/build.ts",
     "package": "node scripts/package.ts",
     "test": "node scripts/build.ts && playwright test",
+    "test:ci": "playwright install --no-shell chromium && pnpm test",
     "typecheck": "node ../../scripts/tsc.ts --noEmit -p tsconfig.json"
   },
   "devDependencies": {

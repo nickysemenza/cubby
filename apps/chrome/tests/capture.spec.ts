@@ -1092,8 +1092,14 @@ test("late Fresh cards retain thumbnails locally and send only balanced receipts
     await expect.poll(() => harness.mock.requests.length).toBe(1);
     await expect(options.locator("#orders")).toContainText("Test fruit");
     await expect(options.locator("#result")).toContainText("1 of 1");
+    const manifest = JSON.parse(
+      await readFile(join(root, "manifest.json"), "utf8"),
+    ) as { version: string };
+    await expect(options.locator("#build")).toContainText(
+      "v" + manifest.version + " · ",
+    );
     await expect(options.locator("#build")).toHaveText(
-      /v0\.4\.0 · [a-f0-9]{8,}/u,
+      / · [a-f0-9]{8,}( · dirty)?$/u,
     );
     expect(harness.mock.histories[0]?.orders[0]).toMatchObject({
       kind: "Fresh",

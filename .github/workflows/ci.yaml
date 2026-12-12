@@ -415,8 +415,7 @@ jobs:
           wasm: restore
           postinstall-generate: "false"
       # The headless shell used in web shards cannot load extensions.
-      - run: pnpm --dir apps/chrome exec playwright install --no-shell chromium
-      - run: pnpm --dir apps/chrome test
+      - run: pnpm --dir apps/chrome test:ci
 
   rust:
     name: Rust

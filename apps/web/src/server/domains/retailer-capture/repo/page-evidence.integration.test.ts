@@ -321,6 +321,18 @@ describe("recordPageEvidence", () => {
     const detail = await readCapturedOrder(s.db, s.party.id, PAID);
     expect(detail?.receipt?.lines[0]).toMatchObject({ imageUrl: IMAGE });
     expect(detail?.pageEvidence).toHaveLength(3);
+    // The candidate already holds gross, even when the balance due was zero.
+    const returned = {
+      kind: "return",
+      orderId: PAID,
+      reference: "return-1",
+      status: "refunded",
+      amount: 10,
+    } as const;
+    expect(await s.record(returned)).toMatchObject({ saved: 1 });
+    expect(
+      await s.record({ ...returned, reference: "return-2", amount: 10.01 }),
+    ).toMatchObject({ held: 1 });
   });
 
   it("holds an order filed under another account and stops with the grant", async () => {
