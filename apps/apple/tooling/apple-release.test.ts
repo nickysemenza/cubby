@@ -355,11 +355,14 @@ test("hashAppleGeneratedArtifacts hashes generated directories deterministically
   const root = mkdtempSync(path.join(tmpdir(), "cubby-apple-gen-hash-"));
   try {
     assert.throws(() => hashAppleGeneratedArtifacts(root), /No generated/u);
-    const dirA = path.join(root, APPLE_GENERATED_DIRS[0]);
+    for (const dir of APPLE_GENERATED_DIRS.slice(0, 3)) {
+      mkdirSync(path.join(root, dir), { recursive: true });
+      writeFileSync(path.join(root, dir, "a.swift"), "let a = 1\n");
+    }
+    assert.throws(() => hashAppleGeneratedArtifacts(root), /Models/u);
     const dirB = path.join(root, APPLE_GENERATED_DIRS[3], "Nested");
-    mkdirSync(dirA, { recursive: true });
     mkdirSync(dirB, { recursive: true });
-    writeFileSync(path.join(dirA, "a.swift"), "let a = 1\n");
+    assert.throws(() => hashAppleGeneratedArtifacts(root), /Models/u);
     writeFileSync(path.join(dirB, "b.swift"), "let b = 2\n");
     const first = hashAppleGeneratedArtifacts(root);
     assert.match(first, /^[0-9a-f]{64}$/u);

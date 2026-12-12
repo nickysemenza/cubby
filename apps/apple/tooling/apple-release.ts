@@ -57,10 +57,13 @@ export function hashAppleGeneratedArtifacts(cwd: string): string {
       else if (entry.isFile()) files.push(rel);
     }
   };
-  for (const dir of APPLE_GENERATED_DIRS) walk(dir);
+  for (const dir of APPLE_GENERATED_DIRS) {
+    const before = files.length;
+    walk(dir);
+    if (files.length === before)
+      throw new Error(`No generated Apple artifacts found in ${dir}`);
+  }
   files.sort();
-  if (files.length === 0)
-    throw new Error("No generated Apple artifacts found to hash.");
   const hash = createHash("sha256");
   for (const file of files) {
     hash.update(file);
