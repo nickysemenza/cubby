@@ -1,9 +1,8 @@
 # Cubby Capture (Chrome, private)
 
 A Manifest V3 extension that sends order facts from retailer order pages the
-member opens to their own Cubby. It is built and packaged locally, loaded into
-a separate Chrome profile, and never published to a store, a release or any
-other browser.
+member opens to their own Cubby. Build and package it locally for private use
+in your usual Chrome profile. Only the automated tests need an isolated profile.
 
 ## What it reads, and what it never reads
 
@@ -42,14 +41,17 @@ stops capture.
 ## Build, package, install
 
 ```sh
-pnpm --dir apps/chrome build     # dist/ (load unpacked) + build/ios/
+pnpm --dir apps/chrome build     # dist/ (load unpacked)
 pnpm --dir apps/chrome package   # out/cubby-capture-<version>.zip (local only)
 ```
 
-Create a dedicated Chrome profile, open `chrome://extensions`, enable
-Developer mode, choose **Load unpacked** and pick `apps/chrome/dist`. Then
-paste the connection code into the extension's options and allow the
-retailer.
+In the Chrome profile you use for shopping, open `chrome://extensions`,
+enable Developer mode, choose **Load unpacked** and pick `apps/chrome/dist`.
+Paste the connection code into the extension's options and approve the retailer.
+
+The connection code selects the Cubby account for captures. If you switch
+retailer accounts in the same profile, turn capture off before switching and
+connect the matching Cubby account before enabling capture again.
 
 The build needs only Node 24+ (it strips types with `node:module`); it has no
 bundler and no runtime dependencies.
@@ -71,36 +73,6 @@ Chrome cannot accept its own permission prompt under automation, so the opt-in
 tests load a copy whose manifest already holds the retailer host, which is the
 state Chrome leaves after the member accepts. The extension's own approval
 step is still required in those tests.
-
-## iOS Share intake
-
-The iOS Share extension posts the same contract with the member's native
-session:
-
-```http
-POST /api/capture/retailer
-Authorization: Bearer <native session token>
-Content-Type: application/json
-
-{
-  "version": 1,
-  "client": "ios_share",
-  "vendorAccountId": "VACCT-…",
-  "order": { "retailer": "amazon", "orderId": "…", "pageUrl": "…", "orderedAt": "YYYY-MM-DD", "currency": "USD", "grandTotal": 0, "lines": […], "charges": […], "extractorVersion": "amazon-ios-…" }
-}
-```
-
-`vendorAccountId` must be the member's own live account for that retailer.
-The app lists those accounts with `GET /api/capture/grants` under the same
-bearer (`eligibleAccounts`). Issuing and revoking keys stays with Cubby web.
-
-`build/ios/CubbyCaptureSharePreprocessing.js` is a Safari
-`NSExtensionJavaScriptPreprocessingFile` generated from the same extractor. It
-returns `{ cubbyRetailerIntake: { ok: true, order } | { ok: false, reason } }`.
-The file is checked in so Apple CI needs no `pnpm install`;
-`node apps/chrome/scripts/build.ts --check` fails when it drifts from
-`src/extract-amazon.ts`. When a share carries only a link, use explicit sharing
-instead: the server never fetches retailer pages.
 
 Responses: `200 { status: "ingested" | "replayed", externalKey, match }`, or
 `{ error, message }` with `401 unauthorized | grant_revoked`,

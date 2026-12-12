@@ -1,5 +1,6 @@
 import { MoonStarsIcon } from "@phosphor-icons/react/dist/csr/MoonStars";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 
 import { EntityIntegrityTab } from "~/entity/platform/entity-integrity-tab";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
@@ -48,17 +49,36 @@ export function QualityPage({
   onViewChange: (view: QualityView) => void;
 }) {
   const queryClient = useQueryClient();
-  const read = useQuery(observability.qualityOverview.queryOptions({}));
+  const read = useQuery(
+    observability.qualityOverview.queryOptions({ preferSnapshot: true }),
+  );
   const refresh = useMutation({
     mutationFn: () =>
       observability.qualityOverview.call({ forceRefresh: true }),
     onSuccess: (result) =>
       queryClient.setQueryData(
-        observability.qualityOverview.queryKey({}),
+        observability.qualityOverview.queryKey({ preferSnapshot: true }),
         result,
       ),
   });
   const overview = read.data;
+  const staleAt =
+    overview?.meta.stale && !overview.meta.quietHoursActive
+      ? overview.meta.computedAt
+      : null;
+  const attempted = useRef<string | null>(null);
+  const { mutate, isPending } = refresh;
+  useEffect(() => {
+    if (
+      !staleAt ||
+      attempted.current === staleAt ||
+      isPending ||
+      view === "integrity"
+    )
+      return;
+    attempted.current = staleAt;
+    mutate();
+  }, [staleAt, isPending, mutate, view]);
   const until = overview?.meta.quietHoursUntil
     ? ` until ${formatInstant(overview.meta.quietHoursUntil, "clock")} PT`
     : "";
@@ -97,6 +117,13 @@ export function QualityPage({
             refreshing={refresh.isPending}
             onRefresh={() => refresh.mutate()}
           />
+          {staleAt ? (
+            <output className="text-sm text-warning-ink">
+              {refresh.isPending
+                ? "Showing an older snapshot while checks refresh."
+                : "This snapshot may be out of date."}
+            </output>
+          ) : null}
           {refresh.isError ? (
             <ErrorDisplay title="a fresh snapshot" error={refresh.error} />
           ) : null}

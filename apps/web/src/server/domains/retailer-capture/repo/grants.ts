@@ -230,27 +230,25 @@ export async function lockCapture(
   db: Database,
   binding: CaptureBinding,
   orderKey: string,
-  grantId: string | null,
+  grantId: string,
 ) {
   const q = repositoryQueries(db);
   await q.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${"retailer:" + orderKey},0))`,
   );
-  if (grantId) {
-    const [live] = await q
-      .select({ id: retailerCaptureGrant.id })
-      .from(retailerCaptureGrant)
-      .where(
-        and(
-          eq(retailerCaptureGrant.id, grantId),
-          isNull(retailerCaptureGrant.revokedAt),
-          eq(retailerCaptureGrant.vendorAccountId, binding.vendorAccountId),
-          eq(retailerCaptureGrant.userId, binding.userId),
-        ),
-      )
-      .for("update");
-    if (!live) return "grant_revoked" as const;
-  }
+  const [live] = await q
+    .select({ id: retailerCaptureGrant.id })
+    .from(retailerCaptureGrant)
+    .where(
+      and(
+        eq(retailerCaptureGrant.id, grantId),
+        isNull(retailerCaptureGrant.revokedAt),
+        eq(retailerCaptureGrant.vendorAccountId, binding.vendorAccountId),
+        eq(retailerCaptureGrant.userId, binding.userId),
+      ),
+    )
+    .for("update");
+  if (!live) return "grant_revoked" as const;
   const [owner] = await q
     .select({ id: vendorAccount.id })
     .from(vendorAccount)

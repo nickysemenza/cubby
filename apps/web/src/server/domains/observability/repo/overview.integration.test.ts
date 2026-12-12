@@ -27,7 +27,7 @@ describe("observability overview", () => {
   it("weights checks equally and excludes old rule versions from lists and comparison", async () => {
     const rulesVersion = storedEntryFor("product").rulesVersion;
     const records = [];
-    for (const name of ["Single", "Multiple", "Obsolete"]) {
+    for (const name of ["Single", "Multiple", "Obsolete", "Another single"]) {
       const product = await insertFieldsFixture(ctx.db, "product", { name });
       records.push(product);
       await getDb(ctx.db)
@@ -50,11 +50,11 @@ describe("observability overview", () => {
     expect(
       overview.entityScorecard.find((row) => row.entityType === "product"),
     ).toMatchObject({
-      satisfied: 2,
+      satisfied: 3,
       open: 2,
-      completenessPct: 50,
+      completenessPct: 60,
       unavailableRecords: 1,
-      completeRecords: 1,
+      completeRecords: 2,
     });
     const obsolete = records[2]!;
     const page = await readQualityComparison(ctx.db, {

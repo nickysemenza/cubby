@@ -16,7 +16,7 @@ export const Route = createFileRoute("/_authenticated/system/quality")({
   validateSearch: searchSchema,
   loader: ({ context }) => {
     void context.queryClient.prefetchQuery(
-      observability.qualityOverview.queryOptions({}),
+      observability.qualityOverview.queryOptions({ preferSnapshot: true }),
     );
   },
   component: QualityRoute,

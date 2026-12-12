@@ -199,6 +199,31 @@ describe("/system/quality console", () => {
     expect(screen.getByRole("button", { name: /Refresh/ })).toBeEnabled();
   });
 
+  it("keeps the previous scorecard visible while refreshing once", async () => {
+    const pending = Promise.withResolvers<QualityOverview>();
+    let calls = 0;
+    const restore = overrideOperationDispatch(async () => ({
+      ok: true,
+      data:
+        ++calls === 1
+          ? { data: DATA, meta: { ...META, fromCache: true, stale: true } }
+          : await pending.promise,
+    }));
+    try {
+      renderView("scorecard");
+      expect(
+        await screen.findByText(/Showing an older snapshot/),
+      ).toBeVisible();
+      expect(screen.getByText("Entity scorecard")).toBeVisible();
+      expect(screen.getByRole("button", { name: /Refreshing/ })).toBeDisabled();
+      pending.resolve({ data: DATA, meta: META });
+      expect(await screen.findByText("Fresh read")).toBeVisible();
+      expect(calls).toBe(2);
+    } finally {
+      restore();
+    }
+  });
+
   it("keeps the open-only filter across comparison and return", async () => {
     answer = { meta: META, data: DATA };
     renderView("scorecard");

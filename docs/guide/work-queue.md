@@ -75,8 +75,7 @@ In Laptop, preview an Amazon order-history export or eBay transaction report.
 Review every unmatched row, duplicate and conflicting itemization. eBay seller
 payouts, fees and refunds supply settlement evidence only. An approved Amazon
 visit can also supply order details through the [private Chrome package](../../apps/chrome/README.md).
-Turn off Amazon or revoke its grant to stop capture. iOS Share saves one
-local draft for review in Cubby. A shared URL alone contains no line evidence.
+Turn off Amazon or revoke its grant to stop capture.
 
 After authorized intake, read `work.capture_convergence` and check Purchase
 itemization, Product identity and payment allocations independently. An accepted

@@ -4,8 +4,7 @@ import { plainDate } from "./base-entity";
 import { vendorAccountShortcode } from "./identifier-fields";
 
 /**
- * Member-side retailer order intake shared by the private Chrome capture
- * extension and the iOS Share extension. Clients send only allowlisted order
+ * The private Chrome extension sends only allowlisted order
  * facts read from an order page the member is viewing: never cookies,
  * credentials, page HTML, screenshots or unrelated browsing. The server binds
  * every submission to a member and a VendorAccount it already verified; a
@@ -205,15 +204,11 @@ const retailerIntakeOrder = z
 export type RetailerIntakeOrder = z.infer<typeof retailerIntakeOrder>;
 
 /**
- * One capture. Chrome authenticates with its capture grant, which already
- * names the account, so it never sends `vendorAccountId`. The iOS Share
- * extension authenticates with the member's native session and names the
- * member's own VendorAccount for this retailer.
+ * The required Chrome capture grant identifies both member and account.
  */
 export const retailerIntakeSubmission = z.strictObject({
   version: z.literal(RETAILER_INTAKE_VERSION),
-  client: z.enum(["chrome_extension", "ios_share"]),
-  vendorAccountId: vendorAccountShortcode.optional(),
+  client: z.literal("chrome_extension"),
   order: retailerIntakeOrder,
 });
 

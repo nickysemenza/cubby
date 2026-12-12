@@ -12,6 +12,7 @@ export async function readWithNightSnapshot<T>(
   schema: z.ZodType<T>,
   compute: () => Promise<T>,
   forceRefresh = false,
+  preferSnapshot = false,
 ) {
   const now = new Date();
   const until = quietHoursEnd(now);
@@ -20,12 +21,13 @@ export async function readWithNightSnapshot<T>(
   const snapshot = await port?.readObservabilitySnapshot(key);
   const version = 1;
   let cached: T | null = null;
+  const stale =
+    !!snapshot &&
+    (Boolean(snapshot.dirty) ||
+      !(now.getTime() - Date.parse(snapshot.computedAt) < 300_000));
   if (
     snapshot?.version === version &&
-    (nightMode ||
-      (!forceRefresh &&
-        !snapshot.dirty &&
-        now.getTime() - Date.parse(snapshot.computedAt) < 300_000))
+    (nightMode || (!forceRefresh && (preferSnapshot || !stale)))
   ) {
     try {
       cached = schema.parse(JSON.parse(snapshot.payload));
@@ -43,6 +45,7 @@ export async function readWithNightSnapshot<T>(
       data: cached,
       meta: {
         ...flags,
+        ...(preferSnapshot && !nightMode && stale ? { stale: true } : {}),
         computedAt: cached === null ? null : snapshot!.computedAt,
         fromCache: true,
       },

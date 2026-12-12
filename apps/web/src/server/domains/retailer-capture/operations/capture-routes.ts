@@ -8,9 +8,7 @@ import { readRetailerPreview } from "~/server/domains/work/operations/retailer-p
 import {
   authenticate,
   BROWSER_AUTH,
-  DEVICE_AUTH,
   isChallenge,
-  type AuthPolicy,
 } from "~/server/http/authenticate";
 
 import {
@@ -35,9 +33,8 @@ import {
 
 async function memberFrom(
   request: Request,
-  policy: AuthPolicy,
 ): Promise<AuthenticatedMember | null> {
-  const principal = await authenticate(request, policy);
+  const principal = await authenticate(request, BROWSER_AUTH);
   if (isChallenge(principal)) return null;
   const party = await principal.context.currentParty();
   if (!party) return null;
@@ -55,8 +52,7 @@ export function captureForDatabase(db: Database) {
     lookupGrant: (tokenHash) => lookupGrant(db, tokenHash),
     revokeGrantByToken: (tokenHash) => revokeGrantByToken(db, tokenHash),
 
-    nativeMember: (request) => memberFrom(request, DEVICE_AUTH),
-    browserMember: (request) => memberFrom(request, BROWSER_AUTH),
+    browserMember: memberFrom,
     resolveMemberBinding: (member, retailer, shortcode) =>
       resolveMemberBinding(db, member, retailer, { shortcode }),
     orderAccountConflict: (binding, order) =>
@@ -88,8 +84,7 @@ export function captureForDatabase(db: Database) {
           captureInputFromIntake(order, binding),
         );
         const item = out.items[0]!;
-        if (grantId && item.status === "ingested")
-          await recordGrantCapture(tx, grantId);
+        if (item.status === "ingested") await recordGrantCapture(tx, grantId);
         return {
           status: item.status,
           externalKey: item.externalKey,
