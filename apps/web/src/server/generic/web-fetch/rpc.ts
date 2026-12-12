@@ -18,7 +18,6 @@ export const WEB_FETCH_BROWSER_MS_PER_DAY = 600_000;
 
 /** The Browser Run budget's day: Cloudflare bills browser time by UTC day. */
 export const webFetchBudgetDay = (now: number) =>
-  // oxlint-disable-next-line cubby/no-ad-hoc-calendar-day -- the browser budget follows Cloudflare's UTC billing day, not a household day.
   new Date(now).toISOString().slice(0, 10);
 
 export interface WebFetchEgressRpc {

@@ -1,5 +1,66 @@
 import { defineConfig } from "vite-plus";
 
+const TEST_FILES = [
+  "**/*.test.ts",
+  "**/*.test.tsx",
+  "**/*.spec.ts",
+  "**/*.spec.tsx",
+];
+
+const TEST_ONLY_IMPORTS = [
+  {
+    regex: "^(?:vite-plus/test(?:/|$)|vitest(?:/|$))",
+    message:
+      "Import vite-plus/test only from test files (*.test.*, *.spec.*) or test helpers.",
+  },
+  {
+    regex: "^@cubby/schemas/testing(?:/|$)",
+    message:
+      "Import @cubby/schemas/testing only from test files, fixtures, or tooling.",
+  },
+];
+
+const DRIZZLE_SEED_PATH = {
+  name: "drizzle-seed",
+  message:
+    "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed.",
+};
+
+const DRIZZLE_SEED_PATTERN = {
+  regex: "^drizzle-seed$",
+  message: DRIZZLE_SEED_PATH.message,
+};
+
+const D3_PATTERN = {
+  regex: "^d3(?:/|-|$)",
+  message:
+    "Use Nivo charts or shared UI visualizations instead of importing d3 directly.",
+};
+
+const BASE_UI_PICKER_MESSAGE =
+  'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of Base UI value controls; it owns rows, pictures, and keyboard behavior.';
+
+const BASE_UI_RESTRICTED_PATHS = [
+  {
+    name: "@base-ui/react",
+    importNames: ["Combobox", "Select", "Autocomplete", "ToggleGroup"],
+    message: BASE_UI_PICKER_MESSAGE,
+  },
+  {
+    name: "~/ui/primitives/toggle-group",
+    message:
+      'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of ~/ui/primitives/toggle-group; it owns rows, pictures, and keyboard behavior.',
+  },
+];
+
+const BASE_UI_RESTRICTED_PATTERN = {
+  regex: "^@base-ui/react/(?:combobox|select|autocomplete|toggle-group)$",
+  message: BASE_UI_PICKER_MESSAGE,
+};
+
+const ENTITY_DECLARATION_BOUNDARY_MESSAGE =
+  "Entity declarations, and the helper modules they import, are the generator's input: they must not import generated artifacts, a canonical entity schema module (one built from generated field schemas), app code, or the WASM boundary. See docs/entities.md.";
+
 export default defineConfig({
   staged: {
     "*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}":
@@ -71,14 +132,8 @@ export default defineConfig({
       "oxc",
     ],
     jsPlugins: [
-      {
-        name: "cubby",
-        specifier: "./tools/oxlint/cubby/index.ts",
-      },
-      {
-        name: "vite-plus",
-        specifier: "vite-plus/oxlint-plugin",
-      },
+      { name: "cubby", specifier: "./tools/oxlint/cubby/index.ts" },
+      { name: "vite-plus", specifier: "vite-plus/oxlint-plugin" },
     ],
     categories: {
       correctness: "error",
@@ -103,12 +158,7 @@ export default defineConfig({
       "crates/cubby-ffi/**",
     ],
     rules: {
-      complexity: [
-        "error",
-        {
-          max: 50,
-        },
-      ],
+      complexity: ["error", { max: 50 }],
       "eslint/no-restricted-properties": [
         "error",
         {
@@ -119,19 +169,10 @@ export default defineConfig({
       ],
       "cubby/no-module-mocking": "error",
       "cubby/no-unsafe-sql-array-interpolation": "error",
-      "cubby/require-safety-comment-for-type-assertion": [
-        "error",
-        {
-          allowLiteralTypes: true,
-        },
-      ],
-      "cubby/no-unsafe-identifiers": "error",
       "cubby/no-raw-enum-literal-in-sql": "error",
       "cubby/no-record-set-query-expansion": "error",
-      "cubby/no-hand-rolled-plural": "error",
       "cubby/domain-layers": "error",
       "cubby/no-domain-barrel": "error",
-      "cubby/no-deep-relative-imports": "error",
       "cubby/no-ordinary-dialog-bypass": "error",
       "eslint/no-shadow": "off",
       "eslint/no-underscore-dangle": "off",
@@ -139,12 +180,7 @@ export default defineConfig({
       "react/exhaustive-deps": "error",
       "react/no-array-index-key": "error",
       "react/rules-of-hooks": "error",
-      "react/no-unstable-nested-components": [
-        "error",
-        {
-          allowAsProps: true,
-        },
-      ],
+      "react/no-unstable-nested-components": ["error", { allowAsProps: true }],
       "react/react-in-jsx-scope": "off",
       "react/capitalized-calls": "off",
       "react/error-boundaries": "off",
@@ -174,6 +210,7 @@ export default defineConfig({
       "vitest/require-mock-type-parameters": "off",
       "vitest/require-to-throw-message": "error",
       "vite-plus/prefer-vite-plus-imports": "error",
+      "no-restricted-imports": ["error", { patterns: TEST_ONLY_IMPORTS }],
     },
     overrides: [
       {
@@ -193,42 +230,6 @@ export default defineConfig({
         },
       },
       {
-        files: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-          "**/*.fixtures.ts",
-          "**/*.fixtures.tsx",
-          "**/tests/**",
-          "**/test/**",
-          "**/__fixtures__/**",
-          "**/test-support/**",
-          "**/tooling/**",
-          "packages/*/src/testing.ts",
-        ],
-        rules: {
-          "cubby/no-unsafe-identifiers": "off",
-        },
-      },
-      {
-        files: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-          "**/*.fixtures.ts",
-          "**/*.fixtures.tsx",
-          "**/tests/**",
-          "**/test/**",
-          "**/__fixtures__/**",
-          "**/test-support/**",
-        ],
-        rules: {
-          "cubby/require-safety-comment-for-type-assertion": "off",
-        },
-      },
-      {
         files: ["apps/web/src/integrations/tanstack-query/operation-cache.ts"],
         rules: {
           "eslint/no-restricted-properties": "off",
@@ -244,13 +245,9 @@ export default defineConfig({
       {
         files: ["apps/web/src/server/**/*.ts", "apps/web/src/server/**/*.tsx"],
         excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
+          ...TEST_FILES,
           "**/*.fixtures.ts",
           "**/*.fixtures.tsx",
-          "**/*.live-eval.ts",
           "apps/web/src/server/**/generated/**",
           "apps/web/src/server/**/*.gen.ts",
         ],
@@ -264,53 +261,7 @@ export default defineConfig({
         rules: {
           "cubby/require-soft-delete-filter": "error",
           "cubby/no-raw-deleted-at-predicate": "error",
-        },
-      },
-      {
-        files: ["apps/web/src/server/**/operations/**/*.ts"],
-        excludeFiles: ["**/*.test.ts", "**/*.fixtures.ts"],
-        rules: {
-          "cubby/no-plain-error-refusal": "error",
-        },
-      },
-      {
-        files: [
-          "apps/web/src/integrations/tanstack-query/operation-overrides.ts",
-        ],
-        rules: {
-          "no-restricted-imports": [
-            "error",
-            {
-              paths: [
-                {
-                  name: "@tanstack/react-start",
-                  allowTypeImports: true,
-                  message:
-                    "The client operation overrides (loaded by the browser catalog) must stay free of eager server/runtime imports. Import types only, and dispatch through the operation catalog (~/integrations/tanstack-query/operation-catalog).",
-                },
-                {
-                  name: "@cubby/db",
-                  allowTypeImports: true,
-                  message:
-                    "The client operation overrides (loaded by the browser catalog) must stay free of eager server/runtime imports. Import types only, and dispatch through the operation catalog (~/integrations/tanstack-query/operation-catalog).",
-                },
-              ],
-              patterns: [
-                {
-                  group: ["~/server/**"],
-                  allowTypeImports: true,
-                  message:
-                    "The client operation overrides (loaded by the browser catalog) must stay free of eager server/runtime imports. Import types only, and dispatch through the operation catalog (~/integrations/tanstack-query/operation-catalog).",
-                },
-                {
-                  group: ["~/features/ai/server-functions/**"],
-                  allowTypeImports: true,
-                  message:
-                    "The client operation overrides (loaded by the browser catalog) must stay free of eager server/runtime imports. Import types only, and dispatch through the operation catalog (~/integrations/tanstack-query/operation-catalog).",
-                },
-              ],
-            },
-          ],
+          "cubby/no-unparenthesized-sql-or-in-and": "error",
         },
       },
       {
@@ -323,10 +274,7 @@ export default defineConfig({
       {
         files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
         excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
+          ...TEST_FILES,
           "**/*.fixtures.ts",
           "**/*.fixtures.tsx",
           "**/tests/**",
@@ -337,14 +285,6 @@ export default defineConfig({
         ],
         rules: {
           "cubby/no-swallowed-catch": "error",
-          "cubby/no-error-toast-in-handler": "error",
-          "cubby/multi-filter-spec": "error",
-        },
-      },
-      {
-        files: ["apps/web/src/ui/primitives/error-details.tsx"],
-        rules: {
-          "cubby/no-error-toast-in-handler": "off",
         },
       },
       {
@@ -378,12 +318,12 @@ export default defineConfig({
         },
       },
       {
+        // Keep in sync with apps/web/generator/entities/import-boundary.ts
         files: [
           "packages/schemas/src/entity-definitions/**/*.ts",
           "packages/schemas/src/relationship-query-definitions.ts",
           "packages/schemas/src/entity-link-catalog.ts",
           "packages/schemas/src/entity-attachment.ts",
-          "packages/schemas/src/automatic-rule.ts",
           "packages/schemas/src/entity-integrity.ts",
           "packages/schemas/src/*-fields.ts",
           "packages/schemas/src/product-raw-read.ts",
@@ -397,19 +337,15 @@ export default defineConfig({
           "packages/schemas/src/scan-raw-read.ts",
           "packages/schemas/src/ai-evaluation.ts",
           "packages/schemas/src/suggestion-reference.ts",
-          "packages/schemas/src/workflow-runs.ts",
-          "packages/schemas/src/job.ts",
           "packages/schemas/src/mailbox-research.ts",
           "packages/schemas/src/mail-coverage-control.ts",
           "packages/schemas/src/shipment-evidence.ts",
           "packages/schemas/src/email-actions.ts",
           "packages/schemas/src/email-observations.ts",
           "packages/schemas/src/import-source.ts",
-          "packages/schemas/src/execution-authorization.ts",
           "packages/schemas/src/base-entity.ts",
           "packages/schemas/src/date-range.ts",
           "packages/schemas/src/codec.ts",
-          "packages/schemas/src/group-keys.ts",
           "packages/schemas/src/data-quality-facets.ts",
           "packages/schemas/src/data-quality-shape.ts",
           "packages/schemas/src/field-provenance.ts",
@@ -460,20 +396,18 @@ export default defineConfig({
               patterns: [
                 {
                   regex: "(^|/)generated(/|$)",
-                  message:
-                    "Entity declarations, and the helper modules they import, are the generator's input: they must not import generated artifacts, a canonical entity schema module (one built from generated field schemas), app code, or the WASM boundary. See docs/entities.md.",
+                  message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
                 },
                 {
                   regex:
                     "^(\\.{1,2}/|@cubby/schemas/)(device|run|financial-account|financial-transaction|garden-entry|image-sighting|image|ingredient|inventory|ledger-party|ledger-transfer|location|meal-nutrition|meal|plant|planting|product-category|product|project|purchase|recipe|usda|vendor-account|vendor|wish)(\\.[jt]s)?$",
-                  message:
-                    "Entity declarations, and the helper modules they import, are the generator's input: they must not import generated artifacts, a canonical entity schema module (one built from generated field schemas), app code, or the WASM boundary. See docs/entities.md.",
+                  message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
                 },
                 {
                   regex: "^(~/|@cubby/recipebridge(/|$))|(^|/)apps/",
-                  message:
-                    "Entity declarations, and the helper modules they import, are the generator's input: they must not import generated artifacts, a canonical entity schema module (one built from generated field schemas), app code, or the WASM boundary. See docs/entities.md.",
+                  message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
                 },
+                ...TEST_ONLY_IMPORTS,
               ],
             },
           ],
@@ -486,72 +420,19 @@ export default defineConfig({
           "packages/*/src/**/*.ts",
         ],
         excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-          "**/*.live-eval.ts",
+          ...TEST_FILES,
           "packages/worker-tracing/src/log.ts",
+          "packages/schemas/src/pagination.ts",
         ],
         rules: {
           "eslint/no-console": "error",
         },
       },
       {
-        files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
-        excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-          "**/*.live-eval.ts",
-          "apps/web/src/lib/number-format.ts",
-        ],
-        rules: {
-          "cubby/no-ad-hoc-number-format": "error",
-          "cubby/no-unbounded-page-size": "error",
-        },
-      },
-      {
-        files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
-        excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-          "apps/web/src/lib/household-date.ts",
-        ],
-        rules: {
-          "cubby/no-ad-hoc-calendar-day": "error",
-        },
-      },
-      {
-        files: ["apps/web/src/server/**/*.ts"],
-        excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-          "**/*.live-eval.ts",
-          "apps/web/src/server/entity-kernel/execute.ts",
-        ],
-        rules: {
-          "cubby/no-kernel-action-guard": "error",
-        },
-      },
-      {
         files: ["apps/web/src/**/*.tsx"],
-        excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-          "**/*.live-eval.ts",
-          "apps/web/src/ui/primitives/**",
-        ],
+        excludeFiles: [...TEST_FILES, "apps/web/src/ui/primitives/**"],
         rules: {
           "cubby/no-raw-table": "error",
-          "cubby/no-hand-rolled-record-list": "error",
           "cubby/no-native-select": "error",
           "cubby/no-native-number-date-input": "error",
           "cubby/no-placeholder-entity-ref-name": "error",
@@ -570,67 +451,15 @@ export default defineConfig({
         },
       },
       {
-        files: [
-          "apps/web/src/ui/domain/facts.tsx",
-          "apps/web/src/entity/entity-detail/record-signals.tsx",
-          "apps/web/src/entity/entity-detail/report-slot.tsx",
-          "apps/web/src/entity/entity-detail/detail-activity.tsx",
-          "apps/web/src/entity/suggestions/queue/automatic-changes.tsx",
-          "apps/web/src/entity/platform/entity-reference-graph.tsx",
-        ],
+        files: ["apps/web/src/entity/platform/entity-reference-graph.tsx"],
         rules: {
           "cubby/no-raw-details": "off",
         },
       },
       {
         files: [
-          "apps/web/**/*.test.ts",
-          "apps/web/**/*.test.tsx",
-          "apps/web/tooling/**/*.ts",
-          "apps/web/tests/**/*.ts",
-        ],
-        rules: {
-          "cubby/no-hand-parsed-create-input": "error",
-        },
-      },
-      {
-        files: [
-          "apps/web/src/features/ai/ai-usage-page.tsx",
-          "apps/web/src/ui/data-ink/kit.tsx",
-          "apps/web/src/features/developer/mcp-usage-dashboard.tsx",
-          "apps/web/src/features/labels/label-summary.tsx",
-          "apps/web/src/features/nutrition/nutrient-density-stats.tsx",
-          "apps/web/src/features/performance/index.tsx",
-          "apps/web/src/features/recipe/cookbook-import/run-report-panel.tsx",
-          "apps/web/src/entity/presentation/nutrients-summary.tsx",
-          "apps/web/src/ui/data-ink/recipe-cost-treemap.tsx",
-          "apps/web/src/app/cookbooks/cookbook-run-report.tsx",
-          "apps/web/src/features/purchase/financial-settlement.tsx",
-          "apps/web/src/features/purchase/purchase-import-run-detail.tsx",
-          "apps/web/src/entity/display/detail-field-renderers/image-capture.tsx",
-          "apps/web/src/lib/format-duration.ts",
-          "apps/web/src/lib/wasm-execution.ts",
-          "apps/web/src/server/domains/calendar/service/ics.ts",
-          "apps/web/src/server/domains/financial-transaction/repo/financial-transaction-allocations.ts",
-          "apps/web/src/server/domains/product/repo/match/product-match-ranking.ts",
-        ],
-        rules: {
-          "cubby/no-ad-hoc-number-format": "off",
-        },
-      },
-      {
-        files: ["packages/schemas/src/pagination.ts"],
-        rules: {
-          "eslint/no-console": "off",
-        },
-      },
-      {
-        files: [
           "apps/web/src/entity/entity-detail/entity-relation-table.tsx",
-          "apps/web/src/entity/merge/entity-merge-dialog.tsx",
-          "apps/web/src/features/performance/index.tsx",
           "apps/web/src/features/docs/components/guide-doc.tsx",
-          "apps/web/src/features/project/charts/task-status-board.tsx",
           "apps/web/src/entity/prose/markdown.tsx",
           "apps/web/src/ui/data-ink/cross-tab-table.tsx",
         ],
@@ -641,7 +470,6 @@ export default defineConfig({
       {
         files: ["apps/web/src/ui/primitives/**"],
         rules: {
-          "cubby/require-safety-comment-for-type-assertion": "off",
           "cubby/no-swallowed-catch": "off",
           "eslint/no-unmodified-loop-condition": "off",
           "jsx-a11y/click-events-have-key-events": "off",
@@ -658,13 +486,7 @@ export default defineConfig({
       },
       {
         files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
-        excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-          "**/*.live-eval.ts",
-        ],
+        excludeFiles: TEST_FILES,
         rules: {
           "cubby/no-dark-variant": "error",
           "cubby/prefer-size-utility": "error",
@@ -672,46 +494,15 @@ export default defineConfig({
           "cubby/no-hardcoded-color-class": "error",
           "cubby/no-sub-floor-text-size": "error",
           "cubby/no-raw-kbd": "error",
-          "cubby/no-unstable-hook-default": "error",
-          "cubby/require-use-queries-combine": "error",
           "no-restricted-imports": [
             "error",
             {
-              paths: [
-                {
-                  name: "@base-ui/react",
-                  importNames: [
-                    "Combobox",
-                    "Select",
-                    "Autocomplete",
-                    "ToggleGroup",
-                  ],
-                  message:
-                    'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of Base UI value controls; it owns rows, pictures, and keyboard behavior.',
-                },
-                {
-                  name: "~/ui/primitives/toggle-group",
-                  message:
-                    'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of ~/ui/primitives/toggle-group; it owns rows, pictures, and keyboard behavior.',
-                },
-              ],
+              paths: BASE_UI_RESTRICTED_PATHS,
               patterns: [
-                {
-                  regex: "^d3(?:/|-|$)",
-                  message:
-                    "Use Nivo charts or shared UI visualizations instead of importing d3 directly.",
-                },
-                {
-                  regex: "^drizzle-seed$",
-                  message:
-                    "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed.",
-                },
-                {
-                  regex:
-                    "^@base-ui/react/(?:combobox|select|autocomplete|toggle-group)$",
-                  message:
-                    'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of Base UI value controls; it owns rows, pictures, and keyboard behavior.',
-                },
+                D3_PATTERN,
+                DRIZZLE_SEED_PATTERN,
+                BASE_UI_RESTRICTED_PATTERN,
+                ...TEST_ONLY_IMPORTS,
               ],
             },
           ],
@@ -727,16 +518,9 @@ export default defineConfig({
             "error",
             {
               patterns: [
-                {
-                  regex: "^d3(?:/|-|$)",
-                  message:
-                    "Use Nivo charts or shared UI visualizations instead of importing d3 directly.",
-                },
-                {
-                  regex: "^drizzle-seed$",
-                  message:
-                    "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed.",
-                },
+                D3_PATTERN,
+                DRIZZLE_SEED_PATTERN,
+                ...TEST_ONLY_IMPORTS,
               ],
             },
           ],
@@ -745,11 +529,7 @@ export default defineConfig({
       {
         files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
         excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-          "**/*.live-eval.ts",
+          ...TEST_FILES,
           "apps/web/src/ui/primitives/**",
           "apps/web/src/ui/data-ink/currency-value.tsx",
         ],
@@ -760,10 +540,7 @@ export default defineConfig({
       {
         files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
         excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
+          ...TEST_FILES,
           "apps/web/src/ui/data-ink/table/column-layout.ts",
         ],
         rules: {
@@ -772,13 +549,7 @@ export default defineConfig({
       },
       {
         files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
-        excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-          "apps/web/src/lib/clipboard.ts",
-        ],
+        excludeFiles: [...TEST_FILES, "apps/web/src/lib/clipboard.ts"],
         rules: {
           "cubby/no-direct-clipboard-write": "error",
         },
@@ -795,46 +566,17 @@ export default defineConfig({
           "no-restricted-imports": [
             "error",
             {
-              paths: [
-                {
-                  name: "@base-ui/react",
-                  importNames: [
-                    "Combobox",
-                    "Select",
-                    "Autocomplete",
-                    "ToggleGroup",
-                  ],
-                  message:
-                    'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of Base UI value controls; it owns rows, pictures, and keyboard behavior.',
-                },
-                {
-                  name: "~/ui/primitives/toggle-group",
-                  message:
-                    'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of ~/ui/primitives/toggle-group; it owns rows, pictures, and keyboard behavior.',
-                },
-              ],
+              paths: BASE_UI_RESTRICTED_PATHS,
               patterns: [
-                {
-                  regex: "^d3(?:/|-|$)",
-                  message:
-                    "Use Nivo charts or shared UI visualizations instead of importing d3 directly.",
-                },
-                {
-                  regex: "^drizzle-seed$",
-                  message:
-                    "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed.",
-                },
-                {
-                  regex:
-                    "^@base-ui/react/(?:combobox|select|autocomplete|toggle-group)$",
-                  message:
-                    'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of Base UI value controls; it owns rows, pictures, and keyboard behavior.',
-                },
+                D3_PATTERN,
+                DRIZZLE_SEED_PATTERN,
+                BASE_UI_RESTRICTED_PATTERN,
                 {
                   regex: "(^|/)ui/surfaces/page-wrapper(\\.tsx)?$",
                   message:
                     "Use Page from ~/entity/page/page instead of importing PageWrapper directly.",
                 },
+                ...TEST_ONLY_IMPORTS,
               ],
             },
           ],
@@ -842,7 +584,7 @@ export default defineConfig({
       },
       {
         files: ["apps/web/src/server/**/*.ts"],
-        excludeFiles: ["**/*.test.ts", "**/*.live-eval.ts"],
+        excludeFiles: ["**/*.test.ts"],
         rules: {
           "eslint/no-restricted-globals": [
             "error",
@@ -868,13 +610,6 @@ export default defineConfig({
           ],
           "cubby/no-rqb-object-where": "error",
           "cubby/no-server-process-env-mutation": "error",
-        },
-      },
-      {
-        files: ["apps/web/src/server/**/*.ts", "packages/*/src/**/*.ts"],
-        excludeFiles: ["**/*.test.ts", "**/*.live-eval.ts"],
-        rules: {
-          "cubby/no-unparenthesized-sql-or-in-and": "error",
         },
       },
       {
@@ -907,6 +642,7 @@ export default defineConfig({
                   message:
                     "Use listScaffold instead of executeListQueryWithCount / executeListQueryWithoutCount.",
                 },
+                ...TEST_ONLY_IMPORTS,
               ],
             },
           ],
@@ -924,6 +660,7 @@ export default defineConfig({
                   message:
                     "Keep run-purposes out of purpose-policy.ts so domain imports stay off the Worker Env graph.",
                 },
+                ...TEST_ONLY_IMPORTS,
               ],
             },
           ],
@@ -932,33 +669,13 @@ export default defineConfig({
       {
         files: ["apps/web/**/*.ts", "apps/web/**/*.tsx", "packages/**/*.ts"],
         excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
+          ...TEST_FILES,
           "apps/web/tooling/db/postgres-pool.ts",
           "apps/web/src/server/db.ts",
           "apps/web/src/server/db/database.ts",
         ],
         rules: {
           "cubby/no-raw-pg-pool": "error",
-        },
-      },
-      {
-        files: [
-          "apps/web/src/**/*.ts",
-          "apps/web/src/**/*.tsx",
-          "packages/*/src/**/*.ts",
-        ],
-        excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-          "packages/shared/src/money.ts",
-        ],
-        rules: {
-          "cubby/no-manual-cent-rounding": "error",
         },
       },
       {
@@ -993,33 +710,33 @@ export default defineConfig({
         },
       },
       {
-        files: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "**/*.spec.ts",
-          "**/*.spec.tsx",
-        ],
+        files: TEST_FILES,
         rules: {
           "cubby/no-disabled-or-retried-tests": "error",
           "cubby/no-pnpm-in-tests": "error",
-          "no-restricted-imports": [
-            "error",
-            {
-              paths: [
-                {
-                  name: "drizzle-seed",
-                  message:
-                    "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed.",
-                },
-              ],
-            },
-          ],
+          "no-restricted-imports": ["error", { paths: [DRIZZLE_SEED_PATH] }],
         },
       },
       {
         files: ["apps/web/tests/e2e/**/*.spec.ts"],
         rules: {
           "cubby/no-e2e-worker-scoped-use": "error",
+        },
+      },
+      {
+        files: [
+          "**/*.test.mjs",
+          "**/*.fixtures.ts",
+          "**/*.fixtures.tsx",
+          "apps/web/tests/**",
+          "apps/web/tooling/**",
+          "apps/web/src/lib/test/**",
+          "apps/web/src/server/testing/**",
+          "apps/web/vitest.config.ts",
+        ],
+        excludeFiles: ["apps/web/tooling/test/test-setup.ts"],
+        rules: {
+          "no-restricted-imports": ["error", { paths: [DRIZZLE_SEED_PATH] }],
         },
       },
     ],

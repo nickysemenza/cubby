@@ -6,7 +6,6 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { playwright } from "vite-plus/test/browser-playwright";
 import type { HookHandler, Plugin } from "vite-plus";
-import topLevelAwait from "vite-plugin-top-level-await";
 import wasm from "vite-plugin-wasm";
 import { defineConfig, type TestProjectConfiguration } from "vite-plus";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
@@ -258,14 +257,8 @@ export default defineConfig({
     __R2_PUBLIC_URL__: JSON.stringify(readR2PublicUrl()),
   },
   // https://github.com/Menci/vite-plugin-wasm#usage
-  plugins: [wasmInlinedForVitest(), topLevelAwait()],
-  resolve: {
-    alias: {
-      // https://github.com/juliusmarminge/t3-complete/blob/main/vitest.config.ts
-      "~/": join(import.meta.dirname, "./src/"),
-      "tooling/": join(import.meta.dirname, "./tooling/"),
-    },
-  },
+  plugins: [wasmInlinedForVitest()],
+  resolve: { tsconfigPaths: true },
   test: {
     // Reuse source/config-keyed transforms across focused runs; assertions still execute.
     fsModuleCache: true,
@@ -502,6 +495,7 @@ export default defineConfig({
               "**/node_modules/**",
               "**/*.unit.test.ts",
               "**/*.integration.test.ts",
+              "**/*.live-eval.test.ts",
             ],
             pool: "forks",
             testTimeout: 30_000,
@@ -542,14 +536,17 @@ export default defineConfig({
           },
         },
         {
-          // Opt-in, billed model evals (`*.live-eval.ts`) on the integration
+          // Opt-in, billed model evals (`*.live-eval.test.ts`) on the integration
           // database harness. Never part of test:postgres; select explicitly.
           extends: true,
           test: {
             globalSetup: ["./tooling/test/test-setup.ts"],
             setupFiles: ["./tooling/test/integration-teardown.ts"],
             name: "live-eval",
-            include: ["src/**/*.live-eval.ts", "tooling/**/*.live-eval.ts"],
+            include: [
+              "src/**/*.live-eval.test.ts",
+              "tooling/**/*.live-eval.test.ts",
+            ],
             pool: "forks",
             testTimeout: 24 * 60 * 60_000,
             hookTimeout: 30000,

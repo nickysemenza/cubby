@@ -84,18 +84,6 @@ packageExtensions:
   "@sentry/bundler-plugins":
     dependencies:
       "@babel/core": ^7.29.7
-  # minimizer-webpack-plugin treats Sharp as an optional peer. Supplying the
-  # patched peer here keeps the build graph on the audited release without
-  # adding an unused application dependency.
-  minimizer-webpack-plugin@5.10.0:
-    dependencies:
-      sharp: 0.35.4
-  # The plugin requires rollup at runtime without declaring it. An unrelated
-  # dependency used to supply it through auto-installed peers; Sentry 11 no
-  # longer does, which broke loading apps/web/vite.config.ts.
-  vite-plugin-top-level-await:
-    dependencies:
-      rollup: ^4.59.0
   # Their published declarations import an untyped runtime module whose
   # @types package they list only as a devDependency. addMissingPeerTypes
   # covers peers, not regular dependencies, so declare the types here; without
@@ -106,16 +94,6 @@ packageExtensions:
   miniflare:
     dependencies:
       "@types/ws": ^8.5.7
-  vite-ssr-components:
-    peerDependencies:
-      vite: ^8.0.10
-      hono: ^4.7.10
-      react: ^19.1.0
-    peerDependenciesMeta:
-      hono:
-        optional: true
-      react:
-        optional: true
   "@nivo/line":
     dependencies:
       lodash: ^4.18.0
