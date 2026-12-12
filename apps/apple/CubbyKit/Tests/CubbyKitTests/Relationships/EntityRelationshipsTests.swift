@@ -167,11 +167,7 @@ private actor RelationshipClientStub: EntityRelationshipsClient {
 
     func relatedness(for source: EntityRef) throws -> RecommendationWorkbenchOut {
         if shouldFail { throw URLError(.notConnectedToInternet) }
-        return RecommendationWorkbenchOut(
-            status: .ready,
-            items: [
-                .init(entity: source.entity, shortcode: source.id, title: "Fixture", score: 1, evidence: [])
-            ])
+        return relatednessFixture(for: source)
     }
 
 }
@@ -204,13 +200,24 @@ private actor SuspendedRelationshipClient: EntityRelationshipsClient {
     }
 
     func relatedness(for source: EntityRef) -> RecommendationWorkbenchOut {
-        RecommendationWorkbenchOut(
-            status: .ready,
-            items: [
-                .init(entity: source.entity, shortcode: source.id, title: "Fixture", score: 1, evidence: [])
-            ])
+        relatednessFixture(for: source)
     }
 
+}
+
+private func relatednessFixture(for source: EntityRef) -> RecommendationWorkbenchOut {
+    try! JSONValue.object([
+        "status": "ready",
+        "items": [
+            [
+                "entity": .string(source.entity.rawValue),
+                "shortcode": .string(source.id),
+                "title": "Fixture",
+                "score": 1,
+                "evidence": [],
+            ]
+        ],
+    ]).decoded()
 }
 
 private func ref(_ entity: EntityKey, _ id: String) -> EntityRef {
@@ -218,7 +225,12 @@ private func ref(_ entity: EntityKey, _ id: String) -> EntityRef {
 }
 
 private func node(_ reference: EntityRef, _ label: String) -> EntityGraphNode {
-    EntityGraphNode(reference: reference, label: label)
+    try! JSONValue.object([
+        "entityKind": .string(reference.entity.rawValue),
+        "entityId": .string(reference.id),
+        "label": .string(label),
+        "metadata": [:],
+    ]).decoded()
 }
 
 private func edge(
@@ -226,15 +238,15 @@ private func edge(
     _ source: EntityRef,
     _ target: EntityRef
 ) -> EntityGraphEdge {
-    EntityGraphEdge(
-        relationshipKey: "related",
-        label: "Related",
-        sourceKey: "test",
-        provenance: ["fixture"],
-        id: id,
-        source: source,
-        target: target
-    )
+    try! JSONValue.object([
+        "relationshipKey": "related",
+        "label": "Related",
+        "sourceKey": "test",
+        "provenance": ["fixture"],
+        "id": .string(id),
+        "source": ["entityKind": .string(source.entity.rawValue), "entityId": .string(source.id)],
+        "target": ["entityKind": .string(target.entity.rawValue), "entityId": .string(target.id)],
+    ]).decoded()
 }
 
 private func branch(

@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { inventoryDetailOut as inventoryWithLocationAndProductOut } from "@cubby/schemas/entities/inventory";
 
 import {
@@ -73,8 +74,10 @@ export const inventoryDisplayName = ({
   locationName?: string | null;
 }): string => (locationName ? `${productName} · ${locationName}` : productName);
 
-const inventoryDetailProductOut =
-  inventoryWithLocationAndProductOut.shape.product;
+const inventoryDetailProductOut = withNativeMeta(
+  inventoryWithLocationAndProductOut.shape.product,
+  { nativeCodable: true },
+);
 z.globalRegistry.add(inventoryDetailProductOut, {
   ...z.globalRegistry.get(inventoryDetailProductOut),
   id: "InventoryDetailProductOut",
@@ -219,10 +222,13 @@ const inventoryReceivingPlan = z
     z.object({ kind: z.literal("create") }),
   ])
   .meta({ id: "InventoryReceivingPlan" });
-export const inventoryReceivingStockOut = withFieldEnvelopes(
-  rawReceivingInventoryStock,
-  inventoryFieldEnvelopeFields,
-  inventoryPublicReadFields,
+export const inventoryReceivingStockOut = withNativeMeta(
+  withFieldEnvelopes(
+    rawReceivingInventoryStock,
+    inventoryFieldEnvelopeFields,
+    inventoryPublicReadFields,
+  ),
+  { nativeCodable: true },
 );
 export const inventoryReceivingContextOut = z.object({
   productId: productShortcode,

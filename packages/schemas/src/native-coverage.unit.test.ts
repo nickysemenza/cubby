@@ -4,7 +4,7 @@ import {
   type GeneratedEntityFieldModel,
 } from "./generated/entity-field-model.gen";
 import { entityKeys, entitySummary } from "./generated/entity-summary.gen";
-import { isSlotListView } from "./entity-definitions/definition";
+import { isSlotListView } from "./entity-definitions/definition/presentation-schema";
 import {
   COLLECTION_ACTION_SCOPES,
   COLLECTION_ACTIONS,

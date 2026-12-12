@@ -7,7 +7,7 @@ import {
 import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
 import { describe, expect, it } from "vite-plus/test";
 
-import { ENTITY_REPORT_BINDINGS } from "~/server/generated/entity-kernel-bindings.gen";
+import { ENTITY_REPORT_BINDINGS } from "~/server/entity-kernel/plugins";
 import { reportFor } from "~/server/generic/entity-report/repo";
 
 /** The entities whose automated pipelines carry a deep inspector (docs/guide/operator-inspector.md). */

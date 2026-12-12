@@ -1,19 +1,12 @@
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import { slotActionsOf } from "@cubby/schemas/entity-report";
 import type { ReportSlot } from "@cubby/schemas/entity-report";
-import {
-  createContext,
-  useContext,
-  Suspense,
-  type ReactNode,
-  type LazyExoticComponent,
-} from "react";
+import { createContext, useContext, Suspense, type ReactNode } from "react";
 
-import { featureRegistry } from "~/entity/feature-registry";
 import { useEntityMetadata } from "~/entity/metadata";
+import { getEntityWebPlugin } from "~/entity/plugin-registry";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
-import type { DetailSlotComponent } from "./detail-slots";
 import { ReportVerb } from "./report-verb";
 
 const DetailActionContext = createContext(false);
@@ -32,11 +25,6 @@ export function DetailAction({ children }: { children: ReactNode }) {
   return useContext(DetailActionContext) ? null : children;
 }
 
-/** Each entity's own header controls, lazy; `features/registry.tsx` fills it. */
-export type HeaderActionTable = Partial<{
-  [E in GenericDetailEntity]: LazyExoticComponent<DetailSlotComponent<E>>;
-}>;
-
 export function DetailActionTarget<E extends GenericDetailEntity>({
   entity,
   record,
@@ -44,12 +32,8 @@ export function DetailActionTarget<E extends GenericDetailEntity>({
   entity: E;
   record: DetailRecordOf<E>;
 }) {
-  // SAFETY: declarations pair each component with its entity; this render passes the
-  // record loaded for that same entity, matching the detail-slot registry boundary.
-  const Custom = featureRegistry().headerActions[entity] as
-    | LazyExoticComponent<DetailSlotComponent<never>>
-    | undefined;
-  // SAFETY: the typed registry correlates each component with this entity's detail record.
+  const Custom = getEntityWebPlugin(entity)?.headerAction;
+  // SAFETY: the typed plugin correlates each component with this entity's detail record.
   const customRecord = record as never;
   return (
     <DetailActionContext.Provider value={false}>

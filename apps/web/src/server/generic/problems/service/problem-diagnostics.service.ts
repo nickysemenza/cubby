@@ -15,9 +15,8 @@ import type { ProjectAttentionReport } from "@cubby/schemas/project";
 
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import type { Database } from "~/server/db";
-import { readCachedUpcLookups } from "~/server/domains/product/repo/upc-lookup-cache";
-import type { UpcLookupService } from "~/server/domains/product/service/upc-lookup";
-import { projectAttention } from "~/server/domains/project/repo/lookup";
+import { loadProblemDiagnosticHooks } from "~/server/entity-kernel/plugins";
+import type { UpcLookupPort } from "~/server/entity-kernel/ports";
 import { findOrphanEntities } from "~/server/generic/entity-links/repo/entity-edge-source";
 import {
   findIncompleteTransactionImports,
@@ -57,7 +56,7 @@ type DiagnosticSampleResult = DiagnosticCountResult & {
   items: readonly unknown[];
 };
 
-export type UpcLookupBatchPort = Pick<UpcLookupService, "lookupBatch">;
+export type UpcLookupBatchPort = Pick<UpcLookupPort, "lookupBatch">;
 
 export type DiagnosticRunOptions = {
   upcLookupClient?: UpcLookupBatchPort;
@@ -66,12 +65,13 @@ export type DiagnosticRunOptions = {
 };
 
 /** Reuse a prepared diagnostic relation wherever the list declares the same context. */
-export const diagnosticListSeeds = (
+export const diagnosticListSeeds = async (
   options: DiagnosticRunOptions | undefined,
-) =>
-  options?.attentionItems
-    ? [[projectAttention, options.attentionItems] as const]
-    : [];
+) => {
+  if (!options?.attentionItems) return [];
+  const { projectAttention } = await loadProblemDiagnosticHooks();
+  return [[projectAttention, options.attentionItems] as const];
+};
 
 type DiagnosticAdapter = {
   sample: (
@@ -143,6 +143,7 @@ const runUpcProposals = async (
   options: DiagnosticRunOptions,
 ): Promise<unknown[]> => {
   const candidates = await findProductsWithUpcGaps(db);
+  const { readCachedUpcLookups } = await loadProblemDiagnosticHooks();
   const lookups = await readCachedUpcLookups(
     db,
     candidates.map((candidate) => candidate.upc),

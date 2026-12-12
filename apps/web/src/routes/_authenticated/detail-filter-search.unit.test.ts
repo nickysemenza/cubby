@@ -1,7 +1,40 @@
 import { UNRESOLVABLE_ENTITY_FILTER } from "@cubby/shared";
 import { describe, expect, it } from "vite-plus/test";
 
-import { entitySearch } from "~/entity/generated/entity-search.gen";
+import { search as expense } from "~/entity/generated/entity-search.expense.gen";
+import { search as financialAccount } from "~/entity/generated/entity-search.financialAccount.gen";
+import { search as financialTransaction } from "~/entity/generated/entity-search.financialTransaction.gen";
+import { search as image } from "~/entity/generated/entity-search.image.gen";
+import { search as inventory } from "~/entity/generated/entity-search.inventory.gen";
+import { search as location } from "~/entity/generated/entity-search.location.gen";
+import { search as meal } from "~/entity/generated/entity-search.meal.gen";
+import { search as product } from "~/entity/generated/entity-search.product.gen";
+import { search as project } from "~/entity/generated/entity-search.project.gen";
+import { search as purchase } from "~/entity/generated/entity-search.purchase.gen";
+import { search as recipe } from "~/entity/generated/entity-search.recipe.gen";
+import { search as task } from "~/entity/generated/entity-search.task.gen";
+
+const entitySearch = {
+  expense,
+  financialAccount,
+  financialTransaction,
+  image,
+  inventory,
+  location,
+  meal,
+  product,
+  project,
+  purchase,
+  recipe,
+  task,
+} as const;
+
+const allEntitySearchModules = import.meta.glob<{
+  search: {
+    schema: { shape: Record<string, unknown> };
+    defaults: Record<string, unknown>;
+  };
+}>("../../entity/generated/entity-search.*.gen.ts", { eager: true });
 
 describe("detail filter link route contracts", () => {
   it("keeps Product, Location, and exact Inventory facets across navigation", () => {
@@ -176,7 +209,9 @@ describe("detail filter link route contracts", () => {
   });
 
   it("names every schema key in defaults so stripSearchParams sees them all", () => {
-    for (const { schema, defaults } of Object.values(entitySearch)) {
+    const entries = Object.values(allEntitySearchModules).map((m) => m.search);
+    expect(entries.length).toBeGreaterThan(20);
+    for (const { schema, defaults } of entries) {
       expect(Object.keys(defaults)).toEqual(Object.keys(schema.shape));
       expect(
         Object.values(defaults).every((value) => value === undefined),

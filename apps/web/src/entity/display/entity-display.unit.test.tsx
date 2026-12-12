@@ -33,6 +33,7 @@ import {
 } from "~/entity/entity-media/entity-display-images";
 import { useStandardColumns } from "~/entity/hooks/use-standard-columns";
 import { entityMetadata } from "~/entity/metadata";
+import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { installFeatures } from "~/features/registry";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import {
@@ -81,6 +82,7 @@ function render(ui: ReactNode, options?: Parameters<typeof testingRender>[1]) {
 }
 
 installFeatures();
+await ensureAllEntityWebPlugins();
 
 it("renders proposed text and None independently of the current resolved value", () => {
   const record = {

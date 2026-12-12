@@ -3,7 +3,7 @@ import {
   scoredEntities,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
-import { entityInspectorMetadata } from "@cubby/schemas/entity-manifest";
+import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import { qualityOverviewData } from "@cubby/schemas/observability";
 import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { sql } from "drizzle-orm";
@@ -26,7 +26,7 @@ export async function readCohorts(db: Database) {
     const keys = dataChecksByEntity[kind].options;
     return {
       kind,
-      label: entityInspectorMetadata[kind].singular,
+      label: entityKernelFacts[kind].singular,
       version: storedEntryFor(kind).rulesVersion,
       checkCount: keys.length,
       keys,

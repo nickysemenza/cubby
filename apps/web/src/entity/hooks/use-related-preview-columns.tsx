@@ -12,7 +12,7 @@ import {
 import { useLayoutEffect, useMemo, useState } from "react";
 
 import { getSortableFields, isBrowserRoutedEntity } from "~/entity/entities";
-import { entityListHref } from "~/entity/entity-list-href";
+import { relatedEntityListHref } from "~/entity/entity-list-href";
 import { manifestFilterConfig } from "~/entity/filter-manifest";
 import { entityMetadata, listFieldPresentation } from "~/entity/metadata";
 import {
@@ -94,9 +94,11 @@ export function useRelatedPreviewColumnDefs<TData extends { id: string }>({
                 source={entity}
                 listHref={
                   view.listFilter && isBrowserRoutedEntity(view.target)
-                    ? entityListHref(queryClient, view.target, {
-                        filters: [{ id: view.listFilter, value: [sourceId] }],
-                      })
+                    ? relatedEntityListHref(
+                        view.target,
+                        view.listFilter,
+                        sourceId,
+                      )
                     : undefined
                 }
                 relationship={

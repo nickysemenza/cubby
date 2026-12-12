@@ -1,5 +1,5 @@
 import { auditEntitySchema } from "@cubby/schemas/audit";
-import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition";
+import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition-constants";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import { parseShortcode } from "@cubby/shared";
 import { z } from "zod";

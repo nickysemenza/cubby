@@ -413,7 +413,7 @@ public struct ReportPresentation: Hashable, Sendable {
                     empty: table.empty, truncated: table.truncated ?? false))
         case .schedule:
             // Schedule slots hand off before loading a report; retain unexpected wire blocks.
-            return .unsupported((try? JSONValue(encoding: block)) ?? .null)
+            return .unsupported(["kind": "schedule"])
         case .note(let note):
             return .note(
                 note.text, tone: note.tone.flatMap { Tone(rawValue: $0.rawValue) },

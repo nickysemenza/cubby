@@ -10,15 +10,20 @@ struct PhotoGroupingReadinessTests {
     // Regression (server RUN-6KHAT): a skipped description counted as described, so grouping
     // auto-started on a photo with no description. Skipped and failed both hold grouping, even
     // when the Run already stopped for review, until the member continues without them.
+    private func imageJSON(_ id: String, _ describe: ImageProcessingJobState) -> JSONValue {
+        .object([
+            "id": .string(id), "position": .null, "capturedAt": .null, "capturedAtOffsetMinutes": .null,
+            "targetState": "pending", "skipReason": .null, "originalUrl": .string("synthetic://\(id)"),
+            "cutoutUrl": .null, "cutout": .null, "describe": .string(describe.rawValue),
+            "describeStartedAt": .null, "describeCompletedAt": .null,
+            "describeAttemptMs": .null, "describeWaitingMs": .null, "localAnalysisReady": true,
+            "cutoutReason": .null, "describeReason": .null, "description": .null, "recognizedText": .null,
+            "deviceWorkState": .null, "deviceWorkError": .null, "deviceWorkAttempts": 0,
+        ])
+    }
+
     private func image(_ id: String, _ describe: ImageProcessingJobState) -> PhotoRunImage {
-        PhotoRunImage(
-            id: ImageCode(id), position: nil, capturedAt: nil, capturedAtOffsetMinutes: nil,
-            targetState: .pending, skipReason: nil, originalUrl: "synthetic://\(id)",
-            cutoutUrl: nil, cutout: nil, describe: describe,
-            describeStartedAt: nil, describeCompletedAt: nil,
-            describeAttemptMs: nil, describeWaitingMs: nil, localAnalysisReady: true,
-            cutoutReason: nil, describeReason: nil, description: nil, recognizedText: nil,
-            deviceWorkState: nil, deviceWorkError: nil, deviceWorkAttempts: 0)
+        try! imageJSON(id, describe).decoded()
     }
 
     // CUBBY-1BJ: the console's automatic start ignored the Run's processor choice and asked the
@@ -29,17 +34,20 @@ struct PhotoGroupingReadinessTests {
             "runId": "RUN-2345", "purpose": "photo_inventory", "status": "running", "operations": [],
         ])
         func session(_ processor: PhotoRunProcessor?) -> RunConsoleSession {
-            RunConsoleSession(
-                snapshot: snapshot,
-                review: PhotoRunReviewResponse(
-                    review: PhotoGroupProposalList(
-                        runId: "RUN-2345", runStatus: .running, proposals: [], unassignedImageIds: []),
-                    images: [image("IMG-2345", .ready)],
-                    lifecycle: PhotoRunLifecycle(
-                        processor: processor, phase: .readyForHandoff, plannedImageCount: 1,
-                        openBatchCount: 0, finalizedImageCount: 1, describedImageCount: 1,
-                        failedImageIds: [], skippedImageCount: 0, proposedGroupCount: 0,
-                        committedGroupCount: 0, dispatchError: nil)))
+            let review: PhotoRunReviewResponse = try! JSONValue.object([
+                "review": [
+                    "runId": "RUN-2345", "runStatus": "running", "proposals": [], "unassignedImageIds": [],
+                ],
+                "images": [imageJSON("IMG-2345", .ready)],
+                "lifecycle": [
+                    "processor": processor.map { JSONValue.string($0.rawValue) } ?? .null,
+                    "phase": "ready_for_handoff", "plannedImageCount": 1,
+                    "openBatchCount": 0, "finalizedImageCount": 1, "describedImageCount": 1,
+                    "failedImageIds": [], "skippedImageCount": 0, "proposedGroupCount": 0,
+                    "committedGroupCount": 0, "dispatchError": .null,
+                ],
+            ]).decoded()
+            return RunConsoleSession(snapshot: snapshot, review: review)
         }
         #expect(session(nil).groupingReadiness == .readyToStart)
         #expect(session(.external).groupingReadiness == nil)

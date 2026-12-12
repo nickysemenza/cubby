@@ -1,28 +1,7 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { defineRule, type ESTree } from "vite-plus/lint/plugins";
+import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
 
-const repoRoot = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../..",
-);
-const definitions = resolve(
-  repoRoot,
-  "packages/schemas/src/entity-definitions",
-);
-const entityKeys = new Set(
-  readdirSync(definitions)
-    .filter((name) => name.endsWith(".entity.ts"))
-    .map((name) => {
-      const source = readFileSync(resolve(definitions, name), "utf8");
-      const key = /defineEntityModel\s*\(\s*\{\s*key:\s*["']([^"']+)["']/.exec(
-        source,
-      )?.[1];
-      if (!key) throw new Error(`Missing entity key in ${name}`);
-      return key;
-    }),
-);
+const entityKeys = new Set<string>(ENTITY_KEYS);
 
 function entityKeyType(text: string): boolean {
   if (/\b(?:Entity|\w*Entity(?:Key|Kind|Type)?|ShortcodeType)\b/.test(text))

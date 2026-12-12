@@ -98,6 +98,7 @@ import { Column, getColumnTable, getTableName } from "drizzle-orm";
 import { and, inArray, is, type SQL, sql } from "drizzle-orm";
 import { getTableConfig, IndexedColumn, PgTable } from "drizzle-orm/pg-core";
 
+import { normalizeTitle } from "~/lib/recipe-normalization";
 import type { Database } from "~/server/db";
 import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
@@ -111,8 +112,7 @@ import {
   entityLink,
   recipe,
 } from "~/server/db/schema";
-import { emailLinkDecisionsForPurchasesSql } from "~/server/domains/email/repo/email-decision-sql";
-import { normalizeTitle } from "~/server/domains/recipe/repo/crud";
+import { loadIntegrityProblemHooks } from "~/server/entity-kernel/plugins";
 import { edgeOwnerIdSql } from "~/server/generic/entity-links/repo/entity-edge-source";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -1215,6 +1215,8 @@ type UnlinkedShopOrderRow = {
 export async function findShipmentFulfillmentAnomalies(
   db: Database,
 ): Promise<ProblemItem<"shipmentFulfillmentAnomalies">[]> {
+  const { emailLinkDecisionsForPurchasesSql } =
+    await loadIntegrityProblemHooks();
   const database = getDb(db);
   const event = shipmentEventKind.enum;
   const deliveredMailEvent = "delivered";

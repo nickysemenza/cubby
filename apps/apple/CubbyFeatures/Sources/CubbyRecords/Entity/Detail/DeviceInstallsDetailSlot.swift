@@ -175,7 +175,7 @@ struct DeviceInstallsDetailSlot: View {
         defer { loading = false }
         do {
             let filters = EntityFilterState([
-                EntityFilterParameter.DeviceInstall.deviceId: [row.id]
+                EntityKey.deviceInstall.filterParameter("deviceId"): [row.id]
             ])
             let page = try await model.client.list(
                 EntityCatalog[.deviceInstall],

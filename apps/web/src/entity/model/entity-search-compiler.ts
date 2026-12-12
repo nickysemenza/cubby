@@ -131,13 +131,19 @@ type CompiledEntitySearchEntry<
   };
 };
 
-type CompiledEntitySearchMap<
-  Specs extends Readonly<
-    Record<string, Readonly<Record<string, SearchFieldSpec>>>
-  >,
-> = {
-  readonly [E in keyof Specs]: CompiledEntitySearchEntry<Specs[E]>;
-};
+/**
+ * Compile one entity's data-only generated search spec into `{ schema, validate, defaults }`.
+ * Schemas compile lazily on first `validate` or `.schema` read so boot never builds
+ * unused Zod objects.
+ */
+export function compileEntitySearchEntry<
+  const Fields extends Readonly<Record<string, SearchFieldSpec>>,
+>(fields: Fields): CompiledEntitySearchEntry<Fields> {
+  // SAFETY: this entity's `schema`, `validate`, and `defaults` match its literal spec keys plus `tableSearchFields`.
+  return createLazyEntitySearchEntry(
+    fields,
+  ) as unknown as CompiledEntitySearchEntry<Fields>;
+}
 
 const isEnumOptions = (
   source: z.ZodType<string> | readonly [string, ...string[]],
@@ -194,25 +200,4 @@ function createLazyEntitySearchEntry(
     validate: lazySearchSchema(getSchema),
     defaults,
   };
-}
-
-/**
- * Compile data-only generated search specs into per-entity `{ schema, validate, defaults }`.
- * Schemas compile lazily on first `validate` or `.schema` read so boot never builds
- * 30+ unused Zod objects.
- */
-export function compileEntitySearchMap<
-  const Specs extends Readonly<
-    Record<string, Readonly<Record<string, SearchFieldSpec>>>
-  >,
->(specs: Specs): CompiledEntitySearchMap<Specs> {
-  const out: Record<
-    string,
-    ReturnType<typeof createLazyEntitySearchEntry>
-  > = {};
-  for (const [entity, fields] of Object.entries(specs)) {
-    out[entity] = createLazyEntitySearchEntry(fields);
-  }
-  // SAFETY: every entity's `schema`, `validate`, and `defaults` match its literal spec keys plus `tableSearchFields`.
-  return out as unknown as CompiledEntitySearchMap<Specs>;
 }

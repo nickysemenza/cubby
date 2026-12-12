@@ -7,8 +7,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { ingredient } from "~/server/db/retained-tables";
 import { product } from "~/server/db/schema";
-import { loadProductPricing } from "~/server/domains/product/repo/pricing";
-import { getProductUnitMappingsByProductIds } from "~/server/domains/product/repo/unit-mappings";
+import { loadIngredientQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
@@ -113,6 +112,8 @@ async function loadSiblingPriceVerdicts(
     .flat();
   if (candidates.length === 0) return new Map();
   const productIds: ProductId[] = candidates.map((row) => row.id);
+  const { loadProductPricing, getProductUnitMappingsByProductIds } =
+    await loadIngredientQualityCheckHooks();
   const [pricing, mappingsById] = await Promise.all([
     loadProductPricing(db, candidates),
     getProductUnitMappingsByProductIds(db, productIds),
@@ -184,7 +185,7 @@ async function loadIngredientRows(
         WHERE dq_ingredient_recipe."id" = ${ingredientColumn("recipeId")}
           AND ${notDeleted("dq_ingredient_recipe")}
       )`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "ingredient",
         ingredientColumn("id"),
       )}`,

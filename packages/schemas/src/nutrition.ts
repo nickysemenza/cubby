@@ -1,22 +1,26 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
 import { z } from "zod";
 
 export const nutrientKey = z.enum(TIER1_NUTRIENT_KEYS);
 
-const coverage = z
-  .object({
-    covered: z.number().int().nonnegative(),
-    total: z.number().int().nonnegative(),
-    inferredZero: z.number().int().nonnegative().optional(),
-  })
-  .refine(
-    (value) =>
-      value.covered <= value.total &&
-      (value.inferredZero ?? 0) <= value.covered,
-    "Coverage exceeds the contributor count",
-  )
-  // A type-driven mock cannot satisfy `covered <= total`; pin one example.
-  .meta({ mockValue: { covered: 1, total: 1 } });
+const coverage = withNativeMeta(
+  z
+    .object({
+      covered: z.number().int().nonnegative(),
+      total: z.number().int().nonnegative(),
+      inferredZero: z.number().int().nonnegative().optional(),
+    })
+    .refine(
+      (value) =>
+        value.covered <= value.total &&
+        (value.inferredZero ?? 0) <= value.covered,
+      "Coverage exceeds the contributor count",
+    )
+    // A type-driven mock cannot satisfy `covered <= total`; pin one example.
+    .meta({ mockValue: { covered: 1, total: 1 } }),
+  { nativeConstructible: true },
+);
 export type MeasureEstimateCoverage = z.infer<typeof coverage>;
 
 const knownEstimate = {
@@ -28,25 +32,47 @@ const knownEstimate = {
 /** Bounds describe known contributions; partial estimates do not bound missing inputs. */
 export const measureEstimate = z
   .discriminatedUnion("status", [
-    z.object({ status: z.literal("complete"), ...knownEstimate }),
-    z.object({ status: z.literal("partial"), ...knownEstimate }),
-    z
-      .object({
-        status: z.literal("unavailable"),
-        reason: z.enum(["no_data", "yield_missing", "empty", "not_applicable"]),
-        // Present when the aggregate saw contributors but priced none of them
-        // (`covered` is always 0); absent for `empty` and for single-value
-        // display estimates with no contributors.
-        coverage: coverage.optional(),
-      })
-      .refine(
-        (value) => value.coverage === undefined || value.coverage.covered === 0,
-        "Unavailable estimates cannot cover contributors",
-      ),
-    z.object({
-      status: z.literal("pending"),
-      reason: z.enum(["totals_missing", "totals_stale"]),
-    }),
+    withNativeMeta(
+      z.object({ status: z.literal("complete"), ...knownEstimate }),
+      {
+        nativeConstructible: true,
+      },
+    ),
+    withNativeMeta(
+      z.object({ status: z.literal("partial"), ...knownEstimate }),
+      {
+        nativeConstructible: true,
+      },
+    ),
+    withNativeMeta(
+      z
+        .object({
+          status: z.literal("unavailable"),
+          reason: z.enum([
+            "no_data",
+            "yield_missing",
+            "empty",
+            "not_applicable",
+          ]),
+          // Present when the aggregate saw contributors but priced none of them
+          // (`covered` is always 0); absent for `empty` and for single-value
+          // display estimates with no contributors.
+          coverage: coverage.optional(),
+        })
+        .refine(
+          (value) =>
+            value.coverage === undefined || value.coverage.covered === 0,
+          "Unavailable estimates cannot cover contributors",
+        ),
+      { nativeConstructible: true },
+    ),
+    withNativeMeta(
+      z.object({
+        status: z.literal("pending"),
+        reason: z.enum(["totals_missing", "totals_stale"]),
+      }),
+      { nativeConstructible: true },
+    ),
   ])
   .refine(
     (value) =>

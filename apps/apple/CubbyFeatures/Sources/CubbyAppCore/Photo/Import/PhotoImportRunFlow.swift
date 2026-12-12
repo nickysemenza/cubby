@@ -234,8 +234,8 @@ package final class PhotoImportRunFlow {
         var filters = EntityFilterState()
         filters.set(
             [RunStatus.running, .needsReview, .completed].map(\.rawValue),
-            for: EntityFilterParameter.Run.status)
-        filters.set([RunPurpose.photoInventory.rawValue], for: EntityFilterParameter.Run.purpose)
+            for: EntityKey.run.filterParameter("status"))
+        filters.set([RunPurpose.photoInventory.rawValue], for: EntityKey.run.filterParameter("purpose"))
         do {
             openRuns = try await client.list(EntityCatalog[.run], pageSize: 50, filters: filters).items
         } catch {

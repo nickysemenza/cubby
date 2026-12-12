@@ -84,7 +84,7 @@ async function loadMealQualityRecords(
             )
           )
       )`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
+      hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "meal",
         mealColumn("id"),
       )}`,

@@ -49,10 +49,7 @@ import { z } from "zod";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransactionOn } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  imageJoinColumnFor,
-  reapUnreferencedImages,
-} from "~/server/domains/image/repo/image";
+import { loadRemovalDomainHooks } from "~/server/entity-kernel/plugins";
 import { tombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { countByTarget } from "~/server/entity-kernel/repo/impact";
 import {
@@ -211,6 +208,7 @@ const collectCascadingImageIds = async (
   children: readonly ChildCascade[],
   ids: readonly string[],
 ): Promise<ImageId[]> => {
+  const { imageJoinColumnFor } = await loadRemovalDomainHooks();
   const imageIds: ImageId[] = [];
   for (const child of children) {
     const imageColumn = imageJoinColumnFor(child.table);
@@ -345,6 +343,7 @@ export const removeEntity = async <E extends RemovableEntity>(
     // removal rather than the file deletion that followed from it. Re-checks
     // every id against the full edge set, so an image another entity still
     // shows survives.
+    const { reapUnreferencedImages } = await loadRemovalDomainHooks();
     const reaped = await reapUnreferencedImages(tx, cascadingImageIds);
     // `ids` is what was ACTUALLY removed, which is not always what the caller
     // asked for: `deleteTasks` passes `[...ids, ...liveSubtasks]`, so a request

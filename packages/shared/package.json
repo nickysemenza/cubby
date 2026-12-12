@@ -15,7 +15,7 @@
     "./calendar-layout/layout": "./src/calendar-layout/layout.ts",
     "./calendar-layout/period": "./src/calendar-layout/period.ts",
     "./client-constants": "./src/client-constants.ts",
-    "./entity-keys": "./src/generated/shortcode-registry.gen.ts",
+    "./entity-keys": "./src/entity-identities.ts",
     "./enum-palette": "./src/enum-palette.ts",
     "./evidence-text": "./src/evidence-text.ts",
     "./constants": "./src/constants.ts",
@@ -40,7 +40,7 @@
     "./ai/embedding-input": "./src/ai/embedding-input.ts"
   },
   "scripts": {
-    "typecheck": "node ../../scripts/ensure.ts generate && node ../../scripts/tsc.ts --noEmit",
+    "typecheck": "node ../../scripts/tsc.ts --noEmit",
     "test:watch": "vp test"
   },
   "dependencies": {

@@ -1,3 +1,9 @@
+import {
+  ENTITY_IDENTITIES,
+  ENTITY_KEYS,
+  IMAGE_ASSOCIATION_STORAGE,
+  SHORTCODE_PREFIX,
+} from "@cubby/shared/entity-keys";
 import { compileEntityDeclarations } from "./compile.ts";
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -72,8 +78,74 @@ export const loadEntityDeclarationBundle = async (): Promise<{
     }),
   );
   const entities = compileLoadedEntityDeclarations(loaded);
+  validateEntityIdentitiesParity(entities);
   validatePredicateBaseline(entities);
   return { entities, declarations: loaded };
+};
+
+const validateEntityIdentitiesParity = (
+  entities: readonly CompiledEntity[],
+) => {
+  const expectedKeys = [...ENTITY_KEYS];
+  const actualKeys = entities.map((entity) => entity.key);
+  if (
+    expectedKeys.length !== actualKeys.length ||
+    expectedKeys.some((key, index) => actualKeys[index] !== key)
+  ) {
+    throw new EntityDeclarationError(
+      `ENTITY_IDENTITIES/ENTITY_KEYS in packages/shared/src/entity-identities.ts drifted from *.entity.ts declarations.\nExpected: ${expectedKeys.join(", ")}\nActual:   ${actualKeys.join(", ")}`,
+    );
+  }
+  const byKey = new Map<string, (typeof ENTITY_IDENTITIES)[number]>(
+    ENTITY_IDENTITIES.map((entry) => [entry.key, entry]),
+  );
+  const shortcodeByKey = new Map<string, string>(
+    Object.entries(SHORTCODE_PREFIX),
+  );
+  const imageStorageByKey = new Map<string, string>(
+    Object.entries(IMAGE_ASSOCIATION_STORAGE),
+  );
+  for (const entity of entities) {
+    const identity = byKey.get(entity.key);
+    if (!identity) {
+      throw new EntityDeclarationError(
+        `Missing ${entity.key} in packages/shared/src/entity-identities.ts`,
+      );
+    }
+    const actualShortcode = entity.shortcode ?? null;
+    if (identity.shortcode !== actualShortcode) {
+      throw new EntityDeclarationError(
+        `${entity.key} shortcode mismatch: entity-identities.ts has ${String(identity.shortcode)}, declaration has ${String(actualShortcode)}`,
+      );
+    }
+    const prefixValue = shortcodeByKey.get(entity.key) ?? null;
+    if (prefixValue !== actualShortcode) {
+      throw new EntityDeclarationError(
+        `${entity.key} SHORTCODE_PREFIX mismatch: ${String(prefixValue)} vs ${String(actualShortcode)}`,
+      );
+    }
+    const actualBasePath = entity.route?.basePath ?? null;
+    if (actualBasePath !== null && identity.basePath !== actualBasePath) {
+      throw new EntityDeclarationError(
+        `${entity.key} basePath mismatch: entity-identities.ts has ${identity.basePath}, declaration has ${actualBasePath}`,
+      );
+    }
+    const actualImageStorage =
+      typeof entity.imagePolicy?.storage === "string"
+        ? entity.imagePolicy.storage
+        : null;
+    if (identity.imageStorage !== actualImageStorage) {
+      throw new EntityDeclarationError(
+        `${entity.key} imageStorage mismatch: entity-identities.ts has ${String(identity.imageStorage)}, declaration has ${String(actualImageStorage)}`,
+      );
+    }
+    const storageEntry = imageStorageByKey.get(entity.key) ?? null;
+    if (storageEntry !== actualImageStorage) {
+      throw new EntityDeclarationError(
+        `${entity.key} IMAGE_ASSOCIATION_STORAGE mismatch: ${String(storageEntry)} vs ${String(actualImageStorage)}`,
+      );
+    }
+  }
 };
 
 export const loadEntityDeclarations = async (): Promise<CompiledEntity[]> =>

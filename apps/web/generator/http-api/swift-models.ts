@@ -219,9 +219,15 @@ export function renderSwiftModels(
   contract: NativeContract,
   pinnedNames: ReadonlySet<string> = new Set(),
 ): SwiftModels {
+  type RenderMode = {
+    readonly decode: boolean;
+    readonly encode: boolean;
+    readonly init: boolean;
+  };
   const declarations = new Map<string, string>();
-  const encodeOnlyDeclarations = new Map<string, string>();
+  const declarationRenderers = new Map<string, (mode: RenderMode) => string>();
   const codablePinned = new Set<string>();
+  const constructiblePinned = new Set<string>();
   const declarationSchemas = new Map<string, string>();
   const nominalPinned = new Set<string>(pinnedNames);
   const singleConstScalar = (
@@ -401,8 +407,13 @@ export function renderSwiftModels(
       depend(name);
       if (schema["x-swift-nominal"] === true) nominalPinned.add(name);
       if (schema["x-native-codable"] === true) codablePinned.add(name);
+      if (schema["x-native-constructible"] === true)
+        constructiblePinned.add(name);
       const result = emit(schema, name);
       if (result !== name) {
+        if (schema["x-native-codable"] === true) codablePinned.add(result);
+        if (schema["x-native-constructible"] === true)
+          constructiblePinned.add(result);
         references.set(ref, result);
         return result;
       }
@@ -414,8 +425,14 @@ export function renderSwiftModels(
     references.set(ref, name);
     depend(name);
     if (schema["x-swift-nominal"] === true) nominalPinned.add(name);
+    if (schema["x-native-codable"] === true) codablePinned.add(name);
+    if (schema["x-native-constructible"] === true)
+      constructiblePinned.add(name);
     const result = emit(schema, name);
     if (result !== name) {
+      if (schema["x-native-codable"] === true) codablePinned.add(result);
+      if (schema["x-native-constructible"] === true)
+        constructiblePinned.add(result);
       claimDeclaration(name, schema);
       declarations.set(name, `public typealias ${name} = ${result}`);
     }
@@ -557,10 +574,40 @@ export function renderSwiftModels(
     const encodeFixed = fixed.map(
       ({ key }) => `        try container.encode(self.${identifier(key)})`,
     );
-    const tupleBody = (codable: boolean) =>
-      `public struct ${name}: ${codable ? "Codable, Hashable" : "Encodable, Equatable"}, Sendable {\n${fields.map(({ key, type }) => `    public var ${identifier(key)}: ${type}`).join("\n")}\n    public init(${fields.map(({ key, type }) => `${identifier(key)}: ${type}`).join(", ")}) {\n${fields.map(({ key }) => `        self.${identifier(key)} = ${identifier(key)}`).join("\n")}\n    }\n${codable ? `    public init(from decoder: any Decoder) throws {\n        var container = try decoder.unkeyedContainer()\n${decodeFixed.join("\n")}\n${rest === undefined ? `        guard container.isAtEnd else { throw DecodingError.dataCorrupted(.init(codingPath: container.codingPath, debugDescription: ${literal(`Expected exactly ${fixed.length} tuple elements`)})) }\n` : `        var values: [${rest}] = []\n        while !container.isAtEnd { values.append(try container.decode(${rest}.self)) }\n        self.rest = values\n`}    }\n` : ""}    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.unkeyedContainer()\n${encodeFixed.join("\n")}\n${rest === undefined ? "" : "        for value in self.rest { try container.encode(value) }\n"}    }\n}`;
-    declarations.set(name, tupleBody(true));
-    encodeOnlyDeclarations.set(name, tupleBody(false));
+    const renderTuple = ({ decode, encode, init }: RenderMode) => {
+      const conformances =
+        decode && encode
+          ? "Codable, Hashable, Sendable"
+          : decode
+            ? "Decodable, Hashable, Sendable"
+            : "Encodable, Equatable, Sendable";
+      const members = [
+        fields
+          .map(({ key, type }) => `    public var ${identifier(key)}: ${type}`)
+          .join("\n"),
+      ];
+      if (init) {
+        members.push(
+          `    public init(${fields.map(({ key, type }) => `${identifier(key)}: ${type}`).join(", ")}) {\n${fields.map(({ key }) => `        self.${identifier(key)} = ${identifier(key)}`).join("\n")}\n    }`,
+        );
+      }
+      if (decode) {
+        members.push(
+          `    public init(from decoder: any Decoder) throws {\n        var container = try decoder.unkeyedContainer()\n${decodeFixed.join("\n")}\n${rest === undefined ? `        guard container.isAtEnd else { throw DecodingError.dataCorrupted(.init(codingPath: container.codingPath, debugDescription: ${literal(`Expected exactly ${fixed.length} tuple elements`)})) }\n` : `        var values: [${rest}] = []\n        while !container.isAtEnd { values.append(try container.decode(${rest}.self)) }\n        self.rest = values\n`}    }`,
+        );
+      }
+      if (encode) {
+        members.push(
+          `    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.unkeyedContainer()\n${encodeFixed.join("\n")}\n${rest === undefined ? "" : "        for value in self.rest { try container.encode(value) }\n"}    }`,
+        );
+      }
+      return `public struct ${name}: ${conformances} {\n${members.join("\n")}\n}`;
+    };
+    declarationRenderers.set(name, renderTuple);
+    declarations.set(
+      name,
+      renderTuple({ decode: true, encode: true, init: true }),
+    );
     return name;
   };
   // Editors interpret the shared field envelope dynamically. Keep the entire
@@ -605,16 +652,39 @@ export function renderSwiftModels(
     return undefined;
   };
 
+  const pinMeta = (target: string, raw: Schema, schema: Schema) => {
+    if (
+      raw["x-native-codable"] === true ||
+      schema["x-native-codable"] === true
+    ) {
+      codablePinned.add(target);
+    }
+    if (
+      raw["x-native-constructible"] === true ||
+      schema["x-native-constructible"] === true
+    ) {
+      constructiblePinned.add(target);
+    }
+  };
+
   const emitNode = (raw: Schema | boolean, name: string): string => {
     if (raw === true) return "JSONValue";
     if (raw === false) throw new Error(`${name}: impossible schema`);
     if (isJSONValue(raw)) return "JSONValue";
     const { schema, nullable } = withoutNull(raw);
-    if (nullable) return `${emit(schema, `${name}Value`)}?`;
-    if (schema["x-native-codable"] === true) codablePinned.add(name);
+    if (nullable) {
+      const emitted = emit(schema, `${name}Value`);
+      pinMeta(emitted, raw, schema);
+      return `${emitted}?`;
+    }
+    pinMeta(name, raw, schema);
     if (typeof schema["x-swift-type"] === "string")
       return schema["x-swift-type"];
-    if (schema.$ref) return refType(schema.$ref);
+    if (schema.$ref) {
+      const target = refType(schema.$ref);
+      pinMeta(target, raw, schema);
+      return target;
+    }
     if (isFieldEnvelope(schema)) return "JSONValue";
     if (Array.isArray(schema.type))
       return emit(
@@ -733,13 +803,37 @@ export function renderSwiftModels(
         new Set(cases).size !== cases.length
       )
         throw new Error(`${name}: native union case collision`);
+      const renderUnion = ({ decode, encode }: RenderMode) => {
+        const conformances =
+          decode && encode
+            ? "Codable, Hashable, Sendable"
+            : decode
+              ? "Decodable, Hashable, Sendable"
+              : "Encodable, Equatable, Sendable";
+        const caseLines = types
+          .map(
+            (type, index) => `    case ${identifier(cases[index]!)}(${type})`,
+          )
+          .join("\n");
+        const members = [
+          decode ? `${caseLines}\n    case unrecognized(JSONValue)` : caseLines,
+        ];
+        if (decode) {
+          members.push(
+            `    public init(from decoder: any Decoder) throws {\n${discriminated ? `        let raw = try JSONValue(from: decoder)\n        switch raw[${literal(discriminator)}] {\n${types.map((type, index) => `        case ${values[index]!.map(pattern).join(", ")}: self = .${identifier(cases[index]!)}(try decoder.singleValueContainer().decode(${type}.self))`).join("\n")}\n        default: self = .unrecognized(raw)\n        }` : `        let raw = try JSONValue(from: decoder)\n        let matches = [${variants.map((variant) => `${matcher.reference(variant)}(raw)`).join(", ")}]\n        guard matches.filter({ $0 }).count == 1 else { self = .unrecognized(raw); return }\n${types.map((type, index) => `        if matches[${index}] { self = .${identifier(cases[index]!)}(try decoder.singleValueContainer().decode(${type}.self)); return }`).join("\n")}\n        self = .unrecognized(raw)`}\n    }`,
+          );
+        }
+        if (encode) {
+          members.push(
+            `    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.singleValueContainer()\n        switch self {\n${types.map((_, index) => `        case .${identifier(cases[index]!)}(let value): try container.encode(value)`).join("\n")}${decode ? "\n        case .unrecognized(let value): try container.encode(value)" : ""}\n        }\n    }`,
+          );
+        }
+        return `public indirect enum ${name}: ${conformances} {\n${members.join("\n")}\n}`;
+      };
+      declarationRenderers.set(name, renderUnion);
       declarations.set(
         name,
-        `public indirect enum ${name}: Codable, Hashable, Sendable {\n${types.map((type, index) => `    case ${identifier(cases[index]!)}(${type})`).join("\n")}\n    case unrecognized(JSONValue)\n    public init(from decoder: any Decoder) throws {\n${discriminated ? `        let raw = try JSONValue(from: decoder)\n        switch raw[${literal(discriminator)}] {\n${types.map((type, index) => `        case ${values[index]!.map(pattern).join(", ")}: self = .${identifier(cases[index]!)}(try decoder.singleValueContainer().decode(${type}.self))`).join("\n")}\n        default: self = .unrecognized(raw)\n        }` : `        let raw = try JSONValue(from: decoder)\n        let matches = [${variants.map((variant) => `${matcher.reference(variant)}(raw)`).join(", ")}]\n        guard matches.filter({ $0 }).count == 1 else { self = .unrecognized(raw); return }\n${types.map((type, index) => `        if matches[${index}] { self = .${identifier(cases[index]!)}(try decoder.singleValueContainer().decode(${type}.self)); return }`).join("\n")}\n        self = .unrecognized(raw)`}\n    }\n    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.singleValueContainer()\n        switch self {\n${types.map((_, index) => `        case .${identifier(cases[index]!)}(let value): try container.encode(value)`).join("\n")}\n        case .unrecognized(let value): try container.encode(value)\n        }\n    }\n}`,
-      );
-      encodeOnlyDeclarations.set(
-        name,
-        `public indirect enum ${name}: Encodable, Equatable, Sendable {\n${types.map((type, index) => `    case ${identifier(cases[index]!)}(${type})`).join("\n")}\n    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.singleValueContainer()\n        switch self {\n${types.map((_, index) => `        case .${identifier(cases[index]!)}(let value): try container.encode(value)`).join("\n")}\n        }\n    }\n}`,
+        renderUnion({ decode: true, encode: true, init: true }),
       );
       return name;
     }
@@ -829,10 +923,36 @@ export function renderSwiftModels(
             : `        try container.encode(self.${identifier(key)}, forKey: ${literal(key)})`,
         )
         .join("\n");
-      const renderStruct = (codable: boolean) =>
-        `public struct ${name}: ${codable ? "Codable, Hashable" : "Encodable, Equatable"}, Sendable {\n${props}\n    public init(${initParams}) {\n${initAssign}\n    }\n${codable ? `    public init(from decoder: any Decoder) throws {\n        let container = try decoder.container(keyedBy: WireKey.self)\n${decodeLines}\n    }\n` : ""}    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.container(keyedBy: WireKey.self)\n${encodeLines}\n    }\n}`;
-      declarations.set(name, renderStruct(true));
-      encodeOnlyDeclarations.set(name, renderStruct(false));
+      const renderStruct = ({ decode, encode, init }: RenderMode) => {
+        const conformances =
+          decode && encode
+            ? "Codable, Hashable, Sendable"
+            : decode
+              ? "Decodable, Hashable, Sendable"
+              : "Encodable, Equatable, Sendable";
+        const members = [props];
+        if (init) {
+          members.push(
+            `    public init(${initParams}) {\n${initAssign}\n    }`,
+          );
+        }
+        if (decode) {
+          members.push(
+            `    public init(from decoder: any Decoder) throws {\n        let container = try decoder.container(keyedBy: WireKey.self)\n${decodeLines}\n    }`,
+          );
+        }
+        if (encode) {
+          members.push(
+            `    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.container(keyedBy: WireKey.self)\n${encodeLines}\n    }`,
+          );
+        }
+        return `public struct ${name}: ${conformances} {\n${members.join("\n")}\n}`;
+      };
+      declarationRenderers.set(name, renderStruct);
+      declarations.set(
+        name,
+        renderStruct({ decode: true, encode: true, init: true }),
+      );
       return name;
     }
     if (
@@ -850,6 +970,7 @@ export function renderSwiftModels(
           "notice",
           "x-swift-nominal",
           "x-native-codable",
+          "x-native-constructible",
         ].includes(key),
       )
     )
@@ -868,8 +989,10 @@ export function renderSwiftModels(
     dependencies,
     nominalPinned,
   );
-  // Strictly input-only declarations never decode from the wire, so drop
-  // Decodable synthesis, `.unrecognized`, and input-only `NativeWireShapes`.
+  // Tailor each nominal declaration to its wire role:
+  // - Strictly input-only types drop Decodable, `.unrecognized`, and input-only NativeWireShapes.
+  // - Strictly output-only types (not reachable from inputs or `x-native-codable`) drop `encode(to:)`
+  //   and memberwise `public init(...)` (unless marked `x-native-constructible`).
   const reachDeclarations = (roots: Iterable<string>) => {
     const visited = new Set<string>();
     const visit = (name: string) => {
@@ -894,6 +1017,16 @@ export function renderSwiftModels(
     }
     return visited;
   };
+  const resolveAliasTarget = (name: string): string => {
+    let current = canonical.get(name) ?? name;
+    for (let depth = 0; depth < 32; depth += 1) {
+      const source = declarations.get(current);
+      const target = source ? TYPEALIAS.exec(source)?.[1]?.trim() : undefined;
+      if (!target || !declarations.has(target)) return current;
+      current = canonical.get(target) ?? target;
+    }
+    return current;
+  };
   const inputRoots = contract.operations
     .map((operation) => operation.body)
     .filter((key): key is string => Boolean(key))
@@ -904,13 +1037,26 @@ export function renderSwiftModels(
       .filter((key): key is string => Boolean(key)),
     ...contract.records,
   ].map((key) => refType(`native://${key}`));
-  outputRoots.push(...codablePinned);
   const inputReach = reachDeclarations(inputRoots);
-  const outputReach = reachDeclarations(outputRoots);
-  for (const name of inputReach) {
-    if (outputReach.has(name) || canonical.has(name)) continue;
-    const encodeOnly = encodeOnlyDeclarations.get(name);
-    if (encodeOnly !== undefined) declarations.set(name, encodeOnly);
+  const decodeReach = reachDeclarations([...outputRoots, ...codablePinned]);
+  const encodeReach = reachDeclarations([...inputRoots, ...codablePinned]);
+  const constructible = new Set<string>(inputReach);
+  for (const entry of constructiblePinned) {
+    for (const [token] of entry.matchAll(/[A-Za-z_][A-Za-z0-9_]*/gu)) {
+      if (declarations.has(token)) {
+        constructible.add(resolveAliasTarget(token));
+      }
+    }
+  }
+  for (const [name, render] of declarationRenderers) {
+    if (canonical.has(name)) continue;
+    const decode = decodeReach.has(name);
+    const encode = encodeReach.has(name);
+    if (!decode && !encode) continue;
+    declarations.set(
+      name,
+      render({ decode, encode, init: constructible.has(name) }),
+    );
   }
   const domains = new Map<string, Set<string>>();
   const mark = (name: string, domain: string) => {

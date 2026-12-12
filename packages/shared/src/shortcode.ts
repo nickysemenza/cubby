@@ -13,15 +13,9 @@ export {
   SHORTCODE_BODY_PATTERN,
   SHORTCODE_CHARS,
 } from "./shortcode-alphabet";
-import {
-  SHORTCODE_PREFIX,
-  type ShortcodeType,
-} from "./generated/shortcode-registry.gen";
+import { SHORTCODE_PREFIX, type ShortcodeType } from "./entity-identities";
 
-export {
-  SHORTCODE_PREFIX,
-  type ShortcodeType,
-} from "./generated/shortcode-registry.gen";
+export { SHORTCODE_PREFIX, type ShortcodeType } from "./entity-identities";
 
 /** Every canonical prefix that may legitimately cross an API or MCP boundary. */
 export const PUBLIC_SHORTCODE_PREFIXES = Object.values(SHORTCODE_PREFIX);
@@ -101,9 +95,9 @@ export function parseShortcodeFor<TInput>(
   return SHORTCODE_SCHEMA[type].parse(value);
 }
 
-// Per-entity named exports (`productShortcode`, `ProductShortcode`, ...) are
-// generated from the entity registry; ~150 sites import them by name.
-export * from "./generated/shortcode-named.gen";
+// Per-entity named exports (`productShortcode`, `ProductShortcode`, ...);
+// ~150 sites import them by name.
+export * from "./shortcode-named";
 export { SHORTCODE_TYPES, type ShortcodeFor } from "./shortcode-schema";
 
 /** Any entity's shortcode, for surfaces that hold a code before resolving it. */

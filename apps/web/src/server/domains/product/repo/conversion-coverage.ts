@@ -16,6 +16,7 @@ import {
   productConversionCoverage,
 } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import type { ProductConversionCoverageProjection } from "~/server/entity-kernel/ports";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 export const PRODUCT_CONVERSION_EVIDENCE_WAIT =
@@ -47,14 +48,7 @@ export const currentProductConversionCoverageCondition = () =>
     sql`${productConversionCoverage.computedAt} >= now() - interval '7 days'`,
   );
 
-export type ProductConversionCoverageProjection = {
-  productId: ProductId;
-  coverageTier: string;
-  coveredKinds: string[];
-  applicableKinds: string[];
-  islandCount: number;
-  status: "ready" | "unavailable";
-};
+export type { ProductConversionCoverageProjection };
 
 /**
  * Re-exported so existing importers (`product/index.ts`,

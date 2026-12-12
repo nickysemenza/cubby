@@ -27,19 +27,15 @@ const requireRepositoryPort = (entity: CompiledEntity): SourceRef => {
   return entity.ports.repository;
 };
 
-const reportBindingGlobPath = (module: string, entityKey: string): string => {
-  if (!module.startsWith("~/server/domains/"))
-    throw new EntityDeclarationError(
-      `${entityKey}: report binding module ${module} must live under ~/server/domains/.`,
-    );
-  return `${module.replace(/^~\/server\//u, "../")}.ts`;
-};
-
 /**
  * The runtime kernel-entity binding module (each kernel entity's repository
  * adapter and its `defineEntityOperations` closure), plus a separate
  * type-level check (`EntityPortExportChecks`) that every declared port source
  * reference actually exists on its module — without importing it for real.
+ *
+ * Per-entity lazy read/report loading lives in `~/server/entity-kernel/plugins`
+ * via typed `defineEntityServerPlugin` loaders rather than per-entity generated
+ * glue files.
  *
  * The check lives in its own file that nothing imports: several ports are
  * client modules, and type-importing them from the server bindings tied every
@@ -51,76 +47,6 @@ export const renderKernelBindingsArtifacts = (
   edges: readonly EdgeDefinition[] = [],
 ): EntityArtifacts[] => {
   const kernelEntities = kernelEntitiesFor(entities);
-
-  // Per-entity lazy read-binding leaves let `read-loaders.ts` load one entity's
-  // repository on demand via `import.meta.glob` without pulling all repositories.
-  const readBindingLeafArtifacts: EntityArtifacts[] = kernelEntities.map(
-    (entity) => {
-      const adapter = requireRepositoryPort(entity);
-      const bindingModule = adapter.module;
-      const bindingExport = adapter.export;
-      const customScaffold = ["inventory", "meal", "run"].includes(entity.key);
-      return {
-        relativePath: `apps/web/src/server/generated/entity-read-binding.${entity.key}.gen.ts`,
-        source: tsModule({
-          imports: [
-            {
-              from: bindingModule,
-              names: [`${bindingExport} as binding`],
-            },
-            ...(customScaffold
-              ? [
-                  {
-                    from: `~/server/domains/${entity.key}/repo/${entity.key === "run" ? "run" : "crud"}`,
-                    names: [`${entity.key}Scaffold as scaffold`],
-                  },
-                ]
-              : []),
-          ],
-          consts: [
-            {
-              name: "readBinding",
-              value: {
-                binding: tsReference("binding"),
-                scaffold: customScaffold
-                  ? tsReference("scaffold")
-                  : tsReference("binding", "repository", "scaffold"),
-              },
-            },
-          ],
-        }),
-      };
-    },
-  );
-
-  const readTitleSql = Object.fromEntries(
-    kernelEntities.map((entity) => {
-      const title = entity.fieldModel.storage.find(
-        (field) =>
-          field.key ===
-          entity.fieldModel.fields.find(
-            (field) => field.readKey === entity.inspector.titleField,
-          )?.key,
-      );
-      const composed =
-        !title || ["inventory", "meal", "run"].includes(entity.key);
-      return [
-        entity.key,
-        !composed && title && entity.table
-          ? `"${entity.table.name}"."${title.column}"::text`
-          : null,
-      ];
-    }),
-  );
-
-  const reportBindingPaths = Object.fromEntries(
-    kernelEntities
-      .filter((entity) => entity.ports.reports !== null)
-      .map((entity) => [
-        entity.key,
-        reportBindingGlobPath(entity.ports.reports!.module, entity.key),
-      ]),
-  );
 
   // `capabilities.timeline: "custom"` binds the declared port; `"default"`
   // entities are served by the shared default implementation and stay out.
@@ -198,46 +124,6 @@ export const renderKernelBindingsArtifacts = (
   };
 
   return [
-    ...readBindingLeafArtifacts,
-    {
-      relativePath:
-        "apps/web/src/server/generated/entity-kernel-bindings.gen.ts",
-      source: tsModule({
-        imports: [
-          {
-            from: "~/server/entity-kernel/read-loaders",
-            names: [
-              "buildEntityReadBindingLookup",
-              "buildEntityReportBindings",
-            ],
-          },
-        ],
-        consts: [
-          {
-            name: "readTitleSql",
-            exported: false,
-            value: readTitleSql,
-          },
-          {
-            name: "reportBindingPaths",
-            exported: false,
-            value: reportBindingPaths,
-          },
-        ],
-        bindings: [
-          {
-            name: "repositoryReadBinding",
-            factory: "buildEntityReadBindingLookup",
-            args: [tsReference("readTitleSql")],
-          },
-          {
-            name: "ENTITY_REPORT_BINDINGS",
-            factory: "buildEntityReportBindings",
-            args: [tsReference("reportBindingPaths")],
-          },
-        ],
-      }),
-    },
     portChecks(false),
     portChecks(true),
     {

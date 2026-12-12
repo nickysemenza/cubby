@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 
 /**
@@ -646,7 +647,9 @@ export type RunPurpose = keyof RunKinds;
 const purposes = Object.keys(RUN_KINDS) as [RunPurpose, ...RunPurpose[]];
 
 // Generator inputs and runtime schemas share this cycle-safe vocabulary.
-export const runPurpose = z.enum(purposes);
+export const runPurpose = withNativeMeta(z.enum(purposes), {
+  nativeRecord: true,
+});
 
 const purposesWhere = <P extends RunPurpose>(
   test: (kind: RunKindDeclaration) => boolean,

@@ -21,7 +21,7 @@ import { z } from "zod";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database } from "~/server/db";
-import { inventoryScaffold } from "~/server/domains/inventory/repo/crud";
+import { loadEntityScaffold } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
@@ -581,6 +581,7 @@ async function loadProductPlacements(db: Database, productIds: string[]) {
   );
   // Search can be the isolate's first operation. Load canonical field facts
   // explicitly rather than depending on another route's scaffold registration.
+  const inventoryScaffold = await loadEntityScaffold("inventory");
   const { fieldReads } = await inventoryScaffold.get(
     db,
     rows.map((row) => row.id),

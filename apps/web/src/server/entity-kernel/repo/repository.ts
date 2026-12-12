@@ -89,6 +89,7 @@ import type {
   EntitySortContract,
 } from "~/server/entity-kernel/adapter";
 import { deletedWithImages } from "~/server/entity-kernel/adapter";
+import { loadImageWriteHooks } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import type {
   EntitySchemaBindingEntity,
@@ -352,8 +353,7 @@ async function syncOrdinaryGallery(
   )
     return undefined;
   // Loaded on use: image writers initialize during this module's import cycle.
-  const { syncEntityImages } =
-    await import("~/server/domains/image/repo/entity-image-sync");
+  const { syncEntityImages } = await loadImageWriteHooks();
   const { detachedImageKeys } = await syncEntityImages(
     tx,
     parsedEntity,

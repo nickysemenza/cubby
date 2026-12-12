@@ -1,6 +1,6 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
-import { entitySearch } from "~/entity/generated/entity-search.gen";
+import { search as usdaSearch } from "~/entity/generated/entity-search.usda-food.gen";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { listChromePage } from "~/entity/routing/list-page";
 import { USDAFoodList } from "~/features/usda-food/usdafoodlist";
@@ -20,9 +20,9 @@ export const Route = createFileRoute("/_authenticated/usda/")({
     ensureEntityMetadata(context.queryClient, "usda-food").then(
       () => undefined,
     ),
-  validateSearch: entitySearch["usda-food"].validate,
+  validateSearch: usdaSearch.validate,
   search: {
-    middlewares: [stripSearchParams(entitySearch["usda-food"].defaults)],
+    middlewares: [stripSearchParams(usdaSearch.defaults)],
   },
   head: () => ({ meta: [{ title: pageTitle("USDA") }] }),
   component: USDAPage,

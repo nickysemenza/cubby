@@ -1,4 +1,4 @@
-import { entityInspectorMetadata } from "@cubby/schemas/entity-manifest";
+import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import {
   ENTITY_LABEL,
   ENTITY_NOT_FOUND_REASON,
@@ -191,7 +191,7 @@ export async function getEntityFields(
   if (found === null) {
     return { action: "get", entity: binding.entity, item: null };
   }
-  const emojiField = entityInspectorMetadata[binding.entity].recordEmojiField;
+  const emojiField = entityKernelFacts[binding.entity].recordEmojiField;
   const rows = projection.some((field) => DETAIL_MEDIA_FIELDS.has(field))
     ? listReadRowsSchema.parse(
         await withUniversalEntityMedia(

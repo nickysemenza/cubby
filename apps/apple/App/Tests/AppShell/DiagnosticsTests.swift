@@ -148,29 +148,32 @@ struct DiagnosticsTests {
 @Suite("Image diagnostics cancellation")
 struct ImageDiagnosticsCancellationTests {
     @Test func cancellingAnExplicitRunAllowsAnotherRequest() throws {
-        let date = Date(timeIntervalSince1970: 1_700_000_000)
         let missing: JSONValue = [
             "current": ["assignment": .null, "controls": ["kind": "readonly", "reason": "computed"]],
             "result": ["kind": "missing"],
         ]
-        let fields = try JSONValue.object(
+        let fields = JSONValue.object(
             Dictionary(
                 uniqueKeysWithValues: [
                     "representations", "url", "capturedByName", "sightings", "provenanceEvidenceLabel",
                     "dataQuality", "displayImages",
-                ].map { ($0, missing) })
-        ).decoded(ImageDetailOutFields.self)
-        let detail = ImageDetailOut(
-            filename: "sample.jpg", id: ImageCode("IMG-4K7M"), key: "synthetic-image",
-            size: 1, contentType: "image/jpeg", status: .uploaded,
-            width: nil, height: nil, detectedContentType: nil, sha256: nil, renderStatus: nil,
-            storageStatus: nil,
-            source: .unknown, sourcePageUrl: nil, sourceAssetUrl: nil, sourceName: nil, useOriginal: false,
-            verifiedAt: nil,
-            capturedAt: nil, capturedAtOffsetMinutes: nil, captureLocation: nil, capturePlaceName: nil,
-            captureDeviceLabel: nil, capturedByPartyId: nil, captureAttribution: .none,
-            provenanceEvidence: nil, sourceEvidence: nil,
-            createdAt: date, updatedAt: date, associations: [], attachments: [], fields: fields)
+                ].map { ($0, missing) }))
+        var row = Dictionary(
+            uniqueKeysWithValues: [
+                "width", "height", "detectedContentType", "sha256", "renderStatus", "storageStatus",
+                "sourcePageUrl", "sourceAssetUrl", "sourceName", "verifiedAt", "capturedAt",
+                "capturedAtOffsetMinutes", "captureLocation", "capturePlaceName", "captureDeviceLabel",
+                "capturedByPartyId", "provenanceEvidence", "sourceEvidence",
+            ].map { ($0, JSONValue.null) })
+        row.merge(
+            [
+                "filename": "sample.jpg", "id": "IMG-4K7M", "key": "synthetic-image",
+                "size": 1, "contentType": "image/jpeg", "status": "UPLOADED",
+                "source": "unknown", "useOriginal": false, "captureAttribution": "none",
+                "createdAt": "2023-11-14T22:13:20.000Z", "updatedAt": "2023-11-14T22:13:20.000Z",
+                "associations": [], "attachments": [], "fields": fields,
+            ], uniquingKeysWith: { _, next in next })
+        let detail: ImageDetailOut = try JSONValue.object(row).decoded()
         let client = CubbyClient(
             baseURL: URL(string: "https://example.invalid")!,
             credentials: CredentialProvider(host: "example.invalid", store: InMemorySessionTokenStore()))

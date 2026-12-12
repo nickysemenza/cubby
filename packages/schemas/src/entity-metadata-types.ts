@@ -1,30 +1,210 @@
+import type { ShortcodeType } from "@cubby/shared";
+import type { z } from "zod";
+import type { ConnectedView } from "./connected-view-definitions";
 import type { Entity } from "./entity-core";
+import type { FilterKind } from "./entity-definitions/definition/primitives";
 import type { EntityDescriptor } from "./entity-manifest";
+import type {
+  EntityFilterDescriptorMetadata,
+  GeneratedChain,
+  GeneratedEntityFieldModel,
+  GeneratedGroupChoice,
+  GeneratedInherit,
+  GeneratedListField,
+  GeneratedListFieldPresentation,
+  GeneratedListScope,
+  GeneratedRowSet,
+} from "./entity-projection-types";
 import type { EntitySummary } from "./entity-summary-types";
 import type {
-  EntityInspectorMetadata,
-  GeneratedEntityFieldModel,
-} from "./entity-projection-types";
-import type { z } from "zod";
+  GeneratedAuditFieldMap,
+  GeneratedEditableEntity,
+  GeneratedListTermKey,
+  GeneratedPluralEntity,
+  GeneratedSortableEntity,
+} from "./generated/entity-literal-types.gen";
+import type { RelatedViewDefinition, RelatedViewKey } from "./related-view";
+import type { StructuredValueSchema } from "./structured-value-schema";
+
 export type StoredResultSchemas = Readonly<Record<string, z.ZodType>>;
-export type TupleMember<T extends readonly string[]> = T[number];
 export type TypeMap<T> = T;
-export type EntityMetadataSlice = {
-  entity: string;
-  dependencies: readonly string[];
-  descriptor: EntityDescriptor;
-  summary: EntitySummary;
-  fields: GeneratedEntityFieldModel;
-  envelopeFields: readonly string[];
-  relatedViews: unknown;
-  connections: unknown;
-  filterDescriptors: unknown;
-  createDefaults: unknown;
-  structuredSchemas: unknown;
-  listFields: unknown;
-  sort: unknown;
-  editIntents: unknown;
+
+type BrowserFilterExpandRule =
+  | "dateRange"
+  | "expenseCount"
+  | "vendorPurchases"
+  | "latestPurchaseDate"
+  | "verifiedDate"
+  | "productPurchaseDate"
+  | "productTask"
+  | "taskDue"
+  | "postedDate"
+  | "createdDate"
+  | "updatedDate";
+
+type BrowserFilterOption = {
+  readonly value: string;
+  readonly label: string;
+  readonly meta?: boolean;
+  readonly role?: string;
+  readonly color?: string;
+  readonly glyph?: { readonly phosphor: string; readonly sfSymbol: string };
+  readonly patch?: Readonly<
+    Record<string, string | number | boolean | readonly string[] | null>
+  >;
+  readonly [key: string]: unknown;
 };
+
+export type BrowserFilterDescriptor = Omit<
+  EntityFilterDescriptorMetadata,
+  "kind" | "options" | "optionsRef" | "expandRef" | "brandRef" | "optionSource"
+> & {
+  readonly kind: FilterKind;
+  readonly options: readonly BrowserFilterOption[] | null;
+  readonly expandRule: BrowserFilterExpandRule | null;
+  readonly brand: {
+    readonly entity: ShortcodeType;
+    readonly optionsKind?:
+      | "locationWithInventory"
+      | "ingredientWithProduct"
+      | "locationIdentityProduct";
+  } | null;
+  readonly optionSource:
+    | {
+        readonly kind: "entity";
+        readonly entity: Entity;
+        readonly optionsKind?:
+          | "locationWithInventory"
+          | "ingredientWithProduct"
+          | "locationIdentityProduct";
+      }
+    | {
+        readonly kind: "relation";
+        readonly relationKey: string;
+        readonly entity: Entity;
+      }
+    | { readonly kind: "fixed" }
+    | null;
+};
+
+type GeneratedListSubtreeEntry = {
+  readonly key: string;
+  readonly default: boolean;
+};
+
+type GeneratedListMetricEntry = {
+  readonly key: string;
+  readonly label: string;
+  readonly format: "currency" | "signedCurrency" | "count" | "number";
+};
+
+type GeneratedListEvidenceMetricEntry = {
+  readonly key: string;
+  readonly label: string;
+  readonly description: string;
+  readonly format: "currency" | "integer";
+  readonly unit: string;
+  readonly summary: boolean;
+  readonly rows: string;
+  readonly identity: string;
+  readonly value: string;
+  readonly where?: string;
+  readonly bindings: Readonly<Record<string, string>>;
+};
+
+type GeneratedListHierarchy = {
+  readonly parentField: string;
+  readonly maxDepth: number;
+  readonly column: string;
+};
+
+type EntityMetadataListFields = {
+  readonly presentation: Readonly<
+    Record<string, GeneratedListFieldPresentation>
+  >;
+  readonly grouping: readonly GeneratedGroupChoice[];
+  readonly hierarchy: GeneratedListHierarchy | null;
+  readonly subtree: Readonly<Record<string, GeneratedListSubtreeEntry>>;
+  readonly metrics: readonly GeneratedListMetricEntry[];
+};
+
+type EntitySortMetadata = {
+  readonly fields: readonly string[];
+  readonly default: string;
+  readonly direction: "asc" | "desc";
+};
+
+type EntityEditIntentsMetadata = {
+  readonly fields: Readonly<Record<string, readonly string[]>>;
+  readonly create: readonly string[];
+  readonly update: readonly string[];
+  readonly required: Readonly<Record<string, readonly string[]>>;
+};
+
+export type EntityMetadataSlice<E extends Entity = Entity> = {
+  readonly entity: E;
+  readonly dependencies: readonly Entity[];
+  readonly descriptor: EntityDescriptor;
+  readonly summary: Omit<EntitySummary, "plural"> & {
+    readonly plural: E extends GeneratedPluralEntity ? string : string | null;
+  };
+  readonly fields: GeneratedEntityFieldModel<Entity, GeneratedAuditFieldMap[E]>;
+  readonly envelopeFields: readonly string[];
+  readonly relatedViews: readonly (RelatedViewDefinition & {
+    readonly key: RelatedViewKey;
+  })[];
+  readonly connections: {
+    readonly views: readonly ConnectedView[];
+    readonly context: readonly ConnectedView[];
+  };
+  readonly filterDescriptors: readonly BrowserFilterDescriptor[];
+  readonly createDefaults: Readonly<Record<string, unknown>>;
+  readonly structuredSchemas: Readonly<Record<string, StructuredValueSchema>>;
+  readonly listFields: EntityMetadataListFields;
+  readonly sort: E extends GeneratedSortableEntity
+    ? EntitySortMetadata
+    : EntitySortMetadata | null;
+  readonly editIntents: E extends GeneratedEditableEntity
+    ? EntityEditIntentsMetadata
+    : EntityEditIntentsMetadata | null;
+};
+
+export type GeneratedEntityFieldModelMap = {
+  readonly [E in Entity]: GeneratedEntityFieldModel<
+    Entity,
+    GeneratedAuditFieldMap[E]
+  >;
+};
+
+type GeneratedEntityListFieldsEntry = {
+  readonly evidenceMetrics: readonly GeneratedListEvidenceMetricEntry[];
+  readonly derived: Readonly<Record<string, GeneratedListField>>;
+  readonly rows: Readonly<Record<string, GeneratedRowSet>>;
+  readonly terms: Readonly<Record<string, GeneratedListTermKey>>;
+  readonly inherit: Readonly<Record<string, GeneratedInherit>>;
+  readonly chains: Readonly<Record<string, GeneratedChain>>;
+  readonly hierarchy: GeneratedListHierarchy | null;
+  readonly subtree: Readonly<Record<string, GeneratedListSubtreeEntry>>;
+  readonly grouping: readonly GeneratedGroupChoice[];
+  readonly metrics: readonly GeneratedListMetricEntry[];
+  readonly scope: readonly string[];
+  readonly scopes: Readonly<Record<string, GeneratedListScope>>;
+  readonly filterUrlKeys: readonly string[];
+};
+
+export type GeneratedEntityListFields = Readonly<
+  Record<Entity, GeneratedEntityListFieldsEntry>
+>;
+
+export type GeneratedStoredDerivedEntry = {
+  readonly entity: Entity;
+  readonly key: string;
+  readonly table: string | null;
+  readonly type: string;
+  readonly publishes: "derivedValue" | "ownTable";
+  readonly stored: Readonly<Record<string, unknown>>;
+};
+
 export type EntityRosterData = Record<
   Entity,
   {
@@ -64,8 +244,4 @@ export type EntityRosterData = Record<
     countable: boolean;
     displayImages: boolean;
   }
->;
-export type MetadataEntityInspectorMetadata = Record<
-  Entity,
-  EntityInspectorMetadata
 >;

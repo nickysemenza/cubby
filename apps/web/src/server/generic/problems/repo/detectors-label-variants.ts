@@ -9,10 +9,7 @@ import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { purchase, vendor } from "~/server/db/retained-tables";
-import {
-  readDistinctVendorPairs,
-  vendorPair,
-} from "~/server/domains/vendor/repo/vendor-name-match";
+import { loadVendorDuplicateProblemHooks } from "~/server/entity-kernel/plugins";
 
 /** Review competing Vendor identity keys and seller-specific website domains. */
 export const findDuplicateVendors = async (
@@ -46,6 +43,8 @@ export const findDuplicateVendors = async (
     if (!site) continue;
     groups.set(`site:${site}`, [...(groups.get(`site:${site}`) ?? []), row]);
   }
+  const { readDistinctVendorPairs, vendorPair } =
+    await loadVendorDuplicateProblemHooks();
   const closed = await readDistinctVendorPairs(db);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const neighbors = new Map(

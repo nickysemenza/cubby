@@ -1,10 +1,10 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import {
   optionPhase,
-  type CompiledEntityPresentation,
   type EntityPhase,
-} from "@cubby/schemas/entity-definitions/definition";
+} from "@cubby/schemas/entity-definitions/definition-constants";
 import { displayItem } from "@cubby/schemas/entity-definitions/label-field";
+import { type CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { runWaitingOn, type RunWaitingOn } from "@cubby/schemas/execution";
 import {

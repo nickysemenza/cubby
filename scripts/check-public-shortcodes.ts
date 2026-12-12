@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { SHORTCODE_PREFIX } from "../packages/shared/src/generated/shortcode-registry.gen.ts";
+import { SHORTCODE_PREFIX } from "../packages/shared/src/entity-identities.ts";
 import { SHORTCODE_BODY_PATTERN } from "../packages/shared/src/shortcode-alphabet.ts";
 
 const CANONICAL_PREFIXES = [...new Set(Object.values(SHORTCODE_PREFIX))].map(

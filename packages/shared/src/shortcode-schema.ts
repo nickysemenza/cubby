@@ -3,10 +3,7 @@ import { withNativeMeta } from "./native-schema-meta";
 import { mapRecord, recordKeys } from "./record";
 import { capitalize } from "./text-case";
 import { SHORTCODE_BODY_PATTERN } from "./shortcode-alphabet";
-import {
-  SHORTCODE_PREFIX,
-  type ShortcodeType,
-} from "./generated/shortcode-registry.gen";
+import { SHORTCODE_PREFIX, type ShortcodeType } from "./entity-identities";
 
 /** Branded shortcode codecs defined in `CubbyAPISupport`. */
 const SWIFT_SHORTCODE_TYPES: Partial<Record<ShortcodeType, string>> = {

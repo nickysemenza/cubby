@@ -63,7 +63,7 @@ export type KernelActions = Readonly<
 
 /**
  * The entity-kernel actions the HTTP API serves per entity, as data: the
- * native client's capability table (`entity-kernel.json`) and the web
+ * native client's capability table (folded into `entity-manifest.json`) and the web
  * inspector's native coverage are derived from it in the native contract stage.
  */
 export const kernelHttpActionsFor = (

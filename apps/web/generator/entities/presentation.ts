@@ -11,19 +11,17 @@ import type {
 } from "@cubby/schemas/entity-definitions/definition";
 import { relationshipProvenanceSchema } from "./list-fields.ts";
 import { curatedConnectionViews } from "@cubby/schemas/compiler/connected-view-definitions";
-import {
-  PHASE_GROUPING_KEY,
-  listViewId,
-} from "@cubby/schemas/entity-definitions/definition";
+import { PHASE_GROUPING_KEY } from "@cubby/schemas/entity-definitions/definition-constants";
+import { listViewId } from "@cubby/schemas/entity-definitions/presentation-types";
 import { relationSectionPlanSchema } from "@cubby/schemas/entity-definitions/relation-plan";
 import type {
   CompiledEditSection,
   CompiledRecordGlyph,
   DetailLens,
   DetailSummaryLayout,
-  EntityDeclarationMetadata,
-  EntityPresentation,
-} from "@cubby/schemas/entity-definitions/definition";
+} from "@cubby/schemas/entity-definitions/definition-constants";
+import type { EntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
+import type { EntityDeclarationMetadata } from "@cubby/schemas/entity-definitions/definition";
 import { EntityDeclarationError } from "./declaration-types.ts";
 import type {
   CompiledEntity,

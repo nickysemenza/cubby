@@ -30,6 +30,7 @@ import { specialistListReadProjection } from "~/entity/entity-list/list-read-dem
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { listOverrides } from "~/entity/list-columns/list-overrides.fixtures";
 import { entityListInputSchema } from "~/entity/model/list-contracts";
+import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { listPage } from "~/entity/routing/list-page";
 import { mealNameUpdate } from "~/features/meal/list-columns";
 import { installFeatures } from "~/features/registry";
@@ -44,6 +45,7 @@ import type {
 } from "~/entity/table/use-paginated-table-core";
 
 installFeatures();
+await ensureAllEntityWebPlugins();
 const queryClient = createEditorTestQueryClient();
 
 let harness: ReturnType<typeof createBrowserTestHarness> | undefined;

@@ -3,7 +3,7 @@ import type {
   PhysicalEdge,
 } from "@cubby/schemas/entity-integrity";
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
-import { entityInspectorMetadata } from "@cubby/schemas/entity-manifest";
+import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import { getColumnTable } from "drizzle-orm";
 import { is } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
@@ -60,7 +60,7 @@ export function buildIntegrityCatalog(): IntegrityCatalog {
     entity: entry.entity,
     operation: entry.operation,
     owner:
-      entityInspectorMetadata[entry.entity].operationOwners[entry.operation] ??
+      entityKernelFacts[entry.entity].operationOwners[entry.operation] ??
       (() => {
         throw new Error(
           `${entry.entity}.${entry.operation} has lifecycle policy without an executable owner`,

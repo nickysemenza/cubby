@@ -16,6 +16,12 @@ import { parseJsonAs } from "@cubby/shared/parse-json-as";
 import { z } from "zod";
 
 import { IMAGE_DESCRIPTION_IDENTITY } from "~/server/ai/policy/feature-identity";
+import {
+  compatibleSubjectLiftOutputs,
+  IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
+} from "~/server/entity-kernel/repo/image-media-sql";
+
+export { compatibleSubjectLiftOutputs, IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION };
 
 /** Changing this requires a fresh cloud-description job and analysis cache key. */
 export const IMAGE_ANALYSIS_NORMALIZATION_REVISION = 1;
@@ -121,13 +127,7 @@ export const cloudImageAttemptStartedKey = (attemptId: string) =>
 export const cloudImageProviderRequestedKey = (attemptId: string) =>
   `${attemptId}:cloud-provider-requested`;
 
-// Cloud eligibility no longer gates Apple subject lifting; prior skipped work can be rescheduled.
-export const IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION = 2;
-// Revision 2 changes eligibility, not the cutout format or algorithm.
-export const compatibleSubjectLiftOutputs = [
-  1,
-  IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
-];
+// Subject-lift revisions live in `~/server/entity-kernel/repo/image-media-sql` and are re-exported above.
 
 /** Catalog item entity kinds eligible for automatic subject lifting. */
 const AUTOMATIC_SUBJECT_LIFT_ENTITIES: ReadonlySet<Entity> = new Set([

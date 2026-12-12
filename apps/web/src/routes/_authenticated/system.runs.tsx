@@ -1,7 +1,7 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
 import { entityListLoader } from "~/entity/entity-list-ssr";
-import { entitySearch } from "~/entity/generated/entity-search.gen";
+import { search as runSearch } from "~/entity/generated/entity-search.run.gen";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { listPage } from "~/entity/routing/list-page";
 import { pageTitle } from "~/lib/page-title";
@@ -15,8 +15,8 @@ const loadRuns = entityListLoader("run");
 export const Route = createFileRoute("/_authenticated/system/runs")({
   beforeLoad: ({ context }) =>
     ensureEntityMetadata(context.queryClient, "run").then(() => undefined),
-  validateSearch: entitySearch.run.validate,
-  search: { middlewares: [stripSearchParams(entitySearch.run.defaults)] },
+  validateSearch: runSearch.validate,
+  search: { middlewares: [stripSearchParams(runSearch.defaults)] },
   loaderDeps: ({ search }) => search,
   loader: loadRuns,
   head: () => ({ meta: [{ title: pageTitle("Runs") }] }),

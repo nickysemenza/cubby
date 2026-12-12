@@ -11,10 +11,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
-import { featureEntityActions } from "~/features/registry-entity-actions";
 
+import { locationEntityActions } from "../location/plugin";
 import { useDiscardInventoryAction } from "./discard-inventory-action";
 import { useMoveInventoryEntityAction } from "./inventory-location-entity-actions";
+import { inventoryEntityActions } from "./plugin";
 
 const inventoryRow = {
   id: testShortcode("inventory", "INV-4K7M"),
@@ -80,12 +81,18 @@ function MoveInventoryActionHarness({
 
 describe("inventory and location action catalog", () => {
   it("keeps declared action order and surfaces stable", () => {
-    expect(featureEntityActions.inventoryLocation.map(({ id }) => id)).toEqual([
+    const moveAction = inventoryEntityActions.find(
+      ({ id }) => id === "move-inventory",
+    );
+    expect([
+      moveAction?.id,
+      ...locationEntityActions.map(({ id }) => id),
+    ]).toEqual([
       "move-inventory",
       "print-location-labels",
       "move-location-under",
     ]);
-    expect(featureEntityActions.inventoryLocation[0]).toMatchObject({
+    expect(moveAction).toMatchObject({
       entities: ["inventory"],
       surfaces: ["row", "selection", "inspector", "detail"],
     });

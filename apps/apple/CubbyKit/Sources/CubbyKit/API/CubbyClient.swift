@@ -51,7 +51,7 @@ public actor CubbyClient {
         if descriptor.key == .product {
             filters.set(
                 [PresenceFilterValue.has.rawValue],
-                for: EntityFilterParameter.Product.relatedInventoryPresenceFilter)
+                for: EntityKey.product.filterParameter("relatedInventoryPresenceFilter"))
         }
         return try await list(
             descriptor, page: page, pageSize: pageSize, filters: filters,
@@ -65,7 +65,7 @@ public actor CubbyClient {
         let rows = try await list(
             EntityCatalog[.product], page: page, pageSize: pageSize, sort: "-createdAt",
             filters: EntityFilterState([
-                EntityFilterParameter.Product.image: [PresenceFilterValue.has.rawValue]
+                EntityKey.product.filterParameter("image"): [PresenceFilterValue.has.rawValue]
             ]))
         return ListPage(items: rows.items.map { ProductCode($0.id) }, meta: rows.meta)
     }
@@ -75,7 +75,7 @@ public actor CubbyClient {
     public func products(matchingBarcode gtin: String) async throws -> [EntityRow] {
         try await list(
             EntityCatalog[.product], page: 1, pageSize: 5, sort: "name",
-            filters: EntityFilterState([EntityFilterParameter.Product.primaryGtin: [gtin]])
+            filters: EntityFilterState([EntityKey.product.filterParameter("primaryGtin"): [gtin]])
         ).items
     }
 
@@ -91,6 +91,18 @@ public actor CubbyClient {
                 scope: scope.map { EntityRefInput(entityKind: $0.entity, entityId: $0.id) },
                 surface: .init(rawValue: surface))
         )
+    }
+
+    public func fieldExplanationWithRaw(
+        subject: EntityRef, field: String, surface: String = "detail", scope: EntityRef? = nil
+    ) async throws -> (explanation: FieldExplanationOutput, raw: JSONValue) {
+        let raw: JSONValue = try await request(
+            "fieldExplanation.explain",
+            body: FieldExplanationInput(
+                entityKind: subject.entity, entityId: subject.id, field: field,
+                scope: scope.map { EntityRefInput(entityKind: $0.entity, entityId: $0.id) },
+                surface: .init(rawValue: surface)))
+        return (try raw.decoded(), raw)
     }
 
     /// One page of rows through the entity's generated native read kind. `filters` are keyed by
@@ -197,7 +209,8 @@ public actor CubbyClient {
                 throw EntityFilterError.invalidValue(
                     parameter: "id", value: id, expected: "a numeric FDC ID")
             }
-            guard let food = try await native_usdaFood_detail(body: .init(id: fdcID)) else {
+            let food = try await native_usdaFood_detail(body: .init(id: fdcID))
+            guard food != .null else {
                 return nil
             }
             let raw = try usdaFoodJSON(food)
@@ -261,12 +274,10 @@ public actor CubbyClient {
                     debugDescription:
                         "entity.relation does not support \(source.entity.rawValue).\(relation)"))
         }
-        return try JSONValue(
-            encoding: try await native_entity_relation(
-                body: .init(
-                    entity: entity, relation: relationKey, id: source.id,
-                    offset: offset, limit: limit, targetIds: targetIDs)
-            ))
+        return try await native_entity_relation(
+            body: .init(
+                entity: entity, relation: relationKey, id: source.id,
+                offset: offset, limit: limit, targetIds: targetIDs))
     }
 
     /// Every curated connected view of `source` in manifest order: each view's complete count and
@@ -594,9 +605,12 @@ public actor CubbyClient {
         input.pagination = .init(pageIndex: max(0, page - 1), pageSize: max(1, pageSize))
         input.sort = usdaFoodSort(sort)
         let result = try await native_usdaFood_list(body: input)
+        guard let meta = result["meta"] else { throw URLError(.cannotParseResponse) }
         return ListPage(
-            items: try result.items.compactMap { descriptor.row(from: try usdaFoodJSON($0)) },
-            meta: result.meta
+            items: try (result["items"]?.arrayValue ?? []).compactMap {
+                descriptor.row(from: try usdaFoodJSON($0))
+            },
+            meta: try meta.decoded()
         )
     }
 
@@ -611,36 +625,22 @@ public actor CubbyClient {
         }
     }
 
-    private func usdaFoodJSON(_ food: some USDAFoodRow) throws -> JSONValue {
-        try normalizedJSON(food) { object in
-            object["id"] = .string(String(food.fdcId))
-            object["description"] = .string(food.foodInfo.description)
-        }
-    }
-
-    private func normalizedJSON<Value: Encodable>(
-        _ value: Value,
-        mutate: (inout [String: JSONValue]) -> Void
-    ) throws -> JSONValue {
-        guard case .object(var object) = try JSONValue(encoding: value) else {
+    private func usdaFoodJSON(_ value: JSONValue) throws -> JSONValue {
+        guard case .object(var object) = value,
+            let fdcNumber = object["fdc_id"]?.doubleValue,
+            let fdcId = Int(exactly: fdcNumber),
+            let description = object["foodInfo"]?["description"]?.stringValue
+        else {
             throw URLError(.cannotParseResponse)
         }
-        mutate(&object)
+        object["id"] = .string(String(fdcId))
+        object["description"] = .string(description)
         return .object(object)
     }
 
 }
 
 extension CubbyClient: EntityRelationshipsClient {}
-
-/// A USDA list row (no full nutrient table) or a single-food read.
-protocol USDAFoodRow: Encodable {
-    var fdcId: FdcId { get }
-    var foodInfo: FoodInfo { get }
-}
-
-extension FoodSummaryWithLinkedProducts: USDAFoodRow { var fdcId: FdcId { fdc_id } }
-extension UsdaFoodListRow: USDAFoodRow { var fdcId: FdcId { fdc_id } }
 
 /// One location as the bin pickers list it.
 public struct LocationChoice: Identifiable, Sendable, Hashable {

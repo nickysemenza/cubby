@@ -9,6 +9,7 @@ import {
   problemQueryDeclarations,
 } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import type { SortParams } from "@cubby/schemas/pagination";
+import type { ProductConversionCoverageFreshness } from "@cubby/schemas/problems";
 import type { ProblemKey } from "@cubby/schemas/problems-raw-read";
 import { z } from "zod";
 
@@ -18,10 +19,7 @@ import {
   type ListEntity,
 } from "~/entity/model/list-contracts";
 import type { Database } from "~/server/db";
-import {
-  getProductConversionCoverageFreshness,
-  type ProductConversionCoverageFreshness,
-} from "~/server/domains/product/repo/conversion-coverage";
+import { loadConversionCoverageHooks } from "~/server/entity-kernel/plugins";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { selectListReadRows } from "~/server/generic/list/repo/list-read-schema";
@@ -74,7 +72,7 @@ const readEntityProblem = async (
   const context = await scaffold.context(
     db,
     request,
-    diagnosticListSeeds(diagnostic),
+    await diagnosticListSeeds(diagnostic),
   );
   const page = await scaffold.read(db, request, { context });
   return fields
@@ -175,7 +173,9 @@ export const executeEntityProblem = async (
   const projection =
     options.mode !== "count" && usesConversionCoverageProjection(key)
       ? (options.projectionFreshness ??
-        (await getProductConversionCoverageFreshness(db)))
+        (await (
+          await loadConversionCoverageHooks()
+        ).getProductConversionCoverageFreshness(db)))
       : undefined;
   return {
     ...page,

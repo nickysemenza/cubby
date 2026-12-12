@@ -333,8 +333,8 @@ const ENTRY_CLOSURE_BANS = [
     test: /[\\/]generated[\\/]entity-list-fields\.gen\.ts$/,
   },
   {
-    label: "generated entity record metadata",
-    test: /[\\/]generated[\\/]entity-record-metadata\.gen\.ts$/,
+    label: "generated entity kernel facts",
+    test: /[\\/]generated[\\/]entity-kernel-facts\.gen\.ts$/,
   },
   {
     label: "generated entity field-envelope schemas",
@@ -343,6 +343,10 @@ const ENTRY_CLOSURE_BANS = [
   {
     label: "entity presentation registry (~/entity/entities)",
     test: /[\\/]src[\\/]entity[\\/]entities\.tsx$/,
+  },
+  {
+    label: "entity feature plugin (~/features/*/plugin)",
+    test: /[\\/]src[\\/]features[\\/][^\\/]+[\\/]plugin\.tsx?$/,
   },
   {
     label: "entity cover component (~/entity/components/entity-cover)",

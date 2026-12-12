@@ -1,7 +1,5 @@
-import {
-  optionPhase,
-  type CompiledEntityPresentation,
-} from "@cubby/schemas/entity-definitions/definition";
+import { optionPhase } from "@cubby/schemas/entity-definitions/definition-constants";
+import { type CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { recordStage as kernelStage } from "@cubby/schemas/field-provenance";
 import { progressValueSchema } from "@cubby/schemas/progress";

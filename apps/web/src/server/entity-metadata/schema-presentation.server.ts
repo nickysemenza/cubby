@@ -4,10 +4,15 @@ import {
   entityDescriptor,
   photoCategories,
   type EntityDescriptor,
-  type EntityInspectorMetadata,
-  entityInspectorMetadata,
+  type EntityKernelAction,
+  type EntityKernelFacts,
+  entityKernelFacts,
   entityManifest,
 } from "@cubby/schemas/entity-manifest";
+import {
+  entitySummary,
+  type EntitySummary,
+} from "@cubby/schemas/entity-summary";
 import { LEGACY_SHORTCODE_PREFIX } from "@cubby/shared";
 
 import { entityOverrideComparisons } from "~/entity/generated/entity-override-comparisons.gen";
@@ -21,13 +26,13 @@ import { immutableMetadataSchema } from "~/server/entity-kernel/metadata/immutab
 type Relationship = EntityDescriptor["relationships"][number];
 
 function schemaSource(entity: Entity) {
-  const expected: EntityInspectorMetadata = entityInspectorMetadata[entity];
+  const facts: EntityKernelFacts = entityKernelFacts[entity];
+  const summary: EntitySummary = entitySummary[entity];
   return {
     entity,
     descriptor: entityDescriptor.parse(entityManifest[entity]),
-    metadata: immutableMetadataSchema(expected).parse(
-      entityInspectorMetadata[entity],
-    ),
+    facts: immutableMetadataSchema(facts).parse(facts),
+    summary: immutableMetadataSchema(summary).parse(summary),
   };
 }
 
@@ -39,8 +44,8 @@ function overridesFor(entity: Entity): readonly OverrideComparison[] {
   return entityOverrideComparisons[entity];
 }
 
-function emittedCode(metadata: EntityInspectorMetadata): string | null {
-  const prefix = metadata.shortcodePrefix;
+function emittedCode(descriptor: EntityDescriptor): string | null {
+  const prefix = descriptor.shortcodePrefix;
   return prefix ? `${prefix}XXXX` : null;
 }
 
@@ -65,14 +70,14 @@ function nativeHandoffLabel(entity: Entity): string | null {
   return handoffs.length ? handoffs.join(" · ") : null;
 }
 
-type KernelAction = EntityInspectorMetadata["kernelActions"][number];
+type KernelAction = EntityKernelAction;
 
 const CRUD_KNOWN_ACTIONS = new Set<KernelAction>(
   CRUD_SLOTS.flatMap((slot) => slot.needs),
 );
 
-function kernelSlots(metadata: EntityInspectorMetadata) {
-  const actions = metadata.kernelActions;
+function kernelSlots(facts: EntityKernelFacts) {
+  const actions = facts.kernelActions;
   const supports = (needs: readonly KernelAction[]) =>
     needs.every((need) => actions.includes(need));
   return {
@@ -101,13 +106,13 @@ const NO_LIST_SUFFIX = "has no list page to render as a table.";
  * no section exists at all.
  */
 function relationDetailStatus(
-  metadata: EntityInspectorMetadata,
+  summary: EntitySummary,
   relation: Relationship,
 ): RelationDetail {
   if (relation.cardinality === "one") {
     return { status: "one", reason: relation.inverseOmit };
   }
-  const { sections, omitRelations } = metadata.detail;
+  const { sections, omitRelations } = summary.detail;
   const section = sections.find(
     (candidate) =>
       candidate.kind === "relation" && candidate.relation === relation.key,
@@ -137,19 +142,19 @@ function relationDetailStatus(
 
 /** `shortcodePrefix` without its trailing dash — the stable abbreviation the
  * rest of the app already uses, reused as matrix headers. */
-function abbrev({ entity, metadata }: SchemaSource): string {
-  const prefix = metadata.shortcodePrefix;
+function abbrev({ entity, descriptor }: SchemaSource): string {
+  const prefix = descriptor.shortcodePrefix;
   return prefix ? prefix.replace(/-$/, "") : entity.slice(0, 4).toUpperCase();
 }
 
 /** One flat, sortable row of effective behavior per entity: every value the
  * schema sheet shows as a column, so sorting and rendering read one shape. */
-function schemaRow({ entity, metadata, descriptor }: SchemaSource) {
+function schemaRow({ entity, facts, summary, descriptor }: SchemaSource) {
   const relationships = descriptor.relationships;
   const tables = { declared: 0, derived: 0, omitted: 0 };
   for (const relation of relationships) {
     if (relation.cardinality === "one") continue;
-    const { status } = relationDetailStatus(metadata, relation);
+    const { status } = relationDetailStatus(summary, relation);
     if (status === "declared") tables.declared += 1;
     else if (status === "derived") tables.derived += 1;
     else tables.omitted += 1;
@@ -157,36 +162,36 @@ function schemaRow({ entity, metadata, descriptor }: SchemaSource) {
   const one = relationships.filter(
     (relation) => relation.cardinality === "one",
   ).length;
-  const { crud, extras } = kernelSlots(metadata);
+  const { crud, extras } = kernelSlots(facts);
   return {
     entity,
-    domain: metadata.domain,
-    code: emittedCode(metadata),
+    domain: summary.domain,
+    code: emittedCode(descriptor),
     legacy: legacyCode(entity),
     table: descriptor.dbTable ?? null,
     countable: descriptor.countable,
     crud,
     extras,
-    search: !metadata.searchable
+    search: !descriptor.searchable
       ? null
       : descriptor.embeddable
         ? ("semantic" as const)
         : ("lexical" as const),
     /** Served by its own workflow, with no kernel repository (USDA). */
-    external: metadata.ports.repository === null,
+    external: facts.repositoryPort === null,
     one,
     many: relationships.length - one,
     tables,
-    filters: metadata.filterDescriptors.length,
-    idFilters: metadata.filterDescriptors.filter(
+    filters: facts.filterDescriptors.length,
+    idFilters: facts.filterDescriptors.filter(
       (filter) => filter.kind === "idMulti",
     ).length,
-    deleteMode: metadata.lifecycle.delete?.mode ?? null,
-    merge: metadata.lifecycle.merge,
-    mcpOwner: metadata.mcpOwner,
-    mcpOperations: metadata.mcpOperations,
+    deleteMode: descriptor.lifecycle.delete?.mode ?? null,
+    merge: descriptor.lifecycle.merge,
+    mcpOwner: facts.mcpOwner,
+    mcpOperations: descriptor.mcp,
     overrides: overridesFor(entity).length,
-    sections: metadata.detail.sections.length,
+    sections: summary.detail.sections.length,
     native: nativeCoverageLabel(entity),
     nativeHandoffs: nativeHandoffLabel(entity),
   };
@@ -195,13 +200,10 @@ function schemaRow({ entity, metadata, descriptor }: SchemaSource) {
 function schemaTotals(sources: readonly SchemaSource[]) {
   return {
     declared: sources.length,
-    crud: sources.filter(({ metadata }) => metadata.kernelActions.length > 0)
-      .length,
-    search: sources.filter(({ metadata }) => metadata.searchable).length,
-    mcp: sources.filter(({ metadata }) => metadata.mcpOperations.length > 0)
-      .length,
-    ports: sources.filter(({ metadata }) => metadata.ports.repository !== null)
-      .length,
+    crud: sources.filter(({ facts }) => facts.kernelActions.length > 0).length,
+    search: sources.filter(({ descriptor }) => descriptor.searchable).length,
+    mcp: sources.filter(({ descriptor }) => descriptor.mcp.length > 0).length,
+    ports: sources.filter(({ facts }) => facts.repositoryPort !== null).length,
     overrides: sources.reduce(
       (sum, { entity }) => sum + overridesFor(entity).length,
       0,
@@ -223,7 +225,7 @@ export function loadSchemaOverview() {
         key: relation.key,
         target: relation.target,
         cardinality: relation.cardinality,
-        detail: relationDetailStatus(source.metadata, relation),
+        detail: relationDetailStatus(source.summary, relation),
       })),
     })),
     photos: Object.values(photoCategories).map((category) => ({
@@ -249,36 +251,34 @@ export function loadSchemaOverrides() {
  * exactly what its table renders, without field models, filters or saved-view plans. */
 export function loadSchemaEntity(entity: Entity) {
   const source = schemaSource(entity);
-  const { metadata, descriptor } = source;
+  const { facts, summary, descriptor } = source;
   const expected = {
     row: schemaRow(source),
-    description: metadata.description,
-    repository: metadata.ports.repository,
+    description: summary.description,
+    repository: facts.repositoryPort,
     detail: {
-      variant: metadata.detail.variant,
-      sections: metadata.detail.sections.map(({ id, kind, title, group }) => ({
+      variant: summary.detail.variant,
+      sections: summary.detail.sections.map(({ id, kind, title, group }) => ({
         id,
         kind,
         title,
         group,
       })),
     },
-    filters: metadata.filterDescriptors.map(
-      ({ urlKey, kind, field, label }) => ({
-        urlKey,
-        kind,
-        field,
-        label,
-      }),
-    ),
-    savedViews: metadata.list.savedViews.map(({ label }) => ({ label })),
+    filters: facts.filterDescriptors.map(({ urlKey, kind, field, label }) => ({
+      urlKey,
+      kind,
+      field,
+      label,
+    })),
+    savedViews: summary.list.savedViews.map(({ label }) => ({ label })),
     relationships: descriptor.relationships.map((relation) => ({
       key: relation.key,
       target: relation.target,
       cardinality: relation.cardinality,
       derived: relation.derived,
       label: relation.label,
-      detail: relationDetailStatus(metadata, relation),
+      detail: relationDetailStatus(summary, relation),
     })),
     overrides: overridesFor(entity),
   };

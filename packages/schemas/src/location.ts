@@ -157,7 +157,9 @@ export const inventoryItemForTree =
   infLocation.shape.inventoryItems.unwrap().element;
 export type InventoryItemForTree = z.output<typeof inventoryItemForTree>;
 
-export const infLocationListOut = z.array(infLocation);
+export const infLocationListOut = z.array(
+  withNativeMeta(infLocation, { nativeCodable: true }),
+);
 
 export const locationShortcodesInput = z.object({
   shortcodes: z.array(locationShortcode),

@@ -47,12 +47,11 @@ struct EntityGraphExplorerTests {
     @Test func mergeUsesOneBudgetAndPreservesParallelEvidence() {
         let initial = fixture(root: root, members: [purchase])
         let extra = (0..<510).map {
-            EntityGraphNode(
-                reference: .init(entity: .purchase, id: "PUR-\($0)"), label: "Fixture order \($0)")
+            graphNode(.init(entity: .purchase, id: "PUR-\($0)"), label: "Fixture order \($0)")
         }
-        let parallel = EntityGraphEdge(
-            relationshipKey: "secondary", label: "Other evidence", sourceKey: "fixture.secondary",
-            provenance: [], id: "parallel", source: root, target: purchase)
+        let parallel = graphEdge(
+            id: "parallel", relationshipKey: "secondary", label: "Other evidence",
+            sourceKey: "fixture.secondary", source: root, target: purchase)
         let graph = EntityGraphExplorer.merge(
             initial, page: .init(nodes: extra, edges: [parallel], branches: [], truncated: false), root: root)
         #expect(graph.nodes.count == 500)
@@ -94,16 +93,40 @@ struct EntityGraphExplorerTests {
         #expect(model.busy.isEmpty)
     }
 
+    private func graphNode(_ reference: EntityRef, label: String) -> EntityGraphNode {
+        try! JSONValue.object([
+            "entityKind": .string(reference.entity.rawValue),
+            "entityId": .string(reference.id),
+            "label": .string(label),
+            "metadata": [:],
+        ]).decoded()
+    }
+
+    private func graphEdge(
+        id: String, relationshipKey: String, label: String, sourceKey: String,
+        source: EntityRef, target: EntityRef
+    ) -> EntityGraphEdge {
+        try! JSONValue.object([
+            "relationshipKey": .string(relationshipKey),
+            "label": .string(label),
+            "sourceKey": .string(sourceKey),
+            "provenance": [],
+            "id": .string(id),
+            "source": ["entityKind": .string(source.entity.rawValue), "entityId": .string(source.id)],
+            "target": ["entityKind": .string(target.entity.rawValue), "entityId": .string(target.id)],
+        ]).decoded()
+    }
+
     private func fixture(root: EntityRef, members: [EntityRef], total: Int? = nil) -> EntityGraph {
         let edges = members.map {
-            EntityGraphEdge(
-                relationshipKey: "members", label: "Connected records", sourceKey: "fixture.members",
-                provenance: [], id: "\(root.stableKey)>\($0.stableKey)", source: root, target: $0)
+            graphEdge(
+                id: "\(root.stableKey)>\($0.stableKey)", relationshipKey: "members",
+                label: "Connected records", sourceKey: "fixture.members", source: root, target: $0)
         }
         return .init(
             root: root,
-            nodes: [EntityGraphNode(reference: root, label: "Fixture root")]
-                + members.map { EntityGraphNode(reference: $0, label: "Fixture \($0.id)") },
+            nodes: [graphNode(root, label: "Fixture root")]
+                + members.map { graphNode($0, label: "Fixture \($0.id)") },
             edges: edges,
             branches: [
                 .init(

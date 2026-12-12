@@ -4,10 +4,7 @@ import {
 } from "@cubby/schemas/search";
 
 import type { Database } from "~/server/db/database";
-import {
-  MEAL_RECIPE_DECISION_TOTALS_COMPUTE,
-  enumerateStaleMealRecipeDecisionTotals,
-} from "~/server/domains/meal/repo/decision-totals";
+import { loadDerivedCatchUpDomainHooks } from "~/server/entity-kernel/plugins";
 import {
   isDerivedSink,
   type DerivedComputes,
@@ -132,6 +129,10 @@ export async function catchUpDerivedPage(
       cursor.phase === "meal_recipe_decision_totals"
         ? cursor.afterMealRecipeId
         : null;
+    const {
+      MEAL_RECIPE_DECISION_TOTALS_COMPUTE,
+      enumerateStaleMealRecipeDecisionTotals,
+    } = await loadDerivedCatchUpDomainHooks();
     const ids = await enumerateStaleMealRecipeDecisionTotals(
       db,
       afterId,

@@ -55,6 +55,18 @@ extension EntityDescriptor {
     public func relation(_ key: String) -> RelationDescriptor? { relations.first { $0.key == key } }
 }
 
+extension EntityKey {
+    /// The wire name `EntityFilterState` takes for the parameter filter this entity declares as
+    /// `columnId` (product `primaryGtin` → `upcFilter`).
+    public func filterParameter(_ columnId: String) -> String {
+        guard case .param(let name) = EntityCatalog[self].filter(columnId)?.wire else {
+            assertionFailure("\(rawValue) declares no parameter filter \(columnId)")
+            return columnId
+        }
+        return name
+    }
+}
+
 /// A saved view the manifest pins to a surface (`pin.surface`), with the entity that owns it.
 public struct PinnedSavedView: Sendable, Hashable, Identifiable {
     public let entity: EntityKey
@@ -83,31 +95,58 @@ extension EntityCatalog {
 }
 
 public enum EntityCatalog {
-    /// Every declared entity, in declaration order. Decoded from the bundled manifest on first
-    /// use; a manifest that does not decode is a build defect (`EntityManifestTests` fails CI).
-    public static let all: [EntityDescriptor] = {
+    /// One `entity-manifest.json` entry: the descriptor and, under `kernel`, what native can do
+    /// with the entity.
+    private struct Entry: Decodable {
+        let descriptor: EntityDescriptor
+        let kernel: EntityKernelCapabilities?
+
+        private enum CodingKeys: String, CodingKey { case kernel }
+
+        init(from decoder: any Decoder) throws {
+            descriptor = try EntityDescriptor(from: decoder)
+            kernel = try decoder.container(keyedBy: CodingKeys.self)
+                .decodeIfPresent(EntityKernelCapabilities.self, forKey: .kernel)
+        }
+    }
+
+    /// Decoded from the bundled manifest on first use; a manifest that does not decode is a build
+    /// defect (`EntityManifestTests` fails CI).
+    private static let manifest: (all: [EntityDescriptor], kernels: [EntityKey: EntityKernelCapabilities]) = {
         guard let url = Bundle.module.url(forResource: "entity-manifest", withExtension: "json") else {
             fatalError("entity-manifest.json is missing from the CubbyKit bundle; run `pnpm generate`.")
         }
         do {
-            return try JSONDecoder().decode([EntityDescriptor].self, from: Data(contentsOf: url))
+            let entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: url))
+            return (
+                entries.map(\.descriptor),
+                Dictionary(
+                    uniqueKeysWithValues: entries.compactMap { entry in
+                        entry.kernel.map { (entry.descriptor.key, $0) }
+                    })
+            )
         } catch {
             fatalError("entity-manifest.json does not decode: \(error)")
         }
     }()
 
+    /// Every declared entity, in declaration order.
+    public static var all: [EntityDescriptor] { manifest.all }
+
+    /// Each entity's kernel capabilities (`EntityKernel.swift`); absent when native cannot act on it.
+    static var kernels: [EntityKey: EntityKernelCapabilities] { manifest.kernels }
+
     private static let byKey: [EntityKey: EntityDescriptor] = Dictionary(
         uniqueKeysWithValues: all.map { ($0.key, $0) }
     )
 
-    /// Decodes the bundled entity manifest and kernel capabilities on a background thread, so
-    /// the first screen that reads `EntityCatalog` finds them built instead of decoding a large
-    /// JSON file on the main thread. Static initialisation is once-only and thread-safe; a
-    /// reader that arrives first simply waits for the one decode.
+    /// Decodes the bundled entity manifest on a background thread, so the first screen that reads
+    /// `EntityCatalog` finds it built instead of decoding a large JSON file on the main thread.
+    /// Static initialisation is once-only and thread-safe; a reader that arrives first simply
+    /// waits for the one decode.
     public static func warm() {
         Task.detached(priority: .userInitiated) {
             _ = byKey.count
-            _ = EntityKernelCatalog.all.count
         }
     }
 

@@ -5,33 +5,36 @@ import {
   financialTransaction,
   financialTransactionAllocation,
 } from "~/server/db/schema";
-import { allocationIntegrityDefectSql } from "~/server/domains/financial-transaction/repo/financial-allocation-integrity";
-import {
-  financialTransactionBookingSql,
-  financialTransactionCoverageAxisSql,
-  financialTransactionItemizationExpectationSql,
-  financialTransactionRequiresBookingSql,
-} from "~/server/domains/purchase/repo/purchase-evidence-policy";
+import { loadFinancialTransactionQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 const loadFinancialTransactionQualityRecords = qualityCheck.records(
   "financialTransaction",
   financialTransaction,
-  {
-    status: financialTransaction.status,
-    kind: financialTransaction.kind,
-    merchant: financialTransaction.merchant,
-    allocationDefect: sql<boolean>`${allocationIntegrityDefectSql(quotedTable(financialTransaction))}`,
-    hasAllocation: related(
-      financialTransactionAllocation,
-      (a) => sql`${a.transactionId} = ${outer(financialTransaction.id)}`,
-    ).exists(),
-    requiresBooking: sql<boolean>`${financialTransactionRequiresBookingSql("FinancialTransaction")}`,
-    expectation: sql<string>`${financialTransactionItemizationExpectationSql("FinancialTransaction")}`,
-    booking: sql<string>`${financialTransactionBookingSql("FinancialTransaction")}`,
-    itemization: sql<string>`${financialTransactionCoverageAxisSql("FinancialTransaction", "itemization")}`,
-    products: sql<string>`${financialTransactionCoverageAxisSql("FinancialTransaction", "products")}`,
+  async () => {
+    const {
+      allocationIntegrityDefectSql,
+      financialTransactionBookingSql,
+      financialTransactionCoverageAxisSql,
+      financialTransactionItemizationExpectationSql,
+      financialTransactionRequiresBookingSql,
+    } = await loadFinancialTransactionQualityCheckHooks();
+    return {
+      status: financialTransaction.status,
+      kind: financialTransaction.kind,
+      merchant: financialTransaction.merchant,
+      allocationDefect: sql<boolean>`${allocationIntegrityDefectSql(quotedTable(financialTransaction))}`,
+      hasAllocation: related(
+        financialTransactionAllocation,
+        (a) => sql`${a.transactionId} = ${outer(financialTransaction.id)}`,
+      ).exists(),
+      requiresBooking: sql<boolean>`${financialTransactionRequiresBookingSql("FinancialTransaction")}`,
+      expectation: sql<string>`${financialTransactionItemizationExpectationSql("FinancialTransaction")}`,
+      booking: sql<string>`${financialTransactionBookingSql("FinancialTransaction")}`,
+      itemization: sql<string>`${financialTransactionCoverageAxisSql("FinancialTransaction", "itemization")}`,
+      products: sql<string>`${financialTransactionCoverageAxisSql("FinancialTransaction", "products")}`,
+    };
   },
 );
 

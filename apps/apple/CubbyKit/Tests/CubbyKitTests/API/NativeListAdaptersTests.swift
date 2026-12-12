@@ -189,21 +189,30 @@ struct NativeListAdaptersTests {
         #expect(try Self.operationInput(from: try #require(captured[1].body))["id"] == 12345)
     }
 
-    nonisolated private static let usdaFood = FoodSummaryWithLinkedProducts(
-        fdc_id: 12345,
-        description: "Numeric food", brandedFoodInfo: nil,
-        foodInfo: FoodInfo(data_type: .brandedFood, description: "Numeric food"), legacyFoodInfo: nil,
-        nutritionInfo: NutritionInfo(
-            nutrientSummary: [], nutrientsPer100: NutrientsPer100()),
-        portionInfoRaw: [], inferredUnitMappings: [], linkedProducts: [])
+    nonisolated private static let usdaFood: JSONValue = [
+        "fdc_id": 12345,
+        "description": "Numeric food",
+        "brandedFoodInfo": .null,
+        "foodInfo": ["data_type": "branded_food", "description": "Numeric food"],
+        "legacyFoodInfo": .null,
+        "nutritionInfo": ["nutrientSummary": [], "nutrientsPer100": [:]],
+        "portionInfoRaw": [],
+        "inferredUnitMappings": [],
+        "linkedProducts": [],
+    ]
 
     nonisolated private static let usdaPage: Data = pagePayload([
-        UsdaFoodListRow(
-            fdc_id: 12345,
-            description: "Numeric food", brandedFoodInfo: nil,
-            foodInfo: FoodInfo(data_type: .brandedFood, description: "Numeric food"), legacyFoodInfo: nil,
-            nutritionInfo: .init(nutrientsPer100: NutrientsPer100()),
-            portionInfoRaw: [], inferredUnitMappings: [], linkedProducts: [])
+        JSONValue.object([
+            "fdc_id": 12345,
+            "description": "Numeric food",
+            "brandedFoodInfo": .null,
+            "foodInfo": ["data_type": "branded_food", "description": "Numeric food"],
+            "legacyFoodInfo": .null,
+            "nutritionInfo": ["nutrientsPer100": [:]],
+            "portionInfoRaw": [],
+            "inferredUnitMappings": [],
+            "linkedProducts": [],
+        ])
     ])
 
     nonisolated private static let usdaDetailPayload: Data = {

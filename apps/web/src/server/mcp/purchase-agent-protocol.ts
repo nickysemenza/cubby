@@ -10,12 +10,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { PiEvidenceHold } from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
-import {
-  completeOperation,
-  failOperation,
-  insertOperation,
-  readOperation,
-} from "~/server/domains/run/repo/run-operation";
+import { loadPurchaseAgentProtocolHooks } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import { translateDatabaseWriteFailure } from "~/server/errors/db-errors";
 import type { Principal, RunDelegation } from "~/server/http/authenticate";
@@ -128,6 +123,8 @@ export async function executePurchaseAgentMutation<T>(input: {
       appVersion: null,
     },
   };
+  const { completeOperation, failOperation, insertOperation, readOperation } =
+    await loadPurchaseAgentProtocolHooks();
   const checkReplay = (
     operation: NonNullable<Awaited<ReturnType<typeof readOperation>>>,
   ) => {

@@ -6,7 +6,7 @@
  */
 import { scoredEntities } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
-import { PHASE_GROUPING_KEY } from "@cubby/schemas/entity-definitions/definition";
+import { PHASE_GROUPING_KEY } from "@cubby/schemas/entity-definitions/definition-constants";
 import {
   buildFiltersFromManifest,
   filterGetterFromColumnFilters,

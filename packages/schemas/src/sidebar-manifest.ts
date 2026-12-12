@@ -1,5 +1,5 @@
 import type { BrowserRoutedEntity } from "./entity-manifest";
-import type { WayfindingDomain } from "./entity-definitions/definition";
+import type { WayfindingDomain } from "./entity-definitions/definition/primitives";
 
 /** Entity glyphs come from the catalog; specialist routes declare their Apple glyph. */
 type SidebarDestination = {

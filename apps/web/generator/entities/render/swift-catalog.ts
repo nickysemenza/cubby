@@ -1,8 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { assertManifestWire, renderManifestWire } from "./manifest-wire.ts";
 import {
   fieldDisplayWire,
+  manifestWire,
   type ManifestWire,
+  type ManifestWireName,
 } from "@cubby/schemas/compiler/manifest-wire";
 import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
 import { capitalize } from "@cubby/shared/text-case";
@@ -16,10 +19,10 @@ import {
   entityFieldControlKinds,
   entityFieldKinds,
   FILTER_KINDS,
-  isSlotListView,
   LIST_PRESENTATION_CHOICES,
   WAYFINDING_DOMAINS,
-} from "@cubby/schemas/entity-definitions/definition";
+} from "@cubby/schemas/entity-definitions/definition-constants";
+import { isSlotListView } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
   createConnectionCatalog,
   type ConnectionCatalog,
@@ -186,51 +189,6 @@ type VocabularyEnum = Readonly<{
 const vocabularyCases = (rawValues: readonly string[]) =>
   rawValues.map((raw) => ({ name: swiftCaseName(raw), raw }));
 
-/** Each entity's declared parameter filters, keyed by `columnId`, as the wire names
- * `EntityFilterState` takes, so a renamed filter fails to compile in Swift. */
-const renderFilterParameters = (
-  descriptors: readonly ManifestWire<"EntityDescriptor">[],
-) => {
-  const memberName = (raw: string) =>
-    swiftCaseName(
-      raw
-        .split(/[^A-Za-z0-9]+/)
-        .filter(Boolean)
-        .map((part, index) => (index === 0 ? part : capitalize(part)))
-        .join(""),
-    );
-  const lines = [
-    "/// Each entity's declared parameter filters by `FilterDescriptor.columnId`, spelled as the",
-    "/// wire names `EntityFilterState` takes.",
-    "public enum EntityFilterParameter {",
-  ];
-  for (const descriptor of descriptors) {
-    const params = descriptor.filters.flatMap((filter) =>
-      "param" in filter.wire
-        ? [{ name: memberName(filter.columnId), wire: filter.wire.param.name }]
-        : [],
-    );
-    if (params.length === 0) continue;
-    const seen = new Set<string>();
-    lines.push(
-      `    public enum ${capitalize(swiftIdentifier(descriptor.key))} {`,
-    );
-    for (const param of params) {
-      if (seen.has(param.name))
-        throw new Error(
-          `${descriptor.key} has two filters named ${param.name} in Swift.`,
-        );
-      seen.add(param.name);
-      lines.push(
-        `        public static let ${param.name} = ${swiftString(param.wire)}`,
-      );
-    }
-    lines.push("    }");
-  }
-  lines.push("}", "");
-  return lines.join("\n");
-};
-
 const renderVocabularyEnum = ({ name, doc, cases }: VocabularyEnum) => {
   const lines = [
     ...(doc === undefined ? [] : doc.split("\n").map((line) => `/// ${line}`)),
@@ -264,6 +222,7 @@ type EntityKeyLookup = (raw: string, context: string) => string;
 // their raw value, an enum case with associated values as
 // `{"case": {"label": value}}` (`_0` for an unlabelled one), a payload-less
 // case as `{"case": {}}`. Nullable fields use `null`; optional members can be absent.
+// `renderEntityManifest` leaves both out of the bundled JSON (`compactWire`).
 
 const options = (
   values:
@@ -1016,19 +975,22 @@ const checkCatalogKeys = (entities: readonly CompiledEntity[]) => {
   }
 };
 
+const descriptorsByRoster = new WeakMap<
+  readonly CompiledEntity[],
+  readonly ManifestWire<"EntityDescriptor">[]
+>();
+
 /**
- * Renders the native entity catalog: an enumerable `EntityKey` (into the
- * `CubbyAPISupport` target, where the generated client's `Entity` schema is
- * overridden to it so the wire enum and the catalog key are one type) and
- * `entity-manifest.json`, one `EntityDescriptor` per declared entity carrying
- * the declaration's `presentation` block, decoded by descriptor types generated from
- * `packages/schemas/src/manifest-wire.ts`, and
- * `EntityVocabulary.swift`, the `String` enums those descriptors decode, minted
- * here from the TS vocabulary so the two cannot drift.
+ * One `EntityDescriptor` per declared entity, validated against the manifest
+ * wire. Memoized per compiled roster: the catalog stage projects it, and the
+ * native contract stage reuses that projection, because once that stage
+ * registers schema names, structured value schemas render as `$ref`s.
  */
-export const renderSwiftEntityCatalog = (
+const manifestDescriptors = (
   entities: readonly CompiledEntity[],
-): EntityArtifacts[] => {
+): readonly ManifestWire<"EntityDescriptor">[] => {
+  const cached = descriptorsByRoster.get(entities);
+  if (cached !== undefined) return cached;
   // SAFETY: compilation validates entity keys, targets, provenance and sources
   // against the declaration bundle before this renderer runs. Keep this pure
   // projection independent of generated runtime schemas for clean bootstraps.
@@ -1041,6 +1003,166 @@ export const renderSwiftEntityCatalog = (
     })),
   })) as RelationshipCatalog;
   const connections = createConnectionCatalog(catalog);
+  const declaredKeys = new Set(entities.map(({ key }) => key));
+  const entityKey: EntityKeyLookup = (raw, context) => {
+    if (!declaredKeys.has(raw))
+      throw new Error(
+        `${context} names ${raw}, which is not a declared entity key.`,
+      );
+    return raw;
+  };
+  const entityForPrefix = entityPrefixLookup(entities);
+  const descriptors = entities.map((entity) =>
+    entityJSON(entity, entityKey, entityForPrefix, connections),
+  );
+  for (const descriptor of descriptors)
+    assertManifestWire("EntityDescriptor", descriptor);
+  descriptorsByRoster.set(entities, descriptors);
+  return descriptors;
+};
+
+/**
+ * Optional members whose readers treat absence as this value, by
+ * `Type.member`: `applicabilityRefusal` reads `applicability ?? []`, the
+ * filter sheet `singleValue != true`.
+ */
+const ABSENT_MEANS: Readonly<Record<string, unknown>> = {
+  "FieldDescriptor.applicability": [],
+  "FilterDescriptor.singleValue": false,
+};
+
+const isOptionalWire = (type: string) =>
+  type.endsWith("?") || type.endsWith("~");
+
+/**
+ * `value` as Swift's synthesized `Codable` reads it back unchanged, walked
+ * along its manifest-wire `type`: an optional member (`?` or `~`) that is null,
+ * or holds its `ABSENT_MEANS` value, is left out, because Swift decodes an
+ * absent optional as nil. `Json` payloads keep their nulls, which are data.
+ */
+const compactWire = (type: string, value: unknown): unknown => {
+  if (value === null || typeof value !== "object") return value;
+  if (isOptionalWire(type)) return compactWire(type.slice(0, -1), value);
+  if (type.startsWith("[string:"))
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        compactWire(type.slice(8, -1), item),
+      ]),
+    );
+  if (type.startsWith("["))
+    return Array.isArray(value)
+      ? value.map((item) => compactWire(type.slice(1, -1), item))
+      : value;
+  if (!(type in manifestWire)) return value;
+  // SAFETY: guarded by metadata dictionary membership, not a domain identifier.
+  const definition = manifestWire[type as ManifestWireName];
+  if (definition.kind === "raw") return value;
+  if (definition.kind === "struct") {
+    const members: Readonly<Record<string, string>> = {
+      ...definition.fields,
+      ...definition.wireOnly,
+    };
+    return compactMembers(type, members, value);
+  }
+  const cases: Readonly<Record<string, Readonly<Record<string, string>>>> =
+    definition.cases;
+  return Object.fromEntries(
+    Object.entries(value).map(([tag, payload]) => [
+      tag,
+      compactMembers(`${type}.${tag}`, cases[tag] ?? {}, payload),
+    ]),
+  );
+};
+
+const compactMembers = (
+  owner: string,
+  members: Readonly<Record<string, string>>,
+  value: unknown,
+): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(value ?? {}).flatMap(([key, member]) => {
+      const type = members[key];
+      if (type === undefined)
+        throw new Error(`${owner}.${key} is not a manifest-wire member.`);
+      const absent = ABSENT_MEANS[`${owner}.${key}`];
+      return isOptionalWire(type) &&
+        (member === null ||
+          member === undefined ||
+          (absent !== undefined && isDeepStrictEqual(member, absent)))
+        ? []
+        : [[key, compactWire(type, member)]];
+    }),
+  );
+
+/**
+ * One entity's native kernel capabilities as `EntityKernel.swift` decodes
+ * them; a member at its default (false, empty, a one-name `path`) is left out.
+ */
+export type EntityKernelWire = Readonly<{
+  actions: readonly string[];
+  nativeActions: readonly string[];
+  read: "kernel" | "usdaFood" | "unavailable";
+  imageAttach?: true;
+  imageOrder?: true;
+  bulkFields?: readonly string[];
+  parameters?: Readonly<
+    Record<
+      string,
+      Readonly<{
+        path?: readonly [string, string];
+        type: "string" | "number" | "integer" | "boolean" | "strings";
+        values?: readonly string[];
+      }>
+    >
+  >;
+}>;
+
+/**
+ * `entity-manifest.json`, the bundled native catalog: one compact
+ * `EntityDescriptor` per declared entity (`compactWire`), with that entity's
+ * kernel capabilities under `kernel` when native can act on it.
+ * `EntityCatalog` decodes both in one pass. The native contract stage renders
+ * it, because the kernel table needs the generated bindings and operation ids.
+ */
+export const renderEntityManifest = (
+  entities: readonly CompiledEntity[],
+  kernel: Readonly<Record<string, EntityKernelWire>>,
+): EntityArtifacts => {
+  const descriptors = manifestDescriptors(entities);
+  for (const key of Object.keys(kernel))
+    if (!descriptors.some((descriptor) => descriptor.key === key))
+      throw new Error(`Kernel capabilities name ${key}, which has no entity.`);
+  const entries = descriptors.map((descriptor) => ({
+    ...compactMembers(
+      "EntityDescriptor",
+      manifestWire.EntityDescriptor.fields,
+      descriptor,
+    ),
+    ...(Object.hasOwn(kernel, descriptor.key)
+      ? { kernel: kernel[descriptor.key] }
+      : {}),
+  }));
+  return {
+    relativePath:
+      "apps/apple/CubbyKit/Sources/CubbyKit/Generated/entity-manifest.json",
+    source: `${JSON.stringify(entries)}\n`,
+  };
+};
+
+/**
+ * Renders the native entity catalog vocabulary: an enumerable `EntityKey`
+ * (into the `CubbyAPISupport` target, where the generated client's `Entity`
+ * schema is overridden to it so the wire enum and the catalog key are one
+ * type), the descriptor types generated from
+ * `packages/schemas/src/manifest-wire.ts` that decode `entity-manifest.json`
+ * (`renderEntityManifest`), and `EntityVocabulary.swift`, the `String` enums
+ * those descriptors decode, minted here from the TS vocabulary so the two
+ * cannot drift.
+ */
+export const renderSwiftEntityCatalog = (
+  entities: readonly CompiledEntity[],
+): EntityArtifacts[] => {
   const used = (values: readonly string[]) => [...new Set(values)].sort();
   const rendererIds = (surface: "control" | "list" | "detail") =>
     used(
@@ -1217,16 +1339,8 @@ export const renderSwiftEntityCatalog = (
       entry.status === status ? [id] : [],
     );
   checkCatalogKeys(entities);
+  manifestDescriptors(entities);
 
-  const declaredKeys = new Set(entities.map(({ key }) => key));
-  const entityKey: EntityKeyLookup = (raw, context) => {
-    if (!declaredKeys.has(raw))
-      throw new Error(
-        `${context} names ${raw}, which is not a declared entity key.`,
-      );
-    return raw;
-  };
-  const entityForPrefix = entityPrefixLookup(entities);
   const devicePlatforms = entities
     .find(({ key }) => key === "device")
     ?.fieldModel.fields.find(({ key }) => key === "platform")
@@ -1286,7 +1400,7 @@ export const renderSwiftEntityCatalog = (
     },
     {
       name: "ImplementedDetailSlotID",
-      doc: "The detail slots `native-coverage.ts` marks `implemented`. `DetailSlotRegistry` switches\nover every case, so the compiler holds the registry to the declarations.",
+      doc: "The detail slots `native-coverage.ts` marks `implemented`. `DetailSlotRegistry` draws a custom\nview for some and the server-composed report (the `ReportSlot` of the same raw value) for the rest.",
       cases: vocabularyCases(
         idsWithStatus(nativeCoverageJSON.detailSlot, "implemented"),
       ),
@@ -1337,11 +1451,6 @@ export const renderSwiftEntityCatalog = (
       cases: vocabularyCases(devicePlatforms),
     },
   ];
-  const descriptors = entities.map((entity) =>
-    entityJSON(entity, entityKey, entityForPrefix, connections),
-  );
-  for (const descriptor of descriptors)
-    assertManifestWire("EntityDescriptor", descriptor);
   return [
     {
       relativePath:
@@ -1366,19 +1475,12 @@ export const renderSwiftEntityCatalog = (
       source:
         generatedHeader +
         "// swift-format-ignore-file\n\n" +
-        vocabularyEnums.map(renderVocabularyEnum).join("\n") +
-        "\n" +
-        renderFilterParameters(descriptors),
-    },
-    {
-      relativePath:
-        "apps/apple/CubbyKit/Sources/CubbyKit/Generated/entity-manifest.json",
-      source: `${JSON.stringify(descriptors)}\n`,
+        vocabularyEnums.map(renderVocabularyEnum).join("\n"),
     },
     {
       relativePath:
         "apps/apple/CubbyKit/Sources/CubbyKit/Generated/native-coverage.json",
-      source: `${JSON.stringify(nativeCoverageJSON, null, 2)}\n`,
+      source: `${JSON.stringify(nativeCoverageJSON)}\n`,
     },
   ];
 };

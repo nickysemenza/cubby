@@ -90,8 +90,7 @@ final class StubRecountService: RecountService, Sendable {
 
     func resolveStrays(to target: LocationCode, moves: [StrayMove]) async throws -> ResolveScanStraysOut {
         record(.resolve(target))
-        return ResolveScanStraysOut(
-            moved: moves.count, skipped: [], sideEffects: .init())
+        return StubScanService.resolved(moved: moves.count)
     }
 }
 
@@ -240,10 +239,7 @@ struct RecountSessionTests {
             $0.scanResult = StubScanService.result(
                 .queued, id: "PRD-9999", name: "Unexpected",
                 strays: [
-                    ScanStrayOut(
-                        entryId: InventoryEntryCode("INV-9999"),
-                        location: .init(id: LocationCode("LOC-89AB"), name: "Bin 9"),
-                        ambiguousQuantity: false, fields: scanAmountFields())
+                    StubScanService.stray("INV-9999", locationID: "LOC-89AB", locationName: "Bin 9")
                 ])
         }
         session.submit("4006381333931")
@@ -439,10 +435,8 @@ struct RecountSessionTests {
             $0.scanResult = StubScanService.result(
                 .queued, id: "PRD-9999", name: "Unexpected",
                 strays: [
-                    ScanStrayOut(
-                        entryId: InventoryEntryCode("INV-9999"),
-                        location: .init(id: LocationCode("LOC-89AB"), name: "Bin 9"),
-                        ambiguousQuantity: true, fields: scanAmountFields())
+                    StubScanService.stray(
+                        "INV-9999", locationID: "LOC-89AB", locationName: "Bin 9", ambiguous: true)
                 ])
         }
         session.submit("4006381333931")
@@ -465,10 +459,7 @@ struct RecountSessionTests {
             $0.scanResult = StubScanService.result(
                 .queued, id: "PRD-9999", name: "Late",
                 strays: [
-                    ScanStrayOut(
-                        entryId: InventoryEntryCode("INV-9999"),
-                        location: .init(id: LocationCode("LOC-89AB"), name: "Bin 9"),
-                        ambiguousQuantity: false, fields: scanAmountFields())
+                    StubScanService.stray("INV-9999", locationID: "LOC-89AB", locationName: "Bin 9")
                 ])
         }
         session.submit("4006381333931")

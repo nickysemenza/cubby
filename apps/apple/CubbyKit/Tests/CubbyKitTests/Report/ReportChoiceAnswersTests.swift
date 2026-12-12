@@ -329,7 +329,6 @@ private final class FakeCommit: ReportServing {
                 ? nil : "Prepared import approved and committed.")
     }
     func reports(slots: [ReportSlot], id: String) async throws -> [(ReportSlot, EntityReportOut)] { [] }
-    func retryRunStep(_ input: RunRetryStepInput) async throws {}
     func commitPrepared(_ input: RunCommitPreparedInput) async throws {
         if let failure { throw failure }
         committed.withLock { $0.append(input) }

@@ -1,6 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
 import { displayItems } from "@cubby/schemas/entity-definitions/label-field";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
   onDetailSurface,
   type DetailSummarySlot,

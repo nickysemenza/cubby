@@ -18,8 +18,8 @@ import {
 import type { FilterAssembly } from "@cubby/schemas/entity-definitions/problems/problem-query";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import {
-  entityInspectorMetadata,
-  type EntityInspectorMetadata,
+  entityKernelFacts,
+  type EntityKernelFacts,
   entityMembership,
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
@@ -35,7 +35,7 @@ import { householdLocalDate } from "~/lib/household-date";
 const entityFilterUrlKeys = (entity: Entity): readonly string[] =>
   generatedEntityListFields[entity].filterUrlKeys;
 
-type FilterDescriptor = EntityInspectorMetadata["filterDescriptors"][number];
+type FilterDescriptor = EntityKernelFacts["filterDescriptors"][number];
 
 /** Named expand rules a Problem compiles: they read no clock. */
 const clockFreeExpandRules: Readonly<
@@ -105,7 +105,7 @@ export const problemFilterSpecs: Readonly<
 > = Object.fromEntries(
   entitySchema.options.map((entity) => {
     const descriptors: readonly FilterDescriptor[] =
-      entityInspectorMetadata[entity].filterDescriptors;
+      entityKernelFacts[entity].filterDescriptors;
     const declared = descriptors.map(problemSpec);
     const hasQuality =
       scoredEntities.some((key) => key === entity) &&

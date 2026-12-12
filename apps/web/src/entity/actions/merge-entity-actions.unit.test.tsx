@@ -2,12 +2,13 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { purchaseMergeEntityActionDefinition } from "~/features/purchase/plugin";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import type { EntityActionRow } from "./entity-actions";
 import {
+  kernelMergeEntityActionDefinition,
   type MergeMutation,
-  mergeEntityActionDefinitions,
   useStagedMerge,
 } from "./merge-entity-actions";
 
@@ -66,11 +67,7 @@ function MergeActionHarness({
 }
 
 function PurchaseAvailabilityHarness() {
-  const purchaseAction = mergeEntityActionDefinitions.find((definition) =>
-    definition.entities.some((entity) => entity === "purchase"),
-  );
-  if (!purchaseAction) throw new Error("Purchase merge must be declared.");
-  const availability = purchaseAction.use("purchase").availability;
+  const availability = purchaseMergeEntityActionDefinition.use().availability;
   if (!availability)
     throw new Error("Purchase merge must declare availability.");
   const result = availability({
@@ -88,7 +85,10 @@ function PurchaseAvailabilityHarness() {
 
 describe("merge entity actions", () => {
   it("bounds every merge action to a selection of at least two", () => {
-    for (const definition of mergeEntityActionDefinitions) {
+    for (const definition of [
+      kernelMergeEntityActionDefinition,
+      purchaseMergeEntityActionDefinition,
+    ]) {
       expect(definition).toMatchObject({ minSelection: 2, verb: "merge" });
     }
   });

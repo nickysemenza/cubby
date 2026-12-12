@@ -1,10 +1,9 @@
 import type { compileEnumOptions } from "@cubby/shared/enum-palette";
 import type { Entity } from "./entity-core";
 import type { RelationshipPathStep } from "./entity-integrity";
+import type { EntityFieldKind } from "./entity-definitions/definition/primitives";
 import type {
   EntityDeclarationMetadata,
-  CompiledEntityPresentation,
-  EntityFieldKind,
   EntityFieldModelMetadata,
 } from "./entity-definitions/definition";
 
@@ -74,7 +73,10 @@ export type GeneratedEntityFieldProvenance<E extends string = Entity> = {
   }[];
 };
 
-export type GeneratedEntityFieldModel<E extends string = Entity> = {
+export type GeneratedEntityFieldModel<
+  E extends string = Entity,
+  AuditKey extends string = string,
+> = {
   fields: readonly {
     key: DeclaredField["key"];
     kind: DeclaredField["kind"];
@@ -88,7 +90,11 @@ export type GeneratedEntityFieldModel<E extends string = Entity> = {
     /** Path inside the stored result; absent for a whole-value snapshot. */
     storedPath: readonly string[] | null;
     storedProjection?: true;
-    reference: DeclaredField["reference"];
+    reference:
+      | (Omit<NonNullable<DeclaredField["reference"]>, "entity"> & {
+          readonly entity: E;
+        })
+      | null;
     explanation: DeclaredField["explanation"];
     resolution: {
       reset: Readonly<Record<string, GeneratedEntityFieldResolutionValue>>;
@@ -128,7 +134,7 @@ export type GeneratedEntityFieldModel<E extends string = Entity> = {
 
   bulk: readonly string[];
 
-  audit: readonly string[];
+  audit: readonly AuditKey[];
 
   output: readonly string[];
 
@@ -433,88 +439,30 @@ export type GeneratedListScope<E extends string = Entity> = {
   readonly via: Extract<GeneratedListField<E>, { shape: "via" | "rows" }>;
 };
 
-export type EntityInspectorMetadata = CompiledEntityPresentation & {
-  singular: string;
+export type EntityKernelAction =
+  | "get"
+  | "list"
+  | "search"
+  | "create"
+  | "update"
+  | "bulkUpdate"
+  | "delete"
+  | "merge"
+  | "resolve";
 
-  plural: string | null;
-
-  shortcodePrefix: string | null;
-
-  searchable: boolean;
-
-  primarySearch: { key: string; placeholder: string } | null;
-
-  browserRouted: boolean;
-
-  auditable: boolean;
-  backgroundResultAlert?: {
-    amountField?: string;
-    group?: { entity: string; field: string };
-  } | null;
-
-  hasImages: boolean;
-
-  imageStorage: false | "gallery" | "cover" | "logo";
-
-  displayImages: boolean;
-
-  countable: boolean;
-
-  kernelActions: readonly (
-    | "get"
-    | "list"
-    | "search"
-    | "create"
-    | "update"
-    | "bulkUpdate"
-    | "delete"
-    | "merge"
-    | "resolve"
-  )[];
-
-  filterUrlKeys: readonly string[];
-
-  filterDescriptors: readonly EntityFilterDescriptorMetadata[];
-
-  mcpOperations: readonly (
-    | "get"
-    | "list"
-    | "search"
-    | "create"
-    | "update"
-    | "delete"
-    | "bulkUpdate"
-    | "merge"
-  )[];
-
-  mcpOwner: "kernel" | "workflow" | null;
-
-  lifecycle: {
-    softDelete: boolean;
-    delete: { mode: "soft" | "hard"; bulk: boolean } | null;
-    merge: boolean;
-    bulkUpdate: { fields: readonly string[] } | null;
+export type EntityKernelFacts = {
+  readonly singular: string;
+  readonly plural: string | null;
+  readonly recordEmojiField: string | null;
+  readonly kernelActions: readonly EntityKernelAction[];
+  readonly mcpOwner: "kernel" | "workflow" | null;
+  readonly repositoryPort: EntityPortSourceRef | null;
+  readonly operationOwners: {
+    readonly delete: "kernel" | "workflow" | null;
+    readonly merge: "kernel" | "workflow" | null;
   };
-
-  operationOwners: {
-    delete: "kernel" | "workflow" | null;
-    merge: "kernel" | "workflow" | null;
-  };
-
-  sourceRefs: {
-    create?: string;
-    update?: string;
-    output: string;
-    list: string;
-    detail: string;
-    mcpOutput: string;
-    mcpList: string;
-    mcpDetail: string;
-  } | null;
-
-  ports: EntityPortSourceRoster;
-
-  references: readonly Entity[];
+  readonly bulkUpdateFields: readonly string[] | null;
+  readonly filterDescriptors: readonly EntityFilterDescriptorMetadata[];
 };
 
 type EntityPortSourceRef = { module: string; export: string };
@@ -545,7 +493,7 @@ type EntityFilterOptionMetadata = Readonly<
   >
 >;
 
-type EntityFilterDescriptorMetadata = {
+export type EntityFilterDescriptorMetadata = {
   columnId: string;
   field: string | null;
   urlKey: string;
@@ -597,7 +545,3 @@ type EntityFilterDescriptorMetadata = {
     | { kind: "param"; name: string }
     | { kind: "range"; from: string; to: string; presence?: string };
 };
-
-type EntityPortSourceRoster = ReadonlyMetadata<
-  EntityDeclarationMetadata["extensions"]["ports"]
->;

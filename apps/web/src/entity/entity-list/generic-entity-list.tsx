@@ -1,4 +1,4 @@
-import { isSlotListView } from "@cubby/schemas/entity-definitions/definition";
+import { isSlotListView } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import type { GeneratedEntitySortField } from "@cubby/schemas/entity-sort";

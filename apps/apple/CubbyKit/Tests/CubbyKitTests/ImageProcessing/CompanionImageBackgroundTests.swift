@@ -496,7 +496,7 @@ private actor SignOutCleanupFixture: CompanionImageBackgroundTransport {
     func pull(hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int) async throws
         -> PullCompanionImageProcessingOutput
     {
-        .init(command: nil, commands: [], remotePaused: false)
+        try JSONValue.object(["command": .null, "commands": [], "remotePaused": false]).decoded()
     }
     func complete(deviceID: String, result: ImageProcessingResult) async throws -> Bool {
         do { try await started.pass() } catch {
@@ -568,7 +568,11 @@ private actor BackgroundTransportFixture: CompanionImageBackgroundTransport {
         let batch = Array(commands.prefix(maxCommands))
         commands.removeFirst(batch.count)
         await pullGate?.hold()
-        return .init(command: batch.first, commands: batch, remotePaused: false)
+        return try JSONValue.object([
+            "command": batch.first.map { try JSONValue(encoding: $0) } ?? .null,
+            "commands": .array(try batch.map { try JSONValue(encoding: $0) }),
+            "remotePaused": false,
+        ]).decoded()
     }
     func complete(deviceID: String, result: ImageProcessingResult) async throws -> Bool {
         if validateDescriptionClaims,

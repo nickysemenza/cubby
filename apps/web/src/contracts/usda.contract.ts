@@ -38,6 +38,7 @@ export const usdaFoodContract = defineContract(
   {
     list: query({
       native: true,
+      nativeModels: { output: "json" },
       exposure: "view",
       note: "Native browse with linked-product filters; agents search with product_enrichment_read.search",
       input: usdaListInput,
@@ -46,6 +47,7 @@ export const usdaFoodContract = defineContract(
     }),
     detail: query({
       native: true,
+      nativeModels: { output: "json" },
       exposure: "view",
       input: usdaFoodIdInput,
       output: foodSummaryWithLinkedProducts.nullable(),

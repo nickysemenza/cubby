@@ -22,10 +22,10 @@ import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { location as locationTable } from "~/server/db/schema";
-import { emailScaffold } from "~/server/domains/email/repo/email";
-import { productScaffold } from "~/server/domains/product/repo/crud";
-import { productSellerPurchasesSql } from "~/server/domains/product/repo/product-counterparties";
-import { sourceTransactionRecordScaffold } from "~/server/domains/transaction-import/repo/entity-repositories";
+import {
+  loadEntityReportDomainHooks,
+  loadEntityScaffold,
+} from "~/server/entity-kernel/plugins";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -44,6 +44,7 @@ export async function productSellersReport(
   db: Database,
   productId: ProductId,
 ): Promise<ReportBlock[]> {
+  const { productSellerPurchasesSql } = await loadEntityReportDomainHooks();
   const result = await unwrapDb(db).execute(
     sql`
     SELECT v."shortcode" AS id, v."name", count(DISTINCT p."id")::int AS count, count(*) OVER ()::int AS "sellerCount",
@@ -147,6 +148,7 @@ export async function readProductSummaryRow(
     for (const field of PRODUCT_STOCK_FIELDS) fields.add(field);
   if (slots.includes("product.pricing-summary"))
     for (const field of PRODUCT_PRICING_FIELDS) fields.add(field);
+  const productScaffold = await loadEntityScaffold("product");
   const result = await productScaffold.read(db, {
     filters: { ids: [parseShortcodeFor("product", code)] },
     sorts: [],
@@ -343,7 +345,10 @@ export async function emailSummary(
   code: string,
   scope: { entity: ShortcodeEntity; filter: string; coverageParam: string },
 ): Promise<ReportBlock[]> {
-  await resolveOrThrow(db, scope.entity, code);
+  const [, emailScaffold] = await Promise.all([
+    resolveOrThrow(db, scope.entity, code),
+    loadEntityScaffold("email"),
+  ]);
   const result = await emailScaffold.read(db, {
     filters: { [scope.filter]: [parseShortcodeFor(scope.entity, code)] },
     sorts: [{ orderBy: "receivedAt", direction: "desc" }],
@@ -388,7 +393,10 @@ export async function transactionSourcesSummary(
   db: Database,
   code: string,
 ): Promise<ReportBlock[]> {
-  await resolveOrThrow(db, "financialTransaction", code);
+  const [, sourceTransactionRecordScaffold] = await Promise.all([
+    resolveOrThrow(db, "financialTransaction", code),
+    loadEntityScaffold("sourceTransactionRecord"),
+  ]);
   const result = await sourceTransactionRecordScaffold.read(db, {
     filters: {
       transactionId: [parseShortcodeFor("financialTransaction", code)],

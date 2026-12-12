@@ -440,7 +440,6 @@ export const runContract = defineContract(
       invalidates: ["runOnly", "purchase", "product"],
     }),
     control: mutation({
-      native: { method: "controlRun" },
       exposure: "view",
       note: "MCP reserves `action`, so agents name it controlAction",
       command: {
@@ -454,7 +453,6 @@ export const runContract = defineContract(
       invalidates: ["runOnly"],
     }),
     retryStep: mutation({
-      native: { method: "retryRunStep" },
       description:
         "Retry one failed step in a Run after correcting its cause. Inspect Run status and open work first; retrying may repeat that step’s external or stored side effects.",
       command: { label: "Retry step", confirmation: null },

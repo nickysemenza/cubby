@@ -96,7 +96,6 @@ let package = Package(
             // `pnpm generate` (gitignored) and decoded by the descriptor types in
             // Generated/EntityDescriptors.swift and Manifest/NativeCoverage.swift.
             resources: [
-                .copy("Generated/entity-kernel.json"),
                 .copy("Generated/entity-manifest.json"),
                 .copy("Generated/native-coverage.json"),
             ]

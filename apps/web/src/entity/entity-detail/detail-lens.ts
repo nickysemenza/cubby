@@ -1,7 +1,7 @@
 import {
   type DetailLens,
   detailLensSchema,
-} from "@cubby/schemas/entity-definitions/definition";
+} from "@cubby/schemas/entity-definitions/definition-constants";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useCallback } from "react";
 import { z } from "zod";

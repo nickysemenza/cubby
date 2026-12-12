@@ -23,7 +23,7 @@ import type { ListReadRow } from "~/entity/model/list-read-fields";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { inheritedFieldOfColumn } from "~/server/db/computed/effective-field";
-import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
+import { loadImageReadHooks } from "~/server/entity-kernel/plugins";
 import {
   resolveEntityDisplayMedia,
   resolveEntityDisplayCovers,
@@ -970,7 +970,9 @@ export function listReadPlan<Row>(
               media,
             )
           : media
-            ? await hydrateImageReadProjection(
+            ? await (
+                await loadImageReadHooks()
+              ).hydrateImageReadProjection(
                 db,
                 mapped.map((row) => row.value),
                 media.representations,

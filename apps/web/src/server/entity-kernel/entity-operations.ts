@@ -32,7 +32,7 @@ import { scopedChangeIds } from "~/lib/doorbell";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { withEntityWrite } from "~/server/db/money-lock";
-import { withStagedUploads } from "~/server/domains/image/repo/staged-upload-promotion";
+import { runWithStagedUploads } from "~/server/entity-kernel/plugins";
 import {
   canUpdateColumns,
   updateColumns,
@@ -196,7 +196,7 @@ const withGalleryUploads = async <T>(
     ? galleryUploads.safeParse(data).data?.pendingImageIds
     : undefined;
   if (!codes?.length) return write(async () => {});
-  return withStagedUploads(
+  return runWithStagedUploads(
     context.db,
     codes,
     { entityKind: attachableImageEntity.parse(entity), folder: entity },

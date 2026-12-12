@@ -9,7 +9,7 @@ import {
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
-import { readRunSteps } from "~/server/domains/run/repo/run-step";
+import { loadRunDetailHooks } from "~/server/entity-kernel/plugins";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const iso = (date: Date | null) => date?.toISOString() ?? null;
@@ -20,6 +20,7 @@ export async function readRunDetailSteps(
   code: string,
 ): Promise<RunDetailStepsOut> {
   const runId = await resolveOrThrow(db, "run", code);
+  const { readRunSteps } = await loadRunDetailHooks();
   const [owner, steps] = await Promise.all([
     getDb(db)
       .select({ purpose: run.purpose, status: run.status, input: run.input })

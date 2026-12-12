@@ -13,11 +13,18 @@ import type {
   EntityMetadataByEntity,
 } from "~/entity/generated/entity-metadata-types.gen";
 import { loadBrowserEntityMetadata } from "~/entity/metadata-loader";
+import type {
+  DependencyMetadataSlice,
+  EntityMetadataBundle,
+} from "~/entity/model/metadata-types";
+import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
 
 const readEntityMetadata = createIsomorphicFn()
-  .server(async (entity: Entity) => {
-    const { loadEntityMetadata } =
-      await import("~/server/entity-kernel/metadata/read.boundary");
+  .server(async (entity: Entity): Promise<EntityMetadataBundle> => {
+    const [{ loadEntityMetadata }] = await Promise.all([
+      import("~/server/entity-kernel/metadata/read.boundary"),
+      ensureEntityWebPlugin(entity),
+    ]);
     return loadEntityMetadata(entity);
   })
   .client(loadBrowserEntityMetadata);
@@ -45,7 +52,6 @@ export function listGroupingMenuKey(
   return group?.supported ? group.key : key;
 }
 export type EntityMetadataFor<E extends Entity> = EntityMetadataByEntity[E];
-type MetadataBundle = Awaited<ReturnType<typeof readEntityMetadata>>;
 
 /** Metadata belongs to this document's QueryClient, just like its SSR data.
  * Complete bundles stay query data; the router transports only their admission
@@ -75,14 +81,14 @@ export async function ensureEntityMetadata(
 export function peekEntityMetadata(
   queryClient: QueryClient,
   entity: Entity,
-): EntityMetadataSlice | undefined {
+): EntityMetadataSlice | DependencyMetadataSlice | undefined {
   const bundle = queryClient.getQueryData(
     entityMetadataQueryOptions(entity).queryKey,
   );
   if (bundle?.primary.entity === entity) return bundle.primary;
   // Only bundles explicitly admitted to this document participate; this never
   // imports or hydrates the entity catalog or follows dependencies recursively.
-  for (const [, admitted] of queryClient.getQueriesData<MetadataBundle>({
+  for (const [, admitted] of queryClient.getQueriesData<EntityMetadataBundle>({
     queryKey: ["entity-metadata"],
   })) {
     const dependency = admitted?.dependencies.find(
@@ -103,7 +109,11 @@ export function entityMetadata(
   entity: Entity,
 ): EntityMetadataSlice {
   const metadata = peekEntityMetadata(queryClient, entity);
-  if (metadata) return metadata;
+  if (metadata) {
+    // SAFETY: primary routes admit full `EntityMetadataSlice`; dependency reads
+    // only touch `entity`, `descriptor`, `summary`, and `fields`.
+    return metadata as EntityMetadataSlice;
+  }
   throw new Error(`Metadata for ${entity} must be loaded before use`);
 }
 

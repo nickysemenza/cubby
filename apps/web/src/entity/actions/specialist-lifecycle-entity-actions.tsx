@@ -11,7 +11,6 @@ import { savedWithBackgroundWork } from "~/lib/recompute-summary";
 import { useActionMutation } from "../hooks/use-action-mutation";
 import { VerbMenuItem } from "./action-verb-ui";
 import { DeleteEntityDialog } from "./delete-entity-action";
-import { defineEntityAction } from "./entity-action-definition";
 import type { EntityActionHandles, EntityActionRow } from "./entity-actions";
 import { useStagedDialogAction } from "./use-staged-dialog-action";
 
@@ -190,24 +189,3 @@ export function useDeleteImageEntityAction(
     failureMessage: "Failed to delete image",
   });
 }
-
-export const specialistLifecycleEntityActionDefinitions = [
-  defineEntityAction({
-    verb: "delete",
-    entities: ["cookbook"],
-    arity: "single",
-    surfaces: ["row", "selection", "inspector", "detail"],
-    group: "destructive",
-    priority: 100,
-    use: () => useDeleteCookbookEntityAction(),
-  }),
-  defineEntityAction({
-    verb: "delete",
-    entities: ["image"],
-    arity: "single",
-    surfaces: ["inspector", "detail"],
-    group: "destructive",
-    priority: 100,
-    use: () => useDeleteImageEntityAction(),
-  }),
-] as const;

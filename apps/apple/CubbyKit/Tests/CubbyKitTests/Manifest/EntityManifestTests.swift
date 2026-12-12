@@ -161,4 +161,18 @@ struct EntityManifestTests {
             ListTotalDescriptor(id: "total", label: "Total", keys: ["cost"], format: .currencyRange),
             #"{"id":"total","label":"Total","keys":["cost"],"format":"currencyRange"}"#)
     }
+
+    // Callers name the declared filter column; the manifest supplies its wire name, so a renamed
+    // filter fails here rather than as a runtime `unknownParameter`.
+    @Test func callerFilterColumnsResolveToWireParameters() {
+        #expect(EntityKey.product.filterParameter("primaryGtin") == "upcFilter")
+        #expect(EntityKey.product.filterParameter("image") == "imagePresenceFilter")
+        #expect(
+            EntityKey.product.filterParameter("relatedInventoryPresenceFilter")
+                == "relatedInventoryPresenceFilter")
+        #expect(EntityKey.expense.filterParameter("purchaseIdFilter") == "purchaseId")
+        #expect(EntityKey.run.filterParameter("status") == "status")
+        #expect(EntityKey.run.filterParameter("purpose") == "purpose")
+        #expect(EntityKey.deviceInstall.filterParameter("deviceId") == "deviceId")
+    }
 }

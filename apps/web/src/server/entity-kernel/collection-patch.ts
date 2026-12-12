@@ -8,7 +8,7 @@ import {
   type EntityFieldModel,
   entityFieldModels,
 } from "@cubby/schemas/entity-fields";
-import { entityInspectorMetadata } from "@cubby/schemas/entity-manifest";
+import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import type { StructuredValueSchema } from "@cubby/schemas/structured-value-schema";
 import { structuredValueSchemas } from "@cubby/schemas/structured-value-schemas";
 import { z } from "zod";
@@ -47,7 +47,7 @@ function applyValueCollectionPatch(
     if (item.op === "add" || present.has(item.key)) continue;
     throw createAppError(
       "COLLECTION_PATCH_PRECONDITION_FAILED",
-      `${entityInspectorMetadata[entity].singular} ${field} has no "${item.key}" to ${item.op}; it holds ${current.length ? current.map((value) => `"${value}"`).join(", ") : "nothing"}.`,
+      `${entityKernelFacts[entity].singular} ${field} has no "${item.key}" to ${item.op}; it holds ${current.length ? current.map((value) => `"${value}"`).join(", ") : "nothing"}.`,
     );
   }
   let result = [...current];

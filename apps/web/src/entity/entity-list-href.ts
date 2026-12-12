@@ -4,6 +4,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { encodeFilters, sortToParam } from "~/entity/filters";
+import { relatedFilterUrlKeys } from "~/entity/generated/entity-related-filter-keys.gen";
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import type { ViewDefinition } from "~/entity/model/view-manifest";
 
@@ -55,3 +56,26 @@ export const entityListHref = (
     ...params,
     ...entityListSearch(queryClient, entity, state),
   }).toString()}`;
+
+/**
+ * Direct list link for a related-view preview cell without requiring the target
+ * entity's full `filterDescriptors` metadata slice in the browser bundle.
+ */
+export const relatedEntityListHref = (
+  target: BrowserRoutedEntity,
+  listFilter: string,
+  sourceId: string,
+): string => {
+  const key = `${target}:${listFilter}`;
+  const urlKey = Object.entries(relatedFilterUrlKeys).find(
+    ([entryKey]) => entryKey === key,
+  )?.[1];
+  if (!urlKey) {
+    throw new Error(
+      `${target} list has no related filter ${listFilter} to link`,
+    );
+  }
+  return `${generatedBrowserRoutes[target].routes.list}?${new URLSearchParams({
+    [urlKey]: sourceId,
+  }).toString()}`;
+};

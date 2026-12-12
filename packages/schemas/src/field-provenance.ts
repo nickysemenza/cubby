@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 
 export const decisionChannel = z.enum([
@@ -65,14 +66,17 @@ const ACTOR_PATTERN = /^(?:you|cubby|agent|time|source:[^\s].{0,79})$/u;
 const recordActor = z.string().regex(ACTOR_PATTERN, "Unknown record actor");
 export type RecordActor = z.infer<typeof recordActor>;
 
-export const machineryListFields = z.object({
-  attempts: z.number().int().nonnegative(),
-  costMicros: z.number().nonnegative(),
-  stage: recordStage,
-  nextActor: recordActor.nullable(),
-  firstGap: z.string().nullable(),
-  eta: z.iso.datetime().nullable(),
-});
+export const machineryListFields = withNativeMeta(
+  z.object({
+    attempts: z.number().int().nonnegative(),
+    costMicros: z.number().nonnegative(),
+    stage: recordStage,
+    nextActor: recordActor.nullable(),
+    firstGap: z.string().nullable(),
+    eta: z.iso.datetime().nullable(),
+  }),
+  { nativeRecord: true },
+);
 
 export const gapCause = z.object({
   reconciler: z.string(),

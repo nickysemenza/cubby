@@ -1,6 +1,6 @@
 import type { ProblemSource } from "@cubby/schemas/entity-definitions/problems/problem-query";
+import type { ProductConversionCoverageFreshness } from "@cubby/schemas/problems";
 
-import type { ProductConversionCoverageFreshness } from "~/server/domains/product/repo/conversion-coverage";
 import type { DiagnosticRunOptions } from "~/server/generic/problems/service/problem-diagnostics.service";
 
 export const PROBLEM_SAMPLE_SIZE = 12;

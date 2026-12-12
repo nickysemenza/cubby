@@ -1,4 +1,4 @@
-import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition";
+import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import { describeRunWait, type RunWaitingOn } from "@cubby/schemas/execution";
 import { TARGETED_MAIL_SEARCH_WAIT_KIND } from "@cubby/schemas/execution";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";

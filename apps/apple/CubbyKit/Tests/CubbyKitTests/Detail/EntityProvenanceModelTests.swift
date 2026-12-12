@@ -152,29 +152,29 @@ struct EntityProvenanceModelTests {
         var mutablePage2 = try decoder.decode(
             EntityProvenanceGraphOutput.self, from: Data(samplePageJSON(nextCursor: nil).utf8))
         mutablePage2.facts = [
-            ProvenanceFactRow(
-                id: "unit-price",
-                label: "Unit price",
-                effectiveValue: "$549.00",
-                state: .resolved,
-                winningLayer: .order,
-                winningTier: .primaryEvidence,
-                whyField: "unitPrice",
-                candidates: [
-                    ProvenanceFactCandidate(
-                        id: "ev:cand:3",
-                        layerKey: .order,
-                        tier: .primaryEvidence,
-                        sourceLabel: "Order",
-                        value: "$549.00",
-                        status: .won,
-                        reason: nil,
-                        entityRef: nil,
-                        evidenceRef: nil,
-                        observedAt: nil
-                    )
-                ]
-            )
+            try JSONValue.object([
+                "id": "unit-price",
+                "label": "Unit price",
+                "effectiveValue": "$549.00",
+                "state": "resolved",
+                "winningLayer": "order",
+                "winningTier": "primary_evidence",
+                "whyField": "unitPrice",
+                "candidates": [
+                    [
+                        "id": "ev:cand:3",
+                        "layerKey": "order",
+                        "tier": "primary_evidence",
+                        "sourceLabel": "Order",
+                        "value": "$549.00",
+                        "status": "won",
+                        "reason": .null,
+                        "entityRef": .null,
+                        "evidenceRef": .null,
+                        "observedAt": .null,
+                    ]
+                ],
+            ]).decoded()
         ]
         let page2 = mutablePage2
 
@@ -212,42 +212,42 @@ struct EntityProvenanceModelTests {
         #expect(model.visibleFacts.count == 2)
     }
 
-    @Test func resolvePeeledFactSelectsWonCandidateWhenNotFirst() {
-        let fact = ProvenanceFactRow(
-            id: "owner",
-            label: "Physical owner",
-            effectiveValue: "Synthetic Alex (Card Default)",
-            state: .resolved,
-            winningLayer: .bank,
-            winningTier: .bankSettlement,
-            whyField: "ownerLedgerPartyId",
-            candidates: [
-                ProvenanceFactCandidate(
-                    id: "ev:cand:fallback",
-                    layerKey: .order,
-                    tier: .primaryEvidence,
-                    sourceLabel: "Expense beneficiary",
-                    value: "beneficiary_none",
-                    status: .overridden,
-                    reason: "No beneficiary recorded",
-                    entityRef: nil,
-                    evidenceRef: nil,
-                    observedAt: nil
-                ),
-                ProvenanceFactCandidate(
-                    id: "ev:cand:winner",
-                    layerKey: .bank,
-                    tier: .bankSettlement,
-                    sourceLabel: "Payment account default",
-                    value: "Synthetic Alex (Card Default)",
-                    status: .won,
-                    reason: "Payment account default enabled",
-                    entityRef: nil,
-                    evidenceRef: nil,
-                    observedAt: nil
-                ),
-            ]
-        )
+    @Test func resolvePeeledFactSelectsWonCandidateWhenNotFirst() throws {
+        let fact: ProvenanceFactRow = try JSONValue.object([
+            "id": "owner",
+            "label": "Physical owner",
+            "effectiveValue": "Synthetic Alex (Card Default)",
+            "state": "resolved",
+            "winningLayer": "bank",
+            "winningTier": "bank_settlement",
+            "whyField": "ownerLedgerPartyId",
+            "candidates": [
+                [
+                    "id": "ev:cand:fallback",
+                    "layerKey": "order",
+                    "tier": "primary_evidence",
+                    "sourceLabel": "Expense beneficiary",
+                    "value": "beneficiary_none",
+                    "status": "overridden",
+                    "reason": "No beneficiary recorded",
+                    "entityRef": .null,
+                    "evidenceRef": .null,
+                    "observedAt": .null,
+                ],
+                [
+                    "id": "ev:cand:winner",
+                    "layerKey": "bank",
+                    "tier": "bank_settlement",
+                    "sourceLabel": "Payment account default",
+                    "value": "Synthetic Alex (Card Default)",
+                    "status": "won",
+                    "reason": "Payment account default enabled",
+                    "entityRef": .null,
+                    "evidenceRef": .null,
+                    "observedAt": .null,
+                ],
+            ],
+        ]).decoded()
 
         let baseline = EntityProvenanceModel.resolvePeeledFact(fact, peeledLayers: [])
         #expect(baseline.effectiveCandidate?.id == "ev:cand:winner")

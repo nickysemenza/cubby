@@ -1,7 +1,5 @@
-import type {
-  CompiledEntityPresentation,
-  DetailSummaryLayout,
-} from "@cubby/schemas/entity-definitions/definition";
+import type { DetailSummaryLayout } from "@cubby/schemas/entity-definitions/definition-constants";
+import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
   onDetailSurface,
   type DetailSummarySlot,

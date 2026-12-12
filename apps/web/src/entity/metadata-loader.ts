@@ -3,10 +3,19 @@ import { entityMetadataDependencies } from "@cubby/schemas/entity-roster";
 import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
 
 import { freezeMetadata } from "~/entity/immutable-metadata";
-import type { EntityMetadataSlice } from "~/entity/model/metadata-types";
+import type {
+  DependencyMetadataSlice,
+  EntityMetadataBundle,
+  EntityMetadataSlice,
+} from "~/entity/model/metadata-types";
+import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
 
 type MetadataModule = { metadata: EntityMetadataSlice };
-// A relative template import, not `import.meta.glob`: Playwright fixtures load
+type DescriptorModule = { descriptor: EntityMetadataSlice["descriptor"] };
+type SummaryModule = { summary: EntityMetadataSlice["summary"] };
+type FieldsModule = { fields: EntityMetadataSlice["fields"] };
+
+// Relative template imports, not `import.meta.glob`: Playwright fixtures load
 // this module under Node, and Vite still splits one chunk per entity.
 // SAFETY: the generated metadata modules use exactly the declaration key roster.
 export const publicEntityMetadataLoaders = Object.fromEntries(
@@ -21,15 +30,55 @@ export const publicEntityMetadataLoaders = Object.fromEntries(
   ]),
 ) as Record<Entity, () => Promise<EntityMetadataSlice>>;
 
-/** Only the admitted primary and its direct dependencies enter this bundle. */
-export async function loadBrowserEntityMetadata(entity: Entity) {
+// Dependency entities only need `descriptor`, `summary`, and `fields` — never
+// the heavy `filterDescriptors`, `listFields.presentation`, `connections`, or
+// `structuredSchemas` payload that `entity-metadata.<entity>.gen.ts` carries.
+// SAFETY: the generated projection modules use exactly the declaration key roster.
+const publicEntityDependencyMetadataLoaders = Object.fromEntries(
+  ENTITY_KEYS.map((entity) => [
+    entity,
+    async (): Promise<DependencyMetadataSlice> => {
+      const descriptorPromise: Promise<DescriptorModule> = import(
+        `../../../../packages/schemas/src/generated/entity-metadata-descriptor.${entity}.gen.ts`
+      );
+      const summaryPromise: Promise<SummaryModule> = import(
+        `../../../../packages/schemas/src/generated/entity-metadata-summary.${entity}.gen.ts`
+      );
+      const fieldsPromise: Promise<FieldsModule> = import(
+        `../../../../packages/schemas/src/generated/entity-metadata-fields.${entity}.gen.ts`
+      );
+      const [{ descriptor }, { summary }, { fields }] = await Promise.all([
+        descriptorPromise,
+        summaryPromise,
+        fieldsPromise,
+      ]);
+      // SAFETY: each leaf projection was generated for this exact entity key.
+      return freezeMetadata({
+        entity,
+        descriptor,
+        summary,
+        fields,
+      } as DependencyMetadataSlice);
+    },
+  ]),
+) as Record<Entity, () => Promise<DependencyMetadataSlice>>;
+
+/**
+ * Admits the full primary metadata slice plus lightweight projection slices
+ * (`descriptor`, `summary`, `fields`) for direct dependencies. Opening a
+ * dependency as primary loads its full slice on demand.
+ */
+export async function loadBrowserEntityMetadata(
+  entity: Entity,
+): Promise<EntityMetadataBundle> {
   const [primary, dependencies] = await Promise.all([
     publicEntityMetadataLoaders[entity](),
     Promise.all(
       entityMetadataDependencies[entity].map((dependency) =>
-        publicEntityMetadataLoaders[dependency](),
+        publicEntityDependencyMetadataLoaders[dependency](),
       ),
     ),
+    ensureEntityWebPlugin(entity),
   ]);
   return { primary, dependencies };
 }

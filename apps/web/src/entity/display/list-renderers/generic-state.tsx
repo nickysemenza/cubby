@@ -2,7 +2,7 @@ import type { Entity } from "@cubby/schemas/entity";
 import {
   type EntityPhase,
   optionPhase,
-} from "@cubby/schemas/entity-definitions/definition";
+} from "@cubby/schemas/entity-definitions/definition-constants";
 import { runWaitingOn } from "@cubby/schemas/execution";
 import {
   recordStage as kernelStage,

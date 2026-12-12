@@ -1,6 +1,6 @@
 /** Type-only physical graph assembled from independently owned declaration bodies. */
 import type { entityAttachmentStorage } from "../entity-attachment";
-import type { imageAssociationStorage } from "./image-association-storage.gen";
+import type { imageAssociationStorage } from "./image-association-storage";
 import type { ENTITY_LINK_KINDS } from "../entity-link-catalog";
 import type { ChildTableEdge } from "./child-edges.gen";
 import type {
@@ -8,7 +8,7 @@ import type {
   RelationshipQuerySource,
   RelationshipQueryTarget,
 } from "../relationship-query-definitions";
-import type { EntityDefinitions as Definitions } from "./definition-catalog.gen";
+import type { EntityDefinitions as Definitions } from "./definition-catalog";
 
 export type RelationshipEntityKey = Definitions["key"];
 type RelationshipEntityTable<K extends string> =

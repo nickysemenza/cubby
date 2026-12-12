@@ -98,7 +98,7 @@ export const machineryContract = defineContract(
       cache: { tags: ENTITY_ROOT_TAGS, profile: "live-status" },
     }),
     decide: mutation({
-      native: { method: "decideMachinery" },
+      native: true,
       description:
         "Answer one open Needs you question with one of its offered action ids. Records the member decision and an AuditLog entry, then closes the question.",
       input: z.strictObject({

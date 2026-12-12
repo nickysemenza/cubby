@@ -33,13 +33,10 @@ import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord, email, entityIdentity } from "~/server/db/schema";
-import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
-import { upsertNeedsYouQuestion } from "~/server/domains/needs-you/repo/needs-you";
-import { verifyMemberSessionRun } from "~/server/domains/run/repo/member-session";
 import {
-  insertOperation,
-  readOperation,
-} from "~/server/domains/run/repo/run-operation";
+  loadDataQualityExceptionHooks,
+  resolveCurrentMemberLedgerParty,
+} from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
@@ -120,6 +117,7 @@ async function verifyOptionalResearchRun(
 ): Promise<Date | null> {
   if (!runId || (actor.agentId?.startsWith("pi:") && actor.runId === runId))
     return null;
+  const { verifyMemberSessionRun } = await loadDataQualityExceptionHooks();
   return verifyMemberSessionRun(source, actor, runId);
 }
 
@@ -381,6 +379,7 @@ const mutateException = async (
       const fingerprint = await sha256Hex(
         JSON.stringify([id, input.check, input.reason, note]),
       );
+      const { insertOperation } = await loadDataQualityExceptionHooks();
       await insertOperation(
         tx,
         {
@@ -436,7 +435,7 @@ export async function reportResearchDuplicate(
   if (
     (kind !== "product" && kind !== "vendor") ||
     kind !== parseShortcode(input.candidate)?.type ||
-    !(await currentMemberLedgerParty(db, actor))
+    !(await resolveCurrentMemberLedgerParty(db, actor))
   )
     throw refuse();
   const runId = await researchRunId(db, actor, input.run);
@@ -457,6 +456,8 @@ export async function reportResearchDuplicate(
     const delegated = piPublicationCheck();
     if (actor.agentId?.startsWith("pi:") && !delegated) throw refuse();
     await delegated?.([id]);
+    const { insertOperation, readOperation } =
+      await loadDataQualityExceptionHooks();
     if (runId && (await readOperation(getDb(tx), { runId, operationId })))
       return { offered: false };
     await verifyResearchBasis(
@@ -597,6 +598,7 @@ async function publishResearchPair(
   const [first, second] = pair;
   if (!first?.shortcode || !second?.shortcode) return false;
   const records = [first.shortcode, second.shortcode];
+  const { upsertNeedsYouQuestion } = await loadDataQualityExceptionHooks();
   await upsertNeedsYouQuestion(tx, {
     dedupeKey: researchDuplicateKey(subject, other),
     kind: "duplicate_or_conflict",

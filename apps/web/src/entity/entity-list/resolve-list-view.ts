@@ -1,4 +1,4 @@
-import { listViewId } from "@cubby/schemas/entity-definitions/definition";
+import { listViewId } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { type EntityListView } from "@cubby/schemas/entity-summary";
 import type { QueryClient } from "@tanstack/react-query";

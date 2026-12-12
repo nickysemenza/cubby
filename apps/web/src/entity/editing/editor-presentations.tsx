@@ -9,7 +9,6 @@ import {
   type ComponentProps,
   type ComponentType,
   type ReactNode,
-  Suspense,
   useId,
   useMemo,
 } from "react";
@@ -23,9 +22,8 @@ import {
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import type { PendingImage } from "~/entity/entity-media/pending-image-upload";
-import { featureRegistry } from "~/entity/feature-registry";
 import { entityMetadata } from "~/entity/metadata";
-import type { FinancialTransactionFormValues } from "~/features/finance/financial-transaction-form";
+import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { formatDateSpan } from "~/lib/date-span";
 import { Description } from "~/ui/primitives/description";
 import type { Overlay } from "~/ui/surfaces/overlay";
@@ -49,7 +47,7 @@ import type {
 
 type EntityEditorForm = UseFormReturn<FieldValues>;
 
-interface EntityEditorFieldsProps {
+export interface EntityEditorFieldsProps {
   form: EntityEditorForm;
   context: EntityEditContext;
   record?: EntityEditRecord;
@@ -303,19 +301,9 @@ function FinancialAccountFields({ form, record }: EntityEditorFieldsProps) {
   );
 }
 
-function FinancialTransactionFields({ form, record }: EntityEditorFieldsProps) {
-  const transactionForm = z
-    .custom<UseFormReturn<FinancialTransactionFormValues>>()
-    .parse(form);
-  const { FinancialTransactionFormFields } = featureRegistry().components;
-  return (
-    <Suspense fallback={null}>
-      <FinancialTransactionFormFields
-        form={transactionForm}
-        mode={record ? "edit" : "create"}
-      />
-    </Suspense>
-  );
+function FinancialTransactionFields(props: EntityEditorFieldsProps) {
+  const EditorFields = getEntityWebPlugin("financialTransaction")?.editorFields;
+  return EditorFields ? <EditorFields {...props} /> : null;
 }
 
 type EntityEditorPresentationKey =
@@ -432,7 +420,7 @@ const presentations = {
       "Add the thing you own to track what you have and what it's worth. Scan a barcode or add one by hand.",
     size: "lg",
     Fields: ProductFields,
-    media: (input) => featureRegistry().productMedia(input),
+    media: (input) => getEntityWebPlugin("product")?.editorMedia?.(input) ?? {},
     successMessage: (result) => `Added "${resultName(result, "product")}"`,
   },
   "product:update:full": {
@@ -442,7 +430,7 @@ const presentations = {
     submitLabel: "Save changes",
     size: "lg",
     Fields: ProductFields,
-    media: (input) => featureRegistry().productMedia(input),
+    media: (input) => getEntityWebPlugin("product")?.editorMedia?.(input) ?? {},
     successMessage: () => "Product updated",
   },
   "financialAccount:create:capture": {

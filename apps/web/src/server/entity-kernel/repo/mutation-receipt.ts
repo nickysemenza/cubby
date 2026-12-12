@@ -3,7 +3,7 @@ import {
   type EntityFieldModel,
 } from "@cubby/schemas/entity-fields";
 import {
-  entityInspectorMetadata,
+  entityKernelFacts,
   type ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
 import type { entityMutationItem } from "@cubby/schemas/entity-mutation";
@@ -68,7 +68,7 @@ export async function readMutationReceiptFields(
     // Other columns may require SQL conversion (money, timestamps, references)
     // or have been applied by a field decision after the authored write.
     if (
-      key !== entityInspectorMetadata[entity].recordEmojiField &&
+      key !== entityKernelFacts[entity].recordEmojiField &&
       stored &&
       !stored.specialized &&
       !field.reference &&

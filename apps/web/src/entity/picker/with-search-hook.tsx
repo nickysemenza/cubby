@@ -1,4 +1,3 @@
-import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type {
   LocationShortcode,
@@ -15,8 +14,8 @@ import { z } from "zod";
 import { captureRequest } from "~/entity/editing/editor-requests";
 import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import { entityListFor, type EntityListParams } from "~/entity/entity-list";
-import { featureRegistry } from "~/entity/feature-registry";
-import { useEntityMetadata } from "~/entity/metadata";
+import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
+import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
@@ -106,12 +105,11 @@ function useProductCreateNew(
 ) {
   const client = useQueryClient();
   return useCallback(
-    (term: string) =>
-      featureRegistry().components.createFromProductTerm(
-        client,
-        openDialog,
-        term,
-      ),
+    async (term: string) => {
+      const plugin = await ensureEntityWebPlugin("product");
+      if (!plugin.createFromTerm) return openDialog(term);
+      return plugin.createFromTerm(client, openDialog, term);
+    },
     [client, openDialog],
   );
 }
@@ -216,7 +214,7 @@ function manifestConfig<E extends ManifestPickerEntity>(
 ): UseEntitySearchConfig<ShortcodeFor<E>, PickerRecord, PickerRecord> {
   const build = (row: PickerRecord) =>
     buildRecordComboboxItem(queryClient, entity, row);
-  const hierarchy = generatedEntityListFields[entity].hierarchy;
+  const hierarchy = entityMetadata(queryClient, entity).listFields.hierarchy;
   return {
     detailPlaceholder: detailPlaceholder(entity),
     splitBlankTyped: true,

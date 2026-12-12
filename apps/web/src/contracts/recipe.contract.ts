@@ -318,10 +318,6 @@ export const recipeContract = defineContract(
       cache: { tags: [["recipe", "costing"]] },
     }),
     generateFlow: mutation({
-      native: {
-        method: "generateRecipeFlow",
-        doc: "Asks the AI to arrange a recipe's steps into a walkthrough; the report slot offers it behind a confirmation.",
-      },
       note: "Recipe page walkthrough button; model-backed render for the UI",
       command: { label: "Generate walkthrough", confirmation: null },
       input: recipeFlowGenerateInputSchema,
@@ -436,10 +432,6 @@ export const recipeContract = defineContract(
     }),
     /** Re-parse one stored line with the current parser and write what changed. */
     reparseLine: mutation({
-      native: {
-        method: "reparseRecipeLine",
-        doc: "Re-parses one stored recipe line with the current parser; the server decides what changes and writes only that.",
-      },
       exposure: "capability",
       note: "Parser-upgrade repair; agents edit lines through nutrition.patch_line",
       description:

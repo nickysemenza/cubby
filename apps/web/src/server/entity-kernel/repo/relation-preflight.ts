@@ -43,7 +43,7 @@ import {
   type RepositoryQueryTransaction as DrizzleTransaction,
 } from "~/server/db/repository-access.boundary";
 import { product } from "~/server/db/retained-tables";
-import { categoryFeatureInSql } from "~/server/domains/product-category/repo/category-feature";
+import { loadCategoryFeatureInSql } from "~/server/entity-kernel/plugins";
 import { createBlockedError } from "~/server/errors/app-error";
 
 /**
@@ -137,6 +137,7 @@ export async function loadRelationProducts(
   productIds: readonly ProductId[],
 ): Promise<{ rows: RelationProductRow[]; codeById: Map<string, string> }> {
   if (productIds.length === 0) return { rows: [], codeById: new Map() };
+  const categoryFeatureInSql = await loadCategoryFeatureInSql();
   const found = await dbc
     .select({
       id: product.id,

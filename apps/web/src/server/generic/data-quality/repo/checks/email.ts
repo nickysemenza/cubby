@@ -7,10 +7,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { email, orderMail } from "~/server/db/schema";
-import {
-  emailLinkedSql,
-  historyHeldEmailSql,
-} from "~/server/domains/email/repo/email-sql";
+import { loadEmailQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
@@ -67,6 +64,8 @@ async function loadEmailQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
+  const { emailLinkedSql, historyHeldEmailSql } =
+    await loadEmailQualityCheckHooks();
   // Probe completed mail_import Run sources through the partial GIN index for
   // this page's IDs instead of materializing every Run row's TOAST payload.
   // Explicit JSON null is preserved while absent keys and scalar sources do

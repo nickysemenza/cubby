@@ -30,6 +30,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { photoImportContract } from "~/contracts/photo-import.contract";
 import type { RunDetail } from "~/contracts/run.contract";
+import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
 import { installFeatures } from "~/features/registry";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
@@ -41,6 +42,7 @@ import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 import { PhotoImportRunView } from "./photo-run-detail";
 
 installFeatures();
+await ensureEntityWebPlugin("run");
 const initialUrl = window.location.href;
 
 let harness: ReturnType<typeof createBrowserTestHarness>;

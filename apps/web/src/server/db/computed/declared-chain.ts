@@ -12,7 +12,9 @@
  */
 import type { Entity } from "@cubby/schemas/entity";
 import {
+  type GeneratedChainField,
   type GeneratedChainRung,
+  type GeneratedChainRungKey,
   generatedEntityListFields,
 } from "@cubby/schemas/entity-list-fields";
 import { entityManifest } from "@cubby/schemas/entity-manifest";
@@ -20,19 +22,14 @@ import { type SQL, sql } from "drizzle-orm";
 
 import { uuidArrayParam } from "~/server/db/helpers/query";
 
-type ListFields = typeof generatedEntityListFields;
-type ChainsOf<E extends Entity> = ListFields[E]["chains"];
-
 /** A field that declares `resolution.chain`. */
-export type ChainField<E extends Entity> = keyof ChainsOf<E> & string;
+export type ChainField<E extends Entity> = GeneratedChainField<E>;
 
 /** The declared rung keys of a chain, in no particular order. */
 export type ChainRungKey<
   E extends Entity,
   F extends ChainField<E>,
-> = ChainsOf<E>[F] extends { readonly rungs: readonly { key: infer K }[] }
-  ? K & string
-  : never;
+> = GeneratedChainRungKey<E, F>;
 
 /**
  * One rung's guarded candidate. `value` is what the rung would decide, NULL

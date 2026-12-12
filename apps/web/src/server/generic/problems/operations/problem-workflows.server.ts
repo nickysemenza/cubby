@@ -9,8 +9,7 @@ import {
   runAfterCommit,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
-import { deleteIngredients } from "~/server/domains/ingredient/repo/deletion";
-import { deleteProducts } from "~/server/domains/product/repo/crud";
+import { loadProblemWorkflowHooks } from "~/server/entity-kernel/plugins";
 import { findIngredientsWithUnusedAliases } from "~/server/generic/problems/repo/detectors-ingredient";
 import { findLinkedProductIds } from "~/server/generic/problems/repo/detectors-product";
 import { findStaleIngredientParses } from "~/server/generic/problems/repo/reparse";
@@ -37,6 +36,8 @@ export async function deleteUnusedIngredientsWorkflow(
   context: ProblemsWorkflowContext,
   input: z.output<typeof deleteUnusedIngredientsInput>,
 ) {
+  const { deleteIngredients, deleteProducts } =
+    await loadProblemWorkflowHooks();
   const shortcodes = input.ingredientIds.map((id) =>
     parseShortcodeFor("ingredient", id),
   );

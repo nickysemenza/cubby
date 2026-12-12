@@ -223,8 +223,9 @@ struct EntityRowTests {
         #expect(detail.id == ProductCode("PRD-2345"))
         #expect(detail.name == row.title)
         #expect(
-            try JSONValue(encoding: detail).pathText("primaryPlacement.path") == "Home › Garage › Shelf A")
-        #expect(try JSONValue(encoding: detail).pathText("brandName") == "Sample Manufacturer")
+            FieldEnvelope(detail.fields.primaryPlacement)?.effectiveValue?["path"]?.stringValue
+                == "Home › Garage › Shelf A")
+        #expect(FieldEnvelope(detail.fields.brandName)?.effectiveValue?.stringValue == "Sample Manufacturer")
         #expect(detail.createdAt.timeIntervalSince1970 > 0)
         // The nutrition slot renders the server's display verbatim, so it must survive the typed decode.
         #expect(detail.nutritionDisplay.basis == "Per serving · 30 g")

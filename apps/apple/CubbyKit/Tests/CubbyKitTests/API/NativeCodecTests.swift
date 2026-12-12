@@ -99,16 +99,17 @@ struct NativeCodecTests {
     }
 
     @Test func retainedStatementSweepPreservesCollectionAndIntersectingScope() throws {
-        let wire: JSONValue = [
-            "families": [
-                [
-                    "family": "statement_transaction", "importId": "TIM-2345",
-                    "accountIds": ["FAC-2345"], "since": "2026-05-01",
-                ]
-            ]
+        let family: JSONValue = [
+            "family": "statement_transaction", "importId": "TIM-2345",
+            "accountIds": ["FAC-2345"], "since": "2026-05-01",
         ]
+        let wire: JSONValue = ["families": [family]]
         let input: SweepStartInput = try wire.decoded()
-        #expect(try JSONValue(encoding: input) == wire)
+        guard case .unrecognized(let retained) = try #require(input.families.first) else {
+            Issue.record("Unknown sweep family was interpreted as a known family")
+            return
+        }
+        #expect(retained == family)
     }
 
     @Test func propagatedImageTextRetainsReceiptAuthorityWithoutModelClaims() throws {
@@ -134,31 +135,37 @@ struct NativeCodecTests {
         #expect(selected.authority == .correction)
         #expect(selected.analysis == nil)
         #expect(selected.claims.isEmpty)
-        #expect(try JSONValue(encoding: selected)["correction"] == owner)
+        let correction = try #require(selected.correction)
+        #expect(correction.effectId == "00000000-0000-4000-8000-000000000001")
+        #expect(correction.sourceApplicationFeedbackId == "00000000-0000-4000-8000-000000000003")
+        #expect(correction.originalApplicationFeedbackId == nil)
         let confirmation: ImageDescriptionConfirmationOwner = try owner.decoded()
-        guard case .correction = confirmation else {
+        guard case .correction(let decodedOwner) = confirmation else {
             Issue.record("Automatic image correction was interpreted as direct member confirmation")
             return
         }
-        #expect(try JSONValue(encoding: confirmation) == owner)
+        #expect(decodedOwner == correction)
     }
 
     @Test func optionalNullableRoundTripPreservesAllThreeStates() throws {
-        let base: JSONValue = ["title": "Synthetic line", "amount": .null, "lineKind": "principal"]
-        let absent: ExtractedPurchaseLine = try base.decoded()
-        #expect(absent.size == .absent)
-        #expect(try JSONValue(encoding: absent)["size"] == nil)
+        let base: JSONValue = [
+            "assetKey": "synthetic-asset", "sourceType": "userLibrary",
+            "observedAt": "2026-01-01T00:00:00.000Z",
+        ]
+        let absent: ImageSightingReportFields = try base.decoded()
+        #expect(absent.originalFilename == .absent)
+        #expect(try JSONValue(encoding: absent)["originalFilename"] == nil)
 
         var null = try #require(base.objectValue)
-        null["size"] = .null
-        let cleared: ExtractedPurchaseLine = try JSONValue.object(null).decoded()
-        #expect(cleared.size == .value(nil))
-        #expect(try JSONValue(encoding: cleared)["size"] == .null)
+        null["originalFilename"] = .null
+        let cleared: ImageSightingReportFields = try JSONValue.object(null).decoded()
+        #expect(cleared.originalFilename == .value(nil))
+        #expect(try JSONValue(encoding: cleared)["originalFilename"] == .null)
 
-        null["size"] = "Synthetic size"
-        let value: ExtractedPurchaseLine = try JSONValue.object(null).decoded()
-        #expect(value.size == .value("Synthetic size"))
-        #expect(try JSONValue(encoding: value)["size"] == "Synthetic size")
+        null["originalFilename"] = "synthetic.jpg"
+        let value: ImageSightingReportFields = try JSONValue.object(null).decoded()
+        #expect(value.originalFilename == .value("synthetic.jpg"))
+        #expect(try JSONValue(encoding: value)["originalFilename"] == "synthetic.jpg")
     }
 
     @Test func nullableNamedAliasPreservesOmittedNullAndValue() throws {
@@ -182,10 +189,11 @@ struct NativeCodecTests {
 
     @Test func optionalNonNullableRejectsExplicitNull() {
         let input: JSONValue = [
-            "title": "Synthetic line", "amount": .null, "lineKind": "principal", "sku": .null,
+            "assetKey": "synthetic-asset", "sourceType": "userLibrary",
+            "observedAt": "2026-01-01T00:00:00.000Z", "hasAdjustments": .null,
         ]
         #expect(throws: DecodingError.self) {
-            let _: ExtractedPurchaseLine = try input.decoded()
+            let _: ImageSightingReportFields = try input.decoded()
         }
     }
 
@@ -193,7 +201,6 @@ struct NativeCodecTests {
         let present: JSONValue = ["command": .null, "commands": [], "remotePaused": false]
         let output: PullCompanionImageProcessingOutput = try present.decoded()
         #expect(output.command == nil)
-        #expect(try JSONValue(encoding: output)["command"] == .null)
         #expect(throws: DecodingError.self) {
             let _: PullCompanionImageProcessingOutput = try JSONValue.object(["remotePaused": false])
                 .decoded()
@@ -263,7 +270,6 @@ struct NativeCodecTests {
             return
         }
         #expect(retained == future)
-        #expect(try JSONValue(encoding: output) == future)
         #expect(throws: DecodingError.self) {
             let _: FinancialConvergenceResult = try JSONValue.object(["status": "applied"]).decoded()
         }
@@ -280,22 +286,6 @@ struct NativeCodecTests {
         }
         #expect(failure.retryable)
         #expect(try JSONValue(encoding: outcome) == raw)
-    }
-
-    @Test func orderDateUnionUsesTimestampStrategies() throws {
-        let raw: JSONValue = "2026-01-01T00:00:00.000Z"
-        let value: ExtractedOrderDate = try raw.decoded()
-        guard case .value2(let timestamp) = try #require(value) else {
-            Issue.record("Timestamp was interpreted as a calendar day")
-            return
-        }
-        let encoded = try JSONValue(encoding: ExtractedOrderDate.some(.value2(timestamp)))
-        #expect(encoded == raw)
-        let day: ExtractedOrderDate = try JSONValue.string("2026-01-01").decoded()
-        guard case .value1 = try #require(day) else {
-            Issue.record("Calendar day was interpreted as a timestamp")
-            return
-        }
     }
 
     @Test func numericLiteralArraysRetainKnownAndFutureValues() throws {

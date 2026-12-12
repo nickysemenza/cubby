@@ -27,14 +27,6 @@ import {
   projectEntityResult,
 } from "~/contracts/mcp-projections";
 import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
-import { previewFinancialTransactionMerge } from "~/server/domains/financial-transaction/repo/merge-financial-transactions";
-import { resolveWithProductCandidatesWorkflow } from "~/server/domains/ingredient/operations.server";
-import { resolveOrCreatePlants } from "~/server/domains/plant/repo/plant";
-import { resolveProductNames } from "~/server/domains/product/repo/resolve-names";
-import {
-  previewVendorMerge,
-  resolveVendorNames,
-} from "~/server/domains/vendor/repo/vendor";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
   type EntityCommand,
@@ -59,6 +51,7 @@ import {
   executeEntityMutationRead,
 } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
+import { loadMcpKernelActionHooks } from "~/server/entity-kernel/plugins";
 import {
   entityPreviewInputSchema,
   entityPreviewOutputSchema,
@@ -564,12 +557,19 @@ export const createKernelMcpActions = (
         const { context } = principal;
         const vendorMerge = previewVendorMergeInput.safeParse(raw);
         if (vendorMerge.success) {
-          const { db } = await selectOperationContext(context, "strong");
+          const [{ db }, { previewVendorMerge }] = await Promise.all([
+            selectOperationContext(context, "strong"),
+            loadMcpKernelActionHooks(),
+          ]);
           return previewVendorMerge(db, vendorMerge.data.operation.data);
         }
         const ftxMerge = previewFinancialTransactionMergeInput.safeParse(raw);
         if (ftxMerge.success) {
-          const { db } = await selectOperationContext(context, "strong");
+          const [{ db }, { previewFinancialTransactionMerge }] =
+            await Promise.all([
+              selectOperationContext(context, "strong"),
+              loadMcpKernelActionHooks(),
+            ]);
           return previewFinancialTransactionMerge(
             db,
             ftxMerge.data.operation.data,
@@ -618,6 +618,8 @@ export const createKernelMcpActions = (
       run: async (raw, principal) => {
         const input = readResolveInput.parse(raw);
         const { db } = principal.context;
+        const { resolveVendorNames, resolveProductNames } =
+          await loadMcpKernelActionHooks();
         return {
           results:
             input.entity === "vendor"
@@ -636,6 +638,8 @@ export const createKernelMcpActions = (
       run: async (raw, principal) => {
         const { context } = principal;
         const input = resolveOrCreateInput.parse(raw);
+        const { resolveOrCreatePlants, resolveWithProductCandidatesWorkflow } =
+          await loadMcpKernelActionHooks();
         if (input.entity === "plant")
           return resolveOrCreatePlants(context.db, input, context.actorContext);
         return {

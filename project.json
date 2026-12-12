@@ -52,10 +52,7 @@
         // output paths as a glob group and skips caching the directory.
         "{workspaceRoot}/apps/web/src/routes/_authenticated/*generated*/*.tsx",
         "{workspaceRoot}/packages/schemas/src/generated",
-        "{workspaceRoot}/packages/schemas/src/entity-definitions/definition-catalog.gen.ts",
-        "{workspaceRoot}/packages/schemas/src/entity-definitions/image-association-storage.gen.ts",
         "{workspaceRoot}/packages/schemas/src/entity-definitions/child-edges.gen.ts",
-        "{workspaceRoot}/packages/shared/src/generated",
         "{workspaceRoot}/apps/apple/Generated",
         "{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated",
         "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",

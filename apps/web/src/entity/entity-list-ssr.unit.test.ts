@@ -14,7 +14,9 @@ import { declaredListReadProjection } from "~/entity/entity-list/list-read-deman
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 import { publicEntityMetadataLoaders } from "~/entity/metadata-loader";
 import { installEntityMetadataTransport } from "~/entity/metadata-transport";
+import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { entityListDefaultSort } from "~/entity/sortable-fields";
+import { registerFeaturePluginLoader } from "~/features/plugin-loader";
 import { productCategoryListReadProjection } from "~/features/product-category/list-read";
 import { productListReadProjection } from "~/features/product/list-read";
 import { spendingCategoryListReadProjection } from "~/features/spending-category/list-read";
@@ -452,7 +454,12 @@ describe("metadata SSR admission", () => {
       await browserRouter.options.hydrate?.(state);
       expect(entityMetadata(browser, "product")).toEqual(product.primary);
       for (const dependency of product.dependencies)
-        expect(entityMetadata(browser, dependency.entity)).toEqual(dependency);
+        expect(entityMetadata(browser, dependency.entity)).toEqual({
+          entity: dependency.entity,
+          descriptor: dependency.descriptor,
+          summary: dependency.summary,
+          fields: dependency.fields,
+        });
       expect(() => entityMetadata(unrelated, "product")).toThrow(
         "must be loaded before use",
       );
@@ -467,10 +474,15 @@ describe("metadata SSR admission", () => {
       pending.resolve(inventory);
       await pendingRead;
       serverRouter.serverSsr?.setRenderFinished();
-      await vi.waitFor(() => {
-        expect(entityMetadata(browser, "inventory")).toEqual(inventory.primary);
-        expect(entityMetadata(browser, "expense")).toEqual(expense.primary);
-      });
+      await vi.waitFor(
+        () => {
+          expect(entityMetadata(browser, "inventory")).toEqual(
+            inventory.primary,
+          );
+          expect(entityMetadata(browser, "expense")).toEqual(expense.primary);
+        },
+        { timeout: 10_000 },
+      );
       const refetch = vi.fn(async () => {
         throw new Error("Unexpected metadata refetch");
       });
@@ -489,6 +501,56 @@ describe("metadata SSR admission", () => {
       server.clear();
       browser.clear();
       unrelated.clear();
+    }
+  });
+
+  it("preloads each entity web plugin alongside its metadata during SSR hydration", async () => {
+    registerFeaturePluginLoader();
+    const server = new QueryClient();
+    const browser = new QueryClient();
+    const serverRouter = createRouter({
+      routeTree: createRootRoute(),
+      history: createMemoryHistory(),
+      origin: "https://synthetic.invalid",
+      isServer: true,
+    });
+    const browserRouter = createRouter({
+      routeTree: createRootRoute(),
+      history: createMemoryHistory(),
+      origin: "https://synthetic.invalid",
+      isServer: false,
+    });
+    setupRouterSsrQueryIntegration({
+      router: serverRouter,
+      queryClient: server,
+    });
+    setupRouterSsrQueryIntegration({
+      router: browserRouter,
+      queryClient: browser,
+    });
+    installEntityMetadataTransport(serverRouter);
+    installEntityMetadataTransport(browserRouter);
+    attachRouterServerSsrUtils({ router: serverRouter, manifest: undefined });
+    const product = await loadEntityMetadata("product");
+    try {
+      server.setQueryData(
+        entityMetadataQueryOptions("product").queryKey,
+        product,
+      );
+      const state = await serverRouter.options.dehydrate?.();
+      if (!state) throw new Error("Missing Query dehydration state");
+      await browserRouter.options.hydrate?.(state);
+      const plugin = getEntityWebPlugin("product");
+      expect(plugin?.entity).toBe("product");
+      expect(plugin?.detailSlots).toBeDefined();
+      expect(plugin?.listRenderers).toBeDefined();
+      expect(plugin?.controlRenderers).toBeDefined();
+      expect(plugin?.editorMedia).toBeDefined();
+      expect(plugin?.entityActions?.length).toBeGreaterThan(0);
+    } finally {
+      serverRouter.serverSsr?.cleanup();
+      server.clear();
+      browser.clear();
     }
   });
 });

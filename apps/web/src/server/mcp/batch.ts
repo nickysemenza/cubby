@@ -7,7 +7,7 @@ import { afterResponse } from "~/server/cf-env";
 import { withAfterCommitScope } from "~/server/db/helpers/core";
 import { isMoneyEntity } from "~/server/db/money-lock";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
-import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
+import { loadMcpPiControlHooks } from "~/server/entity-kernel/plugins";
 import {
   translateDatabaseWriteFailure,
   withDatabaseWriteOutcome,
@@ -267,6 +267,7 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
               run: async (transactional) => {
                 const raw = z.record(z.string(), z.unknown()).parse(item);
                 const action = config.operation?.(item) ?? config.name;
+                const { assertPiControl } = await loadMcpPiControlHooks();
                 assertPiControl(action, raw);
                 await checkPiWriteScope(transactional.context.db, {
                   action,

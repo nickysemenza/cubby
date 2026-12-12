@@ -1,4 +1,4 @@
-import type { EntityBoardListView } from "@cubby/schemas/entity-definitions/definition";
+import type { EntityBoardListView } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
@@ -318,7 +318,7 @@ export function EntityBoard({
       {query.error && (
         <ErrorDisplay
           error={query.error}
-          title={metadata.summary.plural}
+          title={metadata.summary.plural ?? undefined}
           onRetry={() => void query.refetch()}
         />
       )}
@@ -367,13 +367,13 @@ export function EntityBoard({
                     filters={queryInput.filters}
                     groupBy={choice.key}
                     filterField={field}
-                    filterColumn={choice.filter.columnId}
+                    filterColumn={choice.filter?.columnId ?? choice.key}
                     groups={groups}
                     move={move}
                     moveToGroup={moveToGroup}
                     pending={pending}
                     canMove={canMove}
-                    acceptsNoValue={choice.filter.noValue}
+                    acceptsNoValue={choice.filter?.noValue ?? false}
                   />
                 ))}
             </div>

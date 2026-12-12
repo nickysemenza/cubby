@@ -1,7 +1,5 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { defineRule, type ESTree } from "vite-plus/lint/plugins";
+import { ENTITY_IDENTITIES } from "@cubby/shared/entity-keys";
 
 /**
  * Enforcement for AGENTS.md generic-by-default constraints: each rule flags a
@@ -422,15 +420,6 @@ export const noPlaceholderEntityRefNameRule = defineRule({
   },
 });
 
-const REPO_ROOT = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../..",
-);
-const ENTITY_DEFINITIONS_DIR = resolve(
-  REPO_ROOT,
-  "packages/schemas/src/entity-definitions",
-);
-
 const EXTRA_SHORTCODE_ID_FIELDS = [
   "entityId",
   "recordId",
@@ -517,41 +506,17 @@ export function buildEntityLintPatterns(
   };
 }
 
-function loadSchemaEntityMetadata(): {
-  key: string;
-  basePath: string | null;
-  shortcodePrefix: string | null;
-}[] {
-  return readdirSync(ENTITY_DEFINITIONS_DIR)
-    .filter((name) => name.endsWith(".entity.ts"))
-    .map((name) => {
-      const source = readFileSync(
-        resolve(ENTITY_DEFINITIONS_DIR, name),
-        "utf8",
-      );
-      const key = /defineEntityModel\s*\(\s*\{\s*key:\s*["']([^"']+)["']/.exec(
-        source,
-      )?.[1];
-      if (!key) throw new Error(`Missing entity key in ${name}`);
-      const basePath =
-        /\broute:\s*\{[^}]*?\bbasePath:\s*["']([^"']+)["']/s.exec(
-          source,
-        )?.[1] ??
-        /\bbasePath:\s*["']([^"']+)["']/.exec(source)?.[1] ??
-        null;
-      const shortcodePrefix =
-        /\bidentifiers:\s*\{[^}]*?\bshortcode:\s*["']([A-Z]+-)["']/s.exec(
-          source,
-        )?.[1] ?? null;
-      return { key, basePath, shortcodePrefix };
-    });
-}
-
 const {
   rawShortcodeIdentRe: RAW_SHORTCODE_IDENT_RE,
   entityHrefRe: ENTITY_HREF_RE,
   shortcodePrefixRe: SHORTCODE_PREFIX_RE,
-} = buildEntityLintPatterns(loadSchemaEntityMetadata());
+} = buildEntityLintPatterns(
+  ENTITY_IDENTITIES.map(({ key, basePath, shortcode }) => ({
+    key,
+    basePath,
+    shortcodePrefix: shortcode,
+  })),
+);
 
 export { ENTITY_HREF_RE, RAW_SHORTCODE_IDENT_RE, SHORTCODE_PREFIX_RE };
 

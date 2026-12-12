@@ -9,8 +9,7 @@ import {
   imageProcessingOrphan,
 } from "~/server/db/image-processing-schema";
 import { image } from "~/server/db/schema";
-import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
-import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
+import { loadImageExecutionReceiptHooks } from "~/server/entity-kernel/plugins";
 
 export async function recordImageDescriptionInput(
   db: Database,
@@ -40,6 +39,8 @@ export async function recordImageDescriptionInput(
           ),
     )
     .join("\n");
+  const { appendExecutionReceipt, latestImageExecutionReceipt } =
+    await loadImageExecutionReceiptHooks();
   const receipt = latestImageExecutionReceipt(imageProcessingJob.id, attemptId);
   const [current] = await getDb(db)
     .select({ jobId: imageProcessingJob.id })
@@ -73,6 +74,8 @@ export async function reserveImageAnalysisInput(
   key: string,
   expectedInputKey?: string,
 ) {
+  const { appendExecutionReceipt, latestImageExecutionReceipt } =
+    await loadImageExecutionReceiptHooks();
   return withTransaction(db, async (tx) => {
     const receipt = latestImageExecutionReceipt(
       imageProcessingJob.id,
@@ -131,6 +134,8 @@ export async function retainImageAnalysisInput(
   attemptId: string,
   key: string,
 ) {
+  const { latestImageExecutionReceipt } =
+    await loadImageExecutionReceiptHooks();
   return withTransaction(db, async (tx) => {
     const receipt = latestImageExecutionReceipt(
       imageProcessingJob.id,

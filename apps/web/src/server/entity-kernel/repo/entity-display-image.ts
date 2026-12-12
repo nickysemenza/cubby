@@ -57,17 +57,14 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { mapImages } from "~/server/db/helpers/transform";
 import { entityAttachment, image } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { effectiveExpenseProjectSql } from "~/server/domains/expense/repo/expense-inheritance";
-import { loadImageRepresentations } from "~/server/domains/image-processing/repo/image-processing";
+import { loadDisplayImageDomainHooks } from "~/server/entity-kernel/plugins";
 import {
+  compatibleSubjectLiftOutputs,
+  displayableImageSql,
   imageRepresentationRow,
   imageRepresentationRowsSql,
   imageRepresentationsFromRows,
-} from "~/server/domains/image-processing/repo/image-representations";
-import { compatibleSubjectLiftOutputs } from "~/server/domains/image-processing/repo/processor-policy";
-import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
-import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
-import { sourceTransactionDisplayImages } from "~/server/domains/transaction-import/repo/display-image-source";
+} from "~/server/entity-kernel/repo/image-media-sql";
 import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
 import {
   compileTraversal,
@@ -716,10 +713,20 @@ const displaySourceBranch = (
   };
 };
 
-let compiledDisplayBranches: readonly DisplayBranch[] | undefined;
+let compiledDisplayBranches: Promise<readonly DisplayBranch[]> | undefined;
 
-function displayBranches(): readonly DisplayBranch[] {
-  return (compiledDisplayBranches ??= compileDisplayBranches());
+async function displayBranches(): Promise<readonly DisplayBranch[]> {
+  if (!compiledDisplayBranches) {
+    compiledDisplayBranches = loadDisplayImageDomainHooks()
+      .then(({ sourceTransactionDisplayImages }) =>
+        compileDisplayBranches([sourceTransactionDisplayImages]),
+      )
+      .catch((error) => {
+        compiledDisplayBranches = undefined;
+        throw error;
+      });
+  }
+  return compiledDisplayBranches;
 }
 
 const declaredBranches = (
@@ -762,7 +769,13 @@ const declaredBranches = (
   ),
 ];
 
-function compileDisplayBranches(): readonly DisplayBranch[] {
+type SupplementalDisplaySource = Awaited<
+  ReturnType<typeof loadDisplayImageDomainHooks>
+>["sourceTransactionDisplayImages"];
+
+function compileDisplayBranches(
+  supplementalSources: readonly SupplementalDisplaySource[],
+): readonly DisplayBranch[] {
   return [
     ...declaredBranches(() => true, requestedRoot),
     ...supplementalSources.flatMap((source) => [
@@ -826,9 +839,10 @@ const sharedProjectMediaSql = (selected: readonly DisplayBranch[]) => {
   };
 };
 
-const supplementalSources = [sourceTransactionDisplayImages];
-
-const supplementalDisplayCtes = (include: (entity: Entity) => boolean): SQL =>
+const supplementalDisplayCtes = (
+  supplementalSources: readonly SupplementalDisplaySource[],
+  include: (entity: Entity) => boolean,
+): SQL =>
   sql.join(
     supplementalSources
       .filter((source) => include(source.entity))
@@ -837,10 +851,15 @@ const supplementalDisplayCtes = (include: (entity: Entity) => boolean): SQL =>
   );
 
 /** Filter/order mixed lists by the same direct and borrowed media as thumbnails. */
-export const entityDisplayImagePresenceSql = (entity: Entity, id: SQL): SQL => {
-  const selected = displayBranches().filter(
-    (branch) => branch.entity === entity,
-  );
+export const entityDisplayImagePresenceSql = async (
+  entity: Entity,
+  id: SQL,
+): Promise<SQL> => {
+  const [
+    branchesList,
+    { effectiveExpenseProjectSql, sourceTransactionDisplayImages },
+  ] = await Promise.all([displayBranches(), loadDisplayImageDomainHooks()]);
+  const selected = branchesList.filter((branch) => branch.entity === entity);
   const expenseRelation = selected.some(
     (branch) => branch.expenseProjectRefs !== null,
   )
@@ -864,7 +883,7 @@ export const entityDisplayImagePresenceSql = (entity: Entity, id: SQL): SQL => {
   if (branches.length === 0) return sql`false`;
   return sql`EXISTS (
     WITH refs AS (SELECT ${entity}::text AS "entityKind", ${id} AS "entityId")
-    ${supplementalDisplayCtes((owner) => owner === entity)}
+    ${supplementalDisplayCtes([sourceTransactionDisplayImages], (owner) => owner === entity)}
     ${expenseRelation}
     ${inheritedRelations}
     SELECT 1 FROM refs
@@ -1085,7 +1104,11 @@ async function resolveRankedDisplayMedia(
   coverModes: Map<string, EntityImageCoverMode>;
   representations: Map<string, ImageRepresentations>;
 }> {
-  const selectedBranches = displayBranches().filter(({ entity }) =>
+  const [
+    branchesList,
+    { effectiveExpenseProjectSql, sourceTransactionDisplayImages },
+  ] = await Promise.all([displayBranches(), loadDisplayImageDomainHooks()]);
+  const selectedBranches = branchesList.filter(({ entity }) =>
     sourceTypes.has(entity),
   );
   const sharedProjectMedia = sharedProjectMediaSql(selectedBranches);
@@ -1232,7 +1255,7 @@ async function resolveRankedDisplayMedia(
   const result = await unwrapDb(db).execute(
     sql`
     WITH ${refsSql}
-    ${supplementalDisplayCtes((owner) => sourceTypes.has(owner))}
+    ${supplementalDisplayCtes([sourceTransactionDisplayImages], (owner) => sourceTypes.has(owner))}
     ${inheritedRelationsSql(selectedBranches)}
     ${expenseProjectRelation}
     ${sharedProjectMedia.ctes}
@@ -1620,6 +1643,7 @@ const directAttachments = async (
 ): Promise<Map<string, RawEntityAttachmentRead[]>> => {
   if (entityIds.length === 0) return new Map();
   const rows = await directAttachmentRows(db, entityIds);
+  const { loadImageRepresentations } = await loadDisplayImageDomainHooks();
   return groupAttachments(
     rows,
     await loadImageRepresentations(
@@ -1705,10 +1729,12 @@ export async function withUniversalEntityMedia<
     detail &&
     entityManifest[entityKind].imageStorage !== false &&
     entityIds.length > 0;
-  const [media, attachmentRows] = await Promise.all([
-    resolveEntityDisplayMedia(db, refs, { attachments: attach }),
-    attach ? directAttachmentRows(db, entityIds) : Promise.resolve([]),
-  ]);
+  const [media, attachmentRows, { hydrateImageReadProjection }] =
+    await Promise.all([
+      resolveEntityDisplayMedia(db, refs, { attachments: attach }),
+      attach ? directAttachmentRows(db, entityIds) : Promise.resolve([]),
+      loadDisplayImageDomainHooks(),
+    ]);
   const lists = media.displayImages;
   const fallbacks = media.displayFallbacks;
   const covers = media.displayCovers;
@@ -1806,6 +1832,7 @@ export async function withDisplayImages<Row extends { id: string }, Out>(
   const representations = new Map(preloaded?.representations);
   for (const [code, value] of resolvedImageRepresentations(lists))
     representations.set(code, value);
+  const { hydrateImageReadProjection } = await loadDisplayImageDomainHooks();
   return hydrateImageReadProjection(
     db,
     rows.map((row) => {

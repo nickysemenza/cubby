@@ -1,4 +1,4 @@
-import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition";
+import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
 import type { RunHealth, RunWaitingOn } from "@cubby/schemas/run-health";
 import { useEffect, useState } from "react";

@@ -57,8 +57,10 @@ const calendarFilterSpecs = (
       label:
         kind === "spending"
           ? "Spending"
-          : entityMetadata(queryClient, calendarSourceEntity(kind)).summary
-              .plural,
+          : (entityMetadata(queryClient, calendarSourceEntity(kind)).summary
+              .plural ??
+            entityMetadata(queryClient, calendarSourceEntity(kind)).summary
+              .singular),
     })),
   }),
   ...calendarKinds.flatMap((kind) =>
@@ -79,8 +81,8 @@ const calendarFilterSpecs = (
       group:
         kind === "spending"
           ? "Spending"
-          : entityMetadata(queryClient, calendarSourceEntity(kind)).summary
-              .plural,
+          : (entityMetadata(queryClient, calendarSourceEntity(kind)).summary
+              .plural ?? undefined),
       label: `${kind === "spending" ? "Spending" : entityMetadata(queryClient, calendarSourceEntity(kind)).summary.singular} ${filterSpecLabel(spec).toLowerCase()}`,
     })),
   ),

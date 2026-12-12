@@ -89,14 +89,8 @@ export const declaredListReadProjection: ListReadProjection = (
   const metadata = entityMetadata(queryClient, entity);
   const rootOf = (path: string | null | undefined) =>
     path?.split(".")[0]?.split("[")[0];
-  const projectionFor = (field: (typeof metadata.fields.fields)[number]) => {
-    const explanation = field.explanation;
-    return explanation &&
-      "projections" in explanation &&
-      "list" in explanation.projections
-      ? explanation.projections.list
-      : undefined;
-  };
+  const projectionFor = (field: (typeof metadata.fields.fields)[number]) =>
+    field.explanation?.projections?.list;
   // Every roster injects a locked image column, including entities that only
   // borrow photos and declare no image field of their own.
   const wanted = new Set<string>([

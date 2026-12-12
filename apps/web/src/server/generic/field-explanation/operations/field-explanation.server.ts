@@ -37,7 +37,6 @@ import { fieldExplanationContract } from "~/contracts/field-explanation.contract
 import { fieldEnvelopeAtPath } from "~/entity/read-path";
 import { describeFieldOrigin } from "~/server/ai/fields/repo/field-origin";
 import { storedDerived } from "~/server/db/derived-declarations";
-import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import type {
   EntityKernelContext,
   EntityBindingSchemas,
@@ -723,7 +722,7 @@ async function loadExplanationSnapshot(
       db: snapshotDb,
       services: {
         ...context.services,
-        recipeCosting: new RecipeCostingService(snapshotDb, context.usdaClient),
+        recipeCosting: context.services.recipeCosting.bindTo(snapshotDb),
       },
     };
     const rawDetail =

@@ -1,4 +1,4 @@
-import { entityInspectorMetadata } from "@cubby/schemas/entity-manifest";
+import { entitySummary } from "@cubby/schemas/entity-summary";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type {
   FinancialAccountId,
@@ -849,7 +849,7 @@ describe("purchaser filter", () => {
 
     // The member's Purchases section reads through the same filter.
     expect(
-      entityInspectorMetadata.ledgerParty.detail.sections.find(
+      entitySummary.ledgerParty.detail.sections.find(
         (section) =>
           section.kind === "relation" && section.relation === "purchases",
       ),

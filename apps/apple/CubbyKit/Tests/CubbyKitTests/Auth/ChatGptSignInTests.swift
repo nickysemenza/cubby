@@ -7,9 +7,21 @@
 
     @Suite("ChatGPT local sign-in", .timeLimit(.minutes(1)))
     struct ChatGptSignInTests {
+        private func host(
+            hostId: String, clientId: String?, loginHint: String? = nil
+        ) throws -> ChatGptAuthorizationHost {
+            var payload: [String: JSONValue] = [
+                "hostId": .string(hostId),
+                "clientId": clientId.map(JSONValue.string) ?? .null,
+            ]
+            if let loginHint { payload["loginHint"] = .string(loginHint) }
+            return try JSONValue.object(payload).decoded()
+        }
+
         @Test("PKCE and registration survive the browser round trip")
         func registration() throws {
-            let attempt = ChatGptAuthorizationAttempt(host: .init(hostId: "urn:uuid:example", clientId: nil))
+            let attempt = ChatGptAuthorizationAttempt(
+                host: try host(hostId: "urn:uuid:example", clientId: nil))
             let redirect = URL(string: "http://127.0.0.1:12345/auth/callback")!
             let url = try attempt.authorizationURL(redirect: redirect)
             let query = Dictionary(
@@ -32,7 +44,7 @@
                     redirect: redirect)
             }
             let returning = ChatGptAuthorizationAttempt(
-                host: .init(hostId: "urn:uuid:example", clientId: "oaiapp_existing"))
+                host: try host(hostId: "urn:uuid:example", clientId: "oaiapp_existing"))
             #expect(throws: ChatGptSignInError.self) {
                 try returning.authorization(
                     callback: URL(
@@ -46,9 +58,9 @@
         @Test("Reauthorization hints identity and distinguishes a declined grant")
         func reauthorization() throws {
             let attempt = ChatGptAuthorizationAttempt(
-                host: .init(
+                host: try host(
                     hostId: "urn:uuid:example", clientId: "oaiapp_existing",
-                    loginHint: .value("user@example.com")))
+                    loginHint: "user@example.com"))
             let redirect = URL(string: "http://127.0.0.1:12345/auth/callback")!
             let url = try attempt.authorizationURL(redirect: redirect)
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!

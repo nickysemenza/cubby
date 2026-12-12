@@ -1,4 +1,4 @@
-import type { DetailSummaryLayout } from "@cubby/schemas/entity-definitions/definition";
+import type { DetailSummaryLayout } from "@cubby/schemas/entity-definitions/definition-constants";
 import type { FunctionComponent, LazyExoticComponent } from "react";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";

@@ -1,9 +1,11 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type {
-  EntityInspectorMetadata,
   EntityDescriptor,
+  EntityKernelAction,
+  EntityKernelFacts,
   photoCategories,
 } from "@cubby/schemas/entity-manifest";
+import type { EntitySummary } from "@cubby/schemas/entity-summary";
 
 import type { entityOverrideComparisons } from "~/entity/generated/entity-override-comparisons.gen";
 
@@ -14,34 +16,33 @@ export type OverrideRow = OverrideComparison & { entity: Entity };
 
 /** Technical presentation contracts select canonical compiler facts, rather than
  * importing a server implementation to infer the browser's response type. */
-export type SchemaRow = Pick<
-  EntityInspectorMetadata,
-  "domain" | "mcpOwner" | "mcpOperations"
-> & {
-  entity: Entity;
-  code: string | null;
-  legacy: string | null;
-  table: string | null;
-  countable: boolean;
-  crud: Record<"create" | "read" | "update" | "delete", boolean>;
-  extras: EntityInspectorMetadata["kernelActions"];
-  search: "semantic" | "lexical" | null;
-  external: boolean;
-  one: number;
-  many: number;
-  tables: Record<"declared" | "derived" | "omitted", number>;
-  filters: number;
-  idFilters: number;
-  deleteMode:
-    | NonNullable<EntityInspectorMetadata["lifecycle"]["delete"]>["mode"]
-    | null;
-  merge: EntityInspectorMetadata["lifecycle"]["merge"];
-  overrides: number;
-  sections: number;
-  native: string | null;
-  nativeHandoffs: string | null;
-  rows?: number;
-};
+export type SchemaRow = Pick<EntitySummary, "domain"> &
+  Pick<EntityKernelFacts, "mcpOwner"> & {
+    mcpOperations: EntityDescriptor["mcp"];
+    entity: Entity;
+    code: string | null;
+    legacy: string | null;
+    table: string | null;
+    countable: boolean;
+    crud: Record<"create" | "read" | "update" | "delete", boolean>;
+    extras: EntityKernelFacts["kernelActions"];
+    search: "semantic" | "lexical" | null;
+    external: boolean;
+    one: number;
+    many: number;
+    tables: Record<"declared" | "derived" | "omitted", number>;
+    filters: number;
+    idFilters: number;
+    deleteMode:
+      | NonNullable<EntityDescriptor["lifecycle"]["delete"]>["mode"]
+      | null;
+    merge: EntityDescriptor["lifecycle"]["merge"];
+    overrides: number;
+    sections: number;
+    native: string | null;
+    nativeHandoffs: string | null;
+    rows?: number;
+  };
 export type SchemaOverview = {
   rows: SchemaRow[];
   totals: Record<
@@ -62,23 +63,20 @@ export type SchemaOverview = {
 };
 export type SchemaEntity = {
   row: SchemaRow;
-  description: EntityInspectorMetadata["description"];
-  repository: EntityInspectorMetadata["ports"]["repository"];
+  description: EntitySummary["description"];
+  repository: EntityKernelFacts["repositoryPort"];
   detail: {
-    variant: EntityInspectorMetadata["detail"]["variant"];
+    variant: EntitySummary["detail"]["variant"];
     sections: Pick<
-      EntityInspectorMetadata["detail"]["sections"][number],
+      EntitySummary["detail"]["sections"][number],
       "id" | "kind" | "title" | "group"
     >[];
   };
   filters: Pick<
-    EntityInspectorMetadata["filterDescriptors"][number],
+    EntityKernelFacts["filterDescriptors"][number],
     "urlKey" | "kind" | "field" | "label"
   >[];
-  savedViews: Pick<
-    EntityInspectorMetadata["list"]["savedViews"][number],
-    "label"
-  >[];
+  savedViews: Pick<EntitySummary["list"]["savedViews"][number], "label">[];
   relationships: (Pick<
     Relationship,
     "key" | "target" | "cardinality" | "derived" | "label"
@@ -86,7 +84,7 @@ export type SchemaEntity = {
   overrides: readonly OverrideComparison[];
 };
 
-type KernelAction = EntityInspectorMetadata["kernelActions"][number];
+type KernelAction = EntityKernelAction;
 
 /** The four CRUD slots; `read` needs both `get` and `list`. Anything else a
  * kernel declares (`search`, `bulkUpdate`, `merge`, `resolve`) is an extra. */

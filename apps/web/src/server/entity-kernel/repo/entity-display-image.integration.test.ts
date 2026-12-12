@@ -281,7 +281,7 @@ describe("entity display image resolver", () => {
     ).toBe(getR2PublicUrl(logo.key));
     await addHistory(purchase.output.id);
     const presence = await getDb(ctx.db).execute(
-      sql`SELECT ${entityDisplayImagePresenceSql("sourceTransactionRecord", sql`${record.id}::uuid`)} AS present`,
+      sql`SELECT ${await entityDisplayImagePresenceSql("sourceTransactionRecord", sql`${record.id}::uuid`)} AS present`,
       "objects",
     );
     expect(presence).toEqual([{ present: true }]);
@@ -1537,8 +1537,8 @@ describe("entity display image resolver", () => {
       // Image-presence filters read the same inherited relation.
       const presence = await getDb(ctx.db).execute(
         sql`SELECT
-        ${entityDisplayImagePresenceSql("project", sql`${owner.id}::uuid`)} AS owner,
-        ${entityDisplayImagePresenceSql("project", sql`${unrelated.id}::uuid`)} AS unrelated`,
+        ${await entityDisplayImagePresenceSql("project", sql`${owner.id}::uuid`)} AS owner,
+        ${await entityDisplayImagePresenceSql("project", sql`${unrelated.id}::uuid`)} AS unrelated`,
         "objects",
       );
       expect(presence).toEqual([{ owner: true, unrelated: false }]);
