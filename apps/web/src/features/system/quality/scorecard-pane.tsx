@@ -15,11 +15,11 @@ import {
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
-import { Button } from "~/ui/primitives/button";
 import {
   type ScoreSegment,
   SegmentedScoreBar,
 } from "~/ui/machinery/score-contribution";
+import { Button } from "~/ui/primitives/button";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -132,7 +132,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
           <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
             <SegmentedScoreBar
               segments={checkSegments(item)}
-              label={`${item.label} checks`}
+              label={`${formatCount(item.satisfied)} passed, ${formatCount(item.open)} open, ${formatCount(item.excepted)} exempt`}
             />
             <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
               {formatCount(item.satisfied)} ok · {formatCount(item.open)} open ·{" "}

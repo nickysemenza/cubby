@@ -147,9 +147,9 @@ describe("data quality: numeric score sort and score bands", () => {
     const ids = Object.values(rows).map((row) => row.id);
     const listed = async (filters: Record<string, unknown>) =>
       new Set(
-        (await listProductsFixture(ctx.db, { ids, ...filters }, [], page)).data.map(
-          (row) => row.id,
-        ),
+        (
+          await listProductsFixture(ctx.db, { ids, ...filters }, [], page)
+        ).data.map((row) => row.id),
       );
     expect(await listed({ dataScoreBand: ["defect"] })).toEqual(
       new Set([rows.defect.id]),

@@ -363,12 +363,14 @@ export function QualityTally() {
         </span>
       )}
       {tally.quality && tally.quality.score !== null ? (
-        <SegmentedScoreBar
-          variant="mini"
-          segments={segmentsFromQuality(tally.quality)}
-          label={`Score ${tally.quality.score} of 100 by check`}
-          className="w-16 self-center"
-        />
+        // The trigger already reads the score; the bar is a glance.
+        <span aria-hidden className="inline-flex w-16 self-center">
+          <SegmentedScoreBar
+            variant="mini"
+            segments={segmentsFromQuality(tally.quality)}
+            label={`Score ${tally.quality.score} of 100 by check`}
+          />
+        </span>
       ) : null}
     </span>
   );

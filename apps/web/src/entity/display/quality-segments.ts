@@ -68,7 +68,7 @@ export function segmentsFromQuality(
   return segments;
 }
 
-export function contributionStateOf(check: ExplainedCheck): ContributionState {
+function contributionStateOf(check: ExplainedCheck): ContributionState {
   if (check.state === "excepted") return "exempt";
   if (check.state === "gap") return check.kind === "defect" ? "defect" : "gap";
   return check.weight > 0 ? "pass" : "diagnostic";
@@ -83,7 +83,9 @@ export function contributionOf(
   return {
     state: check.weight > 0 || state === "exempt" ? state : "diagnostic",
     points:
-      check.weight > 0 ? pointsPerCheck(breakdown.passed + breakdown.missing) : 0,
+      check.weight > 0
+        ? pointsPerCheck(breakdown.passed + breakdown.missing)
+        : 0,
   } as const;
 }
 

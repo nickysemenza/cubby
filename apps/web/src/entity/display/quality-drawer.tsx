@@ -30,9 +30,7 @@ const QualityDrawerContext = createContext<QualityDrawerState | null>(null);
 
 /** Which list rows show their Quality breakdown inline. */
 export function useQualityDrawers() {
-  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(() => new Set());
   const toggle = useCallback(
     (rowId: string) => setOpenIds((previous) => toggleInSet(previous, rowId)),
     [],
@@ -77,13 +75,7 @@ export function QualityRowDrawer({
   );
   const breakdown = query.data?.qualityBreakdown;
   return (
-    <div
-      data-quality-drawer={id}
-      className="grid max-w-4xl gap-2 px-3 py-2.5"
-      // The drawer is part of the row; clicks inside it stay here.
-      onClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => event.stopPropagation()}
-    >
+    <div data-quality-drawer={id} className="grid max-w-4xl gap-2 px-3 py-2.5">
       {query.isError ? (
         <ErrorDisplay
           title="quality checks"
@@ -116,7 +108,11 @@ export function QualityRowDrawer({
             segments={segmentsFromBreakdown(breakdown)}
             label="Score by check"
           />
-          <QualityBreakdownLedger entity={entity} id={id} breakdown={breakdown} />
+          <QualityBreakdownLedger
+            entity={entity}
+            id={id}
+            breakdown={breakdown}
+          />
         </>
       )}
     </div>

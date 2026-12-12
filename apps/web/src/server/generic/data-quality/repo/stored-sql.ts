@@ -92,21 +92,14 @@ const storedCountsSql = (
   const checks = dataChecksByEntity[kind].options;
   const assessed = checks.filter((check) => dataCheckAssessed[check]);
   const defects = checks.filter((check) => dataCheckKind[check] === "defect");
-  const keys = (list: readonly DataCheck[]) =>
-    list.length === 0
-      ? sql`ARRAY[]::text[]`
-      : sql`ARRAY[${sql.join(
-          list.map((check) => sql`${check}`),
-          sql`, `,
-        )}]::text[]`;
   return sql`(SELECT ${select({
     passed: sql`s.passed`,
     missing: sql`s.missing`,
     defects: sql`s.defects`,
   })} FROM (SELECT
-      count(*) FILTER (WHERE c.value = ${"pass"} AND c.key = ANY(${keys(assessed)})) AS passed,
-      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${keys(assessed)})) AS missing,
-      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${keys(defects)})) AS defects
+      count(*) FILTER (WHERE c.value = ${"pass"} AND c.key = ANY(${textArrayParam(assessed)})) AS passed,
+      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${textArrayParam(assessed)})) AS missing,
+      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${textArrayParam(defects)})) AS defects
     FROM "QualitySnapshot" dq, jsonb_each_text(${checklistStatesSql(kind, t)}) c
     WHERE dq."entityId" = ${t.id} AND dq.kind = ${kind} AND dq."rulesVersion" = ${storedEntryFor(kind).rulesVersion}
   ) s)`;

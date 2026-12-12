@@ -16,8 +16,6 @@ import pluralize from "pluralize";
 import { z } from "zod";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
-
-import { segmentsFromQuality } from "./quality-segments";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import {
@@ -27,6 +25,8 @@ import {
 } from "~/ui/machinery/score-contribution";
 import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
+
+import { segmentsFromQuality } from "./quality-segments";
 
 /**
  * Quality reads as a compact icon in dense cells and cards (with a gap count
@@ -39,7 +39,9 @@ export function DataQualityValue({
   compact,
 }: {
   quality?: Pick<DataQuality, "status" | "missing"> &
-    Partial<Pick<DataQuality, "score" | "passed" | "exempt" | "gaps" | "exceptions">>;
+    Partial<
+      Pick<DataQuality, "score" | "passed" | "exempt" | "gaps" | "exceptions">
+    >;
   scored?: boolean;
   /** Force compact icon-only presentation outside a table cell (e.g. shelf cards). */
   compact?: boolean;

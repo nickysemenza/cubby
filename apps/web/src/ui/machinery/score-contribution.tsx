@@ -79,65 +79,70 @@ export function SegmentedScoreBar({
     return (
       <span
         data-score-bar={variant}
-        role="img"
-        aria-label={`${label}: no counted checks`}
         className={cn(
           "block w-full rounded-full bg-muted",
           mini ? "h-1" : "h-2",
           className,
         )}
+      >
+        <span className="sr-only">{label}: no counted checks</span>
+      </span>
+    );
+  const frame = cn(
+    "m-0 flex w-full min-w-0 items-stretch overflow-hidden border-0 p-0",
+    mini ? "h-1.5 gap-px rounded-full" : "h-2.5 gap-0.5 rounded-sm",
+    className,
+  );
+  const drawn = segments.map((segment) => {
+    const title = `${segment.label} · ${SEGMENT_STATE_LABEL[segment.state]}`;
+    const style: CSSProperties = {
+      flexGrow: segment.weight ?? 1,
+      flexBasis: 0,
+      ...(segment.state === "exempt" ? HATCH : null),
+    };
+    const fill = cn(
+      "min-w-0.5 transition-opacity duration-150",
+      SEGMENT_FILL[segment.state],
+      activeKey && activeKey !== segment.key && "opacity-35",
+    );
+    return interactive ? (
+      <button
+        key={segment.key}
+        type="button"
+        data-score-segment={segment.key}
+        data-segment-state={segment.state}
+        aria-label={title}
+        aria-pressed={activeKey === segment.key}
+        title={title}
+        style={style}
+        className={cn(
+          fill,
+          "cursor-pointer outline-offset-1 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
+        )}
+        onClick={() => onSegmentClick(segment.key)}
+      />
+    ) : (
+      <span
+        key={segment.key}
+        aria-hidden
+        data-score-segment={segment.key}
+        data-segment-state={segment.state}
+        title={title}
+        style={style}
+        className={fill}
       />
     );
-  return (
-    <span
-      data-score-bar={variant}
-      role={interactive ? "group" : "img"}
-      aria-label={label}
-      className={cn(
-        "flex w-full min-w-0 items-stretch overflow-hidden",
-        mini ? "h-1.5 gap-px rounded-full" : "h-2.5 gap-0.5 rounded-sm",
-        className,
-      )}
-    >
-      {segments.map((segment) => {
-        const title = `${segment.label} · ${SEGMENT_STATE_LABEL[segment.state]}`;
-        const style: CSSProperties = {
-          flexGrow: segment.weight ?? 1,
-          flexBasis: 0,
-          ...(segment.state === "exempt" ? HATCH : null),
-        };
-        const fill = cn(
-          "min-w-0.5 transition-opacity duration-150",
-          SEGMENT_FILL[segment.state],
-          activeKey && activeKey !== segment.key && "opacity-35",
-        );
-        return interactive ? (
-          <button
-            key={segment.key}
-            type="button"
-            data-score-segment={segment.key}
-            data-segment-state={segment.state}
-            aria-label={title}
-            aria-pressed={activeKey === segment.key}
-            title={title}
-            style={style}
-            className={cn(
-              fill,
-              "cursor-pointer outline-offset-1 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
-            )}
-            onClick={() => onSegmentClick(segment.key)}
-          />
-        ) : (
-          <span
-            key={segment.key}
-            data-score-segment={segment.key}
-            data-segment-state={segment.state}
-            title={title}
-            style={style}
-            className={fill}
-          />
-        );
-      })}
+  });
+  // Clickable segments are a labelled set of buttons; a static bar is read
+  // once by its label.
+  return interactive ? (
+    <fieldset data-score-bar={variant} aria-label={label} className={frame}>
+      {drawn}
+    </fieldset>
+  ) : (
+    <span data-score-bar={variant} className={frame}>
+      {drawn}
+      <span className="sr-only">{label}</span>
     </span>
   );
 }
@@ -240,9 +245,8 @@ export function ContributionLedger({
   className?: string;
 }) {
   return (
-    <div
+    <section
       data-contribution-ledger
-      role="region"
       aria-label={label}
       className={cn(
         "@container/ledger min-w-0 overflow-hidden rounded-md border border-border bg-card",
@@ -266,10 +270,8 @@ export function ContributionLedger({
           ))}
         </div>
       </div>
-      <div role="list" className="divide-y divide-border">
-        {children}
-      </div>
-    </div>
+      <ul className="m-0 list-none divide-y divide-border p-0">{children}</ul>
+    </section>
   );
 }
 
@@ -302,8 +304,7 @@ export function ContributionRow({
   const expandable = onToggle !== undefined && children !== undefined;
   const bodyId = `contribution-${rowKey}`;
   return (
-    <div
-      role="listitem"
+    <li
       data-contribution-row={rowKey}
       data-highlighted={highlighted || undefined}
       className={cn(
@@ -341,9 +342,7 @@ export function ContributionRow({
             </span>
           ) : null}
         </span>
-        <span
-          className="col-start-2 row-start-1 text-right @xl/ledger:col-start-4"
-        >
+        <span className="col-start-2 row-start-1 text-right @xl/ledger:col-start-4">
           {contribution ? (
             <ContributionPoints
               state={contribution.state}
@@ -353,14 +352,10 @@ export function ContributionRow({
             <span className="text-muted-foreground">—</span>
           )}
         </span>
-        <span
-          className="col-span-2 min-w-0 break-words text-foreground tabular-nums @xl/ledger:col-span-1 @xl/ledger:col-start-2 @xl/ledger:row-start-1"
-        >
+        <span className="col-span-2 min-w-0 break-words text-foreground tabular-nums @xl/ledger:col-span-1 @xl/ledger:col-start-2 @xl/ledger:row-start-1">
           {value}
         </span>
-        <span
-          className="col-span-2 flex min-w-0 flex-wrap items-center gap-1 @xl/ledger:col-span-1 @xl/ledger:col-start-3 @xl/ledger:row-start-1"
-        >
+        <span className="col-span-2 flex min-w-0 flex-wrap items-center gap-1 @xl/ledger:col-span-1 @xl/ledger:col-start-3 @xl/ledger:row-start-1">
           {chain}
         </span>
       </div>
@@ -373,6 +368,6 @@ export function ContributionRow({
           {children}
         </div>
       ) : null}
-    </div>
+    </li>
   );
 }

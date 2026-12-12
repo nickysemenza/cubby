@@ -34,9 +34,7 @@ import {
 } from "./composition-lenses";
 import { isProvenanceSupportedEntity } from "./provenance-helpers";
 
-type ExplainInput = Parameters<
-  typeof fieldExplanation.explain.queryOptions
->[0];
+type ExplainInput = Parameters<typeof fieldExplanation.explain.queryOptions>[0];
 
 export type CompositionLens = "overview" | "layers" | "sources";
 
@@ -200,9 +198,7 @@ export function EntityProvenanceInspector({
                   <span className="text-positive">{counts.passed} passed</span>
                   {" · "}
                   <span
-                    className={
-                      counts.missing ? "text-warning-ink" : undefined
-                    }
+                    className={counts.missing ? "text-warning-ink" : undefined}
                   >
                     {counts.missing} missing
                   </span>
@@ -211,8 +207,8 @@ export function EntityProvenanceInspector({
                   {counts.passed + counts.missing > 0 ? (
                     <>
                       {" · "}
-                      {formatPoints(100 / (counts.passed + counts.missing))}{" "}
-                      pts each
+                      {formatPoints(100 / (counts.passed + counts.missing))} pts
+                      each
                     </>
                   ) : null}
                 </span>
@@ -299,9 +295,7 @@ export function EntityProvenanceInspector({
           ) : null}
           {lens === "overview" ? <OverviewLens model={model} /> : null}
           {lens === "layers" && merged ? <ByLayerLens model={model} /> : null}
-          {lens === "sources" && merged ? (
-            <BySourceLens model={model} />
-          ) : null}
+          {lens === "sources" && merged ? <BySourceLens model={model} /> : null}
           {merged && (graph.isFetchNextPageError || graph.isError) ? (
             <div
               role="alert"

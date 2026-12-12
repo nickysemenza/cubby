@@ -43,7 +43,6 @@ export {
   dataQualityGap,
   dataQualityScoreBand,
   dataQualityScoreBandFloor,
-  dataQualityScoreBandLabel,
   dataQualityStatus,
   type DataExceptionReason,
   type DataQualityScoreBand,

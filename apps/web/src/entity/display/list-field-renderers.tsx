@@ -22,10 +22,10 @@ import {
   type PresentationCoverage,
 } from "../presentation-coverage";
 import { DataQualityValue } from "./data-quality-value";
-import { useQualityDrawer } from "./quality-drawer";
 import type { ListRenderer } from "./list-renderer-types";
 import { progressListRenderer } from "./list-renderers/generic-progress";
 import { stateListRenderer } from "./list-renderers/generic-state";
+import { useQualityDrawer } from "./quality-drawer";
 
 /**
  * The one `dataQuality` column every scored entity shares: the 0–100 score,

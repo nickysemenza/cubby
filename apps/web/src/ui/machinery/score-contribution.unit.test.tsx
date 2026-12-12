@@ -29,10 +29,14 @@ describe("SegmentedScoreBar", () => {
         onSegmentClick={onSegmentClick}
       />,
     );
+    expect(screen.getByRole("group", { name: "Score by check" })).toBeTruthy();
     const segments = [...document.querySelectorAll("[data-score-segment]")];
-    expect(segments.map((s) => s.getAttribute("data-segment-state"))).toEqual(
-      ["pass", "gap", "defect", "exempt"],
-    );
+    expect(segments.map((s) => s.getAttribute("data-segment-state"))).toEqual([
+      "pass",
+      "gap",
+      "defect",
+      "exempt",
+    ]);
     expect((segments[0] as HTMLElement).style.flexGrow).toBe("3");
     // Exempt reads as hatched, never color alone.
     expect((segments[3] as HTMLElement).style.backgroundImage).toContain(
@@ -44,7 +48,7 @@ describe("SegmentedScoreBar", () => {
     expect(onSegmentClick).toHaveBeenCalledWith("orphan");
   });
 
-  it("is one labelled image when not interactive, and empty when nothing counts", () => {
+  it("is read once by its label when not interactive, and empty when nothing counts", () => {
     const { rerender } = render(
       <SegmentedScoreBar
         variant="mini"
@@ -52,12 +56,15 @@ describe("SegmentedScoreBar", () => {
         segments={[{ key: "a", state: "pass", label: "A" }]}
       />,
     );
-    expect(screen.getByRole("img", { name: "Score 50" })).toBeTruthy();
+    expect(screen.getByText("Score 50")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
-    rerender(<SegmentedScoreBar label="Score" segments={[]} />);
     expect(
-      screen.getByRole("img", { name: "Score: no counted checks" }),
-    ).toBeTruthy();
+      document
+        .querySelector("[data-score-segment]")
+        ?.getAttribute("aria-hidden"),
+    ).toBe("true");
+    rerender(<SegmentedScoreBar label="Score" segments={[]} />);
+    expect(screen.getByText("Score: no counted checks")).toBeTruthy();
   });
 });
 

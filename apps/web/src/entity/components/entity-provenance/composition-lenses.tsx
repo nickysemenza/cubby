@@ -71,11 +71,13 @@ function looseChecks(model: CompositionModel) {
       checksForFact(fact, model.checks).map((check) => check.check),
     ),
   );
-  return model.checks
-    .filter((check) => !placed.has(check.check))
-    // A satisfied diagnostic stays quiet; an open one still shows.
-    .filter((check) => check.weight > 0 || check.state !== "satisfied")
-    .toSorted((a, b) => checkRank(a) - checkRank(b));
+  return (
+    model.checks
+      .filter((check) => !placed.has(check.check))
+      // A satisfied diagnostic stays quiet; an open one still shows.
+      .filter((check) => check.weight > 0 || check.state !== "satisfied")
+      .toSorted((a, b) => checkRank(a) - checkRank(b))
+  );
 }
 
 function SourceName({
@@ -128,9 +130,7 @@ function CheckControls({
           >
             {check.stateLabel}
           </Badge>
-          <ContributionPoints
-            {...contributionOf(check, model.counts)}
-          />
+          <ContributionPoints {...contributionOf(check, model.counts)} />
         </span>
       </div>
       {check.state === "gap" ? (
@@ -409,7 +409,12 @@ function RolesSummary({ graph }: { graph: EntityProvenanceGraphOutput }) {
           <dt className="shrink-0 text-muted-foreground">{role.label}</dt>
           <dd className="flex min-w-0 flex-wrap items-baseline gap-1.5">
             <span className="font-medium text-foreground">{role.summary}</span>
-            <LayerTag layer={precedenceLayerOf({ layerKey: role.layerKey, entityRef: role.sourceRef })} />
+            <LayerTag
+              layer={precedenceLayerOf({
+                layerKey: role.layerKey,
+                entityRef: role.sourceRef,
+              })}
+            />
             {role.sourceLabel ? (
               <span className="truncate text-2xs text-muted-foreground">
                 <SourceName
@@ -482,7 +487,10 @@ export function ByLayerLens({ model }: { model: CompositionModel }) {
     let decides = 0;
     let stands = 0;
     for (const fact of facts) {
-      const effective = resolvePeeledFact(fact, model.peeled).effectiveCandidate;
+      const effective = resolvePeeledFact(
+        fact,
+        model.peeled,
+      ).effectiveCandidate;
       for (const candidate of fact.candidates) {
         if (precedenceLayerOf(candidate) !== layer) continue;
         if (candidate.status === "unset") continue;

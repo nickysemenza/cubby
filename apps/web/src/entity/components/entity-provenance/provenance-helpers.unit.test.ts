@@ -8,7 +8,10 @@ import {
   segmentsFromQuality,
   type ExplainedCheck,
 } from "~/entity/display/quality-segments";
-import { formatPoints, pointsPerCheck } from "~/ui/machinery/score-contribution";
+import {
+  formatPoints,
+  pointsPerCheck,
+} from "~/ui/machinery/score-contribution";
 
 import {
   checksForFact,
@@ -100,9 +103,9 @@ describe("precedence layers", () => {
         .effectiveValue,
     ).toBe("Synthetic derived");
     // Peeling a layer that does not decide keeps the winner.
-    expect(
-      resolvePeeledFact(fact, new Set(["evidence"])).changedByPeel,
-    ).toBe(false);
+    expect(resolvePeeledFact(fact, new Set(["evidence"])).changedByPeel).toBe(
+      false,
+    );
   });
 
   it("lists each source with the facts it supplies and shadows, top layer first", () => {

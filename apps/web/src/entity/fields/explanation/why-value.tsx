@@ -471,9 +471,7 @@ function QualityCalculation({
         onToggle={() => toggle(check.check)}
       >
         {check.state === "gap" ? (
-          <p className="leading-5 text-muted-foreground">
-            {check.description}
-          </p>
+          <p className="leading-5 text-muted-foreground">{check.description}</p>
         ) : null}
         {controls ? (
           <ExceptionControls

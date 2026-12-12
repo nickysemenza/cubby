@@ -55,7 +55,11 @@ export const dataQualityScoreBandLabel = {
 } as const satisfies Record<DataQualityScoreBand, string>;
 
 /** Lowest score in each non-defect band; `storedScoreBandCondition` spells it in SQL. */
-export const dataQualityScoreBandFloor = { low: 0, partial: 60, complete: 100 } as const;
+export const dataQualityScoreBandFloor = {
+  low: 0,
+  partial: 60,
+  complete: 100,
+} as const;
 
 export const dataExceptionReason = z.enum([
   "not_issued",

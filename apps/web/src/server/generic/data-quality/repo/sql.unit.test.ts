@@ -154,8 +154,18 @@ describe("gaps and status use published quality and waiver reasons", () => {
     expect(rendered).toContain(
       "least(99, round(100.0 * s.passed / (s.passed + s.missing)))::int",
     );
-    // Diagnostics never count toward the score's denominator.
-    expect(rendered).not.toMatch(/ANY\(ARRAY\[[^\]]*product_orphaned[^\]]*\]::text\[\]\)\) AS passed/);
+    // Diagnostics never count toward the score's denominator, but an open
+    // diagnostic defect still ranks the record as a defect.
+    const arrays = dialect
+      .sqlToQuery(scoreSql("product", product))
+      .params.filter(
+        (param): param is string =>
+          typeof param === "string" && param.startsWith("{"),
+      );
+    const [assessed, , defects] = arrays;
+    expect(assessed).toContain("product_name");
+    expect(assessed).not.toContain("product_orphaned");
+    expect(defects).toContain("product_orphaned");
   });
 
   it("sorts unassessed records after every assessed record", () => {

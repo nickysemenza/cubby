@@ -9,7 +9,6 @@ import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-
 import { cn } from "cn";
 import {
   lazy,
@@ -26,6 +25,11 @@ import {
   createEntityDisplayColumns,
   entityListHiddenColumns,
 } from "~/entity/display/entity-display";
+import {
+  QualityDrawerProvider,
+  QualityRowDrawer,
+  useQualityDrawers,
+} from "~/entity/display/quality-drawer";
 import { entities, entityLabel } from "~/entity/entities";
 import type { StandardEntity } from "~/entity/entity-contracts";
 import { useRememberRecordSequence } from "~/entity/entity-detail/record-sequence";
@@ -59,11 +63,6 @@ import {
   type ListOverrideContext,
   type ListOverrideWorkbenchProps,
 } from "~/entity/list-columns/types";
-import {
-  QualityDrawerProvider,
-  QualityRowDrawer,
-  useQualityDrawers,
-} from "~/entity/display/quality-drawer";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
 import { viewsForEntity } from "~/entity/model/view-manifest";
@@ -483,48 +482,51 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
   });
   return (
     <QualityDrawerProvider value={qualityDrawers}>
-    <Stack gap="sm">
-      {actions?.(list)}
-      <ListWorkbench
-        model={{ ...list.workbench, infiniteScroll: undefined }}
-        mode="embedded"
-        ariaLabel={`${entities[entity].pluralLabel} table`}
-        rowDetail={
-          detail || isScoredEntity(entity)
-            ? {
-                openIds: new Set([...openIds, ...qualityDrawers.openIds]),
-                render: (row) => (
-                  <>
-                    {detail && openIds.has(row.id)
-                      ? detail.render(row.original)
-                      : null}
-                    {qualityDrawers.openIds.has(row.id) ? (
-                      <QualityRowDrawer entity={entity} id={row.original.id} />
-                    ) : null}
-                  </>
-                ),
-              }
-            : undefined
-        }
-        onRowClick={list.inspection.onRowClick}
-        emptyState={
-          <TableEmptyState entity={entity} table={list.workbench.table} />
-        }
-      />
-      {allLink && list.totalCount !== undefined ? (
-        <Link
-          to={`/${entities[entity].basePath}`}
-          search={{
-            ...search,
-            sort: sortToParam(list.workbench.table.state.sorting),
-          }}
-          className="text-xs text-link hover:underline"
-        >
-          All {formatCount(list.totalCount)}
-        </Link>
-      ) : null}
-      <list.inspection.PreviewSheet />
-    </Stack>
+      <Stack gap="sm">
+        {actions?.(list)}
+        <ListWorkbench
+          model={{ ...list.workbench, infiniteScroll: undefined }}
+          mode="embedded"
+          ariaLabel={`${entities[entity].pluralLabel} table`}
+          rowDetail={
+            detail || isScoredEntity(entity)
+              ? {
+                  openIds: new Set([...openIds, ...qualityDrawers.openIds]),
+                  render: (row) => (
+                    <>
+                      {detail && openIds.has(row.id)
+                        ? detail.render(row.original)
+                        : null}
+                      {qualityDrawers.openIds.has(row.id) ? (
+                        <QualityRowDrawer
+                          entity={entity}
+                          id={row.original.id}
+                        />
+                      ) : null}
+                    </>
+                  ),
+                }
+              : undefined
+          }
+          onRowClick={list.inspection.onRowClick}
+          emptyState={
+            <TableEmptyState entity={entity} table={list.workbench.table} />
+          }
+        />
+        {allLink && list.totalCount !== undefined ? (
+          <Link
+            to={`/${entities[entity].basePath}`}
+            search={{
+              ...search,
+              sort: sortToParam(list.workbench.table.state.sorting),
+            }}
+            className="text-xs text-link hover:underline"
+          >
+            All {formatCount(list.totalCount)}
+          </Link>
+        ) : null}
+        <list.inspection.PreviewSheet />
+      </Stack>
     </QualityDrawerProvider>
   );
 }
@@ -844,28 +846,28 @@ function ServerListBody({
           )}
           {renderedView === "table" && (
             <QualityDrawerProvider value={qualityDrawers}>
-            <ListWorkbench
-              model={workbench}
-              ariaLabel={`${entities[entity].pluralLabel} table`}
-              rowDetail={qualityRowDetail}
-              onRowClick={onRowClick}
-              onRowOpen={onRowOpen}
-              onRowHover={onRowHover}
-              onRowHoverEnd={onRowHoverEnd}
-              currentRowId={preview?.rowKey ?? preview?.id}
-              inspector={{
-                content: floatingInspector,
-                title: inspectorTitle,
-                onClose: closePreview,
-              }}
-              rowOverlay={rowOverlay}
-              inspectorToggle={inspectorToggle}
-              {...workbenchProps}
-              contextualStatus={null}
-              footerContent={
-                isMobile ? undefined : footerContent(setStatusTarget)
-              }
-            />
+              <ListWorkbench
+                model={workbench}
+                ariaLabel={`${entities[entity].pluralLabel} table`}
+                rowDetail={qualityRowDetail}
+                onRowClick={onRowClick}
+                onRowOpen={onRowOpen}
+                onRowHover={onRowHover}
+                onRowHoverEnd={onRowHoverEnd}
+                currentRowId={preview?.rowKey ?? preview?.id}
+                inspector={{
+                  content: floatingInspector,
+                  title: inspectorTitle,
+                  onClose: closePreview,
+                }}
+                rowOverlay={rowOverlay}
+                inspectorToggle={inspectorToggle}
+                {...workbenchProps}
+                contextualStatus={null}
+                footerContent={
+                  isMobile ? undefined : footerContent(setStatusTarget)
+                }
+              />
             </QualityDrawerProvider>
           )}
           {(renderedView === "shelf" || renderedView === "contact-sheet") && (

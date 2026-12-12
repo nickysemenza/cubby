@@ -418,8 +418,7 @@ function syntheticExplanation(): FieldExplanationOutput {
 const client = () =>
   new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const effective = (fact: string) =>
-  document.querySelector(`[data-fact-effective-value="${fact}"]`)
-    ?.textContent;
+  document.querySelector(`[data-fact-effective-value="${fact}"]`)?.textContent;
 
 afterEach(() => {
   cleanup();
@@ -441,9 +440,9 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
       </QueryClientProvider>,
     );
 
-    expect(
-      document.querySelector("[data-quality-score]")?.textContent,
-    ).toBe("67/100");
+    expect(document.querySelector("[data-quality-score]")?.textContent).toBe(
+      "67/100",
+    );
     expect(screen.getByText("2 passed")).toBeTruthy();
     expect(
       [...document.querySelectorAll("[data-score-segment]")].map((segment) =>
@@ -456,15 +455,15 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
 
     fireEvent.click(document.querySelector('[data-lens-button="overview"]')!);
     await waitFor(() => {
-      expect(document.querySelector('[data-lens-body="overview"]')).toBeTruthy();
+      expect(
+        document.querySelector('[data-lens-body="overview"]'),
+      ).toBeTruthy();
     });
     expect(fetchGraph).toHaveBeenCalledTimes(1);
     expect(fetchExplanation).toHaveBeenCalledTimes(1);
 
     // Once explained, the bar draws one segment per counted check.
-    expect(
-      document.querySelectorAll("[data-score-segment]").length,
-    ).toBe(4);
+    expect(document.querySelectorAll("[data-score-segment]").length).toBe(4);
     // Facts carry their field's points; loose checks get their own rows.
     const price = document.querySelector(
       '[data-contribution-row="unit-price"] [data-contribution]',
@@ -504,13 +503,13 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
     expect(
       document.querySelector('[data-check-controls="product_category"]'),
     ).toBeTruthy();
-    expect(
-      screen.getByText("Category synthetic description"),
-    ).toBeTruthy();
+    expect(screen.getByText("Category synthetic description")).toBeTruthy();
 
     // Expanding a fact shows its waterfall.
     fireEvent.click(screen.getByText("Owner / Wearer"));
-    expect(document.querySelector('[data-fact-drilldown="owner"]')).toBeTruthy();
+    expect(
+      document.querySelector('[data-fact-drilldown="owner"]'),
+    ).toBeTruthy();
     expect(screen.getByText("Explicitly confirmed owner")).toBeTruthy();
   });
 
@@ -581,8 +580,7 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
         ?.hasAttribute("data-highlighted"),
     ).toBe(true);
     expect(
-      document
-        .querySelector('[data-contribution-row="location-stock"]')
+      document.querySelector('[data-contribution-row="location-stock"]')
         ?.className,
     ).toContain("opacity-45");
 
