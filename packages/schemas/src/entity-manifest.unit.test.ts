@@ -1,5 +1,5 @@
 import { LEGACY_SHORTCODE_PREFIX, SHORTCODE_PREFIX } from "@cubby/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 import { type Entity } from "./entity";
 import { entityFieldModels } from "./entity-fields";

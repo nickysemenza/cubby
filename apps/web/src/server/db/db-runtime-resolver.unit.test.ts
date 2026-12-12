@@ -1,5 +1,5 @@
 import { drizzle } from "drizzle-orm/node-postgres";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { DatabaseRuntime } from "./database-runtime";
 import type { RequestDbRole } from "./db-pg-tracing";

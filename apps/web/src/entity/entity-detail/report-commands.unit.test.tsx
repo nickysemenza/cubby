@@ -1,7 +1,7 @@
 import { reportCommand } from "@cubby/schemas/entity-report";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "vite-plus/test";
 
 import { CommandButton, type ReportCommands } from "./report-commands";
 

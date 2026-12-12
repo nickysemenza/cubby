@@ -1,5 +1,5 @@
 import { Client } from "pg";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { diffSchemaCatalogs, readSchemaCatalog } from "./db-catalog";
 import { withTestDb } from "../test/test-setup";

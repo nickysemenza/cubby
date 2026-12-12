@@ -4,7 +4,7 @@ import type { BackgroundTaskMessage } from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { setCfEnv } from "~/server/cf-env";
 import { upsertCookbook } from "~/server/domains/cookbook/repo/cookbook";

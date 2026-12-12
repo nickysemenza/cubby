@@ -5,7 +5,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";

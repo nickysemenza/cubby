@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { getDb } from "~/server/db/helpers/core";
 
 import { withTestDb } from "./test-setup";

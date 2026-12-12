@@ -1,5 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";

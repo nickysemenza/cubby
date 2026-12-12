@@ -1,8 +1,8 @@
 import { entityReportOut } from "@cubby/schemas/entity-report";
 import { testShortcode } from "@cubby/schemas/testing";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { expect, it } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";

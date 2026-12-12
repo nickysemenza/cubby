@@ -3,7 +3,7 @@ import { productFiltersSchema } from "@cubby/schemas/product";
 import { workQueueInput } from "@cubby/schemas/work-queue";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {

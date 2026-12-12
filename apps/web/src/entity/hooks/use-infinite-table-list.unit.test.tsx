@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { ListQueryResponse } from "../table/use-paginated-table-core";
 import type { TableStateReturn } from "../table/use-table-state";

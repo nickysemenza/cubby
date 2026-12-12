@@ -24,7 +24,14 @@ import {
   wardrobePhotos,
 } from "tooling/test/convergence-harness";
 import { type TestDbContext, withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vite-plus/test";
 
 import type { Database } from "~/server/db";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";

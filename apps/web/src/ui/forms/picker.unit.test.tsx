@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { type ReactElement, type ReactNode, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { Picker } from "~/entity/picker/picker";
 

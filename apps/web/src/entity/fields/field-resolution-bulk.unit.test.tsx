@@ -3,7 +3,7 @@ import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import { testShortcode } from "@cubby/schemas/testing";
 import { renderHook } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";

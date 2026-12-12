@@ -341,7 +341,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
           "pnpm",
           [
             "exec",
-            "vite",
+            "vp",
             preview ? "preview" : "dev",
             "--port",
             String(profile.port),

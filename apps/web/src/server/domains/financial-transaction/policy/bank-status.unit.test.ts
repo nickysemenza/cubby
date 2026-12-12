@@ -1,5 +1,5 @@
 import type { FinancialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { promoteBankStatus, resolveBankPostedDate } from "./bank-status";
 

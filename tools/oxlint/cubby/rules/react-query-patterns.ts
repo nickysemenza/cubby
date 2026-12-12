@@ -1,5 +1,4 @@
-import { defineRule } from "@oxlint/plugins";
-import type { ESTree } from "@oxlint/plugins";
+import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 
 const UNSTABLE_DEFAULT_HOOK =
   /^use(?:.*Query|Queries|EntityList|Search|.*Mutation)$/u;

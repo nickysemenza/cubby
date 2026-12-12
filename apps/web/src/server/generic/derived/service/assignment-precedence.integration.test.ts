@@ -2,7 +2,7 @@ import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelope
 import { fieldValueOf, fieldEnvelopeFor } from "@cubby/schemas/field-envelope";
 import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import {

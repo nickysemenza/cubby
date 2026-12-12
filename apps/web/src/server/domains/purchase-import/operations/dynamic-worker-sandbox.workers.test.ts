@@ -7,7 +7,7 @@ import type {
   WorkerLoaderWorkerCode,
 } from "@cloudflare/workers-types";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { createDynamicWorkerCodemodeSandbox } from "./dynamic-worker-sandbox";
 

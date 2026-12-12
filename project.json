@@ -7,7 +7,7 @@
     // or edited output) while these inputs are unchanged. Generated output is
     // ignored by Nx's file map, so it never feeds its own key.
     "generate": {
-      "command": "tsx --tsconfig apps/web/tsconfig.json apps/web/generator/main.ts",
+      "command": "vpx --tsconfig apps/web/tsconfig.json apps/web/generator/main.ts",
       "cache": true,
       "inputs": [
         // Every root the generator reads: its own code, the packages the
@@ -37,7 +37,7 @@
         "{workspaceRoot}/apps/web/tooling/workerd/source-identity.ts",
         "{workspaceRoot}/apps/web/tsconfig.json",
         // The entity-declaration import-boundary override (import-boundary.ts).
-        "{workspaceRoot}/.oxlintrc.json",
+        "{workspaceRoot}/vite.config.ts",
         "{workspaceRoot}/package.json",
         "{workspaceRoot}/pnpm-lock.yaml",
         { "runtime": "node --version" }
@@ -139,12 +139,12 @@
       ]
     },
     "lint": {
-      "command": "oxlint .",
+      "command": "vp lint .",
       "cache": true,
       "inputs": ["lintable"]
     },
     "format": {
-      "command": "oxfmt --check .",
+      "command": "vp fmt --check .",
       "cache": true,
       "inputs": ["formattable"]
     },

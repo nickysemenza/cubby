@@ -1,7 +1,7 @@
 import { getErrorMessage } from "@cubby/shared";
 import { gatewayFetchThrough } from "@cubby/shared/ai/gateway-request";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { connectedChatGptInference, inferChatGptPlan } from "./client";
 import { ChatGptInferenceRequests, type ChatGptPlanRpc } from "./rpc";

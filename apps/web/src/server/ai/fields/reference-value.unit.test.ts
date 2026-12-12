@@ -1,5 +1,5 @@
 /** Synthetic Entity ids: a merged-away reference is written as its survivor. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { liveReferenceValue } from "~/server/ai/fields/reference-value";
 

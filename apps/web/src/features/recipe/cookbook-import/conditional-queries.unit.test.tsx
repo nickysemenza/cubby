@@ -1,7 +1,14 @@
 import type { CookbookExtraction } from "@cubby/schemas/cookbook";
 import { testShortcode } from "@cubby/schemas/testing";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";

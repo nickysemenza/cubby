@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { createPostgresPool } from "tooling/db/postgres-pool";
 import { withTestDb } from "tooling/test/test-setup";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { afterResponse } from "~/server/cf-env";

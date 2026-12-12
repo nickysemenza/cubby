@@ -3,7 +3,7 @@ import {
   type ReportCommand,
 } from "@cubby/schemas/entity-report";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import {
   referenceTitleQueryOptions,

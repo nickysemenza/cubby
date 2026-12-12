@@ -17,7 +17,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { eq, like } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as decisionModel from "~/server/ai/decision-model";
 import type { DecisionPort } from "~/server/ai/decision-model";

@@ -26,7 +26,7 @@ import {
 import { localSecret } from "tooling/local-providers/local-secret";
 import { withTestDb } from "tooling/test/test-setup";
 import { withWorkerdRuntime } from "tooling/workerd/workerd-runtime";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";

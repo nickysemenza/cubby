@@ -1,5 +1,5 @@
 import { selectImageDescriptionEvidence } from "@cubby/schemas/image-processing";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 // Claims must come from the same current-source analysis as the selected prose.
 it("keeps claims with their authority and never lends model claims to member prose", () => {

@@ -1,5 +1,5 @@
 import { and, isNotNull, sql } from "drizzle-orm";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { taskRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.task.gen";
 import { task } from "~/server/db/schema";

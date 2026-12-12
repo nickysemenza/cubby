@@ -1,6 +1,6 @@
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { entitySummary } from "@cubby/schemas/entity-summary";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { actionVerbs } from "~/entity/actions/action-verbs";

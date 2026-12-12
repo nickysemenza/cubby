@@ -5,7 +5,7 @@ import {
   type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
 import { fromAny, fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { RunServices } from "./environment";
 import { continueMailImportOnYield, runAgentTools } from "./tools";

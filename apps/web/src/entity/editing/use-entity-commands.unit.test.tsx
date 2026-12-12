@@ -3,7 +3,7 @@ import { publicImpactItemSchema } from "@cubby/schemas/entity-integrity";
 import { testShortcode } from "@cubby/schemas/testing";
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import type { EntityMutationTransport } from "~/entity/entity-mutation-command";

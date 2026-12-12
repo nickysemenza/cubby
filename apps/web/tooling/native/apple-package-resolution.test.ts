@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import { withKitPackageResolution } from "./apple-package-resolution.ts";
 
 // Xcode app resolution must not change CubbyKit's owned pins; app-only pins

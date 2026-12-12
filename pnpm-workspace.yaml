@@ -72,9 +72,10 @@ overrides:
   # GHSA-rfgv-xxqx-mfg5 / GHSA-w293-vg96-wgc3. guarded-fetch (via the agent's
   # pi/Agents SDK tree) pins 7.29.0; keep it on the patched 7.x line.
   undici@7.29.0: 7.30.0
-  vite: ^8.3.4
   webpack: ^5.111.1
   wrangler: 4.172.1
+  vite@*: "catalog:"
+  vitest@*: "catalog:"
 
 # The global store cannot rely on project-local hoisting, so packages that use
 # an undeclared dependency at runtime or in their types need it declared here.
@@ -159,3 +160,9 @@ permissions:
     skills: true
   node-liblzma:
     build: false
+catalog:
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
+  vitest: 5.1.2
+  vite-plus: 1.10.0
+  "@vitest/browser-playwright": 5.1.2
+  "@vitest/ui": 5.1.2

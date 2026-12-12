@@ -59,7 +59,7 @@ function runInWebWorkspace(
 ): Promise<number> {
   return spawnToExit(
     "pnpm",
-    ["exec", "tsx", path.join("tooling", script), ...args],
+    ["exec", "vpx", path.join("tooling", script), ...args],
     {
       cwd: webRoot,
       stdio: "inherit",
@@ -77,7 +77,7 @@ async function ensureDatabase(reseed = false): Promise<void> {
       "--",
       "pnpm",
       "exec",
-      "tsx",
+      "vpx",
       "tooling/dev/corpus-template.ts",
       ...(reseed ? ["--reseed"] : []),
     ],

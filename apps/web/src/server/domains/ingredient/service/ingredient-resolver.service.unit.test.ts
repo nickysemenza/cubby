@@ -5,7 +5,7 @@ import type {
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { wasm } from "~/lib/wasm";
 import type {

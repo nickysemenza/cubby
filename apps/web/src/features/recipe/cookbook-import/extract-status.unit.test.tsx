@@ -1,7 +1,14 @@
 import type { Progress } from "@cubby/recipebridge/cookbook";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 

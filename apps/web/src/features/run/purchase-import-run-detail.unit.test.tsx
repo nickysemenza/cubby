@@ -1,7 +1,14 @@
 import { shortcode } from "@cubby/schemas/identifiers";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import type { RunDetail } from "~/contracts/run.contract";

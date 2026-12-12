@@ -8,7 +8,7 @@
     ".": {
       "entry": [
         "neon.ts!",
-        // Invoked by .husky/commit-msg and .husky/pre-push.
+        // Invoked by .vite-hooks/commit-msg and .vite-hooks/pre-push.
         "scripts/check-public-shortcodes.ts"
       ],
       "project": [
@@ -31,8 +31,6 @@
     },
     "apps/web": {
       "entry": [
-        // The vite plugin is off (below), so its config is a plain entry.
-        "vite.config.ts!",
         // cloudflare.config.ts names the Worker entry as a string.
         "cloudflare.config.ts!",
         "src/cf-server.ts!",
@@ -46,6 +44,17 @@
         "src/server/worker-bindings.ts!",
         // Opt-in `live-eval` vitest project (billed model evals).
         "src/**/*.live-eval.ts!",
+        // Scripts invoked via Vite+'s `vpx` runner (Knip does not parse `vpx` yet).
+        "generator/main.ts",
+        "tooling/ai/mail-prompt-stdin.ts",
+        "tooling/ai/mail-replay-stdin.ts",
+        "tooling/db/db-migrate.ts",
+        "tooling/dev/index.ts",
+        "tooling/e2e/local-e2e.ts",
+        "tooling/native/sim-e2e.ts",
+        "tooling/workerd/build-cf.ts",
+        "tooling/workerd/do-sql.ts",
+        "tooling/workerd/upload-sentry-sourcemaps.ts",
         // Scripts and specs run by path from Playwright, Miniflare, Vite, or Vitest.
         "tests/**/*.{ts,tsx}!",
         "tooling/ai/agent-eval-model.ts!",
@@ -132,6 +141,9 @@
   "ignoreBinaries": ["container", "screencapture", "wasm-pack"],
   // wasm-pack output; packages/design-tokens is CSS and JSON with no code.
   "ignoreWorkspaces": ["packages/wasm", "packages/design-tokens"],
+  // `tsrs` now comes from `vite-plus` instead of a direct devDependency, so
+  // explicitly enable Knip's TypeScript plugin to read tsconfig `types`.
+  "typescript": true,
   "rules": {
     "duplicates": "error",
     "cycles": "error"

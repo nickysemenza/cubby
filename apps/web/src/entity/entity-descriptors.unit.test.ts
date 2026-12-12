@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { entityDetailFor } from "~/entity/entity-detail";
 import { entityListFor } from "~/entity/entity-list";

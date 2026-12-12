@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { cloudFailureRetryable, safeImageProcessingError } from "./safe-error";
 it("does not persist signed URLs, bearer tokens, or credential values in provider errors", () => {

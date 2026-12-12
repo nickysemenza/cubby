@@ -5,7 +5,7 @@ import {
   calendarTaskItem,
 } from "@cubby/schemas/calendar";
 import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   mealCalendarSourceFixture,

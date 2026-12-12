@@ -93,7 +93,7 @@ Shared hooks live in `apps/web/src/lib/hooks/`. The month/fortnight/week event g
 
 ## Enforcement
 
-These Oxlint rules hold the system in place (`.oxlintrc.json`, `tools/oxlint/cubby/`):
+These Oxlint rules hold the system in place (`vite.config.ts`, `tools/oxlint/cubby/`):
 
 | Invariant                                                         | Enforcer                                                                                                                                                        |
 | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |

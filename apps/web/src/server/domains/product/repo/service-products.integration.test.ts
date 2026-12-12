@@ -2,7 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
 import { getDb } from "~/server/db/helpers/core";

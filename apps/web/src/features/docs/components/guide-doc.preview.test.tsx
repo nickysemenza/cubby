@@ -2,8 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import journey from "cubby/guide/product-identity-journey.md?raw";
 import { Suspense } from "react";
-import { afterEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { afterEach, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { GuideDoc } from "./guide-doc";
 

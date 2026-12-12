@@ -1,6 +1,6 @@
 import declaredPurchase from "@cubby/schemas/compiler/entity-definitions/12-purchase.entity";
 import vendorAccountDeclaration from "@cubby/schemas/compiler/entity-definitions/21-vendorAccount.entity";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   compileEntity,

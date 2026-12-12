@@ -1,6 +1,6 @@
 import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 // A reserved stub method can intercept authorization before the session runs.
 // Also exercise native fetch through the session: Node mocks do not enforce

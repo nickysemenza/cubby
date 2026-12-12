@@ -2,7 +2,14 @@ import { imageOut } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import { testShortcode } from "@cubby/schemas/testing";
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";

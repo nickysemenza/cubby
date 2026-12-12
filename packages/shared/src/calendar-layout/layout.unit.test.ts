@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import vectors from "../../golden-vectors/calendar-layout.json";
 import { type DayRange, epochDayOf, plainDateOfEpochDay } from "./days";

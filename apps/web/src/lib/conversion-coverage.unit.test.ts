@@ -1,6 +1,6 @@
 import type { Amount } from "@cubby/schemas/codec";
 import { manualUnitMapping } from "@cubby/schemas/unitmapping";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   BASE_KINDS,

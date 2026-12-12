@@ -14,7 +14,7 @@ import { nullableWholeCentToMinor } from "@cubby/shared";
 import { sql, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { Database } from "~/server/db";
 import { unwrapDb, getDb } from "~/server/db/helpers/core";

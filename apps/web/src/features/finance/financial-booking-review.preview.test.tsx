@@ -9,8 +9,8 @@ import {
 } from "@cubby/schemas/financial-booking";
 import { testShortcode } from "@cubby/schemas/testing";
 import { render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
-import { userEvent } from "vitest/browser";
+import { afterEach, expect, it } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 import { z } from "zod";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";

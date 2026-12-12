@@ -4,7 +4,7 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, isNull } from "drizzle-orm";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { getDb } from "~/server/db/helpers/core";
 import { entityAttachment, image, location } from "~/server/db/schema";

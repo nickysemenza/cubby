@@ -1,5 +1,5 @@
 import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { diagnosticModules } from "../service/problem-diagnostics.service";
 import { evaluateCookbookSourceCoverage } from "./detectors-integrity";

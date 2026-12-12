@@ -2,7 +2,7 @@ import type {
   GatewayFetchRequest,
   GatewayControls,
 } from "@cubby/shared/ai/gateway-request";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { rejectsContent, runProduce } from "~/server/ai/produce-ledger";
 

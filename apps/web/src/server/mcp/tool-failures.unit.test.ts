@@ -1,7 +1,7 @@
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { fromAny } from "@total-typescript/shoehorn";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";

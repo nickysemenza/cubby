@@ -3,7 +3,7 @@
  * transport headers push the view past the decision model's request gate. */
 import * as recipebridge from "@cubby/recipebridge/html";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { decisionChoiceFitsContext } from "~/server/ai/decision-model";
 import { withAiInputs } from "~/server/ai/evaluation-inputs";

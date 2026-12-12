@@ -1,5 +1,5 @@
 import { sleep } from "@cubby/shared/retry";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createConcurrencyLimiter,

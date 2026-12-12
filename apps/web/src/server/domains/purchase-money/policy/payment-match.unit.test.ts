@@ -1,6 +1,6 @@
 /** Synthetic split tickets: each traveller's identical leg posts as its own
  * equal charge, and every such charge settles the order. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   completePaymentMatches,

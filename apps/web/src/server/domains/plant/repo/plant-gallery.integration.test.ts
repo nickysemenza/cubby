@@ -1,6 +1,6 @@
 import { asc, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { unwrapDb } from "~/server/db/helpers/core";
 import { entityAttachment, image } from "~/server/db/schema";

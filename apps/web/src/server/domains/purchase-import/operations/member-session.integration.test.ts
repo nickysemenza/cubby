@@ -2,7 +2,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { readResearchBasis } from "~/server/ai/fields/research-record";

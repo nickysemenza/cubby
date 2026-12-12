@@ -2,7 +2,7 @@ import {
   extractedPurchaseLine,
   importExtractionOutcome,
 } from "@cubby/schemas/purchase-import";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { buildPurchaseImportPlan } from "~/server/domains/purchase-money/policy/import-plan";
 import { lineExternalIdentity } from "~/server/domains/purchase-money/repo/writer-decisions";

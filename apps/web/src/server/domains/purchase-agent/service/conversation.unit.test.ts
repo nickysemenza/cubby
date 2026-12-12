@@ -6,7 +6,7 @@ import type {
   EntryRecord,
 } from "@earendil-works/pi-durable";
 import { fromAny } from "@total-typescript/shoehorn";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { projectConversation } from "./conversation";
 

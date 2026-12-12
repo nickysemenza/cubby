@@ -1,5 +1,5 @@
 import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { withDigest } from "./digest";
 import { buildProductStockSummaryBlocks } from "./summary";

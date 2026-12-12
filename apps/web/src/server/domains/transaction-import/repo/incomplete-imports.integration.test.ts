@@ -4,7 +4,7 @@ import {
   type TransactionImportInput,
 } from "@cubby/schemas/source-transaction-record";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { findIncompleteTransactionImports } from "~/server/generic/problems/repo/detectors-financial";
 

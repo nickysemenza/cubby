@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 
 // Failure modes: Docker's inspect shape bypasses the identity guard; an
 // unrelated container sharing the fixed name is stopped.

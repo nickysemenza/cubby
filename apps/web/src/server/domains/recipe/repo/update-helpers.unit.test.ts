@@ -1,5 +1,5 @@
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { DrizzleTransaction } from "~/server/db";
 import {

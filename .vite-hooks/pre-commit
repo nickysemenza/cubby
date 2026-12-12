@@ -1,11 +1,10 @@
 #!/usr/bin/env sh
 set -e
-[ "${HUSKY-}" = "0" ] && exit 0
 
-if [ ! -x node_modules/.bin/lint-staged ]; then
+if [ ! -x node_modules/.bin/vp ]; then
   echo 'Commit dependencies are missing. Run pnpm install --frozen-lockfile in this worktree.' >&2
   exit 1
 fi
 
 export PATH="$PWD/node_modules/.bin:$PATH"
-exec lint-staged --concurrent false
+exec vp staged --no-concurrent

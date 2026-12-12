@@ -1,4 +1,4 @@
-import { defineRule } from "@oxlint/plugins";
+import { defineRule } from "vite-plus/lint/plugins";
 
 /**
  * `index.ts` re-export barrels hide which module owns a symbol and widen every

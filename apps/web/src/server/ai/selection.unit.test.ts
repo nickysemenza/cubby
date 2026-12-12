@@ -1,5 +1,5 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   DECISION_MAX_CANDIDATES,

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { browserOperationPath } from "~/lib/browser-operation-path";
 import { OperationError } from "~/lib/operation-error";

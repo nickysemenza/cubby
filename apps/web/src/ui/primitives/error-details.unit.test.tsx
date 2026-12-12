@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { toast } from "sonner";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   CLOUDFLARE_OBSERVABILITY_URL,

@@ -2,7 +2,14 @@ import { EventEmitter } from "node:events";
 
 import { fromPartial } from "@total-typescript/shoehorn";
 import type pg from "pg";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { tracePool } from "~/server/db/db-pg-tracing";
 import { derivedCaptureTables } from "~/server/db/derived-capture";

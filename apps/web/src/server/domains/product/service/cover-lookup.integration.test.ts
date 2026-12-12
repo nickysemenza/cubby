@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { UPCLookupResponse } from "~/contracts/upc.contract";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";

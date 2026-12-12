@@ -41,7 +41,7 @@
   },
   "scripts": {
     "typecheck": "node ../../scripts/ensure.ts generate && node ../../scripts/tsc.ts --noEmit",
-    "test:watch": "vitest"
+    "test:watch": "vp test"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.8.0",
@@ -54,6 +54,6 @@
   },
   "devDependencies": {
     "@types/pluralize": "^0.0.33",
-    "vitest": "^5.0.5"
+    "vite-plus": "catalog:"
   }
 }

@@ -10,7 +10,7 @@ import {
   meteredStructuredPorts,
 } from "tooling/ai/eval-support";
 import { localSecret } from "tooling/local-providers/local-secret";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { hasMailForwardingEvidence } from "~/server/domains/purchase-import/policy/mail-owner";
 import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/normalize";

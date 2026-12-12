@@ -8,8 +8,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inject } from "vitest";
-import type { TestProject } from "vitest/node";
+import { inject } from "vite-plus/test";
+import type { TestProject } from "vite-plus/test/node";
 import { processStatus } from "../dev-services/process-identity.ts";
 import { worktreeRoot } from "../dev-services/harness-lock.ts";
 import {

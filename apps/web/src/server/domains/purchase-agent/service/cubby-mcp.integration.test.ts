@@ -2,7 +2,7 @@ import { runPurpose } from "@cubby/schemas/purchase-import";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { requireActor } from "~/server/http/request-context";

@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 
 // Cleanup must be preview-only by default and never traverse outside a checkout
 // or remove files that an active build has open.

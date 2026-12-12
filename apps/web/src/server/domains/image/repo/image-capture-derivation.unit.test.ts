@@ -9,7 +9,7 @@ import type {
   ImageProvenanceEvidence,
 } from "@cubby/schemas/image-capture-fields";
 import { testEntityId } from "@cubby/schemas/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   deriveImageCapture,

@@ -1,6 +1,6 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { workQueueContract } from "~/contracts/work-queue.contract";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";

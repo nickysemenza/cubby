@@ -1,5 +1,5 @@
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { mailAttempts } from "./mail-attempts";
 

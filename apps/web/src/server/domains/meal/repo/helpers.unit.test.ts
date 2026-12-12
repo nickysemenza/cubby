@@ -3,7 +3,7 @@ import type {
   RecipeDecisions,
   StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   effectiveMealRecipeTotals,

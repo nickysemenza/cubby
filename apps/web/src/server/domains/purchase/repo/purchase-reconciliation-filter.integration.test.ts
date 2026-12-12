@@ -9,7 +9,7 @@ import { moneyToMinor, nullableWholeCentToMinor } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";

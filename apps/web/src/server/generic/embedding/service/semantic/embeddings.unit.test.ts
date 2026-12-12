@@ -1,5 +1,12 @@
 import { fromPartial } from "@total-typescript/shoehorn";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 import { z } from "zod";
 
 import { AI_CACHE_TTL_SECONDS } from "~/server/ai/gateway";

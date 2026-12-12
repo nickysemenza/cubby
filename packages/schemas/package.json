@@ -309,7 +309,7 @@
   },
   "scripts": {
     "typecheck": "node ../../scripts/ensure.ts generate && node ../../scripts/tsc.ts --noEmit",
-    "test:watch": "vitest"
+    "test:watch": "vp test"
   },
   "dependencies": {
     "@cubby/shared": "workspace:*",
@@ -319,6 +319,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "vitest": "^5.0.5"
+    "vite-plus": "catalog:"
   }
 }

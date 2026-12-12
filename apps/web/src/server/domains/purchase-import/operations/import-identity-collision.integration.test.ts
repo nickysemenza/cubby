@@ -3,7 +3,7 @@ import { commitPurchaseImportInput } from "@cubby/schemas/purchase-import";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

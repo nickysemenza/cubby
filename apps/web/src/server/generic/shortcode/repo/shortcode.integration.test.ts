@@ -22,7 +22,7 @@ import {
 } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
-import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vite-plus/test";
 
 import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
 import { entityIdentity, location, product } from "~/server/db/schema";

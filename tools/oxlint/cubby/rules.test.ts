@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterAll, beforeAll, test } from "vitest";
+import { afterAll, beforeAll, test } from "vite-plus/test";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = join(
@@ -41,12 +41,13 @@ interface OxlintOutput {
 
 function runOxlint(
   fixturePath: string | string[],
-  configuration = ".oxlintrc.json",
+  configuration = "vite.config.ts",
 ): OxlintDiagnostic[] {
   const result = spawnSync(
     process.execPath,
     [
-      join(repoRoot, "node_modules/oxlint/bin/oxlint"),
+      join(repoRoot, "node_modules/vite-plus/bin/vp"),
+      "lint",
       "--config",
       configuration,
       "--format",

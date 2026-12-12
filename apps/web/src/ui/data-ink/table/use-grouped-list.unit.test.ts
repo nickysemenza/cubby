@@ -1,5 +1,5 @@
 import { listGroupSummarySchema } from "@cubby/schemas/pagination";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { groupSections, type GroupConfig } from "./use-grouped-list";
 

@@ -1,5 +1,5 @@
 import { ExternalFetchError } from "@cubby/shared/external-fetch";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { stripChunkHash } from "~/lib/sentry-frames";
 import { createAppError } from "~/server/errors/app-error";

@@ -1,5 +1,5 @@
 import { fromPartial } from "@total-typescript/shoehorn";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { withCfEnv } from "~/server/cf-env";
 import {

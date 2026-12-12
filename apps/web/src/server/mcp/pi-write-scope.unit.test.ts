@@ -4,7 +4,7 @@
  */
 import { shipmentShortcode, vendorShortcode } from "@cubby/schemas/identifiers";
 import type { RetainedShipmentEvidence } from "@cubby/schemas/shipment-evidence";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   verifyClaimedPackages,

@@ -5,7 +5,7 @@ import {
   calendarShipmentSource,
 } from "@cubby/schemas/calendar";
 import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { mock } from "~/lib/test/mock-schema";

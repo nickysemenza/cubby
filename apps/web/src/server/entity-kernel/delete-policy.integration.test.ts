@@ -69,7 +69,7 @@ import {
   TEST_HOME_SHORTCODE,
   TEST_ACTOR,
 } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { mock } from "~/lib/test/mock-schema";

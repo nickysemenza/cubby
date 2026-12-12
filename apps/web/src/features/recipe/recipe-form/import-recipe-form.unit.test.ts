@@ -1,7 +1,7 @@
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 import { mcpUsdaFoodListItemOut } from "@cubby/schemas/mcp";
 import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { trackedItemName } from "~/lib/parse-drift";

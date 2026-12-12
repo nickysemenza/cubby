@@ -31,7 +31,7 @@ const command = [
   "--dir",
   "apps/web",
   "exec",
-  "tsx",
+  "vpx",
   "tooling/native/mac-import-e2e.ts",
 ];
 if (

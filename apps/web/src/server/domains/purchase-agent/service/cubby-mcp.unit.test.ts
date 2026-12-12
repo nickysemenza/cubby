@@ -3,7 +3,7 @@
  * agent's text past the cap and Pi cuts the read. */
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import {

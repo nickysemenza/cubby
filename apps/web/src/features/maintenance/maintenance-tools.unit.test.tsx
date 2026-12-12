@@ -1,7 +1,7 @@
 import type { ClassifyImageProvenanceOut } from "@cubby/schemas/maintenance";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";

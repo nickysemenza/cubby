@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import { fileURLToPath } from "node:url";
 import {
   rustFingerprint,

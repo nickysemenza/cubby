@@ -64,7 +64,7 @@ for (const lane of selected) {
       () =>
         spawnSync(
           "pnpm",
-          ["exec", "tsx", `tooling/${lane.script}`, ...lane.args],
+          ["exec", "vpx", `tooling/${lane.script}`, ...lane.args],
           {
             cwd: webRoot,
             stdio: "inherit",

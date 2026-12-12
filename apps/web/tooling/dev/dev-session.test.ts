@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import { resolveDevProfile } from "../dev-services/dev-profile.ts";
 
 // Mixed revisions must not mark a live legacy supervisor/runtime stopped:
@@ -50,7 +50,9 @@ test("down preserves live legacy sessions and reports how to resolve ownership",
         [
           "--import",
           pathToFileURL(
-            createRequire(join(profile.webRoot, "package.json")).resolve("tsx"),
+            createRequire(join(profile.webRoot, "package.json")).resolve(
+              "vite-plus/register",
+            ),
           ).href,
           "tooling/dev/index.ts",
           "down",

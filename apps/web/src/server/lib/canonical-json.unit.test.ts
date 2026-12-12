@@ -1,6 +1,6 @@
 import { sha256Hex } from "@cubby/shared/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   canonicalJson,
@@ -18,7 +18,7 @@ describe("canonical JSON fingerprint bytes", () => {
         a: { unicode: "é", empty: {}, list: [] },
       }),
     ).toBe(
-      '{"a":{"empty":{},"list":[],"unicode":"é"},"z":[{"a":"quote\\\" and newline\\n","b":false},null,0,1.25]}',
+      '{"a":{"empty":{},"list":[],"unicode":"é"},"z":[{"a":"quote\\" and newline\\n","b":false},null,0,1.25]}',
     );
   });
 

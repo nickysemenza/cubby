@@ -4,7 +4,7 @@ import { PUBLIC_SHORTCODE_PREFIXES } from "@cubby/shared";
 import { Ajv } from "@modelcontextprotocol/client/validators/ajv";
 import { McpServer } from "@modelcontextprotocol/server";
 import { fromAny } from "@total-typescript/shoehorn";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { type JSONType, z } from "zod";
 
 import { withErrorReporting } from "~/server/errors/report-error";

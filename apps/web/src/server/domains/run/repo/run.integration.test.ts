@@ -3,7 +3,7 @@ import { testUserId } from "@cubby/schemas/testing";
 import { generateShortcode, parseShortcodeFor } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { MCP_RESOURCE } from "~/lib/auth-constants";

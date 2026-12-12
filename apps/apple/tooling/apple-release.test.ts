@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 
 import {
   APPLE_GENERATED_DIRS,

@@ -1,6 +1,5 @@
 import { statSync } from "node:fs";
-import type { TestSpecification } from "vitest/node";
-import { BaseSequencer } from "vitest/node";
+import { BaseSequencer, type TestSpecification } from "vite-plus/test/node";
 
 type VitestShard = {
   readonly index: number;

@@ -4,7 +4,7 @@ import type {
 } from "@cubby/schemas/cookbook";
 import type { RawRecipeOutput } from "@cubby/schemas/recipe-raw-read";
 import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { Database } from "~/server/db";
 import {

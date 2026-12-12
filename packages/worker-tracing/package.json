@@ -14,10 +14,10 @@
   },
   "scripts": {
     "typecheck": "node ../../scripts/tsc.ts --noEmit",
-    "test:watch": "vitest"
+    "test:watch": "vp test"
   },
   "devDependencies": {
     "@earendil-works/pi-telemetry": "1.8.0",
-    "vitest": "^5.0.5"
+    "vite-plus": "catalog:"
   }
 }

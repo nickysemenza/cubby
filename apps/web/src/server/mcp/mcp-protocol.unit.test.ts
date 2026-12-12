@@ -19,7 +19,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { fromAny } from "@total-typescript/shoehorn";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { MCP_TOOL_DESCRIPTIONS } from "~/contracts/mcp-tools";

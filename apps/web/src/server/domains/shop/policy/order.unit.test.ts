@@ -1,5 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { mapShopOrder } from "./order";
 import { shopOrderFixture } from "./order.fixtures";

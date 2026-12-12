@@ -1,6 +1,6 @@
 import { render, waitFor } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { afterEach, expect, it } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { createBrowserTestHarness } from "./browser-harness";
 

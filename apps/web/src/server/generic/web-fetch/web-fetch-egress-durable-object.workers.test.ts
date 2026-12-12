@@ -1,7 +1,7 @@
 import type { WebFetchAttemptInput } from "@cubby/schemas/web-fetch";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { WebFetchEgressDurableObject } from "./web-fetch-egress-durable-object";
 

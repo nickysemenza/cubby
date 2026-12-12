@@ -2,7 +2,7 @@
  * downloads, a detail retry downloads again, or missing pixels authorize a negative. */
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { MAILBOX_RELEVANCE_FEATURE } from "~/server/ai/policy/features";

@@ -2,7 +2,7 @@ import { buildActorContext } from "@cubby/schemas/context";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { signJWT } from "better-auth/crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { withCfEnv } from "~/server/cf-env";
 import { createDatabase } from "~/server/db/database-runtime";

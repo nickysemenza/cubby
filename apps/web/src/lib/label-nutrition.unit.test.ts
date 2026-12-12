@@ -1,6 +1,6 @@
 import { testShortcode } from "@cubby/schemas/testing";
 import type { FoodSummary } from "@cubby/usda";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   labelNutrientsPer100,

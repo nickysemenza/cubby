@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { getDb } from "~/server/db/helpers/core";
 import { ledgerParty, plant } from "~/server/db/schema";

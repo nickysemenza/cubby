@@ -5,7 +5,7 @@ import { sleep } from "@cubby/shared/retry";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { FormProvider, useForm } from "react-hook-form";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { renderWithEditorMetadata as render } from "#web/tests/editor-metadata.fixtures.ts";

@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 it("does not adopt model-invented zero nutrients or foreign image attribution", async () => {
   const { normalizeImageDescriptionResult } =

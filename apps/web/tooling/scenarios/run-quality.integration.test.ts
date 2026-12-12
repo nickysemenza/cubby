@@ -5,7 +5,7 @@ import { importSourceKind } from "@cubby/schemas/purchase-import";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { SHORTCODE_PREFIX } from "@cubby/shared";
 import { sql, type SQL } from "drizzle-orm";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";

@@ -1,6 +1,6 @@
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { mailAttributionHeaders } from "@cubby/schemas/mailbox-research";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type {
   MailOwnerContext,

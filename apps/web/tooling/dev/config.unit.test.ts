@@ -1,5 +1,5 @@
 import { bindings, defineWorker, exports } from "cf/config";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { resolveDevProfile } from "../dev-services/dev-profile";
 import { localWorker } from "./config";
 

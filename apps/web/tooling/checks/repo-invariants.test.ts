@@ -15,7 +15,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { parseSync } from "oxc-parser";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import { z } from "zod";
 import { SKILLS_ROOT } from "../../generator/playbook-skills.ts";
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { auditLogListInput, auditLogListOut } from "./audit";
 import { AUDIT_CHANNELS } from "./context";
 

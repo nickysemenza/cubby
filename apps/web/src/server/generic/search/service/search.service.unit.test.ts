@@ -1,5 +1,5 @@
 import { relatedSearchOutSchema, searchHitSchema } from "@cubby/schemas/search";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { createDatabase } from "~/server/db/database-runtime";
 import type { VectorStorePort } from "~/server/generic/embedding/service/semantic/vector-store";

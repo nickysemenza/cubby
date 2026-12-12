@@ -1,7 +1,7 @@
 import { runtimeInfoSchema } from "@cubby/schemas/maintenance";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it } from "vite-plus/test";
 
 import { getRuntimeInfo, setCfEnv } from "~/server/cf-env";
 

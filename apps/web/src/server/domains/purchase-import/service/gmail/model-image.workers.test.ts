@@ -1,5 +1,5 @@
 /** Failure: the local codecs are unavailable in workerd, or crop the receipt. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   ModelImageInputError,

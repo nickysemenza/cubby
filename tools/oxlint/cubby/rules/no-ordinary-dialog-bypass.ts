@@ -1,4 +1,4 @@
-import { defineRule, type ESTree } from "@oxlint/plugins";
+import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 import { dirname, resolve } from "node:path";
 
 // Match relative paths as well as the web alias; aliases of imported bindings

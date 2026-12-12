@@ -17,8 +17,15 @@ import type {
   PhotoRunReview,
 } from "@cubby/schemas/photo-import-run";
 import { render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { photoImportContract } from "~/contracts/photo-import.contract";

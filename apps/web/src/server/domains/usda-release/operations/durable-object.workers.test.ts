@@ -18,7 +18,7 @@ import {
 import { env } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { seedUsdaRelease } from "tooling/dev/usda-synthetic-release";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { usdaReleaseObjectName } from "../service/client";
 import type { UsdaReleaseRpc } from "./rpc";

@@ -3,7 +3,14 @@ import { generateShortcode } from "@cubby/shared";
 import type { AiModelPricing } from "@cubby/shared/ai/pricing";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
+import {
+  describe,
+  expect,
+  it,
+  vi,
+  afterEach,
+  beforeEach,
+} from "vite-plus/test";
 
 import { getDb } from "~/server/db/helpers/core";
 import {

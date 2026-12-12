@@ -4,7 +4,7 @@ import {
   dataCheckExemptible,
   dataQualityExceptionEntities,
 } from "@cubby/schemas/data-quality";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { exceptionReasonsFor } from "./exception-reasons";
 

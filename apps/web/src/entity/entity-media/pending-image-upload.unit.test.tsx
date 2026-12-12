@@ -1,6 +1,13 @@
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";

@@ -1,14 +1,12 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineRule } from "@oxlint/plugins";
-
-import type { ESTree } from "@oxlint/plugins";
+import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 
 /**
  * Enforcement for AGENTS.md generic-by-default constraints: each rule flags a
  * hand-rolled form of something a shared generic path already does. Files that
- * still use the old form are listed in a `.oxlintrc.json` override that turns
+ * still use the old form are listed in a `vite.config.ts` `lint.overrides` entry that turns
  * the rule off for them — that list is the shrink-only baseline: remove a
  * file once it is migrated, never add one.
  */

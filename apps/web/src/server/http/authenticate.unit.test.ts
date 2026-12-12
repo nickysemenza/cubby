@@ -1,5 +1,5 @@
 import { fromPartial } from "@total-typescript/shoehorn";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setCfEnv } from "~/server/cf-env";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";

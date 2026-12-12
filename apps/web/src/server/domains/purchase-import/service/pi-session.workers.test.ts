@@ -11,7 +11,7 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { fromAny, fromPartial } from "@total-typescript/shoehorn";
 import { PiHarness } from "agents/harness/pi";
 import type { LifecycleServices } from "agents/lifecycle";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 class DurableMemoryStorage extends MemoryStorage {
   failReads = false;

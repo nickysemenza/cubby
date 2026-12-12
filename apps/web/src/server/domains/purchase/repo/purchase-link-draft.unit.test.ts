@@ -2,7 +2,7 @@ import {
   expenseShortcode,
   purchaseShortcode,
 } from "@cubby/schemas/identifiers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { checkLinkExpenses } from "./purchase-link-draft";
 

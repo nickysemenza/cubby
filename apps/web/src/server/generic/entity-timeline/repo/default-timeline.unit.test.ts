@@ -1,6 +1,6 @@
 import { displayImagesField } from "@cubby/schemas/display-images";
 import { computedFieldEnvelope } from "@cubby/schemas/field-envelope";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";

@@ -68,7 +68,7 @@
     // splits the files across CI runners; each shard's blob feeds the merged
     // report. No Vitest project needs the built Worker.
     "vitest-ci": {
-      "command": "pnpm exec node tooling/dev-services/test-services.ts -- vitest run --project unit --project mcp-contract --project ui --project capability --project scripts --project packages --project integration --project workers --shard=${CUBBY_VITEST_SHARD:-1/1}",
+      "command": "pnpm exec node tooling/dev-services/test-services.ts -- vp test run --project unit --project mcp-contract --project ui --project capability --project scripts --project packages --project integration --project workers --shard=${CUBBY_VITEST_SHARD:-1/1}",
       "options": {
         "cwd": "apps/web"
       },

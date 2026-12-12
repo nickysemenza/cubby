@@ -1,7 +1,7 @@
 import { BACKGROUND_TASK_MESSAGE_VERSION } from "@cubby/schemas/queue-messages";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { getAppOrigin, getAuthBindings, withCfEnv } from "~/server/cf-env";
 

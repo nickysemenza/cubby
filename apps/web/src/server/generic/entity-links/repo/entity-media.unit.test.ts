@@ -1,6 +1,6 @@
 import { entityRefKey } from "@cubby/schemas/entity";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { mergeMemberAvatarFallbacks } from "./entity-media";
 

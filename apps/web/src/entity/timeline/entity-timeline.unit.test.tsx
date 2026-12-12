@@ -1,6 +1,6 @@
 import type { EntityTimelineOut } from "@cubby/schemas/entity-timeline";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { entityTimeline } from "~/integrations/tanstack-query/generated/domains/entityTimeline.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";

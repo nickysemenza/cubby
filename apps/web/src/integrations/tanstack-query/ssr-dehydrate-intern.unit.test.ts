@@ -6,7 +6,7 @@ import {
 } from "@tanstack/react-router";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
 import { attachRouterServerSsrUtils } from "@tanstack/react-router/ssr/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   installSsrQueryDeduplication,

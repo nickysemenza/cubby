@@ -1,7 +1,7 @@
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
 import { and, sql } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { inventoryRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.inventory.gen";
 import { locationRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.location.gen";

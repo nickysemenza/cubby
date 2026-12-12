@@ -5,7 +5,7 @@
  */
 import { isAdmissionDatabaseFault } from "@cubby/schemas/purchase-agent-services";
 import { DrizzleQueryError } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { createAppError } from "~/server/errors/app-error";
 

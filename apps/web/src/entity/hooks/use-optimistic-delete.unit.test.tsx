@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import type { EntityEditResult } from "~/entity/editing/types";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";

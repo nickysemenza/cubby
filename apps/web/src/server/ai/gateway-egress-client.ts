@@ -152,12 +152,10 @@ export async function receivedGatewayResponse(
  * any other failure may have left.
  */
 export function failedGatewaySend(error: UnparsedError): never {
-  if (
-    !(
-      error instanceof GatewayAdmissionWaitError ||
-      error instanceof AiWorkDeferredError
-    )
-  ) {
+  if (!(
+    error instanceof GatewayAdmissionWaitError ||
+    error instanceof AiWorkDeferredError
+  )) {
     markTransmitted();
     throw error;
   }

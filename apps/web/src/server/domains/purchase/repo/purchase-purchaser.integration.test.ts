@@ -15,7 +15,7 @@ import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { getDb, unwrapDb } from "~/server/db/helpers/core";

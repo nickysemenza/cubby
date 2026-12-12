@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 
 import type { SqlStorage } from "@cloudflare/workers-types";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { householdDateTime } from "~/lib/household-date";
 

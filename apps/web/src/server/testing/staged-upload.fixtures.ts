@@ -1,4 +1,4 @@
-import { vi } from "vitest";
+import { vi } from "vite-plus/test";
 
 import type { Database } from "~/server/db";
 import { createPendingImageRecord } from "~/server/domains/image/repo/image";

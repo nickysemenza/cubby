@@ -1,5 +1,5 @@
 import type { reconcileSettledRunInput } from "@cubby/schemas/purchase-agent-services";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { z } from "zod";
 
 import { reportSettlement, settlementReport } from "./settlement";

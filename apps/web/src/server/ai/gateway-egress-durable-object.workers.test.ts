@@ -3,7 +3,7 @@ import {
   paidFundingRefusal,
 } from "@cubby/shared/ai/funding-refusal";
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { aiBudgetWindow } from "~/server/ai/budget-window";
 

@@ -2,7 +2,7 @@ import type { FieldSuggestionsOut } from "@cubby/schemas/ai";
 import { buildActorContext } from "@cubby/schemas/context";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { EntityKernelContext } from "./adapter";
 import { previewEntity, type PreviewEntityPorts } from "./preview";

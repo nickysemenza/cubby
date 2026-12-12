@@ -4,7 +4,7 @@ import {
   shortcode,
   parseEntityId,
 } from "@cubby/schemas/identifiers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { RunDetail } from "~/contracts/run.contract";
 import { importReportBlocks } from "~/server/domains/run/repo/report-run";

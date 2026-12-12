@@ -3180,7 +3180,7 @@ type ConditionalImageIngressChoice = Exclude<
   string
 >;
 
-/** `allowInTypeGuards` (`.oxlintrc.json`) permits `typeof` only inside a declared type
+/** `allowInTypeGuards` (`vite.config.ts`) permits `typeof` only inside a declared type
  * predicate — this is the one place that decodes the union so nothing downstream re-checks it. */
 const isConditionalChoice = (
   choice: ImageIngressRoute["choice"],

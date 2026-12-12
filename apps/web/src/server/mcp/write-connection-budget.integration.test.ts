@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { beforeEach, afterEach, describe, expect, it } from "vitest";
+import { beforeEach, afterEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

@@ -1,6 +1,6 @@
 import { TZDate } from "@date-fns/tz";
 import { differenceInCalendarDays } from "date-fns";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildEventIndex,

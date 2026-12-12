@@ -5,7 +5,7 @@ import {
   problemQueryDeclarations,
 } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import {

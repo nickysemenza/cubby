@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { timingSafeEqual } from "node:crypto";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import worker from "../src/index.ts";
 
 // Workers extends SubtleCrypto; use Node's native constant-time equivalent.

@@ -1,7 +1,7 @@
 /** Synthetic bookings: one foreign order booked from its EUR invoice and
  * again from the settled USD card charge. */
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { planFold } from "~/server/domains/purchase/repo/booking-fold";
 

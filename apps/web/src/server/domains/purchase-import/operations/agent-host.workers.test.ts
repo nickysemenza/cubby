@@ -13,7 +13,7 @@ import {
 import { openPiSessionStore } from "agents/harness/pi";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { readStoredAgentConversation } from "../service/agent-transcript";
 

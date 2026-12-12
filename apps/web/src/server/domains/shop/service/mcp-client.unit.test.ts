@@ -1,5 +1,5 @@
 import type { WebFetchAttemptInput } from "@cubby/schemas/web-fetch";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "vite-plus/test";
 
 import { ShopMcpClient } from "./mcp-client";
 

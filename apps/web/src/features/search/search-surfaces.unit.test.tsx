@@ -8,7 +8,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { fireEvent, render, renderHook, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "vite-plus/test";
 
 import { useGlobalSearch } from "~/features/command-menu/use-global-search";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";

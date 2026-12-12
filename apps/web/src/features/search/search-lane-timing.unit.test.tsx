@@ -1,7 +1,7 @@
 import type { SearchDiagnostics } from "@cubby/schemas/search";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "vite-plus/test";
 
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { setPaused, snapshot } from "~/lib/perf/perf-store";

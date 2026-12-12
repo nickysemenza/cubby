@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createDatabase } from "~/server/db/database-runtime";
 import { PURCHASE_AGENT_OAUTH_COOKIE } from "~/server/domains/run/repo/agent-auth";

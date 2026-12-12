@@ -1,5 +1,5 @@
 import { tracing } from "cloudflare:workers";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { traced } from "./effect-runtime";
 

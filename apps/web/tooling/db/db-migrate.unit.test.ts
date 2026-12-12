@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Client } from "pg";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { migrateDatabase } from "./db-migrate";

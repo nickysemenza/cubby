@@ -2,7 +2,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { nullableWholeCentToMinor } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -164,14 +164,15 @@ describe("split and attach checks against the ledger", () => {
 
   it("hides only explicitly attached products, not ones derived from expenses", async () => {
     const { target } = await world();
+    const brandId = await findOrCreateVendor(ctx.db, "Synthetic");
     const [attached, derived] = await Promise.all([
       insertWithShortcode(ctx.db, "product", {
         name: "Attached sample",
-        brandId: await findOrCreateVendor(ctx.db, "Synthetic"),
+        brandId,
       }),
       insertWithShortcode(ctx.db, "product", {
         name: "Derived sample",
-        brandId: await findOrCreateVendor(ctx.db, "Synthetic"),
+        brandId,
       }),
     ]);
     await createPurchaseEventRecord(ctx.db, "expense", {

@@ -2,7 +2,7 @@ import { expenseCreateInput } from "@cubby/schemas/project";
 import { wholeCentToMinor } from "@cubby/shared";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { UNKNOWN_OWNERSHIP } from "~/lib/tool-timeline";
 import { getDb } from "~/server/db/helpers/core";

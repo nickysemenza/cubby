@@ -1,6 +1,6 @@
 /** An attachment lost after listing must still reach capable relevance; provider
  * outages and revoked authentication must remain recoverable failures. */
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { normalizeMessage } from "../../repo/gmail/normalize";
 import { GmailApiError, type GmailProvider } from "../../repo/gmail/types";

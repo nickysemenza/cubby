@@ -599,15 +599,13 @@ export async function commitPhotoImport(
       const freshlyUploaded = lockedVerified.filter(
         ({ analysis }) => analysis !== null,
       );
-      if (freshlyUploaded.length > 0) {
-        for (const { row } of freshlyUploaded)
-          await ports.publishImageMetadataExtraction(
-            transactionDb,
-            parseEntityId("image", row.id),
-            row.contentType,
-            "photo-import.commit",
-          );
-      }
+      for (const { row } of freshlyUploaded)
+        await ports.publishImageMetadataExtraction(
+          transactionDb,
+          parseEntityId("image", row.id),
+          row.contentType,
+          "photo-import.commit",
+        );
       return {
         committedPhotoIds: imageCodes,
         createdDestinations: applied.createdDestinations,

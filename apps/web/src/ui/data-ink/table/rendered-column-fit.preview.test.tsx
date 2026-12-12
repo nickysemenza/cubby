@@ -1,8 +1,8 @@
 import { flexRender } from "@tanstack/react-table";
 import { render, waitFor, fireEvent } from "@testing-library/react";
 import { useRef } from "react";
-import { describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { createPlainDateColumn } from "~/entity/table/column-helpers";
 import { HeaderLabel } from "~/entity/table/table-header-layout";

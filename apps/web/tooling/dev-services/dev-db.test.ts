@@ -4,7 +4,7 @@ import { resolveDevProfile } from "./dev-profile.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 
 // The low-level migration launcher must reject inherited production targets
 // before invoking a container command, just as the development supervisor does.

@@ -1,6 +1,6 @@
 /** Synthetic Purchases: automatic settlement never binds a movement that
  * runs against the Purchase's own direction. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   opposesSettlementDirection,
