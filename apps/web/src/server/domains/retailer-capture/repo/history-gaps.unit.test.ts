@@ -37,7 +37,7 @@ describe("assessGap", () => {
       accepted: [],
       held: [],
       described: new Set(),
-      tracked: false,
+      delivered: false,
       returnRecorded: false,
       ...input,
     });
@@ -86,7 +86,8 @@ describe("assessGap", () => {
     });
     expect(
       gap({ accepted: [product(CARD)], described: new Set([LINE]) }).products,
-    ).toEqual([]);
+    ).toEqual([CARD]);
+    expect(gap({ returnPackage: true }).return).toBe(true);
     // A read kept aside before the card named its product is wanted again.
     expect(gap({ held: [product(CARD)] })).toMatchObject({
       products: [CARD, LINE],
@@ -94,11 +95,11 @@ describe("assessGap", () => {
     });
   });
 
-  it("wants tracking until delivery and skips packages Cubby already tracks", () => {
-    expect(gap({ tracked: true }).shipment).toBe(false);
+  it("wants tracking until delivery and skips confirmed deliveries", () => {
+    expect(gap({ delivered: true }).shipment).toBe(false);
     expect(gap({ accepted: [shipment("in_transit")] }).shipment).toBe(true);
     expect(
-      gap({ accepted: [shipment("in_transit")], tracked: true }).shipment,
+      gap({ accepted: [shipment("in_transit")], delivered: true }).shipment,
     ).toBe(false);
     expect(gap({ accepted: [shipment("delivered")] }).shipment).toBe(false);
     expect(

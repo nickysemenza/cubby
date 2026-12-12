@@ -64,11 +64,22 @@ export type GapInputs = {
   held: PageEvidence[];
   /** ASINs whose exact linked Product already has a cover, brand and model. */
   described: ReadonlySet<string>;
-  /** Cubby tracks a package of the order's own Purchase, from any source. */
-  tracked: boolean;
-  /** The Purchase is recorded refunded or cancelled, or has a return package. */
+  /** All linked Purchases show delivery. */
+  delivered: boolean;
+  /** A return shipment alone does not establish a refund. */
   returnRecorded: boolean;
+  returnPackage?: boolean;
 };
+
+function describedPages(items: PageEvidence[]) {
+  return new Set(
+    items.flatMap((item) =>
+      item.kind === "product" && item.brand && item.imageUrl && item.model
+        ? [item.asin]
+        : [],
+    ),
+  );
+}
 
 export function assessGap(input: GapInputs): HistoryGap {
   const { order, accepted } = input;
@@ -77,23 +88,24 @@ export function assessGap(input: GapInputs): HistoryGap {
     accepted.filter(
       (item): item is Extract<PageEvidence, { kind: K }> => item.kind === kind,
     );
-  const read = new Set(of("product").map((item) => item.asin));
+  const read = describedPages(accepted);
   const products = [...facts.asins]
     .filter((asin) => !read.has(asin) && !input.described.has(asin))
     .sort();
 
   // Delivery and a refund are final. Any earlier accepted status is stale:
-  // the page may have moved on since it was read. A package Cubby already
-  // tracks from another source needs no page at all.
+  // the page may have moved on since it was read.
   const shipments = of("shipment");
   let shipment =
-    !input.tracked &&
+    !input.delivered &&
     (!shipments.length ||
       shipments.some((item) => item.status !== "delivered"));
   const returns = of("return");
-  let back = returns.length
-    ? returns.some((item) => item.status !== "refunded")
-    : !!order.returnStatus && !input.returnRecorded;
+  let back =
+    !input.returnRecorded &&
+    (returns.length
+      ? returns.some((item) => item.status !== "refunded")
+      : !!order.returnStatus || !!input.returnPackage);
   // Balance activity can only verify tender the receipt itself prints.
   const gifts = of("gift_card");
   let giftCard =
@@ -103,7 +115,13 @@ export function assessGap(input: GapInputs): HistoryGap {
           item.amount < 0 && -cents(item.amount) === facts.giftCardCents,
       )) ||
     facts.refunds.some(
-      (refund) => !gifts.some((item) => item.reference === refund.reference),
+      (refund) =>
+        !gifts.some(
+          (item) =>
+            item.reference === refund.reference &&
+            cents(item.amount) === cents(refund.amount) &&
+            item.occurredAt === refund.creditedAt,
+        ),
     );
 
   let review = !!input.giftHold || input.refunds.some((refund) => refund.hold);
@@ -189,9 +207,7 @@ export async function readHistoryGaps(
     const paid = tenders.find((t) => t.externalKey === row.externalKey);
     if (mine.some(foreign) || (paid && foreign(paid))) return [];
     const accepted = mine.flatMap((p) => (p.hold === null ? [p.evidence] : []));
-    const read = new Set(
-      accepted.flatMap((item) => (item.kind === "product" ? [item.asin] : [])),
-    );
+    const read = describedPages(accepted);
     return [
       {
         ...row,
@@ -261,11 +277,14 @@ export async function readHistoryGaps(
             : [];
         }),
       ),
-      tracked: row.purchases.some((p) => delivery.get(p.id) != null),
-      returnRecorded: row.purchases.some(
-        (p) =>
-          p.disposition !== "active" ||
-          returned.some((r) => r.purchaseId === p.id),
+      delivered:
+        row.purchases.length > 0 &&
+        row.purchases.every((p) => delivery.get(p.id) === "delivered"),
+      returnRecorded:
+        row.purchases.length > 0 &&
+        row.purchases.every((p) => p.disposition !== "active"),
+      returnPackage: row.purchases.some((p) =>
+        returned.some((r) => r.purchaseId === p.id),
       ),
     });
   });

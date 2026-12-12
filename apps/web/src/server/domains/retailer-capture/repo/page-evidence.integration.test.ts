@@ -366,8 +366,19 @@ describe("recordPageEvidence", () => {
 
     expect(
       await s.record(
-        product({ orderId: PAID }),
-        product({ orderId: PAID, asin: "B000000002" }),
+        product({
+          orderId: PAID,
+          imageUrl: IMAGE,
+          brand: "Sample",
+          model: "A",
+        }),
+        product({
+          orderId: PAID,
+          asin: "B000000002",
+          imageUrl: IMAGE,
+          brand: "Sample",
+          model: "B",
+        }),
         giftCard("spend-1", -10, "2026-01-16"),
         {
           kind: "shipment",
@@ -393,15 +404,25 @@ describe("recordPageEvidence", () => {
       orderId: PAID,
       purchaseId: booked!.id,
     });
+    expect(await gaps("started")).toMatchObject([{ shipment: true }]);
     expect(
-      await s.record(giftCard("credit-1", 2, "2026-01-18"), {
-        kind: "return",
-        orderId: PAID,
-        reference: "return-1",
-        status: "refunded",
-        amount: 10,
-      }),
-    ).toMatchObject({ saved: 2 });
+      await s.record(
+        {
+          kind: "shipment",
+          orderId: PAID,
+          tracking: "TBA000000000001",
+          status: "delivered",
+        },
+        giftCard("credit-1", 2, "2026-01-18"),
+        {
+          kind: "return",
+          orderId: PAID,
+          reference: "return-1",
+          status: "refunded",
+          amount: 10,
+        },
+      ),
+    ).toMatchObject({ saved: 3 });
     expect(await gaps("started")).toEqual([
       {
         ...wanted,
