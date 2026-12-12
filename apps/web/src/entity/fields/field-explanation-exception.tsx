@@ -32,7 +32,9 @@ type ExplainedCheck = NonNullable<
 export function ExceptionControls({
   entityId,
   check,
+  counts,
 }: {
+  counts?: NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
   entityId: string;
   check: ExplainedCheck;
 }) {
@@ -87,7 +89,7 @@ export function ExceptionControls({
           disabled={clear.isPending}
           onClick={() => clear.mutate({ entityId: target, check: checkId })}
         >
-          Clear exception
+          {check.state === "excepted" ? "Reopen check" : "Clear exception"}
         </Button>
       </div>
     );
@@ -98,7 +100,7 @@ export function ExceptionControls({
   if (!accepting) {
     return (
       <Button size="xs" variant="ghost" onClick={() => setAccepting(true)}>
-        Accept as…
+        Exempt…
       </Button>
     );
   }
@@ -116,6 +118,13 @@ export function ExceptionControls({
         });
       }}
     >
+      {counts && check.weight > 0 && counts.missing > 0 && (
+        <p className="text-xs">
+          Exempting this check leaves {counts.passed} of{" "}
+          {counts.passed + counts.missing - 1} counted checks passed. Only this
+          record changes.
+        </p>
+      )}
       <div className="grid gap-1 text-xs">
         <label htmlFor={`${fieldId}-reason`}>Reason</label>
         <Picker

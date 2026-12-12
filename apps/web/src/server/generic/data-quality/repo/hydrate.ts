@@ -13,6 +13,7 @@ import {
   scoredEntities,
   type QualityTerm,
   qualityStatusOf,
+  qualityCompleteness,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { qualityBreakdown } from "@cubby/schemas/field-explanation";
@@ -28,6 +29,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   exceptionReasonsFor,
   isResearchWaitReason,
+  isWaitingQualityReason,
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import {
   qualityTerms,
@@ -70,7 +72,7 @@ const missingSummary = (
   if (terms.length === 0)
     return "No applicable checks: quality is not assessed.";
   if (terms.some((term) => term.state === "excepted"))
-    return "Nothing is missing; accepted exceptions count as satisfied.";
+    return "No open checks. Exempt checks are excluded from the score.";
   return terms.some((term) => term.assessed)
     ? "Nothing is missing from the checks defined for this record."
     : "No applicable assessed checks: quality is not assessed. Diagnostics remain visible below.";
@@ -82,19 +84,27 @@ export const buildQualityBreakdown = (
   activeExceptions: readonly DataCheck[],
   recorded: readonly DataQualityException[] = [],
 ): z.infer<typeof qualityBreakdown> => {
+  const waiting = new Set(
+    recorded
+      .filter((e) => e.state === "active" && isWaitingQualityReason(e.reason))
+      .map((e) => e.check),
+  );
   const terms = qualityTerms(
     expectedChecks,
-    unresolvedChecks,
+    [
+      ...unresolvedChecks,
+      ...activeExceptions.filter((check) => waiting.has(check)),
+    ],
     activeExceptions,
   );
-  const assessed = terms.filter((term) => term.assessed);
+  const counts = qualityCompleteness(terms);
   return qualityBreakdown.parse({
-    score: null,
+    ...counts,
     status: qualityStatusOf(terms),
     weightedScore: null,
     scoreCap: null,
-    expectedWeight: assessed.length,
-    satisfiedWeight: assessed.filter((term) => term.state !== "gap").length,
+    expectedWeight: counts.passed + counts.missing,
+    satisfiedWeight: counts.passed,
     summary: missingSummary(terms),
     checks: terms.map(({ check, state }) => ({
       check,
@@ -108,13 +118,15 @@ export const buildQualityBreakdown = (
       scoreCap: 100,
       state,
       stateLabel:
-        state === "gap"
-          ? dataCheckKind[check] === "defect"
-            ? "Defect"
-            : "Missing data"
-          : state === "excepted"
-            ? "Accepted exception"
-            : "Satisfied",
+        state === "gap" && waiting.has(check)
+          ? "Waiting for evidence"
+          : state === "gap"
+            ? dataCheckKind[check] === "defect"
+              ? "Defect"
+              : "Missing data"
+            : state === "excepted"
+              ? "Accepted exception"
+              : "Satisfied",
       weightLabel: dataCheckAssessed[check] ? "Check" : "Diagnostic",
       description: dataCheckMessage[check],
       exceptionReasons: exceptionReasonsFor(check)

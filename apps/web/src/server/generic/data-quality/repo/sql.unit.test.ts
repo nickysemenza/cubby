@@ -95,10 +95,10 @@ describe("data-quality predicate grouping", () => {
 });
 
 /**
- * List reads never re-run check or waiver SQL: gaps and status come only from
- * published rows through primary-key lookups.
+ * Lists read published states and the reason for a published waiver. They
+ * must never evaluate live evidence or use unrelated source tables.
  */
-describe("gaps and status read only published quality rows", () => {
+describe("gaps and status use published quality and waiver reasons", () => {
   it.each([
     ["gapCountSql", gapCountSql],
     ["statusSql", statusSql],
@@ -110,8 +110,10 @@ describe("gaps and status read only published quality rows", () => {
     const sources = [...render(build("vendor")).matchAll(/FROM "(\w+)"/gu)].map(
       ([, table]) => table,
     );
-    expect(sources.length).toBeGreaterThan(0);
-    expect(sources.every((table) => table === "QualitySnapshot")).toBe(true);
+    expect(new Set(sources)).toEqual(
+      new Set(["QualitySnapshot", "DataException"]),
+    );
+    expect(render(build("vendor"))).toContain('w."entityId" = dq."entityId"');
   });
 
   it("sorts unassessed records after every assessed record", () => {

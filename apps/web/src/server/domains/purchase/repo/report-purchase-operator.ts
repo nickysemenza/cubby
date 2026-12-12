@@ -6,6 +6,7 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import { retailerShortlistInput } from "@cubby/schemas/retailer-capture";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -14,6 +15,7 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchaseAssociatedEmailsSql } from "~/server/domains/email/repo/email-sql";
 import { loadPurchaseEffectiveDeliveryStatuses } from "~/server/domains/shipment/repo/delivery-state";
+import { readRetailerShortlist } from "~/server/domains/work/repo/retailer-shortlist";
 import {
   isoText,
   operatorRows,
@@ -186,7 +188,33 @@ export async function purchaseOperatorReport(
     .filter(Boolean)
     .join(" · ");
 
+  const recovery = (
+    await readRetailerShortlist(
+      db,
+      retailerShortlistInput.parse({
+        includeReceiptOnly: true,
+        limit: 1,
+        ordersPerRetailer: 1,
+      }),
+      code,
+    )
+  ).retailers[0]?.purchases[0];
   const blocks: ReportBlock[] = [
+    ...(recovery
+      ? [
+          {
+            kind: "note" as const,
+            text: [
+              recovery.evidence,
+              recovery.lastAttemptAt &&
+                "Last attempt " + recovery.lastAttemptAt,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            tone: "muted" as const,
+          },
+        ]
+      : []),
     {
       kind: "stats",
       title: "Money conservation",

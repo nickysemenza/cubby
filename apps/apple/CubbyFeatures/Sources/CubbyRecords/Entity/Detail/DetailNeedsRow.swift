@@ -54,7 +54,7 @@ final class DetailQualityModel {
             let explanation = try await client.fieldExplanation(subject: subject, field: Self.fieldKey)
             checkCount = explanation.qualityBreakdown?.checks.count
             failing = (explanation.qualityBreakdown?.checks ?? []).filter {
-                // An unscored missing check only caps the score; it asks the member for nothing.
+                // Diagnostics remain visible in the checklist.
                 $0.state == .gap && ($0.weight > 0 || $0.kind == .defect)
             }.map {
                 Check(id: $0.check, label: $0.label, detail: $0.description)
@@ -189,18 +189,26 @@ struct DetailQualityFoot: View {
     private var field: FieldDescriptor? { descriptor.field(DetailQualityModel.fieldKey) }
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
 
-    /// "Quality 86 · 12 checks", or the status word while the record has no score.
+    /// Use published counts even before the explanation loads.
     static func label(row: EntityRow, checkCount: Int?) -> String? {
         guard let value = row.raw.recordValue(DetailQualityModel.fieldKey) else { return nil }
         var words: [String]
         if let score = value["score"]?.doubleValue {
-            words = ["Quality \(ValueFormat.count(score))"]
+            words = ["Quality \(ValueFormat.count(score))/100"]
+            if let passed = value["passed"]?.doubleValue, let missing = value["missing"]?.doubleValue {
+                words.append("\(ValueFormat.count(passed)) of \(ValueFormat.count(passed + missing))")
+            }
+            if value["status"]?.stringValue == "defect" { words.append("Defect") }
+        } else if let exempt = value["exempt"]?.doubleValue, exempt > 0 {
+            words = ["All exempt"]
         } else if let status = value["status"]?.stringValue {
             words = ["Quality", FieldEnvelopePresentation.dataQualityLabel(status)]
         } else {
             return nil
         }
-        if let checkCount {
+        if let exempt = value["exempt"]?.doubleValue, exempt > 0 {
+            words.append("\(ValueFormat.count(exempt)) exempt")
+        } else if value["passed"]?.doubleValue == nil, let checkCount {
             words.append("\(ValueFormat.count(checkCount)) \(checkCount == 1 ? "check" : "checks")")
         }
         return words.joined(separator: " · ")

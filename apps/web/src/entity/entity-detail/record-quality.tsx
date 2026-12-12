@@ -176,6 +176,7 @@ interface QualityAssessment {
   entity: Entity;
   id: string;
   status?: DataQuality["status"];
+  quality?: DataQuality | null;
   resolution?: ReadableFieldEnvelope;
   /** Gaps and recorded exceptions carried by the detail projection. */
   all: readonly RecordQualityCheck[];
@@ -304,6 +305,7 @@ function AssessedRecordQuality({
           entity,
           id,
           status: quality?.status,
+          quality,
           resolution,
           all: allChecks,
           checks,
@@ -325,6 +327,7 @@ export function useQualityTally() {
     label: assessment.status
       ? dataQualityStatusLabel(assessment.status)
       : "Waiting",
+    quality: assessment.quality,
     gaps: assessment.unresolved.length,
     asking: assessment.attention.length > 0,
   };
@@ -342,6 +345,11 @@ export function QualityTally() {
             tally.asking ? "text-warning-ink" : "text-muted-foreground",
           )}
         >
+          {tally.quality && tally.quality.score !== null
+            ? `${tally.quality.score}/100 · ${tally.quality.passed} of ${tally.quality.passed + tally.quality.missing} · `
+            : tally.quality?.exempt
+              ? "All exempt · "
+              : null}
           {tally.gaps ? countLabel(tally.gaps, "gap") : tally.label}
         </span>
       )}

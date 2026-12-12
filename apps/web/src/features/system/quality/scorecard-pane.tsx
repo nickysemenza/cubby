@@ -1,5 +1,6 @@
+import { scoredEntities, type ScoredEntity } from "@cubby/schemas/data-quality";
 import { cn } from "cn";
-import { useMemo, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -20,6 +21,7 @@ import { StatusText } from "~/ui/primitives/status-text";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { QualityComparison } from "./quality-comparison";
 import {
   CodeLink,
   Count,
@@ -41,12 +43,30 @@ function checksProgress(row: ScoreRow) {
     failed: 0,
     active: 0,
     stalled: row.open,
-    queued: row.excepted + row.unassessed,
-    total: row.satisfied + row.open + row.excepted + row.unassessed,
+    queued: 0,
+    total: row.satisfied + row.open,
     unit: "checks",
   };
 }
 
+const CompareContext = createContext<((entity: ScoredEntity) => void) | null>(
+  null,
+);
+function CompareLink({ row }: { row: ScoreRow }) {
+  const select = useContext(CompareContext);
+  const kind = scoredEntities.find((entity) => entity === row.entityType);
+  return kind && select ? (
+    <button
+      type="button"
+      className="text-link hover:underline"
+      onClick={() => select(kind)}
+    >
+      {row.label}
+    </button>
+  ) : (
+    <span>{row.label}</span>
+  );
+}
 const scoreHelper = createCubbyColumnHelper<ScoreRow>();
 
 const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
@@ -58,9 +78,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
       meta: attachCubbyColumnMeta<ScoreRow>({
         entityColumnRole: "identity",
       }),
-      cell: ({ row }) => (
-        <span className="font-medium">{row.original.label}</span>
-      ),
+      cell: ({ row }) => <CompareLink row={row.original} />,
     }),
   );
   add(
@@ -92,8 +110,8 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
             />
             <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
               {formatCount(item.satisfied)} ok · {formatCount(item.open)} open ·{" "}
-              {formatCount(item.excepted)} exc · {formatCount(item.unassessed)}{" "}
-              n/a
+              {formatCount(item.excepted)} exempt ·{" "}
+              {formatCount(item.unassessed)} n/a
             </span>
           </div>
         );
@@ -121,19 +139,19 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
     }),
   );
   add(
-    scoreHelper.accessor((row) => row.blockers.autoEnrichable, {
-      id: "autoEnrichable",
-      header: "Auto",
+    scoreHelper.accessor((row) => row.blockers.researchGaps, {
+      id: "researchGaps",
+      header: "Research",
       size: 80,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
-      cell: ({ row }) => <Count value={row.original.blockers.autoEnrichable} />,
+      cell: ({ row }) => <Count value={row.original.blockers.researchGaps} />,
     }),
   );
   add(
     scoreHelper.accessor((row) => row.blockers.needsYou, {
       id: "needsYou",
-      header: "Needs you",
+      header: "Questions",
       size: 95,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
@@ -173,6 +191,7 @@ const scorecardSearch = {
 
 function Scorecard({ rows }: { rows: readonly ScoreRow[] }) {
   const [openOnly, setOpenOnly] = useState(false);
+  const [selected, select] = useState<ScoredEntity>();
   const filtered = useMemo(
     () => (openOnly ? rows.filter((row) => row.open > 0) : rows),
     [rows, openOnly],
@@ -187,23 +206,34 @@ function Scorecard({ rows }: { rows: readonly ScoreRow[] }) {
 
   return (
     <Stack gap="sm">
-      <RTable
-        table={table}
-        embedded
-        ariaLabel="Entity scorecard"
-        withoutImages="Scorecard rows summarize entity types, not household records."
-        additionalToolbarContent={
-          <Button
-            type="button"
-            size="sm"
-            variant={openOnly ? "secondary" : "outline"}
-            aria-pressed={openOnly}
-            onClick={() => setOpenOnly((prev) => !prev)}
-          >
-            With open checks
-          </Button>
-        }
-      />
+      {selected && (
+        <QualityComparison
+          entity={selected}
+          key={selected}
+          onBack={() => select(undefined)}
+        />
+      )}
+      <CompareContext value={select}>
+        <div hidden={!!selected}>
+          <RTable
+            table={table}
+            embedded
+            ariaLabel="Entity scorecard"
+            withoutImages="Scorecard rows summarize entity types, not household records."
+            additionalToolbarContent={
+              <Button
+                type="button"
+                size="sm"
+                variant={openOnly ? "secondary" : "outline"}
+                aria-pressed={openOnly}
+                onClick={() => setOpenOnly((prev) => !prev)}
+              >
+                With open checks
+              </Button>
+            }
+          />
+        </div>
+      </CompareContext>
     </Stack>
   );
 }
@@ -289,11 +319,11 @@ function BurnDownStrip({
           label: "Needs you",
           value: formatCount(totals.needsYou),
           tone: totals.needsYou > 0 ? "warning" : undefined,
-          context: "Member-blocked checks",
+          context: "Open questions",
         },
         {
           id: "excepted",
-          label: "Excepted",
+          label: "Exempt",
           value: formatCount(last?.totalExcepted ?? totals.excepted),
           context: rangeLabel,
         },

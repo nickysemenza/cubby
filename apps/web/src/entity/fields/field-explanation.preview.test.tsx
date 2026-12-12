@@ -48,7 +48,10 @@ const explanation = mock(fieldExplanationOutput, {
     interpretation: undefined,
     resolutionEvidence: null,
     qualityBreakdown: {
-      score: null,
+      score: 80,
+      passed: 4,
+      missing: 1,
+      exempt: 0,
       status: "needs_data",
       weightedScore: null,
       scoreCap: null,

@@ -44,6 +44,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
+import { ProgressMeter } from "~/ui/primitives/progress-meter";
 import {
   Disclosure,
   DisclosureBody,
@@ -239,11 +240,13 @@ function QualityCheckRow({
   entityId,
   controls = true,
   controlCheck,
+  counts,
 }: {
   check: ExplainedCheck;
   entityId: string;
   controls?: boolean;
   controlCheck?: ExplainedCheck;
+  counts?: NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
 }) {
   return (
     <LedgerRow
@@ -281,6 +284,7 @@ function QualityCheckRow({
           <ExceptionControls
             entityId={entityId}
             check={controlCheck ?? check}
+            counts={counts}
           />
         ) : null}
       </LedgerCell>
@@ -327,14 +331,57 @@ function PropertyQualityChecks({
 }
 
 function QualityCalculation({
+  focusCheck,
   breakdown,
   entityId,
   currentControls,
 }: {
+  focusCheck?: string;
   breakdown: NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
   entityId: string;
   currentControls?: readonly ExplainedCheck[];
 }) {
+  const [filter, setFilter] = useState<"all" | ExplainedCheck["state"]>("all");
+  const { score, passed, missing, exempt, checks } = breakdown;
+  const counted = passed + missing;
+  const rank = (check: ExplainedCheck) =>
+    check.check === focusCheck
+      ? -1
+      : check.state === "gap"
+        ? check.kind === "defect"
+          ? 0
+          : 1
+        : check.state === "excepted"
+          ? 2
+          : 3;
+  const assessed = checks
+    .filter((check) => check.weight > 0)
+    .toSorted((a, b) => rank(a) - rank(b));
+  const diagnostics = checks.filter((check) => check.weight === 0);
+  const filters = [
+    ["all", "All", assessed.length],
+    ["gap", "Missing", missing],
+    ["satisfied", "Present", passed],
+    ["excepted", "Exempt", exempt],
+  ] as const;
+  const visible = assessed.filter(
+    (check) => filter === "all" || check.state === filter,
+  );
+  const row = (check: ExplainedCheck) => (
+    <QualityCheckRow
+      key={check.check}
+      check={check}
+      entityId={entityId}
+      controls={
+        currentControls === undefined ||
+        currentControls.some((current) => current.check === check.check)
+      }
+      controlCheck={currentControls?.find(
+        (current) => current.check === check.check,
+      )}
+      counts={breakdown}
+    />
+  );
   return (
     <section className="grid gap-2 border-t border-border pt-2">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -353,32 +400,70 @@ function QualityCalculation({
           {dataQualityStatusLabel(breakdown.status)}
         </Badge>
       </div>
-      <Disclosure summary="All checks">
-        <p className="pb-2 text-xs leading-5 tabular-nums">
-          {breakdown.summary}
-        </p>
-        {breakdown.checks.map((check) => (
-          <p key={check.check} className="text-xs">
-            {check.label} · {check.weightLabel}
-          </p>
+      <div
+        aria-live="polite"
+        className="flex items-baseline gap-2 tabular-nums"
+      >
+        <strong className="font-mono text-2xl font-normal">
+          {score === null
+            ? exempt
+              ? "All exempt"
+              : "Not assessed"
+            : `${score}/100`}
+        </strong>
+        {counted > 0 && (
+          <span>
+            {passed} of {counted} passed
+          </span>
+        )}
+      </div>
+      {counted > 0 && (
+        <ProgressMeter
+          variant="row"
+          label={null}
+          value={{
+            done: passed,
+            failed: 0,
+            active: 0,
+            queued: 0,
+            stalled: missing,
+            total: counted,
+            unit: "checks",
+          }}
+        />
+      )}
+      <p className="text-xs text-muted-foreground">
+        {exempt > 0 && `${exempt} exempt · excluded from both counts. `}
+        {missing > 0
+          ? `Resolve ${missing} more to reach 100.`
+          : breakdown.summary}
+      </p>
+      <fieldset className="flex flex-wrap gap-1" aria-label="Filter checks">
+        {filters.map(([state, label, count]) => (
+          <Button
+            key={state}
+            size="xs"
+            variant={filter === state ? "default" : "outline"}
+            aria-pressed={filter === state}
+            onClick={() => setFilter(state)}
+          >
+            {label} {count}
+          </Button>
         ))}
-      </Disclosure>
-      <Ledger>
-        {breakdown.checks.map((check) => (
-          <QualityCheckRow
-            key={check.check}
-            check={check}
-            entityId={entityId}
-            controls={
-              currentControls === undefined ||
-              currentControls.some((current) => current.check === check.check)
-            }
-            controlCheck={currentControls?.find(
-              (current) => current.check === check.check,
-            )}
-          />
-        ))}
-      </Ledger>
+      </fieldset>
+      {visible.length > 0 ? (
+        <Ledger>{visible.map(row)}</Ledger>
+      ) : (
+        <p className="text-xs text-muted-foreground">No checks in this view.</p>
+      )}
+      {diagnostics.length > 0 && (
+        <div className="grid gap-1">
+          <h3 className={sectionLabelClassName}>
+            Outside the score · {diagnostics.length} diagnostic checks
+          </h3>
+          <Ledger>{diagnostics.map(row)}</Ledger>
+        </div>
+      )}
     </section>
   );
 }
@@ -394,6 +479,8 @@ type WhyValueProps = {
   onSet?: () => void;
   pendingSuggestion?: ReactNode;
   qualityChecks?: readonly Pick<ExplainedCheck, "check">[];
+  trigger?: ReactNode;
+  focusCheck?: string;
 };
 
 export function WhyValue({
@@ -405,6 +492,8 @@ export function WhyValue({
   scope,
   onSet,
   resolution,
+  trigger,
+  focusCheck,
 }: WhyValueProps) {
   const [open, setOpen] = useState(false);
   const panelDrill = usePanelDrill();
@@ -466,7 +555,15 @@ export function WhyValue({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      {glyph ? (
+      {trigger ? (
+        <PopoverTrigger
+          render={
+            <Button size="xs" variant="ghost" aria-label={triggerLabel} />
+          }
+        >
+          {trigger}
+        </PopoverTrigger>
+      ) : glyph ? (
         <PopoverTrigger
           render={
             // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- Named by its children: the chip's visible word ("Stale", "AI") leads, so speech users can say what they see, then an sr-only tail.
@@ -500,7 +597,13 @@ export function WhyValue({
           <InfoIcon className={surface === "list" ? "size-3" : "size-3.5"} />
         </PopoverTrigger>
       )}
-      <PopoverContent className="max-h-[min(42rem,85dvh,var(--available-height))] w-[min(25rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-sheet border-hairline-strong p-0 shadow-overlay">
+      <PopoverContent
+        className={
+          field === "dataQuality"
+            ? "max-h-[min(42rem,85dvh,var(--available-height))] w-[min(38rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-sheet border-hairline-strong p-0 shadow-overlay"
+            : "max-h-[min(42rem,85dvh,var(--available-height))] w-[min(25rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-sheet border-hairline-strong p-0 shadow-overlay"
+        }
+      >
         {open && isUnassessedQuality ? (
           <UnassessedQualityExplanation entity={entity} id={id} />
         ) : open ? (
@@ -513,6 +616,7 @@ export function WhyValue({
             scope={scope}
             onSet={onSet}
             resolution={resolution}
+            focusCheck={focusCheck}
             onClose={() => setOpen(false)}
           />
         ) : null}
@@ -530,6 +634,7 @@ export function WhyValueContents({
   surface = "detail",
   onSet,
   qualityChecks,
+  focusCheck,
   pendingSuggestion,
   scope,
   resolution,
@@ -732,6 +837,7 @@ export function WhyValueContents({
             ) : null}
             {result.data.qualityBreakdown ? (
               <QualityCalculation
+                focusCheck={focusCheck}
                 breakdown={result.data.qualityBreakdown}
                 entityId={id}
                 currentControls={result.data.currentQualityControls}

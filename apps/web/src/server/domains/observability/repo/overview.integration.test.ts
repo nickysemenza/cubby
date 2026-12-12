@@ -1,3 +1,4 @@
+import { scoredEntities } from "@cubby/schemas/data-quality";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -5,6 +6,7 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { listGmailSyncTargets } from "~/server/domains/purchase-import/repo/gmail/targets";
 import { upsertRecipe } from "~/server/domains/recipe/repo/crud";
+import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createIngredients,
   ingredientRef,
@@ -12,10 +14,38 @@ import {
 } from "~/server/testing/repo.fixtures";
 
 import { readQualityOverview } from "./quality";
+import { readQualityComparison } from "./quality-comparison";
 import { readSourcesOverview } from "./sources";
 
 describe("observability overview", () => {
   const ctx = withTestDb();
+
+  it("compares each scored type and reconciles published counts against the scorecard", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    await publishQualityFixtures(ctx.db, "ledgerParty");
+    const overview = await readQualityOverview(ctx.db);
+    for (const entity of scoredEntities) {
+      const page = await readQualityComparison(ctx.db, {
+        entity,
+        openOnly: false,
+        offset: 0,
+      });
+      if (entity !== "ledgerParty") continue;
+      expect(page.rows.some((row) => row.shortcode === party.shortcode)).toBe(
+        true,
+      );
+      expect(page.hasMore).toBe(false);
+      const aggregate = overview.entityScorecard.find(
+        (row) => row.entityType === entity,
+      );
+      expect(aggregate?.satisfied).toBe(
+        page.rows.reduce((n, row) => n + row.passed, 0),
+      );
+      expect(aggregate?.open).toBe(
+        page.rows.reduce((n, row) => n + row.missing, 0),
+      );
+    }
+  });
 
   it("counts retained mail at source grain without scheduling Gmail and reports safe Shop counters", async () => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);

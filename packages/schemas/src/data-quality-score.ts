@@ -25,3 +25,24 @@ export const qualityStatusOf = (
     ? "complete_with_exceptions"
     : "complete";
 };
+
+/** Count each applicable assessment once. Diagnostics still determine status. */
+export function qualityCompleteness(terms: readonly QualityTerm[]) {
+  let passed = 0;
+  let missing = 0;
+  let exempt = 0;
+  for (const term of terms) {
+    if (!term.assessed) continue;
+    if (term.state === "satisfied") passed++;
+    if (term.state === "gap") missing++;
+    if (term.state === "excepted") exempt++;
+  }
+  const counted = passed + missing;
+  const score =
+    counted === 0
+      ? null
+      : missing === 0
+        ? 100
+        : Math.min(99, Math.round((100 * passed) / counted));
+  return { passed, missing, exempt, score };
+}

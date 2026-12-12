@@ -100,6 +100,9 @@ export const makeProduct = (
   dataQuality: {
     status: "complete",
     score: 100,
+    passed: 3,
+    missing: 0,
+    exempt: 0,
     facets: [
       { name: "identity", status: "complete", gaps: [] },
       { name: "provenance", status: "complete", gaps: [] },

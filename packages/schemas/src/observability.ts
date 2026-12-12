@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { scoredEntities } from "./generated/data-quality-checks.gen";
+import { entityQualityCheckState, qualityCounts } from "./data-quality-shape";
 import {
   ledgerPartyShortcode,
   runShortcode,
@@ -170,6 +172,22 @@ export const sourcesOverviewData = z.object({
     textVectorsMissing: count,
   }),
 });
+export const qualityComparisonInput = z.strictObject({
+  entity: z.enum(scoredEntities),
+  openOnly: z.boolean(),
+  offset: z.int().nonnegative(),
+});
+export const qualityComparison = z.object({
+  rows: z.array(
+    z.object({
+      shortcode: z.string(),
+      computedAt: z.iso.datetime().nullable(),
+      checks: z.record(z.string(), entityQualityCheckState),
+      ...qualityCounts,
+    }),
+  ),
+  hasMore: z.boolean(),
+});
 export const qualityOverviewData = z.object({
   entityScorecard: z.array(
     z.object({
@@ -182,7 +200,7 @@ export const qualityOverviewData = z.object({
       unassessed: count,
       completenessPct: z.number().nullable(),
       blockers: z.object({
-        autoEnrichable: count,
+        researchGaps: count,
         needsYou: count,
         waitingEvidence: count,
         terminalExempt: count,

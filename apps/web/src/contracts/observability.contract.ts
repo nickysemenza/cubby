@@ -7,6 +7,8 @@ import {
   overviewInput,
   sourcesOverview,
   qualityOverview,
+  qualityComparison,
+  qualityComparisonInput,
 } from "@cubby/schemas/observability";
 import { z } from "zod";
 
@@ -61,6 +63,15 @@ export const observabilityContract = defineContract(
         tags: [["machinery"], ["providerGate"]],
         profile: "live-status",
       },
+    }),
+    qualityComparison: query({
+      exposure: "view",
+      readPolicy: "strong",
+      input: qualityComparisonInput,
+      output: qualityComparison,
+      description:
+        "Compare one page of current record checks, excluding diagnostics from the score.",
+      cache: { tags: [["workQueue"]], profile: "live-status" },
     }),
     qualityOverview: query({
       readPolicy: "strong",

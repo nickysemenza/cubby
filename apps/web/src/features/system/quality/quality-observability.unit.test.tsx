@@ -34,7 +34,7 @@ const DATA: NonNullable<QualityOverview["data"]> = {
       unassessed: 15,
       completenessPct: 88.2,
       blockers: {
-        autoEnrichable: 12,
+        researchGaps: 12,
         needsYou: 7,
         waitingEvidence: 3,
         terminalExempt: 2,
@@ -50,7 +50,7 @@ const DATA: NonNullable<QualityOverview["data"]> = {
       unassessed: 0,
       completenessPct: 100,
       blockers: {
-        autoEnrichable: 0,
+        researchGaps: 0,
         needsYou: 0,
         waitingEvidence: 0,
         terminalExempt: 0,

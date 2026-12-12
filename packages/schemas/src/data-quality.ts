@@ -29,7 +29,11 @@ export {
   type DataCheckOf,
   type ScoredEntity,
 } from "./generated/data-quality-checks.gen";
-export { qualityStatusOf, type QualityTerm } from "./data-quality-score";
+export {
+  qualityCompleteness,
+  qualityStatusOf,
+  type QualityTerm,
+} from "./data-quality-score";
 export {
   dataExceptionReasonLabel,
   dataQuality,

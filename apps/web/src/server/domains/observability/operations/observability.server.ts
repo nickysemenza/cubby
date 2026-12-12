@@ -13,6 +13,7 @@ import { markActivitySeen } from "~/server/domains/observability/repo/activity-d
 import { readFinanceAnomalies } from "~/server/domains/observability/repo/finance-anomalies";
 import { readHouseholdPulse } from "~/server/domains/observability/repo/household-pulse";
 import { readQualityOverview } from "~/server/domains/observability/repo/quality";
+import { readQualityComparison } from "~/server/domains/observability/repo/quality-comparison";
 import { readRecordTrace } from "~/server/domains/observability/repo/record-trace";
 import {
   readSourcesOverview,
@@ -104,6 +105,7 @@ export const observabilityHandlers = implementOperationDomain(
           }),
         input?.forceRefresh,
       ),
+    qualityComparison: (ctx, input) => readQualityComparison(ctx.db, input),
     qualityOverview: (ctx, input) =>
       readWithNightSnapshot(
         "quality",

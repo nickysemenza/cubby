@@ -14,13 +14,17 @@ import {
   dataChecksByEntity,
   type QualityTerm,
   qualityStatusOf,
+  qualityCompleteness,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
-import { isResearchOutcome } from "~/server/generic/data-quality/repo/exception-reasons";
+import {
+  isResearchOutcome,
+  isWaitingQualityReason,
+} from "~/server/generic/data-quality/repo/exception-reasons";
 
 const qualityPresentationRow = z.object({
   shortcode: z.string(),
@@ -71,10 +75,20 @@ export const evaluateRow = (
   const checks = dataChecksByEntity[entity].options;
   const targetId = parseShortcodeFor(entity, row.shortcode);
   const expectedChecks: DataCheck[] = [];
+  // A research hold suppresses reclaims without supplying missing evidence.
+  const waiting = new Set(
+    row.exceptions
+      .filter((e) => isWaitingQualityReason(e.reason))
+      .map((e) => e.check),
+  );
   const gaps: Array<Omit<DataQualityGap, "check"> & { check: DataCheck }> = [];
   checks.forEach((check) => {
     if (isExpected(row, check)) expectedChecks.push(check);
-    if (row.checks[check] !== "gap") return;
+    if (
+      row.checks[check] !== "gap" &&
+      !(row.checks[check] === "waived" && waiting.has(check))
+    )
+      return;
     gaps.push({
       check,
       facet: dataCheckFacet[check],
@@ -116,7 +130,7 @@ export const evaluateRow = (
   }));
   return {
     status: qualityStatusOf(terms),
-    score: null,
+    ...qualityCompleteness(terms),
     facets,
     gaps,
     exceptions,

@@ -34,7 +34,7 @@ import {
   heldHistoryChecks,
   storedCheckStateSql,
   storedGapCountSql,
-  visibleQualityChecksSql,
+  checklistStatesSql,
 } from "./stored-sql";
 
 /**
@@ -293,7 +293,7 @@ export const statusSql = (
   entity: ScoredEntity,
   t: ScoredTable = storedEntryFor(entity).table,
 ): SQL => {
-  const visibleChecks = visibleQualityChecksSql(entity, t, sql`dq.checks`);
+  const visibleChecks = checklistStatesSql(entity, t);
   const statusExpr = statusFromStates(
     checksOf(entity).map((check) => ({
       assessed: dataCheckAssessed[check],

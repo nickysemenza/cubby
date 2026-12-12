@@ -29,9 +29,18 @@ import { stateListRenderer } from "./list-renderers/generic-state";
  * in its condition tone. Its id is also the sort field, so the
  * column header sorts by what is missing (asc = most missing first — the worklist).
  */
-// Only the cell's status and gaps: the Work queue's rows carry no more.
+
 const qualityRow = z.object({
-  dataQuality: dataQuality.pick({ status: true, gaps: true }).nullish(),
+  dataQuality: dataQuality
+    .pick({
+      status: true,
+      score: true,
+      passed: true,
+      missing: true,
+      exempt: true,
+      gaps: true,
+    })
+    .nullish(),
 });
 const createDataQualityColumn = <TRow extends object>(
   helper: CubbyColumnHelper<TRow>,
@@ -67,17 +76,13 @@ const createDataQualityColumn = <TRow extends object>(
           (missingOf(right.original) ?? 0) - (missingOf(left.original) ?? 0),
         meta: attachCubbyColumnMeta<TRow>({
           menuLabel: "Quality",
-          className: "w-11",
+          className: "w-20",
         }),
         cell: (info) => {
           const quality = qualityOf(info.row.original);
           return (
             <DataQualityValue
-              quality={
-                quality
-                  ? { status: quality.status, missing: quality.gaps.length }
-                  : undefined
-              }
+              quality={quality ?? undefined}
               scored={scored && quality !== null}
             />
           );

@@ -31,6 +31,7 @@ import {
   needsYouTriageQueryOptions,
   useNeedsYouDecision,
 } from "~/entity/machinery/needs-you-triage";
+import { StuckWork } from "~/features/system/stuck-work";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
@@ -38,6 +39,7 @@ import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
+import { Picker } from "~/ui/forms/picker";
 import { RunningPulse } from "~/ui/machinery/running-pulse";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -46,6 +48,8 @@ import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
+
+import { RetailerSessions } from "./retailer-sessions";
 
 const STATUS_INPUT = {};
 const statusQueryOptions = () => ({
@@ -603,12 +607,15 @@ function DecisionSheet({
   );
 }
 
-/**
- * Work: one quiet line for background work, then Needs you as a split inbox.
- * Stuck work is the operator's; it shows as a count with its detail one click
- * away in Pipelines.
- */
+const workTabs = [
+  { value: "decide", label: "Decide" },
+  { value: "laptop", label: "Laptop" },
+  { value: "engineering", label: "Engineering" },
+] as const;
+
 export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
+  const [tab, setTab] = useState<(typeof workTabs)[number]["value"]>("decide");
+  const now = useDisplayNow();
   return (
     <div className="flex min-w-0 flex-col gap-3 pb-8">
       {fromRetiredJobs ? (
@@ -617,7 +624,32 @@ export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
         </p>
       ) : null}
       <BackgroundStatus />
-      <NeedsYouInbox />
+      <Picker
+        mode="segmented"
+        label="Work queue"
+        compact
+        options={workTabs}
+        value={tab}
+        onValueChange={(value) => {
+          const next = workTabs.find((option) => option.value === value);
+          if (next) setTab(next.value);
+        }}
+      />
+      {tab === "decide" && <NeedsYouInbox />}
+      {tab === "laptop" && (
+        <>
+          <RetailerSessions lane="laptop" />
+          <Disclosure summary="Purchases without a verified account">
+            <RetailerSessions lane="unassigned" />
+          </Disclosure>
+        </>
+      )}
+      {tab === "engineering" && (
+        <>
+          <RetailerSessions lane="engineering" />
+          {now !== undefined && <StuckWork now={now} />}
+        </>
+      )}
     </div>
   );
 }

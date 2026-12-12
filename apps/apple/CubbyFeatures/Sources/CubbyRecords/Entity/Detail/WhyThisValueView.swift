@@ -161,6 +161,14 @@ struct WhyThisValueView: View {
     let onClose: () -> Void
 
     @Environment(AppModel.self) private var appModel
+    private enum CheckFilter: String, CaseIterable {
+        case all = "All"
+        case missing = "Missing"
+        case passed = "Passed"
+        case exempt = "Exempt"
+    }
+
+    @State private var checkFilter = CheckFilter.all
     @State private var resolved: FieldExplanationOutput?
     @State private var resolvedRaw: JSONValue?
     @State private var authorityPending = false
@@ -726,8 +734,34 @@ struct WhyThisValueView: View {
     private func qualityBreakdown(_ breakdown: QualityBreakdown) -> some View {
         Divider()
         sectionLabel("Quality checks")
+        if let score = breakdown.score {
+            Text(
+                "\(score)/100 · \(breakdown.passed) of \(breakdown.passed + breakdown.missing) · \(breakdown.exempt) exempt"
+            )
+            .font(.headline.monospacedDigit())
+        } else if breakdown.exempt > 0 {
+            Text("All exempt · \(breakdown.exempt)").font(.headline)
+        } else {
+            Text("Not assessed").font(.headline)
+        }
         Text(breakdown.summary).font(.callout.monospacedDigit())
-        ForEach(breakdown.checks, id: \.check) { check in
+        Picker("Filter checks", selection: $checkFilter) {
+            ForEach(CheckFilter.allCases, id: \.self) { filter in
+                Text(filter.rawValue).tag(filter)
+            }
+        }
+        .pickerStyle(.segmented)
+        let visible = breakdown.checks.filter { check in
+            if check.weight == 0 { return true }
+            switch checkFilter {
+            case .all: return true
+            case .missing: return check.state == .gap
+            case .passed: return check.state == .satisfied
+            case .exempt: return check.state == .excepted
+            }
+        }
+        if visible.isEmpty { Text("No checks in this view.").foregroundStyle(.secondary) }
+        ForEach(visible, id: \.check) { check in
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(check.label).font(.callout.weight(.semibold))
                 Text("\(check.stateLabel) · \(check.weightLabel)")

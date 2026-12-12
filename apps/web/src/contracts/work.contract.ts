@@ -15,7 +15,7 @@ export const workContract = defineContract(
     retailerShortlist: query({
       exposure: "capability",
       description:
-        "Ranked shortlist of retailers with unitemized Purchases missing order paperwork, including Vendor account hints and open Purchase candidates to capture via imports.ingest_retailer_capture.",
+        "Ranked unitemized purchases grouped by verified vendor account. Use lane laptop for actionable visits and exports, engineering for failed extraction, unassigned for unresolved ownership. Never infer ownership from a vendor alone. Review blockers and preview before capture.",
       input: retailerShortlistInput,
       output: retailerShortlistOut,
       cache: {
