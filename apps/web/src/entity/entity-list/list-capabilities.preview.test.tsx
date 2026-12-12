@@ -221,6 +221,31 @@ async function mount(path: string, empty = false, contactSheet = false) {
   };
 }
 
+it("keeps the product columns and footer in place through the first scroll", async () => {
+  await page.viewport(1280, 800);
+  await document.fonts.ready;
+  await mount("/products");
+  const table = await screen.findByRole("table");
+  const pane = table.closest('[data-slot="table-pane"]');
+  if (!pane) throw new Error("Missing desktop table pane");
+  const geometry = () => ({
+    bottom: pane.getBoundingClientRect().bottom,
+    columns: [...table.querySelectorAll("th")].map(
+      (cell) => cell.getBoundingClientRect().x,
+    ),
+  });
+  expect(geometry().bottom).toBeCloseTo(window.innerHeight - 8, 0);
+  // The loading skeleton has no values to fit. Compare the first real row.
+  await within(table).findByRole("link", { name: productName });
+  const first = geometry();
+  expect(first.bottom).toBeCloseTo(window.innerHeight - 8, 0);
+  window.dispatchEvent(new Event("scroll"));
+  await new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
+  expect(geometry()).toEqual(first);
+});
+
 // Server filtering remains in the HTTP/PostgreSQL owners. These states exercise
 // the actual list renderer and outbound request, without a second filter engine.
 it.each([1440, 402])(

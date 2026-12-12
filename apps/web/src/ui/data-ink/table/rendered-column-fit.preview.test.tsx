@@ -343,9 +343,8 @@ describe("rendered column fit", () => {
     await page.viewport(1440, 900);
     await document.fonts.ready;
     const view = render(<FitFixture />);
-    await waitFor(() =>
-      expect(width(view.getByTestId("location"))).toBeLessThan(100),
-    );
+    // The first commit must already fit the columns before the next paint.
+    expect(width(view.getByTestId("location"))).toBeLessThan(100);
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
     );
@@ -367,6 +366,9 @@ describe("rendered column fit", () => {
     await page.viewport(1440, 900);
     await document.fonts.ready;
     const ready = Promise.withResolvers<FontFaceSet>();
+    const fontStatus = vi
+      .spyOn(document.fonts, "status", "get")
+      .mockReturnValue("loading");
     const fontReady = vi
       .spyOn(document.fonts, "ready", "get")
       .mockReturnValue(ready.promise);
@@ -384,6 +386,7 @@ describe("rendered column fit", () => {
       }
     } finally {
       fontReady.mockRestore();
+      fontStatus.mockRestore();
     }
   });
 

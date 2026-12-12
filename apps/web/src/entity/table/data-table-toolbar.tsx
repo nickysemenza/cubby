@@ -15,7 +15,7 @@ import { type ReactNode, useContext } from "react";
 import { createPortal } from "react-dom";
 
 import { viewsForEntity } from "~/entity/model/view-manifest";
-import { usePageWorkbenchTarget } from "~/entity/page/page";
+import { usePageIdentity, usePageWorkbenchTarget } from "~/entity/page/page";
 import { defaultSortFor } from "~/entity/sortable-fields";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
@@ -350,6 +350,8 @@ function GroupMenu<TData extends RowData>({ table }: { table: Table<TData> }) {
  * complexity ceiling; behaviour is unchanged.
  */
 function QueryTierFieldset<TData extends RowData>({
+  actionsTarget,
+  tabsTarget,
   table,
   entity,
   isTransitioning,
@@ -366,6 +368,8 @@ function QueryTierFieldset<TData extends RowData>({
   entity?: Entity;
   isTransitioning: boolean;
   isPage: boolean;
+  actionsTarget: HTMLDivElement | null;
+  tabsTarget: HTMLDivElement | null;
   problemStatus: ReactNode;
   additionalContent?: ReactNode;
   filterOptionHints?: DataTableToolbarProps<TData>["filterOptionHints"];
@@ -374,8 +378,6 @@ function QueryTierFieldset<TData extends RowData>({
   bulkActionBar?: ReactNode;
   actions?: ReactNode;
 }) {
-  const actionsTarget = usePageWorkbenchTarget("actions");
-  const tabsTarget = usePageWorkbenchTarget("tabs", isPage);
   const listQuery = useListQuery(entity);
   const queryClient = useQueryClient();
   const ownSections = useContext(ListDisplaySectionsContext);
@@ -475,8 +477,13 @@ export function DataTableToolbar<TData extends RowData>({
   actionsMenuExtra,
 }: DataTableToolbarProps<TData>) {
   const workbenchTarget = usePageWorkbenchTarget();
+  const pageIdentity = usePageIdentity();
   const hydrated = useHydrated();
   const isPage = variant === "page";
+  // Discover all three slots together so the saved views and actions are
+  // already in the header when the table measures its remaining height.
+  const actionsTarget = usePageWorkbenchTarget("actions", isPage);
+  const tabsTarget = usePageWorkbenchTarget("tabs", isPage);
   const shouldPortal = portalWorkbenchUtilities && workbenchTarget !== null;
 
   const problemStatus = entity && (
@@ -494,6 +501,8 @@ export function DataTableToolbar<TData extends RowData>({
 
   const fieldset = (
     <QueryTierFieldset
+      actionsTarget={actionsTarget}
+      tabsTarget={tabsTarget}
       table={table}
       entity={entity}
       isTransitioning={isTransitioning}
@@ -511,6 +520,9 @@ export function DataTableToolbar<TData extends RowData>({
   // Before hydration the band's slots cannot be found. Rendering the toolbar in
   // place then moving it pushed the table down by a row and back on every load.
   if (portalWorkbenchUtilities && !hydrated) return null;
+  // Client navigation is already hydrated, but the header ref is still
+  // pending on the first commit. A workbench always supplies its own slot.
+  if (portalWorkbenchUtilities && pageIdentity && !workbenchTarget) return null;
 
   if (shouldPortal) {
     return createPortal(

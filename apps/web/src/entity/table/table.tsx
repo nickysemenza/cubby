@@ -1155,7 +1155,9 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     filterOptionHints,
     footerContent,
   } = props;
+  const workbenchTarget = usePageWorkbenchTarget();
   const controller = useDataTableController({
+    workbenchTarget,
     table,
     embedded,
     infiniteScroll,
@@ -1164,7 +1166,6 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     verticalAlign,
   });
   const pageIdentity = usePageIdentity();
-  const workbenchTarget = usePageWorkbenchTarget();
   const { rows, columnsKey, tableContainerRef, dConfig, isTransitioning } =
     controller;
   const bodyRef = useRef<VirtualTableBodyHandle>(null);

@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { InfiniteScrollControls } from "~/entity/hooks/use-infinite-table-list";
 import { useDebug } from "~/lib/hooks/use-debug";
@@ -87,6 +87,7 @@ function useScrollEdges(
 export function useDataTableController<TItem extends RowData>({
   table,
   embedded = false,
+  workbenchTarget,
   infiniteScroll,
   groupConfig,
   detailRowIds,
@@ -94,6 +95,7 @@ export function useDataTableController<TItem extends RowData>({
 }: {
   /** A table inside a record page: single-line rows, grouped column kept. */
   embedded?: boolean;
+  workbenchTarget: Element | null;
   table: ITable<TItem>;
   infiniteScroll?: InfiniteScrollControls;
   groupConfig?: GroupConfig;
@@ -164,49 +166,34 @@ export function useDataTableController<TItem extends RowData>({
     );
 
   const tableContainerRef = useRef<HTMLDivElement>(null);
-  // The pane is bounded to whatever is left of the viewport beneath it, so the
-  // rows scroll inside the table instead of the page. Measured from the
-  // wrapper's own top rather than a hardcoded chrome height, because the page
-  // header above it differs per route. No scroll listener is needed: once the
-  // pane fits the viewport the page itself stops scrolling, so this offset only
-  // moves on resize.
   const paneWrapperRef = useRef<HTMLDivElement>(null);
   const [paneMaxHeight, setPaneMaxHeight] = useState<number | null>(null);
+  const [tableContainerWidth, setTableContainerWidth] = useState(0);
 
-  useEffect(() => {
-    const el = paneWrapperRef.current;
-    if (!el) return;
+  // Read both axes before paint. The scrollport owns the available column
+  // width, while the outer pane includes the toolbar and footer.
+  useLayoutEffect(() => {
+    const wrapper = paneWrapperRef.current;
+    const pane = tableContainerRef.current;
+    if (!wrapper || !pane) return;
     const measure = () => {
-      const top = el.getBoundingClientRect().top + window.scrollY;
-      // A floor keeps the table usable on a short viewport (or a tall page
-      // header) instead of collapsing to a couple of rows.
+      const top = wrapper.getBoundingClientRect().top + window.scrollY;
       setPaneMaxHeight(Math.max(320, Math.round(window.innerHeight - top - 8)));
+      setTableContainerWidth(Math.round(pane.clientWidth));
     };
     measure();
     window.addEventListener("resize", measure);
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrapper);
+    observer.observe(pane);
+    // Portaled tools can move the pane without resizing the pane itself.
+    const band = workbenchTarget?.closest("[data-workbench-band]");
+    if (band) observer.observe(band);
     return () => {
       window.removeEventListener("resize", measure);
-      ro.disconnect();
+      observer.disconnect();
     };
-  }, []);
-
-  // The table owns its horizontal scroll pane, so it is the only honest
-  // source for surplus space. Keep the measurement transient: resizing a
-  // window must not rewrite a person's saved column widths.
-  const [tableContainerWidth, setTableContainerWidth] = useState(0);
-  useEffect(() => {
-    const ResizeObserverClass = globalThis.ResizeObserver;
-    if (!ResizeObserverClass) return;
-    const pane = tableContainerRef.current;
-    if (!pane) return;
-    const measure = () => setTableContainerWidth(Math.round(pane.clientWidth));
-    measure();
-    const observer = new ResizeObserverClass(measure);
-    observer.observe(pane);
-    return () => observer.disconnect();
-  }, [tableContainerRef]);
+  }, [workbenchTarget]);
 
   const renderedWidths = useRenderedColumnWidths(
     table,
