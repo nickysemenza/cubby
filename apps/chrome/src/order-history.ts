@@ -21,7 +21,9 @@ export function isOrderHistory(url: string | undefined) {
     page.origin === "https://www.amazon.com" &&
     !page.username &&
     !page.password &&
-    /^\/gp\/css\/order-history\/?$/u.test(page.pathname)
+    /^\/(?:gp\/css\/order-history|your-orders\/orders)(?:\/ref=[^/]*)?\/?$/u.test(
+      page.pathname,
+    )
   );
 }
 
@@ -33,7 +35,9 @@ export function orderHistory(
   if (
     location.href !== expectedUrl ||
     location.origin !== "https://www.amazon.com" ||
-    !/^\/gp\/css\/order-history\/?$/u.test(location.pathname) ||
+    !/^\/(?:gp\/css\/order-history|your-orders\/orders)(?:\/ref=[^/]*)?\/?$/u.test(
+      location.pathname,
+    ) ||
     document.querySelector(
       '#ap_signin_form, input[name="captchaGuess"], #captchacharacters',
     )

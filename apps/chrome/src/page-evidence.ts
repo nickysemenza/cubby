@@ -53,7 +53,7 @@ export function evidencePage(raw: string) {
     url.password
   )
     return null;
-  const path = url.pathname.replace(/\/$/u, "");
+  const path = url.pathname.replace(/\/$/u, "").replace(/\/ref=[^/]*$/u, "");
   const asin =
     /^\/(?:[^/]+\/)?(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/ref=[^/]*)?$/u.exec(
       path,
@@ -86,12 +86,14 @@ export function evidencePage(raw: string) {
 export function knownOrders(
   page: NonNullable<ReturnType<typeof evidencePage>>,
   { captures, summaries, approvals }: ExtensionState,
+  requested?: string[],
 ) {
   const orders = new Set<string>();
   const eligible = captures.filter(
     (c) => c.outcome !== "failed" && c.outcome !== "refused",
   );
   for (const c of [...eligible, ...summaries]) {
+    if (requested && !requested.includes(c.orderId)) continue;
     if (!approvals.amazon?.wholeFoods && c.kind === "Whole Foods") continue;
     if (page.kind === "product" && !c.products?.includes(page.asin)) continue;
     if (page.orderId && page.orderId !== c.orderId) continue;
@@ -269,7 +271,9 @@ export function collectPageEvidence(
   const packageLayout =
     page.kind === "shipment" &&
     page.orderId &&
-    location.pathname === "/progress-tracker/package" &&
+    /^\/progress-tracker\/package(?:\/ref=[^/]*)?\/?$/u.test(
+      location.pathname,
+    ) &&
     [
       ...document.querySelectorAll<HTMLAnchorElement>(
         'a[href*="order-details"]',

@@ -101,10 +101,10 @@ export function planEvidence(
         add("https://www.amazon.com/dp/" + asin);
     if (!statuses[id])
       statuses[id] =
-        gap.products.length ||
-        gap.gift_card ||
-        gap.return ||
-        (gap.shipment && (order.hasPackage || order.kind === "Amazon"))
+        (access?.evidence?.product && gap.products.length) ||
+        (access?.evidence?.gift_card && gap.gift_card) ||
+        (access?.evidence?.return && gap.return) ||
+        (access?.evidence?.shipment && gap.shipment && order.hasPackage)
           ? "Partial"
           : "Complete";
   }

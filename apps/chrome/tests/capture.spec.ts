@@ -1596,3 +1596,89 @@ test("payment review survives the automatic recheck and cooldown", async () => {
     await h.cleanup();
   }
 });
+
+test("a same-order rewrite finishes the managed receipt and advances the list", async () => {
+  const h = await launch("consented");
+  try {
+    const options = await connect(h);
+    await options.locator("#retailers button").click();
+    const next = orderId(2);
+    const list = "https://www.amazon.com/your-orders/orders/ref=test";
+    await h.context.route(list, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: historyCard(FIRST_ORDER) + historyCard(next),
+      }),
+    );
+    const html = await readFile(
+      join(fixtures, "amazon-order-details.html"),
+      "utf8",
+    );
+    await h.context.route(detailUrl(FIRST_ORDER), (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: html.replace(
+          "<head>",
+          '<head><script>history.replaceState(null,"","/your-orders/order-details?orderID=' +
+            FIRST_ORDER +
+            '&ref=test")</script>',
+        ),
+      }),
+    );
+    h.mock.respondToHistory = () => ({
+      missing: [FIRST_ORDER, next],
+      held: [],
+    });
+    await visit(h, list);
+    await expect
+      .poll(() => h.mock.requests.map((r) => r.orderId), { timeout: 15000 })
+      .toEqual([FIRST_ORDER, next]);
+    await expect
+      .poll(() =>
+        h.context.pages().some((p) => p.url().includes("/order-details")),
+      )
+      .toBe(false);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("disabled checks and absent packages do not keep a saved order pending", () => {
+  const order = {
+    orderId: FIRST_ORDER,
+    kind: "Amazon" as const,
+    url: detailUrl(FIRST_ORDER),
+    orderedAt: null,
+    total: null,
+    products: ["B000000001"],
+    links: [] as string[],
+    hasPackage: false,
+  };
+  const gap = {
+    orderId: FIRST_ORDER,
+    products: order.products,
+    shipment: true,
+    return: true,
+    gift_card: true,
+    review: false,
+  };
+  const state = {
+    connection: null,
+    captures: [],
+    summaries: [],
+    approvals: { amazon: { approvedAt: "", evidence: { shipment: true } } },
+  };
+  expect(planEvidence([order], [gap], state).statuses[FIRST_ORDER]).toBe(
+    "Complete",
+  );
+  const tracking =
+    "https://www.amazon.com/progress-tracker/package/ref=test?orderId=" +
+    FIRST_ORDER;
+  expect(
+    planEvidence(
+      [{ ...order, hasPackage: true, links: [tracking] }],
+      [gap],
+      state,
+    ).jobs,
+  ).toEqual([{ kind: "shipment", url: tracking, ids: [FIRST_ORDER] }]);
+});

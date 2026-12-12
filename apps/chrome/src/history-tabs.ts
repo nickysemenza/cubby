@@ -1,3 +1,26 @@
+import { evidencePage } from "./page-evidence.ts";
+import { orderNumber } from "./retailers.ts";
+
+// Accept only same-resource rewrites before the first completed navigation.
+// Tracking and returns can identify different packages on the same order.
+function sameDestination(requested: string, actual: string) {
+  if (actual === requested) return true;
+  const order = orderNumber(requested);
+  if (order) {
+    const kind = (raw: string) =>
+      new URL(raw).pathname.replace(
+        /^\/gp\/your-account\/order-details\/?$/u,
+        "/your-orders/order-details",
+      );
+    return orderNumber(actual) === order && kind(actual) === kind(requested);
+  }
+  const from = evidencePage(requested),
+    to = evidencePage(actual);
+  if (from?.kind === "product")
+    return to?.kind === "product" && from.asin === to.asin;
+  return from?.kind === "gift_card" && to?.kind === "gift_card";
+}
+
 const DETAIL_LOAD_TIMEOUT = 15_000;
 
 // IDs live only for this worker instance. After a worker restart no existing
@@ -25,7 +48,11 @@ export async function withHistoryDetail(
   windowId: number | undefined,
   url: string,
   signal: AbortSignal,
-  capture: (tabId: number, signal: AbortSignal) => Promise<boolean>,
+  capture: (
+    tabId: number,
+    signal: AbortSignal,
+    landed: string,
+  ) => Promise<boolean>,
 ) {
   if (signal.aborted) return false;
   // Own the ID before navigating so the generic detail handler cannot race us.
@@ -41,6 +68,7 @@ export async function withHistoryDetail(
   const departure = new AbortController();
   const lifetime = AbortSignal.any([signal, departure.signal]);
   let completed = false;
+  let landed = url;
   let started = false;
   let blankLoaded: (loaded: boolean) => void = () => {};
   let detailLoaded: (loaded: boolean) => void = () => {};
@@ -62,20 +90,24 @@ export async function withHistoryDetail(
   };
   const onUpdated: chrome.tabs.TabUpdated = (tabId, change, tab) => {
     if (tabId !== id) return;
+    const expected = (value: string) =>
+      !started
+        ? value === "about:blank"
+        : completed
+          ? value === landed
+          : sameDestination(url, value);
     if (
       tab.active ||
-      (change.url !== undefined &&
-        change.url !== (started ? url : "about:blank")) ||
-      (started && completed && change.status === "loading") ||
-      (tab.pendingUrl !== undefined &&
-        tab.pendingUrl !== (started ? url : "about:blank"))
+      (change.url !== undefined && !expected(change.url)) ||
+      (tab.pendingUrl !== undefined && (!expected(tab.pendingUrl) || completed))
     ) {
       departure.abort();
       return;
     }
     if (change.status !== "complete") return;
     if (!started) blankLoaded(true);
-    else if (tab.url === url) {
+    else if (tab.url && expected(tab.url)) {
+      landed = tab.url;
       completed = true;
       detailLoaded(true);
     } else departure.abort();
@@ -101,7 +133,7 @@ export async function withHistoryDetail(
     started = true;
     await chrome.tabs.update(id, { url });
     if (!(await ready) || lifetime.aborted) return false;
-    return await capture(id, lifetime);
+    return await capture(id, lifetime, landed);
   } finally {
     clearTimeout(timer);
     try {
@@ -112,8 +144,7 @@ export async function withHistoryDetail(
         !departure.signal.aborted &&
         !tab.active &&
         !tab.pendingUrl &&
-        tab.url === url &&
-        tab.status === "complete"
+        tab.url === landed
       )
         await chrome.tabs.remove(id);
       if (!tab || tab.status === "complete" || !started)
