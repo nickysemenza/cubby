@@ -87,7 +87,7 @@ function harness(initial: GrantLookup["kind"] = "active") {
     ),
     orderAccountConflict: vi.fn(async () => false),
     recordPageEvidence: vi.fn(async () => ({ saved: 1, replayed: 0, held: 0 })),
-    recordHistory: vi.fn(async () => ({ missing: [], held: [] })),
+    recordHistory: vi.fn(async () => ({ missing: [], held: [], gaps: [] })),
     previewAndIngest: vi.fn(async (_binding, _actor, captured) => {
       const replayed = state.captured.has(captured.orderId);
       state.captured.add(captured.orderId);

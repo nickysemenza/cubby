@@ -1,4 +1,5 @@
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import type { ImportExtractionOutcome } from "@cubby/schemas/purchase-import";
 import {
   retailerIntakeExternalKey,
   type PageEvidence,
@@ -36,14 +37,14 @@ type PageEvidenceHold =
   | "gift_card_ambiguous";
 
 const key = (orderId: string) => retailerIntakeExternalKey("amazon", orderId);
-const cents = (dollars: number) => Math.round(dollars * 100);
+export const cents = (dollars: number) => Math.round(dollars * 100);
 const identity = (item: PageEvidence) =>
   item.kind === "product"
     ? item.asin
     : item.kind === "shipment"
       ? item.tracking
       : item.reference;
-const slot = (item: PageEvidence) =>
+export const slot = (item: PageEvidence) =>
   [key(item.orderId), item.kind, identity(item)].join("|");
 // SAFETY: dropping undefined optional keys keeps the same evidence variant.
 const compact = <T extends PageEvidence>(item: T) =>
@@ -52,7 +53,7 @@ const compact = <T extends PageEvidence>(item: T) =>
   ) as T;
 
 /** What Cubby already holds about one order of this member and account. */
-type OrderFacts = {
+export type OrderFacts = {
   asins: Set<string>;
   orderedAt: string | null;
   /** The latest ready receipt's printed total, or null without one. */
@@ -75,7 +76,7 @@ const merged = (saved: PageEvidence, next: PageEvidence): Verdict =>
  * repeats or is covered by the saved one replays; one that adds a missing
  * optional fact or moves a status forward saves; one that disagrees holds.
  */
-function judge(
+export function judge(
   item: PageEvidence,
   saved: PageEvidence | undefined,
   facts: OrderFacts,
@@ -151,10 +152,53 @@ function judge(
   }
 }
 
-const lineAsin = (productUrl: string | null | undefined) =>
+export const lineAsin = (productUrl: string | null | undefined) =>
   /^https:\/\/www\.amazon\.com\/dp\/([A-Z0-9]{10})$/u.exec(
     productUrl ?? "",
   )?.[1];
+
+/** The checkable facts of one order: its list card and latest ready receipt. */
+export function orderFacts(
+  card: { products: readonly string[]; orderedAt: string | null } | undefined,
+  latest: ImportExtractionOutcome | undefined,
+  refunds: OrderFacts["refunds"],
+): OrderFacts {
+  const receipt = latest?.status === "ready" ? latest.candidate : null;
+  return {
+    asins: new Set([
+      ...(card?.products ?? []),
+      ...(receipt?.lines ?? []).flatMap(
+        (line) => lineAsin(line.productUrl) ?? [],
+      ),
+    ]),
+    orderedAt: receipt?.orderedAt?.slice(0, 10) ?? card?.orderedAt ?? null,
+    totalCents:
+      receipt?.printedGrandTotal == null
+        ? null
+        : cents(receipt.printedGrandTotal),
+    giftCardCents: receipt
+      ? receipt.payments.reduce(
+          (sum, payment) =>
+            sum +
+            (payment.tender === "stored_value" ? cents(payment.amount) : 0),
+          0,
+        )
+      : null,
+    refunds,
+  };
+}
+
+/** A gift card spend on the same order under another reference. */
+export const rivalDebit = (item: PageEvidence, others: PageEvidence[]) =>
+  item.kind === "gift_card" &&
+  item.amount < 0 &&
+  others.some(
+    (other) =>
+      other.kind === "gift_card" &&
+      other.orderId === item.orderId &&
+      other.reference !== item.reference &&
+      other.amount < 0,
+  );
 
 /**
  * Store what retailer pages printed about orders this member already has
@@ -285,32 +329,11 @@ export async function recordPageEvidence(
       prior.some((row) => row.externalKey === externalKey && foreign(row))
     )
       return null;
-    const latest = captured.find((row) => row.orderKey === destKey)?.extraction;
-    const receipt = latest?.status === "ready" ? latest.candidate : null;
-    return {
-      asins: new Set([
-        ...(card?.summary.products ?? []),
-        ...(receipt?.lines ?? []).flatMap(
-          (line) => lineAsin(line.productUrl) ?? [],
-        ),
-      ]),
-      orderedAt:
-        receipt?.orderedAt?.slice(0, 10) ?? card?.summary.orderedAt ?? null,
-      totalCents:
-        receipt?.printedGrandTotal == null
-          ? null
-          : cents(receipt.printedGrandTotal),
-      giftCardCents: receipt
-        ? receipt.payments.reduce(
-            (sum, payment) =>
-              sum +
-              (payment.tender === "stored_value" ? cents(payment.amount) : 0),
-            0,
-          )
-        : null,
-      refunds:
-        tenders.find((row) => row.externalKey === externalKey)?.refunds ?? [],
-    };
+    return orderFacts(
+      card?.summary,
+      captured.find((row) => row.orderKey === destKey)?.extraction,
+      tenders.find((row) => row.externalKey === externalKey)?.refunds ?? [],
+    );
   };
   const orders = new Map(ids.map((id) => [id, factsFor(id)]));
 
@@ -340,24 +363,18 @@ export async function recordPageEvidence(
     }
     const externalKey = key(item.orderId);
     const current = accepted.get(slot(item));
-    const rivalDebit =
-      item.kind === "gift_card" &&
-      item.amount < 0 &&
-      // Another spend already accepted, or one in this read that claims the
-      // same tender under a different reference.
-      [
-        ...read.filter(
-          (other) => "amount" in other && other.amount === item.amount,
-        ),
-        ...[...accepted.values()].map((row) => row.evidence),
-      ].some(
+    // Another spend already accepted, or one in this read that claims the
+    // same tender under a different reference.
+    const rival = rivalDebit(item, [
+      ...read.filter(
         (other) =>
           other.kind === "gift_card" &&
-          other.orderId === item.orderId &&
-          other.reference !== item.reference &&
-          other.amount < 0,
-      );
-    const verdict = judge(item, current?.evidence, facts, rivalDebit);
+          item.kind === "gift_card" &&
+          other.amount === item.amount,
+      ),
+      ...[...accepted.values()].map((row) => row.evidence),
+    ]);
+    const verdict = judge(item, current?.evidence, facts, rival);
     if (verdict === "replay") counts.replayed++;
     else if ("save" in verdict) {
       counts.saved++;

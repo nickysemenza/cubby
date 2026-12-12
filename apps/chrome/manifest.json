@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Cubby Capture",
-  "version": "0.5.0",
-  "description": "Sends approved order summaries, receipts and optional product, tracking, return and gift card details to Cubby.",
+  "version": "0.6.0",
+  "description": "Checks order lists and opens approved receipts, products, tracking, returns and gift card activity to fill gaps in Cubby.",
   "minimum_chrome_version": "120",
   "permissions": ["storage", "scripting"],
   "optional_host_permissions": ["https://www.amazon.com/*"],

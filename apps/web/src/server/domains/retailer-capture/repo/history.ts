@@ -18,6 +18,7 @@ import {
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 
 import { lockCapture, receiptBinding, type CaptureBinding } from "./grants";
+import { readHistoryGaps, type ReadyOrder } from "./history-gaps";
 
 const key = (id: string) => retailerIntakeExternalKey("amazon", id);
 
@@ -47,6 +48,8 @@ export async function summaryConflict(
 
 // History never calls a money writer. Take the same order locks as detail
 // intake, in a fixed order before locking the grant, and batch the reads.
+// `gaps` has one entry per order that is not held and has a ready receipt;
+// the client asks again after it captures to have them reassessed.
 export async function recordHistory(
   db: Database,
   source: CaptureBinding,
@@ -103,25 +106,30 @@ export async function recordHistory(
     .where(inArray(summary.externalKey, externalKeys));
   const receipts = await q
     .select({
+      id: observation.id,
       orderKey: observation.orderKey,
       party: observation.ledgerPartyId,
       external: observation.sourceExternalKey,
       extraction: observation.extraction,
+      purchaseId: observation.purchaseId,
     })
     .from(observation)
     .where(inArray(observation.orderKey, keys))
     .orderBy(desc(observation.createdAt));
   const purchases = await q
     .select({
+      pk: purchase.id,
       vendor: purchase.vendorId,
       account: purchase.vendorAccountId,
       id: purchase.orderId,
+      disposition: purchase.lifecycleDisposition,
     })
     .from(purchase)
     .where(and(inArray(purchase.orderId, ids), isNull(purchase.deletedAt)));
   const missing: string[] = [],
     held: string[] = [];
   const rows = [];
+  const ready: ReadyOrder[] = [];
   const ownedGrants = new Set([grantId]);
   for (const order of orders) {
     const dest = target(order);
@@ -170,6 +178,24 @@ export async function recordHistory(
       (saved && order.total !== null && order.total !== saved.summary.total)
     );
     if (needsReceipt) missing.push(order.orderId);
+    if (latest?.status === "ready" && data?.lines.length)
+      ready.push({
+        order,
+        externalKey,
+        receipt: latest,
+        observationIds: matches.map((r) => r.id),
+        // Strictly this member's: booked to the destination account, or the
+        // Purchase one of their own observations of this order settled to.
+        purchases: purchases
+          .filter(
+            (p) =>
+              p.id === order.orderId &&
+              p.vendor === dest.vendorId &&
+              (p.account === dest.vendorAccountId ||
+                matches.some((r) => r.purchaseId === p.pk)),
+          )
+          .map((p) => ({ id: p.pk, disposition: p.disposition })),
+      });
     if (
       !saved ||
       needsReceipt !== saved.needsReceipt ||
@@ -191,7 +217,7 @@ export async function recordHistory(
         },
         setWhere: inArray(summary.grantId, [...ownedGrants]),
       });
-  return { missing, held };
+  return { missing, held, gaps: await readHistoryGaps(db, source, ready) };
 }
 
 /** Only an accepted detail read acknowledges the refresh, including an

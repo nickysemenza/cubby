@@ -207,7 +207,7 @@ export function CapturedOrder({ orderId }: { orderId: string }) {
 function PageFacts({ data }: { data: CapturedOrderDetail }) {
   if (!data.pageEvidence?.length) return null;
   return (
-    <ul aria-label="Details from visited pages" className="divide-y text-sm">
+    <ul aria-label="Details from approved pages" className="divide-y text-sm">
       {data.pageEvidence.map((fact) => {
         switch (fact.kind) {
           case "product":

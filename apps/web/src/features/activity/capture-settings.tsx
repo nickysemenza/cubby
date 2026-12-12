@@ -98,7 +98,7 @@ export function CaptureSettings() {
       headingAs="h2"
       title="Desktop order capture"
       count={live.length}
-      caption="Chrome saves summaries from order lists you visit and opens missing receipts automatically. Whole Foods requires separate permission and one matching account. To include product pages, returns, gift card activity or tracking, open Capture settings in Chrome."
+      caption="Chrome saves summaries from order lists you visit and opens missing receipts automatically. Whole Foods requires separate permission and one matching account. Chrome also opens approved product, return, gift card and tracking pages to fill missing details. Choose pages in Capture settings."
     >
       {settings.isError ? (
         <InlineLoadFailure

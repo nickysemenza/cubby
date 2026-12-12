@@ -119,7 +119,11 @@ describe("Member-bound capture", () => {
           }),
         }),
       });
-    expect(await (await history()).json()).toEqual({ missing: [id], held: [] });
+    expect(await (await history()).json()).toEqual({
+      missing: [id],
+      held: [],
+      gaps: [],
+    });
     expect(await readCapturedOrder(db, party.id, id)).toMatchObject({
       summary: { total: 10 },
       receipt: null,
@@ -127,18 +131,33 @@ describe("Member-bound capture", () => {
     });
     expect(await readCapturedOrder(db, other.id, id)).toBeNull();
     expect(await (await submit()).json()).toMatchObject({ status: "ingested" });
-    expect(await (await history()).json()).toEqual({ missing: [], held: [] });
+    // A ready receipt gets one gap entry: its product page is still unread.
+    expect(await (await history()).json()).toEqual({
+      missing: [],
+      held: [],
+      gaps: [
+        {
+          orderId: id,
+          products: ["B000000001"],
+          shipment: true,
+          return: false,
+          gift_card: false,
+          review: false,
+        },
+      ],
+    });
     // The first request can be interrupted before the detail tab loads.
-    expect(await (await history("refunded")).json()).toEqual({
+    expect(await (await history("refunded")).json()).toMatchObject({
       missing: [id],
       held: [],
+      gaps: [{ orderId: id, return: true }],
     });
-    expect(await (await history("refunded")).json()).toEqual({
+    expect(await (await history("refunded")).json()).toMatchObject({
       missing: [id],
       held: [],
     });
     expect(await (await submit()).json()).toMatchObject({ status: "replayed" });
-    expect(await (await history("refunded")).json()).toEqual({
+    expect(await (await history("refunded")).json()).toMatchObject({
       missing: [],
       held: [],
     });
@@ -301,9 +320,10 @@ describe("Member-bound capture", () => {
           }),
         }),
       });
-    expect(await (await mixed()).json()).toEqual({
+    expect(await (await mixed()).json()).toMatchObject({
       missing: [freshId],
       held: [],
+      gaps: [{ orderId: id }, { orderId: grocery.orderId }],
     });
     const fresh = {
       orderId: freshId,
@@ -319,7 +339,15 @@ describe("Member-bound capture", () => {
     expect(await (await submit(fresh)).json()).toMatchObject({
       status: "ingested",
     });
-    expect(await (await mixed()).json()).toEqual({ missing: [], held: [] });
+    expect(await (await mixed()).json()).toMatchObject({
+      missing: [],
+      held: [],
+      gaps: [
+        { orderId: id },
+        { orderId: grocery.orderId },
+        { orderId: freshId },
+      ],
+    });
     expect(await readCapturedOrder(db, party.id, freshId)).toMatchObject({
       summary: { kind: "Fresh" },
       receipt: {

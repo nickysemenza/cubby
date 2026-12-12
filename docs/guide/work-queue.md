@@ -85,9 +85,11 @@ Amazon Fresh uses the paired Amazon account. The receipt must balance after
 fees, tax and tip. Enable Whole Foods separately for in-store receipts hosted
 by Amazon. Cubby requires a single matching grocery
 account for the paired member. Turn off Amazon or revoke the pairing to stop
-all three readers. In **Capture settings**, enable additional visited pages
-individually for product details, package tracking, returns or order-linked
-gift card activity. These appear under **Evidence** on a matched order.
+all three readers. In **Capture settings**, choose which product, tracking,
+return and gift card pages Chrome can check. When you open **Your Orders**,
+Cubby identifies missing details for the orders on that page. Chrome opens
+approved pages one at a time and leaves any tab you take over open.
+Check the popup for progress and **Evidence** on the order for saved details.
 Check the payment section separately before treating a movement as posted.
 
 After authorized intake, read `work.capture_convergence` and check Purchase

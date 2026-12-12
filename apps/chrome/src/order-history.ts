@@ -8,7 +8,11 @@ type OrderSummary = {
   products: string[];
 };
 
-export type HistoryOrder = OrderSummary & { url: string };
+export type HistoryOrder = OrderSummary & {
+  url: string;
+  hasPackage: boolean;
+  links: string[];
+};
 
 export function isOrderHistory(url: string | undefined) {
   if (!url || !URL.canParse(url)) return false;
@@ -172,6 +176,23 @@ export function orderHistory(
       total: validTotal(total),
       products: [...products],
       previews,
+      hasPackage:
+        statuses.some((status) =>
+          /^(?:shipped|delivered|arriving|out for delivery|in transit|delayed)\b/iu.test(
+            status,
+          ),
+        ) ||
+        !!card.querySelector(
+          'a[href*="/progress-tracker/"],a[href*="/ship-track"]',
+        ),
+      links: Array.from(
+        card.querySelectorAll<HTMLAnchorElement>(
+          'a[href*="/progress-tracker/"],a[href*="/ship-track"],a[href*="/returns/"]',
+        ),
+      )
+        .filter(visible)
+        .map((a) => a.href)
+        .slice(0, 25),
       url:
         location.origin +
         target.pathname.replace(/\/$/u, "") +

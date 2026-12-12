@@ -107,7 +107,7 @@ export function collectPageEvidence(
   expected: string,
   page: NonNullable<ReturnType<typeof evidencePage>>,
   orders: string[],
-): CollectedFact[] {
+): CollectedFact[] | null {
   if (
     location.href !== expected ||
     location.origin !== "https://www.amazon.com" ||
@@ -115,7 +115,7 @@ export function collectPageEvidence(
       '#ap_signin_form, input[name="captchaGuess"], #captchacharacters',
     )
   )
-    return [];
+    return null;
   const text = (el: Element | null) =>
     el?.textContent?.replace(/\s+/gu, " ").trim() ?? "";
   const product = (): PageEvidence[] => {

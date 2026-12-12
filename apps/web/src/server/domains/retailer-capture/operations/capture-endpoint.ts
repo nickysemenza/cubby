@@ -32,6 +32,7 @@ import type {
   GrantLookup,
   GrantStatusRow,
 } from "../repo/grants";
+import type { HistoryGap } from "../repo/history-gaps";
 
 /** Order facts for one page; anything larger is not an order page reading. */
 export const MAX_CAPTURE_BODY_BYTES = 128 * 1024;
@@ -57,7 +58,7 @@ export type CaptureEndpointDeps = {
     grantId: string,
     orders: HistorySummary[],
   ): Promise<
-    | { missing: string[]; held: string[] }
+    | { missing: string[]; held: string[]; gaps: HistoryGap[] }
     | "binding_invalid"
     | "grant_revoked"
     | "account_conflict"
