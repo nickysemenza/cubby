@@ -42,11 +42,12 @@ export function PreviewQuery<T>({
   if (!query.data) return <PreviewDeleted label={label} />;
   return (
     <>
+      {children(query.data)}
       <QueryRefreshStatus
+        retained
         error={query.isError ? query.error : undefined}
         onRetry={() => void query.refetch()}
       />
-      {children(query.data)}
     </>
   );
 }

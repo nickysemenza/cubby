@@ -75,11 +75,14 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     badgeTimer = setTimeout(() => {
       badgeTimer = undefined;
       if (stopped || document.visibilityState !== "visible") return;
-      void client.refetchQueries({
-        type: "active",
-        predicate: (query) =>
-          isShellBadgeKey(query.queryKey) && badgeMayBeStale(query),
-      });
+      void client.refetchQueries(
+        {
+          type: "active",
+          predicate: (query) =>
+            isShellBadgeKey(query.queryKey) && badgeMayBeStale(query),
+        },
+        { cancelRefetch: false },
+      );
     }, delay);
   }
 
@@ -249,6 +252,8 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     const away = hiddenAt === undefined ? 0 : Date.now() - hiddenAt;
     hiddenAt = undefined;
     observeBadgeWriteCookie();
+    // A pending badge check can expire while hidden, even without another ring.
+    scheduleBadgeRefresh();
     if (verify || away >= RESUME_VERIFY_AFTER_MS) reconnect();
     else connect();
     verify = false;
