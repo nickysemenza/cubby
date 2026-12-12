@@ -1,9 +1,8 @@
 # Cubby Capture (Chrome, private)
 
 A Manifest V3 extension that sends order facts from retailer order pages the
-member opens to their own Cubby. It is built and packaged locally, loaded into
-a separate Chrome profile, and never published to a store, a release or any
-other browser.
+member opens to their own Cubby. Build and package it locally for private use
+in your usual Chrome profile. Only the automated tests need an isolated profile.
 
 ## What it reads, and what it never reads
 
@@ -46,10 +45,13 @@ pnpm --dir apps/chrome build     # dist/ (load unpacked)
 pnpm --dir apps/chrome package   # out/cubby-capture-<version>.zip (local only)
 ```
 
-Create a dedicated Chrome profile, open `chrome://extensions`, enable
-Developer mode, choose **Load unpacked** and pick `apps/chrome/dist`. Then
-paste the connection code into the extension's options and allow the
-retailer.
+In the Chrome profile you use for shopping, open `chrome://extensions`,
+enable Developer mode, choose **Load unpacked** and pick `apps/chrome/dist`.
+Paste the connection code into the extension's options and approve the retailer.
+
+The connection code selects the Cubby account for captures. If you switch
+retailer accounts in the same profile, turn capture off before switching and
+connect the matching Cubby account before enabling capture again.
 
 The build needs only Node 24+ (it strips types with `node:module`); it has no
 bundler and no runtime dependencies.
