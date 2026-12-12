@@ -31,7 +31,7 @@ import {
   recipeSectionIngredient,
   vendor,
 } from "~/server/db/schema";
-import { cookbookSourceRecipeCountSql } from "~/server/domains/cookbook/repo/cookbook-source-count";
+import { loadFieldExplanationEvidenceHooks } from "~/server/entity-kernel/plugins";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 const SOURCE_LIMIT = 25;
@@ -320,6 +320,8 @@ export async function loadCookbookSourceRecipeEvidence(
   db: EvidenceDatabase,
   shortcode: string,
 ): Promise<FieldCountEvidence> {
+  const { cookbookSourceRecipeCountSql } =
+    await loadFieldExplanationEvidenceHooks();
   const [row] = await unwrapDb(db)
     .select({
       shortcode: cookbook.shortcode,

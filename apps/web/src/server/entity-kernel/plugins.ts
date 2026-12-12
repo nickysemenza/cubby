@@ -760,3 +760,136 @@ export async function loadProductProblemHooks() {
     buildTimelineGates,
   };
 }
+
+export async function loadRelatedViewDomainHooks() {
+  const { expenseDerivedReadSql, expenseProjectCandidateIdsSql } =
+    await import("~/server/domains/expense/repo/expense-derived-read");
+  return { expenseDerivedReadSql, expenseProjectCandidateIdsSql };
+}
+
+export async function loadDataQualityExceptionHooks() {
+  const [
+    { upsertNeedsYouQuestion },
+    { verifyMemberSessionRun },
+    { insertOperation, readOperation },
+  ] = await Promise.all([
+    import("~/server/domains/needs-you/repo/needs-you"),
+    import("~/server/domains/run/repo/member-session"),
+    import("~/server/domains/run/repo/run-operation"),
+  ]);
+  return {
+    upsertNeedsYouQuestion,
+    verifyMemberSessionRun,
+    insertOperation,
+    readOperation,
+  };
+}
+
+export async function loadProvenanceAdapter(
+  entity: "product" | "purchase" | "expense" | "inventory",
+) {
+  switch (entity) {
+    case "product":
+      return (await import("~/server/domains/product/repo/provenance"))
+        .loadProductProvenance;
+    case "purchase":
+      return (await import("~/server/domains/purchase/repo/provenance"))
+        .loadPurchaseProvenance;
+    case "expense":
+      return (await import("~/server/domains/expense/repo/provenance"))
+        .loadExpenseProvenance;
+    case "inventory":
+      return (await import("~/server/domains/inventory/repo/provenance"))
+        .loadInventoryProvenance;
+  }
+}
+
+export async function loadFieldExplanationEvidenceHooks() {
+  const { cookbookSourceRecipeCountSql } =
+    await import("~/server/domains/cookbook/repo/cookbook-source-count");
+  return { cookbookSourceRecipeCountSql };
+}
+
+export async function loadResetSourceDomainHooks() {
+  const [
+    { readExpenseById },
+    { expenseSpendingCategoryResolutionSql },
+    { resolveDraftExpenseFields },
+    {
+      inventoryAcquisitionPurchaseResetResolution,
+      inventoryOwnerResetResolution,
+    },
+    { effectiveProductPriceSql },
+    {
+      financialTransactionEvidenceFieldResolutionsSql,
+      purchaseEvidenceFieldResolutionsSql,
+      vendorEvidenceFieldResolutionsSql,
+    },
+    { effectiveRecipeServingsSql },
+  ] = await Promise.all([
+    import("~/server/domains/expense/repo/crud"),
+    import("~/server/domains/expense/repo/expense-category-resolution"),
+    import("~/server/domains/expense/repo/expense-inheritance"),
+    import("~/server/domains/inventory/repo/ownership"),
+    import("~/server/domains/product/repo/pricing"),
+    import("~/server/domains/purchase/repo/purchase-evidence-policy"),
+    import("~/server/domains/recipe/repo/servings"),
+  ]);
+  return {
+    readExpenseById,
+    expenseSpendingCategoryResolutionSql,
+    resolveDraftExpenseFields,
+    inventoryAcquisitionPurchaseResetResolution,
+    inventoryOwnerResetResolution,
+    effectiveProductPriceSql,
+    financialTransactionEvidenceFieldResolutionsSql,
+    purchaseEvidenceFieldResolutionsSql,
+    vendorEvidenceFieldResolutionsSql,
+    effectiveRecipeServingsSql,
+  };
+}
+
+export async function loadResolutionContributorHooks() {
+  const [
+    { readExpense },
+    { loadExpenseSpendingCategoryEvidence },
+    { effectiveExpenseProjectSql },
+    { expenseJointAllocationSql },
+    {
+      inventoryAcquisitionPurchaseResolution,
+      loadInheritedProductSteps,
+      loadInventoryOwnershipTraces,
+      inventoryOwnerResolution,
+    },
+    { kitAncestorCteSql },
+    {
+      linkedPurchaseItemizationExpectationSql,
+      linkedPurchaseItemizationSourceSql,
+      purchaseEvidenceFieldResolutionsSql,
+      vendorItemizationPolicySql,
+    },
+  ] = await Promise.all([
+    import("~/server/domains/expense/repo/crud"),
+    import("~/server/domains/expense/repo/expense-category-resolution"),
+    import("~/server/domains/expense/repo/expense-inheritance"),
+    import("~/server/domains/expense/repo/expense-project-allocation"),
+    import("~/server/domains/inventory/repo/ownership"),
+    import("~/server/domains/product/repo/kit-projection"),
+    import("~/server/domains/purchase/repo/purchase-evidence-policy"),
+  ]);
+  return {
+    readExpense,
+    loadExpenseSpendingCategoryEvidence,
+    effectiveExpenseProjectSql,
+    expenseJointAllocationSql,
+    inventoryAcquisitionPurchaseResolution,
+    loadInheritedProductSteps,
+    loadInventoryOwnershipTraces,
+    inventoryOwnerResolution,
+    kitAncestorCteSql,
+    linkedPurchaseItemizationExpectationSql,
+    linkedPurchaseItemizationSourceSql,
+    purchaseEvidenceFieldResolutionsSql,
+    vendorItemizationPolicySql,
+  };
+}

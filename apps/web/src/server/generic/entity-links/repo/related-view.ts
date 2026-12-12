@@ -39,12 +39,9 @@ import {
 } from "~/server/db/helpers/predicates";
 import { householdDaySqlText, textArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import {
-  expenseDerivedReadSql,
-  expenseProjectCandidateIdsSql,
-} from "~/server/domains/expense/repo/expense-derived-read";
-import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
+import { loadRelatedViewDomainHooks } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
+import { displayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { createAppError } from "~/server/errors/app-error";
 import {
   entitySubtreeToggle,
@@ -809,11 +806,12 @@ export async function loadRelatedSummary(
   input: RelatedSummaryInput,
 ): Promise<RelatedSummaryOutput> {
   const definition = SUMMARY_DEFINITIONS[input.relationKey];
-  const scope = (() => {
+  const scope = await (async () => {
     if (
       input.relationKey === "vendor.projects" ||
       input.relationKey === "purchase.projects"
     ) {
+      const { expenseDerivedReadSql } = await loadRelatedViewDomainHooks();
       const purchases =
         input.relationKey === "vendor.projects"
           ? sql`"Vendor" s JOIN "Purchase" p ON p."vendorId" = s.id AND ${notDeleted("p")}`
@@ -885,6 +883,8 @@ export async function loadRelatedSummary(
         JOIN project_scope parent ON child."parentProjectId" = parent.id
         WHERE ${notDeleted("child")}`
       : sql``;
+    const { expenseDerivedReadSql, expenseProjectCandidateIdsSql } =
+      await loadRelatedViewDomainHooks();
     const allocation = expenseDerivedReadSql("projects", {
       expenseIds: {
         select: expenseProjectCandidateIdsSql(

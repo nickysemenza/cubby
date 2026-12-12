@@ -13,20 +13,7 @@ import { z } from "zod";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { readExpenseById } from "~/server/domains/expense/repo/crud";
-import { expenseSpendingCategoryResolutionSql } from "~/server/domains/expense/repo/expense-category-resolution";
-import { resolveDraftExpenseFields } from "~/server/domains/expense/repo/expense-inheritance";
-import {
-  inventoryAcquisitionPurchaseResetResolution,
-  inventoryOwnerResetResolution,
-} from "~/server/domains/inventory/repo/ownership";
-import { effectiveProductPriceSql } from "~/server/domains/product/repo/pricing";
-import {
-  financialTransactionEvidenceFieldResolutionsSql,
-  purchaseEvidenceFieldResolutionsSql,
-  vendorEvidenceFieldResolutionsSql,
-} from "~/server/domains/purchase/repo/purchase-evidence-policy";
-import { effectiveRecipeServingsSql } from "~/server/domains/recipe/repo/servings";
+import { loadResetSourceDomainHooks } from "~/server/entity-kernel/plugins";
 import { explanationReferenceValues } from "~/server/generic/field-explanation/repo/explanation-reference-values";
 
 const resultSchema = fieldResult(z.json());
@@ -54,6 +41,8 @@ const expenseInheritanceReset: ResetResolver = async (
   internalId,
   patch,
 ) => {
+  const { readExpenseById, resolveDraftExpenseFields } =
+    await loadResetSourceDomainHooks();
   const row = await readExpenseById(db, expenseId.parse(internalId));
   const draft = rawExpenseOut
     .pick({
@@ -76,13 +65,14 @@ const expenseInheritanceReset: ResetResolver = async (
   return resolution;
 };
 
-const inventoryOwnershipReset: ResetResolver = (
+const inventoryOwnershipReset: ResetResolver = async (
   db,
   _field,
   internalId,
   patch,
-) =>
-  inventoryOwnerResetResolution(
+) => {
+  const { inventoryOwnerResetResolution } = await loadResetSourceDomainHooks();
+  return inventoryOwnerResetResolution(
     db,
     parseEntityId("inventory", internalId),
     z
@@ -92,22 +82,32 @@ const inventoryOwnershipReset: ResetResolver = (
       })
       .parse(patch),
   );
+};
 
 /** These ports reuse ordinary resolution; declarations choose the source. */
 const sources = {
   vendorEvidence: {
-    resolution: (alias: string, field: string) =>
-      sql`${vendorEvidenceFieldResolutionsSql(alias)} -> ${field}`,
+    resolution: async (alias: string, field: string) => {
+      const { vendorEvidenceFieldResolutionsSql } =
+        await loadResetSourceDomainHooks();
+      return sql`${vendorEvidenceFieldResolutionsSql(alias)} -> ${field}`;
+    },
     mechanism: "computed",
   },
   purchaseEvidence: {
-    resolution: (alias: string, field: string) =>
-      sql`${purchaseEvidenceFieldResolutionsSql(alias)} -> ${field}`,
+    resolution: async (alias: string, field: string) => {
+      const { purchaseEvidenceFieldResolutionsSql } =
+        await loadResetSourceDomainHooks();
+      return sql`${purchaseEvidenceFieldResolutionsSql(alias)} -> ${field}`;
+    },
     mechanism: "default",
   },
   transactionEvidence: {
-    resolution: (alias: string, field: string) =>
-      sql`${financialTransactionEvidenceFieldResolutionsSql(alias)} -> ${field}`,
+    resolution: async (alias: string, field: string) => {
+      const { financialTransactionEvidenceFieldResolutionsSql } =
+        await loadResetSourceDomainHooks();
+      return sql`${financialTransactionEvidenceFieldResolutionsSql(alias)} -> ${field}`;
+    },
     mechanism: "default",
   },
   expenseInheritance: {
@@ -115,8 +115,11 @@ const sources = {
     mechanism: "default",
   },
   expenseCategory: {
-    resolution: (alias: string, _field: string) =>
-      expenseSpendingCategoryResolutionSql(alias),
+    resolution: async (alias: string, _field: string) => {
+      const { expenseSpendingCategoryResolutionSql } =
+        await loadResetSourceDomainHooks();
+      return expenseSpendingCategoryResolutionSql(alias);
+    },
     mechanism: "default",
   },
   inventoryOwnership: {
@@ -124,39 +127,48 @@ const sources = {
     mechanism: "default",
   },
   inventoryAcquisitionPurchase: {
-    resolve: (db, _field, internalId) =>
-      inventoryAcquisitionPurchaseResetResolution(
+    resolve: async (db, _field, internalId) => {
+      const { inventoryAcquisitionPurchaseResetResolution } =
+        await loadResetSourceDomainHooks();
+      return inventoryAcquisitionPurchaseResetResolution(
         db,
         parseEntityId("inventory", internalId),
-      ),
+      );
+    },
     mechanism: "default",
   },
   // Live Expense and kit history; services have no reset to preview.
   productPrice: {
-    value: (alias: string) => sql.raw(effectiveProductPriceSql(alias)),
+    value: async (alias: string) => {
+      const { effectiveProductPriceSql } = await loadResetSourceDomainHooks();
+      return sql.raw(effectiveProductPriceSql(alias));
+    },
     mechanism: "computed",
   },
   recipeYield: {
-    value: (alias: string) => effectiveRecipeServingsSql(alias),
+    value: async (alias: string) => {
+      const { effectiveRecipeServingsSql } = await loadResetSourceDomainHooks();
+      return effectiveRecipeServingsSql(alias);
+    },
     mechanism: "computed",
   },
 } as const satisfies Record<
   NonNullable<Resolution["resetSource"]>,
   { mechanism: "computed" | "default" } & (
-    | { resolution: (alias: string, field: string) => SQL }
-    | { value: (alias: string) => SQL }
+    | { resolution: (alias: string, field: string) => Promise<SQL> }
+    | { value: (alias: string) => Promise<SQL> }
     | { resolve: ResetResolver }
   )
 >;
 
 /** A SQL port's resolution facts over the reset row. */
-function sqlPreviewFacts(
+async function sqlPreviewFacts(
   source: (typeof sources)[keyof typeof sources],
   field: string,
-): SQL {
+): Promise<SQL> {
   if ("resolution" in source) return source.resolution("reset_row", field);
   if ("value" in source)
-    return sql`jsonb_build_object('value', to_jsonb(${source.value("reset_row")}), 'sourceEntity', NULL)`;
+    return sql`jsonb_build_object('value', to_jsonb(${await source.value("reset_row")}), 'sourceEntity', NULL)`;
   throw new Error("Reset source has no SQL resolution");
 }
 
@@ -181,7 +193,7 @@ export async function declaredResetPreview(
       : await (async () => {
           const rows = await repositoryQueries(db).execute(
             sql`SELECT
-    ${sqlPreviewFacts(source, field)} AS resolution
+    ${await sqlPreviewFacts(source, field)} AS resolution
     FROM ${table} AS reset_original
     CROSS JOIN LATERAL jsonb_populate_record(NULL::${table},
       to_jsonb(reset_original) || ${JSON.stringify(declaration.reset)}::jsonb) AS reset_row

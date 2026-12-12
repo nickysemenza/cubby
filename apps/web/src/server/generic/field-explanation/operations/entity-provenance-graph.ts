@@ -26,13 +26,10 @@ import { z } from "zod";
 
 import { unwrapDb } from "~/server/db/helpers/core";
 import { decision } from "~/server/db/tables/field-provenance";
-import { loadExpenseProvenance } from "~/server/domains/expense/repo/provenance";
-import { loadInventoryProvenance } from "~/server/domains/inventory/repo/provenance";
-import { loadProductProvenance } from "~/server/domains/product/repo/provenance";
-import { loadPurchaseProvenance } from "~/server/domains/purchase/repo/provenance";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
+import { loadProvenanceAdapter } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import {
   type DecisionRow,
@@ -379,18 +376,15 @@ function summarizeGraph(
  * The domain adapter that explains an entity's money, ownership and evidence,
  * or null for an entity explained by its field model alone.
  */
-function domainProvenance(
+async function domainProvenance(
   entity: EntityProvenanceGraphInput["entity"],
-): ProvenanceAdapter | null {
+): Promise<ProvenanceAdapter | null> {
   switch (entity) {
     case "product":
-      return loadProductProvenance;
     case "purchase":
-      return loadPurchaseProvenance;
     case "expense":
-      return loadExpenseProvenance;
     case "inventory":
-      return loadInventoryProvenance;
+      return loadProvenanceAdapter(entity);
     default:
       return null;
   }
@@ -489,7 +483,7 @@ export async function loadEntityProvenanceGraph(
     (typeof record.displayLabel === "string" && record.displayLabel.trim()) ||
     `${titleField} ${canonicalShortcode}`;
 
-  const adapter = domainProvenance(input.entity);
+  const adapter = await domainProvenance(input.entity);
   const domain = adapter
     ? await adapter(context, internalId, subject, latestDecisionByField)
     : loadGenericProvenance(

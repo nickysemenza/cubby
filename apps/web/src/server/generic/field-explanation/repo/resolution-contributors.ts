@@ -22,24 +22,7 @@ import {
   purchase,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { readExpense } from "~/server/domains/expense/repo/crud";
-import { loadExpenseSpendingCategoryEvidence } from "~/server/domains/expense/repo/expense-category-resolution";
-import { effectiveExpenseProjectSql } from "~/server/domains/expense/repo/expense-inheritance";
-import { expenseJointAllocationSql } from "~/server/domains/expense/repo/expense-project-allocation";
-import {
-  type InventoryOwnershipStep,
-  inventoryAcquisitionPurchaseResolution,
-  loadInheritedProductSteps,
-  loadInventoryOwnershipTraces,
-  inventoryOwnerResolution,
-} from "~/server/domains/inventory/repo/ownership";
-import { kitAncestorCteSql } from "~/server/domains/product/repo/kit-projection";
-import {
-  linkedPurchaseItemizationExpectationSql,
-  linkedPurchaseItemizationSourceSql,
-  purchaseEvidenceFieldResolutionsSql,
-  vendorItemizationPolicySql,
-} from "~/server/domains/purchase/repo/purchase-evidence-policy";
+import { loadResolutionContributorHooks } from "~/server/entity-kernel/plugins";
 import { declaredInheritanceSteps } from "~/server/generic/inheritance/repo/evidence";
 import { fieldEvidencePlan } from "~/server/generic/inheritance/repo/evidence-plans";
 import { shortcodeLabels } from "~/server/generic/shortcode/repo/shortcode-labels";
@@ -65,7 +48,19 @@ const OWNERSHIP_STEP_TITLES = {
   inherited_payment_account: "Payment account default",
 } as const;
 
-const ownershipSteps = (steps: readonly InventoryOwnershipStep[]): Step[] =>
+type OwnershipStep = NonNullable<
+  ReturnType<
+    Awaited<
+      ReturnType<
+        Awaited<
+          ReturnType<typeof loadResolutionContributorHooks>
+        >["loadInheritedProductSteps"]
+      >
+    >["get"]
+  >
+>[number];
+
+const ownershipSteps = (steps: readonly OwnershipStep[]): Step[] =>
   steps.map((step) => ({
     title: OWNERSHIP_STEP_TITLES[step.source],
     ref: step.ref,
@@ -93,6 +88,8 @@ async function expenseCategorySteps(
   shortcode: string,
   resolution: FieldResolution,
 ): Promise<FieldSteps> {
+  const { loadExpenseSpendingCategoryEvidence } =
+    await loadResolutionContributorHooks();
   const evidence = await loadExpenseSpendingCategoryEvidence(db, shortcode);
   const titles = {
     context: "Vendor food context",
@@ -124,6 +121,7 @@ async function expenseProjectSteps(
   resolution: FieldResolution,
 ): Promise<FieldSteps> {
   const entity = "expense";
+  const { effectiveExpenseProjectSql } = await loadResolutionContributorHooks();
 
   const result = await unwrapDb(db).execute(
     sql`
@@ -227,6 +225,8 @@ async function inventoryOwnershipFieldSteps(
       and(eq(inventoryEntry.shortcode, shortcode), notDeleted(inventoryEntry)),
     )
     .limit(1);
+  const { loadInventoryOwnershipTraces, inventoryOwnerResolution } =
+    await loadResolutionContributorHooks();
   const trace = row
     ? (await loadInventoryOwnershipTraces(db, [row])).get(row.id)
     : undefined;
@@ -269,6 +269,10 @@ async function inventoryAcquisitionPurchaseFieldSteps(
       and(eq(inventoryEntry.shortcode, shortcode), notDeleted(inventoryEntry)),
     )
     .limit(1);
+  const {
+    loadInventoryOwnershipTraces,
+    inventoryAcquisitionPurchaseResolution,
+  } = await loadResolutionContributorHooks();
   const trace = row
     ? (await loadInventoryOwnershipTraces(db, [row])).get(row.id)
     : undefined;
@@ -381,6 +385,8 @@ async function fieldSteps(
     };
   }
   if (plan?.kind === "policy") {
+    const { vendorItemizationPolicySql } =
+      await loadResolutionContributorHooks();
     const result = await unwrapDb(db).execute(
       sql`
       SELECT v.shortcode AS "vendorCode",${vendorItemizationPolicySql("v")} AS "vendorPolicy",
@@ -442,6 +448,8 @@ async function fieldSteps(
   if (plan?.kind === "contextProject")
     return expenseProjectSteps(db, shortcode, resolution);
   if (plan?.kind === "contextTrade") {
+    const { effectiveExpenseProjectSql } =
+      await loadResolutionContributorHooks();
     const inherited = await declaredInheritanceSteps(
       db,
       "project",
@@ -515,6 +523,8 @@ async function allocatedExpenseEvidence(
   field: string,
   resolution: FieldResolution,
 ): Promise<{ evidence: Evidence; truncated: boolean }> {
+  const { expenseJointAllocationSql, readExpense } =
+    await loadResolutionContributorHooks();
   const selection = sql`ARRAY(SELECT id FROM "Expense" WHERE shortcode=${shortcode} AND ${notDeleted("Expense")})`;
   const value =
     field === "projectId"
@@ -660,6 +670,7 @@ async function productPriceEvidence(
   shortcode: string,
   resolution: FieldResolution,
 ): Promise<{ evidence: Evidence; truncated: boolean }> {
+  const { kitAncestorCteSql } = await loadResolutionContributorHooks();
   const result = await unwrapDb(db).execute(
     sql`
     ${kitAncestorCteSql(sql`SELECT p.id,p.id,1::numeric,1::numeric,0 FROM "Product" p WHERE p.shortcode=${shortcode} AND ${notDeleted("p")}`)}
@@ -773,6 +784,11 @@ async function transactionPolicyEvidence(
   shortcode: string,
   resolution: FieldResolution,
 ): Promise<{ evidence: Evidence; truncated: boolean }> {
+  const {
+    purchaseEvidenceFieldResolutionsSql,
+    linkedPurchaseItemizationExpectationSql,
+    linkedPurchaseItemizationSourceSql,
+  } = await loadResolutionContributorHooks();
   const result = await unwrapDb(db).execute(
     sql`
     WITH policies AS (
@@ -956,6 +972,11 @@ async function productOwnersEvidence(
       and(eq(inventoryEntry.productId, productId), notDeleted(inventoryEntry)),
     )
     .orderBy(location.name, inventoryEntry.shortcode);
+  const {
+    loadInheritedProductSteps,
+    loadInventoryOwnershipTraces,
+    inventoryOwnerResolution,
+  } = await loadResolutionContributorHooks();
   if (entries.length === 0) {
     const steps = (await loadInheritedProductSteps(db, [productId])).get(
       productId,
