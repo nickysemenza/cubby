@@ -42,7 +42,7 @@ import type {
 } from "~/lib/recipe-costing";
 import type { Database, DrizzleTransaction } from "~/server/db";
 
-export type ExpenseLineRoleEvidence = Pick<
+type ExpenseLineRoleEvidence = Pick<
   ExpenseCreateInput,
   "name" | "cost" | "notes"
 >;
@@ -95,7 +95,7 @@ export interface UsdaServicePort {
   ): Promise<{ data: UsdaFoodListRow[]; count: number }>;
 }
 
-export interface RecipeRecomputeDispatchMetadata {
+interface RecipeRecomputeDispatchMetadata {
   source?: string;
   entity?: EntityRef;
 }
@@ -149,7 +149,7 @@ export interface RecipeCostingPort {
 }
 
 /** One planned recipe to make, at a scale, with optional cook/plan decisions. */
-export interface PlannedAvailabilityLine {
+interface PlannedAvailabilityLine {
   recipeId: RecipeShortcode;
   scale: number;
   decisions?: RecipeDecisions;
