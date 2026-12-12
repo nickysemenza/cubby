@@ -11,6 +11,11 @@ import { entityEditBannerIssues } from "./use-entity-edit-session";
 
 installFeatures();
 
+// The dialog suspends while Vite transforms the editor and the intent's
+// lazy controls. Wait for the actual title, including on a cold CI worker.
+const editorTitle = (title: string) =>
+  screen.findByText(title, {}, { timeout: 5000 });
+
 let harness: ReturnType<typeof createBrowserTestHarness>;
 
 beforeEach(() => {
@@ -34,7 +39,7 @@ describe("EntityEditDialog", () => {
       );
     });
 
-    expect(await screen.findByText("New Meal")).toBeInTheDocument();
+    expect(await editorTitle("New Meal")).toBeInTheDocument();
     expect(screen.getByLabelText("Date")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create" })).toBeInTheDocument();
   });
@@ -49,7 +54,7 @@ describe("EntityEditDialog", () => {
       { wrapper: harness.wrapper },
     );
 
-    expect(await screen.findByText("New Meal")).toBeInTheDocument();
+    expect(await editorTitle("New Meal")).toBeInTheDocument();
     // The generic photo field (G5) — meal's own `MealCaptureFields` presentation
     // never mentions images, so this only renders because the resolved
     // "capture" intent's field roster carries `pendingImageIds`.
@@ -67,7 +72,7 @@ describe("EntityEditDialog", () => {
       { wrapper: harness.wrapper },
     );
 
-    expect(await screen.findByText("New Vendor")).toBeInTheDocument();
+    expect(await editorTitle("New Vendor")).toBeInTheDocument();
     expect(screen.queryByLabelText("Choose image")).not.toBeInTheDocument();
   });
 

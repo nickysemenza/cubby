@@ -39,6 +39,8 @@ export async function readCohorts(db: Database) {
       keys,
     };
   });
+  // Group the smaller sets once so the per-record aggregate never probes
+  // Email or DataException for each snapshot or multiplies a check by its history.
   const counts = await reportRows(
     db,
     shape.entityScorecard.element.omit({ completenessPct: true }),
@@ -48,6 +50,13 @@ export async function readCohorts(db: Database) {
  FROM jsonb_to_recordset(${JSON.stringify(entitySpecs)}::jsonb)
    AS r(kind text, label text, version int, "checkCount" int, keys jsonb)),
  records AS (SELECT kind, count(*)::int AS n FROM "Entity" WHERE ${notDeleted("Entity")} GROUP BY kind),
+ held AS MATERIALIZED (
+ SELECT mail.id FROM "Email" mail WHERE ${historyHeldEmailSql("mail")}),
+ waits AS MATERIALIZED (
+ SELECT wait."entityId", array_agg(wait."check") AS keys
+ FROM "DataException" wait
+ WHERE wait.reason = ANY(${textArrayParam([...waitingQualityReasons])})
+ GROUP BY wait."entityId"),
  assessed AS (
  SELECT q.kind, count(*)::int AS published,
    sum(f.satisfied)::int AS satisfied, sum(f.open)::int AS open,
@@ -58,20 +67,18 @@ export async function readCohorts(db: Database) {
  FROM "QualitySnapshot" q
  JOIN specs s ON s.kind = q.kind AND s.version = q."rulesVersion"
  JOIN "Entity" e ON e.id = q."entityId" AND e.kind = q.kind AND ${notDeleted("e")}
- LEFT JOIN "Email" mail ON q.kind = ${"email"} AND mail.id = q."entityId"
+ LEFT JOIN waits w ON w."entityId" = q."entityId"
+ LEFT JOIN held mail ON q.kind = ${"email"} AND mail.id = q."entityId"
  CROSS JOIN LATERAL (
    SELECT count(*) FILTER (WHERE c.val = ${state.pass} AND c.key=ANY(s.keys)) AS satisfied,
-     count(*) FILTER (WHERE (c.val = ${state.gap} OR wait.id IS NOT NULL) AND c.key=ANY(s.keys)) AS open,
-     count(*) FILTER (WHERE c.val = ${state.waived} AND wait.id IS NULL AND c.key=ANY(s.keys)) AS excepted,
-     count(wait.id) FILTER (WHERE c.key=ANY(s.keys)) AS waiting,
+     count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND c.key=ANY(w.keys))) AND c.key=ANY(s.keys)) AS open,
+     count(*) FILTER (WHERE c.val = ${state.waived} AND (w.keys IS NULL OR NOT c.key=ANY(w.keys)) AND c.key=ANY(s.keys)) AS excepted,
+     count(*) FILTER (WHERE c.val = ${state.waived} AND c.key=ANY(w.keys) AND c.key=ANY(s.keys)) AS waiting,
      count(*) FILTER (WHERE c.val <> ${state.not_applicable} AND c.key=ANY(s.keys)) AS assessed_checks,
      count(*) FILTER (WHERE c.val = ${state.gap} AND NOT c.key=ANY(s.keys)) AS diagnostics,
      count(*) FILTER (WHERE c.val = ${state.gap} AND c.key=ANY(s.keys) AND c.key = ANY(${textArrayParam(researchCheckKeys)})) AS research_gaps
-   FROM jsonb_each_text(CASE WHEN mail.id IS NOT NULL AND ${historyHeldEmailSql("mail")}
+   FROM jsonb_each_text(CASE WHEN mail.id IS NOT NULL
      THEN q.checks - ${heldHistoryChecks[0]} - ${heldHistoryChecks[1]} ELSE q.checks END) AS c(key, val)
-   LEFT JOIN "DataException" wait ON c.val = ${state.waived}
-     AND wait."entityId" = q."entityId" AND wait."check" = c.key
-     AND wait.reason = ANY(${textArrayParam([...waitingQualityReasons])})
  ) f
  GROUP BY q.kind),
  work AS (SELECT n."primaryEntity" AS entity, count(*)::int AS member

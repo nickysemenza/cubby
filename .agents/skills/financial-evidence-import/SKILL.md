@@ -11,16 +11,13 @@ and [source-transaction-record.ts](../../../packages/schemas/src/source-transact
 building requests. That schema owns field names and batch limits. This skill
 does not write back to Monarch.
 
-For reviewed batches, use `preview_book_transactions` and submit the exact approved
-previews to `book_transactions`. A refusal rolls back the batch. Read each outcome
-and recheck allocations and statement totals. For a changed pending charge, use
-`preview_amount_revision`. Show the tip evidence and allocation delta for approval
-before `revise_amount`. A contradictory receipt requires review. Keep the returned
-revision for `undo_amount_revision` and stop on stale dependencies.
+Submit approved `preview_book_transactions` results unchanged to `book_transactions`.
+Refusals roll back the batch. Verify allocations and totals. For changed charges,
+show `preview_amount_revision` evidence and deltas for approval before `revise_amount`.
+Keep the revision for `undo_amount_revision`. Stop on conflicts or stale dependencies.
 
-A person-to-person payment-app counterparty is a shared-cost repayment, never a
-Vendor; never save a person's name or a generic payment-app merchant string as a
-Vendor or Vendor alias.
+Treat personal payment-app counterparties as shared-cost repayments. Never create
+Vendors or aliases for people or generic payment-app labels.
 
 Record evidence and inspect its receipts. Use the existing settlement and
 identity writers under [session authority](../../../docs/guide/work-queue.md#session-authority).
