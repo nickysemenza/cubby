@@ -1,3 +1,9 @@
+import {
+  needsLinks,
+  planEvidence,
+  summarizeChecks,
+  type OrderGap,
+} from "./enrichment.ts";
 import { validateReceipt, parsePrintedUsd } from "./receipt-engine.ts";
 import {
   collectPageEvidence,
@@ -102,6 +108,7 @@ async function request(
     error?: string;
     message?: string;
     match?: string;
+    gaps?: OrderGap[];
     missing?: unknown;
     held?: unknown;
   };
@@ -413,12 +420,20 @@ async function captureHistory(
   )
     return paused();
   await progress("Checking " + orders.length + " orders with Cubby…");
-  const { response, body } = await request(connection, "history", signal, {
-    version: 1,
-    orders: orders.map(
-      ({ url: _url, previews: _previews, ...summary }) => summary,
-    ),
-  });
+  const check = () =>
+    request(connection, "history", signal, {
+      version: 1,
+      orders: orders.map(
+        ({
+          url: _url,
+          links: _links,
+          hasPackage: _package,
+          previews: _previews,
+          ...summary
+        }) => summary,
+      ),
+    });
+  const { response, body } = await check();
   if (TERMINAL_REFUSALS.has(body.error ?? "")) {
     await progress("Reconnect to Cubby.", {}, "!");
     await stopRevoked(connection, body.message ?? body.error!);
@@ -441,10 +456,18 @@ async function captureHistory(
   if (await approved()) await rememberSummaries(connection, orders, held);
   const candidates = orders.filter(
     (order) =>
-      missing.has(order.orderId) &&
+      (missing.has(order.orderId) ||
+        needsLinks(
+          order,
+          body.gaps?.find((g) => g.orderId === order.orderId),
+          approvals.amazon?.evidence,
+        )) &&
       !held.has(order.orderId) &&
       orderNumber(order.url) === order.orderId &&
       new URL(order.url).origin === new URL(url).origin,
+  );
+  candidates.sort(
+    (a, b) => Number(missing.has(b.orderId)) - Number(missing.has(a.orderId)),
   );
   const states: Record<string, string> = Object.fromEntries(
     orders.map((o) => [
@@ -456,7 +479,106 @@ async function captureHistory(
           : "Already saved",
     ]),
   );
+  const enrich = async (readAgain: boolean) => {
+    if (
+      !Array.isArray(body.gaps) ||
+      !Object.values(approvals.amazon?.evidence ?? {}).some(Boolean)
+    )
+      return;
+    const plan = async (refresh: boolean) => {
+      if (
+        !(await approved()) ||
+        (orders.some((o) => o.kind === "Whole Foods") &&
+          !(await readState()).approvals.amazon?.wholeFoods)
+      )
+        return;
+      const result = refresh ? await check() : { response, body };
+      if (
+        !result.response.ok ||
+        !Array.isArray(result.body.gaps) ||
+        !Array.isArray(result.body.held) ||
+        !Array.isArray(result.body.missing)
+      )
+        throw new Error("Could not recheck orders");
+      const blocked = new Set([...result.body.held, ...result.body.missing]);
+      const ready = orders.filter(
+        (o) => !blocked.has(o.orderId) && !held.has(o.orderId),
+      );
+      const next = planEvidence(ready, result.body.gaps, await readState());
+      for (const id of result.body.held)
+        if (typeof id === "string" && Object.hasOwn(states, id))
+          states[id] = "Review";
+      for (const id of result.body.missing)
+        if (
+          typeof id === "string" &&
+          Object.hasOwn(states, id) &&
+          states[id] !== "Review"
+        )
+          states[id] = "Pending";
+      Object.assign(states, next.statuses);
+      return next;
+    };
+    const initial = await plan(readAgain);
+    if (!initial) return;
+    let count = 0;
+    for (const job of initial.jobs) {
+      if (count >= MAX_HISTORY_DETAILS || !(await approved())) break;
+      const allowed = async () => {
+        const a = (await readState()).approvals.amazon;
+        return (
+          !!a?.evidence?.[job.kind] &&
+          !!a.wholeFoods === !!approvals.amazon?.wholeFoods &&
+          (await approved())
+        );
+      };
+      if (!(await allowed())) continue;
+      const key = job.kind + ":" + (await sha256(job.url));
+      if (!(await updateCaptureAttempts(connection, key, true))) continue;
+      if (!(await activeGrant(connection, signal)).active || !(await allowed()))
+        return;
+      count++;
+      for (const id of job.ids) states[id] = "Enriching";
+      await progress(
+        summarizeChecks(states).message +
+          " · " +
+          job.kind.replace("_", " ") +
+          " " +
+          count +
+          "/" +
+          Math.min(MAX_HISTORY_DETAILS, initial.jobs.length),
+        states,
+        String(count),
+      );
+      const proceed = await withHistoryDetail(
+        tab.windowId,
+        job.url,
+        signal,
+        async (detailTab, lifetime) => {
+          if (!(await allowed())) return false;
+          const result = await inspectSupportingPage(detailTab, job.url, {
+            signal: lifetime,
+            ids: job.ids,
+            allowed,
+          });
+          return result === "saved" || result === "empty" || result === "held";
+        },
+      );
+      for (const id of job.ids) states[id] = "Pending";
+      if (!proceed) break;
+    }
+    if (count) await plan(true);
+  };
   const finish = async () => {
+    if (
+      body.gaps &&
+      Object.values(approvals.amazon?.evidence ?? {}).some(Boolean)
+    ) {
+      for (const id in states)
+        if (["Reading", "Queued", "Enriching"].includes(states[id] ?? ""))
+          states[id] = "Pending";
+      const { message, badge } = summarizeChecks(states);
+      return progress(message, states, badge);
+    }
     for (const id in states)
       if (states[id] === "Queued" || states[id] === "Reading")
         states[id] = "Retry later";
@@ -478,13 +600,14 @@ async function captureHistory(
       waiting || review ? "!" : "✓",
     );
   };
-  if (!candidates.length) return finish();
+  if (!candidates.length && !body.gaps?.length) return finish();
   await progress("Summaries saved. Checking missing receipts…", states);
   backfill = backfill
     .then(async () => {
       let opened = 0;
       for (const order of candidates) {
-        if (opened === MAX_HISTORY_DETAILS || !(await approved())) break;
+        if (opened === MAX_HISTORY_DETAILS) break;
+        if (!(await approved())) return;
         // Let an in-flight direct capture finish before opening the receipt.
         await pending.get(order.orderId);
         if (
@@ -493,8 +616,24 @@ async function captureHistory(
           !(await approved()) ||
           !(await retailerEnabled(amazon, order.url))
         )
-          break;
-        if (!(await updateCaptureAttempts(connection, order.orderId, true)))
+          return;
+        const linksOnly = !missing.has(order.orderId);
+        if (
+          linksOnly &&
+          !needsLinks(
+            order,
+            body.gaps?.find((g) => g.orderId === order.orderId),
+            (await readState()).approvals.amazon?.evidence,
+          )
+        )
+          continue;
+        if (
+          !(await updateCaptureAttempts(
+            connection,
+            linksOnly ? "links:" + order.orderId : order.orderId,
+            true,
+          ))
+        )
           continue;
         opened++;
         states[order.orderId] = "Reading";
@@ -512,9 +651,47 @@ async function captureHistory(
           tab.windowId,
           order.url,
           signal,
-          (detailTab, lifetime) =>
-            captureOnce(detailTab, order.url, "history", lifetime),
+          async (detailTab, lifetime) => {
+            const captured =
+              linksOnly ||
+              (await captureOnce(detailTab, order.url, "history", lifetime));
+            if (
+              captured &&
+              !lifetime.aborted &&
+              (approvals.amazon?.evidence?.shipment ||
+                approvals.amazon?.evidence?.return) &&
+              (await approved()) &&
+              (await retailerEnabled(amazon, order.url))
+            ) {
+              const [scan] = await chrome.scripting.executeScript({
+                target: { tabId: detailTab },
+                func: (expected: string) =>
+                  location.href === expected &&
+                  !document.querySelector(
+                    '#ap_signin_form, input[name="captchaGuess"], #captchacharacters',
+                  )
+                    ? Array.from(
+                        document.querySelectorAll<HTMLAnchorElement>(
+                          'a[href*="/progress-tracker/"],a[href*="/ship-track"],a[href*="/returns/"]',
+                        ),
+                      )
+                        .filter((a) => a.checkVisibility())
+                        .map((a) => a.href)
+                        .slice(0, 25)
+                    : null,
+                args: [order.url],
+              });
+              if (!scan?.result) return false;
+              order.links.push(...scan.result);
+            }
+            return captured && !lifetime.aborted;
+          },
         );
+        if (linksOnly) {
+          states[order.orderId] = "Partial";
+          if (!proceed) return;
+          continue;
+        }
         const record = (await readState()).captures.find(
           (r) => r.orderId === order.orderId && Date.parse(r.at) >= startedAt,
         );
@@ -525,8 +702,9 @@ async function captureHistory(
             : record.outcome === "refused"
               ? "Review"
               : "Failed";
-        if (!proceed) break;
+        if (!proceed) return;
       }
+      await enrich(opened > 0);
     })
     .then(finish);
   const work = backfill;
@@ -534,7 +712,15 @@ async function captureHistory(
   await work;
 }
 
-async function inspectSupportingPage(tabId: number, url: string) {
+async function inspectSupportingPage(
+  tabId: number,
+  url: string,
+  managed?: {
+    signal: AbortSignal;
+    ids: string[];
+    allowed: () => Promise<boolean>;
+  },
+) {
   const page = evidencePage(url);
   if (!page) return;
   const state = await readState();
@@ -542,21 +728,25 @@ async function inspectSupportingPage(tabId: number, url: string) {
   const access = approvals.amazon;
   if (!connection || connection.refusedAt || !access?.evidence?.[page.kind])
     return;
-  const orders = knownOrders(page, state);
+  const orders = knownOrders(page, state).filter(
+    (id) => !managed || managed.ids.includes(id),
+  );
   if (!orders.length) return;
   const active = async () => {
     const { approvals: current } = await readState();
     return (
+      (!managed || (!managed.signal.aborted && (await managed.allowed()))) &&
       current.amazon?.evidence?.[page.kind] &&
       !!current.amazon.wholeFoods === !!access.wholeFoods &&
       (await permission(amazon)) &&
       (await connected(connection)) &&
-      (await stillOn(tabId, url))
+      (await stillOn(tabId, url)) &&
+      !managed?.signal.aborted
     );
   };
   if (
     !(await active()) ||
-    !(await activeGrant(connection)).active ||
+    !(await activeGrant(connection, managed?.signal)).active ||
     !(await active())
   )
     return;
@@ -566,14 +756,22 @@ async function inspectSupportingPage(tabId: number, url: string) {
     args: [url, page, orders],
   });
   if (!(await active())) return;
-  const items = await normalizeFacts(read?.result ?? [], parsePrintedUsd);
+  if (!read?.result) return;
+  const items = await normalizeFacts(read.result, parsePrintedUsd);
   if (!(await active())) return;
-  if (!items?.length)
-    return reportPage(tabId, "No matching details found.", "");
-  const { response, body } = await request(connection, "evidence", undefined, {
-    version: 1,
-    items,
-  });
+  if (!items.length) {
+    await reportPage(tabId, "No matching details found.", "");
+    return "empty" as const;
+  }
+  const { response, body } = await request(
+    connection,
+    "evidence",
+    managed?.signal,
+    {
+      version: 1,
+      items,
+    },
+  );
   if (!(await active())) return;
   if (TERMINAL_REFUSALS.has(body.error ?? ""))
     return stopRevoked(connection, body.message ?? "Reconnect to Cubby.");
@@ -592,6 +790,7 @@ async function inspectSupportingPage(tabId: number, url: string) {
     .filter(Boolean)
     .join(" · ");
   await reportPage(tabId, message, body.held ? "!" : "✓");
+  return body.held ? ("held" as const) : ("saved" as const);
 }
 async function reportPage(tabId: number, message: string, badge: string) {
   await chrome.storage.session.set({ ["evidence:" + tabId]: message });
@@ -625,10 +824,14 @@ function inspectTab(tabId: number, tab: chrome.tabs.Tab) {
       })
       .catch(() => {});
   } else if (tab.status === "complete" && evidencePage(url)) {
-    void inspectSupportingPage(tabId, url).catch(async () => {
-      if (await stillOn(tabId, url))
-        await reportPage(tabId, "Could not check this page.", "!");
-    });
+    void ignoreHistoryDetail(tabId, tab.active)
+      .then((ignore) =>
+        ignore ? undefined : inspectSupportingPage(tabId, url),
+      )
+      .catch(async () => {
+        if (await stillOn(tabId, url))
+          await reportPage(tabId, "Could not check this page.", "!");
+      });
   }
 }
 

@@ -347,7 +347,9 @@ function renderProgress(view: HistoryView) {
     status.hidden = !status.textContent;
     status.classList.toggle(
       "problem",
-      live ? live === "Failed" : status.dataset["problem"] === "true",
+      live
+        ? ["Failed", "Review", "Partial"].includes(live)
+        : status.dataset["problem"] === "true",
     );
   }
 }

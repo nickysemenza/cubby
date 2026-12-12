@@ -1,6 +1,6 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.5.0 is a private Manifest V3 extension. Build it locally for
+Cubby Capture 0.6.0 is a private Manifest V3 extension. Build it locally for
 the Chrome profile you use for shopping. The automated tests use a disposable
 profile.
 
@@ -15,8 +15,7 @@ profile.
   missing and held IDs.
 - For missing orders on that page, Cubby Capture opens up to 10 approved detail
   links in inactive tabs, one at a time. It follows the canonical same-host
-  links from the current list and leaves pagination, recommendations and product
-  pages alone. It closes its own tabs only while they remain inactive on the
+  links from the current list and leaves pagination and recommendations alone. It closes its own tabs only while they remain inactive on the
   expected page. Activating a tab or navigating it away leaves that tab open.
   Sign-in, challenges, timeouts, revocation and disconnect stop the batch.
 - Opening an approved order detail yourself uses the same capture.
@@ -53,8 +52,12 @@ links. Items plus printed tax must match the receipt total to the cent.
 ## Additional Amazon pages
 
 Open **Capture settings** to opt into any of the following. Each starts off.
-The extension checks these pages only on visits. The background receipt queue
-never opens them. The extension keeps the most recent 50 accepted summaries and 50 capture results for
+Opening Your Orders also checks approved pages automatically for gaps reported by Cubby.
+Up to ten additional tabs open sequentially. Product IDs must match locally, tracking
+and return links come from the order, and gift activity is checked once per batch.
+Only matching facts go to Cubby. Unresolved pages share the bounded retry policy.
+The popup rechecks saved evidence. Complete refers to the supported checks for
+that list, not financial settlement. The extension keeps the most recent 50 accepted summaries and 50 capture results for
 local matching. Revisit a receipt to refresh the list after updating.
 
 - **Products from captured orders** matches an exact product ID locally before
@@ -97,7 +100,7 @@ pnpm --dir apps/chrome test
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
-`apps/chrome/out/cubby-capture-0.5.0.zip` for local use. The build uses
+`apps/chrome/out/cubby-capture-0.6.0.zip` for local use. The build uses
 Node 24+ and the repository Rust/WASM toolchain. The module runs locally.
 
 Playwright uses synthetic retailer pages and a local Cubby mock. The mock
