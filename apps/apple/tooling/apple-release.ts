@@ -45,8 +45,16 @@ export const APPLE_GENERATED_DIRS = [
   "apps/apple/CubbyKit/Sources/CubbyAPI/Models",
 ] as const;
 
-/** Deterministic SHA-256 over every generated Apple artifact's relative path and bytes. */
-export function hashAppleGeneratedArtifacts(cwd: string): string {
+// Only the contents of these SwiftPM resources may bypass simulator compilation.
+// Hash paths in both digests so a missing, added or renamed resource still builds.
+const hostTestedResources = new Set(
+  ["entity-manifest", "native-coverage", "operation-catalog"].map(
+    (name) => `apps/apple/CubbyKit/Sources/CubbyKit/Generated/${name}.json`,
+  ),
+);
+
+/** TestFlight checks all bytes. CI also compares the inputs to compilation. */
+export function hashAppleGeneratedArtifacts(cwd: string) {
   const files: string[] = [];
   const walk = (relDir: string) => {
     const absDir = path.join(cwd, relDir);
@@ -64,14 +72,16 @@ export function hashAppleGeneratedArtifacts(cwd: string): string {
       throw new Error(`No generated Apple artifacts found in ${dir}`);
   }
   files.sort();
-  const hash = createHash("sha256");
+  const full = createHash("sha256");
+  const compiled = createHash("sha256");
   for (const file of files) {
-    hash.update(file);
-    hash.update("\0");
-    hash.update(readFileSync(path.join(cwd, file)));
-    hash.update("\0");
+    const data = readFileSync(path.join(cwd, file));
+    full.update(file).update("\0").update(data).update("\0");
+    compiled.update(file).update("\0");
+    if (!hostTestedResources.has(file)) compiled.update(data);
+    compiled.update("\0");
   }
-  return hash.digest("hex");
+  return { full: full.digest("hex"), compiled: compiled.digest("hex") };
 }
 export type GitHub = {
   // Resolves to the documented GitHub REST response shape for `route`.
@@ -308,13 +318,16 @@ const versionAtCommit = (cwd: string, before: string): string | null => {
 };
 
 async function main(command: string | undefined) {
-  if (command === "hash-generated") {
-    console.log(hashAppleGeneratedArtifacts(process.cwd()));
+  if (command === "hash-generated" || command === "ci-hashes") {
+    const { full, compiled } = hashAppleGeneratedArtifacts(
+      process.argv[3] ?? process.cwd(),
+    );
+    console.log(command === "ci-hashes" ? `${full}:${compiled}` : full);
     return;
   }
   if (command !== "plan" && command !== "guard")
     throw new Error(
-      "usage: node apps/apple/tooling/apple-release.ts plan|guard|hash-generated",
+      "usage: node apps/apple/tooling/apple-release.ts plan|guard|hash-generated|ci-hashes",
     );
   const local = !process.env.GITHUB_ACTIONS;
   const github = restGitHub(

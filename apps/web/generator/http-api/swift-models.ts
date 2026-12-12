@@ -104,29 +104,13 @@ const caseName = (value: string) => {
 const identifier = (value: string) =>
   `\`${value.replace(/[^A-Za-z0-9_]/gu, "_")}\``;
 
-// One model file per domain until it outgrows this, so the Swift driver can
-// spread a large domain across several frontend jobs.
-const MAX_MODEL_FILE_LINES = 2000;
-const chunkSources = (sources: readonly string[]): string[][] => {
-  const sizes = sources.map((source) => source.split("\n").length + 1);
-  const total = sizes.reduce((sum, size) => sum + size, 0);
-  const count = Math.ceil(total / MAX_MODEL_FILE_LINES);
-  const target = total / count;
-  const chunks: string[][] = [];
-  let lines = 0;
-  for (const [index, source] of sources.entries()) {
-    // A declaration joins the chunk holding most of it, so chunks stay even.
-    if (
-      chunks.length === 0 ||
-      (chunks.length < count && lines + sizes[index]! / 2 > target)
-    ) {
-      chunks.push([]);
-      lines = 0;
-    }
-    chunks.at(-1)!.push(source);
-    lines += sizes[index]!;
-  }
-  return chunks;
+// Shared is large enough to split across frontend jobs. Fixed alphabetical
+// ranges keep a declaration in the same file when another model grows.
+const modelFile = (domain: string, name: string) => {
+  if (domain !== "shared") return domain;
+  if (name.localeCompare("ImageSource") < 0) return "shared-01";
+  if (name.localeCompare("Report") < 0) return "shared-02";
+  return "shared-03";
 };
 
 // String literals and backticked names are data, never type references.
@@ -1101,25 +1085,28 @@ export function renderSwiftModels(
   )) {
     const uses = domains.get(name);
     const domain = uses?.size === 1 ? [...uses][0]! : "shared";
-    modelBucket.set(name, bucketForDomain(domain));
-    const group = groups.get(domain) ?? [];
+    const bucket = bucketForDomain(domain);
+    modelBucket.set(name, bucket);
+    const file = `${bucket}/${modelFile(domain, name)}`;
+    const group = groups.get(file) ?? [];
     group.push([name, source]);
-    groups.set(domain, group);
+    groups.set(file, group);
   }
   const emitModels = (kept: ReadonlySet<string>): SwiftModels => {
-    const artifacts = [...groups].flatMap(([domain, entries]) => {
-      const bucket = bucketForDomain(domain);
-      const chunks = chunkSources(
-        entries.filter(([name]) => kept.has(name)).map(([, source]) => source),
-      );
-      const imports =
-        bucket === "Shared"
-          ? "import Foundation\nimport CubbyAPISupport"
-          : "import Foundation\nimport CubbyAPISupport\nimport CubbyAPIShared";
-      return chunks.map((sources, index) => ({
-        relativePath: `apps/apple/CubbyKit/Sources/CubbyAPI/Models/${bucket}/${domain}${chunks.length === 1 ? "" : `-${String(index + 1).padStart(2, "0")}`}.gen.swift`,
-        source: `${generatedHeader}// swift-format-ignore-file\n${imports}\n\n${sources.join("\n\n")}\n`,
-      }));
+    const artifacts = [...groups].flatMap(([file, entries]) => {
+      const sources = entries
+        .filter(([name]) => kept.has(name))
+        .map(([, source]) => source);
+      if (!sources.length) return [];
+      const imports = file.startsWith("Shared/")
+        ? "import Foundation\nimport CubbyAPISupport"
+        : "import Foundation\nimport CubbyAPISupport\nimport CubbyAPIShared";
+      return [
+        {
+          relativePath: `apps/apple/CubbyKit/Sources/CubbyAPI/Models/${file}.gen.swift`,
+          source: `${generatedHeader}// swift-format-ignore-file\n${imports}\n\n${sources.join("\n\n")}\n`,
+        },
+      ];
     });
     artifacts.push({
       relativePath:

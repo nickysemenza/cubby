@@ -64,6 +64,7 @@ jobs:
       rust: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
       chrome: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.chrome == 'true' }}
       apple: ${{ steps.gate.outputs.apple }}
+      host_only: ${{ steps.gate.outputs.host_only }}
       purchase: ${{ inputs.purchase-import || steps.filter.outputs.purchase == 'true' }}
     steps:
       # A push diffs against its `before` commit with git; a pull request
@@ -148,7 +149,7 @@ jobs:
         if: steps.preflight.outputs.mode != 'skip'
         run: |
           pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
-          hash="$(node apps/apple/tooling/apple-release.ts hash-generated)"
+          hash="$(node apps/apple/tooling/apple-release.ts ci-hashes)"
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
       # Checkout cleans the workspace. Restore the hash only after checkout.
       - name: Restore base Apple generated hash
@@ -158,7 +159,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .apple-gen-hash
-          key: apple-gen-hash-${{ github.event.pull_request.base.sha }}
+          key: apple-gen-hash-v2-${{ github.event.pull_request.base.sha }}
       # A newer push can supersede the base run before it saves the hash.
       # Reuse Nx in an isolated tree with the base lockfile. Never substitute
       # the latest main commit or overwrite the PR inputs uploaded below.
@@ -177,16 +178,16 @@ jobs:
           if [[ "$BASE_HIT" == true && -f .apple-gen-hash ]]; then
             hash="$(<.apple-gen-hash)"
           fi
-          if [[ ! "$hash" =~ ^[a-f0-9]{64}$ ]]; then
+          if [[ ! "$hash" =~ ^[a-f0-9]{64}:[a-f0-9]{64}$ ]]; then
             echo "Regenerating Apple inputs for $BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
             base="$(mktemp -d "$RUNNER_TEMP/apple-base.XXXXXXXX")"
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
             git archive "$BASE_SHA" | tar -x -C "$base"
             pnpm --dir "$base" install --frozen-lockfile --prefer-offline --filter cubby --filter '@cubby/schemas...'
             pnpm --dir "$base" exec nx run cubby-checks:gen-apple --outputStyle=stream
-            hash="$(pnpm --dir "$base" exec node apps/apple/tooling/apple-release.ts hash-generated)"
+            hash="$(node apps/apple/tooling/apple-release.ts ci-hashes "$base")"
           fi
-          [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$hash" =~ ^[a-f0-9]{64}:[a-f0-9]{64}$ ]]
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
       - name: Resolve Apple checks
         id: gate
@@ -196,20 +197,25 @@ jobs:
           HEAD_HASH: ${{ steps.generated.outputs.hash }}
         run: |
           apple=true
+          host_only=false
           reason="native or explicitly requested"
           if [[ "$MODE" == skip ]]; then
             apple=false
             reason="no native inputs changed"
           elif [[ "$MODE" == compare ]]; then
-            if [[ -z "$BASE_HASH" ]]; then
+            if [[ ! "$BASE_HASH" =~ ^[a-f0-9]{64}:[a-f0-9]{64}$ || ! "$HEAD_HASH" =~ ^[a-f0-9]{64}:[a-f0-9]{64}$ ]]; then
               reason="base hash unavailable"
             elif [[ "$HEAD_HASH" == "$BASE_HASH" ]]; then
               apple=false
               reason="generated inputs unchanged"
+            elif [[ "${HEAD_HASH#*:}" == "${BASE_HASH#*:}" ]]; then
+              host_only=true
+              reason="only bundled JSON changed, running host tests"
             else
               reason="generated inputs changed"
             fi
           fi
+          echo "host_only=$host_only" >> "$GITHUB_OUTPUT"
           echo "apple=$apple" >> "$GITHUB_OUTPUT"
           echo "Run Apple checks: $apple ($reason)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload Apple generated inputs
@@ -249,14 +255,14 @@ jobs:
         run: pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
       - name: Record main Apple generated hash
         if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        run: node apps/apple/tooling/apple-release.ts hash-generated > .apple-gen-hash
+        run: node apps/apple/tooling/apple-release.ts ci-hashes > .apple-gen-hash
       - name: Save main Apple generated hash
         if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .apple-gen-hash
-          key: apple-gen-hash-${{ github.sha }}
+          key: apple-gen-hash-v2-${{ github.sha }}
       - name: Design tokens
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm exec nx run cubby-checks:design-tokens --outputStyle=stream
@@ -477,10 +483,11 @@ jobs:
           build-cache: "true"
       - name: Run CubbyKit and CubbyDesignSystem host tests
         id: host
-        run: bash apps/apple/tooling/apple-check.sh host
+        run: bash apps/apple/tooling/build-timing.sh "Host tests" bash apps/apple/tooling/apple-check.sh host
       - name: Run iOS simulator build
         id: simulator
-        run: bash apps/apple/tooling/apple-check.sh app
+        if: needs.plan.outputs.host_only != 'true'
+        run: bash apps/apple/tooling/build-timing.sh "Simulator" bash apps/apple/tooling/apple-check.sh app
       # A failed or canceled compile must not permanently populate an exact
       # cache key; caches save only after both checks succeed.
       - name: Save Apple compilation cache

@@ -151,7 +151,7 @@ archive_platform() {
 
   local source_packages="$PWD/apps/apple/SourcePackages"
 
-  xcodebuild archive \
+  bash apps/apple/tooling/build-timing.sh "Archive $platform" xcodebuild archive \
     -project "$project" \
     -scheme "$scheme" \
     -configuration Release \
@@ -239,7 +239,7 @@ export_platform() {
   local archive="$1"
   local output="$2"
   local options="$3"
-  xcodebuild -exportArchive \
+  bash apps/apple/tooling/build-timing.sh "Export and upload $platform" xcodebuild -exportArchive \
     -archivePath "$archive" \
     -exportPath "$output" \
     -exportOptionsPlist "$options" \

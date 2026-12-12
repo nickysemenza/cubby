@@ -1,3 +1,4 @@
+import CubbyHTTP
 import Foundation
 
 /// The CLI's raw JSON escape hatch, using the same HTTP transport as typed native calls.
@@ -31,10 +32,10 @@ public actor CubbyDebugClient {
         try await transport.sendBatch(items)
     }
 
-    public static let maxBatchSize = NativeHTTPTransport.maxBatchSize
+    public static let maxBatchSize = OperationHTTPClient.maxBatchSize
 
     /// Whether `key` is a safe `Idempotency-Key` header value.
     public static func isValidIdempotencyKey(_ key: String) -> Bool {
-        (try? NativeHTTPTransport.validatedIdempotencyKey(key)) != nil
+        (try? OperationHTTPClient.validatedIdempotencyKey(key)) != nil
     }
 }
