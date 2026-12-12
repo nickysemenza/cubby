@@ -32,6 +32,7 @@ export {
 export {
   completenessScore,
   qualityCompleteness,
+  qualityScoreBand,
   qualityStatusOf,
   type QualityTerm,
 } from "./data-quality-score";
@@ -40,8 +41,12 @@ export {
   dataQuality,
   dataQualityException,
   dataQualityGap,
+  dataQualityScoreBand,
+  dataQualityScoreBandFloor,
+  dataQualityScoreBandLabel,
   dataQualityStatus,
   type DataExceptionReason,
+  type DataQualityScoreBand,
   type DataQuality,
   type DataQualityException,
   type DataQualityGap,

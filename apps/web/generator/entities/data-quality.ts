@@ -1,6 +1,10 @@
 import { dataQualityLabel } from "@cubby/schemas/field-envelope-presentation";
 import { displayImageQualityCheck } from "@cubby/schemas/compiler/entity-definitions/data-quality-image";
-import { dataQuality } from "@cubby/schemas/data-quality-shape";
+import {
+  dataQuality,
+  dataQualityScoreBand,
+  dataQualityScoreBandLabel,
+} from "@cubby/schemas/data-quality-shape";
 import { defaultFieldDisplay } from "@cubby/schemas/entity-definitions/definition";
 import { compiledFieldDisplay } from "./presentation.ts";
 import {
@@ -21,9 +25,10 @@ export interface CompiledDataQualityResult {
 
 const DATA_QUALITY_FIELD = "dataQuality";
 const DATA_GAPS_FIELD = "dataGaps";
+const DATA_SCORE_FIELD = "dataScore";
 /**
  * The sort shares the column's id: a list column sorts by its own id, so the
- * one "Quality" column is what sorts by missing checks (asc = most first).
+ * one "Quality" column is what sorts by score (asc = defects, then lowest).
  */
 const DATA_QUALITY_SORT = "dataQuality";
 const DATA_QUALITY_LIST_RENDERER = "data-quality";
@@ -119,7 +124,7 @@ export const compileDataQuality = (
   context: string,
   policyGapKinds: Readonly<Record<string, "missing" | "defect">> = {},
 ): CompiledDataQualityResult => {
-  const reserved = [DATA_QUALITY_FIELD, DATA_GAPS_FIELD];
+  const reserved = [DATA_QUALITY_FIELD, DATA_GAPS_FIELD, DATA_SCORE_FIELD];
   const declaredReserved = fieldModel.fields.find((field) =>
     reserved.includes(field.key),
   );
@@ -130,7 +135,7 @@ export const compileDataQuality = (
   if (raw === null) {
     if (declaredReserved || reservedDescriptor || declaredSort)
       throw new EntityDeclarationError(
-        `${context} spells ${DATA_QUALITY_FIELD}/${DATA_GAPS_FIELD}/${DATA_QUALITY_SORT} by hand; declare capabilities.dataQuality instead.`,
+        `${context} spells ${DATA_QUALITY_FIELD}/${DATA_GAPS_FIELD}/${DATA_SCORE_FIELD}/${DATA_QUALITY_SORT} by hand; declare capabilities.dataQuality instead.`,
       );
     const field = qualityField(entityKey);
     return {
@@ -161,7 +166,7 @@ export const compileDataQuality = (
   }
   if (declaredReserved || reservedDescriptor || declaredSort)
     throw new EntityDeclarationError(
-      `${context}.capabilities.dataQuality owns ${DATA_QUALITY_FIELD}, ${DATA_GAPS_FIELD} and ${DATA_QUALITY_SORT}; remove the hand-declared copy.`,
+      `${context}.capabilities.dataQuality owns ${DATA_QUALITY_FIELD}, ${DATA_GAPS_FIELD}, ${DATA_SCORE_FIELD} and ${DATA_QUALITY_SORT}; remove the hand-declared copy.`,
     );
   if (!hasContract)
     throw new EntityDeclarationError(
@@ -231,6 +236,33 @@ export const compileDataQuality = (
     }),
     validation: { read: null, create: null, update: null },
   };
+  const dataScoreField: EntityField = {
+    ...dataGapsField,
+    key: DATA_SCORE_FIELD,
+    label: "Score band",
+    explanation: {
+      ruleId: `${entityKey}.data-score`,
+      version: 1,
+      description:
+        "The record's completeness score (0–100); an unresolved defect outranks any score.",
+      resolver: "field",
+      projections: { list: "dataQuality.score", summary: "dataQuality.score" },
+      sourceDependencies: [
+        { path: "dataQuality.score", label: "Completeness score" },
+      ],
+    },
+    // Hidden: it hosts the `dataScoreBand` header filter; the Quality column
+    // already shows the score.
+    display: compiledFieldDisplay(defaultFieldDisplay(), {
+      list: true,
+      detailOrder: null,
+      listOrder: raw.listOrder ?? null,
+      width: "sm",
+      readPath: "dataQuality.score",
+      listHidden: true,
+      valueOptions: null,
+    }),
+  };
   const descriptorBase = {
     optionsRef: null,
     optionsKey: null,
@@ -283,6 +315,20 @@ export const compileDataQuality = (
     exclude: { field: `${DATA_GAPS_FIELD}Exclude` },
     wire: { kind: "param", name: "dataGap" },
   };
+  const bandDescriptor: FilterDescriptor = {
+    ...descriptorBase,
+    columnId: DATA_SCORE_FIELD,
+    field: "dataScoreBand",
+    urlKey: DATA_SCORE_FIELD,
+    kind: "multiselect",
+    placeholder: "Filter score band...",
+    options: dataQualityScoreBand.options.map((value) => ({
+      value,
+      label: dataQualityScoreBandLabel[value],
+    })),
+    exclude: { field: `${DATA_SCORE_FIELD}Exclude` },
+    wire: { kind: "param", name: "dataScoreBand" },
+  };
   const sort = fieldModel.sort;
   return {
     dataQuality: {
@@ -295,7 +341,12 @@ export const compileDataQuality = (
     },
     fieldModel: {
       ...fieldModel,
-      fields: [...fieldModel.fields, dataQualityField, dataGapsField],
+      fields: [
+        ...fieldModel.fields,
+        dataQualityField,
+        dataGapsField,
+        dataScoreField,
+      ],
       output: [...fieldModel.output, DATA_QUALITY_FIELD],
       sort: {
         ...sort,
@@ -306,7 +357,7 @@ export const compileDataQuality = (
     // the descriptors to (cookbook's browser is not a kernel list), so it
     // gets the score and column without the two filters.
     descriptors: hasFilterSchema
-      ? [...descriptors, statusDescriptor, gapDescriptor]
+      ? [...descriptors, statusDescriptor, gapDescriptor, bandDescriptor]
       : descriptors,
   };
 };

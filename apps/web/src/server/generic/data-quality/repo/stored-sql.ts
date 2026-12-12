@@ -1,4 +1,6 @@
 import {
+  dataCheckAssessed,
+  dataCheckKind,
   dataChecksByEntity,
   type DataCheck,
   type ScoredEntity,
@@ -76,3 +78,59 @@ export const storedGapCountSql = (kind: ScoredEntity, t: ScoredTable): SQL =>
           dataChecksByEntity[kind].options.map((check) => sql`${check}`),
           sql`, `,
         )}]::text[]))`;
+
+/**
+ * Per-row published counts the numeric score and defect rank both read:
+ * assessed passes and gaps (the score's denominator) and unresolved defect
+ * gaps (diagnostics included, as `qualityStatusOf` counts them).
+ */
+const storedCountsSql = (
+  kind: ScoredEntity,
+  t: ScoredTable,
+  select: (counts: { passed: SQL; missing: SQL; defects: SQL }) => SQL,
+): SQL => {
+  const checks = dataChecksByEntity[kind].options;
+  const assessed = checks.filter((check) => dataCheckAssessed[check]);
+  const defects = checks.filter((check) => dataCheckKind[check] === "defect");
+  const keys = (list: readonly DataCheck[]) =>
+    list.length === 0
+      ? sql`ARRAY[]::text[]`
+      : sql`ARRAY[${sql.join(
+          list.map((check) => sql`${check}`),
+          sql`, `,
+        )}]::text[]`;
+  return sql`(SELECT ${select({
+    passed: sql`s.passed`,
+    missing: sql`s.missing`,
+    defects: sql`s.defects`,
+  })} FROM (SELECT
+      count(*) FILTER (WHERE c.value = ${"pass"} AND c.key = ANY(${keys(assessed)})) AS passed,
+      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${keys(assessed)})) AS missing,
+      count(*) FILTER (WHERE c.value = ${"gap"} AND c.key = ANY(${keys(defects)})) AS defects
+    FROM "QualitySnapshot" dq, jsonb_each_text(${checklistStatesSql(kind, t)}) c
+    WHERE dq."entityId" = ${t.id} AND dq.kind = ${kind} AND dq."rulesVersion" = ${storedEntryFor(kind).rulesVersion}
+  ) s)`;
+};
+
+/**
+ * `completenessScore(passed, missing)` in SQL: the exact integer 0..100 a row
+ * displays, null when no assessed check counts. 100 is reserved for a closed
+ * denominator, so any open gap caps at 99.
+ */
+export const storedScoreSql = (kind: ScoredEntity, t: ScoredTable): SQL =>
+  storedCountsSql(
+    kind,
+    t,
+    ({ passed, missing }) => sql`CASE
+      WHEN ${passed} + ${missing} = 0 THEN NULL
+      WHEN ${missing} = 0 THEN 100
+      ELSE least(99, round(100.0 * ${passed} / (${passed} + ${missing})))::int END`,
+  );
+
+/** 0 when an unresolved defect check holds a gap, else 1; sorts defects first. */
+export const storedDefectRankSql = (kind: ScoredEntity, t: ScoredTable): SQL =>
+  sql`coalesce(${storedCountsSql(
+    kind,
+    t,
+    ({ defects }) => sql`CASE WHEN ${defects} > 0 THEN 0 ELSE 1 END`,
+  )}, 1)`;
