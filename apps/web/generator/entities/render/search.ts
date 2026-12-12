@@ -61,94 +61,161 @@ const searchCodecSpec = (
   }
 };
 
+const isStringArray = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every((entry) => typeof entry === "string");
+
+const walkLeafArrays = (
+  value: unknown,
+  visit: (arr: readonly string[]) => void,
+) => {
+  if (isStringArray(value)) {
+    visit(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    // Spec tuple `[tag, ...args]`: inspect args (skip tag at index 0).
+    for (let i = 1; i < value.length; i += 1) walkLeafArrays(value[i], visit);
+  } else if (
+    value !== null &&
+    typeof value === "object" &&
+    Object.getPrototypeOf(value) === Object.prototype
+  ) {
+    for (const entry of Object.values(value)) walkLeafArrays(entry, visit);
+  }
+};
+
+const replaceLeafArraysWith = (
+  value: unknown,
+  lookup: (key: string) => string | undefined,
+): unknown => {
+  if (isStringArray(value)) {
+    const pooled = lookup(JSON.stringify(value));
+    return pooled ? tsReference(pooled) : value;
+  }
+  if (Array.isArray(value)) {
+    return [
+      value[0],
+      ...value.slice(1).map((entry) => replaceLeafArraysWith(entry, lookup)),
+    ];
+  }
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    Object.getPrototypeOf(value) === Object.prototype
+  ) {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, entry]) => [
+        k,
+        replaceLeafArraysWith(entry, lookup),
+      ]),
+    );
+  }
+  return value;
+};
+
 /**
- * Intern string arrays that appear more than once across entities (shared
- * sentinel lists, machinery stages, data-quality statuses, exclude twins,
- * share modes, view sets) so the generated route-tree module stays compact.
+ * Intern string arrays shared across >= 2 entities into `entity-search-pool.gen.ts`,
+ * and arrays repeated >= 2 times inside a single entity as local consts in that
+ * entity's own `entity-search.<entity>.gen.ts` module.
  */
-function internRepeatedStringArrays(
-  specs: Record<string, Record<string, unknown>>,
-) {
-  const isStringArray = (value: unknown): value is readonly string[] =>
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every((entry) => typeof entry === "string");
+function internSearchArrays(rawSpecs: Record<string, Record<string, unknown>>) {
+  const entityPresence = new Map<
+    string,
+    { value: readonly string[]; entities: Set<string> }
+  >();
+  for (const [entityKey, spec] of Object.entries(rawSpecs)) {
+    walkLeafArrays(spec, (arr) => {
+      const key = JSON.stringify(arr);
+      if (key.length <= 10) return;
+      const existing = entityPresence.get(key);
+      if (existing) existing.entities.add(entityKey);
+      else
+        entityPresence.set(key, {
+          value: arr,
+          entities: new Set([entityKey]),
+        });
+    });
+  }
 
-  const counts = new Map<string, { value: readonly string[]; count: number }>();
-  const countLeafArrays = (value: unknown) => {
-    if (isStringArray(value)) {
-      // Only intern actual option/sentinel/value arrays, never a 2-element
-      // `["i", entity]` tuple whose first element is a tag.
-      const key = JSON.stringify(value);
-      const existing = counts.get(key);
-      if (existing) existing.count += 1;
-      else counts.set(key, { value, count: 1 });
-      return;
-    }
-    if (Array.isArray(value)) {
-      // Spec tuple `[tag, ...args]`: inspect args (skip tag at index 0).
-      for (let i = 1; i < value.length; i += 1) countLeafArrays(value[i]);
-    } else if (
-      value !== null &&
-      typeof value === "object" &&
-      Object.getPrototypeOf(value) === Object.prototype
-    ) {
-      for (const entry of Object.values(value)) countLeafArrays(entry);
-    }
-  };
-  countLeafArrays(specs);
-
-  const pool = new Map<string, string>();
-  const poolConsts: {
+  const sharedPool = new Map<string, string>();
+  const sharedPoolConsts: {
     name: string;
-    exported: false;
+    exported: true;
     value: readonly string[];
   }[] = [];
-  let index = 0;
-  for (const [key, { value, count }] of [...counts.entries()].sort((a, b) =>
-    a[0].localeCompare(b[0]),
+  let sharedIndex = 0;
+  for (const [key, { value, entities }] of [...entityPresence.entries()].sort(
+    (a, b) => a[0].localeCompare(b[0]),
   )) {
-    if (count > 1 && key.length > 10) {
-      const name = `a${index}`;
-      index += 1;
-      pool.set(key, name);
-      poolConsts.push({ name, exported: false, value });
+    if (entities.size > 1) {
+      const name = `a${sharedIndex}`;
+      sharedIndex += 1;
+      sharedPool.set(key, name);
+      sharedPoolConsts.push({ name, exported: true, value });
     }
   }
 
-  const replaceLeafArrays = (value: unknown): unknown => {
-    if (isStringArray(value)) {
-      const pooled = pool.get(JSON.stringify(value));
-      return pooled ? tsReference(pooled) : value;
-    }
-    if (Array.isArray(value)) {
-      return [value[0], ...value.slice(1).map(replaceLeafArrays)];
-    }
-    if (
-      value !== null &&
-      typeof value === "object" &&
-      Object.getPrototypeOf(value) === Object.prototype
-    ) {
-      return Object.fromEntries(
-        Object.entries(value).map(([k, entry]) => [
-          k,
-          replaceLeafArrays(entry),
-        ]),
+  const perEntity = Object.fromEntries(
+    Object.entries(rawSpecs).map(([entityKey, spec]) => {
+      const localCounts = new Map<
+        string,
+        { value: readonly string[]; count: number }
+      >();
+      const usedShared = new Set<string>();
+      walkLeafArrays(spec, (arr) => {
+        const key = JSON.stringify(arr);
+        const shared = sharedPool.get(key);
+        if (shared) {
+          usedShared.add(shared);
+          return;
+        }
+        if (key.length <= 10) return;
+        const existing = localCounts.get(key);
+        if (existing) existing.count += 1;
+        else localCounts.set(key, { value: arr, count: 1 });
+      });
+      const localPool = new Map<string, string>();
+      const localConsts: {
+        name: string;
+        exported: false;
+        value: readonly string[];
+      }[] = [];
+      let localIndex = 0;
+      for (const [key, { value, count }] of [...localCounts.entries()].sort(
+        (a, b) => a[0].localeCompare(b[0]),
+      )) {
+        if (count > 1) {
+          const name = `l${localIndex}`;
+          localIndex += 1;
+          localPool.set(key, name);
+          localConsts.push({ name, exported: false, value });
+        }
+      }
+      const replaced = replaceLeafArraysWith(
+        spec,
+        (key) => sharedPool.get(key) ?? localPool.get(key),
       );
-    }
-    return value;
-  };
+      return [
+        entityKey,
+        {
+          usedShared: [...usedShared].sort(),
+          localConsts,
+          spec: replaced,
+        },
+      ] as const;
+    }),
+  );
 
-  return {
-    poolConsts,
-    specs: replaceLeafArrays(specs),
-  };
+  return { sharedPoolConsts, perEntity };
 }
 
 /**
- * `entity-search.gen.ts`: one `{ schema, validate, defaults }` per entity.
- * `validate` / `schema` are the list route's `validateSearch` (manifest filter
- * keys, the shared table keys, and `create` for a dialog-created entity);
+ * Per-entity `entity-search.<entity>.gen.ts` modules + `entity-search-pool.gen.ts`
+ * + thin `entity-search.gen.ts` barrel: one `{ schema, validate, defaults }` per
+ * entity. `validate` / `schema` are the list route's `validateSearch` (manifest
+ * filter keys, the shared table keys, and `create` for a dialog-created entity);
  * `defaults` names every key, because `stripSearchParams(defaults)` strips only
  * the keys it is given. Hand-written routes compose route-only keys on top of
  * `schema`.
@@ -157,16 +224,6 @@ export const renderSearchArtifacts = (
   entities: readonly CompiledEntity[],
 ): EntityArtifacts[] => {
   const { filters: filterEntities } = entityProjectionMaps(entities);
-  const refs = sourceRefImports(
-    filterEntities.flatMap(({ filterDescriptors }) =>
-      filterDescriptors.flatMap(({ kind, options, schemaRef }) =>
-        kind === "multiselect" && options === null && schemaRef !== null
-          ? [schemaRef]
-          : [],
-      ),
-    ),
-    "searchRef",
-  );
   const tableKeys = [
     "sort",
     "page",
@@ -181,8 +238,22 @@ export const renderSearchArtifacts = (
     "timelineOrder",
     "timelineMode",
   ];
+  const entityRefs = new Map<
+    string,
+    ReturnType<typeof sourceRefImports>["entries"]
+  >();
   const rawSpecs = Object.fromEntries(
     filterEntities.map((entity) => {
+      const refs = sourceRefImports(
+        entity.filterDescriptors.flatMap(({ kind, options, schemaRef }) =>
+          kind === "multiselect" && options === null && schemaRef !== null
+            ? [schemaRef]
+            : [],
+        ),
+        "searchRef",
+      );
+      entityRefs.set(entity.key, refs.entries);
+
       const primarySearch = resolvedPrimarySearch(entity);
       const filterDescriptors = entity.filterDescriptors.filter(
         (descriptor) => descriptor.urlKey !== primarySearch?.key,
@@ -278,31 +349,70 @@ export const renderSearchArtifacts = (
       return [entity.key, Object.fromEntries(fields)] as const;
     }),
   );
-  const { poolConsts, specs } = internRepeatedStringArrays(rawSpecs);
+
+  const { sharedPoolConsts, perEntity } = internSearchArrays(rawSpecs);
+
   return [
+    {
+      relativePath: "apps/web/src/entity/generated/entity-search-pool.gen.ts",
+      source: tsModule({
+        consts: sharedPoolConsts,
+      }),
+    },
+    ...filterEntities.map((entity) => {
+      const entry = perEntity[entity.key]!;
+      return {
+        relativePath: `apps/web/src/entity/generated/entity-search.${entity.key}.gen.ts`,
+        source: tsModule({
+          imports: [
+            ...(entityRefs.get(entity.key) ?? []),
+            ...(entry.usedShared.length > 0
+              ? [
+                  {
+                    from: "./entity-search-pool.gen",
+                    names: entry.usedShared,
+                  },
+                ]
+              : []),
+            {
+              from: "../model/entity-search-compiler",
+              names: ["compileEntitySearchEntry"],
+            },
+          ],
+          consts: [
+            ...entry.localConsts,
+            {
+              name: "entitySearchSpec",
+              exported: false,
+              value: entry.spec,
+            },
+          ],
+          bindings: [
+            {
+              name: "search",
+              factory: "compileEntitySearchEntry",
+              args: [tsReference("entitySearchSpec")],
+            },
+          ],
+        }),
+      };
+    }),
     {
       relativePath: "apps/web/src/entity/generated/entity-search.gen.ts",
       source: tsModule({
-        imports: [
-          ...refs.entries,
-          {
-            from: "../model/entity-search-compiler",
-            names: ["compileEntitySearchMap"],
-          },
-        ],
+        imports: filterEntities.map((entity, index) => ({
+          from: `./entity-search.${entity.key}.gen`,
+          names: [`search as s${index}`],
+        })),
         consts: [
-          ...poolConsts,
-          {
-            name: "entitySearchSpecs",
-            exported: false,
-            value: specs,
-          },
-        ],
-        bindings: [
           {
             name: "entitySearch",
-            factory: "compileEntitySearchMap",
-            args: [tsReference("entitySearchSpecs")],
+            value: Object.fromEntries(
+              filterEntities.map((entity, index) => [
+                entity.key,
+                tsReference(`s${index}`),
+              ]),
+            ),
           },
         ],
       }),
