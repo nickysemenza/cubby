@@ -29,15 +29,13 @@ import { entityMutation } from "~/integrations/tanstack-query/generated/domains/
 import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 
+import { staticSuggestionBasisFor } from "./dialog-field-suggestion-provider";
 import {
   type EntityEditorPresentation,
   getEntityEditorPresentation,
 } from "./editor-presentations";
 import { EntityEditDialog } from "./entity-edit-dialog";
-import {
-  EntityEditorImages,
-  staticSuggestionBasisFor,
-} from "./entity-edit-dialog-content";
+import { EntityEditorImages } from "./entity-editor-images";
 import type { EntityEditRequest } from "./types";
 import { createEntityMutationPort } from "./use-entity-commands";
 import { useEntityEditSession } from "./use-entity-edit-session";

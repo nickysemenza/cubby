@@ -7,6 +7,7 @@ import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Overlay } from "~/ui/surfaces/overlay";
 
+import { preloadEditDialogModules } from "./dialog-lazy-loaders";
 import type {
   EntityEditIntent as TypedEntityEditIntent,
   EntityEditResultFor,
@@ -131,6 +132,7 @@ function OpenEntityEditDialog<E extends EditableEntity>(
         )}
       </Overlay>
     );
+  preloadEditDialogModules(metadata.data, props.request);
   // A scoped correction owns its reviewed field projection, not a full baseline.
   if (
     props.request.operation === "update" &&
