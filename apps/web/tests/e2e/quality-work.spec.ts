@@ -44,6 +44,12 @@ test("Quality drills into published checks and returns to the same scorecard", a
     await expect(page.getByText(/Neon is asleep/)).toBeVisible();
     return;
   }
+  // A background refresh can reorder the virtualized rows during comparison.
+  const filter = page.getByRole("textbox", { name: /Filter entities/ });
+  await filter.fill("Product");
+  await expect(
+    table.getByRole("button", { name: "Cookbook", exact: true }),
+  ).toHaveCount(0);
   const product = table.getByRole("button", { name: /^products?$/i });
   await product.click();
   await expect(
@@ -57,5 +63,6 @@ test("Quality drills into published checks and returns to the same scorecard", a
       .first(),
   ).toBeVisible();
   await page.getByRole("button", { name: "Back to scorecard" }).click();
+  await expect(filter).toHaveValue("Product");
   await expect(product).toBeVisible();
 });
