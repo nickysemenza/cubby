@@ -1,9 +1,10 @@
 import CryptoKit
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import CubbyPhoto
-import CubbyRecords
+import CubbyPhotoServices
 import Foundation
 import Observation
 

@@ -1,7 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyRecordUI
 import SwiftUI
 
 /// Code mode: what one code resolves to, and where to take it next. Reading writes nothing; the

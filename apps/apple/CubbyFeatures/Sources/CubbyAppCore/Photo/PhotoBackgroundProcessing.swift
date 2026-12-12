@@ -1,6 +1,8 @@
 #if os(iOS)
     import BackgroundTasks
+    import CubbyAppServices
     import CubbyKit
+    import CubbyPhotoServices
     import Foundation
 
     /// iOS grants this work opportunistically. The SQLite match cache is the checkpoint, so an

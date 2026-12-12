@@ -74,7 +74,7 @@ Prerequisite: bump `ingredient`, `recipe-types`, `recipe-scraper`, and `cookbook
 6. **`availability.service.ts:134-156`:** Compute candidate shortfall cost inside `evaluate_availability` (or batch via `conv_amounts_to_kind`), eliminating per-product graph rebuilds.
 7. **`ingredient-reparse.tsx:85` & `ingredient-resolver.service.ts:280-363`:** `useMemo` around `wasm.parse_ingredient(rawLine)` and request-scoped memoization for `normalize_ingredient_line` / `canonicalize_ingredient_name`.
 8. **Swift FFI hot loops:**
-   - Cache empty placeholder in `apps/apple/CubbyFeatures/Sources/CubbyRecords/Entity/List/EntityRowPresentation.swift:217-222` (stops 2 FFI calls per list fact).
+   - Cache empty placeholder in `apps/apple/CubbyFeatures/Sources/CubbyRecordUI/EntityRowPresentation.swift` (stops 2 FFI calls per list fact).
    - Export batched `scale_and_format_amounts` in `cubby-ffi` for `apps/apple/CubbyKit/Sources/CubbyKit/FFI/RecipeScaling.swift:114-125` (~80 FFI calls per render -> 1).
    - Cache `IngredientParser.sizeUnitAliases` in a `static let` (`IngredientParser.swift:36-38`).
    - Wrap `CubbyFFI.NormalizedIsbn` instead of leaking it from `ScanCodes.normalizeISBN` (`IngredientParser.swift:66`).

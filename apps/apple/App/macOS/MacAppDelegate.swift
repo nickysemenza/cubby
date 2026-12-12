@@ -1,5 +1,6 @@
 import AppKit
 import CubbyAppCore
+import CubbyAppServices
 
 final class MacAppDelegate: NSObject, NSApplicationDelegate {
     private var workspaceObservers: [any NSObjectProtocol] = []

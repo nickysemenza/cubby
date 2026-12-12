@@ -1,7 +1,8 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyRecordUI
+import CubbyRecordWorkflows
 import SwiftUI
 
 /// One window per record, keyed by entity and id, so two products or two purchases sit side by

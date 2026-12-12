@@ -1,9 +1,12 @@
 import CubbyAppCore
 import CubbyCalendar
+import CubbyCooking
 import CubbyDesignSystem
 import CubbyDesignSystemKitchenSink
 import CubbyKit
 import CubbyPhoto
+import CubbyRecordLists
+import CubbyRecordUI
 import CubbyRecords
 import SwiftUI
 
@@ -98,7 +101,7 @@ struct AppRouteDestinationView: View {
     }
 }
 
-/// Curated higher-module chrome (`CubbyRecords`, `CubbyAppCore`) injected into
+/// Curated higher-module chrome (`CubbyRecordUI`, `CubbyAppCore`) injected into
 /// `DesignSystemKitchenSinkView` as standard `DesignSystemCatalogEntry` items so search, card
 /// chrome, counts, and Worst-case simulation stay unified with `CubbyDesignSystem`.
 private enum KitchenSinkEntityChromeCatalog {
@@ -106,7 +109,7 @@ private enum KitchenSinkEntityChromeCatalog {
         .entityChrome(
             "entityRefPill",
             title: "EntityRefPill",
-            files: ["CubbyRecords/Entity/Reference/EntityRefPill.swift"],
+            files: ["CubbyRecordUI/Reference/EntityRefPill.swift"],
             summary:
                 "Selectable record choice pill across domains with type codes, facts, badges, and disabled state."
         ) { EntityRefPillSpecimen(config: $0) },

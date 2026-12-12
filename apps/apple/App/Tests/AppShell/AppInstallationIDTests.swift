@@ -3,6 +3,7 @@ import Testing
 
 @testable import Cubby
 @testable import CubbyAppCore
+@testable import CubbyAppServices
 
 @MainActor
 @Suite("AppInstallationID")

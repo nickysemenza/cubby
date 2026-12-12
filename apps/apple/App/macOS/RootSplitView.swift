@@ -1,9 +1,12 @@
 import AppKit
 import CubbyAppCore
+import CubbyAppServices
 import CubbyCalendar
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyRecordLists
+import CubbyRecordUI
+import CubbyRecordWorkflows
 import SwiftUI
 
 struct RootSplitView: View {

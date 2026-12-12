@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyPhotoServices
 import SwiftUI
 
 /// A burst waiting for the Stacked Photo Review Deck.

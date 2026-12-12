@@ -1,5 +1,6 @@
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// External USDA JSON has no scalar detail projection. Preserve its supplied names, units and

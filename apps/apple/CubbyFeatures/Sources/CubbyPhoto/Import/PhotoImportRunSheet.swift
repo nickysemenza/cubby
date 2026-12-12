@@ -1,7 +1,10 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyPhotoServices
+import CubbyRecordUI
+import CubbyRecordWorkflows
 import SwiftUI
 import UserNotifications
 
@@ -286,8 +289,8 @@ private struct RunningView: View {
         appModel.webHandoff.url(.record(key: .run, id: runID, section: "photo-batch"))
     }
 
-    private func runDestination(_ runID: String) -> RunConsoleView {
-        RunConsoleView(runID: runID)
+    private func runDestination(_ runID: String) -> RouteDestinationView {
+        RouteDestinationView(route: .entityDetail(.run, id: runID))
     }
 
     var body: some View {

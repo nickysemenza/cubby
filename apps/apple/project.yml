@@ -2,9 +2,8 @@
 # writes Cubby.xcodeproj (gitignored). Two app targets share one template: App/Shared is common,
 # App/iOS and App/macOS hold the platform chrome. All shared logic lives in the local CubbyKit
 # package; the app targets are chrome. Most shared UI lives in the local CubbyFeatures package
-# (CubbyDesignSystem → CubbyAppCore → CubbyRecords → CubbyPhoto); App/Shared keeps the shell and
-# the screens that compose them, so an edit in one feature module rebuilds only that module and
-# the ones above it.
+# where CubbyRecordLists, CubbyRecords and CubbyPhoto are siblings sharing CubbyRecordUI.
+# App/Shared keeps the shell and composes the screens through AppHooks.
 #
 # The targets are spelled out (not `platform: [iOS, macOS]`) because entitlements differ per
 # platform and must be hand-written files: the macOS sandbox keys are invalid on iOS, and an iOS

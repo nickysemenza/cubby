@@ -1,7 +1,9 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyPhotoServices
+import CubbyRecordUI
 import FoundationModels
 import SwiftUI
 

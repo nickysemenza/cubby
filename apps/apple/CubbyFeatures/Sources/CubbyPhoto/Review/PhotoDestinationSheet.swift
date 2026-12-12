@@ -1,7 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyPhotoServices
 import SwiftUI
 
 /// One review surface for routing, staging, and atomically committing a selected photo batch.
@@ -264,7 +264,7 @@ package struct PhotoDestinationSheet: View {
     private func destinationScreen(_ destination: PhotoImportNavigationDestination) -> some View {
         switch destination {
         case .record(let key, let id):
-            EntityDetailView(key: key, id: id)
+            RouteDestinationView(route: .entityDetail(key, id: id))
         case .sourceTypes:
             VStack(spacing: 0) {
                 if !manifest.scopedHeroItems.isEmpty {

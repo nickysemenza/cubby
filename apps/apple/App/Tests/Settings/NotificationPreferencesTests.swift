@@ -3,6 +3,8 @@ import Testing
 
 @testable import Cubby
 @testable import CubbyAppCore
+@testable import CubbyAppServices
+@testable import CubbyPhotoServices
 
 @Suite("Notification preferences")
 @MainActor

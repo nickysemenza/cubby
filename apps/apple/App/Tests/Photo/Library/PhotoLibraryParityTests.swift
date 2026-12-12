@@ -8,6 +8,7 @@
     import Testing
 
     @testable import Cubby
+    @testable import CubbyPhotoServices
 
     @MainActor
     @Suite(

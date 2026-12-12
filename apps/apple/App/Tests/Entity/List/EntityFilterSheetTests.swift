@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 @testable import Cubby
-@testable import CubbyRecords
+@testable import CubbyRecordLists
 
 /// `EntityFilterDraft` is the sheet's mapping from a descriptor's control value to the wire
 /// parameters `EntityFilterState` carries; a wrong wire name here silently filters nothing.

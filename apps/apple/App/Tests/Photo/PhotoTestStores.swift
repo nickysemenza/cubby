@@ -3,6 +3,7 @@ import Foundation
 
 @testable import Cubby
 @testable import CubbyAppCore
+@testable import CubbyPhotoServices
 
 /// One shared in-memory `PhotoAnalysisStore` for every `PhotoImportManifest` test fixture in this
 /// target, rather than building a database per fixture. It keeps manifest tests fast while each

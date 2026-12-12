@@ -1,0 +1,225 @@
+import CubbyAppCore
+import CubbyDesignSystem
+import CubbyKit
+import CubbyRecordUI
+import SwiftUI
+
+#if os(iOS)
+    /// The iPhone/iPad Library: declared browse roots in shared sidebar order. Native lists stay in
+    /// the catalog; web-only roots retain an explicit browser entry point after the native sections.
+    /// Mac has no catalog because its sidebar already lists every root.
+    package struct BrowseRootView: View {
+        package var title = "Browse"
+
+        @Environment(AppModel.self) private var model
+        @Environment(\.horizontalSizeClass) private var sizeClass
+        @State private var query = ""
+
+        package init(title: String = "Browse") {
+            self.title = title
+        }
+
+        package var body: some View {
+            List {
+                catalogSections
+                    // Rows are sheets on the Sunroom canvas, as on Today and record detail.
+                    .sunroomRow()
+            }
+            .accessibilityIdentifier("browse.catalog")
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
+            .captureButtonClearance()
+            .sunroomListCanvas()
+            .cubbyScreen()
+            .navigationTitle(title)
+            // "Filter lists", not "Search": the Search tab beside it searches records.
+            .searchable(text: $query, prompt: "Filter lists")
+            .overlay {
+                if !query.isEmpty
+                    && !SidebarManifest.sections.flatMap(\.destinations).contains(where: {
+                        $0.entity != nil && matchesQuery($0)
+                    })
+                {
+                    ContentUnavailableView.search(text: query)
+                }
+            }
+            .task(id: model.host) {
+                await model.browseCounts.load(client: model.client, host: model.host)
+            }
+            .refreshControl {
+                await model.browseCounts.load(client: model.client, host: model.host, force: true)
+            }
+        }
+
+        /// The native roots by sidebar section, the web-only roots, then Explore.
+        @ViewBuilder private var catalogSections: some View {
+            ForEach(SidebarManifest.sections) { section in
+                let destinations = section.destinations.filter {
+                    ($0.entity != nil || $0.nativeDestination == .section(.calendar))
+                        && $0.nativeDestination != nil && matchesQuery($0)
+                }
+                if !destinations.isEmpty {
+                    Section {
+                        ForEach(destinations, id: \.route) { destination in
+                            if let key = destination.entity {
+                                row(for: EntityCatalog[key])
+                                    .listRowInsets(browseRowInsets)
+                            } else {
+                                calendarRow(destination)
+                                    .listRowInsets(browseRowInsets)
+                            }
+                        }
+                    } header: {
+                        headerTitle(section.label, domain: section.domain.map { AppDomain($0) })
+                    }
+                }
+            }
+            if !webDestinations.isEmpty {
+                Section {
+                    ForEach(webDestinations, id: \.route) { destination in
+                        OpenOnWebButton(target: destination.webTarget) {
+                            HStack(spacing: CubbyTokens.Space.md) {
+                                if let key = destination.entity {
+                                    DomainMark(key, style: .symbol, size: 15, hued: true)
+                                        .cubbyIconSlot()
+                                }
+                                Text("Open \(destination.label) on web")
+                                    .font(.cubbyBody)
+                                Spacer(minLength: CubbyTokens.Space.sm)
+                                Image(systemName: "arrow.up.right")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: CubbyTokens.touchTarget)
+                        }
+                        .accessibilityIdentifier(
+                            "browse.web.\(destination.entity?.rawValue ?? destination.route)"
+                        )
+                        .listRowInsets(browseRowInsets)
+                    }
+                } header: {
+                    headerTitle("More on web")
+                }
+            }
+            Section {
+                // Work and its audit history stay one tap away on iPhone, which has no
+                // Work tab; Today's Work section shows only what needs attention.
+                NavigationLink(value: Route.activityList) {
+                    Label("Work", systemImage: AppSection.activity.symbol)
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                }
+                .accessibilityIdentifier("library.work")
+                .listRowInsets(browseRowInsets)
+                NavigationLink(value: Route.auditHistory) {
+                    Label("Changes", systemImage: "clock")
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                }
+                .accessibilityIdentifier("library.changes")
+                .listRowInsets(browseRowInsets)
+                NavigationLink(value: Route.photosLibrary) {
+                    Label("All photos", systemImage: "photo.on.rectangle.angled")
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                }
+                .accessibilityIdentifier("library.photos")
+                .listRowInsets(browseRowInsets)
+                Button {
+                    model.navigator.openGraph()
+                } label: {
+                    Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                }
+                .listRowInsets(browseRowInsets)
+            } header: {
+                headerTitle("Explore")
+            }
+        }
+
+        private func headerTitle(_ title: String, domain: AppDomain? = nil) -> some View {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                if let domain { DomainMark(domain, style: .chip, size: 7) }
+                Text(title).font(.subheadline.weight(.semibold)).textCase(nil)
+                Spacer()
+            }
+            .listRowInsets(
+                EdgeInsets(
+                    top: 0, leading: CubbyTokens.Space.md,
+                    bottom: 0, trailing: CubbyTokens.Space.md
+                )
+            )
+        }
+
+        /// Calendar pushes in a compact width; in an iPad sidebar it is a tab of its own.
+        @ViewBuilder
+        private func calendarRow(_ destination: SidebarManifest.Destination) -> some View {
+            let label = HStack(spacing: CubbyTokens.Space.md) {
+                Image(systemName: destination.sfSymbol ?? AppSection.calendar.symbol)
+                    .foregroundStyle(AppDomain.plan.color)
+                    .cubbyIconSlot()
+                Text(destination.label).font(.cubbyBody)
+                Spacer(minLength: CubbyTokens.Space.sm)
+            }
+            .frame(minHeight: CubbyTokens.touchTarget)
+            .accessibilityIdentifier("library.calendar")
+            if sizeClass == .compact {
+                NavigationLink(value: Route.calendar(CalendarRequest())) { label }
+            } else {
+                Button {
+                    model.navigator.openCalendar()
+                } label: {
+                    label.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+
+        private func row(for descriptor: EntityDescriptor) -> some View {
+            NavigationLink(value: Route.entityList(descriptor.key)) {
+                EntityBrowseRow(
+                    descriptor: descriptor,
+                    count: model.browseCounts.count(for: descriptor.key)
+                )
+            }
+        }
+
+        /// The row owns its own 44pt height, so the list must not add its default vertical padding.
+        private var browseRowInsets: EdgeInsets {
+            EdgeInsets(
+                top: 0, leading: CubbyTokens.Space.md,
+                bottom: 0, trailing: CubbyTokens.Space.md
+            )
+        }
+
+        private func matchesQuery(_ destination: SidebarManifest.Destination) -> Bool {
+            query.isEmpty || destination.label.localizedCaseInsensitiveContains(query)
+                || destination.entity.map { EntityCatalog[$0].plural.localizedCaseInsensitiveContains(query) }
+                    == true
+        }
+
+        private var webDestinations: [SidebarManifest.Destination] {
+            SidebarManifest.sections.flatMap(\.destinations).filter {
+                $0.entity != nil && $0.nativeDestination == nil && matchesQuery($0)
+            }
+        }
+    }
+#endif
+
+#if os(iOS)
+    /// One catalog row: the entity's own glyph in its domain color, its plural name, and (once loaded)
+    /// how many records exist.
+    private struct EntityBrowseRow: View {
+        let descriptor: EntityDescriptor
+        let count: Int?
+
+        var body: some View {
+            HStack(spacing: CubbyTokens.Space.md) {
+                DomainMark(descriptor.key, style: .symbol, size: 15, hued: true)
+                    .cubbyIconSlot()
+                Text(descriptor.plural)
+                    .font(.cubbyBody)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                if let count { NativeCountBadge(count: count) }
+            }
+            .frame(minHeight: CubbyTokens.touchTarget)
+            .accessibilityIdentifier("browse.catalog.\(descriptor.key.rawValue)")
+        }
+    }
+#endif

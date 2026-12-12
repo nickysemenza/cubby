@@ -1,7 +1,9 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
-import CubbyRecords
+import CubbyPhotoServices
+import CubbyRecordUI
+import CubbyRecordWorkflows
 import SwiftUI
 
 struct PhotoMatchInspectionView: View {
@@ -224,7 +226,7 @@ private struct PhotoMatchEntryView: View {
                     ForEach(owners, id: \.self) { owner in
                         if let descriptor = EntityCatalog.descriptor(forShortcode: owner) {
                             NavigationLink {
-                                EntityDetailView(key: descriptor.key, id: owner)
+                                RouteDestinationView(route: .entityDetail(descriptor.key, id: owner))
                             } label: {
                                 Label(descriptor.singular, systemImage: descriptor.sfSymbol)
                                     .font(.subheadline)

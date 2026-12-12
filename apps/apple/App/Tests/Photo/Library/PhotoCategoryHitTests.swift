@@ -3,6 +3,7 @@ import Testing
 
 @testable import Cubby
 @testable import CubbyAppCore
+@testable import CubbyPhotoServices
 
 /// `PhotoCategoryHit` is what `PhotoImportManifest.prepareIfNeeded`/Diagnostics (full analysis)
 /// and `PhotoClassificationSweep` (classify-only) both call so a photo's categories never differ
