@@ -30,6 +30,28 @@ export function freshReceipt(
   if (!summary || !list) return fail;
   const clean = (n: Element | undefined | null) =>
     (n?.textContent ?? "").replace(/\s+/gu, " ").trim();
+  // An order placed with estimated weights can balance before fulfilment.
+  const statuses = [
+    ...document.querySelectorAll<HTMLElement>(
+      'h1, h2, h3, [role="heading"], #delivery-status, .delivery-status, [data-component="deliveryStatus"]',
+    ),
+  ]
+    .filter(
+      (el) =>
+        el.checkVisibility() && !el.closest('[hidden],[aria-hidden="true"]'),
+    )
+    .map((el) => el.innerText.trim());
+  if (
+    !statuses.some((value) =>
+      /^(?:Delivered|Picked up)(?:$| on |,| \w+ \d)/iu.test(value),
+    ) ||
+    statuses.some((value) =>
+      /^(?:Arriving|Out for delivery|Preparing|Cancelled|Ready for pickup|Scheduled for)\b/iu.test(
+        value,
+      ),
+    )
+  )
+    return fail;
   const header = summary.innerText.replace(/\s+/gu, " ");
   // Check unsupported tender even below the printed total. Only the item
   // and charge fields below are returned to the worker.

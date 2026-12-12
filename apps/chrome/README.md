@@ -40,7 +40,7 @@ refund requires an explicit completed credit, a positive printed amount,
 a credit date and a stable printed refund reference. Pending and unknown
 refunds do not change charges.
 
-The Fresh reader checks the item count, printed line totals, delivery and bag
+The Fresh reader requires a visible delivery or pickup confirmation. It checks the item count, printed line totals, delivery and bag
 fees, tax and driver tip. It skips unsupported payments and unbalanced orders.
 The popup shows the build version and Git revision at the bottom. Product
 previews from list cards stay local. Receipt photos are part of receipt intake.

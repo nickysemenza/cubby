@@ -254,7 +254,19 @@ describe("Member-bound capture", () => {
     );
     expect(await readCapturedOrder(db, party.id, paidId)).toMatchObject({
       receipt: { giftHold: null, refunds: [{ ...refund, posted: true }] },
-      outcome: { settledAmount: 8 },
+      outcome: { settledAmount: 8, netSpend: 8, paymentSettled: true },
+    });
+    const remainder = { ...refund, reference: "credit-2", amount: 8 };
+    expect(
+      (await submit({ ...paid, giftCardRefunds: [refund, remainder] })).status,
+    ).toBe(200);
+    expect(await readCapturedOrder(db, party.id, paidId)).toMatchObject({
+      outcome: {
+        settledAmount: 0,
+        netSpend: 0,
+        paymentSettled: true,
+        itemLines: 1,
+      },
     });
     const grocery = {
       orderId: "111-0000000-0000002",

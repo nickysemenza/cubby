@@ -298,7 +298,26 @@ export function extractAmazonOrder(
     for (const row of rows) {
       // Only count the innermost summary rows if the site nests its layouts.
       if (rows.some((child) => child !== row && row.contains(child))) continue;
-      const rowText = clean(row.textContent);
+      if (
+        !row.checkVisibility({ checkVisibilityCSS: true }) ||
+        row.closest('[hidden],[aria-hidden="true"]')
+      )
+        continue;
+      // The accessible and visual spans of a single price repeat the amount.
+      const copy = row.cloneNode(true) as HTMLElement;
+      for (const price of copy.querySelectorAll(".a-price")) {
+        const accessible = price.querySelector(".a-offscreen");
+        if (!accessible) continue;
+        const visual = price.querySelector('[aria-hidden="true"]');
+        if (
+          visual &&
+          money(clean(visual.textContent)) !==
+            money(clean(accessible.textContent))
+        )
+          return paymentReview;
+        price.textContent = accessible.textContent;
+      }
+      const rowText = clean(copy.textContent);
       const amounts = rowText.match(printedMoney) ?? [];
       const label = clean(rowText.replace(printedMoney, "")).replace(/:$/u, "");
       const lower = label.toLowerCase();
@@ -307,7 +326,7 @@ export function extractAmazonOrder(
       if (foreign(rowText))
         return { ok: false, reason: "unsupported_currency" } as const;
       const amount = money(rowText);
-      if (lower === "gift card amount") {
+      if (lower === "gift card amount" || lower === "gift card") {
         if (
           amounts.length !== 1 ||
           amount === null ||

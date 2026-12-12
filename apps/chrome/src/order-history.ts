@@ -183,11 +183,12 @@ export function orderHistory(
       products: [...products],
       previews,
       hasPackage:
-        statuses.some((status) =>
-          /^(?:shipped|delivered|arriving|out for delivery|in transit|delayed)\b/iu.test(
-            status,
-          ),
-        ) ||
+        (kind === "Amazon" &&
+          statuses.some((status) =>
+            /^(?:shipped|delivered|arriving|out for delivery|in transit|delayed)\b/iu.test(
+              status,
+            ),
+          )) ||
         !!card.querySelector(
           'a[href*="/progress-tracker/"],a[href*="/ship-track"]',
         ),

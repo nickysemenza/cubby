@@ -287,13 +287,17 @@ export function collectPageEvidence(
             key.toLowerCase() === "orderid" && value === page.orderId,
         ),
     );
-  const panel = packageLayout
-    ? document.body
-    : document.querySelector(
-        page.kind === "shipment"
-          ? "#tracking-page, #progress-tracker, #pt-delivery-card, #primaryStatus + .tracking-details"
-          : "#return-details, #returnStatus, [data-return-id]",
-      );
+  const dedicated = document.querySelector(
+    page.kind === "shipment"
+      ? "#tracking-page, #progress-tracker, #pt-delivery-card, #primaryStatus + .tracking-details"
+      : "#return-details, #returnStatus, [data-return-id]",
+  );
+  const panel =
+    dedicated && visible(dedicated)
+      ? dedicated
+      : packageLayout
+        ? document.body
+        : null;
   if (!panel || !visible(panel)) return [];
   const orderId = orderNumber(panel);
   if (!orderId) return [];
@@ -307,7 +311,7 @@ export function collectPageEvidence(
     const tracking = trackingIds[0]?.[1]?.toUpperCase();
     const statuses = [
       ...panel.querySelectorAll(
-        packageLayout
+        panel === document.body
           ? "h1, #primaryStatus, .delivery-status, [data-shipment-status]"
           : "#primaryStatus, .delivery-status, [data-shipment-status]",
       ),

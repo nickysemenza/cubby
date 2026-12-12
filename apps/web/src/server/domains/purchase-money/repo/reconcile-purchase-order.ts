@@ -3494,26 +3494,26 @@ async function tryAttachUnallocatedTransactionsForOrder(
           .filter((id): id is PurchaseId => id !== null && id !== purchaseId),
       ),
     ];
-    const settledOtherPurchaseIds = new Set<string>(
-      otherPurchaseIds.length > 0
-        ? (
-            await q
-              .select({
-                purchaseId: financialTransactionAllocation.purchaseId,
-              })
-              .from(financialTransactionAllocation)
-              .where(
-                and(
-                  inArray(
-                    financialTransactionAllocation.purchaseId,
-                    otherPurchaseIds,
-                  ),
-                  notDeleted(financialTransactionAllocation),
-                ),
-              )
-          ).map((r) => r.purchaseId)
-        : [],
-    );
+    const allocated = new Map<string, bigint>();
+    if (otherPurchaseIds.length) {
+      const rows = await q
+        .select({
+          id: financialTransactionAllocation.purchaseId,
+          amount: financialTransactionAllocation.amountMinor,
+        })
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            inArray(
+              financialTransactionAllocation.purchaseId,
+              otherPurchaseIds,
+            ),
+            notDeleted(financialTransactionAllocation),
+          ),
+        );
+      for (const row of rows)
+        allocated.set(row.id, (allocated.get(row.id) ?? 0n) + row.amount);
+    }
 
     const chargeById = new Map(chargeCandidates.map((c) => [c.id, c]));
     for (const leg of matched) {
@@ -3521,10 +3521,15 @@ async function tryAttachUnallocatedTransactionsForOrder(
       if (!charge) continue;
       const contender = partyObservations.find((other) => {
         if (other.purchaseId === purchaseId) return false;
-        if (other.purchaseId && settledOtherPurchaseIds.has(other.purchaseId)) {
-          return false;
-        }
         const otherCand = other.extraction.candidate;
+        if (
+          other.purchaseId &&
+          allocated.has(other.purchaseId) &&
+          (otherCand?.printedGrandTotal == null ||
+            allocated.get(other.purchaseId) ===
+              moneyToMinor(otherCand.printedGrandTotal))
+        )
+          return false;
         if (
           !otherCand ||
           otherCand.sourceEvent === "cancelled" ||
@@ -7009,6 +7014,65 @@ export function matchOrderObservation(
   return { match, rawMatch, ...ownership };
 }
 
+function receiptTarget(
+  input: OrderMatchInput,
+  candidates: readonly OrderPurchaseMatchCandidate[],
+  windowDays: number,
+  ownership: Parameters<typeof matchOrderObservation>[3],
+  explicit: boolean,
+  payments: readonly { tender?: string | null; amount: number }[],
+) {
+  const matched = matchOrderObservation(
+    input,
+    candidates,
+    windowDays,
+    ownership,
+    explicit,
+  );
+  if (!matched)
+    return {
+      reason: "The selected receipt Purchase is unavailable or distinct.",
+    };
+  if (hasBookedCardLeg(input, matched.match, candidates, payments, windowDays))
+    return {
+      reason:
+        "A statement Purchase may already cover this payment. Confirm the receipt target before booking.",
+    };
+  return matched;
+}
+
+// A date and amount alone cannot authorize folding a statement Purchase into a split receipt.
+function hasBookedCardLeg(
+  input: OrderMatchInput,
+  match: ResolvedOrderMatchDecision,
+  candidates: readonly OrderPurchaseMatchCandidate[],
+  payments: readonly { tender?: string | null; amount: number }[],
+  windowDays: number,
+) {
+  if (!payments.some((p) => p.tender === "stored_value")) return false;
+  if (
+    match.kind === "enrich_bank_purchase" ||
+    match.kind === "merge_bank_into_itemized"
+  )
+    return true;
+  if (match.kind !== "create_new") return false;
+  const residual = payments.filter(
+    (p) => p.tender !== "stored_value" && p.amount > 0,
+  );
+  return candidates.some(
+    (c) =>
+      c.vendorId === input.vendorId &&
+      !input.distinctPurchaseIds.has(c.id) &&
+      residual.some((p) =>
+        candidateMatchesBankLump(
+          { ...input, totalMinor: moneyToMinor(p.amount) },
+          c,
+          windowDays,
+        ),
+      ),
+  );
+}
+
 async function reconcileOrderObservationTarget(
   tx: Database,
   observationId: string,
@@ -7112,23 +7176,25 @@ async function reconcileOrderObservationTarget(
     windowDays,
   });
 
-  const matched = matchOrderObservation(
-    {
-      vendorId: effectiveVendorId,
-      canonicalOrderId: canonOrderId,
-      date: initialBooking.date,
-      totalMinor: initialBooking.totalMinor,
-      purchaserId: sourceOwnership.purchaserId,
-      linkedPurchaseId,
-      distinctPurchaseIds: graph.distinctPurchaseIds,
-    },
+  const matchInput: OrderMatchInput = {
+    vendorId: effectiveVendorId,
+    canonicalOrderId: canonOrderId,
+    date: initialBooking.date,
+    totalMinor: initialBooking.totalMinor,
+    purchaserId: sourceOwnership.purchaserId,
+    linkedPurchaseId,
+    distinctPurchaseIds: graph.distinctPurchaseIds,
+  };
+  const target = receiptTarget(
+    matchInput,
     graph.matchCandidates,
     windowDays,
     sourceOwnership,
     scopeDecisions.hasExplicitReceiptTarget,
+    candidate.payments,
   );
-  if (!matched) {
-    const reason = "The selected receipt Purchase is unavailable or distinct.";
+  if ("reason" in target) {
+    const { reason } = target;
     return {
       kind: "conflict",
       reason,
@@ -7137,7 +7203,7 @@ async function reconcileOrderObservationTarget(
     };
   }
   const { match, rawMatch, purchaserId, purchaserOverrideId, vendorAccountId } =
-    matched;
+    target;
 
   // Recompute booking once matched Purchase is known so existingPurchase.date
   // takes precedence over email receipt time fallback.

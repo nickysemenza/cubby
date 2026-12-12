@@ -780,6 +780,19 @@ test("gift card tender preserves the printed total and requires exact reconcilia
   const gift = row("Gift Card Amount", "-$10.00");
   await page.setContent(withPayment(gift, "$16.47"));
   const partial = await page.evaluate(extractAmazonOrder, "test");
+  await page.setContent(
+    withPayment(
+      row(
+        "Gift Card",
+        '<span class="a-price"><span class="a-offscreen">-$10.00</span><span aria-hidden="true">-$10.00</span></span>',
+      ) +
+        "<div hidden>" +
+        gift +
+        "</div>",
+      "$16.47",
+    ),
+  );
+  expect(await page.evaluate(extractAmazonOrder, "test")).toEqual(partial);
   expect(partial).toMatchObject({
     ok: true,
     order: {
@@ -1032,6 +1045,7 @@ test("a timed-out history load cannot capture when the inactive tab eventually f
 });
 
 const freshFixture = `
+ <h2>Delivered January 16</h2>
  <section id="order-summary">
  <div class="a-row">Order #: ${FIRST_ORDER} Ordered January 15, 2026 2:34PM</div>
  <div class="a-row">Item(s) Subtotal: $24.47</div>
@@ -1063,6 +1077,8 @@ test("Fresh holds unsupported payment details and mismatched item counts", async
     .locator("#order-summary")
     .evaluate((el) => el.append("Payment methods Gift Card: $26.47"));
   expect(await read()).toEqual({ ok: false, reason: "unsupported_payment" });
+  await page.setContent(freshFixture.replace("Delivered", "Arriving"));
+  expect(await read()).toEqual({ ok: false, reason: "incomplete_receipt" });
   await page.setContent(freshFixture.replace("(1)", "(2)"));
   expect(await read()).toEqual({ ok: false, reason: "incomplete_receipt" });
 });
@@ -1185,7 +1201,9 @@ test("approved visited pages send only order-bound evidence with no receipt repl
     );
     await open(
       "/progress-tracker/package?orderId=" + FIRST_ORDER,
-      '<div id="tracking-page">' +
+      '<h1>Track package</h1><a href="/your-orders/order-details?orderID=' +
+        FIRST_ORDER +
+        '">Order</a><div id="tracking-page">' +
         FIRST_ORDER +
         '<div id="primaryStatus">Out for delivery</div><div>Tracking ID: example123</div></div>',
     );

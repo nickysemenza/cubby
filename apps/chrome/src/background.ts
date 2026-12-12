@@ -340,7 +340,11 @@ async function captureTab(
       body.message ?? `HTTP ${response.status}`,
       fingerprint,
     );
-    return body.error === "account_conflict";
+    return [
+      "account_conflict",
+      "invalid_payload",
+      "payload_too_large",
+    ].includes(body.error ?? "");
   } catch {
     if (await approved())
       await recordOutcome(connection, tabId, id, "failed", "capture_failed");
@@ -577,7 +581,8 @@ async function captureHistory(
       if (!(await activeGrant(connection, signal)).active || !(await allowed()))
         return;
       count++;
-      for (const id of job.ids) states[id] = "Enriching";
+      for (const id of job.ids)
+        if (states[id] !== "Review") states[id] = "Enriching";
       await progress(
         summarizeChecks(states).message +
           " · " +
@@ -603,7 +608,8 @@ async function captureHistory(
           return result === "saved" || result === "empty" || result === "held";
         },
       );
-      for (const id of job.ids) states[id] = "Pending";
+      for (const id of job.ids)
+        if (states[id] === "Enriching") states[id] = "Pending";
       if (!proceed) {
         interrupted = true;
         break;
@@ -614,12 +620,16 @@ async function captureHistory(
   let interrupted = false;
   const finish = async () => {
     if (!(await approved())) return;
-    if (interrupted)
+    if (interrupted) {
+      for (const id in states)
+        if (["Reading", "Queued", "Enriching"].includes(states[id] ?? ""))
+          states[id] = "Retry later";
       return progress(
         "Check paused. A page did not finish or changed. Revisit the list to retry.",
         states,
         "!",
       );
+    }
     if (
       body.gaps &&
       Object.values(approvals.amazon?.evidence ?? {}).some(Boolean)
@@ -952,12 +962,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
     previous.wholeFoods === current.wholeFoods &&
     !changes.connection
   ) {
+    // Evidence access is rechecked for every page. Let an in-flight receipt
+    // finish instead of charging an attempt each time a checkbox changes.
     void chrome.tabs
       .query({ active: true, currentWindow: true })
       .then(([tab]) => {
         if (tab?.id === undefined || !tab.url) return;
         if (isOrderHistory(tab.url)) {
-          stopHistory(tab.id);
           inspectTab(tab.id, tab);
           return;
         }
