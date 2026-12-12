@@ -1,7 +1,7 @@
 import { type FinancialAccountUpdateData } from "@cubby/schemas/entities/financialAccount";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { financialAccountScaffold } from "~/server/domains/financial-account/repo/financial-account";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";

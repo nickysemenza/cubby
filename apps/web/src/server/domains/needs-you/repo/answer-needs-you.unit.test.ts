@@ -1,5 +1,5 @@
 /** Synthetic Needs you cards: per-record duplicates, bulk answers and Save-as-Rule drafts. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { Database } from "~/server/db/database";
 import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";

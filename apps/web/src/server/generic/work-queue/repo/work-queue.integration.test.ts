@@ -8,7 +8,7 @@ import {
 import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";

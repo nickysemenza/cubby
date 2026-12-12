@@ -1,8 +1,8 @@
 import { fieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import { testShortcode } from "@cubby/schemas/testing";
 import { render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { afterEach, expect, it } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { WhyValue } from "~/entity/fields/explanation/why-value";

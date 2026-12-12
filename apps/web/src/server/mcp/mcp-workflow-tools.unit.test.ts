@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/recipe-shared";
 import type { McpToolCallEvent } from "@cubby/schemas/telemetry";
 import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { mock } from "~/lib/test/mock-schema";
 import { dailyIntake } from "~/server/domains/meal/operations.server";

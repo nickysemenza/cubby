@@ -1,5 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { Database } from "~/server/db";
 import type { HistoryReconcileOptions } from "~/server/domains/transaction-import/repo/statement-history";

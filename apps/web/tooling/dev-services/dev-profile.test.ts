@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import { resolveDevProfile } from "./dev-profile.ts";
 
 // Failure modes: inherited production targets, cross-checkout state collisions,

@@ -4,7 +4,7 @@ import type {
   Provider,
   ProviderMap,
 } from "@opencode-ai/models";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createAiModelPricing,

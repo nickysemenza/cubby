@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { recordEmojiInput } from "./emoji";
 
 // Compound Unicode sequences must remain intact; text and multiple marks must not become record identity.

@@ -5,7 +5,7 @@ import {
 } from "@cubby/schemas/data-quality";
 import { getTableName, type SQL } from "drizzle-orm";
 import { alias, PgDialect } from "drizzle-orm/pg-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { product } from "~/server/db/schema";
 

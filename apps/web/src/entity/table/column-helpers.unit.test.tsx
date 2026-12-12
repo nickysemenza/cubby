@@ -11,7 +11,14 @@ import {
   screen,
 } from "@testing-library/react";
 import { type ReactNode, useMemo } from "react";
-import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import {
+  beforeEach,
+  afterEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { ProductCostValue } from "~/entity/display/product-cost-value";

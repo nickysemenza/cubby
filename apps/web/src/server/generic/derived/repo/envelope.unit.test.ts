@@ -1,5 +1,5 @@
 import { withFieldEnvelopes } from "@cubby/schemas/field-envelope";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { buildFieldEnvelopeRow } from "~/server/generic/derived/repo/envelope";

@@ -1,5 +1,5 @@
 import dayVectors from "@cubby/shared/golden-vectors/household-day.json";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   HOUSEHOLD_TIMEZONE,

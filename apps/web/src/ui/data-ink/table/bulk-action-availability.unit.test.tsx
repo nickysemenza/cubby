@@ -6,7 +6,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { BulkAction } from "./bulk-actions.types";
 import { BulkActionBar } from "./bulk/bulk-action-bar";

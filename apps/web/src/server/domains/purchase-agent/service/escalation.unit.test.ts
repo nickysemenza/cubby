@@ -5,7 +5,7 @@
 // Web research shares the per-Email shape: two calls, cited answers only.
 import type { SupportedChatModel } from "@cubby/shared/ai/models";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { coordinatorEscalation } from "./escalation";
 import { coordinatorWebResearch } from "./web-research";

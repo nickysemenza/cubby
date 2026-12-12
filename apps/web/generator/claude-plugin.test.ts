@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import { fileURLToPath } from "node:url";
 
 import { renderClaudePlugin } from "./claude-plugin.ts";

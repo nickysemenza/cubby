@@ -1,5 +1,5 @@
 import { testEntityId } from "@cubby/schemas/testing";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { createDatabase } from "~/server/db/database-runtime";
 import type { ImageFileExamination } from "~/server/domains/image/repo/image-integrity";

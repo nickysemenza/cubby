@@ -9,7 +9,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { getDb } from "~/server/db/helpers/core";

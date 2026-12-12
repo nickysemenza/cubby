@@ -1,7 +1,7 @@
 import { allEntities } from "@cubby/schemas/entity-manifest";
 import type { Query } from "@tanstack/react-query";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z, type JSONType } from "zod";
 
 import { entityReportContract } from "~/contracts/entity-report.contract";

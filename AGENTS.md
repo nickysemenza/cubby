@@ -9,7 +9,7 @@
 - Public repo: issues, PRs, commits, and comments describe code gaps only. Never include household amounts, totals, counts, merchants, names, accounts, or shortcodes (`EXP-…`, `FTX-…`); use synthetic examples.
 - Use bounded `rg`/reads, absolute paths, `git -C`, and `pnpm --dir`; never `cd`.
 - Pipelines writing records report health via `<entity>.operator` in `repo/report-bindings.ts` (`docs/guide/operator-inspector.md`).
-- Run `pnpm generate` after schema/contract edits, then `pnpm check` and targeted `pnpm --dir apps/web exec vitest run --project <unit|ui|mcp-contract>` (plus `pnpm apple check lint` for Apple).
+- Run `pnpm generate` after schema/contract edits, then `pnpm check` and targeted `pnpm --dir apps/web exec vp test run --project <unit|ui|mcp-contract>` (plus `pnpm apple check lint` for Apple).
 - Trigger `.github/workflows/apple-testflight.yaml` on `main` after merge only for user-meaningful Apple changes; let CI verify Release builds. Use `simslim` for iOS simulator (`.agents/skills/verify-cubby/SKILL.md`).
 
 | Rule                                                  | Enforcer                                                                      |

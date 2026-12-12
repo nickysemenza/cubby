@@ -1,12 +1,16 @@
 #!/usr/bin/env node
-// Local and CI checks share tsrs and its declaration output contract.
+// Local and CI checks share Vite+'s bundled tsrs and its declaration output contract.
 // One checker avoids duplicating the type graph in every parallel worktree.
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const vitePlusRequire = createRequire(
+  import.meta.resolve("vite-plus/package.json"),
+);
 const compiler = join(
-  dirname(fileURLToPath(import.meta.resolve("tsrs/package.json"))),
+  dirname(vitePlusRequire.resolve("tsrs/package.json")),
   "bin/tsrs",
 );
 

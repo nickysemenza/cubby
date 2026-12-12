@@ -2,7 +2,7 @@ import { recipeLineAsInput } from "@cubby/schemas/recipe";
 import { testUserId } from "@cubby/schemas/testing";
 import { stabilize, wireJson as json } from "tooling/test/stabilize-vector";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import vectorFile from "~/entity/editing/structured-value.fixtures.json";

@@ -1,8 +1,8 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { onlineManager } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { runDetailContract } from "~/contracts/run-detail.contract";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";

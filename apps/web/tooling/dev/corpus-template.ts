@@ -117,9 +117,11 @@ export async function pruneCheckoutDatabases(
           `DROP DATABASE IF EXISTS ${databaseIdentifier(name)}`,
         );
       } catch (error) {
-        if (
-          !(error instanceof Error && "code" in error && error.code === "55006")
-        )
+        if (!(
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "55006"
+        ))
           throw error;
       }
     }

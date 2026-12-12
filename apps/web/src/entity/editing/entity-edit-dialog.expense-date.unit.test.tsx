@@ -1,6 +1,6 @@
 import { expenseOut } from "@cubby/schemas/entities/expense";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";

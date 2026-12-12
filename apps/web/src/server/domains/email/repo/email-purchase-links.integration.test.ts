@@ -3,7 +3,7 @@ import { emailRelationshipResult } from "@cubby/schemas/email-relationship-facts
 import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
 import { and, eq, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";

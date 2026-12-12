@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { playwright } from "@vitest/browser-playwright";
-import type { HookHandler, Plugin } from "vite";
+import { playwright } from "vite-plus/test/browser-playwright";
+import type { HookHandler, Plugin } from "vite-plus";
 import topLevelAwait from "vite-plugin-top-level-await";
 import wasm from "vite-plugin-wasm";
-import { defineConfig, type TestProjectConfiguration } from "vitest/config";
+import { defineConfig, type TestProjectConfiguration } from "vite-plus";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 import { testShuffleSeed } from "./tooling/test/test-seed.ts";
 import {

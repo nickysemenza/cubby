@@ -3,7 +3,7 @@ import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-trans
 import { fromPartial } from "@total-typescript/shoehorn";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";

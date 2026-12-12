@@ -1,7 +1,7 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";

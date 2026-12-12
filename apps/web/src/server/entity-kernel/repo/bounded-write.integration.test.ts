@@ -3,7 +3,7 @@ import { testUserId } from "@cubby/schemas/testing";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { TEST_USER_ID, withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { mock } from "~/lib/test/mock-schema";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";

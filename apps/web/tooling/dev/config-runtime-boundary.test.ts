@@ -11,7 +11,7 @@ import {
 import { typeChecker } from "cubby/tooling/type-checker";
 import { productionWorker } from "../../cloudflare.config.ts";
 import { durableSqlBinding } from "../../src/server/durable-sql-rpc.ts";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { DevEnvironment, isFileLoadingAllowed, resolveConfig } from "vite";
 

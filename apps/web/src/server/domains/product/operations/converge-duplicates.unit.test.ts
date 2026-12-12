@@ -1,5 +1,5 @@
 /** Synthetic photo <-> purchase duplicate pairs: keeper choice and card identity. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   chooseDuplicateKeeper,

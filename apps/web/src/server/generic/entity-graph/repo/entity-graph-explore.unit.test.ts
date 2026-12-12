@@ -4,7 +4,7 @@ import type {
   EntityGraphNode,
   EntityGraphOutput,
 } from "@cubby/schemas/entity-graph";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { exploreEntityGraph } from "./entity-graph-explore";
 

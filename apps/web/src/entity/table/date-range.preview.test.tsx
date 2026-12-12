@@ -1,8 +1,8 @@
 import type { CalendarDateRange } from "@cubby/schemas/date-range";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import { DateDisplay } from "~/ui/data-ink/date-display";

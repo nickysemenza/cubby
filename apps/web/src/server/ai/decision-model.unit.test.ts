@@ -1,7 +1,14 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { runProviderGateway } from "@cubby/shared/ai/gateway-request";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import {
   DECISION_MAX_CANDIDATES,

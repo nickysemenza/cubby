@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { installMacApp, stopMacAppProcesses } from "./lib/mac-app-install.ts";

@@ -132,3 +132,6 @@ apps/web/.e2e/
 
 # Cloudflare Build Output and generated binding types.
 .cloudflare/
+
+# Vite+ generated Git hook dispatcher.
+.vite-hooks/_

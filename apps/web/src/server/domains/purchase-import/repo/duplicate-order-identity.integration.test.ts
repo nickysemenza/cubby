@@ -3,7 +3,7 @@ import { type ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { eq, isNull, sql } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { recordScopeKey as recordSubject } from "~/server/ai/fields/repo/provenance-keys";
 import {

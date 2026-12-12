@@ -3,7 +3,7 @@
  * or lets a stored sender carry Gmail operators.
  */
 import { vendorId } from "@cubby/schemas/identifiers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { vendorSearchGap, vendorSearchTerms } from "./vendor-identity";
 import { openMailSearchDefect, vendorMailQueries } from "./vendor-mail-scope";

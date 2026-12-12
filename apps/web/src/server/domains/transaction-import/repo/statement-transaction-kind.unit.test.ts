@@ -1,6 +1,6 @@
 import { financialTransactionSettlementViolation } from "@cubby/schemas/financial-transaction";
 import { moneyToMinor } from "@cubby/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   decideStatementKind as decideStatementKindMinor,

@@ -22,7 +22,7 @@ import {
 } from "./test-fixture-template";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { TestProject } from "vitest/node";
+import type { TestProject } from "vite-plus/test/node";
 import {
   BASE_HOME_ID,
   BASE_HOME_SHORTCODE,
@@ -37,7 +37,7 @@ import { testUserId } from "@cubby/schemas/testing";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { type Pool } from "pg";
-import { afterEach, beforeEach, expect } from "vitest";
+import { afterEach, beforeEach, expect } from "vite-plus/test";
 import { Database } from "../../src/server/db/database";
 import {
   setOwnedWriteGuard,

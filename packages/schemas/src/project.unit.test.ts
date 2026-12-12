@@ -2,7 +2,7 @@ import {
   projectCreateInput,
   projectUpdateData,
 } from "@cubby/schemas/entities/project";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import {
   describeAttentionItem,
   expenseAnalyzeInput,

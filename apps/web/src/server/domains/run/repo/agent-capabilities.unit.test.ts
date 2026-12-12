@@ -1,5 +1,5 @@
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
 

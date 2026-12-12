@@ -4,7 +4,7 @@ import { taskOut } from "@cubby/schemas/entities/task";
 import { EXPENSE_DATE_REQUIRED_MESSAGE } from "@cubby/schemas/expense-fields";
 import { productWithMappingsAndFoodOut } from "@cubby/schemas/product";
 import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { createEditorTestQueryClient } from "#web/tests/editor-metadata.fixtures.ts";

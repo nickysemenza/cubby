@@ -1,6 +1,6 @@
 /** Complete evidence must precede selection: malformed totals, currency, dates,
  * quantities, signs, identity, unknown indexes and changed sources cannot become orders. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { selectEmailEvidenceCandidate } from "../../service/gmail/candidate-extraction";
 import { prepareEmailEvidenceCandidates } from "./evidence-candidates";

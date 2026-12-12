@@ -2,7 +2,7 @@ import type { Entity } from "@cubby/schemas/entity";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { afterEach } from "vitest";
+import { afterEach } from "vite-plus/test";
 
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";

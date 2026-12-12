@@ -1,6 +1,6 @@
 import { locationFiltersSchema } from "@cubby/schemas/location";
 import { taskFiltersSchema } from "@cubby/schemas/project";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { resolveRelativeDateFilters } from "./filter-tokens";

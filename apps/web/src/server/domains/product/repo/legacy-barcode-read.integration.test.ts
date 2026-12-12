@@ -3,7 +3,7 @@ import { gtin, GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { isGtin } from "@cubby/shared/upc";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { getDb } from "~/server/db/helpers/core";
 import { entityExternalId, externalSource } from "~/server/db/schema";

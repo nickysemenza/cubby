@@ -1,5 +1,5 @@
 import { moneyToMinor } from "@cubby/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { statementEffectiveMovement } from "~/server/domains/transaction-import/policy/statement-effective-movement";
 

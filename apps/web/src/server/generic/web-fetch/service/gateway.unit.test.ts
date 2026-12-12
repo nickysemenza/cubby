@@ -3,7 +3,7 @@ import type {
   WebFetchBudgetDecision,
   WebFetchHostCooldown,
 } from "@cubby/schemas/web-fetch";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { WebFetchEgressClient } from "../repo/egress-client";
 import type { BrowserRunBinding } from "./browser-run";

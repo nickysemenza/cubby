@@ -6,7 +6,7 @@ import type { ProjectId, SpendingCategoryId } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
 import { nullableWholeCentToMinor } from "@cubby/shared";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";

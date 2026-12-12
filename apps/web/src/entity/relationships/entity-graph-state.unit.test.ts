@@ -1,5 +1,5 @@
 import type { EntityGraphOutput } from "@cubby/schemas/entity-graph";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   GRAPH_VISIT_LIMIT,

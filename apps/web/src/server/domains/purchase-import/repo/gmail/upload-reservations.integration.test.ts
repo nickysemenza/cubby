@@ -6,7 +6,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { eq } from "drizzle-orm";
 import { withMcpRequestDatabase } from "tooling/test/mcp-request-database";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { withConnection } from "~/server/db";

@@ -1,7 +1,7 @@
 import { locationId } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
 import { TEST_HOME_ID, withTestDb } from "tooling/test/test-setup";
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";

@@ -1,6 +1,6 @@
 import { screen } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { renderWithEditorMetadata as render } from "#web/tests/editor-metadata.fixtures.ts";
 

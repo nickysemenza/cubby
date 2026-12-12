@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -30,9 +30,8 @@ test("raw EXISTS guards must name their own live relation alias", () => {
     const result = spawnSync(
       process.execPath,
       [
-        join(root, "node_modules/oxlint/bin/oxlint"),
-        "--config",
-        join(root, ".oxlintrc.json"),
+        join(root, "node_modules/vite-plus/bin/vp"),
+        "lint",
         "--format",
         "json",
         file,

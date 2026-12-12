@@ -5,7 +5,7 @@ import {
   worseOperatorHealth,
 } from "@cubby/schemas/entity-report";
 import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { ENTITY_REPORT_BINDINGS } from "~/server/generated/entity-kernel-bindings.gen";
 import { reportFor } from "~/server/generic/entity-report/repo";

@@ -554,7 +554,7 @@ jobs:
         env:
           CUBBY_VITEST_ENSURED: "1"
           CUBBY_TEST_INTEGRATION: "1"
-        run: pnpm exec vitest --merge-reports --reporter=html --reporter=github-actions
+        run: pnpm exec vp test --merge-reports --reporter=html --reporter=github-actions
       - name: Merge Playwright reports
         continue-on-error: true
         working-directory: apps/web

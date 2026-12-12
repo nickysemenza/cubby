@@ -1,6 +1,6 @@
 import type { DecisionStep } from "@cubby/schemas/decision-step";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { DecisionSteps } from "./decision-steps";
 

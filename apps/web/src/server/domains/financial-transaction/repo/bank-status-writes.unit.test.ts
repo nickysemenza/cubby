@@ -1,7 +1,7 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { Database } from "~/server/db/database";
 import {

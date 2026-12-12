@@ -1,6 +1,6 @@
 import { evictDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 describe("database notification Durable Object", () => {
   it("rings household.changed over a hibernating socket without a household freshness gate", async () => {

@@ -1,6 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { resolveDateRange } from "~/lib/date-range-presets";

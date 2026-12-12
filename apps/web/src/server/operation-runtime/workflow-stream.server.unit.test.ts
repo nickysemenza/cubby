@@ -1,5 +1,5 @@
 import { testUserId } from "@cubby/schemas/testing";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { publicOperationErrorSchema } from "~/lib/operation-result";

@@ -1,7 +1,7 @@
 /** Synthetic receipts: a ready capture with parsed lines and no printed
  * order date books on its Email's arrival day instead of holding forever. */
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { householdLocalDate } from "~/lib/household-date";
 import {

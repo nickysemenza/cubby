@@ -4,7 +4,7 @@ import {
   ExternalFetchError,
   type ExternalFetchOptions,
 } from "@cubby/shared/external-fetch";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { extractHtmlStructuredMetadata } from "~/server/generic/web-fetch/service/readable-markdown";
 

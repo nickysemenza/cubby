@@ -4,7 +4,7 @@ import type {
   SearchableEntity,
 } from "@cubby/schemas/search";
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { groupSearchCandidates } from "./search-grouping.service";
 import type { InternalSearchCandidate } from "./search.service";

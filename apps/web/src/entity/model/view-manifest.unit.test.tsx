@@ -1,6 +1,6 @@
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { entitySummary } from "@cubby/schemas/entity-summary";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { findUnexpandedRangeFilter } from "~/server/generic/problems/repo/problem-filter-semantics";

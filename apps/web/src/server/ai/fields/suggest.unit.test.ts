@@ -5,7 +5,7 @@ import type {
 } from "@cubby/schemas/ai";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import type { DecisionPort } from "~/server/ai/decision-model";

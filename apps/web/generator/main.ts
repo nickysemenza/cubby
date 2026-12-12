@@ -143,7 +143,7 @@ const main = async () => {
   const { renderSearchArtifacts } = await import("./entities/render/search.ts");
   const { renderTimelineArtifacts } =
     await import("./entities/render/entity-timelines.ts");
-  validateEntityDeclarationImportBoundary();
+  await validateEntityDeclarationImportBoundary();
   const { entities, declarations } = await loadEntityDeclarationBundle();
   await validateConnectedViews(entities);
   const edges = [

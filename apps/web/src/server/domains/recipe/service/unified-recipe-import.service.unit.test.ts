@@ -1,5 +1,5 @@
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { RecipeExtractModelOutput } from "~/server/ai/policy/prompts/recipe-import";
 import type { AiRunContext } from "~/server/ai/usage";

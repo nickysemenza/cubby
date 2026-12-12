@@ -1,7 +1,6 @@
 import { dirname, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineRule } from "@oxlint/plugins";
-import type { ESTree } from "@oxlint/plugins";
+import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 
 /**
  * Layer direction for the domain-first layout (docs/adr/0019-domain-first-server-layout.md).

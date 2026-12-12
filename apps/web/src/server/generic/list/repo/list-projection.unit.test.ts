@@ -1,5 +1,5 @@
 import { rawProductList } from "@cubby/schemas/product-raw-read";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";

@@ -1,6 +1,6 @@
 import { parseShortcodeFor, shortcode } from "@cubby/schemas/identifiers";
 import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   PhotoReviewDraftSession,

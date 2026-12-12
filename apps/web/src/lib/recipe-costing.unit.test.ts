@@ -3,7 +3,7 @@ import {
   manualUnitMapping,
   type UnitMapping,
 } from "@cubby/schemas/unitmapping";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   computeRecipeCosting,

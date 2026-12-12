@@ -6,7 +6,7 @@ import {
 import { IMAGE_PROCESSING_PROTOCOL_VERSION } from "@cubby/schemas/image-processing";
 import { eq, inArray, sql } from "drizzle-orm";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { getDb } from "~/server/db/helpers/core";
 import {

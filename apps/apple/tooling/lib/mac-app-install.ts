@@ -74,9 +74,11 @@ export async function stopMacAppProcesses(
       kill(pid, "SIGTERM");
     } catch (error) {
       // Exit after PID discovery is successful shutdown, not an install failure.
-      if (
-        !(error instanceof Error && "code" in error && error.code === "ESRCH")
-      )
+      if (!(
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "ESRCH"
+      ))
         throw error;
     }
   }

@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>nickysemenza/renovate-config"],
+  "extends": ["github>nickysemenza/renovate-config", "group:vitePlus"],
   "schedule": ["before 6am on sunday"],
   "minimumReleaseAge": "7 days",
   "rebaseWhen": "conflicted",

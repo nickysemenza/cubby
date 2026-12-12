@@ -1,6 +1,6 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg, { type Pool } from "pg";
-import { afterAll, afterEach, vi } from "vitest";
+import { afterAll, afterEach, vi } from "vite-plus/test";
 import type { DatabaseRuntime } from "../../src/server/db/database-runtime";
 import { createPostgresPool } from "../db/postgres-pool";
 import { closeTestDb } from "./test-setup";

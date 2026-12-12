@@ -6,7 +6,7 @@ import { sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { getDb } from "~/server/db/helpers/core";
 import { withKernelApply } from "~/server/db/kernel-apply-context";

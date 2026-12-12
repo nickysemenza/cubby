@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
-import { afterAll, afterEach, vi } from "vitest";
+import { afterAll, afterEach, vi } from "vite-plus/test";
 import { toast } from "sonner";
 
 import { configureBrowserTestEnvironment } from "~/lib/test/browser-harness";

@@ -1,6 +1,4 @@
-import { defineRule } from "@oxlint/plugins";
-
-import type { ESTree } from "@oxlint/plugins";
+import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 
 /**
  * Enforcement layer for the "error surfaces stay raw" product rule (see
@@ -15,7 +13,7 @@ import type { ESTree } from "@oxlint/plugins";
  *
  * `apps/web/src/ui/primitives/error-details.tsx` itself calls
  * `toast.error` as part of implementing the shared helper; it is excluded
- * via the `.oxlintrc.json` override, not here, so the exclusion is visible
+ * via the `vite.config.ts` `lint.overrides` entry, not here, so the exclusion is visible
  * next to the other file-glob overrides instead of hidden in the rule.
  */
 

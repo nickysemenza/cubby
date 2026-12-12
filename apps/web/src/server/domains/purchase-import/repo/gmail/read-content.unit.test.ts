@@ -9,7 +9,7 @@ import {
   MAIL_READ_RESPONSE_MAX_BYTES,
   mailReadAgentText,
 } from "@cubby/schemas/mailbox-research";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { fitMailRead, mailReadContent } from "./read-content";
 

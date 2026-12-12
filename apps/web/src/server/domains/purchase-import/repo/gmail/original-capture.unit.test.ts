@@ -1,6 +1,6 @@
 import { ledgerPartyId } from "@cubby/schemas/identifiers";
 import { encodeBase64Url } from "@cubby/shared/base64";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { originalChecksum } from "./checksum";
 import { normalizeMessage } from "./normalize";

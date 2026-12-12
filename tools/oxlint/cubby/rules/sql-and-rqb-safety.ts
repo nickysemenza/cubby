@@ -1,5 +1,4 @@
-import { defineRule } from "@oxlint/plugins";
-import type { ESTree } from "@oxlint/plugins";
+import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 
 function propertyKeyName(property: ESTree.ObjectProperty): string | undefined {
   if (!property.computed && property.key.type === "Identifier")

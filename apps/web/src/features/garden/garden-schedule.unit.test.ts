@@ -2,7 +2,7 @@ import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelope
 import type { GardenGuideWindow } from "@cubby/schemas/garden-guide";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";

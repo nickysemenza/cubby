@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
-import { expect, it } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { expect, it } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 

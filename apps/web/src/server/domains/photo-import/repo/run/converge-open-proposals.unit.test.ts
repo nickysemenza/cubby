@@ -5,7 +5,7 @@ import {
   type ImageId,
   type ProductId,
 } from "@cubby/schemas/identifiers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { evaluateProvenIdentityMatch } from "~/server/domains/product/repo/proven-identity";
 

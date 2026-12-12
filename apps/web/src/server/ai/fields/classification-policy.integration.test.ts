@@ -8,7 +8,7 @@ import { eq } from "drizzle-orm";
 import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import type { DecisionPort } from "~/server/ai/decision-model";

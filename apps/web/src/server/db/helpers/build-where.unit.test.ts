@@ -18,7 +18,7 @@ import type {
   TaskFilters,
 } from "@cubby/schemas/project";
 import type { PurchaseFilters } from "@cubby/schemas/purchase";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
 import { financialAccountScaffold } from "~/server/domains/financial-account/repo/financial-account";

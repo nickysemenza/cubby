@@ -1,6 +1,13 @@
 import { AGENT_OBSERVATION_HEADER } from "@cubby/shared/client-constants";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import {
   createObservationRegistry,

@@ -2,7 +2,7 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { testEntityId } from "@cubby/schemas/testing";
 import { count, eq } from "drizzle-orm";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { ingredient, plant, product, searchDocument } from "~/server/db/schema";

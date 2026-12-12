@@ -15,7 +15,7 @@ import {
 } from "tooling/ai/eval-support";
 import { withTestDb } from "tooling/test/test-setup";
 import { withWorkerdRuntime } from "tooling/workerd/workerd-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { formatCurrency } from "~/lib/number-format";
 import { getDb } from "~/server/db/helpers/core";

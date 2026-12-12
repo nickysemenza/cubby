@@ -15,7 +15,7 @@ import {
   type UserMessage,
 } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import type { GatewayCallOptions } from "~/server/ai/gateway";

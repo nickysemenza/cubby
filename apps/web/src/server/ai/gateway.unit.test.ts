@@ -1,6 +1,13 @@
 import { gatewayBaseURL } from "@cubby/shared/ai/gateway-request";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { setCfEnv, type getAiGateway } from "~/server/cf-env";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";

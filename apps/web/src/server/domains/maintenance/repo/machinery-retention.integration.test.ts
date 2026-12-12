@@ -3,7 +3,7 @@ import { retainedMailContent } from "@cubby/schemas/mailbox-research";
 import { generateShortcode } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   listAiUsageFilterOptions,

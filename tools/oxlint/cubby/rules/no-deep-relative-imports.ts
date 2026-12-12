@@ -1,4 +1,4 @@
-import { defineRule, type ESTree } from "@oxlint/plugins";
+import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 
 function staticSource(node: ESTree.Node | undefined): string | null {
   if (node?.type === "Literal" && typeof node.value === "string")

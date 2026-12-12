@@ -274,12 +274,10 @@ export async function refreshPurchaseReviews(
           });
         }
       } catch (error) {
-        if (
-          !(
-            error instanceof HistoricalOriginalUnavailable ||
-            error instanceof ImportSourceUnavailable
-          )
-        )
+        if (!(
+          error instanceof HistoricalOriginalUnavailable ||
+          error instanceof ImportSourceUnavailable
+        ))
           throw error;
       }
     }

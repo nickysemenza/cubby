@@ -1,6 +1,6 @@
 import { shortcode } from "@cubby/schemas/identifiers";
 import type { SplitPartDraft } from "@cubby/schemas/purchase";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { checkSplitDraft, type SplitOriginal } from "./purchase-split-draft";
 

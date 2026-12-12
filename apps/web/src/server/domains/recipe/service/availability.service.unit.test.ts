@@ -4,7 +4,7 @@ import type {
   IngredientShortcode,
 } from "@cubby/schemas/identifiers";
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { g, makeProduct } from "~/lib/recipe-costing.fixtures";
 import type { AvailabilityIngredient } from "~/server/domains/ingredient/repo/ingredient-with-food";

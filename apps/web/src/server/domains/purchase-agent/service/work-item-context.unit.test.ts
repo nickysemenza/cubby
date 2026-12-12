@@ -1,6 +1,6 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { currentWorkItemMessages } from "./work-item-context";
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { dashboardContract } from "~/contracts/dashboard.contract";
 import { declaredReadPolicy, type OperationContract } from "~/contracts/define";

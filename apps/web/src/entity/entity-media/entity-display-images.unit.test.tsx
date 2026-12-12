@@ -2,7 +2,7 @@ import type { EntityRef } from "@cubby/schemas/entity";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { Profiler } from "react";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "vite-plus/test";
 
 import { entityMedia } from "~/integrations/tanstack-query/generated/domains/entityMedia.gen";
 

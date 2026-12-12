@@ -1,6 +1,6 @@
 import { AdmissionDatabaseFault } from "@cubby/schemas/purchase-agent-services";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createContextRecorder } from "./context-breakdown";
 import {

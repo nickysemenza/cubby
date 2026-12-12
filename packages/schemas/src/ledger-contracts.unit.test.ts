@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { financialTransactionCreateInput } from "./financial-transaction";
 import { projectContributionOut } from "./household-contribution";
 import { ledgerAttributions } from "./ledger-party";

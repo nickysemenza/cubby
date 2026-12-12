@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { mcpToolCallEventSchema, telemetryMessageV1Schema } from "./telemetry";
 
 const mcpEvent = {

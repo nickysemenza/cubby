@@ -1,7 +1,14 @@
 import type { RepairReferentialLivenessOut } from "@cubby/schemas/maintenance";
 import type { ProblemsCount } from "@cubby/schemas/problems";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";

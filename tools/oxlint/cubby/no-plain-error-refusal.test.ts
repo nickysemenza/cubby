@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const RULE = "cubby(no-plain-error-refusal)";
@@ -19,9 +19,8 @@ function lint(files: readonly string[]) {
   const result = spawnSync(
     process.execPath,
     [
-      join(root, "node_modules/oxlint/bin/oxlint"),
-      "--config",
-      join(root, ".oxlintrc.json"),
+      join(root, "node_modules/vite-plus/bin/vp"),
+      "lint",
       "--format",
       "json",
       ...files,

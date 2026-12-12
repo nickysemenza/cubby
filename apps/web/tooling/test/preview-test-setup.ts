@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
-import { afterEach } from "vitest";
+import { afterEach } from "vite-plus/test";
 
 // The app's real Tailwind entry point — components' utility classes (the
 // `min-h-11`/`md:min-w-0` touch-target sizing, the `truncate` this tier

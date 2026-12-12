@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { MAX_KIT_PROJECTION_DEPTH } from "./kit-projection";
 import { effectiveProductPriceSql, resolveProductPricing } from "./pricing";

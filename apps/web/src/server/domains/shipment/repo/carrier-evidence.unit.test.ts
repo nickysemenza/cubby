@@ -1,5 +1,5 @@
 import type { ShipmentCarrierClaim } from "@cubby/schemas/shipment-evidence";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { carrierClaimsConflict, readsAsCarrierName } from "./carrier-evidence";
 

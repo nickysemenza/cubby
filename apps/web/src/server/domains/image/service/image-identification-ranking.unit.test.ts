@@ -3,7 +3,7 @@ import {
   describeImageIdentificationCoverage,
   imageIdentificationResult,
 } from "@cubby/schemas/image-identification";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { DecisionChoiceResult } from "~/server/ai/decision-model";
 

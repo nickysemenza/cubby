@@ -17,7 +17,7 @@ import {
   useContext,
   type ReactNode,
 } from "react";
-import { vi } from "vitest";
+import { vi } from "vite-plus/test";
 import type { z } from "zod";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";

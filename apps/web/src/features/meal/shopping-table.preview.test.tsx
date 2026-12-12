@@ -4,8 +4,8 @@ import {
 } from "@cubby/schemas/meal";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { afterEach, beforeEach, expect, it } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 

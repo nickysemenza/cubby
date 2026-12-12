@@ -18,7 +18,14 @@ import {
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { AiBudgetExhaustedError } from "~/server/ai/budget";
 import { gatewayEgressInput } from "~/server/ai/gateway-egress-contract";

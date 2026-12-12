@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 
 import {
   buildEntityLintPatterns,
@@ -71,9 +71,8 @@ test("no-raw-entity-shortcode rejects raw entityId, recordId, and prefix templat
     const result = spawnSync(
       process.execPath,
       [
-        join(root, "node_modules/oxlint/bin/oxlint"),
-        "--config",
-        join(root, ".oxlintrc.json"),
+        join(root, "node_modules/vite-plus/bin/vp"),
+        "lint",
         "--format",
         "json",
         file,

@@ -1,6 +1,6 @@
 /** Rule verdicts skip every model, so a false negative silently drops a
  * purchase: order outcomes and receipt senders must stay with the models. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { isRetainedMoneyMail, mailRelevanceRule } from "./mail-relevance-rules";
 

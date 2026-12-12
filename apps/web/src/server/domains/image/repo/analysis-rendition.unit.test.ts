@@ -2,7 +2,7 @@ import { deflateSync } from "node:zlib";
 
 import type { R2ObjectBody } from "@cloudflare/workers-types";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 

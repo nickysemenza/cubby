@@ -48,9 +48,11 @@ export async function holdLock(
   try {
     releaseLock = await lockfile.lock(lock.path, { ...options, retries: 0 });
   } catch (error) {
-    if (
-      !(error instanceof Error && "code" in error && error.code === "ELOCKED")
-    )
+    if (!(
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ELOCKED"
+    ))
       throw error;
     console.log(
       `[harness] Waiting for the ${lock.label} lock (${lock.path}.lock)`,

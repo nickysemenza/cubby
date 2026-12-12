@@ -3,7 +3,7 @@ import {
   entityReportOut,
 } from "@cubby/schemas/entity-report";
 import { imageIdentificationResult } from "@cubby/schemas/image-identification";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { imageIdentificationBlocks } from "./records";
 

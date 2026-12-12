@@ -1,6 +1,6 @@
 import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
   createProductCategory,

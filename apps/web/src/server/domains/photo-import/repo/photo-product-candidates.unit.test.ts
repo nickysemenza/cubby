@@ -1,6 +1,6 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import type { ProductVariantComparison } from "@cubby/schemas/product-variant-comparison";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { forgeWearEvidence } from "#web/tests/fixtures/product-identity-evidence.ts";
 

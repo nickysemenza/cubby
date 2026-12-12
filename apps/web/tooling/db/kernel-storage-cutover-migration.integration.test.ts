@@ -1,5 +1,5 @@
 import { drizzle } from "drizzle-orm/node-postgres";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { migrateDatabase } from "./db-migrate";
 import { withMigrationDatabase } from "../test/test-database-lease";

@@ -1,6 +1,6 @@
 /** Synthetic order-line identities: agreement and member-safe backfill plans. */
 import type { VendorId } from "@cubby/schemas/identifiers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   agreedStructuredIdentity,

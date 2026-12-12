@@ -1,5 +1,5 @@
 import type { SpanAttributes } from "@earendil-works/pi-telemetry";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as nativeTracing from "./index";
 import { piTelemetry, type PiTelemetryOptions } from "./pi";

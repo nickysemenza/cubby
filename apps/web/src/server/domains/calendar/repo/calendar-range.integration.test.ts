@@ -1,7 +1,7 @@
 import type { CalendarRangeInput } from "@cubby/schemas/calendar";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { createExpense } from "~/server/domains/expense/repo/crud";
 import { createPlanting } from "~/server/domains/garden/repo/garden";

@@ -1,5 +1,5 @@
 import { MutationObserver, QueryClient } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { entityListFor } from "~/entity/entity-list";
 import { type EntityMutationTransport } from "~/entity/entity-mutation-command";

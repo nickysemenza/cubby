@@ -1,7 +1,7 @@
 import { sleep } from "@cubby/shared/retry";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { setCfEnv } from "~/server/cf-env";

@@ -1,6 +1,6 @@
 import type { McpToolCallEvent } from "@cubby/schemas/telemetry";
 import { McpServer } from "@modelcontextprotocol/server";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { MCP_ACTION_OVERRIDES } from "~/contracts/mcp-tools";

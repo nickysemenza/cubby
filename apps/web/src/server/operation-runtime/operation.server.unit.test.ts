@@ -1,6 +1,6 @@
 import { testUserId } from "@cubby/schemas/testing";
 import { fromAny } from "@total-typescript/shoehorn";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { createDatabase } from "~/server/db/database-runtime";

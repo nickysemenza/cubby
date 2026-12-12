@@ -13,7 +13,7 @@ import {
   meteredStructuredPorts,
 } from "tooling/ai/eval-support";
 import { localSecret } from "tooling/local-providers/local-secret";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { INLINE_EMAIL_PNG_BASE64 } from "~/server/domains/purchase-import/service/gmail/email-html.fixtures";

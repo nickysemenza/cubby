@@ -172,14 +172,12 @@ const compileDerivedFilterSpec = (
   for (const descriptor of entity.filterDescriptors) {
     // A compiled filter's generated keys reach its schema even when the value
     // key is hand-written.
-    if (
-      !(
-        descriptor.deriveSchema ||
-        descriptor.stored !== null ||
-        descriptor.anyOf !== null ||
-        descriptor.derived !== null
-      )
-    )
+    if (!(
+      descriptor.deriveSchema ||
+      descriptor.stored !== null ||
+      descriptor.anyOf !== null ||
+      descriptor.derived !== null
+    ))
       continue;
     if (descriptor.deriveSchema) pushValueEntries(descriptor);
     if (descriptor.nullable !== null) {

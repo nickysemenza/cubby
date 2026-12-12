@@ -1,7 +1,7 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { recipeTopLevel, type SectionIngredient } from "@cubby/schemas/recipe";
 import { testCompleteDataQuality, testShortcode } from "@cubby/schemas/testing";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";

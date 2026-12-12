@@ -1,5 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { StatementLoanAccount } from "~/server/domains/transaction-import/policy/statement-effective-movement";
 

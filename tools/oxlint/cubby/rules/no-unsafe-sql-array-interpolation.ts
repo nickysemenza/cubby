@@ -1,6 +1,4 @@
-import { defineRule } from "@oxlint/plugins";
-
-import type { ESTree } from "@oxlint/plugins";
+import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 
 function isSqlTag(tag: ESTree.Expression): boolean {
   if (tag.type === "Identifier") return tag.name === "sql";

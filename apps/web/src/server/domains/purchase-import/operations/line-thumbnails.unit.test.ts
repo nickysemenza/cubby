@@ -1,6 +1,6 @@
 import type { PurchaseId } from "@cubby/schemas/identifiers";
 import { fromAny } from "@total-typescript/shoehorn";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   attachRetailerCaptureLineThumbnails,

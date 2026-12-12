@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { DataType } from "../schemas";
 import { toFtsFallbackQuery, toFtsQuery } from "./fts-query";
 import {

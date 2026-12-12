@@ -636,14 +636,12 @@ export function listScaffold<
       );
       // Explicit contextual projections own their SQL, with the declared stored
       // result retaining availability and provenance. A storedPath alone does not.
-      if (
-        !(
-          key in projections &&
-          field &&
-          "storedProjection" in field &&
-          field.storedProjection
-        )
-      )
+      if (!(
+        key in projections &&
+        field &&
+        "storedProjection" in field &&
+        field.storedProjection
+      ))
         throw new Error(
           `${entity}.${key}: conflicting declared and repository SQL`,
         );

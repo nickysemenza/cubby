@@ -1,7 +1,7 @@
 import { render, waitFor } from "@testing-library/react";
 import { type ReactNode } from "react";
-import { describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { describe, expect, it } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { HeaderLabel } from "~/entity/table/table-header-layout";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";

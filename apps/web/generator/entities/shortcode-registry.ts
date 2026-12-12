@@ -2,7 +2,7 @@ import { capitalize } from "@cubby/shared/text-case";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseSync, type Expression, type ObjectExpression } from "oxc-parser";
-import { format } from "oxfmt";
+import { format } from "vite-plus/fmt";
 import { z } from "zod";
 import { type EntityArtifacts, tsModule, tsReference } from "../artifacts.ts";
 import { EntityDeclarationError, SPEC_DIRECTORY } from "./source.ts";

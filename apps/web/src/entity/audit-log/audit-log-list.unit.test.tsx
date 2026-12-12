@@ -1,6 +1,6 @@
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";

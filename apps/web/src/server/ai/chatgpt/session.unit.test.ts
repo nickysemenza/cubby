@@ -1,6 +1,6 @@
 import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   ChatGptSession,

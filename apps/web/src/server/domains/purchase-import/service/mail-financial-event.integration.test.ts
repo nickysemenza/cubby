@@ -13,7 +13,7 @@ import type { MailFinancialEventModelOutput } from "@cubby/schemas/mailbox-resea
 import { sha256Hex } from "@cubby/shared/sha256";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { getDb, withTransaction } from "~/server/db/helpers/core";

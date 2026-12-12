@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { EMPTY_INVALIDATION_TAG_SET } from "./cache-tags";
 import { entityMutation } from "./generated/domains/entityMutation.gen";

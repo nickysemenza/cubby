@@ -5,7 +5,7 @@
 // transitively reach a generated artifact, a canonical entity schema module
 // (built from generated field schemas), application code, or the WASM
 // boundary. That boundary is enforced at lint time by the `no-restricted-imports`
-// override in `.oxlintrc.json` (search its `files` list for
+// override in `vite.config.ts` (`lint.overrides`, search its `files` list for
 // `packages/schemas/src/entity-definitions/**/*.ts`) — but that override's
 // `files` glob list is hand-maintained. If a declaration starts importing a
 // new helper module that isn't in that list, oxlint's rule silently never
@@ -23,7 +23,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, matchesGlob, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readJsonFile } from "nx/src/utils/fileutils";
+import { loadUserConfig } from "vite-plus/config";
 import { z } from "zod";
 import { EntityDeclarationError } from "./declaration-types.ts";
 
@@ -32,28 +32,27 @@ const REPO_ROOT = resolve(HERE, "../../../..");
 const SCHEMAS_ROOT = resolve(REPO_ROOT, "packages/schemas");
 const SRC_ROOT = resolve(SCHEMAS_ROOT, "src");
 const ENTITY_DEFINITIONS_DIR = join(SRC_ROOT, "entity-definitions");
-const OXLINTRC_PATH = resolve(REPO_ROOT, ".oxlintrc.json");
+const VITE_CONFIG_PATH = resolve(REPO_ROOT, "vite.config.ts");
 const SELF_PACKAGE_NAME = "@cubby/schemas";
 const OVERRIDE_MARKER_GLOB = "packages/schemas/src/entity-definitions/**/*.ts";
 
 /**
- * The one shape this file reads out of `.oxlintrc.json`: an `overrides` array
- * of objects each carrying (at least) `files`/`excludeFiles` glob lists.
- * `.passthrough()` leaves everything else in the config (`rules`, other
- * overrides' fields) unparsed, since this check only ever reads these two
- * lists off the one matching override.
+ * The one shape this file reads out of root `vite.config.ts`'s `lint` block:
+ * an `overrides` array of objects each carrying (at least) `files`/`excludeFiles`
+ * glob lists. `.passthrough()` leaves everything else in the config unparsed,
+ * since this check only ever reads these two lists off the one matching override.
  */
-const oxlintOverrideSchema = z
+const lintOverrideSchema = z
   .object({
     files: z.array(z.string()).default([]),
     excludeFiles: z.array(z.string()).default([]),
   })
   .passthrough();
-type OxlintOverride = z.infer<typeof oxlintOverrideSchema>;
+type LintOverride = z.infer<typeof lintOverrideSchema>;
 
-const oxlintrcSchema = z
+const lintConfigSchema = z
   .object({
-    overrides: z.array(oxlintOverrideSchema).default([]),
+    overrides: z.array(lintOverrideSchema).default([]),
   })
   .passthrough();
 
@@ -65,24 +64,26 @@ const packageManifestSchema = z
   .passthrough();
 
 /**
- * Reads an oxlint config's `overrides` array and returns the `files` /
- * `excludeFiles` globs of the one override whose `files` list includes
- * `markerGlob` — the hand-maintained list this check keeps honest. Takes the
- * config path and marker as parameters (rather than the module-level
- * `OXLINTRC_PATH`/`OVERRIDE_MARKER_GLOB`) so a unit test can point it at a
- * small fixture `.oxlintrc.json` instead of the real one.
+ * Reads the root Vite+ config's `lint.overrides` array and returns the
+ * `files` / `excludeFiles` globs of the one override whose `files` list
+ * includes `markerGlob` — the hand-maintained list this check keeps honest.
  */
-function loadDeclarationOverrideGlobs(
-  oxlintrcPath: string,
+async function loadDeclarationOverrideGlobs(
+  viteConfigPath: string,
   markerGlob: string,
-): OxlintOverride {
-  const config = oxlintrcSchema.parse(readJsonFile(oxlintrcPath));
+): Promise<LintOverride> {
+  const loaded = await loadUserConfig({
+    cwd: dirname(viteConfigPath),
+    configFile: viteConfigPath,
+    fields: ["lint"],
+  });
+  const config = lintConfigSchema.parse(loaded?.config.lint ?? {});
   const match = config.overrides.find((override) =>
     override.files.includes(markerGlob),
   );
   if (!match) {
     throw new EntityDeclarationError(
-      `${oxlintrcPath} has no "overrides" entry whose "files" list includes ` +
+      `${viteConfigPath} has no lint.overrides entry whose "files" list includes ` +
         `"${markerGlob}". The entity-declaration import-boundary override ` +
         `is missing or was renamed — update OVERRIDE_MARKER_GLOB ` +
         `in apps/web/generator/entities/import-boundary.ts to match.`,
@@ -216,24 +217,24 @@ function findBoundaryViolations(
  * Returns one violation per uncovered file reached from any `*.entity.ts`
  * declaration under `entityDefinitionsDir`, deduplicated by the file it names.
  */
-function computeEntityDeclarationImportBoundaryViolations(options: {
+async function computeEntityDeclarationImportBoundaryViolations(options: {
   repoRoot: string;
   schemasRoot: string;
   srcRoot: string;
   entityDefinitionsDir: string;
-  oxlintrcPath: string;
+  viteConfigPath: string;
   overrideMarkerGlob: string;
-}): BoundaryViolation[] {
+}): Promise<BoundaryViolation[]> {
   const {
     repoRoot,
     schemasRoot,
     srcRoot,
     entityDefinitionsDir,
-    oxlintrcPath,
+    viteConfigPath,
     overrideMarkerGlob,
   } = options;
-  const overrideGlobs = loadDeclarationOverrideGlobs(
-    oxlintrcPath,
+  const overrideGlobs = await loadDeclarationOverrideGlobs(
+    viteConfigPath,
     overrideMarkerGlob,
   );
   const packageManifest = packageManifestSchema.parse(
@@ -279,12 +280,12 @@ const describeBoundaryViolation = (
   violation: BoundaryViolation,
 ): string =>
   `${relative(repoRoot, violation.file)} is not matched by the ` +
-  `entity-declaration import-boundary override's "files" globs in .oxlintrc.json, ` +
+  `entity-declaration import-boundary override's "files" globs in vite.config.ts, ` +
   `via ${violation.chain.map((step) => relative(repoRoot, step)).join(" -> ")}`;
 
 /**
  * Fails `pnpm generate` when an entity declaration transitively imports a
- * file (staying within `packages/schemas/src`) that `.oxlintrc.json`'s
+ * file (staying within `packages/schemas/src`) that `vite.config.ts`'s
  * entity-declaration import-boundary override does not cover. Either the
  * override's `files` list is missing a legitimate new helper module, or the
  * declaration reached somewhere it never should have (`generated/`, a
@@ -292,20 +293,20 @@ const describeBoundaryViolation = (
  * silently stopped enforcing the boundary against whichever uncovered file
  * this names, which is what this check exists to catch.
  */
-export function validateEntityDeclarationImportBoundary(): void {
-  const violations = computeEntityDeclarationImportBoundaryViolations({
+export async function validateEntityDeclarationImportBoundary(): Promise<void> {
+  const violations = await computeEntityDeclarationImportBoundaryViolations({
     repoRoot: REPO_ROOT,
     schemasRoot: SCHEMAS_ROOT,
     srcRoot: SRC_ROOT,
     entityDefinitionsDir: ENTITY_DEFINITIONS_DIR,
-    oxlintrcPath: OXLINTRC_PATH,
+    viteConfigPath: VITE_CONFIG_PATH,
     overrideMarkerGlob: OVERRIDE_MARKER_GLOB,
   });
 
   if (violations.length > 0) {
     throw new EntityDeclarationError(
       `Entity declarations transitively import files the import-boundary override ` +
-        `in .oxlintrc.json does not cover. Add each one to that ` +
+        `in vite.config.ts does not cover. Add each one to that ` +
         `override's "files" list if it is a legitimate helper module, or fix the ` +
         `import if it reaches somewhere a declaration must not:\n` +
         violations

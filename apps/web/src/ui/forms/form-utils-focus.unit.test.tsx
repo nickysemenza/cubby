@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useForm } from "react-hook-form";
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 
 import { PickerField } from "../../entity/forms/picker-field";
 

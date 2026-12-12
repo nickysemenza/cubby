@@ -8,7 +8,7 @@ import {
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
 import { is } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";

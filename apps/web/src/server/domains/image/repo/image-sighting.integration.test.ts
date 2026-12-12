@@ -7,7 +7,7 @@ import type { ImageSightingRecordItem } from "@cubby/schemas/image-sighting";
 import { parseShortcode } from "@cubby/shared";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { getDb } from "~/server/db/helpers/core";
 import { auditLog, imageSighting } from "~/server/db/schema";

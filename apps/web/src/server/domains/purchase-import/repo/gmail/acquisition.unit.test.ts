@@ -2,7 +2,7 @@ import { mergeMailboxQueries } from "@cubby/schemas/mailbox-research";
 /** Plausible failures: gather-all blocks progress; scoped completion skips archives;
  * history advances before the last page; expired history silently authorizes a scan;
  * scans starve newly arriving mail; unrelated or unreadable mail is archived. */
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   creditScopedPage,

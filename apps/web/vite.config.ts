@@ -12,7 +12,8 @@ import {
   type Plugin,
   type PluginOption,
   type UserConfig,
-} from "vite";
+  lazyPlugins,
+} from "vite-plus";
 import wasm from "vite-plugin-wasm";
 import { resolveDevProfile } from "./tooling/dev-services/dev-profile.ts";
 import { devLifecycle } from "./tooling/dev/lifecycle.ts";
@@ -606,7 +607,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
         ? [new URL(profile.vars.CUBBY_DEV_PREVIEW_ORIGIN).hostname]
         : [],
     },
-    plugins: [
+    plugins: lazyPlugins(() => [
       entryClosureGuard(),
       entryPreloadDependencies(),
       // Permit the JS Self-Profiling API in dev (`window.__jsProfile`, see
@@ -695,6 +696,6 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
             }),
           ]
         : []),
-    ],
+    ]),
   };
 });

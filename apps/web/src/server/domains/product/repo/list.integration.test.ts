@@ -6,7 +6,7 @@ import {
   TEST_HOME_SHORTCODE,
   withTestDb,
 } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";

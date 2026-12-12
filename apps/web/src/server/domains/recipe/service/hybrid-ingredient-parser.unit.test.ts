@@ -1,5 +1,5 @@
 import type { WIngredient } from "@cubby/recipebridge";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import type { IngredientBatchParseOutput } from "~/server/ai/policy/prompts/recipe-import";

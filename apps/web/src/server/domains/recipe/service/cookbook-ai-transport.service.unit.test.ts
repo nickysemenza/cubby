@@ -20,7 +20,7 @@ import {
   fauxToolCall,
   type ModelsApiStreamOptions,
 } from "@earendil-works/pi-ai";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import type {

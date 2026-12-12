@@ -3,7 +3,7 @@ import {
   runWorkEstimate,
   type RunWorkSample,
 } from "@cubby/schemas/run-work-progress";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 const sample: RunWorkSample = {
   phase: "index",

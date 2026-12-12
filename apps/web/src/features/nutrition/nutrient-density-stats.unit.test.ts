@@ -1,6 +1,6 @@
 import { manualUnitMapping } from "@cubby/schemas/unitmapping";
 import { buildNutrients } from "@cubby/usda";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   computeNutrientDensityFigures,

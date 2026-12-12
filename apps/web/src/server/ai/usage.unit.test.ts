@@ -1,6 +1,13 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { runWithExecutionCtx, setCfEnv } from "~/server/cf-env";
 import { createDatabase } from "~/server/db/database-runtime";

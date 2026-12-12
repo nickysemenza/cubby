@@ -1,6 +1,6 @@
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { updateTask } from "~/server/domains/task/repo/crud";
 import { drainStoredDerived } from "~/server/testing/background-queue";

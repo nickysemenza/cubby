@@ -1,6 +1,6 @@
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { eq } from "drizzle-orm";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { RepositoryQueryTransaction } from "~/server/db/repository-access.boundary";
 import { entityIdentity, ingredient } from "~/server/db/schema";

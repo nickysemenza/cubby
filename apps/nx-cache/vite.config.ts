@@ -1,6 +1,6 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
-import { defineConfig } from "vite";
+import { defineConfig, lazyPlugins } from "vite-plus";
 
 export default defineConfig({
-  plugins: [cloudflare({ types: { generate: false } })],
+  plugins: lazyPlugins(() => [cloudflare({ types: { generate: false } })]),
 });

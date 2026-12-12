@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { toast } from "sonner";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useAiProposal } from "./use-ai-proposal";
 

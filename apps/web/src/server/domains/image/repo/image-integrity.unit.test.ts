@@ -1,6 +1,6 @@
 import { deflateSync } from "node:zlib";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { examineImageFile, inspectImageFile } from "./image-integrity";
 

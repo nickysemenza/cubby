@@ -1,6 +1,6 @@
 import { renderSwiftEntityCatalog } from "./swift-catalog.ts";
 import { renderSchemaWrapperArtifacts } from "./schema-wrappers.ts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { compileEntity } from "../compile.ts";

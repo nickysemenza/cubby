@@ -2,7 +2,7 @@ import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { liveReplayBudget } from "./live-replay-budget";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import liveGateway from "./live-gateway";
 
 // Failure modes: the agent keeps its pinned model; the swap drops other

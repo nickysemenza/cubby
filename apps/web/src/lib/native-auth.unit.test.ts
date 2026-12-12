@@ -1,6 +1,6 @@
 import { nativeCallbackSchemeSchema } from "@cubby/shared/apple-app-identity";
 import { defaultParseSearch } from "@tanstack/react-router";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import { ZodError } from "zod";
 
 import { createCubbyAuthClient } from "./auth-client";

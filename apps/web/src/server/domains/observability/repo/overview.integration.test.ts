@@ -1,5 +1,5 @@
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";

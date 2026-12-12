@@ -11,7 +11,7 @@ import { seedPerformanceCorpus } from "tooling/scenarios/performance";
 import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { seedFieldSuggestion } from "tooling/test/shared-suggestion-fixtures";
 import { seedEntity, withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

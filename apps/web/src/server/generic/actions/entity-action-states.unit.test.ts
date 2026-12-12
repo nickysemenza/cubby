@@ -1,5 +1,5 @@
 import { actionAvailabilityRules } from "@cubby/schemas/action-availability";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { listEntities } from "~/entity/model/list-contracts";
 import { ENTITY_REPOSITORY_READ_SCHEMAS } from "~/server/generated/entity-bindings.gen";

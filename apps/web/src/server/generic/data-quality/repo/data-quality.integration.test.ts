@@ -5,7 +5,7 @@ import { buildEntity } from "tooling/factories/build";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { TEXT_WHITESPACE, hasText, trimText } from "~/lib/text-whitespace";
 import { hasTextSql, trimTextSql } from "~/server/db/computed/text-whitespace";

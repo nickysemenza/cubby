@@ -1,5 +1,5 @@
 import gtinVectors from "@cubby/shared/golden-vectors/gtin.json";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { displayGtin, gtin, isGtinKind, normalizeGtin } from "./external-id";
 

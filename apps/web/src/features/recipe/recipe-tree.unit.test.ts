@@ -22,7 +22,7 @@ import {
   testSubRecipeLine,
 } from "@cubby/schemas/testing/recipe";
 import { err, ok } from "neverthrow";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 const unavailableNutrition = buildNutrition(() => ({
   status: "unavailable" as const,
   reason: "no_data" as const,
