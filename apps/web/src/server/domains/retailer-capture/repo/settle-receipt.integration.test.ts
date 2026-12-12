@@ -221,7 +221,7 @@ describe("settleCapturedReceipt", () => {
       source: { externalKey: "amazon:111-0000000-0000001" },
       payments: [],
       lines: [1, 2, 3].map((i) => ({
-        title: "Synthetic lamp",
+        title: i === 3 ? "Additional lamp" : "Synthetic lamp",
         amount: i === 1 ? 30 : 10,
         quantity: 1,
         productUrl: "https://www.amazon.com/dp/B00000000" + i,
@@ -243,6 +243,67 @@ describe("settleCapturedReceipt", () => {
         .from(productCoverLookup)
         .where(eq(productCoverLookup.productId, owner.id)),
     ).toEqual([{ source: "https://m.media-amazon.com/images/I/example1.jpg" }]);
+  });
+
+  it("keeps a duplicate spending hold on a new receipt and a revised observation", async () => {
+    const s = await setup();
+    const q = repositoryQueries(ctx.db);
+    const owner = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic lamp",
+      brandId: s.vendorId,
+    });
+    await q
+      .insert(externalSource)
+      .values({ slug: "amazon", label: "Synthetic source" })
+      .onConflictDoNothing();
+    await q.insert(entityExternalId).values({
+      entityId: owner.id,
+      entityKind: "product",
+      kind: "asin",
+      externalId: "B000000001",
+      source: "amazon",
+      isPrimary: true,
+    });
+    const manual = await insertFieldsFixture(ctx.db, "expense", {
+      name: "Lamp",
+      lineKind: "principal",
+      cost: 5000n,
+      date: "2026-03-10",
+      costType: "materials",
+      trade: "other",
+      future: false,
+      productId: owner.id,
+      productQuantity: 1,
+    });
+    for (const version of [1, 2]) {
+      const result = await capture(
+        s,
+        order(s, {
+          orderId: "111-0000000-0000001",
+          source: { externalKey: "amazon:111-0000000-0000001" },
+          payments: [],
+          lines: [
+            {
+              title: "Synthetic lamp",
+              amount: 50,
+              quantity: 1,
+              productUrl: "https://www.amazon.com/dp/B000000001",
+              imageUrl:
+                "https://m.media-amazon.com/images/I/example" +
+                version +
+                ".jpg",
+            },
+          ],
+        }),
+      );
+      expect(result.order.status).toBe("conflict");
+      expect(
+        await q
+          .select({ id: expense.id, purchase: expense.purchaseId })
+          .from(expense)
+          .where(eq(expense.productId, owner.id)),
+      ).toEqual([{ id: manual.id, purchase: null }]);
+    }
   });
 
   it("settles a normal card order through settleOrderEvidence", async () => {
