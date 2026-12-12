@@ -2,6 +2,11 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { MUTATION_ORIGIN_HEADER } from "~/lib/doorbell";
+import {
+  badgeFreshReadAfter,
+  noteBadgeRead,
+  noteBadgeWrite,
+} from "~/lib/read-consistency";
 
 import { entityRipple } from "./cache-tags";
 import { subscribeDatabaseChanges } from "./database-changes";
@@ -26,26 +31,53 @@ function cached(
   return query;
 }
 
+const initial = crypto.randomUUID();
+const nextRevision = crypto.randomUUID();
+const latest = crypto.randomUUID();
+
 class Socket extends EventTarget {
   static OPEN = 1;
   static current: Socket;
+  static opened: Socket[] = [];
   readyState = Socket.OPEN;
-  constructor() {
+  readonly since: string | null;
+  private revision?: string;
+  constructor(url: URL) {
     super();
+    this.since = url.searchParams.get("since");
     Socket.current = this;
+    Socket.opened.push(this);
   }
   close() {}
-  ring(changes: Record<string, string[] | null>, origin?: string) {
+  send(frame: object) {
     this.dispatchEvent(
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          type: "ring",
-          topic: "household.changed",
-          changes,
-          origin,
-        }),
-      }),
+      new MessageEvent("message", { data: JSON.stringify(frame) }),
     );
+  }
+  ring(
+    changes: Record<string, string[] | null>,
+    origin?: string,
+    revision: string = crypto.randomUUID(),
+    previous = this.revision,
+  ) {
+    this.send({
+      type: "ring",
+      topic: "household.changed",
+      changes,
+      origin,
+      revision,
+      previous,
+    });
+    this.revision = revision;
+  }
+  greet(revision: string, changes?: Record<string, string[] | null>) {
+    this.revision = revision;
+    this.send({
+      type: "greeting",
+      topic: "household.changed",
+      revision,
+      changes,
+    });
   }
 }
 
@@ -55,6 +87,7 @@ afterEach(() => {
 });
 
 function stubBrowser(visibilityState: DocumentVisibilityState) {
+  Socket.opened = [];
   vi.stubGlobal("WebSocket", Socket);
   vi.stubGlobal("window", new EventTarget());
   Object.defineProperty(window, "location", {
@@ -202,6 +235,8 @@ describe("household change invalidation", () => {
     Socket.current.dispatchEvent(new Event("close"));
     await vi.advanceTimersByTimeAsync(1000);
     Socket.current.dispatchEvent(new Event("open"));
+    // This tab never learned a revision, so the gap is unknown.
+    Socket.current.greet(initial);
     await vi.advanceTimersByTimeAsync(0);
     expect(invalidate).toHaveBeenCalledTimes(1);
     Socket.current.ring({ imageJob: ["IPR-A3F2"] });
@@ -250,12 +285,14 @@ describe("household change invalidation", () => {
 
   it("spends no reads in a hidden tab and rereads what it shows on return", async () => {
     vi.useFakeTimers();
-    stubBrowser("hidden");
+    stubBrowser("visible");
     const client = new QueryClient();
     const list = cached(client, "entity.list", {}, [["task"]]);
     const invalidate = vi.spyOn(client, "invalidateQueries");
     const stop = subscribeDatabaseChanges(client);
     Socket.current.dispatchEvent(new Event("open"));
+    Object.assign(document, { visibilityState: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
     Socket.current.ring({ task: ["TSK-A3F2"] });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(invalidate).not.toHaveBeenCalled();
@@ -272,6 +309,176 @@ describe("household change invalidation", () => {
     window.dispatchEvent(new Event("keydown"));
     await vi.advanceTimersByTimeAsync(0);
     expect(invalidate).toHaveBeenCalledTimes(2);
+    stop();
+    client.clear();
+  });
+
+  it("reconnects from its revision and rereads only what the greeting names", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const detailA = cached(
+      client,
+      "entity.detail",
+      { entity: "task", shortcode: "TSK-A3F2" },
+      [["task"]],
+    );
+    const detailB = cached(
+      client,
+      "entity.detail",
+      { entity: "task", shortcode: "TSK-B4G3" },
+      [["task"]],
+    );
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const reread = () =>
+      invalidate.mock.calls.at(-1)?.[0]?.predicate as
+        | ((query: unknown) => boolean)
+        | undefined;
+    const stop = subscribeDatabaseChanges(client);
+    expect(Socket.current.since).toBe("");
+    Socket.current.greet(initial, {});
+    Socket.current.ring({ task: ["TSK-A3F2"] }, undefined, nextRevision);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+
+    // Nothing published while disconnected: no reread at all.
+    Socket.current.dispatchEvent(new Event("close"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(Socket.current.since).toBe(nextRevision);
+    Socket.current.dispatchEvent(new Event("open"));
+    Socket.current.greet(nextRevision, {});
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+
+    // Missed publications reread only their own records.
+    Socket.current.dispatchEvent(new Event("close"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(Socket.current.since).toBe(nextRevision);
+    Socket.current.greet(latest, { task: ["TSK-B4G3"] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invalidate).toHaveBeenCalledTimes(2);
+    expect([detailA, detailB].map((query) => reread()?.(query))).toEqual([
+      false,
+      true,
+    ]);
+
+    // A revision the server cannot account for rereads everything.
+    Socket.current.dispatchEvent(new Event("close"));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(Socket.current.since).toBe(latest);
+    Socket.current.greet(crypto.randomUUID());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invalidate).toHaveBeenCalledTimes(3);
+    expect([detailA, detailB].map((query) => reread()?.(query))).toEqual([
+      true,
+      true,
+    ]);
+
+    // A server that sends no greeting cannot say what was missed.
+    Socket.current.dispatchEvent(new Event("close"));
+    await vi.advanceTimersByTimeAsync(4000);
+    Socket.current.dispatchEvent(new Event("open"));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(invalidate).toHaveBeenCalledTimes(4);
+    expect(reread()?.(detailB)).toBe(true);
+    stop();
+    client.clear();
+  });
+
+  it("recovers the whole view when a live ring skips a revision", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const list = cached(client, "entity.list", {}, [["product"]]);
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(nextRevision);
+    Socket.current.ring({ task: null }, undefined, latest, initial);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list.state.isInvalidated).toBe(true);
+    stop();
+    client.clear();
+  });
+
+  it("catches up an overdue sidebar count once after a hidden timer expires", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const counts = cached(client, "dashboard.counts", {}, [["dashboard"]]);
+    const read = vi.fn(async () => {
+      noteBadgeRead(counts, Date.now());
+      return { retained: true };
+    });
+    const observer = new QueryObserver(client, {
+      queryKey: counts.queryKey,
+      staleTime: Infinity,
+      queryFn: read,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial);
+    noteBadgeWrite();
+    Object.assign(document, { visibilityState: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(badgeFreshReadAfter() - Date.now() + 100);
+    expect(read).not.toHaveBeenCalled();
+    Object.assign(document, { visibilityState: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Socket.current.greet(initial, {});
+    await vi.advanceTimersByTimeAsync(200);
+    expect(read).toHaveBeenCalledTimes(1);
+    stop();
+    unsubscribe();
+    client.clear();
+  });
+
+  it("leaves a disconnected hidden tab idle and reconnects from its revision on return", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const list = cached(client, "entity.list", {}, [["task"]]);
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const setVisibility = (state: DocumentVisibilityState) => {
+      Object.assign(document, { visibilityState: state });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial, {});
+
+    // A brief absence trusts the open socket and rereads nothing.
+    setVisibility("hidden");
+    await vi.advanceTimersByTimeAsync(10_000);
+    setVisibility("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Socket.opened).toHaveLength(1);
+    expect(invalidate).not.toHaveBeenCalled();
+
+    // Rings while hidden wait; a closed socket stays closed while hidden.
+    setVisibility("hidden");
+    Socket.current.ring({ task: ["TSK-A3F2"] }, undefined, nextRevision);
+    Socket.current.dispatchEvent(new Event("close"));
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(Socket.opened).toHaveLength(1);
+    expect(invalidate).not.toHaveBeenCalled();
+    setVisibility("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Socket.opened).toHaveLength(2);
+    expect(Socket.current.since).toBe(nextRevision);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(list.state.isInvalidated).toBe(true);
+    Socket.current.greet(nextRevision, {});
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+
+    // A long absence replaces even an open socket; its greeting decides.
+    setVisibility("hidden");
+    await vi.advanceTimersByTimeAsync(60_000);
+    setVisibility("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Socket.opened).toHaveLength(3);
+    expect(Socket.current.since).toBe(nextRevision);
+    Socket.current.greet(nextRevision, {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invalidate).toHaveBeenCalledTimes(1);
     stop();
     client.clear();
   });

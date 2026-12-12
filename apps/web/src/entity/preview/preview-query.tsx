@@ -16,7 +16,6 @@ export function PreviewQuery<T>({
   query: {
     data: T | undefined;
     isLoading: boolean;
-    isFetching?: boolean;
     isError: boolean;
     error?: unknown;
     refetch: () => Promise<PreviewRefetchResult>;
@@ -43,12 +42,12 @@ export function PreviewQuery<T>({
   if (!query.data) return <PreviewDeleted label={label} />;
   return (
     <>
+      {children(query.data)}
       <QueryRefreshStatus
-        isRefreshing={query.isFetching}
+        retained
         error={query.isError ? query.error : undefined}
         onRetry={() => void query.refetch()}
       />
-      {children(query.data)}
     </>
   );
 }

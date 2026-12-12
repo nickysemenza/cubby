@@ -1,17 +1,15 @@
+import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
-import { isShellBadgeKey } from "~/lib/read-consistency";
 import { useDelayedActive } from "~/lib/hooks/use-delayed-active";
-import { Spinner } from "~/ui/primitives/spinner";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { isShellBadgeKey } from "~/lib/read-consistency";
 
-import { QueryRefreshStatus } from "./query-refresh-status";
+import { Button } from "./button";
+import { Spinner } from "./spinner";
 
-export function BackgroundRefreshStatus({
-  compact = false,
-}: {
-  compact?: boolean;
-}) {
+export function BackgroundRefreshStatus() {
   const client = useQueryClient();
   const cache = client.getQueryCache();
   const failed = useSyncExternalStore(
@@ -24,39 +22,40 @@ export function BackgroundRefreshStatus({
       })[0],
     () => undefined,
   );
-  const updating =
-    useIsFetching({
-      predicate: (query) =>
-        isShellBadgeKey(query.queryKey) && query.state.data !== undefined,
-    }) > 0;
+  const hydrated = useHydrated();
   const fetching = useIsFetching({
     predicate: (query) =>
-      query.state.data !== undefined && Boolean(query.meta?.cacheTags?.length),
+      query.state.data !== undefined &&
+      (isShellBadgeKey(query.queryKey) || Boolean(query.meta?.cacheTags?.length)),
   });
-  const visible = useDelayedActive(fetching > 0);
-  if (updating || failed)
+  const visible = useDelayedActive(hydrated && fetching > 0);
+  if (hydrated && failed)
     return (
-      <QueryRefreshStatus
-        inline={compact ? "compact" : "expanded"}
-        isRefreshing={updating}
-        error={failed?.state.error}
-        onRetry={() =>
+      <Button
+        variant="link"
+        size="xs"
+        className="size-6 p-0"
+        aria-label="Retry sidebar counts"
+        title="Retry sidebar counts"
+        onClick={() =>
           void client.refetchQueries({
             type: "active",
             predicate: (query) =>
               isShellBadgeKey(query.queryKey) && query.state.status === "error",
           })
         }
-      />
+      >
+        <ArrowClockwiseIcon aria-hidden />
+      </Button>
     );
   if (!visible) return null;
   return (
     <output
       aria-label="Syncing"
-      className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      title="Syncing…"
+      className="flex items-center text-muted-foreground"
     >
       <Spinner size="sm" aria-hidden="true" />
-      {!compact && <span>Syncing…</span>}
     </output>
   );
 }

@@ -8,7 +8,6 @@ import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQ
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
 import { RunningPulse } from "~/ui/machinery/running-pulse";
-import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { Badge } from "~/ui/primitives/badge";
 
 import {
@@ -97,19 +96,16 @@ function workPhrases({ running = 0, queued = 0, stuck }: ShellWork) {
 }
 
 /**
- * The sidebar's quiet background-work line, pinned under the scrolling tree:
- * `● 1 running · 3 queued`, a stuck count in warning ink, and the shell's
- * refresh status. Needs you lives on the Work row's own count, so this line
- * never repeats it; when everything is idle it renders nothing. The rail
- * variant keeps only the running dot.
+ * Pin background work below the scrolling tree. Needs you has its own badge
+ * on the Work row. The collapsed rail shows only the status icon.
  */
 export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
   const status = useShellWork();
   const phrases = workPhrases(status);
   const active = (status.running ?? 0) > 0;
   const label = phrases.join(", ");
+  if (phrases.length === 0) return null;
   if (variant === "rail") {
-    if (phrases.length === 0) return null;
     return (
       <Link
         to="/work"
@@ -126,27 +122,23 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
     );
   }
   return (
-    // Empty (idle, nothing refreshing) collapses to nothing.
-    <div className="flex min-h-7 min-w-0 items-center justify-between gap-2 px-2 text-xs text-muted-foreground empty:hidden">
-      {phrases.length > 0 ? (
-        <Link
-          to="/work"
-          aria-label={`Background work: ${label}`}
-          className="flex min-w-0 items-center gap-1.5 rounded-well font-mono tabular-nums hover:text-foreground"
-        >
-          <RunningPulse active={active} animate={false} />
-          <span className="min-w-0 truncate">
-            {workPhrases({ ...status, stuck: 0 }).join(" · ")}
-            {status.stuck > 0 ? (
-              <span className="text-warning-ink">
-                {(status.running ?? 0) + (status.queued ?? 0) > 0 ? " · " : ""}
-                {formatCount(status.stuck)} stuck
-              </span>
-            ) : null}
-          </span>
-        </Link>
-      ) : null}
-      <BackgroundRefreshStatus compact />
+    <div className="flex min-h-7 min-w-0 items-center px-2 text-xs text-muted-foreground">
+      <Link
+        to="/work"
+        aria-label={`Background work: ${label}`}
+        className="flex min-w-0 items-center gap-1.5 rounded-well font-mono tabular-nums hover:text-foreground"
+      >
+        <RunningPulse active={active} animate={false} />
+        <span className="min-w-0 truncate">
+          {workPhrases({ ...status, stuck: 0 }).join(" · ")}
+          {status.stuck > 0 ? (
+            <span className="text-warning-ink">
+              {(status.running ?? 0) + (status.queued ?? 0) > 0 ? " · " : ""}
+              {formatCount(status.stuck)} stuck
+            </span>
+          ) : null}
+        </span>
+      </Link>
     </div>
   );
 }

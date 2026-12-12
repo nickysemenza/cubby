@@ -1,10 +1,10 @@
 import type { Query, QueryClient } from "@tanstack/react-query";
 
 import {
-  doorbellRing,
+  doorbellFrame,
   doorbellUrl,
-  mergeDatabaseChanges,
   type DatabaseChanges,
+  type DoorbellGreeting,
 } from "~/lib/doorbell";
 import {
   badgeFreshReadAfter,
@@ -25,6 +25,12 @@ import {
   resyncOperationQueries,
 } from "./operation-cache";
 
+/**
+ * A tab hidden at least this long reconnects on return: a long-idle socket can
+ * lose rings without closing, and its replacement's greeting names them.
+ */
+const RESUME_VERIFY_AFTER_MS = 60_000;
+
 /** One socket per authenticated shell; records still come from authoritative queries. */
 export function subscribeDatabaseChanges(client: QueryClient): () => void {
   observeBadgeWriteCookie();
@@ -32,16 +38,32 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   let socket: WebSocket | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
-  let hasConnected = false;
+  // Only a subscription started at mount can reuse the server-rendered baseline.
+  let firstAttempt = true;
+  let greetingTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The last household revision this tab received; pending holds what it has not reread. */
+  let revision: string | undefined;
+  let hiddenAt: number | undefined =
+    document.visibilityState === "hidden" ? Date.now() : undefined;
+  /** The network dropped while hidden; the socket may have lost rings. */
+  let verify = false;
   let refreshing = false;
   let resync = false;
   let fullRing = false;
-  let pending: DatabaseChanges = {};
-  let ownRings = new Set<Query>();
+  let pending = new Set<Query>();
+
   let scheduled: ReturnType<typeof setTimeout> | undefined;
   let badgeTimer: ReturnType<typeof setTimeout> | undefined;
   let lastRingRefresh: number | undefined;
   let lastRecovery = Date.now();
+
+  // Match each publication separately. Combining record ids across unrelated
+  // writes can obscure dependency changes, such as a rename on a linked record.
+  function queueChanges(changes: DatabaseChanges) {
+    const predicate = matchesDatabaseChanges(changes);
+    for (const query of client.getQueryCache().findAll({ predicate }))
+      pending.add(query);
+  }
 
   function scheduleBadgeRefresh() {
     if (badgeTimer !== undefined) clearTimeout(badgeTimer);
@@ -53,27 +75,24 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     badgeTimer = setTimeout(() => {
       badgeTimer = undefined;
       if (stopped || document.visibilityState !== "visible") return;
-      void client.refetchQueries({
-        type: "active",
-        predicate: (query) =>
-          isShellBadgeKey(query.queryKey) && badgeMayBeStale(query),
-      });
+      void client.refetchQueries(
+        {
+          type: "active",
+          predicate: (query) =>
+            isShellBadgeKey(query.queryKey) && badgeMayBeStale(query),
+        },
+        { cancelRefetch: false },
+      );
     }, delay);
   }
 
   async function refresh() {
     if (refreshing || stopped) return;
-    // A hidden tab spends no reads; `resume` rereads everything it shows on return.
-    if (document.visibilityState === "hidden") {
-      pending = {};
-      ownRings.clear();
-      fullRing = false;
-      resync = false;
-      return;
-    }
+    // A hidden tab spends no reads; it keeps what rang for `resume` to reread.
+    if (document.visibilityState === "hidden") return;
     const recovery = resync;
     const full = recovery || fullRing;
-    if (!full && !Object.keys(pending).length && !ownRings.size) return;
+    if (!full && !pending.size) return;
     const delay =
       lastRingRefresh === undefined
         ? 0
@@ -88,10 +107,8 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     }
     if (scheduled !== undefined) clearTimeout(scheduled);
     scheduled = undefined;
-    const changes = pending;
-    const local = ownRings;
-    ownRings = new Set();
-    pending = {};
+    const queued = pending;
+    pending = new Set();
     resync = false;
     fullRing = false;
     // Recovery reads bypass the ring throttle; the next ring still has a leading edge.
@@ -102,19 +119,11 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
         await resyncOperationQueries(client);
         lastRecovery = Date.now();
       } else {
-        const remote = matchesDatabaseChanges(changes);
-        await rereadQueries(
-          client,
-          (query) => remote(query) || local.has(query),
-        );
+        await rereadQueries(client, (query) => queued.has(query));
       }
     } finally {
       refreshing = false;
-      if (
-        !stopped &&
-        (resync || fullRing || Object.keys(pending).length || ownRings.size)
-      )
-        requestRefresh();
+      if (!stopped && (resync || fullRing || pending.size)) requestRefresh();
     }
   }
 
@@ -129,29 +138,69 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     typeof navigator.onLine === "boolean" &&
     !navigator.onLine;
 
+  /**
+   * Account for the gap before this socket. The first subscription reuses SSR;
+   * later ones reread what the greeting names, or everything when it cannot
+   * say (an unknown or too-old revision, or a server that sends no greeting).
+   */
+  function greet(initial: boolean, greeting?: DoorbellGreeting) {
+    clearTimeout(greetingTimer);
+    revision = greeting?.revision;
+    if (initial) return;
+    if (greeting?.changes && !Object.keys(greeting.changes).length) return;
+    noteBadgeWrite();
+    if (greeting?.changes) queueChanges(greeting.changes);
+    else resync = true;
+    requestRefresh();
+  }
+
   function connect() {
-    if (stopped || socket || isOffline()) return;
+    if (stopped || socket) return;
+    const initial = firstAttempt;
+    firstAttempt = false;
     if (retry !== undefined) clearTimeout(retry);
     retry = undefined;
+    // An idle hidden tab stays disconnected; `resume` reconnects on return and
+    // its greeting names what changed meanwhile.
+    if (isOffline() || document.visibilityState === "hidden") return;
     const current = new WebSocket(
-      doorbellUrl("household.changed", window.location.origin),
+      doorbellUrl("household.changed", window.location.origin, revision ?? ""),
     );
     socket = current;
+    let greeted = false;
     current.addEventListener("open", () => {
+      if (stopped || socket !== current) return;
       attempt = 0;
-      // First connection reuses SSR. Missed hints may leave display data stale;
-      // reconnect and resume still provide an explicit recovery opportunity.
-      if (hasConnected) {
-        resync = true;
-        requestRefresh();
-      }
-      hasConnected = true;
+      // A server rolled back during a deploy may never send a greeting.
+      if (!initial)
+        greetingTimer = setTimeout(() => {
+          greeted = true;
+          greet(initial);
+        }, 3000);
     });
     current.addEventListener("message", (event: MessageEvent<unknown>) => {
+      if (stopped || socket !== current) return;
       try {
-        const ring = doorbellRing.parse(JSON.parse(String(event.data)));
-        if (ring.topic !== "household.changed") return;
+        const frame = doorbellFrame.parse(JSON.parse(String(event.data)));
+        if (frame.topic !== "household.changed") return;
+        if (frame.type === "greeting") {
+          if (!greeted) greet(initial, frame);
+          greeted = true;
+          return;
+        }
+        if (!greeted) {
+          greeted = true;
+          greet(initial);
+        }
+        const ring = frame;
+        // A skipped live publication invalidates the whole baseline.
+        if (revision && ring.previous !== revision) resync = true;
+        revision = ring.revision;
         noteBadgeWrite();
+        if (resync) {
+          requestRefresh();
+          return;
+        }
         const covered = localWriteCoverage(ring.origin);
         if (covered && ring.changes) {
           const changed = matchesDatabaseChanges(ring.changes);
@@ -161,13 +210,13 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
             for (const query of client.getQueryCache().findAll({
               predicate: (query) => changed(query) && !reconciled(query),
             }))
-              ownRings.add(query);
+              pending.add(query);
             requestRefresh();
           });
           return;
         }
         if (ring.changes === undefined) fullRing = true;
-        else mergeDatabaseChanges(pending, ring.changes);
+        else queueChanges(ring.changes);
         requestRefresh();
       } catch (error) {
         showErrorToast(error);
@@ -175,23 +224,50 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
       }
     });
     current.addEventListener("close", () => {
-      if (socket === current) socket = undefined;
-      if (!stopped) retry = setTimeout(connect, reconnectDelay(attempt++));
+      if (stopped || socket !== current) return;
+      clearTimeout(greetingTimer);
+      socket = undefined;
+      if (document.visibilityState === "visible")
+        retry = setTimeout(connect, reconnectDelay(attempt++));
     });
     current.addEventListener("error", () => current.close());
   }
 
-  function resume() {
-    if (document.visibilityState !== "visible") return;
-    observeBadgeWriteCookie();
+  /** Replace an open socket; the new greeting accounts for anything it lost. */
+  function reconnect() {
     if (socket?.readyState === WebSocket.OPEN) {
-      resync = true;
-      requestRefresh();
-    } else connect();
+      clearTimeout(greetingTimer);
+      const stale = socket;
+      socket = undefined;
+      stale.close(1000, "Reconnecting");
+    }
+    connect();
+  }
+
+  function resume() {
+    if (document.visibilityState !== "visible") {
+      hiddenAt ??= Date.now();
+      return;
+    }
+    const away = hiddenAt === undefined ? 0 : Date.now() - hiddenAt;
+    hiddenAt = undefined;
+    observeBadgeWriteCookie();
+    // A pending badge check can expire while hidden, even without another ring.
+    scheduleBadgeRefresh();
+    if (verify || away >= RESUME_VERIFY_AFTER_MS) reconnect();
+    else connect();
+    verify = false;
+    // Reread what rang while hidden; a brief absence trusts the open socket.
+    requestRefresh();
+  }
+  function online() {
+    if (document.visibilityState === "visible") reconnect();
+    else verify = true;
   }
   function catchUp() {
     // A commit can lose its hint. Recover on actual use, never by idle polling;
-    // scoped rings cannot establish that other loaded records are current.
+    // scoped rings cannot establish that other loaded records are current. A
+    // connecting socket still needs the shorter recovery window until open.
     const recoveryAgeMs =
       socket?.readyState === WebSocket.OPEN ? 300_000 : 60_000;
     if (
@@ -207,19 +283,20 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   const unsubscribeBadge = subscribeBadgeFreshness(scheduleBadgeRefresh);
   scheduleBadgeRefresh();
   connect();
-  window.addEventListener("online", resume);
+  window.addEventListener("online", online);
   window.addEventListener("pointerdown", catchUp, { passive: true });
   window.addEventListener("keydown", catchUp);
   window.addEventListener("scroll", catchUp, { passive: true, capture: true });
   document.addEventListener("visibilitychange", resume);
   return () => {
     stopped = true;
+    clearTimeout(greetingTimer);
     unsubscribeBadge();
     if (retry !== undefined) clearTimeout(retry);
     if (scheduled !== undefined) clearTimeout(scheduled);
     if (badgeTimer !== undefined) clearTimeout(badgeTimer);
     socket?.close();
-    window.removeEventListener("online", resume);
+    window.removeEventListener("online", online);
     window.removeEventListener("pointerdown", catchUp);
     window.removeEventListener("keydown", catchUp);
     window.removeEventListener("scroll", catchUp, true);
