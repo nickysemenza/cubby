@@ -36,8 +36,6 @@
         "{workspaceRoot}/apps/web/tooling/dev-services/dev-profile.ts",
         "{workspaceRoot}/apps/web/tooling/workerd/source-identity.ts",
         "{workspaceRoot}/apps/web/tsconfig.json",
-        // The entity-declaration import-boundary override (import-boundary.ts).
-        "{workspaceRoot}/vite.config.ts",
         "{workspaceRoot}/package.json",
         "{workspaceRoot}/pnpm-lock.yaml",
         { "runtime": "node --version" }
@@ -138,7 +136,13 @@
     "lint": {
       "command": "vp lint .",
       "cache": true,
-      "inputs": ["lintable"]
+      "dependsOn": ["wasm", "generate", "gen-content"],
+      "inputs": [
+        "lintable",
+        {
+          "dependentTasksOutputFiles": "packages/wasm/**/*"
+        }
+      ]
     },
     "format": {
       "command": "vp fmt --check .",

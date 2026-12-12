@@ -1,109 +1,73 @@
-// Generator-time guard for the transitive import boundary entity
-// declarations must respect (docs/entities.md). A declaration file
-// (`packages/schemas/src/entity-definitions/*.entity.ts`) and the small set
-// of helper modules it may import are the generator's INPUT: they must never
-// transitively reach a generated artifact, a canonical entity schema module
-// (built from generated field schemas), application code, or the WASM
-// boundary. That boundary is enforced at lint time by the `no-restricted-imports`
-// override in `vite.config.ts` (`lint.overrides`, search its `files` list for
-// `packages/schemas/src/entity-definitions/**/*.ts`) — but that override's
-// `files` glob list is hand-maintained. If a declaration starts importing a
-// new helper module that isn't in that list, oxlint's rule silently never
-// runs against it, and the boundary it enforces stops applying to whatever
-// that new helper imports.
+// Generator-time guard for the transitive import boundary entity declarations
+// must respect (docs/entities.md). A declaration file
+// (`packages/schemas/src/entity-definitions/*.entity.ts`) and every helper
+// module it transitively imports are the generator's INPUT: they must never
+// reach generated artifacts (`packages/schemas/src/generated/**`), canonical
+// entity schema modules (which import from `generated/`), app code, the WASM
+// boundary, or test-only modules.
 //
-// This walks the real transitive import graph with a regex-based,
-// no-TS-compiler-API scan, starting from every `*.entity.ts` file, and fails
-// `pnpm generate` the moment it reaches a file inside `packages/schemas/src`
-// that the override's `files`/`excludeFiles` globs do not match. A helper
-// module missing from the override is a real gap (add it), and a declaration that reaches all the
-// way into `generated/`, a canonical entity schema module, or `apps/` is
-// *also* a file the override never covers, so it fails here too, by the same
-// mechanism.
+// Walking the real transitive import graph with `oxc-parser` checks every hop
+// directly without requiring a hand-maintained allowlist in `vite.config.ts`.
+// Checking specifiers before resolving files on disk guarantees the guard still
+// catches `generated/` imports on a clean checkout before codegen runs.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, matchesGlob, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadUserConfig } from "vite-plus/config";
-import { z } from "zod";
+import { parseSync } from "oxc-parser";
 import { EntityDeclarationError } from "./declaration-types.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../../..");
 const SCHEMAS_ROOT = resolve(REPO_ROOT, "packages/schemas");
 const SRC_ROOT = resolve(SCHEMAS_ROOT, "src");
+const GENERATED_ROOT = resolve(SRC_ROOT, "generated");
+const APPS_ROOT = resolve(REPO_ROOT, "apps");
+const WASM_ROOT = resolve(REPO_ROOT, "packages/wasm");
 const ENTITY_DEFINITIONS_DIR = join(SRC_ROOT, "entity-definitions");
-const VITE_CONFIG_PATH = resolve(REPO_ROOT, "vite.config.ts");
 const SELF_PACKAGE_NAME = "@cubby/schemas";
-const OVERRIDE_MARKER_GLOB = "packages/schemas/src/entity-definitions/**/*.ts";
 
-/**
- * The one shape this file reads out of root `vite.config.ts`'s `lint` block:
- * an `overrides` array of objects each carrying (at least) `files`/`excludeFiles`
- * glob lists. `.passthrough()` leaves everything else in the config unparsed,
- * since this check only ever reads these two lists off the one matching override.
- */
-const lintOverrideSchema = z
-  .object({
-    files: z.array(z.string()).default([]),
-    excludeFiles: z.array(z.string()).default([]),
-  })
-  .passthrough();
-type LintOverride = z.infer<typeof lintOverrideSchema>;
+const FORBIDDEN_SPECIFIERS: readonly { reason: string; pattern: RegExp }[] = [
+  {
+    reason: "generated artifact",
+    pattern: /(^|\/)generated(\/|$)/,
+  },
+  {
+    reason: "app code or WASM boundary",
+    pattern: /^(~\/|@cubby\/recipebridge(\/|$))|(^|\/)apps\//,
+  },
+  {
+    reason: "test-only module",
+    pattern:
+      /^(?:vite-plus\/test(\/|$)|vitest(\/|$)|@cubby\/schemas\/testing(\/|$))/,
+  },
+];
 
-const lintConfigSchema = z
-  .object({
-    overrides: z.array(lintOverrideSchema).default([]),
-  })
-  .passthrough();
+function extractSpecifiers(file: string): string[] {
+  const source = readFileSync(file, "utf8");
+  const { module } = parseSync(file, source);
+  const specifiers = new Set<string>();
 
-/** The one field this file reads off `packages/schemas/package.json`. */
-const packageManifestSchema = z
-  .object({
-    exports: z.record(z.string(), z.string()).default({}),
-  })
-  .passthrough();
-
-/**
- * Reads the root Vite+ config's `lint.overrides` array and returns the
- * `files` / `excludeFiles` globs of the one override whose `files` list
- * includes `markerGlob` — the hand-maintained list this check keeps honest.
- */
-async function loadDeclarationOverrideGlobs(
-  viteConfigPath: string,
-  markerGlob: string,
-): Promise<LintOverride> {
-  const loaded = await loadUserConfig({
-    cwd: dirname(viteConfigPath),
-    configFile: viteConfigPath,
-    fields: ["lint"],
-  });
-  const config = lintConfigSchema.parse(loaded?.config.lint ?? {});
-  const match = config.overrides.find((override) =>
-    override.files.includes(markerGlob),
-  );
-  if (!match) {
-    throw new EntityDeclarationError(
-      `${viteConfigPath} has no lint.overrides entry whose "files" list includes ` +
-        `"${markerGlob}". The entity-declaration import-boundary override ` +
-        `is missing or was renamed — update OVERRIDE_MARKER_GLOB ` +
-        `in apps/web/generator/entities/import-boundary.ts to match.`,
-    );
+  for (const imp of module.staticImports) {
+    specifiers.add(imp.moduleRequest.value);
   }
-  return match;
-}
-
-// -- Transitive import walk (regex-based; mirrors the removed unit test) --
-
-const IMPORT_SPECIFIER_RE =
-  /from\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g;
-
-function extractSpecifiers(source: string): string[] {
-  const specifiers: string[] = [];
-  for (const match of source.matchAll(IMPORT_SPECIFIER_RE)) {
-    const spec = match[1] ?? match[2];
-    if (spec) specifiers.push(spec);
+  for (const exp of module.staticExports) {
+    for (const entry of exp.entries) {
+      if (entry.moduleRequest) specifiers.add(entry.moduleRequest.value);
+    }
   }
-  return specifiers;
+  for (const dyn of module.dynamicImports) {
+    const raw = source
+      .slice(dyn.moduleRequest.start, dyn.moduleRequest.end)
+      .trim();
+    if (
+      (raw.startsWith('"') && raw.endsWith('"')) ||
+      (raw.startsWith("'") && raw.endsWith("'"))
+    ) {
+      specifiers.add(raw.slice(1, -1));
+    }
+  }
+
+  return [...specifiers];
 }
 
 function firstExisting(candidates: readonly string[]): string | undefined {
@@ -121,6 +85,20 @@ function resolveRelativeSpecifier(
     `${joined}.tsx`,
     join(joined, "index.ts"),
   ]);
+}
+
+function loadSchemasExportsMap(schemasRoot: string): Record<string, string> {
+  const raw: unknown = JSON.parse(
+    readFileSync(join(schemasRoot, "package.json"), "utf8"),
+  );
+  if (!raw || typeof raw !== "object" || !("exports" in raw)) return {};
+  const exportsField = raw.exports;
+  if (!exportsField || typeof exportsField !== "object") return {};
+  const map: Record<string, string> = {};
+  for (const [key, value] of Object.entries(exportsField)) {
+    if (typeof value === "string") map[key] = value;
+  }
+  return map;
 }
 
 function resolveSelfPackageSpecifier(
@@ -146,30 +124,22 @@ function resolveSpecifier(
   if (spec === SELF_PACKAGE_NAME || spec.startsWith(`${SELF_PACKAGE_NAME}/`)) {
     return resolveSelfPackageSpecifier(spec, schemasRoot, exportsMap);
   }
-  return undefined; // external package — not this boundary's concern
+  return undefined;
+}
+
+function isWithin(target: string, root: string): boolean {
+  return target === root || target.startsWith(`${root}/`);
 }
 
 interface BoundaryViolation {
-  file: string;
+  target: string;
+  reason: string;
   chain: string[];
 }
 
-/**
- * Breadth-first walk of one declaration file's transitive imports, staying
- * within `srcRoot` (`packages/schemas/src` in production, a fixture's own
- * "src" root in a test). A file the override does not cover is reported and
- * not walked further (its own imports are moot: fixing the override, or the
- * file, comes first). A file the override does cover keeps expanding, so a
- * chain of several covered helpers can still bottom out at an uncovered one
- * several hops from the declaration.
- */
 function findBoundaryViolations(
   declarationFile: string,
-  srcRoot: string,
-  schemasRoot: string,
-  overrideGlobs: { files: string[]; excludeFiles: string[] },
   exportsMap: Record<string, string>,
-  toRelativePath: (absolutePath: string) => string,
 ): BoundaryViolation[] {
   const violations: BoundaryViolation[] = [];
   const visited = new Set<string>([declarationFile]);
@@ -179,33 +149,42 @@ function findBoundaryViolations(
 
   while (queue.length > 0) {
     const { file, chain } = queue.shift()!;
-    const specifiers = extractSpecifiers(readFileSync(file, "utf8"));
-
-    for (const spec of specifiers) {
-      const resolved = resolveSpecifier(file, spec, schemasRoot, exportsMap);
-      if (!resolved) continue; // external package — not this boundary's concern
-
-      // Only files inside the schemas src root are this check's concern: the
-      // override's globs are all rooted there, and anything a relative
-      // specifier resolves to outside it (this hasn't happened in practice)
-      // is a different boundary's problem.
-      if (resolved !== srcRoot && !resolved.startsWith(`${srcRoot}/`)) {
+    for (const spec of extractSpecifiers(file)) {
+      const forbiddenSpec = FORBIDDEN_SPECIFIERS.find(({ pattern }) =>
+        pattern.test(spec),
+      );
+      if (forbiddenSpec) {
+        violations.push({
+          target: spec,
+          reason: forbiddenSpec.reason,
+          chain: [...chain, spec],
+        });
         continue;
       }
 
+      const resolved = resolveSpecifier(file, spec, SCHEMAS_ROOT, exportsMap);
+      if (!resolved) continue;
+
+      if (isWithin(resolved, GENERATED_ROOT)) {
+        violations.push({
+          target: relative(REPO_ROOT, resolved),
+          reason: "generated artifact",
+          chain: [...chain, resolved],
+        });
+        continue;
+      }
+      if (isWithin(resolved, APPS_ROOT) || isWithin(resolved, WASM_ROOT)) {
+        violations.push({
+          target: relative(REPO_ROOT, resolved),
+          reason: "app code or WASM boundary",
+          chain: [...chain, resolved],
+        });
+        continue;
+      }
+
+      if (!isWithin(resolved, SRC_ROOT)) continue;
       if (visited.has(resolved)) continue;
       visited.add(resolved);
-
-      const relPath = toRelativePath(resolved);
-      const covered =
-        overrideGlobs.files.some((glob) => matchesGlob(relPath, glob)) &&
-        !overrideGlobs.excludeFiles.some((glob) => matchesGlob(relPath, glob));
-
-      if (!covered) {
-        violations.push({ file: resolved, chain: [...chain, resolved] });
-        continue;
-      }
-
       queue.push({ file: resolved, chain: [...chain, resolved] });
     }
   }
@@ -213,106 +192,47 @@ function findBoundaryViolations(
   return violations;
 }
 
-/**
- * Returns one violation per uncovered file reached from any `*.entity.ts`
- * declaration under `entityDefinitionsDir`, deduplicated by the file it names.
- */
-async function computeEntityDeclarationImportBoundaryViolations(options: {
-  repoRoot: string;
-  schemasRoot: string;
-  srcRoot: string;
-  entityDefinitionsDir: string;
-  viteConfigPath: string;
-  overrideMarkerGlob: string;
-}): Promise<BoundaryViolation[]> {
-  const {
-    repoRoot,
-    schemasRoot,
-    srcRoot,
-    entityDefinitionsDir,
-    viteConfigPath,
-    overrideMarkerGlob,
-  } = options;
-  const overrideGlobs = await loadDeclarationOverrideGlobs(
-    viteConfigPath,
-    overrideMarkerGlob,
-  );
-  const packageManifest = packageManifestSchema.parse(
-    JSON.parse(readFileSync(join(schemasRoot, "package.json"), "utf8")),
-  );
-  const exportsMap = packageManifest.exports;
-  const toRelativePath = (absolutePath: string) =>
-    relative(repoRoot, absolutePath).split("\\").join("/");
+const formatChainStep = (step: string): string =>
+  step.startsWith(REPO_ROOT) ? relative(REPO_ROOT, step) : step;
 
-  const declarationFiles = readdirSync(entityDefinitionsDir)
+/**
+ * Fails `pnpm generate` when an entity declaration transitively imports a
+ * generated artifact, canonical entity schema module, app code, WASM module,
+ * or test-only module.
+ */
+export function validateEntityDeclarationImportBoundary(): void {
+  const exportsMap = loadSchemasExportsMap(SCHEMAS_ROOT);
+  const declarationFiles = readdirSync(ENTITY_DEFINITIONS_DIR)
     .filter((name) => name.endsWith(".entity.ts"))
-    .map((name) => join(entityDefinitionsDir, name))
+    .map((name) => join(ENTITY_DEFINITIONS_DIR, name))
     .sort();
 
   if (declarationFiles.length === 0) {
     throw new EntityDeclarationError(
-      `Found no *.entity.ts files under ${toRelativePath(entityDefinitionsDir)} — ` +
+      `Found no *.entity.ts files under ${relative(REPO_ROOT, ENTITY_DEFINITIONS_DIR)} — ` +
         `the entity-declaration import-boundary check would pass vacuously.`,
     );
   }
 
-  const violations = declarationFiles.flatMap((declarationFile) =>
-    findBoundaryViolations(
-      declarationFile,
-      srcRoot,
-      schemasRoot,
-      overrideGlobs,
-      exportsMap,
-      toRelativePath,
-    ),
-  );
-
   const seen = new Set<string>();
-  return violations.filter((violation) => {
-    if (seen.has(violation.file)) return false;
-    seen.add(violation.file);
-    return true;
-  });
-}
-
-const describeBoundaryViolation = (
-  repoRoot: string,
-  violation: BoundaryViolation,
-): string =>
-  `${relative(repoRoot, violation.file)} is not matched by the ` +
-  `entity-declaration import-boundary override's "files" globs in vite.config.ts, ` +
-  `via ${violation.chain.map((step) => relative(repoRoot, step)).join(" -> ")}`;
-
-/**
- * Fails `pnpm generate` when an entity declaration transitively imports a
- * file (staying within `packages/schemas/src`) that `vite.config.ts`'s
- * entity-declaration import-boundary override does not cover. Either the
- * override's `files` list is missing a legitimate new helper module, or the
- * declaration reached somewhere it never should have (`generated/`, a
- * canonical entity schema module, `apps/`) — either way, the override
- * silently stopped enforcing the boundary against whichever uncovered file
- * this names, which is what this check exists to catch.
- */
-export async function validateEntityDeclarationImportBoundary(): Promise<void> {
-  const violations = await computeEntityDeclarationImportBoundaryViolations({
-    repoRoot: REPO_ROOT,
-    schemasRoot: SCHEMAS_ROOT,
-    srcRoot: SRC_ROOT,
-    entityDefinitionsDir: ENTITY_DEFINITIONS_DIR,
-    viteConfigPath: VITE_CONFIG_PATH,
-    overrideMarkerGlob: OVERRIDE_MARKER_GLOB,
-  });
+  const violations = declarationFiles
+    .flatMap((declarationFile) =>
+      findBoundaryViolations(declarationFile, exportsMap),
+    )
+    .filter((violation) => {
+      const key = `${violation.reason}:${violation.target}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 
   if (violations.length > 0) {
     throw new EntityDeclarationError(
-      `Entity declarations transitively import files the import-boundary override ` +
-        `in vite.config.ts does not cover. Add each one to that ` +
-        `override's "files" list if it is a legitimate helper module, or fix the ` +
-        `import if it reaches somewhere a declaration must not:\n` +
+      `Entity declarations transitively cross the generator import boundary (docs/entities.md):\n` +
         violations
           .map(
             (violation) =>
-              `- ${describeBoundaryViolation(REPO_ROOT, violation)}`,
+              `- ${violation.target} (${violation.reason}) via ${violation.chain.map(formatChainStep).join(" -> ")}`,
           )
           .join("\n"),
     );
