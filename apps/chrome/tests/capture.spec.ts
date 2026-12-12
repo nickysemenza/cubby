@@ -1407,18 +1407,14 @@ test("unresolved product gaps stay pending and do not reopen on refresh", async 
         const key = "history:" + tab?.id;
         return (await chrome.storage.session.get(key))[key];
       });
-    await expect
-      .poll(progress)
-      .toMatchObject({
-        message: "2 checked · 0 complete · 1 pending · 1 needs review",
-      });
+    await expect.poll(progress).toMatchObject({
+      message: "2 checked · 0 complete · 1 pending · 1 needs review",
+    });
     await list.reload();
     await expect.poll(() => h.mock.histories.length).toBe(3);
-    await expect
-      .poll(progress)
-      .toMatchObject({
-        message: "2 checked · 0 complete · 1 pending · 1 needs review",
-      });
+    await expect.poll(progress).toMatchObject({
+      message: "2 checked · 0 complete · 1 pending · 1 needs review",
+    });
     expect(opened).toEqual(["https://www.amazon.com/dp/B000000001"]);
   } finally {
     await h.cleanup();
