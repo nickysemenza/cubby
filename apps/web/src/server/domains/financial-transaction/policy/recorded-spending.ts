@@ -1,3 +1,5 @@
+import { isRefundPairedLine } from "./refund-paired";
+
 export type CapacityRead = {
   lines: readonly {
     costMinor: bigint | null;
@@ -19,6 +21,14 @@ export type CapacityRead = {
     kind: string;
   }[];
 };
+/** The capacity graph's allocations as refund-pair evidence. */
+export function capacityRefundPairs(graph: Pick<CapacityRead, "settlements">) {
+  return graph.settlements.map((entry) => ({
+    transactionCode: entry.transactionCode,
+    amountMinor: entry.amountMinor,
+    live: !entry.deleted && !entry.accountDeleted && entry.status !== "void",
+  }));
+}
 const sign = (value: bigint) => (value < 0n ? -1 : value > 0n ? 1 : 0);
 /** Reads: all live incurred vendor Expense costs/roles and every linked allocation's transaction/account validity, total allocations and reimbursement provenance. */
 export function availableSpendingMinor(
@@ -37,13 +47,15 @@ export function availableSpendingMinor(
     )
   )
     return null;
-  const matching = lines.filter(
-    (line) =>
-      line.costMinor !== null &&
-      (amountMinor < 0n
-        ? line.costMinor < 0n && line.lineKind === "principal"
-        : line.costMinor >= 0n || line.lineKind !== "principal"),
-  );
+  const pairs = capacityRefundPairs(graph);
+  const matching = lines.filter((line) => {
+    if (line.costMinor === null) return false;
+    const refundPaired = isRefundPairedLine(line, pairs);
+    return amountMinor < 0n
+      ? refundPaired || (line.costMinor < 0n && line.lineKind === "principal")
+      : !refundPaired &&
+          (line.costMinor >= 0n || line.lineKind !== "principal");
+  });
   const reimbursements = new Set(
     graph.lines
       .filter((line) => line.economicRole === "reimbursement")

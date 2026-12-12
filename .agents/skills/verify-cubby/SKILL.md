@@ -41,6 +41,7 @@ Production runs at `https://cubby.nickysemenza.com`. Nothing launches locally. T
 - Against a running local web instance: run `CUBBY_DEV_INSTANCE=verify pnpm dev sim` (or `pnpm apple sim --server <local-origin>`).
 - Scripted iOS E2E: export `CUBBY_E2E_AGENT_DEVICE` with the JSON `{ "command": ..., "targetArgs": [...] }` from `device_open`, then run `pnpm test:e2e:sim` (modes: default smoke, `--extended-journey`, `--product-clarity`, `--input-journey`, `--qa [--hold] [--journey ids]`, `--headless [--photo [--purchase]]`). `apps/web/tooling/native/shared-device-command.ts` routes simulator commands through the open T3 session without closing it.
 - Keep simulator memory and CPU low with `simslim`: run `simslim list --booted`, slim a booted device with `simslim on <udid> --no-reboot` (or persist disables with `simslim on <udid>`), and check required daemons with `simslim doctor <udid>`.
+- Release the simulator as soon as local simulator checks finish, before any CI or deploy wait: call T3 `device_close` for the session you opened so sibling threads do not hit `DEVICE_IN_USE`. Reopen it with `device_open` if a later check needs it.
 
 ### Isolation rules
 
@@ -127,5 +128,5 @@ Tear down only what this verification run created. Never kill processes by gener
 
 2. Close any T3 preview tab opened for verification with `t3_preview_close({ tabId })`.
 3. If Playwright or integration tests left background database services running, run `pnpm test:services:down`.
-4. Leave shared T3 `device_open` simulator sessions open. Never run `agent-device close` or stop a shared daemon. If you slimmed a simulator solely for one check and need stock services back, run `simslim off <udid>`.
+4. Release a T3 `device_open` simulator session you opened with `device_close` once its checks finish; leave sessions other threads opened alone. Never run `agent-device close` or stop a shared daemon. If you slimmed a simulator solely for one check and need stock services back, run `simslim off <udid>`.
 5. Confirm proof files still exist under `/tmp/cubby-verify/<run-id>/` after cleanup finishes.

@@ -170,4 +170,25 @@ describe("database notification Durable Object", () => {
     await port.publishChanges({ product: ["PRD-A3F2"] });
     expect(await dirty()).toBe(0);
   });
+
+  it("defers, never drops, quality and count marks written inside the cooldown", async () => {
+    const port = env.DB_FRESHNESS.getByName(crypto.randomUUID());
+    const dirtyOf = async (key: string) =>
+      (await port.readObservabilitySnapshot(key))?.dirty;
+    // Computed just under a minute ago: the cooldown ends in about 300ms.
+    const nearlyCool = new Date(Date.now() - 59_700).toISOString();
+    await port.writeObservabilitySnapshot("quality", 1, "{}", nearlyCool);
+    await port.writeObservabilitySnapshot(
+      "dashboard-counts",
+      1,
+      "{}",
+      nearlyCool,
+    );
+    await port.publishChanges({ product: ["PRD-A3F2"] });
+    expect(await dirtyOf("quality")).toBe(0);
+    expect(await dirtyOf("dashboard-counts")).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(await dirtyOf("quality")).toBe(1);
+    expect(await dirtyOf("dashboard-counts")).toBe(1);
+  });
 });

@@ -1,5 +1,6 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
+import { generateShortcode } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -8,7 +9,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries,
+  repositoryTransaction,
+} from "~/server/db/repository-access.boundary";
 import {
   expense,
   entityExternalId,
@@ -19,6 +23,7 @@ import {
   financialTransactionAllocation,
 } from "~/server/db/schema";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
+import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 
 import {
   readRetainedGiftCardMovements,
@@ -541,6 +546,98 @@ describe("settleCapturedReceipt", () => {
       { status: "adopted", transactionId: entityId },
     ]);
     expect(await transactionsOn(s.giftCard!.entityId)).toHaveLength(2);
+    // Statement-first converges on the receipt-first books: one refund line
+    // booked to the adopted credit, written once across replays.
+    const refundLines = async () =>
+      repositoryQueries(ctx.db)
+        .select({
+          cost: expense.cost,
+          lineKind: expense.lineKind,
+          booking: expense.bookingTransactionCode,
+        })
+        .from(expense)
+        .where(
+          and(
+            eq(expense.purchaseId, result.purchaseId!),
+            notDeleted(expense),
+            eq(expense.lineKind, "other_adjustment"),
+          ),
+        );
+    const [credit] = await repositoryQueries(ctx.db)
+      .select({ code: financialTransaction.shortcode })
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, entityId));
+    expect(await refundLines()).toEqual([
+      { cost: -3000n, lineKind: "other_adjustment", booking: credit!.code },
+    ]);
+    const replay = await capture(s, order(s), {
+      giftCardApplied: 20,
+      giftCardRefunds: [
+        { reference: "RFD-X", amount: 30, creditedAt: "2026-03-20" },
+      ],
+    });
+    expect(replay.refunds).toMatchObject([{ status: "already_settled" }]);
+    expect(await refundLines()).toHaveLength(1);
+  });
+
+  it("adopts a statement-first refund booked as an aggregate line instead of holding a total mismatch", async () => {
+    const s = await setup();
+    const result = await capture(s, order(s), { giftCardApplied: 20 });
+    const [row] = await repositoryQueries(ctx.db)
+      .select({ code: purchase.shortcode })
+      .from(purchase)
+      .where(eq(purchase.id, result.purchaseId!));
+    const { entityId } = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: s.giftCard!.output.id,
+      amount: -10,
+      kind: "refund",
+      status: "posted",
+      transactionDate: "2026-03-20",
+      postedDate: "2026-03-20",
+      merchant: "Synthetic Outfitters",
+      allocations: [{ purchaseId: row!.code, amount: -10 }],
+    } as never);
+    const [credit] = await repositoryQueries(ctx.db)
+      .select({ code: financialTransaction.shortcode })
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, entityId));
+    // The statement booking's own aggregate line for the credit.
+    await repositoryTransaction(ctx.db, (tx) =>
+      insertPayloadWithIdentity(tx, expense, "expense", {
+        shortcode: generateShortcode("expense"),
+        purchaseId: result.purchaseId!,
+        name: "Synthetic statement refund",
+        date: "2026-03-20",
+        cost: -1000n,
+        lineKind: "principal",
+        lineBasis: "allocation",
+        economicRole: "vendor",
+        costType: "materials",
+        trade: "other",
+        bookingTransactionCode: credit!.code,
+        future: false,
+      }),
+    );
+    const captured = await capture(s, order(s), {
+      giftCardApplied: 20,
+      giftCardRefunds: [
+        { reference: "RFD-S", amount: 10, creditedAt: "2026-03-20" },
+      ],
+    });
+    expect(captured).toMatchObject({
+      status: "settled",
+      refunds: [{ status: "adopted", transactionId: entityId }],
+    });
+    const lines = await repositoryQueries(ctx.db)
+      .select({ cost: expense.cost, booking: expense.bookingTransactionCode })
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, result.purchaseId!), notDeleted(expense)),
+      );
+    expect(lines.filter((line) => line.booking === credit!.code)).toEqual([
+      { cost: -1000n, booking: credit!.code },
+    ]);
+    expect(lines.reduce((total, line) => total + line.cost!, 0n)).toBe(4000n);
   });
   it("leaves a free amount and date match unlinked without duplicating it", async () => {
     const s = await setup();

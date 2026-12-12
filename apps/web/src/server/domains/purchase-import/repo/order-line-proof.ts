@@ -5,14 +5,18 @@
  * Pi write gate, the purchase writer and retained reconsideration all read
  * proof through here so they agree on what "proven" means.
  */
-import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type ProductId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import type { ExtractedPurchaseLine } from "@cubby/schemas/purchase-import";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { vendor } from "~/server/db/schema";
+import { entityExternalId, product, vendor } from "~/server/db/schema";
 import {
   extractOrderLineStructuredIdentity,
   findProvenProducts,
@@ -88,4 +92,78 @@ export async function proveOrderLine(
     orderLineProvenQuery(line, identity),
   );
   return { identity, lookup };
+}
+
+/**
+ * Products the live catalog proves for many order lines of one seller: the
+ * seller is read once and each distinct line identity is looked up once. Only
+ * a unique winner binds a line, and any other live Product holding one of the
+ * line's identifier values (under any identifier kind, such as an ASIN also
+ * filed as a retailer SKU) blocks it.
+ */
+export async function provenOrderLineProducts(
+  db: Database,
+  lines: readonly {
+    lineIndex: number;
+    line: Parameters<typeof extractOrderLineStructuredIdentity>[1] &
+      Pick<ExtractedPurchaseLine, "fit">;
+  }[],
+  seller: SellerVendorRef | null,
+): Promise<Map<number, ProductId>> {
+  const lookups = new Map<string, Promise<ProvenProductLookup>>();
+  const winners: {
+    lineIndex: number;
+    productId: ProductId;
+    values: string[];
+  }[] = [];
+  for (const { lineIndex, line } of lines) {
+    const identity = await extractOrderLineStructuredIdentity(db, line, seller);
+    const query = orderLineProvenQuery(line, identity);
+    const key = JSON.stringify(query);
+    let lookup = lookups.get(key);
+    if (!lookup) {
+      lookup = findProvenProducts(db, query);
+      lookups.set(key, lookup);
+    }
+    const { status, winner } = await lookup;
+    if (status !== "unique" || !winner) continue;
+    winners.push({
+      lineIndex,
+      productId: winner.productId,
+      values: [
+        ...(query.gtins ?? []),
+        ...(query.asins ?? []),
+        ...(query.manufacturerParts ?? []).map((id) => id.externalId),
+        ...(query.issuerSkus ?? []).map((id) => id.externalId),
+      ].map((value) => value.toUpperCase()),
+    });
+  }
+  const values = [...new Set(winners.flatMap((entry) => entry.values))];
+  const owners = values.length
+    ? await getDb(db)
+        .select({
+          productId: entityExternalId.entityId,
+          value: sql<string>`upper(${entityExternalId.externalId})`,
+        })
+        .from(entityExternalId)
+        .innerJoin(
+          product,
+          and(eq(product.id, entityExternalId.entityId), notDeleted(product)),
+        )
+        .where(
+          and(
+            eq(entityExternalId.entityKind, "product"),
+            notDeleted(entityExternalId),
+            inArray(sql`upper(${entityExternalId.externalId})`, values),
+          ),
+        )
+    : [];
+  const matches = new Map<number, ProductId>();
+  for (const { lineIndex, productId, values: own } of winners) {
+    const contested = owners.some(
+      (owner) => own.includes(owner.value) && owner.productId !== productId,
+    );
+    if (!contested) matches.set(lineIndex, productId);
+  }
+  return matches;
 }

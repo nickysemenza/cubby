@@ -767,6 +767,77 @@ test("Whole Foods details capture automatically after separate approval", async 
   }
 });
 
+test("items stay in their own rows, quantity badges and paid prices win, and shipment totals are not fees", async ({
+  page,
+}) => {
+  const html = await readFile(
+    join(fixtures, "amazon-order-details.html"),
+    "utf8",
+  );
+  await page.route("https://www.amazon.com/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: html }),
+  );
+  await page.route("https://m.media-amazon.com/**", (route) => route.abort());
+  await page.goto(ORDER_URL);
+  const cable = `<div data-component="itemTitle">
+          <a class="a-link-normal" href="/gp/product/B000000002"
+            >Synthetic Cable, 1 m</a
+          >
+        </div>
+        <div data-component="unitPrice">
+          <span class="a-price"><span class="a-offscreen">$4.50</span></span>
+        </div>`;
+  expect(html).toContain(cable);
+  const edited = html
+    // The first item prints no price of its own.
+    .replace(
+      `<div data-component="unitPrice">
+            <span class="a-price"><span class="a-offscreen">$9.99</span></span>
+          </div>`,
+      "",
+    )
+    // The second item's quantity badge sits beside an unlinked photo, and a
+    // struck-through list price precedes the paid price.
+    .replace(
+      cable,
+      `<span class="product-image__qty">3</span>
+        <div>
+          <div data-component="itemTitle">
+            <a class="a-link-normal" href="/gp/product/B000000002"
+              >Synthetic Cable, 1 m</a
+            >
+          </div>
+          <div data-component="unitPrice">
+            <span class="a-price a-text-price" data-a-strike="true"
+              ><span class="a-offscreen">$6.00</span></span
+            >
+            <span class="a-price"><span class="a-offscreen">$4.50</span></span>
+          </div>
+        </div>`,
+    )
+    .replace(
+      '<div class="od-line-item-row">\n        <span>Grand Total:</span>',
+      '<div class="od-line-item-row"><span>Total for This Shipment:</span><span>$26.47</span></div><div class="od-line-item-row"><span>Shipment Total:</span><span>$26.47</span></div><div class="od-line-item-row">\n        <span>Grand Total:</span>',
+    );
+  expect(edited).toContain("Total for This Shipment");
+  await page.setContent(edited);
+  expect(await page.evaluate(extractAmazonOrder, "test")).toMatchObject({
+    ok: true,
+    order: {
+      grandTotal: 26.47,
+      lines: [
+        { title: "Synthetic Widget, 2-pack", quantity: 2, amount: null },
+        { title: "Synthetic Cable, 1 m", quantity: 3, amount: 13.5 },
+      ],
+      charges: [
+        { kind: "shipping", amount: 5.99 },
+        { kind: "discount", amount: -5.99 },
+        { kind: "tax", amount: 1.99 },
+      ],
+    },
+  });
+});
+
 test("gift card tender preserves the printed total and requires exact reconciliation", async ({
   page,
 }) => {

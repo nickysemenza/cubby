@@ -597,6 +597,14 @@ export async function ingestRetailerCapture(
         vendorId: item.raw.vendorId,
         targetPurchaseId: item.raw.targetPurchaseId ?? null,
         status: replayed ? "replayed" : "ingested",
+        extractionStatus:
+          observation.extraction.status === "ready" ? "ok" : "needs_review",
+        extractionReason:
+          observation.extraction.status === "needs_review"
+            ? observation.extraction.reason
+            : observation.extraction.status === "unreadable"
+              ? "unreadable"
+              : null,
         recordedDecisionCount: itemDecisions.length,
         queuedScopeCount: queuedForItem.length,
       });

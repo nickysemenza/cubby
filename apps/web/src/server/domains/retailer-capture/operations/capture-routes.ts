@@ -158,6 +158,8 @@ export function captureForDatabase(db: Database) {
         return {
           status: item.status,
           externalKey: item.externalKey,
+          extractionStatus: item.extractionStatus,
+          extractionReason: item.extractionReason,
           match: preview.orders[0]?.status ?? "unknown",
         };
       }),

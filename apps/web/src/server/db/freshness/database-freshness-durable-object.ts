@@ -140,6 +140,13 @@ const DASHBOARD_COUNT_CATEGORIES = new Set<string>(
 const DASHBOARD_COUNTS_INVALIDATION_COOLDOWN_MS = 60_000;
 /** Cooldown between write-driven `quality` snapshot invalidations; explicit invalidation bypasses this. */
 const QUALITY_INVALIDATION_COOLDOWN_MS = 60_000;
+/**
+ * A write-driven mark inside a snapshot's cooldown is deferred, never dropped:
+ * `dirty` becomes the later of the write and the cooldown's end, and reads
+ * report it once that time has passed. Binds: the write time, the cooldown ms.
+ */
+const deferredDirtySql =
+  "max(dirty, CASE WHEN computed_at='' THEN ?1 ELSE max(?1, CAST(ROUND((julianday(computed_at) - 2440587.5) * 86400000) AS INTEGER) + ?2) END)";
 /** Cooldown for snapshots dirtied only by background run/machinery heartbeats. */
 const BACKGROUND_SNAPSHOT_COOLDOWN_MS = 30_000;
 
@@ -191,7 +198,9 @@ export class DatabaseFreshnessDurableObject
   async readObservabilitySnapshot(key: string) {
     const stored = this.snapshots
       .exec<ObservabilitySnapshot>(
-        "SELECT version, computed_at AS computedAt, dirty <> 0 AS dirty, payload FROM observability_snapshots WHERE key = ?",
+        // A mark deferred past a cooldown (see `deferredDirtySql`) counts once due.
+        "SELECT version, computed_at AS computedAt, (dirty <> 0 AND dirty <= ?) AS dirty, payload FROM observability_snapshots WHERE key = ?",
+        Date.now(),
         key,
       )
       .toArray()[0];
@@ -222,15 +231,14 @@ export class DatabaseFreshnessDurableObject
 
   async markObservabilitySnapshotDirty(keys?: string[]) {
     const at = Date.now();
+    // Explicit invalidation always takes effect immediately, even when an
+    // earlier write deferred `dirty` to the end of a cooldown window.
     if (!keys)
-      this.snapshots.exec(
-        "UPDATE observability_snapshots SET dirty=max(dirty,?)",
-        at,
-      );
+      this.snapshots.exec("UPDATE observability_snapshots SET dirty=?", at);
     else
       for (const key of keys)
         this.snapshots.exec(
-          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key=?",
+          "UPDATE observability_snapshots SET dirty=? WHERE key=?",
           at,
           key,
         );
@@ -243,18 +251,12 @@ export class DatabaseFreshnessDurableObject
     const backgroundChurnOnly = categories.every((category) =>
       BACKGROUND_CHURN_CATEGORIES.has(category),
     );
-    const backgroundCutoff = new Date(
-      at - BACKGROUND_SNAPSHOT_COOLDOWN_MS,
-    ).toISOString();
 
     if (categories.some((category) => QUALITY_CATEGORIES.has(category))) {
-      const qualityCutoff = new Date(
-        at - QUALITY_INVALIDATION_COOLDOWN_MS,
-      ).toISOString();
       this.snapshots.exec(
-        "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key='quality' AND (computed_at='' OR computed_at<=?)",
+        `UPDATE observability_snapshots SET dirty=${deferredDirtySql} WHERE key='quality'`,
         at,
-        qualityCutoff,
+        QUALITY_INVALIDATION_COOLDOWN_MS,
       );
     }
 
@@ -265,23 +267,20 @@ export class DatabaseFreshnessDurableObject
           !BACKGROUND_CHURN_CATEGORIES.has(category),
       )
     ) {
-      const countsCutoff = new Date(
-        at - DASHBOARD_COUNTS_INVALIDATION_COOLDOWN_MS,
-      ).toISOString();
       this.snapshots.exec(
-        "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key=? AND (computed_at='' OR computed_at<=?)",
+        `UPDATE observability_snapshots SET dirty=${deferredDirtySql} WHERE key=?`,
         at,
+        DASHBOARD_COUNTS_INVALIDATION_COOLDOWN_MS,
         DASHBOARD_COUNTS_SNAPSHOT_KEY,
-        countsCutoff,
       );
     }
 
     if (categories.some((category) => SOURCES_CATEGORIES.has(category))) {
       if (backgroundChurnOnly) {
         this.snapshots.exec(
-          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key='sources' AND (computed_at='' OR computed_at<=?)",
+          `UPDATE observability_snapshots SET dirty=${deferredDirtySql} WHERE key='sources'`,
           at,
-          backgroundCutoff,
+          BACKGROUND_SNAPSHOT_COOLDOWN_MS,
         );
       } else {
         this.snapshots.exec(
@@ -294,9 +293,9 @@ export class DatabaseFreshnessDurableObject
     if (categories.some((category) => PULSE_CATEGORIES.has(category))) {
       if (backgroundChurnOnly) {
         this.snapshots.exec(
-          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key LIKE 'pulse:%' AND (computed_at='' OR computed_at<=?)",
+          `UPDATE observability_snapshots SET dirty=${deferredDirtySql} WHERE key LIKE 'pulse:%'`,
           at,
-          backgroundCutoff,
+          BACKGROUND_SNAPSHOT_COOLDOWN_MS,
         );
       } else {
         this.snapshots.exec(

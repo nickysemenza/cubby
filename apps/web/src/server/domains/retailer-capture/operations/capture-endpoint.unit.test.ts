@@ -94,6 +94,8 @@ function harness(initial: GrantLookup["kind"] = "active") {
       return {
         status: replayed ? ("replayed" as const) : ("ingested" as const),
         externalKey: `amazon:${captured.orderId}`,
+        extractionStatus: "ok" as const,
+        extractionReason: null,
         match: replayed
           ? ("already_captured" as const)
           : ("new_order" as const),
