@@ -40,7 +40,9 @@ import {
   resolveEntityIdentityById,
 } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
+import { removeDeclaredChildren } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
@@ -302,13 +304,22 @@ export async function decideStatement(
           .update(financialTransaction)
           .set({ deletedAt: now, updatedAt: now })
           .where(eq(financialTransaction.id, transaction.id));
-        await withTransactionOn(tx, (innerTx) =>
-          cascadeRemoval(innerTx, {
-            entity: "financialTransaction",
-            ids: [parseEntityId("financialTransaction", transaction.id)],
-            audit: { actor },
-          }),
+        const transactionId = parseEntityId(
+          "financialTransaction",
+          transaction.id,
         );
+        await withTransactionOn(tx, async (innerTx) => {
+          await removeDeclaredChildren(innerTx, {
+            entity: "financialTransaction",
+            policy: DECLARED_EDGE_DELETE_POLICIES.financialTransaction,
+            ids: [transactionId],
+          });
+          await cascadeRemoval(innerTx, {
+            entity: "financialTransaction",
+            ids: [transactionId],
+            audit: { actor },
+          });
+        });
       }
 
       await dismissNeedsYouForRecord(
