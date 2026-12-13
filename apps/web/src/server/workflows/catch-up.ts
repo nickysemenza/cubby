@@ -12,7 +12,10 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
-import { convergeFinanceDuplicatesPage } from "~/server/domains/financial-transaction/operations/converge-finance-duplicates";
+import {
+  convergeFinanceDuplicatesPage,
+  convergeP2pReimbursementsPage,
+} from "~/server/domains/financial-transaction/operations/converge-finance-duplicates";
 import { convergeOpenPhotoProposalsPage } from "~/server/domains/photo-import/repo/run/converge-open-proposals";
 import { convergePhotoPurchaseDuplicatesPage } from "~/server/domains/product/operations/converge-duplicates";
 import { expireStaleRunsPage } from "~/server/domains/purchase-import/operations/run-review";
@@ -304,6 +307,9 @@ export async function discoverPurchases(
       case "finance_duplicates": {
         const finance = await convergeFinanceDuplicatesPage(db);
         if (finance.merged > 0 && finance.remaining > 0)
+          return page(startPhase("finance_duplicates", cursor.deferredMail));
+        const p2p = await convergeP2pReimbursementsPage(db);
+        if (p2p.booked > 0 && p2p.remaining > 0)
           return page(startPhase("finance_duplicates", cursor.deferredMail));
         if (
           cursor.deferredMail &&
