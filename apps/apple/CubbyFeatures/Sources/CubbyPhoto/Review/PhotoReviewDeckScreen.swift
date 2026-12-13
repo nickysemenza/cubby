@@ -57,6 +57,7 @@ package struct PhotoReviewDeckScreen: View {
             return ReviewDeckCard(
                 id: item.id, preview: item.preview,
                 title: tag.map { "\($0.title) photo" } ?? "Photo",
+                // display-format-ok: camera time
                 subtitle: item.capturedAt?.formatted(date: .abbreviated, time: .shortened),
                 tag: tag,
                 needsReview: conflict,

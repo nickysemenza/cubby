@@ -63,7 +63,7 @@ package final class PhotoCaptureProvenance {
     /// state. `timeZone` is the photo's own (from its placemark) when known, else the device's;
     /// the " in …" clause drops entirely without a city.
     package nonisolated static func caption(capturedAt: Date, timeZone: TimeZone?, city: String?) -> String {
-        let formatter = DateFormatter()
+        let formatter = DateFormatter()  // display-format-ok: photo's own zone
         formatter.dateStyle = .none
         formatter.timeStyle = .short
         formatter.timeZone = timeZone ?? .current

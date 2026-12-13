@@ -47,11 +47,25 @@ if ! find "${targets[@]}" -name '*.swift' -print0 | xargs -0 perl apps/apple/too
   exit 1
 fi
 
-perl apps/apple/tooling/check-display-format.pl --self-test
-if ! find "${targets[@]}" -name '*.swift' -print0 | xargs -0 perl apps/apple/tooling/check-display-format.pl; then
-  echo "Use DatePresentation for date labels and ValueFormat for shared money and counts." >&2
+# Display text goes through DatePresentation (dates) and ValueFormat (money). A deliberate
+# exception says why in `// display-format-ok: <reason>` on its line or the comment line above.
+display_format_check() {
+  local hits
+  hits="$(grep -rnE --include='*.swift' "$1" "${targets[@]}" \
+    | grep -vE '/(Tests|Generated)/|/Format/DatePresentation\.swift:|^[^:]+:[0-9]+:[[:space:]]*//|display-format-ok: ' \
+    | while IFS=: read -r file line text; do
+      sed -n "$((line - 1))p" "$file" | grep -q '^[[:space:]]*// display-format-ok: ' || echo "$file:$line:$text"
+    done || true)"
+  [ -z "$hits" ] && return
+  printf '%s\n%s\n' "$hits" "$2" >&2
   exit 1
-fi
+}
+display_format_check '(^|[^[:alnum:]_)?!])\.dateTime\b|\.formatted\((date:|\.relative|\.iso8601)|Date\.FormatStyle\(' \
+  "Format dates with DatePresentation."
+display_format_check '\b(DateFormatter|NumberFormatter|RelativeDateTimeFormatter)\(|\.localizedString\(' \
+  "Format through DatePresentation or ValueFormat instead of a Foundation formatter."
+display_format_check '\.currency\(code:|numberStyle\s*=\s*\.currency' \
+  "Use Rust ValueFormat.currency (.usd) instead of Foundation currency styles."
 
 if grep -rnE --include='*.swift' '^\s*import\s+XCTest\b' "${targets[@]}"; then
   echo "Use Swift Testing (import Testing, @Test, #expect) instead of XCTest." >&2

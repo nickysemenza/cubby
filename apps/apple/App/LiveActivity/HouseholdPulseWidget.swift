@@ -135,6 +135,7 @@ struct HouseholdPulseWidgetView: View {
                     }
                 }
                 Spacer(minLength: 0)
+                // display-format-ok: widget clock in device zone
                 Text("Updated \(snapshot.updatedAt, format: .dateTime.hour().minute())")
                     .font(.caption2)
                     .foregroundStyle(.secondary)

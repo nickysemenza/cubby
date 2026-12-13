@@ -280,6 +280,7 @@ struct PhotoEntityChooser: View {
                     }
                 } header: {
                     Text(
+                        // display-format-ok: camera time
                         "Matches \(model.captureDate?.formatted(date: .abbreviated, time: .omitted) ?? "photo date")"
                     )
                 }
