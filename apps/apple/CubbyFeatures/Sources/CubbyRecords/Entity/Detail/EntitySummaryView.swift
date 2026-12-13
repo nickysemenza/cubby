@@ -8,7 +8,7 @@ import CubbyRecordWorkflows
 import SwiftUI
 
 /// The Summary lens: one curated sheet on the canvas that answers the human question a record
-/// exists for, then hands back to the Full Record through a single link and section menu. It dispatches on
+/// exists for, then hands back to the Full Record through the section menu. It dispatches on
 /// the manifest's `detailSummaryLayout`: Recipe, Project and Meal have their own native views;
 /// every other entity composes the shared Summary block kit from its declared fields, photos,
 /// notes, dates, summary reports and relation counts. It never owns data the Full Record lacks.
@@ -38,7 +38,7 @@ struct EntitySummaryView: View {
                         busy: actionsBusy, perform: onAction)
                 }
                 layoutBody(facts)
-                FullRecordBridgeFooterView(links: bridgeLinks) { openFullRecord($0?.id) }
+                FullRecordBridgeFooterView(links: bridgeLinks) { openFullRecord($0.id) }
             }
             .padding(CubbyTokens.sheetInset)
             .sunroomSurface(.sheet)

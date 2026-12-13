@@ -77,7 +77,7 @@ enum KitchenSinkSummarySection {
             title: "FullRecordBridgeFooterView",
             files: ["Surfaces/Summary/FullRecordBridgeFooterView.swift"],
             summary:
-                "'In Full Record' counted link chips that jump from a Summary into the matching Full Record band."
+                "A menu that jumps from a summary to a section of the full record."
         ) { FullRecordBridgeSpecimen(config: $0) },
     ]
 }
@@ -298,7 +298,7 @@ private struct FullRecordBridgeSpecimen: View {
                     SummaryBridgeLink(id: "properties", label: "Properties"),
                 ]
             ) { link in
-                opened = link?.label ?? "Full Record"
+                opened = link.label
             }
             Text("Opened: \(opened)").font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
         }

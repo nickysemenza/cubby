@@ -64,7 +64,7 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
               <dt className="text-muted-foreground">Mapping source</dt>
               <dd>
                 {mapping?.state === "direct" ? (
-                  "Set here"
+                  "Direct"
                 ) : mapping?.source ? (
                   <>
                     {mapping.state === "blocked"

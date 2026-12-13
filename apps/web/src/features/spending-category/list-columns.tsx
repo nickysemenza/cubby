@@ -64,7 +64,7 @@ function SpendingCategoryInspector({
                       name={mapping.name}
                     />{" "}
                     <span className="text-muted-foreground">
-                      {!mapping.inherited && "Set here"}
+                      {!mapping.inherited && "Direct"}
                     </span>
                   </li>
                 ))}

@@ -12,7 +12,6 @@ import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
 import { fieldAuthority } from "~/integrations/tanstack-query/generated/domains/fieldAuthority.gen";
-import { authClient } from "~/lib/auth-client";
 import { formatInstant } from "~/lib/date-format";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -40,17 +39,16 @@ export function writerName(
   return writer.name ?? "an agent";
 }
 
-/** "Set by Cubby · Nov 3 · 91% sure", or null when nothing is saved. */
-function originText(origin: FieldOrigin, viewer: string | undefined) {
+/** The decision heading already names the writer. Only add new information. */
+function originText(origin: FieldOrigin) {
   if (origin.released)
     return origin.at
       ? `You let Cubby decide · ${day(origin.at)}`
       : "You let Cubby decide";
-  if (!origin.writer) return "Set here";
-  const parts = [`Set by ${writerName(origin.writer, viewer)}`];
+  const parts: string[] = [];
   if (origin.at) parts.push(day(origin.at));
   if (origin.keptAt) parts.push(`kept by you ${day(origin.keptAt)}`);
-  else if (origin.writer.kind === "cubby" && origin.confidence !== null)
+  else if (origin.writer?.kind === "cubby" && origin.confidence !== null)
     parts.push(`${percent(origin.confidence)} sure`);
   return parts.join(" · ");
 }
@@ -73,7 +71,6 @@ export function FieldOriginLine({
   /** The chain already offers Let Cubby decide as the field's reset. */
   resetOffered?: boolean;
 }) {
-  const session = authClient.useSession();
   const [done, setDone] = useState<Action | null>(null);
   const authority = useMutation(
     fieldAuthority.apply.mutationOptions({
@@ -83,6 +80,7 @@ export function FieldOriginLine({
   const entity = suggestable.safeParse(data.subject.entityKind).data;
   const assignment = data.envelope.current.assignment;
   const saved = assignment?.kind === "value";
+  const details = saved ? originText(origin) : null;
   // An inherited or default value is explained by the chain, not as unset.
   const empty = !saved && fieldValueOf(data.envelope) === null;
   const run = (action: Action) => {
@@ -98,10 +96,8 @@ export function FieldOriginLine({
   const canAct = entity !== undefined && done === null;
   return (
     <div className="grid gap-1 text-xs">
-      {saved ? (
-        <p className="text-muted-foreground">
-          {originText(origin, session.data?.user.name)}
-        </p>
+      {details ? (
+        <p className="text-muted-foreground">{details}</p>
       ) : !empty ? null : origin.guess ? (
         <p className="text-muted-foreground">
           Not set. Cubby's guess is{" "}
@@ -111,9 +107,7 @@ export function FieldOriginLine({
             ? ` It saves on its own at ${percent(HIGH_CONFIDENCE_PROBABILITY)}.`
             : null}
         </p>
-      ) : (
-        <p className="text-muted-foreground">Not set.</p>
-      )}
+      ) : null}
       {saved && canAct && origin.holder === "cubby" ? (
         <div className="flex flex-wrap gap-2">
           <Button

@@ -13,41 +13,32 @@ package struct SummaryBridgeLink: Identifiable, Hashable {
     }
 }
 
-/// A single exit with direct access to individual record sections.
+/// The lens picker opens the whole record. This menu jumps directly to a section.
 package struct FullRecordBridgeFooterView: View {
     private let links: [SummaryBridgeLink]
-    private let open: (SummaryBridgeLink?) -> Void
+    private let open: (SummaryBridgeLink) -> Void
 
-    /// - Parameter open: called with the chosen link, or nil for the Full Record's top.
-    package init(links: [SummaryBridgeLink], open: @escaping (SummaryBridgeLink?) -> Void) {
+    package init(links: [SummaryBridgeLink], open: @escaping (SummaryBridgeLink) -> Void) {
         self.links = links
         self.open = open
     }
 
     package var body: some View {
-        HStack {
-            Button {
-                open(nil)
-            } label: {
-                Label("Open Full Record", systemImage: "list.bullet.rectangle")
-                    .frame(minHeight: CubbyTokens.hitTarget)
-            }
-            .accessibilityIdentifier("summary.bridge.fullRecord")
-            Spacer()
-            if !links.isEmpty {
-                Menu("Sections", systemImage: "list.bullet") {
-                    ForEach(links) { link in
-                        Button(link.count.map { "\(link.label) · \($0.formatted())" } ?? link.label) {
-                            open(link)
-                        }
-                        .accessibilityIdentifier("summary.bridge.\(link.id)")
+        if !links.isEmpty {
+            Menu {
+                ForEach(links) { link in
+                    Button(link.count.map { "\(link.label) · \($0.formatted())" } ?? link.label) {
+                        open(link)
                     }
+                    .accessibilityIdentifier("summary.bridge.\(link.id)")
                 }
-                .labelStyle(.iconOnly)
-                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+            } label: {
+                Label("Jump to section", systemImage: "list.bullet")
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
             }
+            .font(.subheadline)
+            .accessibilityIdentifier("summary.bridge.sections")
         }
-        .font(.subheadline)
-        .buttonStyle(.borderless)
     }
 }
