@@ -199,7 +199,11 @@ struct ActivityView: View {
             if let model {
                 ForEach(model.rows) { row in
                     activityDestination(.entityDetail(.run, id: row.id)) {
-                        EntityRowView(key: .run, row: row)
+                        #if os(iOS)
+                            WorkRunRow(row: row)
+                        #else
+                            EntityRowView(key: .run, row: row)
+                        #endif
                     }
                     .navigationLinkIndicatorVisibility(.hidden)
                     .recordListRowInsets()
@@ -403,3 +407,38 @@ struct LocalActivityDetailView: View {
         #endif
     }
 }
+
+#if os(iOS)
+    /// The queue needs the run title and outcome. Cost, traces and individual steps live in detail.
+    private struct WorkRunRow: View {
+        let row: EntityRow
+        @Environment(\.dynamicTypeSize) private var textSize
+
+        var body: some View {
+            let descriptor = EntityCatalog[.run]
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(row.title)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+                WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                    if let state = descriptor.recordState(in: row.raw) {
+                        Text(state.label).fontWeight(.semibold).foregroundStyle(CubbyTokens.foreground)
+                    }
+                    if let progress = descriptor.recordProgress(in: row.raw) {
+                        Text(progress.label)
+                    }
+                    if let start = row.raw["startedAt"]?.stringValue {
+                        RelativeDateDisplay(value: start)
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+        }
+    }
+#endif

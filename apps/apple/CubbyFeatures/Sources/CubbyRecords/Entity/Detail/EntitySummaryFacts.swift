@@ -34,7 +34,10 @@ struct EntitySummaryFacts {
             else { return nil }
             return (slot.title, field)
         }
+        // Only quantities deserve a large figure. Dates, links and text need room to wrap.
         let figures: [SummaryFigure] = summaryFields.compactMap { title, field in
+            guard field.kind == .number || field.format == "currency" || field.format == "signedCurrency"
+            else { return nil }
             guard field.displayApplicabilityRefusal(in: row.raw) == nil,
                 let text = Self.text(field, row)
             else { return nil }
@@ -53,22 +56,36 @@ struct EntitySummaryFacts {
             field.surfaceValue(in: row.raw, surface: "detail")?.stringValue
         }.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
 
-        let shown = Set(figures.map(\.id)).union(notesField.map { [$0.key] } ?? [])
-        factLines = fieldKeys.compactMap { key -> ReceiptLine? in
-            guard !shown.contains(key), !Self.auditKeys.contains(key), let field = descriptor.field(key),
+        let layout = presentation.detailSummaryLayout
+        let figureLimit = layout == .fieldNote || layout == .shelf ? 5 : 4
+        var shown = Set(figures.prefix(figureLimit).map(\.id)).union(notesField.map { [$0.key] } ?? [])
+        shown.insert(descriptor.titleField)
+        if let state = presentation.recordState, descriptor.recordState(in: row.raw) != nil {
+            shown.insert(state.field)
+        }
+        if let kind = presentation.recordKind, descriptor.recordKind(in: row.raw) != nil {
+            shown.insert(kind)
+        }
+        let totalField = Self.totalKeys.lazy.compactMap(descriptor.field).first { field in
+            field.format == "currency" || field.format == "signedCurrency"
+        }
+        totalLine = totalField.flatMap { field in
+            Self.text(field, row).map {
+                ReceiptLine(id: field.key, label: field.label, amount: $0, kind: .total)
+            }
+        }
+
+        if layout == .receipt, let totalField {
+            shown.insert(totalField.key)
+        }
+        let ordered = summaryFields.map { $0.field.key } + fieldKeys
+        factLines = ordered.compactMap { key -> ReceiptLine? in
+            guard shown.insert(key).inserted, !Self.auditKeys.contains(key),
+                let field = descriptor.field(key),
                 field.kind != .json, field.displayApplicabilityRefusal(in: row.raw) == nil,
-                let text = Self.text(field, row), text.count <= 120
+                let text = Self.text(field, row)
             else { return nil }
             return ReceiptLine(id: key, label: field.label, amount: text)
-        }
-        .prefix(10).map { $0 }
-
-        totalLine = Self.totalKeys.lazy.compactMap(descriptor.field).first { field in
-            field.format == "currency" || field.format == "signedCurrency"
-        }.flatMap { field in
-            Self.text(field, row).map {
-                ReceiptLine(id: "total", label: field.label, amount: $0, kind: .total)
-            }
         }
 
         let gallery = DetailHeroMedia.gallery(descriptor: descriptor, row: row)
@@ -109,6 +126,11 @@ struct EntitySummaryFacts {
     }
 
     private static func text(_ field: FieldDescriptor, _ row: EntityRow) -> String? {
+        if field.reference?.multiple == true,
+            let items = field.surfaceValue(in: row.raw, surface: "detail")?.arrayValue
+        {
+            return items.isEmpty ? nil : items.count.formatted()
+        }
         let text =
             FieldEnvelopePresentation.allocatedReferenceLabel(
                 in: row.raw, field: field, naming: ReferenceTitleStore.shared.name)

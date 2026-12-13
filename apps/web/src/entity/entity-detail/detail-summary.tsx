@@ -22,6 +22,7 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordDetail, RecordList, RecordRow } from "~/ui/domain/record-list";
+import { SummarySection } from "~/ui/domain/summary-blocks";
 import { Badge } from "~/ui/primitives/badge";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
@@ -398,7 +399,9 @@ export function SummarySlotBody({
   id,
   slot,
   reportSlots,
+  section = false,
 }: {
+  section?: boolean;
   entity: GenericDetailEntity;
   id: string;
   slot: Extract<DetailSummarySlot, { kind: "report" | "records" }>;
@@ -412,7 +415,12 @@ export function SummarySlotBody({
       fallback={<Skeleton className="h-12 w-full" />}
     >
       {slot.kind === "report" ? (
-        <SummaryReport id={id} slot={slot} slots={reportSlots} />
+        <SummaryReport
+          section={section}
+          id={id}
+          slot={slot}
+          slots={reportSlots}
+        />
       ) : (
         <SummaryRecords entity={entity} id={id} slot={slot} />
       )}
@@ -421,10 +429,12 @@ export function SummarySlotBody({
 }
 
 function SummaryReport({
+  section,
   id,
   slot,
   slots,
 }: {
+  section: boolean;
   id: string;
   slot: Extract<DetailSummarySlot, { kind: "report" }>;
   slots: ReportSlot[];
@@ -441,7 +451,7 @@ function SummaryReport({
   )?.report;
   if (!report) throw new Error(`Missing summary report ${slot.slot}`);
   if (!report.blocks.length && !query.error) return null;
-  return (
+  const body = (
     <>
       {query.error ? (
         <ErrorDisplay
@@ -460,6 +470,11 @@ function SummaryReport({
         />
       ) : null}
     </>
+  );
+  return section ? (
+    <SummarySection title={slot.title}>{body}</SummarySection>
+  ) : (
+    body
   );
 }
 
@@ -499,7 +514,7 @@ function SummaryRecords({
     );
   if (!query.data.totalCount) return null;
   return (
-    <>
+    <SummarySection title={slot.title}>
       <RecordList>
         {query.data.items.map((item) => (
           <RecordRow
@@ -527,7 +542,8 @@ function SummaryRecords({
           />
         ))}
       </RecordList>
-      {section && isBrowserRoutedEntity(entity) ? (
+      {query.data.totalCount <= query.data.items.length ? null : section &&
+        isBrowserRoutedEntity(entity) ? (
         <Link
           to={entities[entity].routes.detail}
           params={entityDetailParams(id)}
@@ -554,6 +570,6 @@ function SummaryRecords({
           View all {query.data.totalCount}
         </Link>
       )}
-    </>
+    </SummarySection>
   );
 }

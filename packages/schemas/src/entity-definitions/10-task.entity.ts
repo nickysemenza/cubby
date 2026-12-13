@@ -147,27 +147,32 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "records",
+          // Web already links these four references in Key facts. Keep the native glance.
           id: "project",
           title: "Project",
           viewKey: "relation:project",
+          surfaces: ["native"],
         },
         {
           kind: "records",
           id: "assignee",
           title: "Assignee",
           viewKey: "relation:assignee",
+          surfaces: ["native"],
         },
         {
           kind: "records",
           id: "blocked-by",
           title: "Blocked by",
           viewKey: "relation:blocked-by",
+          surfaces: ["native"],
         },
         {
           kind: "records",
           id: "subject-product",
           title: "Subject Product",
           viewKey: "relation:subject",
+          surfaces: ["native"],
         },
         {
           kind: "records",
@@ -700,6 +705,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         audit: false,
         key: "blockedByIds",
+        label: "Blocked by",
         kind: "identifier",
         reference: { entity: "task", multiple: true },
         control: { kind: "specialized", renderer: "entity-multi-select" },
@@ -723,6 +729,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
       }),
       readField("blockingIds", "identifier", z.array(taskShortcode), {
+        label: "Blocking",
         reference: { entity: "task", multiple: true },
         display: { list: false },
       }),

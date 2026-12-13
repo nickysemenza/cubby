@@ -51,7 +51,10 @@ struct TaskChecklistSections: View {
                 if let field = descriptor.field(key) {
                     TaskChecklistFieldRow(
                         descriptor: descriptor, row: row, field: field, edit: editAction(key),
-                        perform: onAction)
+                        perform: onAction
+                    )
+                    .font(.subheadline)
+                    .listRowInsets(.vertical, 0)
                 }
             }
         }
@@ -115,8 +118,14 @@ private struct TaskChecklistTitle: View {
                 refusal = action.reason ?? "\(action.label) is unavailable"
             }
         } label: {
-            RowCommandGlyph(action: action)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + capHeightOffset }
+            Image(systemName: action.isApplied ? "checkmark.circle.fill" : "circle")
+                .font(.title2)
+                .foregroundStyle(action.enabled ? CubbyTokens.interaction : Color.secondary)
+                .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+                .contentShape(Rectangle())
+                .alignmentGuide(.firstTextBaseline) { [capHeightOffset] in
+                    $0[VerticalAlignment.center] + capHeightOffset
+                }
         }
         .buttonStyle(.borderless)
         .disabled(busy || action.isApplied)
@@ -317,6 +326,7 @@ final class TaskDependencyNames {
         }
         do {
             let fetched = try await client.rows(EntityCatalog[.task], ids: ids, fields: ["name", "status"])
+            guard !Task.isCancelled else { return }
             rows = Dictionary(fetched.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             failure = nil
             loadedIDs = ids
@@ -354,7 +364,7 @@ private struct TaskDependencySections: View {
 
     var body: some View {
         if !blockedBy.isEmpty || edit != nil {
-            group(title: "Blocked by", ids: blockedBy, editable: true)
+            group(title: "Prerequisites", ids: blockedBy, editable: true)
                 .detailContentsAnchor("dependencies")
         }
         if !blocking.isEmpty {
@@ -392,43 +402,57 @@ private struct TaskDependencySections: View {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 Text(title).detailContentsHeader()
                 if !ids.isEmpty {
-                    Text("\(ids.count)").foregroundStyle(.secondary)
+                    let done = ids.compactMap { names.rows[$0] }.filter { status($0)?.value == "done" }.count
+                    Text(done > 0 ? "\(done)/\(ids.count) done" : "\(ids.count)")
+                        .font(.footnote).foregroundStyle(.primary)
                 }
                 Spacer(minLength: CubbyTokens.Space.sm)
                 if editable, let edit, let perform {
-                    Button("Edit") { perform(edit) }
-                        .buttonStyle(.borderless)
-                        .frame(minHeight: CubbyTokens.touchTarget)
-                        .accessibilityLabel("Edit \(title)")
-                        .accessibilityIdentifier("detail.task.checklist.blockedBy.edit")
+                    Button {
+                        perform(edit)
+                    } label: {
+                        Text("Edit")
+                            .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Edit \(title)")
+                    .accessibilityIdentifier("detail.task.checklist.blockedBy.edit")
                 }
             }
         }
     }
 
+    private func status(_ task: EntityRow) -> LabeledOption? {
+        EntityCatalog[.task].field("status").flatMap {
+            EntityFieldValue.option(in: task.raw, field: $0, surface: "detail")
+        }
+    }
+
     private func dependencyRow(_ task: EntityRow) -> some View {
-        let state = EntityCatalog[.task].recordState(in: task.raw)
-        let finished = state?.phase == .finished
+        let state = status(task)
+        let finished = state?.value == "done"
         return NavigationLink(value: Route.entityDetail(.task, id: task.id)) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 Image(
                     systemName: finished
-                        ? "checkmark.circle.fill" : (state?.option.glyph?.sfSymbol ?? "circle")
+                        ? "checkmark.circle.fill" : (state?.glyph?.sfSymbol ?? "circle")
                 )
                 .foregroundStyle(finished ? Color.secondary : CubbyTokens.interaction)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(task.title)
-                        .foregroundStyle(finished ? Color.secondary : CubbyTokens.foreground)
-                        .strikethrough(finished, color: .secondary)
+                        .foregroundStyle(CubbyTokens.foreground)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let state, !finished {
+                    if let state, !finished, state.value != "not_started" {
                         Text(state.label).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }
             .frame(minHeight: CubbyTokens.touchTarget)
         }
+        .font(.subheadline)
+        .listRowInsets(.vertical, 0)
         .accessibilityElement(children: .combine)
         .accessibilityValue(state?.label ?? "")
         .accessibilityIdentifier("detail.task.checklist.dependency.\(task.id)")

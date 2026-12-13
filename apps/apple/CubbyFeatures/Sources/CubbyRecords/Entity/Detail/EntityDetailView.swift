@@ -23,7 +23,11 @@ package struct EntityDetailView: View {
     @State private var connectedRecords: ConnectedRecordsPreviewModel?
     @State private var quality: DetailQualityModel?
     @State private var photoCapture: PhotoCaptureModel?
-    @State private var editing = false
+    private struct EditorRequest: Identifiable {
+        let id = UUID()
+        var field: String? = nil
+    }
+    @State private var editing: EditorRequest?
     @State private var creatingRelation: RelationSectionModel?
     @State private var actions: RecordActionPresenter?
     @State private var quickField: InlineEditSession?
@@ -151,9 +155,10 @@ package struct EntityDetailView: View {
                     Task { await model?.refresh(id: model?.row?.id ?? id) }
                 }
             }
-            .sheet(isPresented: $editing) {
+            .sheet(item: $editing) { request in
                 EntityEditorSheet(
-                    key: key, mode: .update(id: model?.row?.id ?? id), original: model?.row?.raw
+                    key: key, mode: .update(id: model?.row?.id ?? id), original: model?.row?.raw,
+                    initialField: request.field
                 ) { _ in
                     Task { await refresh() }
                 }
@@ -227,7 +232,7 @@ package struct EntityDetailView: View {
         if let row = model?.row {
             if key.nativeActions.contains(.update) {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Edit") { editing = true }
+                    Button("Edit") { editing = EditorRequest() }
                         .accessibilityIdentifier("detail.\(key.rawValue).edit")
                 }
             }
@@ -520,13 +525,15 @@ package struct EntityDetailView: View {
         case .plan(let plan):
             actions?.start(plan, row: row, appModel: appModel, onFinished: finishAction)
         case .edit:
-            editing = true
+            editing = EditorRequest()
         case .quickField(let fieldKey):
             // A field native cannot edit in place still opens the whole-record editor.
             guard let field = descriptor.field(fieldKey), field.editsInline(on: key),
                 field.applicabilityRefusal(in: row.raw) == nil
             else {
-                editing = key.nativeActions.contains(.update)
+                if key.nativeActions.contains(.update) {
+                    editing = EditorRequest(field: showsChecklist ? fieldKey : nil)
+                }
                 return
             }
             quickField = InlineEditSession(
@@ -559,7 +566,7 @@ package struct EntityDetailView: View {
         let placed = ActionPlacement(entity: descriptor, row: row).more.joined()
         return RecordCommandActions(
             title: row.title,
-            edit: key.nativeActions.contains(.update) ? { editing = true } : nil,
+            edit: key.nativeActions.contains(.update) ? { editing = EditorRequest() } : nil,
             delete: placed.first { $0.id == "delete" },
             actions: placed.filter { action in
                 guard action.id != "delete", case .plan = action.kind else { return false }
@@ -1091,7 +1098,7 @@ struct EntityDetailContent: View {
         }
         var entries: [DetailContentsEntry] = []
         if checklist, onAction != nil || !(row.raw["blockedByIds"]?.arrayValue ?? []).isEmpty {
-            entries.append(.init(id: "dependencies", title: "Blocked by", group: "Record"))
+            entries.append(.init(id: "dependencies", title: "Prerequisites", group: "Record"))
         }
         if let lead = bands.lead, let item = entry(lead, "Record") { entries.append(item) }
         if checklist {

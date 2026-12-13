@@ -13,9 +13,7 @@ package struct SummaryBridgeLink: Identifiable, Hashable {
     }
 }
 
-/// The Summary's way out: "In Full Record" with counted chips (`Purchases 4`, `Activity 23`) that
-/// each open the Full Record at that band, plus one link to the Full Record's top. A Summary may
-/// leave information out; this footer is how a member gets it back.
+/// A single exit with direct access to individual record sections.
 package struct FullRecordBridgeFooterView: View {
     private let links: [SummaryBridgeLink]
     private let open: (SummaryBridgeLink?) -> Void
@@ -27,59 +25,29 @@ package struct FullRecordBridgeFooterView: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            SummaryRule()
-            HStack(alignment: .firstTextBaseline) {
-                Text("In Full Record").cubbyEyebrow()
-                Spacer(minLength: CubbyTokens.Space.sm)
-                Button {
-                    open(nil)
-                } label: {
-                    Label("Open Full Record", systemImage: "list.bullet.rectangle")
-                }
-                .buttonStyle(.borderless)
-                .font(.subheadline)
-                .frame(minHeight: CubbyTokens.hitTarget)
-                .accessibilityIdentifier("summary.bridge.fullRecord")
+        HStack {
+            Button {
+                open(nil)
+            } label: {
+                Label("Open Full Record", systemImage: "list.bullet.rectangle")
+                    .frame(minHeight: CubbyTokens.hitTarget)
             }
+            .accessibilityIdentifier("summary.bridge.fullRecord")
+            Spacer()
             if !links.isEmpty {
-                WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                Menu("Sections", systemImage: "list.bullet") {
                     ForEach(links) { link in
-                        BridgeChip(link: link) { open(link) }
+                        Button(link.count.map { "\(link.label) · \($0.formatted())" } ?? link.label) {
+                            open(link)
+                        }
+                        .accessibilityIdentifier("summary.bridge.\(link.id)")
                     }
                 }
+                .labelStyle(.iconOnly)
+                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct BridgeChip: View {
-    let link: SummaryBridgeLink
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: CubbyTokens.Space.xs) {
-                Text(link.label).foregroundStyle(CubbyTokens.interaction)
-                if let count = link.count {
-                    Text(count.formatted())
-                        .monospacedDigit()
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
-            }
-            .font(.cubbyLabel)
-            .padding(.horizontal, CubbyTokens.Space.sm)
-            .frame(minHeight: CubbyTokens.hitTarget)
-            .background(
-                CubbyTokens.well,
-                in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(link.count.map { "\(link.label), \($0)" } ?? link.label)
-        .accessibilityHint("Opens the Full Record at this section")
-        .accessibilityIdentifier("summary.bridge.\(link.id)")
+        .font(.subheadline)
+        .buttonStyle(.borderless)
     }
 }

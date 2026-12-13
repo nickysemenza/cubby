@@ -960,24 +960,16 @@ export function FullRecordBridgeFooter({
         className,
       )}
     >
-      <span className="mr-1 text-muted-foreground">{label}</span>
       {items.map((item) => (
         <button
           key={item.id}
           type="button"
           onClick={() => onOpenFullRecord(item.id)}
-          className="relative inline-flex h-7 items-center gap-1.5 rounded-chip border border-border bg-sheet px-2 text-foreground outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring max-md:after:absolute max-md:after:-inset-y-2"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-sm px-2 text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring md:min-h-8"
         >
           {item.label}
           {item.count !== undefined ? (
-            <span
-              className={cn(
-                "font-mono text-xs tabular-nums",
-                item.count === 0
-                  ? "text-muted-foreground/60"
-                  : "text-muted-foreground",
-              )}
-            >
+            <span className="text-xs text-muted-foreground tabular-nums">
               {formatCount(item.count)}
             </span>
           ) : null}
@@ -986,7 +978,7 @@ export function FullRecordBridgeFooter({
       <button
         type="button"
         onClick={() => onOpenFullRecord()}
-        className="ml-auto inline-flex h-7 items-center gap-1 rounded-sm px-1 text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+        className="ml-auto inline-flex min-h-11 items-center gap-1 rounded-sm px-1 text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring md:min-h-8"
       >
         Open Full Record
         <ArrowRightIcon aria-hidden="true" className="size-3.5" />

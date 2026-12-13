@@ -15,20 +15,31 @@ package struct EntityFieldControl: View {
     /// Titles of picked references, so a row shows a name rather than a shortcode.
     @Binding package var pickedTitles: [String: String]
     @Environment(\.dynamicTypeSize) private var textSize
+    enum Placement { case standalone, form, sources }
+    private var placement: Placement = .standalone
     @State private var picking = false
     @State private var newToken = ""
     @State private var explaining = false
+    @State private var editingRange = false
     @State private var selectionResolution = RecordSelectionResolver()
     @Environment(AppModel.self) private var appModel
 
     package init(
         field: FieldDescriptor,
         model: GenericEntityEditModel,
-        pickedTitles: Binding<[String: String]>
+        pickedTitles: Binding<[String: String]>,
+        expandRange: Bool = false
     ) {
         self.field = field
         self.model = model
         self._pickedTitles = pickedTitles
+        self._editingRange = State(initialValue: expandRange)
+    }
+
+    func placed(_ placement: Placement) -> Self {
+        var copy = self
+        copy.placement = placement
+        return copy
     }
 
     private var key: String { field.key }
@@ -44,12 +55,24 @@ package struct EntityFieldControl: View {
         let current = model.resolutionForEditor(field)
         let envelope = current ?? model.original.flatMap { FieldEnvelope.of($0, field: field) }
         let stale = current == nil
-        if field.controlKind == .specialized, field.valueSchema != nil {
+        if placement == .sources {
+            LabeledContent(field.label) {
+                HStack(spacing: 0) {
+                    if let envelope {
+                        Text(stale ? "Updates on save" : envelope.state(field: field).label)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    resolution(envelope, stale: stale, inline: true)
+                }
+            }
+        } else if field.controlKind == .specialized, field.valueSchema != nil {
             control
             resolution(envelope, stale: stale, inline: false)
             validation
         } else {
-            let inline = usesInlineMenu(envelope, stale: stale)
+            let ordinary = Self.ordinarySource(field, model: model, envelope: envelope, stale: stale)
+            let inline = ordinary && placement == .standalone && !textSize.isAccessibilitySize
             // Preserve the control's focus and picker state when a draft changes its caption.
             let layout =
                 inline
@@ -58,22 +81,30 @@ package struct EntityFieldControl: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 layout {
                     control
-                    resolution(envelope, stale: stale, inline: inline)
+                    if placement != .form || !ordinary {
+                        resolution(envelope, stale: stale, inline: inline)
+                    }
                 }
                 validation
             }
         }
     }
 
-    private func usesInlineMenu(_ envelope: FieldEnvelope?, stale: Bool) -> Bool {
+    /// Only move menus for values fully described by their control. Explicit None, inherited
+    /// values and draft changes keep their explanation at the point of use.
+    static func ordinarySource(
+        _ field: FieldDescriptor, model: GenericEntityEditModel, envelope: FieldEnvelope?, stale: Bool
+    ) -> Bool {
         #if os(iOS)
-            guard !textSize.isAccessibilitySize else { return false }
+            guard field.valueSchema == nil else { return false }
+            let key = field.key
+            let value = model.draft[key] ?? .null
             guard let envelope else { return model.isCreate && field.resolution?.none != nil }
             // Editing a sibling invalidates every saved resolution. Keep ordinary rows stable,
             // but always show a staged assignment or a changed field's pending state.
             if stale {
                 guard value == (model.original?[key] ?? .null),
-                    !envelope.actions(field: field).contains(where: isStaged)
+                    !envelope.actions(field: field).contains(where: { isStaged($0, model: model) })
                 else { return false }
             }
             switch envelope.state(field: field).tone {
@@ -116,7 +147,7 @@ package struct EntityFieldControl: View {
 
     // MARK: - Resolution
 
-    private func isStaged(_ action: FieldAssignmentAction) -> Bool {
+    private static func isStaged(_ action: FieldAssignmentAction, model: GenericEntityEditModel) -> Bool {
         action.kind != .keepValue && action.payload.allSatisfy { (model.draft[$0.key] ?? .null) == $0.value }
     }
 
@@ -131,7 +162,7 @@ package struct EntityFieldControl: View {
     private func resolutionLine(_ envelope: FieldEnvelope, stale: Bool, inline: Bool) -> some View {
         let state = envelope.state(field: field)
         let offered = envelope.actions(field: field).filter { !stale || $0.kind != .keepValue }
-        let staged = stale ? offered.first(where: isStaged) : nil
+        let staged = stale ? offered.first(where: { Self.isStaged($0, model: model) }) : nil
         let actions = offered.filter { $0 != staged }
         let caption =
             stale
@@ -291,6 +322,13 @@ package struct EntityFieldControl: View {
         case .text:
             if key == model.descriptor.recordEmojiField {
                 emojiControl
+            } else if placement == .form && key == model.descriptor.titleField {
+                TextField(label, text: stringBinding, prompt: Text(label), axis: .vertical)
+                    .font(.headline)
+                    .lineLimit(1...6)
+                    .labelsHidden()
+                    .accessibilityLabel(label)
+                    .padding(.vertical, CubbyTokens.Space.xs)
             } else {
                 LabeledContent(label) {
                     TextField(label, text: stringBinding, prompt: Text(emptyPrompt))
@@ -563,6 +601,11 @@ package struct EntityFieldControl: View {
                         InlineLoadFailure(message: message) {
                             await resolveReference([id], reference: reference, retry: true)
                         }
+                    } else if placement == .form, reference.entity == .task,
+                        selectionResolution.rows[id] != nil
+                    {
+                        Text(selectionResolution.title(id, descriptor: EntityCatalog[reference.entity]))
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
                         referenceIdentity(id, reference: reference).font(.cubbyLabel)
                     }
@@ -769,39 +812,79 @@ package struct EntityFieldControl: View {
         }
     }
 
-    private var dateRangeControl: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Text(label).font(.cubbyLabel).foregroundStyle(.secondary)
-            dateRangeEndpoint("start", title: "Start")
-            dateRangeEndpoint("end", title: "End")
+    @ViewBuilder private var dateRangeControl: some View {
+        if placement == .form {
+            VStack(spacing: 0) {
+                Button {
+                    editingRange.toggle()
+                } label: {
+                    HStack {
+                        LabeledContent(label, value: EntityFieldValue.text(value, field: field) ?? "None")
+                        Image(systemName: editingRange ? "chevron.down" : "chevron.forward")
+                            .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: CubbyTokens.touchTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(editingRange ? "Hide dates" : "Show dates")
+                if editingRange { dateRangeEndpoints }
+            }
+            .onChange(of: model.dateRangeErrors[key] ?? model.fieldErrors[key], initial: true) {
+                if model.dateRangeErrors[key] != nil || model.fieldErrors[key] != nil { editingRange = true }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(label).font(.cubbyLabel).foregroundStyle(.secondary)
+                dateRangeEndpoints
+            }
         }
+    }
+
+    @ViewBuilder private var dateRangeEndpoints: some View {
+        dateRangeEndpoint("start", title: "Start")
+        dateRangeEndpoint("end", title: "End")
     }
 
     @ViewBuilder
     private func dateRangeEndpoint(_ endpoint: String, title: String) -> some View {
         let day = value[endpoint]?.stringValue
-        Toggle(
-            title,
-            isOn: Binding(
-                get: { day != nil },
-                set: { enabled in
-                    let other = endpoint == "start" ? "end" : "start"
-                    setDateRangeEndpoint(
-                        endpoint, day: enabled ? value[other]?.stringValue ?? PlainDate(.now).rawValue : nil)
-                })
-        )
-        .accessibilityIdentifier("editor.\(model.descriptor.key.rawValue).\(key).\(endpoint).enabled")
-        if let day {
-            DatePicker(
+        let layout =
+            textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading))
+            : AnyLayout(HStackLayout())
+        layout {
+            Text(title)
+            if !textSize.isAccessibilitySize { Spacer() }
+            if let day {
+                DatePicker(
+                    title,
+                    selection: Binding(
+                        get: { PlainDate(rawValue: day).date() ?? .now },
+                        set: { setDateRangeEndpoint(endpoint, day: PlainDate($0).rawValue) }),
+                    displayedComponents: .date
+                )
+                .labelsHidden()
+                .accessibilityLabel("\(field.label) \(title.lowercased())")
+                .accessibilityIdentifier("editor.\(model.descriptor.key.rawValue).\(key).\(endpoint)")
+            }
+            Toggle(
                 title,
-                selection: Binding(
-                    get: { PlainDate(rawValue: day).date() ?? .now },
-                    set: { setDateRangeEndpoint(endpoint, day: PlainDate($0).rawValue) }),
-                displayedComponents: .date
+                isOn: Binding(
+                    get: { day != nil },
+                    set: { enabled in
+                        let other = endpoint == "start" ? "end" : "start"
+                        setDateRangeEndpoint(
+                            endpoint,
+                            day: enabled ? value[other]?.stringValue ?? PlainDate(.now).rawValue : nil)
+                    })
             )
-            .accessibilityLabel("\(field.label) \(title.lowercased())")
-            .accessibilityIdentifier("editor.\(model.descriptor.key.rawValue).\(key).\(endpoint)")
+            .labelsHidden()
+            .accessibilityLabel("\(field.label) \(title.lowercased()) enabled")
+            .accessibilityIdentifier("editor.\(model.descriptor.key.rawValue).\(key).\(endpoint).enabled")
         }
+        .frame(minHeight: CubbyTokens.touchTarget)
+
     }
 
     private func setDateRangeEndpoint(_ endpoint: String, day: String?) {

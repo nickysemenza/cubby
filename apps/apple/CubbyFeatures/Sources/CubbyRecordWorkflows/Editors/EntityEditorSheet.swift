@@ -29,6 +29,7 @@ package struct EntityEditorSheet: View {
     package var createFields: [String]? = nil
     /// The loaded record for an update editor opened from a detail screen (skips the fetch).
     package var original: JSONValue? = nil
+    private let initialField: String?
     /// A detail assignment action (Use inherited, Keep this value, Set to …) staged for review;
     /// Save remains the only write.
     package var resolutionAction: ResolutionActionRequest? = nil
@@ -46,6 +47,8 @@ package struct EntityEditorSheet: View {
     @State private var selections: [PhotoSelectionItem] = []
     @State private var pickedTitles: [String: String] = [:]
     @State private var uploadStatus: String?
+    @State private var showingSources = false
+    @State private var showingOptionalFields = false
     @State private var resolutionNotice: String?
     @State private var isUploading = false
     @State private var draftDismissal = DraftDismissalState()
@@ -57,6 +60,7 @@ package struct EntityEditorSheet: View {
         mode: GenericEntityEditModel.Mode,
         createFields: [String]? = nil,
         original: JSONValue? = nil,
+        initialField: String? = nil,
         resolutionAction: ResolutionActionRequest? = nil,
         stagedValues: [String: JSONValue] = [:],
         context: HeroEditorContext? = nil,
@@ -66,6 +70,7 @@ package struct EntityEditorSheet: View {
         self.mode = mode
         self.createFields = createFields
         self.original = original
+        self.initialField = initialField
         self.resolutionAction = resolutionAction
         self.stagedValues = stagedValues
         self.context = context
@@ -187,6 +192,9 @@ package struct EntityEditorSheet: View {
     private func form(_ model: GenericEntityEditModel) -> some View {
         ScrollViewReader { proxy in
             formContent(model)
+                .onAppear {
+                    if let initialField { proxy.scrollTo(initialField, anchor: .center) }
+                }
                 // Save lives in the toolbar, so a refusal can arrive while the banner is
                 // scrolled out of view above the field being edited.
                 .onChange(of: saveFailure(model)) { _, banner in
@@ -249,26 +257,16 @@ package struct EntityEditorSheet: View {
             if model.isLoading {
                 LoadingIndicator(label: "Loading \(descriptor.singular)")
             }
-            ForEach(model.sections) { section in
-                let fields = section.fields.compactMap(descriptor.field).filter {
-                    renders($0) || NativePresentationCoverage.controlHandoff($0, entity: key) != nil
+            #if os(iOS)
+                if key == .task {
+                    taskFields(model)
+                } else {
+                    catalogFields(model)
                 }
-                if !fields.isEmpty {
-                    if let title = section.title {
-                        Section(title) {
-                            ForEach(fields, id: \.key) { field in
-                                editorField(field, model: model)
-                                    .id(field.key)
-                            }
-                        }
-                    } else {
-                        ForEach(fields, id: \.key) { field in
-                            editorField(field, model: model)
-                                .id(field.key)
-                        }
-                    }
-                }
-            }
+                sourceOptions(model)
+            #else
+                catalogFields(model)
+            #endif
             if descriptor.acceptsImages {
                 if let suggestion = photoDaySuggestion(model) {
                     Section {
@@ -286,11 +284,107 @@ package struct EntityEditorSheet: View {
         #if os(iOS)
             .contentMargins(.top, 8, for: .scrollContent)
             .listSectionSpacing(.compact)
+            .compactRecordRows()
         #endif
         .keyboardDismissBar()
         .disabled(isSaving || model.isLoading)
         .accessibilityIdentifier("editor.\(key.rawValue)")
     }
+
+    @ViewBuilder
+    private func catalogFields(_ model: GenericEntityEditModel) -> some View {
+        ForEach(model.sections) { section in
+            let fields = section.fields.compactMap(descriptor.field).filter {
+                renders($0) || NativePresentationCoverage.controlHandoff($0, entity: key) != nil
+            }
+            if !fields.isEmpty {
+                if let title = section.title {
+                    Section(title) {
+                        ForEach(fields, id: \.key) { field in
+                            editorField(field, model: model)
+                                .id(field.key)
+                        }
+                    }
+                } else {
+                    ForEach(fields, id: \.key) { field in
+                        editorField(field, model: model)
+                            .id(field.key)
+                    }
+                }
+            }
+        }
+    }
+
+    #if os(iOS)
+        /// Preserve the catalog's visibility and applicability rules. Only untouched, empty
+        /// secondary fields can be folded away. Invalid fields stay mounted for scrollTo.
+        @ViewBuilder private func taskFields(_ model: GenericEntityEditModel) -> some View {
+            let fields = model.sections.flatMap(\.fields).compactMap(descriptor.field).filter {
+                renders($0) || NativePresentationCoverage.controlHandoff($0, entity: key) != nil
+            }
+            let primary = [descriptor.titleField, "due", "status", "assigneeId", "projectId"]
+            let byKey = Dictionary(uniqueKeysWithValues: fields.map { ($0.key, $0) })
+            let remaining = fields.filter { !primary.contains($0.key) }
+            let optional = remaining.filter { field in
+                let name = field.key
+                guard ["parentTaskId", "subjectProductId", "completedOn", "sortOrder"].contains(name),
+                    !model.isRequired(field), model.fieldErrors[name] == nil,
+                    model.nestedErrors[name] == nil, model.dateRangeErrors[name] == nil,
+                    (model.draft[name] ?? .null) == .null, (model.original?[name] ?? .null) == .null,
+                    stagedValues[name] == nil, resolutionAction?.field != name
+                else { return false }
+                if let original = model.original, let envelope = FieldEnvelope.of(original, field: field) {
+                    return EntityFieldControl.ordinarySource(
+                        field, model: model, envelope: envelope,
+                        stale: model.resolutionForEditor(field) == nil)
+                }
+                return true
+            }
+            Section {
+                ForEach(primary.compactMap { byKey[$0] }, id: \.key) { field in
+                    editorField(field, model: model).id(field.key)
+                }
+            }
+            Section {
+                ForEach(remaining, id: \.key) { field in
+                    if showingOptionalFields || !optional.contains(where: { $0.key == field.key }) {
+                        editorField(field, model: model).id(field.key)
+                    }
+                }
+                if !optional.isEmpty && !showingOptionalFields {
+                    Button("More fields", systemImage: "plus") { showingOptionalFields = true }
+                        .accessibilityHint(optional.map(\.label).joined(separator: ", "))
+                }
+            }
+        }
+
+        @ViewBuilder private func sourceOptions(_ model: GenericEntityEditModel) -> some View {
+            let fields = model.visibleFields.filter { field in
+                guard renders(field) else { return false }
+                let current = model.resolutionForEditor(field)
+                let saved = current ?? model.original.flatMap { FieldEnvelope.of($0, field: field) }
+                guard
+                    EntityFieldControl.ordinarySource(
+                        field, model: model, envelope: saved,
+                        stale: current == nil)
+                else { return false }
+                guard let saved else { return true }
+                return (field.explanation != nil && model.recordID != nil)
+                    || saved.actions(field: field).contains { current != nil || $0.kind != .keepValue }
+            }
+            if !fields.isEmpty {
+                Section {
+                    DisclosureGroup("Sources & defaults", isExpanded: $showingSources) {
+                        ForEach(fields, id: \.key) { field in
+                            EntityFieldControl(field: field, model: model, pickedTitles: $pickedTitles)
+                                .placed(.sources)
+                                .listRowInsets(.vertical, 0)
+                        }
+                    }
+                }
+            }
+        }
+    #endif
 
     @ViewBuilder
     private func editorField(_ field: FieldDescriptor, model: GenericEntityEditModel) -> some View {
@@ -312,10 +406,14 @@ package struct EntityEditorSheet: View {
             )
             .accessibilityIdentifier("editor.\(key.rawValue).\(field.key).openOnWeb")
         } else {
-            EntityFieldControl(field: field, model: model, pickedTitles: $pickedTitles)
-                #if os(iOS)
-                    .listRowInsets(.vertical, 3)
-                #endif
+            EntityFieldControl(
+                field: field, model: model, pickedTitles: $pickedTitles,
+                expandRange: initialField == field.key
+            )
+            #if os(iOS)
+                .placed(.form)
+                .listRowInsets(.vertical, 0)
+            #endif
         }
     }
 
@@ -355,6 +453,8 @@ package struct EntityEditorSheet: View {
         if initializedIdentity == editorIdentity, model != nil { return }
         initializedIdentity = editorIdentity
         selections = []
+        showingOptionalFields = false
+        showingSources = false
         allowsDismissal = false
         pickedTitles = [:]
         let identity = editorIdentity

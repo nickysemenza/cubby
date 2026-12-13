@@ -458,7 +458,11 @@ struct TodayContent: View {
                 #endif
             }
         }
-        .navigationSubtitle(dateText)
+        #if os(iOS)
+            .navigationSubtitle(dynamicTypeSize.isAccessibilitySize ? "" : dateText)
+        #else
+            .navigationSubtitle(dateText)
+        #endif
     }
 
     #if os(iOS)
@@ -468,6 +472,10 @@ struct TodayContent: View {
         private var iOSList: some View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Text(dateText).font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     CalendarWeekGlance()
                     if let needsYou, needsYou.showsAlertsOrStatus { needsYouGroup(needsYou) }
                     TodayGroup(section: .tasks) { taskContent }
