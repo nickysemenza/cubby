@@ -413,6 +413,36 @@ describe("findDuplicatePurchaseCandidates", () => {
     ]);
   });
 
+  it("auto-merges provable bank-lump pairs even below the $50 question floor", () => {
+    const settled = order("settled-small", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      statedTotalMinor: 950n,
+      isReplaceableBankLump: true,
+    });
+    const itemized = order("itemized-small", {
+      vendorId: "vendor-1",
+      orderId: "ORD-SMALL",
+      statedTotalMinor: 950n,
+      hasItemizedLines: true,
+      expenseCount: 2,
+    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [settled, itemized],
+        distinctPairs: none,
+      }),
+    ).toEqual([
+      {
+        kind: "auto_merge",
+        unallocated: itemized,
+        settled,
+        reason: "unique_bank_lump",
+        urgency: "missing_fact",
+      },
+    ]);
+  });
+
   it("asks instead of auto-merging hand-edited lumps or non-unique pairs", () => {
     const editedLump = order("edited", {
       allocationCount: 1,

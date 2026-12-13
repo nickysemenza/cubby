@@ -1,7 +1,16 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
+import { financialAccountIdentityKind } from "@cubby/schemas/financial-account-fields";
+import { financialBookingInput } from "@cubby/schemas/financial-booking";
+import {
+  financialTransactionKind,
+  financialTransactionStatus,
+} from "@cubby/schemas/financial-transaction-fields";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, inArray } from "drizzle-orm";
+import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -12,6 +21,7 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
 import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
 import {
@@ -22,6 +32,11 @@ import {
   type PurchaseDuplicateQuestion,
   type TwinConvergenceAction,
 } from "~/server/domains/financial-transaction/policy/finance-duplicate-convergence";
+import {
+  matchP2pReimbursementToPurchase,
+  P2P_REIMBURSEMENT_MATCH_WINDOW,
+  type P2pReimbursementPurchaseCandidate,
+} from "~/server/domains/financial-transaction/policy/p2p-stored-value";
 import {
   dismissStaleDuplicatePurchaseQuestions,
   loadDistinctFinancePairs,
@@ -34,6 +49,7 @@ import {
   upsertNeedsYouQuestion,
   type UpsertNeedsYouQuestionInput,
 } from "~/server/domains/needs-you/repo/needs-you";
+import { bookFinancialTransaction } from "~/server/domains/purchase-money/repo/financial-booking";
 import {
   isReplaceableBankLumpPurchase,
   loadMemberEditedExpenseIds,
@@ -371,5 +387,192 @@ export async function convergeFinanceDuplicatesPage(
     questionsOpened,
     skipped,
     remaining: Math.max(0, totalMerges - maxMerges),
+  };
+}
+
+/**
+ * Bounded catch-up pass over unallocated posted P2P `income` reimbursements on
+ * stored-value accounts. When a payment memo uniquely names one paid Purchase
+ * within the reimbursement window at a plausible share, books it as a negative
+ * reimbursement Credit onto that Purchase and stamps the Credit's name with
+ * `Person — memo`. Leaves ambiguous or memo-less rows untouched.
+ */
+export async function convergeP2pReimbursementsPage(
+  db: Database,
+  options: { maxBookings?: number } = {},
+): Promise<{ booked: number; skipped: number; remaining: number }> {
+  const maxBookings = Math.max(1, Math.min(options.maxBookings ?? 20, 50));
+  const q = repositoryQueries(db);
+  const postedStatus = sqlEnumConstant(financialTransactionStatus, "posted");
+  const incomeKind = sqlEnumConstant(financialTransactionKind, "income");
+  const storedValueKind = sqlEnumConstant(
+    financialAccountIdentityKind,
+    "stored_value",
+  );
+  const vendorRole = sqlEnumConstant(expenseEconomicRoleSchema, "vendor");
+  const activeDisposition = sqlEnumConstant(
+    purchaseLifecycleDisposition,
+    "active",
+  );
+  const inflows = await q.execute<{
+    id: string;
+    shortcode: string;
+    amount_minor: string;
+    dt: string;
+    merchant: string | null;
+    raw_description: string | null;
+    notes: string | null;
+  }>(sql`
+    SELECT
+      ft.id,
+      ft.shortcode,
+      ft."amountMinor"::text AS amount_minor,
+      coalesce(ft."postedDate", ft."transactionDate")::text AS dt,
+      ft.merchant,
+      ft."rawDescription" AS raw_description,
+      ft.notes
+    FROM "FinancialTransaction" ft
+    JOIN "FinancialAccount" fa ON fa.id = ft."accountId"
+    WHERE ${notDeleted("ft")}
+      AND ft.status = ${postedStatus}
+      AND ft.kind = ${incomeKind}
+      AND ft."amountMinor" < 0
+      AND ${notDeleted("fa")}
+      AND fa.identity->>'kind' = ${storedValueKind}
+      AND coalesce(ft."postedDate", ft."transactionDate") IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM "FinancialTransactionAllocation" fta
+        WHERE fta."transactionId" = ft.id AND ${notDeleted("fta")}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "Expense" e
+        WHERE e."bookingTransactionCode" = ft.shortcode AND ${notDeleted("e")}
+      )
+    ORDER BY coalesce(ft."postedDate", ft."transactionDate") DESC, ft.id
+    LIMIT 200
+  `);
+  if (inflows.rows.length === 0) {
+    return { booked: 0, skipped: 0, remaining: 0 };
+  }
+
+  let minDate = inflows.rows[0]!.dt;
+  let maxDate = inflows.rows[0]!.dt;
+  for (const row of inflows.rows) {
+    if (row.dt < minDate) minDate = row.dt;
+    if (row.dt > maxDate) maxDate = row.dt;
+  }
+  const purchaseFrom = shiftPlainDate(
+    minDate,
+    -P2P_REIMBURSEMENT_MATCH_WINDOW.daysBefore,
+  );
+  const purchaseTo = shiftPlainDate(
+    maxDate,
+    P2P_REIMBURSEMENT_MATCH_WINDOW.daysAfter,
+  );
+
+  const candidateRows = await q.execute<{
+    id: string;
+    shortcode: string;
+    date: string;
+    vendor_name: string | null;
+    display_label: string | null;
+    vendor_total_minor: string;
+  }>(sql`
+    SELECT
+      p.id,
+      p.shortcode,
+      p.date::text AS date,
+      v.name AS vendor_name,
+      p."displayLabel" AS display_label,
+      coalesce(sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole}), 0)::text AS vendor_total_minor
+    FROM "Purchase" p
+    LEFT JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+    JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
+    WHERE ${notDeleted("p")}
+      AND p."lifecycleDisposition" = ${activeDisposition}
+      AND p.date BETWEEN ${purchaseFrom}::date AND ${purchaseTo}::date
+      AND EXISTS (
+        SELECT 1 FROM "FinancialTransactionAllocation" fta
+        WHERE fta."purchaseId" = p.id AND ${notDeleted("fta")}
+      )
+    GROUP BY p.id, v.name
+    HAVING coalesce(sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole}), 0) > 0
+  `);
+  const candidates: P2pReimbursementPurchaseCandidate[] =
+    candidateRows.rows.map((row) => ({
+      id: row.id,
+      shortcode: row.shortcode,
+      date: row.date,
+      vendorName: row.vendor_name,
+      displayLabel: row.display_label,
+      vendorTotalMinor: BigInt(row.vendor_total_minor),
+    }));
+
+  const matches: {
+    txShortcode: string;
+    purchaseShortcode: string;
+    expenseName: string;
+  }[] = [];
+  for (const row of inflows.rows) {
+    const match = matchP2pReimbursementToPurchase(
+      {
+        amountMinor: BigInt(row.amount_minor),
+        date: row.dt,
+        merchant: row.merchant,
+        rawDescription: row.raw_description,
+        notes: row.notes,
+      },
+      candidates,
+    );
+    if (match) {
+      matches.push({
+        txShortcode: row.shortcode,
+        purchaseShortcode: match.purchaseShortcode,
+        expenseName: match.expenseName,
+      });
+    }
+  }
+
+  let booked = 0;
+  let skipped = 0;
+  const actor = systemActor();
+  for (const item of matches.slice(0, maxBookings)) {
+    try {
+      const result = await bookFinancialTransaction(
+        db,
+        financialBookingInput.parse({
+          transactionId: item.txShortcode,
+          purchaseId: item.purchaseShortcode,
+          economicRole: "reimbursement",
+          costType: "services",
+          trade: "other",
+        }),
+        actor,
+      );
+      if (result.expenseId) {
+        await q
+          .update(expense)
+          .set({ name: item.expenseName, updatedAt: new Date() })
+          .where(
+            and(
+              eq(
+                expense.shortcode,
+                parseShortcodeFor("expense", result.expenseId),
+              ),
+              notDeleted(expense),
+            ),
+          );
+      }
+      booked += 1;
+    } catch {
+      // SILENT: concurrent booking or validation conflict leaves the inflow untouched for a later pass.
+      skipped += 1;
+    }
+  }
+
+  return {
+    booked,
+    skipped,
+    remaining: Math.max(0, matches.length - maxBookings),
   };
 }

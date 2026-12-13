@@ -1,3 +1,4 @@
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import {
   financialTransactionKind,
@@ -11,7 +12,6 @@ import {
   count,
   eq,
   gt,
-  gte,
   inArray,
   isNull,
   like,
@@ -33,11 +33,11 @@ import {
   sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import {
-  DUPLICATE_PURCHASE_FLOOR_MINOR,
   identitySubjectPairKey,
   type PurchaseDuplicateCandidate,
   type TwinTransactionCandidate,
@@ -245,43 +245,65 @@ export async function loadTwinTransactionCandidates(
   }));
 }
 
-/** The Purchase columns a duplicate read filters on, table or alias. */
-type PurchaseColumns = Record<
-  "lifecycleDisposition" | "statedTotal" | "date" | "deletedAt",
-  AnyPgColumn
->;
-
-/** A live, active Purchase of at least the comparison floor, with a date. */
-const purchaseEligible = (table: PurchaseColumns) =>
-  and(
-    notDeleted(table),
-    eq(table.lifecycleDisposition, purchaseLifecycleDisposition.enum.active),
-    gte(table.statedTotal, DUPLICATE_PURCHASE_FLOOR_MINOR),
-    sql`${table.date} IS NOT NULL`,
-  );
-
 /**
- * Active Purchases of `$50` or more sharing a stated total with another at
- * most two days away, with vendor names and live allocation and Expense
- * counts. The self-join leaves every unique total in SQL.
+ * Active paid+unpaid Purchases sharing an effective total (`statedTotalMinor`,
+ * falling back to the sum of live vendor Expenses for bank-lump Purchases that
+ * leave `statedTotalMinor` null) within two days, with vendor names and live
+ * allocation and Expense counts. Pairing only `paid <> unpaid` in SQL keeps
+ * same-day equal-price paid charges from crowding out real duplicate pairs.
  */
 export async function loadDuplicatePurchaseCandidates(
   db: Database,
 ): Promise<PurchaseDuplicateCandidate[]> {
   const q = repositoryQueries(db);
-  const twin = alias(purchase, "twin");
-  const paired = q
-    .selectDistinct({ id: purchase.id })
-    .from(purchase)
-    .innerJoin(
-      twin,
-      and(
-        eq(twin.statedTotal, purchase.statedTotal),
-        ne(twin.id, purchase.id),
-        sql`abs(${twin.date} - ${purchase.date}) <= 2`,
-      ),
+  const activeDisposition = sqlEnumConstant(
+    purchaseLifecycleDisposition,
+    "active",
+  );
+  const vendorRole = sqlEnumConstant(expenseEconomicRoleSchema, "vendor");
+  const paired = await q.execute<{
+    id: string;
+    effective_total_minor: string;
+  }>(sql`
+    WITH effective_purchase AS (
+      SELECT
+        p.id,
+        p.date,
+        coalesce(
+          p."statedTotalMinor",
+          sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole})
+        ) AS effective_total_minor,
+        EXISTS (
+          SELECT 1
+          FROM "FinancialTransactionAllocation" fta
+          JOIN "FinancialTransaction" ft ON ft.id = fta."transactionId"
+          WHERE fta."purchaseId" = p.id
+            AND ${notDeleted("fta")}
+            AND ${notDeleted("ft")}
+        ) AS has_alloc
+      FROM "Purchase" p
+      LEFT JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
+      WHERE ${notDeleted("p")}
+        AND p."lifecycleDisposition" = ${activeDisposition}
+        AND p.date IS NOT NULL
+      GROUP BY p.id
     )
-    .where(and(purchaseEligible(purchase), purchaseEligible(twin)));
+    SELECT DISTINCT a.id, a.effective_total_minor::text AS effective_total_minor
+    FROM effective_purchase a
+    JOIN effective_purchase b
+      ON b.effective_total_minor = a.effective_total_minor
+     AND b.id <> a.id
+     AND abs(b.date - a.date) <= 2
+     AND a.has_alloc <> b.has_alloc
+    WHERE a.effective_total_minor > 0
+    ORDER BY a.id
+    LIMIT ${CANDIDATE_ROW_LIMIT}
+  `);
+  if (paired.rows.length === 0) return [];
+  const effectiveTotalById = new Map(
+    paired.rows.map((row) => [row.id, BigInt(row.effective_total_minor)]),
+  );
+  const pairedIds = paired.rows.map((row) => parseEntityId("purchase", row.id));
   const rows = await q
     .select({
       id: purchase.id,
@@ -294,9 +316,8 @@ export async function loadDuplicatePurchaseCandidates(
     })
     .from(purchase)
     .leftJoin(vendor, and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)))
-    .where(inArray(purchase.id, paired))
-    .orderBy(asc(purchase.statedTotal), asc(purchase.date), asc(purchase.id))
-    .limit(CANDIDATE_ROW_LIMIT);
+    .where(inArray(purchase.id, pairedIds))
+    .orderBy(asc(purchase.date), asc(purchase.id));
   if (rows.length === 0) return [];
   const ids = rows.map((row) => row.id);
 
@@ -357,12 +378,15 @@ export async function loadDuplicatePurchaseCandidates(
   }
 
   return rows.flatMap((row) => {
-    if (row.statedTotalMinor === null || row.date === null) return [];
+    const effectiveTotal =
+      row.statedTotalMinor ?? effectiveTotalById.get(row.id) ?? null;
+    if (effectiveTotal === null || effectiveTotal <= 0n || row.date === null)
+      return [];
     const lines = expensesBy.get(row.id) ?? [];
     return [
       {
         ...row,
-        statedTotalMinor: row.statedTotalMinor,
+        statedTotalMinor: effectiveTotal,
         date: row.date,
         allocationCount: allocationsBy.get(row.id) ?? 0,
         expenseCount: lines.length,
