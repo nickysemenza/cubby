@@ -1,7 +1,7 @@
 import type { ExpenseVendorAggregate } from "@cubby/schemas/project";
-import { StorefrontIcon } from "@phosphor-icons/react/dist/csr/Storefront";
 
 import { RankedBarBreakdown } from "~/ui/data-ink/kit";
+import { VendorIcon } from "~/ui/icons/vendor.gen";
 
 /**
  * Net spend by vendor — sourced from `expense.analytics`'s `byVendor`
@@ -22,7 +22,7 @@ export function VendorBreakdown({
       data={byVendor}
       valueKey="net"
       labelKey="vendorName"
-      emptyIcon={StorefrontIcon}
+      emptyIcon={VendorIcon}
       emptyTitle="No vendor-linked expenses."
     />
   );

@@ -29,7 +29,7 @@ struct TodayNeedsYouRows: View {
                     }
                 } label: {
                     HStack(spacing: CubbyTokens.Space.sm) {
-                        Label("Missing facts", systemImage: "questionmark.folder")
+                        Label("Missing facts", icon: .unfiled)
                             .font(.subheadline)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                         Spacer(minLength: CubbyTokens.Space.sm)
@@ -80,7 +80,7 @@ private struct NeedsYouClusterRow: View {
             layout {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     if isAlert {
-                        Image(systemName: "exclamationmark.triangle.fill")
+                        Image(.warning).symbolVariant(.fill)
                             .foregroundStyle(CubbyTokens.warning)
                             .cubbyIconSlot()
                             .accessibilityLabel("Alert")

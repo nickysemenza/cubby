@@ -1,15 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowsClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowsClockwise";
-import { ArrowsOutSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsOutSimple";
-import { CirclesThreeIcon } from "@phosphor-icons/react/dist/csr/CirclesThree";
-import { FlowArrowIcon } from "@phosphor-icons/react/dist/csr/FlowArrow";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
-import { MinusIcon } from "@phosphor-icons/react/dist/csr/Minus";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import {
   Background,
   BackgroundVariant,
@@ -59,6 +49,16 @@ import {
   parallelEdgeSlots,
   parallelEdgeGeometry,
 } from "~/ui/data-ink/graph-flow-primitives";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { ClusterIcon } from "~/ui/icons/cluster.gen";
+import { FlowIcon } from "~/ui/icons/flow.gen";
+import { HierarchyIcon } from "~/ui/icons/hierarchy.gen";
+import { MaximizeIcon } from "~/ui/icons/maximize.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
+import { ZoomInIcon } from "~/ui/icons/zoom-in.gen";
+import { ZoomOutIcon } from "~/ui/icons/zoom-out.gen";
 import { Button } from "~/ui/primitives/button";
 import { Separator } from "~/ui/primitives/separator";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
@@ -304,7 +304,7 @@ const SchemaEntityNode = memo(function SchemaEntityNode({
               className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-border/70 bg-muted/80 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground"
               title={`Self-reference: ${data.selfReferenceKeys.join(", ")}`}
             >
-              <ArrowsClockwiseIcon className="size-2.5 shrink-0" aria-hidden />
+              <RefreshIcon className="size-2.5 shrink-0" aria-hidden />
               <span>
                 {data.selfReferenceKeys.length > 1
                   ? `self · ${data.selfReferenceKeys.length}`
@@ -449,10 +449,10 @@ const SCHEMA_EDGE_TYPES = {
 
 function LayoutModeIcon({ mode }: { mode: GraphMapLayoutMode }) {
   if (mode === "layered")
-    return <FlowArrowIcon className="size-3.5 shrink-0" aria-hidden />;
+    return <FlowIcon className="size-3.5 shrink-0" aria-hidden />;
   if (mode === "radial")
-    return <TreeStructureIcon className="size-3.5 shrink-0" aria-hidden />;
-  return <CirclesThreeIcon className="size-3.5 shrink-0" aria-hidden />;
+    return <HierarchyIcon className="size-3.5 shrink-0" aria-hidden />;
+  return <ClusterIcon className="size-3.5 shrink-0" aria-hidden />;
 }
 
 function ZoomReadoutButton({ onReset }: { onReset: () => void }) {
@@ -534,11 +534,11 @@ function SchemaCanvasDock({
           aria-label="Zoom controls"
         >
           <GraphDockButton label="Zoom out" onClick={onZoomOut}>
-            <MinusIcon aria-hidden />
+            <ZoomOutIcon aria-hidden />
           </GraphDockButton>
           <ZoomReadoutButton onReset={onZoomReset} />
           <GraphDockButton label="Zoom in" onClick={onZoomIn}>
-            <PlusIcon aria-hidden />
+            <ZoomInIcon aria-hidden />
           </GraphDockButton>
           <LazyTooltip content="Fit all entities">
             <Button
@@ -549,7 +549,7 @@ function SchemaCanvasDock({
               onClick={onFitAll}
               className="gap-1 px-2 text-2xs"
             >
-              <ArrowsOutSimpleIcon className="size-3.5 shrink-0" aria-hidden />
+              <MaximizeIcon className="size-3.5 shrink-0" aria-hidden />
               <span className="hidden @min-[540px]:inline">Fit all</span>
             </Button>
           </LazyTooltip>
@@ -558,7 +558,7 @@ function SchemaCanvasDock({
         <Separator orientation="vertical" className="h-4" />
 
         <div className="relative flex items-center">
-          <MagnifyingGlassIcon
+          <SearchIcon
             className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground"
             aria-hidden
           />
@@ -586,7 +586,7 @@ function SchemaCanvasDock({
               onClick={() => onFilterQueryChange("")}
               className="absolute right-1.5 inline-flex size-4 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
             >
-              <XIcon className="size-3" aria-hidden />
+              <CloseIcon className="size-3" aria-hidden />
             </button>
           ) : null}
         </div>

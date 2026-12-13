@@ -116,9 +116,9 @@ enum DetailSlotRegistry {
         AnyView(
             OpenOnWebButton(target: target) {
                 HStack {
-                    Label(label, systemImage: "safari")
+                    Label(label, icon: .openInBrowser)
                     Spacer(minLength: CubbyTokens.Space.sm)
-                    Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Image(.open).foregroundStyle(.secondary).accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
             }
@@ -187,7 +187,7 @@ private struct ProductJourneySummaryView: View {
             if !isService && product.ownershipEvidence.state != .exited {
                 Label(
                     ownPhotos == 0 ? "Add an item photo" : "\(ownPhotos) own photos",
-                    systemImage: ownPhotos == 0 ? "circle.dotted" : "checkmark.circle.fill"
+                    icon: ownPhotos == 0 ? .notStarted : .success
                 )
                 if let onHandUnits {
                     Label(
@@ -196,7 +196,7 @@ private struct ProductJourneySummaryView: View {
                                 ? "Confirm whether you still own it before recording stock"
                                 : "Record where it lives"
                             : "Inventory recorded",
-                        systemImage: onHandUnits <= 0 ? "circle.dotted" : "checkmark.circle.fill"
+                        icon: onHandUnits <= 0 ? .notStarted : .success
                     )
                 } else {
                     Text("Inventory quantity: \(quantityEmptyLabel)")
@@ -224,7 +224,7 @@ private struct RunPausedHandoff: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Label("Run paused", systemImage: "pause.circle")
+            Label("Run paused", icon: .paused)
                 .font(.subheadline.weight(.medium))
             OpenOnWebButton(
                 target: .record(key: .run, id: runID, section: "import-controls"),

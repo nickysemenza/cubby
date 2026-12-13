@@ -1,4 +1,3 @@
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import {
   createContext,
   Fragment,
@@ -9,6 +8,7 @@ import {
   useState,
 } from "react";
 
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Button } from "~/ui/primitives/button";
 
 /** One level pushed above an inspector's root: a related record, a Why. */
@@ -123,7 +123,7 @@ export function PanelCrumbs({
               <Fragment key={crumb.key}>
                 {index > 0 ? (
                   <li aria-hidden className="shrink-0 text-muted-foreground">
-                    <CaretRightIcon className="size-3" />
+                    <ChevronRightIcon className="size-3" />
                   </li>
                 ) : null}
                 <li

@@ -1,3 +1,4 @@
+import type { CrossPlatformIconName } from "@cubby/shared/icons";
 import { locationTypeValues } from "@cubby/shared/location-type-theme";
 import { COST_TYPE_LABELS, costTypeValues } from "../expense-fields.js";
 import {
@@ -155,57 +156,52 @@ const labeled = <Value extends string>(
     ...(descriptions ? { description: descriptions[value] } : {}),
   }));
 
-type Glyph = Readonly<{ phosphor: string; sfSymbol: string }>;
+type Glyph = CrossPlatformIconName;
 
-/** Attaches each value's glyph (web Phosphor name + Apple SF Symbol). */
+/** Attaches each value's glyph (a cross-platform `packages/shared/src/icons.ts` name). */
 const withGlyphs = <Value extends string, Option extends { value: Value }>(
   options: readonly Option[],
   glyphs: Record<Value, Glyph>,
 ) => options.map((option) => ({ ...option, glyph: glyphs[option.value] }));
 
-const g = (phosphor: string, sfSymbol: string): Glyph => ({
-  phosphor,
-  sfSymbol,
-});
-
 const tradeGlyphs = {
-  planning: g("ClipboardText", "list.clipboard"),
-  demolition: g("Trash", "trash"),
-  building: g("Hammer", "hammer"),
-  drywall: g("Square", "square"),
-  electrical: g("Lightning", "bolt"),
-  plumbing: g("Drop", "drop"),
-  mechanical: g("Fan", "fan"),
-  cabinetry: g("Archive", "archivebox"),
-  countertop: g("Rectangle", "rectangle"),
-  flooring: g("GridNine", "square.grid.3x3"),
-  millwork: g("Ruler", "ruler"),
-  finishes: g("PaintRoller", "paintbrush.pointed"),
-  appliances: g("Oven", "oven"),
-  landscaping: g("Tree", "tree"),
-  logistics: g("Truck", "truck.box"),
-  metalworking: g("Wrench", "wrench.adjustable"),
-  crafts: g("Palette", "paintpalette"),
-  auto: g("Car", "car"),
-  travel: g("AirplaneTilt", "airplane"),
-  other: g("Shapes", "square.on.circle"),
+  planning: "planning",
+  demolition: "demolition",
+  building: "construction",
+  drywall: "drywall",
+  electrical: "electrical",
+  plumbing: "plumbing",
+  mechanical: "mechanical",
+  cabinetry: "cabinetry",
+  countertop: "countertop",
+  flooring: "flooring",
+  millwork: "millwork",
+  finishes: "finishes",
+  appliances: "appliances",
+  landscaping: "landscaping",
+  logistics: "logistics",
+  metalworking: "metalworking",
+  crafts: "crafts",
+  auto: "auto",
+  travel: "travel",
+  other: "shapes",
 } satisfies Record<(typeof tradeValues)[number], Glyph>;
 
 /** Form-factor glyphs; a `furniture` location shows its SKU's category mark where known. */
 const locationTypeGlyphs = {
-  house: g("House", "house"),
-  room: g("House", "house"),
-  area: g("SquaresFour", "square.grid.2x2"),
-  bed: g("Plant", "leaf"),
-  planter: g("Flower", "camera.macro"),
-  bag: g("ShoppingBag", "bag"),
-  box: g("Cube", "shippingbox"),
-  shelf: g("Stack", "square.stack.3d.up"),
-  table: g("Table", "table.furniture"),
-  drawer: g("FileArchive", "archivebox"),
-  cart: g("ShoppingCart", "cart"),
-  cabinet: g("Cube", "cabinet"),
-  furniture: g("Package", "shippingbox"),
+  house: "house",
+  room: "room",
+  area: "area",
+  bed: "bed",
+  planter: "planter",
+  bag: "bag",
+  box: "cabinet",
+  shelf: "shelf",
+  table: "table",
+  drawer: "drawer",
+  cart: "purchase",
+  cabinet: "cabinet",
+  furniture: "furniture",
 } satisfies Record<(typeof locationTypeValues)[number], Glyph>;
 
 const expenseLineKindDescriptions = {
@@ -242,7 +238,7 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-house",
-        glyph: g("Shapes", "square.on.circle"),
+        glyph: "shapes",
       },
       location_typeDescriptions,
     ),
@@ -260,7 +256,7 @@ export const selectControlOptions = {
     {
       role: "category",
       color: "domain-cook",
-      glyph: g("ForkKnife", "fork.knife"),
+      glyph: "food",
     },
     meal_typeDescriptions,
   ),
@@ -270,14 +266,14 @@ export const selectControlOptions = {
     {
       role: "category",
       color: "domain-cook",
-      glyph: g("ForkKnife", "fork.knife"),
+      glyph: "food",
     },
     meal_kindDescriptions,
   ),
   ledgerPartyKind: labeled(ledgerPartyKindValues, LEDGER_PARTY_KIND_LABELS, {
     role: "category",
     color: "domain-finance",
-    glyph: g("Users", "person.2"),
+    glyph: "people",
   }),
   projectStatus: labeled(projectStatusValues, PROJECT_STATUS_LABELS, {
     planning: { stage: "waiting", role: "status", color: "neutral-status" },
@@ -300,7 +296,7 @@ export const selectControlOptions = {
       garden: "Garden",
       trip: "Trip",
     },
-    { role: "category", color: "domain-house", glyph: g("Hammer", "hammer") },
+    { role: "category", color: "domain-house", glyph: "project" },
     project_kindDescriptions,
   ),
   taskStatus: labeled(taskStatusValues, TASK_STATUS_LABELS, {
@@ -322,7 +318,7 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-house",
-        glyph: g("Shapes", "square.on.circle"),
+        glyph: "shapes",
       },
       tradeDescriptions,
     ),
@@ -337,7 +333,7 @@ export const selectControlOptions = {
   productKind: labeled(productKindValues, PRODUCT_KIND_LABELS, {
     role: "category",
     color: "domain-pantry",
-    glyph: g("Package", "shippingbox"),
+    glyph: "item",
   }),
   productPackageForm: labeled(
     productPackageFormValues,
@@ -345,7 +341,7 @@ export const selectControlOptions = {
     {
       role: "category",
       color: "domain-pantry",
-      glyph: g("Package", "shippingbox"),
+      glyph: "item",
     },
   ),
   expenseLineKind: labeled(
@@ -354,14 +350,14 @@ export const selectControlOptions = {
     {
       role: "category",
       color: "domain-finance",
-      glyph: g("Receipt", "receipt"),
+      glyph: "receipt",
     },
     expenseLineKindDescriptions,
   ),
   expenseLineBasis: labeled(expenseLineBasisValues, EXPENSE_LINE_BASIS_LABELS, {
     role: "category",
     color: "domain-finance",
-    glyph: g("ListBullets", "list.bullet"),
+    glyph: "list",
   }),
   costType: labeled(
     costTypeValues,
@@ -369,7 +365,7 @@ export const selectControlOptions = {
     {
       role: "category",
       color: "domain-house",
-      glyph: g("Wrench", "wrench.and.screwdriver"),
+      glyph: "tools",
     },
     cost_typeDescriptions,
   ),

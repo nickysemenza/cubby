@@ -271,8 +271,8 @@ private struct GenericSummaryLayout: View {
         guard let state = descriptor.recordState(in: row.raw) else { return nil }
         switch state.phase {
         case .finished: return ReceiptStamp(text: state.label, tone: .positive)
-        case .needs: return ReceiptStamp(text: state.label, tone: .warning, symbol: "hand.raised")
-        case .active: return ReceiptStamp(text: state.label, tone: .neutral, symbol: "circle.dashed")
+        case .needs: return ReceiptStamp(text: state.label, tone: .warning, symbol: .warning)
+        case .active: return ReceiptStamp(text: state.label, tone: .neutral, symbol: .notStarted)
         }
     }
 }

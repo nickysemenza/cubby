@@ -17,7 +17,7 @@
             let additionalCount: Int
             let localActivityID: String
             var kindSymbol: String?
-            var symbol: String { kindSymbol ?? "arrow.trianglehead.2.clockwise" }
+            var systemName: String { kindSymbol ?? CubbyIcon.sync.systemName }
             var destination: String?
             var hasEnded: Bool?
 
@@ -25,7 +25,7 @@
                 .init(
                     title: title, detail: "Activity ended", progress: nil,
                     estimatedRemaining: nil, additionalCount: 0, localActivityID: localActivityID,
-                    kindSymbol: "stop.circle", destination: destination, hasEnded: true)
+                    kindSymbol: CubbyIcon.stop.systemName, destination: destination, hasEnded: true)
             }
 
             var destinationURL: URL? {

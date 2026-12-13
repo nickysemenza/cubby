@@ -13,7 +13,7 @@ struct AIReviewSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                    Label("Saved to this record", systemImage: "checkmark.circle.fill")
+                    Label("Saved to this record", icon: .success)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(CubbyTokens.positive)
                         .accessibilityIdentifier("aiReview.saved")
@@ -22,7 +22,7 @@ struct AIReviewSheet: View {
                         section("Previous", previous, secondary: true)
                     }
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        Label("\(review.confidence.capitalized) confidence", systemImage: "sparkles")
+                        Label("\(review.confidence.capitalized) confidence", icon: .ai)
                             .font(.cubbyLabel)
                         Text(review.reasoning)
                         Text(provenance)

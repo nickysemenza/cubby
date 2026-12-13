@@ -1,8 +1,8 @@
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { EntityIcon, entityIdentity } from "~/entity/entity-identity";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -62,7 +62,7 @@ export const QuickActionsMenu = ({ expanded }: { expanded?: boolean }) => {
             />
           }
         >
-          <PlusIcon className="size-4" />
+          <AddIcon className="size-4" />
           {expanded && <span className="hidden lg:inline">Create</span>}
         </TooltipTrigger>
         <TooltipContent>

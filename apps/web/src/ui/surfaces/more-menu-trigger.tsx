@@ -1,4 +1,3 @@
-import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import {
   type ComponentProps,
   type ReactNode,
@@ -8,6 +7,7 @@ import {
   useState,
 } from "react";
 
+import { MoreIcon } from "~/ui/icons/more.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -34,7 +34,7 @@ export function MoreMenuTrigger({
         />
       }
     >
-      <DotsThreeIcon aria-hidden />
+      <MoreIcon aria-hidden />
     </DropdownMenuTrigger>
   );
 }
@@ -94,7 +94,7 @@ export function LazyMoreMenu({
         }}
         {...rest}
       >
-        <DotsThreeIcon aria-hidden />
+        <MoreIcon aria-hidden />
       </Button>
     );
   }

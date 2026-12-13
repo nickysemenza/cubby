@@ -16,7 +16,7 @@ struct CommandPalette: View {
     @FocusState private var fieldFocused: Bool
 
     enum Item: Identifiable, Hashable {
-        case go(label: String, symbol: String, destination: SidebarDestination)
+        case go(label: String, symbol: CubbyIcon, destination: SidebarDestination)
         case designSystem
         case record(RecordSelection, title: String, context: String?)
 
@@ -95,9 +95,9 @@ struct CommandPalette: View {
         Group {
             switch item {
             case .go(let label, let symbol, _):
-                Label(label, systemImage: symbol)
+                Label(label, icon: symbol)
             case .designSystem:
-                Label("Design System", systemImage: "paintpalette")
+                Label("Design System", icon: .appearance)
             case .record(let record, let title, let context):
                 Label {
                     VStack(alignment: .leading, spacing: 2) {
@@ -106,7 +106,7 @@ struct CommandPalette: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 } icon: {
-                    Image(systemName: entitySymbol(for: record.key))
+                    Image(entitySymbol(for: record.key))
                 }
             }
         }
@@ -138,7 +138,7 @@ struct CommandPalette: View {
             let rows: [Item] = section.destinations.compactMap { destination in
                 guard let native = destination.nativeDestination else { return nil }
                 let symbol =
-                    destination.entity.map { EntityCatalog[$0].sfSymbol } ?? destination.sfSymbol ?? "link"
+                    destination.entity.map { EntityCatalog[$0].icon } ?? destination.icon ?? .link
                 return .go(label: destination.label, symbol: symbol, destination: native)
             }
             return section.label.isEmpty ? rows + native : rows

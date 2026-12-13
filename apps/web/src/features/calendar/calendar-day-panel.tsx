@@ -2,7 +2,6 @@ import {
   type CalendarDaySummary,
   type CalendarItem,
 } from "@cubby/schemas/calendar";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";
@@ -10,6 +9,7 @@ import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import { compactEstimateText } from "~/lib/nutrition-format";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { SidePanel, SidePanelSection } from "~/ui/surfaces/side-panel";
@@ -379,7 +379,7 @@ export function CalendarDayPanel({
             aria-label="Add to this day"
             className="mt-1.5 flex flex-wrap items-center gap-0.5"
           >
-            <PlusIcon
+            <AddIcon
               className="me-0.5 size-3 text-muted-foreground"
               aria-hidden
             />

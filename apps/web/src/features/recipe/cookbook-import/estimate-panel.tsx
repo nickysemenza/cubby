@@ -1,7 +1,7 @@
 import { countLabel } from "@cubby/shared/pluralize";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 
 import { formatSmallCurrency, formatCompactCount } from "~/lib/number-format";
+import { AiIcon } from "~/ui/icons/ai.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
@@ -44,7 +44,7 @@ export function EstimatePanel({
           </Description>
         </Row>
         <Button type="button" size="sm" onClick={onExtract} disabled={disabled}>
-          <SparkleIcon className="mr-1 size-4" />
+          <AiIcon className="mr-1 size-4" />
           Extract
         </Button>
       </Row>

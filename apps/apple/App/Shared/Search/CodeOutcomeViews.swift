@@ -60,7 +60,7 @@ struct UnknownCodePanel: View {
             SheetCard {
                 if let catalog {
                     CompactEntityRow(
-                        title: catalog.name, imageURL: catalog.imageURL, symbol: "shippingbox"
+                        title: catalog.name, imageURL: catalog.imageURL, symbol: .item
                     ) {
                         Text(
                             [catalog.manufacturerOrBrand, "From the barcode catalog"].compactMap { $0 }

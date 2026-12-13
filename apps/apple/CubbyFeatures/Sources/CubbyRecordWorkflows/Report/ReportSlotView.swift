@@ -160,7 +160,7 @@ private struct ReportSlotContent: View {
                 }
                 if let runID = model.openedRunID {
                     NavigationLink(value: Route.entityDetail(.run, id: runID)) {
-                        Label("Open the new run", systemImage: "arrow.up.right.square")
+                        Label("Open the new run", icon: .externalLink)
                     }
                 }
             } else if let message = model.failure {

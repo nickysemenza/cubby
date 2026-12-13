@@ -4,7 +4,6 @@ import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 import { getErrorMessage } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useMutation } from "@tanstack/react-query";
 import { type FC, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -23,6 +22,7 @@ import {
   getSubmitButtonText,
   UnifiedTextField,
 } from "~/ui/forms/form-utils";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
@@ -793,7 +793,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
                   })
                 }
               >
-                <PlusIcon className="mr-2 size-4" />
+                <AddIcon className="mr-2 size-4" />
                 Add Section
               </Button>
             </Row>

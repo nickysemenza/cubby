@@ -12,8 +12,6 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { ReadableFieldEnvelope } from "@cubby/schemas/field-envelope";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import { countLabel } from "@cubby/shared/pluralize";
-import { MinusCircleIcon } from "@phosphor-icons/react/dist/csr/MinusCircle";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { createContext, useContext, useId, type ReactNode } from "react";
@@ -22,6 +20,8 @@ import { segmentsFromQuality } from "~/entity/display/quality-segments";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/domain/ledger";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { ExcludedIcon } from "~/ui/icons/excluded.gen";
 import { SegmentedScoreBar } from "~/ui/machinery/score-contribution";
 
 type Breakdown = NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
@@ -56,7 +56,7 @@ export function QualityResult({
   check: RecordQualityCheck;
   aside?: boolean;
 }) {
-  const Icon = check.state === "excepted" ? MinusCircleIcon : WarningCircleIcon;
+  const Icon = check.state === "excepted" ? ExcludedIcon : ErrorIcon;
   // A diagnostic gap stays quiet beside its evidence.
   const tone =
     check.state !== "gap" || (check.kind === "missing" && check.weight === 0)

@@ -17,7 +17,6 @@ import {
   sourceMinorToMajor,
 } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import {
   keepPreviousData,
@@ -44,6 +43,7 @@ import {
 } from "~/ui/forms/foreign-amount-field";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
@@ -626,7 +626,7 @@ export function SplitExpenseDialog({
             onClick={draft.addPart}
             disabled={parts.length >= draft.maxParts}
           >
-            <PlusIcon />
+            <AddIcon />
             Add part
           </Button>
           {draft.maxParts > 0 && parts.length >= draft.maxParts ? (

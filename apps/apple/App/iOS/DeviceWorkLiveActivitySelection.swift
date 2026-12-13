@@ -11,7 +11,7 @@ struct DeviceWorkLiveSelection: Equatable {
     let detail: String
     let progress: Double?
     let additionalCount: Int
-    let symbol: String
+    let symbol: CubbyIcon
     let destination: String?
 
     static func select(_ activities: [BackgroundActivity], at now: Date) -> Self? {
@@ -46,19 +46,19 @@ struct DeviceWorkLiveSelection: Equatable {
             title: title, detail: detail, progress: progress,
             estimatedRemaining: estimatedRemaining,
             additionalCount: additionalCount, localActivityID: id,
-            kindSymbol: symbol, destination: destination)
+            kindSymbol: symbol.systemName, destination: destination)
     }
 }
 
 extension BackgroundActivity.Kind {
-    var liveActivitySymbol: String {
+    var liveActivitySymbol: CubbyIcon {
         switch self {
-        case .companionJob: "photo.badge.gearshape"
-        case .libraryScan: "photo.on.rectangle.angled"
-        case .hashRepair: "checkmark.shield"
-        case .classificationSweep: "tag"
-        case .metadataSync: "arrow.trianglehead.2.clockwise"
-        case .upload: "arrow.up.doc"
+        case .companionJob: .imageJob
+        case .libraryScan: .photos
+        case .hashRepair: .security
+        case .classificationSweep: .productCategory
+        case .metadataSync: .sync
+        case .upload: .upload
         }
     }
 }

@@ -28,7 +28,8 @@ struct IdentifyModePanel: View {
                     // The library sources bring their own camera, so the live one stops first.
                     Button(
                         camera.usingLibrary ? "Back to the camera" : "Choose a photo instead",
-                        systemImage: camera.usingLibrary ? "camera" : "photo.on.rectangle"
+                        systemImage: camera.usingLibrary
+                            ? CubbyIcon.camera.systemName : CubbyIcon.photos.systemName
                     ) {
                         camera.usingLibrary.toggle()
                     }
@@ -177,7 +178,7 @@ private struct CandidateRow: View {
     let best: Bool
 
     var body: some View {
-        CompactEntityRow(title: match.name, imageURL: match.imageURL, symbol: "shippingbox") {
+        CompactEntityRow(title: match.name, imageURL: match.imageURL, symbol: .item) {
             if best { Text("Best match") }
         } rail: {
             Text("Distance \(String(format: "%.3f", match.distance))")

@@ -95,11 +95,7 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "A transfer records money moving between ledger parties after the fact, with its own evidence \u2014 logged from the household contribution ledger.",
     },
-    icons: {
-      phosphor: "ArrowsLeftRight",
-      sfSymbol: "arrow.left.arrow.right.circle",
-      emoji: "🔁",
-    },
+    icons: { emoji: "🔁" },
     detail: {
       summary: [
         {

@@ -92,7 +92,7 @@ struct PlacedActionItem: View {
             Button(role: action.isDestructive && !inSwipe ? .destructive : nil) {
                 runner.run(action, key: key, row: row, appModel: appModel, openURL: openURL, select: onSelect)
             } label: {
-                Label(action.label, systemImage: action.symbol)
+                Label(action.label, icon: action.symbol)
             }
             .tint(tint)
             .disabled(!action.enabled || (runner.busy && isWrite))
@@ -126,7 +126,9 @@ struct EntityRowContextMenu: View {
                 ForEach(group) { action in
                     PlacedActionItem(action: action, key: key, row: row, runner: runner, onSelect: onSelect)
                     if case .copyLink = action.kind {
-                        Button("Copy shortcode", systemImage: "number") { Clipboard.copy(row.id) }
+                        Button("Copy shortcode", systemImage: CubbyIcon.number.systemName) {
+                            Clipboard.copy(row.id)
+                        }
                     }
                 }
             }

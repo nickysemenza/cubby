@@ -59,7 +59,7 @@ struct EntityTableTitleCell: View {
     let title: String
     let subtitle: String?
     let imageURL: URL?
-    let symbol: String
+    let symbol: CubbyIcon
     let emoji: String?
     var shortcode: String? = nil
     var domain: AppDomain? = nil

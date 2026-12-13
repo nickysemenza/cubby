@@ -41,7 +41,7 @@ struct BackgroundActivityBar: View {
     }
 
     @ViewBuilder private func inlineLabel(_ primary: BackgroundActivity) -> some View {
-        Label(primary.title, systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90")
+        Label(primary.title, icon: .history)
             .labelStyle(.titleAndIcon)
             .font(.caption.weight(.medium))
             .lineLimit(1)
@@ -61,7 +61,7 @@ struct BackgroundActivityBar: View {
                 }
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
+            Image(.chevronRight)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)

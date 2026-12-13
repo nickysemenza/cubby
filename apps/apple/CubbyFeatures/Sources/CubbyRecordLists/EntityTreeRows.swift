@@ -22,7 +22,7 @@ struct TreeDisclosure: View {
             Group {
                 if expandable {
                     Button(action: toggle) {
-                        Image(systemName: "chevron.right")
+                        Image(.chevronRight)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
@@ -59,7 +59,7 @@ struct EntityBatchRow: View {
                 depth: depth, expandable: true, expanded: expanded, title: summary.title, toggle: toggle)
             Button(action: toggle) {
                 CompactEntityRow(
-                    title: summary.title, symbol: kind?.glyph?.sfSymbol ?? "square.stack.3d.up",
+                    title: summary.title, symbol: kind?.glyph ?? .stack,
                     showsFallbackImage: true
                 ) {
                     Text(summary.rollup)

@@ -1,9 +1,9 @@
-import { NetworkIcon } from "@phosphor-icons/react/dist/csr/Network";
 import type { MouseEvent, ReactNode } from "react";
 import { useContext, useState } from "react";
 
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { DenseCellContext } from "~/ui/data-ink/stacked-value";
+import { GraphIcon } from "~/ui/icons/graph.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,
@@ -61,7 +61,7 @@ const iconTriggerProps = (title: string) => ({
   onClick: stopRowInteraction,
 });
 
-const iconTriggerGlyph = <NetworkIcon className="size-3" />;
+const iconTriggerGlyph = <GraphIcon className="size-3" />;
 
 /**
  * A dense table-cell entry point for evidence that belongs to related rows.

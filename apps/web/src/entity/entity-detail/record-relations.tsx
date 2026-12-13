@@ -6,8 +6,6 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import { embeddableEntitySchema } from "@cubby/schemas/search";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowDownIcon } from "@phosphor-icons/react/dist/csr/ArrowDown";
-import { ArrowUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUpRight";
 import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -29,6 +27,8 @@ import {
 } from "~/ui/data-ink/table/detail-section-state";
 import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { MoveDownIcon } from "~/ui/icons/move-down.gen";
+import { OpenIcon } from "~/ui/icons/open.gen";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Panel } from "~/ui/surfaces/panel";
@@ -405,7 +405,7 @@ function ConnectionRow({
             onJump(anchor.id);
           }}
         >
-          <ArrowDownIcon aria-hidden className="size-3" />
+          <MoveDownIcon aria-hidden className="size-3" />
         </a>
       ) : (
         <span aria-hidden />
@@ -438,7 +438,7 @@ function GraphLink({
       }
     >
       Graph
-      <ArrowUpRightIcon />
+      <OpenIcon />
     </Button>
   );
 }

@@ -27,12 +27,9 @@ public struct FieldValueState: Sendable, Equatable {
         case set, redundant, none, inherit, fallback, allocated, computed, missing, unsupported
     }
 
-    /// The shared marker for a value inherited rather than set here (web `InheritedMarker`).
-    public static let inheritedSymbol = "list.bullet.indent"
-
     public let tone: Tone
     public let label: String
-    public let systemImage: String
+    public let icon: CubbyIcon
 }
 
 extension FieldEnvelope {
@@ -121,32 +118,32 @@ extension FieldEnvelope {
     public func state(field: FieldDescriptor) -> FieldValueState {
         if let kind = unsupportedKinds.first {
             return .init(
-                tone: .unsupported, label: "Unsupported: \(kind)", systemImage: "exclamationmark.triangle")
+                tone: .unsupported, label: "Unsupported: \(kind)", icon: .warning)
         }
         if isMissing {
-            return .init(tone: .missing, label: Self.missingLabel, systemImage: "clock")
+            return .init(tone: .missing, label: Self.missingLabel, icon: .pending)
         }
         if case .empty(.explicitNone) = decision?.outcome {
-            return .init(tone: .none, label: Self.noneLabel(field: field), systemImage: "nosign")
+            return .init(tone: .none, label: Self.noneLabel(field: field), icon: .blocked)
         }
         switch decision?.provenance {
         case .inherited?:
-            return .init(tone: .inherit, label: "Inherited", systemImage: FieldValueState.inheritedSymbol)
+            return .init(tone: .inherit, label: "Inherited", icon: .inherited)
         case .default?:
-            return .init(tone: .fallback, label: "Default", systemImage: FieldValueState.inheritedSymbol)
+            return .init(tone: .fallback, label: "Default", icon: .inherited)
         case .allocated?:
-            return .init(tone: .allocated, label: "Allocated", systemImage: "chart.pie")
+            return .init(tone: .allocated, label: "Allocated", icon: .breakdown)
         case .computed?:
-            return .init(tone: .computed, label: "Calculated", systemImage: "function")
+            return .init(tone: .computed, label: "Calculated", icon: .computed)
         case .own?:
             if field.resolution?.redundancy == "eligible", case .value(let stored, _) = assignment,
                 resetPreview?.value == stored
             {
-                return .init(tone: .redundant, label: "Redundant", systemImage: "exclamationmark.triangle")
+                return .init(tone: .redundant, label: "Redundant", icon: .warning)
             }
-            return .init(tone: .set, label: "Set here", systemImage: "circle.fill")
+            return .init(tone: .set, label: "Set here", icon: .valuePresent)
         case .unsupported?, nil:
-            return .init(tone: .none, label: emptyLabel(field: field), systemImage: "nosign")
+            return .init(tone: .none, label: emptyLabel(field: field), icon: .blocked)
         }
     }
 

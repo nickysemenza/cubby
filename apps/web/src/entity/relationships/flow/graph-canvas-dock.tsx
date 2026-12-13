@@ -1,32 +1,31 @@
-import { ArrowsClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowsClockwise";
-import { ArrowsOutSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsOutSimple";
-import { ArrowUUpLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowUUpLeft";
-import { ArrowUUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUUpRight";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CirclesThreeIcon } from "@phosphor-icons/react/dist/csr/CirclesThree";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
-import { CrosshairIcon } from "@phosphor-icons/react/dist/csr/Crosshair";
-import { CurrencyDollarIcon } from "@phosphor-icons/react/dist/csr/CurrencyDollar";
-import { CursorIcon } from "@phosphor-icons/react/dist/csr/Cursor";
-import { DotsThreeVerticalIcon } from "@phosphor-icons/react/dist/csr/DotsThreeVertical";
-import { DownloadSimpleIcon } from "@phosphor-icons/react/dist/csr/DownloadSimple";
-import { FlowArrowIcon } from "@phosphor-icons/react/dist/csr/FlowArrow";
-import { HandIcon } from "@phosphor-icons/react/dist/csr/Hand";
-import { HeartbeatIcon } from "@phosphor-icons/react/dist/csr/Heartbeat";
-import { LockIcon } from "@phosphor-icons/react/dist/csr/Lock";
-import { LockOpenIcon } from "@phosphor-icons/react/dist/csr/LockOpen";
-import { MapTrifoldIcon } from "@phosphor-icons/react/dist/csr/MapTrifold";
-import { MinusIcon } from "@phosphor-icons/react/dist/csr/Minus";
-import { PaletteIcon } from "@phosphor-icons/react/dist/csr/Palette";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { PushPinSlashIcon } from "@phosphor-icons/react/dist/csr/PushPinSlash";
-import { TargetIcon } from "@phosphor-icons/react/dist/csr/Target";
-import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
 import { Panel, useStore } from "@xyflow/react";
 import { cn } from "cn";
 
 import { formatCount } from "~/lib/number-format";
 import { GraphDockButton } from "~/ui/data-ink/graph-flow-primitives";
+import { AppearanceIcon } from "~/ui/icons/appearance.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ClusterIcon } from "~/ui/icons/cluster.gen";
+import { DownloadIcon } from "~/ui/icons/download.gen";
+import { FlowIcon } from "~/ui/icons/flow.gen";
+import { FocusIcon } from "~/ui/icons/focus.gen";
+import { HealthIcon } from "~/ui/icons/health.gen";
+import { HierarchyIcon } from "~/ui/icons/hierarchy.gen";
+import { HistoryIcon } from "~/ui/icons/history.gen";
+import { LockIcon } from "~/ui/icons/lock.gen";
+import { MaximizeIcon } from "~/ui/icons/maximize.gen";
+import { MinimapIcon } from "~/ui/icons/minimap.gen";
+import { MoneyIcon } from "~/ui/icons/money.gen";
+import { MoreIcon } from "~/ui/icons/more.gen";
+import { PanToolIcon } from "~/ui/icons/pan-tool.gen";
+import { RedoIcon } from "~/ui/icons/redo.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
+import { SelectToolIcon } from "~/ui/icons/select-tool.gen";
+import { UndoIcon } from "~/ui/icons/undo.gen";
+import { UnlockIcon } from "~/ui/icons/unlock.gen";
+import { UnpinIcon } from "~/ui/icons/unpin.gen";
+import { ZoomInIcon } from "~/ui/icons/zoom-in.gen";
+import { ZoomOutIcon } from "~/ui/icons/zoom-out.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -116,19 +115,18 @@ const LENS_OPTIONS: ReadonlyArray<{
 
 function LayoutIcon({ mode }: { mode: GraphLayoutMode }) {
   if (mode === "radial")
-    return <TreeStructureIcon className="size-3.5" aria-hidden />;
+    return <HierarchyIcon className="size-3.5" aria-hidden />;
   if (mode === "cluster")
-    return <CirclesThreeIcon className="size-3.5" aria-hidden />;
-  return <FlowArrowIcon className="size-3.5" aria-hidden />;
+    return <ClusterIcon className="size-3.5" aria-hidden />;
+  return <FlowIcon className="size-3.5" aria-hidden />;
 }
 
 function LensIcon({ mode }: { mode: GraphLensMode }) {
-  if (mode === "spend")
-    return <CurrencyDollarIcon className="size-3.5" aria-hidden />;
-  if (mode === "health")
-    return <HeartbeatIcon className="size-3.5" aria-hidden />;
-  if (mode === "recency") return <ClockIcon className="size-3.5" aria-hidden />;
-  return <PaletteIcon className="size-3.5" aria-hidden />;
+  if (mode === "spend") return <MoneyIcon className="size-3.5" aria-hidden />;
+  if (mode === "health") return <HealthIcon className="size-3.5" aria-hidden />;
+  if (mode === "recency")
+    return <HistoryIcon className="size-3.5" aria-hidden />;
+  return <AppearanceIcon className="size-3.5" aria-hidden />;
 }
 
 function ZoomPresetMenu({
@@ -161,7 +159,10 @@ function ZoomPresetMenu({
         }
       >
         <span>{displayZoom}%</span>
-        <CaretDownIcon className="size-2.5 text-muted-foreground" aria-hidden />
+        <ChevronDownIcon
+          className="size-2.5 text-muted-foreground"
+          aria-hidden
+        />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         side="top"
@@ -170,17 +171,17 @@ function ZoomPresetMenu({
         className="min-w-44"
       >
         <DropdownMenuItem onClick={onFitAll}>
-          <ArrowsOutSimpleIcon aria-hidden />
+          <MaximizeIcon aria-hidden />
           <span>Fit all</span>
           <DropdownMenuShortcut>0</DropdownMenuShortcut>
         </DropdownMenuItem>
         <DropdownMenuItem onClick={onFitFocus}>
-          <CrosshairIcon aria-hidden />
+          <FocusIcon aria-hidden />
           <span>Fit focus</span>
           <DropdownMenuShortcut>F</DropdownMenuShortcut>
         </DropdownMenuItem>
         <DropdownMenuItem onClick={onCenterSelection}>
-          <TargetIcon aria-hidden />
+          <FocusIcon aria-hidden />
           <span>Center selection</span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
@@ -235,7 +236,10 @@ function DockLayoutMenu({
       >
         <LayoutIcon mode={layoutMode} />
         <span className="hidden sm:inline">{activeOption?.shortLabel}</span>
-        <CaretDownIcon className="size-2.5 text-muted-foreground" aria-hidden />
+        <ChevronDownIcon
+          className="size-2.5 text-muted-foreground"
+          aria-hidden
+        />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         side="top"
@@ -264,12 +268,12 @@ function DockLayoutMenu({
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={onReorganize}>
-          <ArrowsClockwiseIcon aria-hidden />
+          <RefreshIcon aria-hidden />
           <span>Reorganize</span>
         </DropdownMenuItem>
         {onClearPins ? (
           <DropdownMenuItem disabled={pinnedCount === 0} onClick={onClearPins}>
-            <PushPinSlashIcon aria-hidden />
+            <UnpinIcon aria-hidden />
             <span>Clear pins</span>
             {pinnedCount > 0 ? (
               <span className="ml-auto font-mono text-2xs text-muted-foreground tabular-nums">
@@ -327,7 +331,10 @@ function DockLensMenu({
       >
         <LensIcon mode={lensMode} />
         <span className="hidden sm:inline">{activeOption?.label}</span>
-        <CaretDownIcon className="size-2.5 text-muted-foreground" aria-hidden />
+        <ChevronDownIcon
+          className="size-2.5 text-muted-foreground"
+          aria-hidden
+        />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         side="top"
@@ -386,7 +393,7 @@ function DockMapOptionsMenu({
           />
         }
       >
-        <DotsThreeVerticalIcon aria-hidden />
+        <MoreIcon aria-hidden />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         side="top"
@@ -395,7 +402,7 @@ function DockMapOptionsMenu({
         className="min-w-48"
       >
         <DropdownMenuItem onClick={onReorganize}>
-          <ArrowsClockwiseIcon aria-hidden />
+          <RefreshIcon aria-hidden />
           <span>Reorganize</span>
         </DropdownMenuItem>
         {onToggleSiblings ? (
@@ -409,14 +416,14 @@ function DockMapOptionsMenu({
           </DropdownMenuItem>
         ) : null}
         <DropdownMenuItem onClick={onCenterSelection}>
-          <TargetIcon aria-hidden />
+          <FocusIcon aria-hidden />
           <span>Center selection</span>
         </DropdownMenuItem>
         {onExportSvg ? (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={onExportSvg}>
-              <DownloadSimpleIcon aria-hidden />
+              <DownloadIcon aria-hidden />
               <span>Export SVG</span>
             </DropdownMenuItem>
           </>
@@ -481,7 +488,7 @@ export function GraphCanvasDock({
             pressed={toolMode === "select"}
             onClick={() => onToolModeChange("select")}
           >
-            <CursorIcon aria-hidden />
+            <SelectToolIcon aria-hidden />
           </GraphDockButton>
           <GraphDockButton
             label="Pan tool"
@@ -493,7 +500,7 @@ export function GraphCanvasDock({
             pressed={toolMode === "pan"}
             onClick={() => onToolModeChange("pan")}
           >
-            <HandIcon aria-hidden />
+            <PanToolIcon aria-hidden />
           </GraphDockButton>
         </fieldset>
 
@@ -512,7 +519,7 @@ export function GraphCanvasDock({
             }
             onClick={onZoomOut}
           >
-            <MinusIcon aria-hidden />
+            <ZoomOutIcon aria-hidden />
           </GraphDockButton>
           <ZoomPresetMenu
             zoomPercent={zoomPercent}
@@ -530,7 +537,7 @@ export function GraphCanvasDock({
             }
             onClick={onZoomIn}
           >
-            <PlusIcon aria-hidden />
+            <ZoomInIcon aria-hidden />
           </GraphDockButton>
         </fieldset>
 
@@ -541,10 +548,10 @@ export function GraphCanvasDock({
           aria-label="History"
         >
           <GraphDockButton label="Undo" disabled={!canUndo} onClick={onUndo}>
-            <ArrowUUpLeftIcon aria-hidden />
+            <UndoIcon aria-hidden />
           </GraphDockButton>
           <GraphDockButton label="Redo" disabled={!canRedo} onClick={onRedo}>
-            <ArrowUUpRightIcon aria-hidden />
+            <RedoIcon aria-hidden />
           </GraphDockButton>
         </fieldset>
 
@@ -569,7 +576,7 @@ export function GraphCanvasDock({
           pressed={locked}
           onClick={onToggleLock}
         >
-          {locked ? <LockIcon aria-hidden /> : <LockOpenIcon aria-hidden />}
+          {locked ? <LockIcon aria-hidden /> : <UnlockIcon aria-hidden />}
         </GraphDockButton>
 
         <GraphDockButton
@@ -577,7 +584,7 @@ export function GraphCanvasDock({
           pressed={showMiniMap}
           onClick={onToggleMiniMap}
         >
-          <MapTrifoldIcon aria-hidden />
+          <MinimapIcon aria-hidden />
         </GraphDockButton>
 
         <DockMapOptionsMenu

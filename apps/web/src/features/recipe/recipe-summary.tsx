@@ -1,9 +1,4 @@
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { BookOpenIcon } from "@phosphor-icons/react/dist/csr/BookOpen";
-import { CookingPotIcon } from "@phosphor-icons/react/dist/csr/CookingPot";
-import { GridNineIcon } from "@phosphor-icons/react/dist/csr/GridNine";
-import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
-import { PrinterIcon } from "@phosphor-icons/react/dist/csr/Printer";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -15,6 +10,11 @@ import { useUnitSystemPreference } from "~/lib/quantity-presentation";
 import { FullRecordBridgeFooter } from "~/ui/domain/summary-blocks";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
+import { CookIcon } from "~/ui/icons/cook.gen";
+import { CookbookIcon } from "~/ui/icons/cookbook.gen";
+import { PrintIcon } from "~/ui/icons/print.gen";
+import { TaskIcon } from "~/ui/icons/task.gen";
 import { Button } from "~/ui/primitives/button";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
@@ -37,22 +37,22 @@ const MODE_OPTIONS: readonly (PickerOption & { value: RecipeSummaryMode })[] = [
   {
     value: "formula",
     label: "Formula",
-    icon: <BookOpenIcon className="size-4" />,
+    icon: <CookbookIcon className="size-4" />,
   },
   {
     value: "cook",
     label: "Cook",
-    icon: <CookingPotIcon className="size-4" />,
+    icon: <CookIcon className="size-4" />,
   },
   {
     value: "prep",
     label: "Prep",
-    icon: <ListChecksIcon className="size-4" />,
+    icon: <TaskIcon className="size-4" />,
   },
   {
     value: "matrix",
     label: "Matrix",
-    icon: <GridNineIcon className="size-4" />,
+    icon: <ContactSheetIcon className="size-4" />,
   },
 ];
 
@@ -211,7 +211,7 @@ export const RecipeSummary: EntitySummaryComponent<"recipe"> = ({
               />
             }
           >
-            <PrinterIcon />
+            <PrintIcon />
             Print / export
           </Button>
         </Row>

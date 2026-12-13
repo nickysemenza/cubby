@@ -13,11 +13,7 @@ export const expensePresentation = defineEntityPresentation({
       "Log what you've bought (or plan to) to keep a project's running cost honest.",
     actionLabel: "New Expense",
   },
-  icons: {
-    phosphor: "Receipt",
-    sfSymbol: "dollarsign.circle",
-    emoji: "💸",
-  },
+  icons: { emoji: "💸" },
   detail: {
     summary: [
       {

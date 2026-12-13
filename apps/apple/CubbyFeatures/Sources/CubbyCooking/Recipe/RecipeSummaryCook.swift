@@ -33,7 +33,7 @@ struct RecipeCookSpreadView: View {
             Button {
                 appModel.recipeCooking.open(recipeID: recipeID, plan: model.plan, factor: factor)
             } label: {
-                Label("Kitchen mode", systemImage: "frying.pan")
+                Label("Kitchen mode", icon: .cook)
                     .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
             }
             .buttonStyle(CubbyButtonStyle(role: .primary, fullWidth: true))
@@ -98,7 +98,7 @@ private struct MiseRow: View {
     var body: some View {
         Button(action: action) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                Image(systemName: staged ? "checkmark.square.fill" : "square")
+                Image(staged ? .checkboxChecked : .checkbox).symbolVariant(staged ? .fill : .none)
                     .foregroundStyle(staged ? CubbyTokens.positive : CubbyTokens.graphiteSecondary)
                     .accessibilityHidden(true)
                 Text(text)
@@ -166,7 +166,8 @@ private struct StepTimerChip: View {
             let remaining = remaining(at: context.date)
             Button(action: toggle) {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    Image(systemName: icon(remaining)).accessibilityHidden(true)
+                    Image(icon(remaining)).symbolVariant(remaining == 0 || endsAt != nil ? .fill : .none)
+                        .accessibilityHidden(true)
                     Text(endsAt == nil && pausedRemaining == nil ? timer.label : Self.clock(remaining))
                         .monospacedDigit()
                 }
@@ -190,9 +191,9 @@ private struct StepTimerChip: View {
         return max(Int(endsAt.timeIntervalSince(date).rounded(.up)), 0)
     }
 
-    private func icon(_ remaining: Int) -> String {
-        if remaining == 0 { return "bell.fill" }
-        return endsAt == nil ? "timer" : "pause.fill"
+    private func icon(_ remaining: Int) -> CubbyIcon {
+        if remaining == 0 { return .notification }
+        return endsAt == nil ? .time : .pause
     }
 
     private func toggle() {

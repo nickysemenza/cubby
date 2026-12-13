@@ -1,5 +1,4 @@
 import { type RunOut } from "@cubby/schemas/entities/run";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -7,6 +6,7 @@ import type { RunDetail } from "~/contracts/run.contract";
 import { runHref } from "~/entity/routing/purchase-import-links";
 import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Row } from "~/ui/surfaces/row";
 
 import { runHasAgent, useAgentReviewSync } from "./agent-observation";
@@ -58,7 +58,7 @@ export function RunLink({
           aria-label={`${label} ${publicId}`}
         >
           {publicId}
-          <ArrowSquareOutIcon className="size-3" />
+          <ExternalLinkIcon className="size-3" />
         </a>
         {status ? (
           <FieldEnumValue entity="run" field="status" value={status} />

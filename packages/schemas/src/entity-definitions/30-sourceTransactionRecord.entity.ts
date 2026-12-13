@@ -23,7 +23,7 @@ const enumPresentation = (values: readonly string[], quiet?: string) => ({
   display: {
     optionRole: "status" as const,
     optionColor: "neutral-status" as const,
-    optionGlyph: { phosphor: "Info", sfSymbol: "info.circle" },
+    optionGlyph: "info" as const,
   },
   control: {
     kind: "select" as const,
@@ -31,7 +31,7 @@ const enumPresentation = (values: readonly string[], quiet?: string) => ({
       value,
       label: value.replaceAll("_", " "),
       color: "neutral-status" as const,
-      glyph: { phosphor: "Info", sfSymbol: "info.circle" },
+      glyph: "info" as const,
       ...(value === quiet ? { quiet: true as const } : {}),
     })),
   },
@@ -235,7 +235,7 @@ export const { definition, readSchemas } = defineEntityModel({
       title: "No source transaction records yet",
       description: "Record financial evidence through the intake workflow.",
     },
-    icons: { phosphor: "Receipt", sfSymbol: "doc.text", emoji: "🧾" },
+    icons: { emoji: "🧾" },
     list: {
       rail: [{ field: "amount", sub: "statementDate" }],
       savedViews: [
@@ -725,7 +725,7 @@ export const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Source",
           optionRole: "status",
           optionColor: "neutral-status",
-          optionGlyph: { phosphor: "Info", sfSymbol: "info.circle" },
+          optionGlyph: "info",
         },
         control: {
           kind: "select",
@@ -734,7 +734,7 @@ export const { definition, readSchemas } = defineEntityModel({
               value,
               label: capitalize(value.replaceAll("_", " ")),
               color: "neutral-status",
-              glyph: { phosphor: "Info", sfSymbol: "info.circle" },
+              glyph: "info",
             }),
           ),
         },
@@ -779,7 +779,7 @@ export const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Disposition",
           optionRole: "status",
           optionColor: "neutral-status",
-          optionGlyph: { phosphor: "Info", sfSymbol: "info.circle" },
+          optionGlyph: "info",
         },
         control: {
           kind: "select",
@@ -787,7 +787,7 @@ export const { definition, readSchemas } = defineEntityModel({
             value,
             label: capitalize(value.replaceAll("_", " ")),
             color: "neutral-status",
-            glyph: { phosphor: "Info", sfSymbol: "info.circle" },
+            glyph: "info",
           })),
         },
         validation: {
@@ -812,7 +812,7 @@ export const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Disposition",
           optionRole: "status",
           optionColor: "neutral-status",
-          optionGlyph: { phosphor: "Info", sfSymbol: "info.circle" },
+          optionGlyph: "info",
         },
         control: {
           kind: "select",
@@ -821,7 +821,7 @@ export const { definition, readSchemas } = defineEntityModel({
               value,
               label: capitalize(value.replaceAll("_", " ")),
               color: "neutral-status",
-              glyph: { phosphor: "Info", sfSymbol: "info.circle" },
+              glyph: "info",
             }),
           ),
         },
@@ -947,7 +947,7 @@ export const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Reconciliation",
           optionRole: "status",
           optionColor: "neutral-status",
-          optionGlyph: { phosphor: "Info", sfSymbol: "info.circle" },
+          optionGlyph: "info",
         },
         control: {
           kind: "select",
@@ -955,7 +955,7 @@ export const { definition, readSchemas } = defineEntityModel({
             value,
             label: capitalize(value.replaceAll("_", " ")),
             color: "neutral-status",
-            glyph: { phosphor: "Info", sfSymbol: "info.circle" },
+            glyph: "info",
             ...(value === "matched" ? { quiet: true as const } : {}),
           })),
         },

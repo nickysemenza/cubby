@@ -1,8 +1,9 @@
 import { parseShortcode } from "@cubby/shared";
+import type { CrossPlatformIconName } from "@cubby/shared/icons";
 import type React from "react";
 import { createElement } from "react";
 
-import { OPTION_GLYPH_NAMES, OptionGlyph } from "~/ui/domain/option-glyph";
+import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import type { RecordStage } from "~/ui/primitives/record-stage";
 
 import type { ComboboxItem } from "./combobox-types";
@@ -24,10 +25,10 @@ export interface PickerOption {
   color?: string;
   role?: string;
   /**
-   * The option's semantic glyph (Phosphor name for web, SF Symbol for Apple).
+   * The option's semantic glyph (`packages/shared/src/icons.ts` name).
    * The compiler supplies declared presentation; UI-only choices declare their own.
    */
-  glyph?: { phosphor: string; sfSymbol: string };
+  glyph?: CrossPlatformIconName;
   /**
    * Trailing micro-annotation ABOUT the option — today, how many rows carry it
    * ("254"). Deliberately its own field rather than baked into `label`: the
@@ -67,8 +68,8 @@ export interface PickerOption {
 /** The one `PickerOption` → picker row mapping. */
 export function pickerOptionItem(option: PickerOption): ComboboxItem {
   // Both roster roles lead with their semantic glyph when no caller mark is supplied.
-  const glyph = option.icon == null ? option.glyph?.phosphor : undefined;
-  if (glyph && OPTION_GLYPH_NAMES.has(glyph))
+  const glyph = option.icon == null ? optionGlyphName(option.glyph) : null;
+  if (glyph)
     return pickerOptionItem({
       ...option,
       icon: createElement(OptionGlyph, { name: glyph, weight: "fill" }),

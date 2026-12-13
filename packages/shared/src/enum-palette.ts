@@ -1,5 +1,6 @@
 import tokens from "../../design-tokens/tokens.json" with { type: "json" };
 import { z } from "zod";
+import type { CrossPlatformIconName } from "./icons.ts";
 
 export const enumRoles = ["status", "category"] as const;
 export type EnumRole = (typeof enumRoles)[number];
@@ -9,22 +10,26 @@ export const colorTokenSchema = z.custom<ColorToken>(
   (value) => typeof value === "string" && Object.hasOwn(tokens.colors, value),
   "must name a color in design-tokens/tokens.json",
 );
-export const enumIconSchema = z.strictObject({
-  phosphor: z.string().min(1),
-  sfSymbol: z.string().min(1),
-});
-export type EnumIcon = z.infer<typeof enumIconSchema>;
+/**
+ * A cross-platform icon name (`./icons.ts`). Typed here, checked against the
+ * registry by `pnpm generate`, so runtime readers stay free of the registry.
+ */
+export const enumIconSchema = z.custom<CrossPlatformIconName>(
+  (value) => typeof value === "string" && value.length > 0,
+  "must name a cross-platform icon in packages/shared/src/icons.ts",
+);
+export type EnumIcon = CrossPlatformIconName;
 
 type EnumPresentation = { role: EnumRole; color: string; glyph: EnumIcon };
 
 /** Tone defaults are explicit visual vocabulary, independent of stored words. */
 const STATUS_GLYPHS = new Map<string, EnumIcon>(
   Object.entries({
-    positive: { phosphor: "CheckCircle", sfSymbol: "checkmark.circle.fill" },
-    warning: { phosphor: "Clock", sfSymbol: "clock" },
-    destructive: { phosphor: "XCircle", sfSymbol: "xmark.circle.fill" },
-    info: { phosphor: "CircleHalf", sfSymbol: "circle.lefthalf.filled" },
-    "neutral-status": { phosphor: "CircleDashed", sfSymbol: "circle.dashed" },
+    positive: "success",
+    warning: "pending",
+    destructive: "failure",
+    info: "inProgress",
+    "neutral-status": "notStarted",
   } satisfies Partial<Record<ColorToken, EnumIcon>>),
 );
 

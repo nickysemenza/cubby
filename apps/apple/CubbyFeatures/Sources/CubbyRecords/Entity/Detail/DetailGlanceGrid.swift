@@ -189,7 +189,7 @@ private struct GlanceUnconfirmedNote: View {
             Label {
                 Text(count == 1 ? "1 fact unconfirmed" : "\(ValueFormat.count(count)) facts unconfirmed")
             } icon: {
-                Image(systemName: "circle.dashed")
+                Image(.notStarted)
             }
             .font(.caption)
             .foregroundStyle(CubbyTokens.graphiteSecondary)

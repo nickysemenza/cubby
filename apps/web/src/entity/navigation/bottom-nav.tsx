@@ -1,12 +1,12 @@
-import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
-import { SignInIcon } from "@phosphor-icons/react/dist/csr/SignIn";
-import type { Icon } from "@phosphor-icons/react/lib";
 import { Link, useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 import * as React from "react";
 
 import { useVirtualKeyboard } from "~/lib/hooks/use-virtual-keyboard";
 import { useNavAuthed } from "~/lib/use-nav-authed";
+import type { Icon } from "~/ui/icon";
+import { MoreIcon } from "~/ui/icons/more.gen";
+import { SignInIcon } from "~/ui/icons/sign-in.gen";
 import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { Row } from "~/ui/surfaces/row";
 
@@ -138,7 +138,7 @@ export function BottomNav() {
             <BottomNavItem
               as="button"
               type="button"
-              icon={DotsThreeIcon}
+              icon={MoreIcon}
               label="More"
               active={isMoreActive}
               aria-label="More options"

@@ -2,8 +2,6 @@ import { dataQuality, scoredEntities } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityKeys } from "@cubby/schemas/entity-roster";
 import { mapRecord } from "@cubby/shared";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
 import type { QueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { z } from "zod";
@@ -16,6 +14,8 @@ import {
   type CubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { VerifiedIcon } from "~/ui/icons/verified.gen";
 
 import {
   implemented,
@@ -78,7 +78,7 @@ const createDataQualityColumn = <TRow extends object>(
         id: "dataQuality",
         header: () => (
           <span className="inline-flex items-center" title="Data quality">
-            <SealCheckIcon
+            <VerifiedIcon
               className="size-3.5 text-muted-foreground"
               aria-hidden="true"
             />
@@ -149,7 +149,7 @@ function QualityCell({
       <span className="sr-only">
         , {open ? "hide" : "show"} quality breakdown
       </span>
-      <CaretDownIcon
+      <ChevronDownIcon
         aria-hidden
         className={cn(
           "size-3 shrink-0 text-muted-foreground transition-transform duration-150",

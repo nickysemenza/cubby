@@ -1,33 +1,32 @@
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { ArrowsClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowsClockwise";
-import { ArrowsLeftRightIcon } from "@phosphor-icons/react/dist/csr/ArrowsLeftRight";
-import { ArrowsMergeIcon } from "@phosphor-icons/react/dist/csr/ArrowsMerge";
-import { ArrowsSplitIcon } from "@phosphor-icons/react/dist/csr/ArrowsSplit";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { ClipboardIcon } from "@phosphor-icons/react/dist/csr/Clipboard";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
-import { FolderSimplePlusIcon } from "@phosphor-icons/react/dist/csr/FolderSimplePlus";
-import { HandCoinsIcon } from "@phosphor-icons/react/dist/csr/HandCoins";
-import { ImagesIcon } from "@phosphor-icons/react/dist/csr/Images";
-import { KanbanIcon } from "@phosphor-icons/react/dist/csr/Kanban";
-import { LinkSimpleIcon } from "@phosphor-icons/react/dist/csr/LinkSimple";
-import { LinkSimpleBreakIcon } from "@phosphor-icons/react/dist/csr/LinkSimpleBreak";
-import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
-import { NotePencilIcon } from "@phosphor-icons/react/dist/csr/NotePencil";
-import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
-import { PauseIcon } from "@phosphor-icons/react/dist/csr/Pause";
-import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
-import { PlayIcon } from "@phosphor-icons/react/dist/csr/Play";
-import { PlusMinusIcon } from "@phosphor-icons/react/dist/csr/PlusMinus";
-import { PrinterIcon } from "@phosphor-icons/react/dist/csr/Printer";
-import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
-import { StackMinusIcon } from "@phosphor-icons/react/dist/csr/StackMinus";
-import { StackPlusIcon } from "@phosphor-icons/react/dist/csr/StackPlus";
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
-import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
-import type { Icon } from "@phosphor-icons/react/lib";
+import type { Icon } from "~/ui/icon";
+import { AddFolderIcon } from "~/ui/icons/add-folder.gen";
+import { AddToStackIcon } from "~/ui/icons/add-to-stack.gen";
+import { AdjustIcon } from "~/ui/icons/adjust.gen";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { EditIcon } from "~/ui/icons/edit.gen";
+import { ItemIcon } from "~/ui/icons/item.gen";
+import { LinkIcon } from "~/ui/icons/link.gen";
+import { MaintenanceIcon } from "~/ui/icons/maintenance.gen";
+import { MergeIcon } from "~/ui/icons/merge.gen";
+import { NoteIcon } from "~/ui/icons/note.gen";
+import { PauseIcon } from "~/ui/icons/pause.gen";
+import { PhotosIcon } from "~/ui/icons/photos.gen";
+import { PlanIcon } from "~/ui/icons/plan.gen";
+import { PlayIcon } from "~/ui/icons/play.gen";
+import { PrintIcon } from "~/ui/icons/print.gen";
+import { ReimbursementIcon } from "~/ui/icons/reimbursement.gen";
+import { RemoveFromStackIcon } from "~/ui/icons/remove-from-stack.gen";
+import { ResetIcon } from "~/ui/icons/reset.gen";
+import { SidebarIcon } from "~/ui/icons/sidebar.gen";
+import { SplitIcon } from "~/ui/icons/split.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
+import { SyncIcon } from "~/ui/icons/sync.gen";
+import { TaskIcon } from "~/ui/icons/task.gen";
+import { TransferIcon } from "~/ui/icons/transfer.gen";
+import { UnlinkIcon } from "~/ui/icons/unlink.gen";
 
 /**
  * The canonical presentation of a user-visible action verb: one label, one
@@ -75,37 +74,37 @@ export interface ActionVerb {
 
 export const actionVerbs = {
   // — navigation ————————————————————————————————————————————————————
-  fetchLogo: { label: "Fetch logo", icon: ImagesIcon },
-  refreshLogo: { label: "Refresh logo", icon: ArrowsClockwiseIcon },
-  printLabel: { label: "Print label", icon: PrinterIcon },
-  printLabels: { label: "Print labels", icon: PrinterIcon },
-  addToInventory: { label: "Add to inventory", icon: PackageIcon },
-  inspect: { label: "Inspect", icon: SidebarSimpleIcon },
+  fetchLogo: { label: "Fetch logo", icon: PhotosIcon },
+  refreshLogo: { label: "Refresh logo", icon: SyncIcon },
+  printLabel: { label: "Print label", icon: PrintIcon },
+  printLabels: { label: "Print labels", icon: PrintIcon },
+  addToInventory: { label: "Add to inventory", icon: ItemIcon },
+  inspect: { label: "Inspect", icon: SidebarIcon },
 
   // — opens a dialog or picker (trailing `...`) —————————————————————
-  editLocations: { label: "Edit locations", icon: PencilIcon },
-  discard: { label: "Discard...", icon: StackMinusIcon },
-  moveTo: { label: "Move to...", icon: ArrowsLeftRightIcon },
-  moveUnder: { label: "Move under...", icon: FolderSimplePlusIcon },
-  setStatus: { label: "Set status...", icon: ListChecksIcon },
-  adjustAmount: { label: "Adjust amount...", icon: PlusMinusIcon },
-  bulkEdit: { label: "Bulk edit...", icon: NotePencilIcon },
+  editLocations: { label: "Edit locations", icon: EditIcon },
+  discard: { label: "Discard...", icon: RemoveFromStackIcon },
+  moveTo: { label: "Move to...", icon: TransferIcon },
+  moveUnder: { label: "Move under...", icon: AddFolderIcon },
+  setStatus: { label: "Set status...", icon: TaskIcon },
+  adjustAmount: { label: "Adjust amount...", icon: AdjustIcon },
+  bulkEdit: { label: "Bulk edit...", icon: NoteIcon },
   createProjectFrom: {
     label: "Create project from selected...",
-    icon: KanbanIcon,
+    icon: PlanIcon,
   },
-  recordSale: { label: "Record sale...", icon: HandCoinsIcon },
-  split: { label: "Split...", icon: ArrowsSplitIcon },
-  receive: { label: "Receive into inventory...", icon: StackPlusIcon },
-  logEntry: { label: "Log entry...", icon: NotePencilIcon },
-  importPhotos: { label: "Import photos...", icon: ImagesIcon },
-  setProjectUses: { label: "Set project uses...", icon: WrenchIcon },
-  setTradeCost: { label: "Set trade cost...", icon: HandCoinsIcon },
-  reclassify: { label: "Reclassify selected...", icon: ArrowsClockwiseIcon },
-  linkToPurchase: { label: "Link to this Purchase", icon: LinkSimpleIcon },
+  recordSale: { label: "Record sale...", icon: ReimbursementIcon },
+  split: { label: "Split...", icon: SplitIcon },
+  receive: { label: "Receive into inventory...", icon: AddToStackIcon },
+  logEntry: { label: "Log entry...", icon: NoteIcon },
+  importPhotos: { label: "Import photos...", icon: PhotosIcon },
+  setProjectUses: { label: "Set project uses...", icon: MaintenanceIcon },
+  setTradeCost: { label: "Set trade cost...", icon: ReimbursementIcon },
+  reclassify: { label: "Reclassify selected...", icon: SyncIcon },
+  linkToPurchase: { label: "Link to this Purchase", icon: LinkIcon },
   dismissForPurchase: {
     label: "Dismiss for this Purchase",
-    icon: LinkSimpleBreakIcon,
+    icon: UnlinkIcon,
   },
 
   // — AI ——————————————————————————————————————————————————————————————
@@ -120,32 +119,32 @@ export const actionVerbs = {
   // and each surface names its own object through `VerbButton`'s `object` prop
   // — which is also what keeps its accessible name specific on a phone, where
   // the text is hidden. The single-object verbs bake the object into the label.
-  suggest: { label: "Suggest", icon: SparkleIcon },
-  analyze: { label: "Analyze photos", icon: SparkleIcon },
-  identify: { label: "Identify product", icon: SparkleIcon },
-  detect: { label: "Detect items", icon: SparkleIcon },
-  regenerate: { label: "Regenerate flow", icon: SparkleIcon },
+  suggest: { label: "Suggest", icon: AiIcon },
+  analyze: { label: "Analyze photos", icon: AiIcon },
+  identify: { label: "Identify product", icon: AiIcon },
+  detect: { label: "Detect items", icon: AiIcon },
+  regenerate: { label: "Regenerate flow", icon: AiIcon },
 
   // — immediate ——————————————————————————————————————————————————————
-  complete: { label: "Complete", icon: CheckCircleIcon },
-  markPurchased: { label: "Mark purchased", icon: CheckCircleIcon },
-  markInstalled: { label: "Mark installed", icon: WrenchIcon },
-  markAsStock: { label: "Mark as stock", icon: WrenchIcon },
-  merge: { label: "Merge", icon: ArrowsMergeIcon },
-  copyCodes: { label: "Copy codes", icon: ClipboardIcon },
-  copyIdentifiers: { label: "Copy identifiers", icon: ClipboardIcon },
+  complete: { label: "Complete", icon: SuccessIcon },
+  markPurchased: { label: "Mark purchased", icon: SuccessIcon },
+  markInstalled: { label: "Mark installed", icon: MaintenanceIcon },
+  markAsStock: { label: "Mark as stock", icon: MaintenanceIcon },
+  merge: { label: "Merge", icon: MergeIcon },
+  copyCodes: { label: "Copy codes", icon: CopyIcon },
+  copyIdentifiers: { label: "Copy identifiers", icon: CopyIcon },
   duplicate: { label: "Duplicate", icon: CopyIcon },
   pause: { label: "Pause", icon: PauseIcon },
   resume: { label: "Resume", icon: PlayIcon },
-  retry: { label: "Retry", icon: ArrowCounterClockwiseIcon },
-  restart: { label: "Restart", icon: ArrowsClockwiseIcon },
+  retry: { label: "Retry", icon: ResetIcon },
+  restart: { label: "Restart", icon: SyncIcon },
 
   // — removal ————————————————————————————————————————————————————————
-  delete: { label: "Delete", icon: TrashIcon, tone: "destructive" },
-  removeComponent: { label: "Remove component", icon: XIcon },
-  removeFromKit: { label: "Remove from kit", icon: XIcon },
-  removeFromPurchase: { label: "Remove from purchase", icon: XIcon },
-  removeFromProject: { label: "Remove from project", icon: XIcon },
+  delete: { label: "Delete", icon: DeleteIcon, tone: "destructive" },
+  removeComponent: { label: "Remove component", icon: CloseIcon },
+  removeFromKit: { label: "Remove from kit", icon: CloseIcon },
+  removeFromPurchase: { label: "Remove from purchase", icon: CloseIcon },
+  removeFromProject: { label: "Remove from project", icon: CloseIcon },
 } as const satisfies Record<string, ActionVerb>;
 
 export type ActionVerbId = keyof typeof actionVerbs;

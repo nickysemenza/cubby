@@ -209,7 +209,7 @@ package struct PhotoDestinationSheet: View {
             .disabled(manifest.isCommitting)
         }
         ToolbarItem(placement: .primaryAction) {
-            Button("Import selected belongings…", systemImage: "shippingbox") {
+            Button("Import selected belongings…", systemImage: CubbyIcon.item.systemName) {
                 manifest.cancelAnalysis()
                 importBatch = PhotoImportRunBatch(
                     items: manifest.selectedItems, flow: appModel.makePhotoImportFlow())
@@ -224,7 +224,7 @@ package struct PhotoDestinationSheet: View {
         }
         if manifest.canUndo {
             ToolbarItem(placement: .secondaryAction) {
-                Button("Undo", systemImage: "arrow.uturn.backward") {
+                Button("Undo", systemImage: CubbyIcon.undo.systemName) {
                     manifest.undoLastMove()
                 }
                 .accessibilityIdentifier("photos.manifest.undo")
@@ -278,7 +278,7 @@ package struct PhotoDestinationSheet: View {
                                 path.append(.sourceType(type.source))
                             } label: {
                                 HStack(spacing: CubbyTokens.Space.md) {
-                                    Image(systemName: entitySymbol(for: type.source))
+                                    Image(entitySymbol(for: type.source))
                                         .cubbyIconSlot(width: 24)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(type.title)
@@ -297,7 +297,7 @@ package struct PhotoDestinationSheet: View {
                             path.removeAll()
                         } label: {
                             HStack(spacing: CubbyTokens.Space.md) {
-                                Image(systemName: "photo.badge.arrow.down")
+                                Image(.importPhotos)
                                     .cubbyIconSlot(width: 24)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Upload without attaching")
@@ -328,7 +328,7 @@ package struct PhotoDestinationSheet: View {
                 }
                 .toolbar {
                     ToolbarItem(placement: .secondaryAction) {
-                        Menu("Change type", systemImage: "arrow.triangle.2.circlepath") {
+                        Menu("Change type", systemImage: CubbyIcon.sync.systemName) {
                             ForEach(manifest.sourceTypeOptions) { option in
                                 Button(option.title) {
                                     path = [.sourceType(option.source)]
@@ -341,7 +341,7 @@ package struct PhotoDestinationSheet: View {
             } else {
                 ContentUnavailableView(
                     "Destination unavailable",
-                    systemImage: "exclamationmark.triangle",
+                    systemImage: CubbyIcon.warning.systemName,
                     description: Text(
                         "Cubby couldn't resolve the photo routes for this type."
                     ))
@@ -369,7 +369,7 @@ package struct PhotoDestinationSheet: View {
                     } else {
                         ContentUnavailableView(
                             "Destination unavailable",
-                            systemImage: "exclamationmark.triangle",
+                            systemImage: CubbyIcon.warning.systemName,
                             description: Text(
                                 "Cubby couldn't resolve the photo routes for \(row.id)."
                             ))
@@ -405,7 +405,7 @@ package struct PhotoDestinationSheet: View {
                     Button {
                         manifest.markSelectedUnattached()
                     } label: {
-                        Label("Upload without attaching", systemImage: "photo.badge.arrow.down")
+                        Label("Upload without attaching", icon: .importPhotos)
                     }
                     .accessibilityIdentifier("photos.manifest.uploadUnattached")
                 }
@@ -550,14 +550,14 @@ package struct PhotoDestinationSheet: View {
         {
             VStack(alignment: .leading, spacing: 4) {
                 if let error = manifest.errorMessage {
-                    Label(error, systemImage: "exclamationmark.triangle")
+                    Label(error, icon: .warning)
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.destructive)
                 }
                 if !manifest.canCommit, !manifest.isCommitting,
                     let reason = manifest.commitDisabledReason
                 {
-                    Label(reason, systemImage: "info.circle")
+                    Label(reason, icon: .info)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -584,7 +584,7 @@ package struct PhotoDestinationSheet: View {
             Section {
                 Label(
                     "Added \(committedIDs?.count ?? 0) photo\(committedIDs?.count == 1 ? "" : "s")",
-                    systemImage: "checkmark.circle"
+                    icon: .approve
                 )
                 .font(.headline)
                 ForEach(Array(manifest.committedDestinations.enumerated()), id: \.offset) { _, destination in
@@ -672,11 +672,8 @@ private struct PhotoDestinationRow: View {
                 Button {
                     manifest.toggle(item.id)
                 } label: {
-                    Image(
-                        systemName: manifest.selectedIDs.contains(item.id)
-                            ? "checkmark.circle.fill" : "circle"
-                    )
-                    .frame(minWidth: 44, minHeight: 44)
+                    Image(manifest.selectedIDs.contains(item.id) ? .success : .incomplete)
+                        .frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Select photo")
@@ -698,7 +695,7 @@ private struct PhotoDestinationRow: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    Image(.chevronRight).font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
@@ -718,7 +715,7 @@ private struct PhotoDestinationRow: View {
                     Label(
                         manifest.duplicateSelection(item.id) == nil
                             ? "\(manifest.matchStatus(item.id)) · Review" : manifest.matchStatus(item.id),
-                        systemImage: "photo.on.rectangle")
+                        icon: .photos)
                 }
                 .font(.caption)
                 .accessibilityIdentifier("photos.duplicate.\(item.id)")

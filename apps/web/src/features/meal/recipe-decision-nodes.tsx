@@ -1,7 +1,6 @@
 import type { MealRecipeId } from "@cubby/schemas/identifiers";
 import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { cn } from "cn";
 import { Fragment, useState } from "react";
 
@@ -10,6 +9,7 @@ import {
   SelectableEntityChip,
 } from "~/entity/components/entity-ref-link";
 import { toggleInSet } from "~/lib/toggle-in-set";
+import { CheckIcon } from "~/ui/icons/check.gen";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";

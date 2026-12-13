@@ -64,9 +64,9 @@ package struct DailyNutritionView: View {
     /// Previous and next day (⌘← and ⌘→), Today, and a calendar for any other day.
     @ToolbarContentBuilder private var dayControls: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            Button("Previous day", systemImage: "chevron.backward") { moveDay(by: -1) }
+            Button("Previous day", systemImage: CubbyIcon.chevronLeft.systemName) { moveDay(by: -1) }
                 .keyboardShortcut(.leftArrow, modifiers: .command)
-            Button("Choose date", systemImage: "calendar") { choosingDate = true }
+            Button("Choose date", systemImage: CubbyIcon.calendar.systemName) { choosingDate = true }
                 .popover(isPresented: $choosingDate) {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         DatePicker("Date", selection: selectedDate, displayedComponents: .date)
@@ -84,7 +84,7 @@ package struct DailyNutritionView: View {
                     .presentationCompactAdaptation(.popover)
                     .restorePresentationColorScheme()
                 }
-            Button("Next day", systemImage: "chevron.forward") { moveDay(by: 1) }
+            Button("Next day", systemImage: CubbyIcon.chevronRight.systemName) { moveDay(by: 1) }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
         }
     }

@@ -1,4 +1,3 @@
-import { ImageBrokenIcon } from "@phosphor-icons/react/dist/csr/ImageBroken";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
@@ -9,6 +8,7 @@ import {
 } from "react";
 
 import { transformedImageUrl } from "~/lib/image-url";
+import { BrokenImageIcon } from "~/ui/icons/broken-image.gen";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
   Tooltip,
@@ -168,7 +168,7 @@ export function Image({
         aria-hidden={accessibleAlt ? undefined : true}
       >
         {fallback ?? (
-          <ImageBrokenIcon
+          <BrokenImageIcon
             className="h-1/3 max-h-5 w-1/3 max-w-5 text-muted-foreground/40"
             aria-hidden
           />

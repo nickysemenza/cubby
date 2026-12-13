@@ -1,13 +1,4 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { ArrowsDownUpIcon } from "@phosphor-icons/react/dist/csr/ArrowsDownUp";
-import { BookmarkIcon } from "@phosphor-icons/react/dist/csr/Bookmark";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
-import { RowsIcon } from "@phosphor-icons/react/dist/csr/Rows";
-import { SortAscendingIcon } from "@phosphor-icons/react/dist/csr/SortAscending";
-import { SortDescendingIcon } from "@phosphor-icons/react/dist/csr/SortDescending";
 import { useQueryClient } from "@tanstack/react-query";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -30,6 +21,15 @@ import {
 } from "~/ui/data-ink/table/data-table-view-options";
 import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
 import { sortableFields } from "~/ui/data-ink/table/table-meta";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { LinkIcon } from "~/ui/icons/link.gen";
+import { RowsIcon } from "~/ui/icons/rows.gen";
+import { SavedViewIcon } from "~/ui/icons/saved-view.gen";
+import { SortAscendingIcon } from "~/ui/icons/sort-ascending.gen";
+import { SortDescendingIcon } from "~/ui/icons/sort-descending.gen";
+import { SortIcon } from "~/ui/icons/sort.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -99,9 +99,9 @@ function SavedViewsSubmenu<TData extends RowData>({
   return (
     <DropdownMenuSubmenu>
       <DropdownMenuSubmenuTrigger>
-        <BookmarkIcon />
+        <SavedViewIcon />
         Saved views
-        <CaretRightIcon className="ml-auto" />
+        <ChevronRightIcon className="ml-auto" />
       </DropdownMenuSubmenuTrigger>
       <DropdownMenuSubmenuContent>
         <TableSavedViewsMenuItems table={table} entity={entity} />
@@ -141,7 +141,7 @@ function ActionsMenu<TData extends RowData>({
         }
       >
         Actions
-        <CaretDownIcon />
+        <ChevronDownIcon />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
         {hasViews && <SavedViewsSubmenu table={table} entity={entity} />}
@@ -206,7 +206,7 @@ function SortMenu<TData extends RowData>({ table }: { table: Table<TData> }) {
         {active ? (
           <OrderIcon className="size-3.5" />
         ) : (
-          <ArrowsDownUpIcon className="size-3.5" />
+          <SortIcon className="size-3.5" />
         )}
         {label}
         {active

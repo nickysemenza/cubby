@@ -1,23 +1,12 @@
+import {
+  WAYFINDING_DOMAINS,
+  WAYFINDING_DOMAIN_PRESENTATION,
+} from "@cubby/schemas/entity-definitions/definition-constants";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { WayfindingDomain } from "@cubby/schemas/entity-summary";
 import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
-import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank";
-import { ChefHatIcon } from "@phosphor-icons/react/dist/csr/ChefHat";
-import { CreditCardIcon } from "@phosphor-icons/react/dist/csr/CreditCard";
-import { DatabaseIcon } from "@phosphor-icons/react/dist/csr/Database";
-import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
-import { GaugeIcon } from "@phosphor-icons/react/dist/csr/Gauge";
-import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
-import { LayoutIcon } from "@phosphor-icons/react/dist/csr/Layout";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
-import { NetworkIcon } from "@phosphor-icons/react/dist/csr/Network";
-import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
-import { QrCodeIcon } from "@phosphor-icons/react/dist/csr/QrCode";
-import { ShoppingBagIcon } from "@phosphor-icons/react/dist/csr/ShoppingBag";
-import { SunHorizonIcon } from "@phosphor-icons/react/dist/csr/SunHorizon";
-import { WarehouseIcon } from "@phosphor-icons/react/dist/csr/Warehouse";
-import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
-import type { Icon } from "@phosphor-icons/react/lib";
+import { mapRecord } from "@cubby/shared";
+import type { CrossPlatformIconName } from "@cubby/shared/icons";
 import { type LinkProps, useLocation } from "@tanstack/react-router";
 import { uniq } from "es-toolkit";
 
@@ -28,6 +17,24 @@ import {
   hubForPath,
   hubForRoute,
 } from "~/entity/navigation/hubs";
+import type { Icon } from "~/ui/icon";
+import { CalendarIcon } from "~/ui/icons/calendar.gen";
+import { CookIcon } from "~/ui/icons/cook.gen";
+import { DocsIcon } from "~/ui/icons/docs.gen";
+import { FinanceIcon } from "~/ui/icons/finance.gen";
+import { GardenIcon } from "~/ui/icons/garden.gen";
+import { GraphIcon } from "~/ui/icons/graph.gen";
+import { HouseIcon } from "~/ui/icons/house.gen";
+import { LabelsIcon } from "~/ui/icons/labels.gen";
+import { LayoutIcon } from "~/ui/icons/layout.gen";
+import { PantryIcon } from "~/ui/icons/pantry.gen";
+import { PlanIcon } from "~/ui/icons/plan.gen";
+import { PurchasesIcon } from "~/ui/icons/purchases.gen";
+import { RecordsIcon } from "~/ui/icons/records.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
+import { SettingsIcon } from "~/ui/icons/settings.gen";
+import { SystemIcon } from "~/ui/icons/system.gen";
+import { TodayIcon } from "~/ui/icons/today.gen";
 import {
   domainForEntity,
   domainForRoute,
@@ -56,24 +63,39 @@ export type NavGroup = {
   to?: LinkProps["to"];
 };
 
-/** Glyphs for specialist routes outside any hub; entities bring their own. */
-const routeIcons = new Map<string, Icon>([
-  ["/", SunHorizonIcon],
-  ["/calendar", CalendarBlankIcon],
-  ["/labels", QrCodeIcon],
-  ["/graph", NetworkIcon],
-]);
-const sectionIcons = {
-  top: SunHorizonIcon,
-  plan: CalendarBlankIcon,
-  cook: ChefHatIcon,
-  pantry: WarehouseIcon,
-  garden: PlantIcon,
-  house: WrenchIcon,
-  purchases: ShoppingBagIcon,
-  finance: CreditCardIcon,
-  records: DatabaseIcon,
-  system: GaugeIcon,
+/**
+ * Components for the icon names the sidebar manifest and wayfinding domains
+ * declare. Hub rows draw their tabs' icons and entities bring their own, so
+ * only names a sidebar row can reach directly are listed.
+ */
+const navIcons: Partial<Record<CrossPlatformIconName, Icon>> = {
+  today: TodayIcon,
+  calendar: CalendarIcon,
+  labels: LabelsIcon,
+  graph: GraphIcon,
+  plan: PlanIcon,
+  cook: CookIcon,
+  pantry: PantryIcon,
+  garden: GardenIcon,
+  house: HouseIcon,
+  purchases: PurchasesIcon,
+  finance: FinanceIcon,
+  records: RecordsIcon,
+  system: SystemIcon,
+};
+const navIcon = (name: CrossPlatformIconName): Icon =>
+  navIcons[name] ?? LayoutIcon;
+const sectionIconNames: Record<
+  (typeof SIDEBAR_SECTIONS)[number]["id"],
+  CrossPlatformIconName
+> = {
+  top: "today",
+  ...mapRecord(
+    WAYFINDING_DOMAINS,
+    (domain) => WAYFINDING_DOMAIN_PRESENTATION[domain].icon,
+  ),
+  records: "records",
+  system: "system",
 };
 
 function hubRow(hub: Hub, domain: WayfindingDomain | null): NavItem {
@@ -100,11 +122,9 @@ function destinationItem(
     ...("entity" in destination
       ? {
           entity: destination.entity,
-          icon: entityIdentity[destination.entity].phosphorIcon,
+          icon: entityIdentity[destination.entity].icon,
         }
-      : {
-          icon: routeIcons.get(destination.route) ?? LayoutIcon,
-        }),
+      : { icon: navIcon(destination.icon) }),
   };
 }
 
@@ -132,7 +152,7 @@ export const sidebarSections: NavGroup[] = SIDEBAR_SECTIONS.map((section) => {
     label: section.label,
     domain: section.domain,
     defaultFolded: section.defaultFolded,
-    icon: sectionIcons[section.id],
+    icon: navIcon(sectionIconNames[section.id]),
     children,
   };
 });
@@ -142,11 +162,11 @@ export const navGroups = sidebarSections.filter(
 export const topNavItems = sidebarSections
   .filter((section) => section.id === "top")
   .flatMap((section) => section.children);
-const todayNavItem: NavItem = { to: "/", label: "Today", icon: SunHorizonIcon };
+const todayNavItem: NavItem = { to: "/", label: "Today", icon: TodayIcon };
 export const settingsNavItem: NavItem = {
   to: "/settings",
   label: "Settings",
-  icon: GearIcon,
+  icon: SettingsIcon,
 };
 /** Hub pages beyond each hub's first tab, so search still finds every page. */
 export const hubPageLeaves: NavItem[] = HUBS.flatMap((hub) => {
@@ -200,18 +220,18 @@ export function navItemLinkProps(item: NavItem, active: boolean) {
   };
 }
 export const bottomNavItems: NavItem[] = [
-  { to: "/", label: "Today", icon: SunHorizonIcon },
+  { to: "/", label: "Today", icon: TodayIcon },
   {
     to: "/inventory",
     entity: "inventory",
     label: "Inventory",
-    icon: entityIdentity.inventory.phosphorIcon,
+    icon: entityIdentity.inventory.icon,
   },
-  { to: "/search", label: "Search", icon: MagnifyingGlassIcon },
+  { to: "/search", label: "Search", icon: SearchIcon },
 ];
 export const publicNavItems: NavItem[] = [
   todayNavItem,
-  { to: "/docs", label: "Docs", icon: FileTextIcon },
+  { to: "/docs", label: "Docs", icon: DocsIcon },
 ];
 export function getEntityNavGroup(
   entity: BrowserRoutedEntity,

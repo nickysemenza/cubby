@@ -9,14 +9,14 @@ import {
   shouldContainImageFit,
   type ImageDisplaySourceClass,
 } from "@cubby/schemas/image-summary";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { StarIcon } from "@phosphor-icons/react/dist/csr/Star";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { ImageChainQueryOptions } from "~/entity/fields/explanation/image-chain";
 import { Image } from "~/ui/domain/image";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { PrimaryIcon } from "~/ui/icons/primary.gen";
 
 import { PhotoViewer, type PhotoViewerMetadata } from "./photo-viewer";
 
@@ -49,7 +49,7 @@ export function PhotoCornerPill({
   return (
     <span className="pointer-events-none absolute top-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded-full bg-background/80 px-2 py-0.5 text-2xs font-medium text-foreground shadow-xs backdrop-blur-sm">
       {isCover || pinned ? (
-        <StarIcon weight="fill" className="size-2.5 text-amber-500" />
+        <PrimaryIcon weight="fill" className="size-2.5 text-amber-500" />
       ) : null}
       {label}
     </span>
@@ -295,9 +295,9 @@ export function BorrowedMediaGallery({
           >
             <span className="inline-flex items-center gap-1.5">
               {showFallbacks ? (
-                <CaretDownIcon className="size-3.5" />
+                <ChevronDownIcon className="size-3.5" />
               ) : (
-                <CaretRightIcon className="size-3.5" />
+                <ChevronRightIcon className="size-3.5" />
               )}
               <span>
                 Fallback cover context ({extraFallbacks.length}{" "}

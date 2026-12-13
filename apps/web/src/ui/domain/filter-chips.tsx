@@ -1,7 +1,7 @@
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
+import { CheckIcon } from "~/ui/icons/check.gen";
 import { Button } from "~/ui/primitives/button";
 import { Row } from "~/ui/surfaces/row";
 

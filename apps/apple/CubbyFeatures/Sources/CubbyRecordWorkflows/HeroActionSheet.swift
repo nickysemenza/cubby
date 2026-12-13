@@ -206,8 +206,7 @@ struct HeroActionSheet: View {
             Section {
                 Label(
                     advisory.message,
-                    systemImage: advisory.isDestructive
-                        ? "exclamationmark.octagon" : "exclamationmark.triangle"
+                    icon: advisory.isDestructive ? .error : .warning
                 )
                 .foregroundStyle(advisory.isDestructive ? .red : .orange)
             }

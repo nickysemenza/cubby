@@ -1,6 +1,7 @@
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useId } from "react";
+
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 
 import { PRECEDENCE_LAYERS, type PrecedenceLayer } from "./precedence-layers";
 
@@ -324,7 +325,7 @@ export function ContributionRow({
               onClick={onToggle}
               className="group inline-flex max-w-full items-baseline gap-1 text-left font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
             >
-              <CaretRightIcon
+              <ChevronRightIcon
                 aria-hidden
                 weight="bold"
                 className={cn(

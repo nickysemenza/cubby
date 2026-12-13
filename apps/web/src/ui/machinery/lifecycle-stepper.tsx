@@ -1,7 +1,8 @@
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import { useEffect, useRef } from "react";
+
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
 
 /**
  * A stateful record's lifecycle as one horizontal stepper: steps before the
@@ -97,7 +98,7 @@ export function LifecycleStepper({
                 {done ? (
                   <CheckIcon weight="bold" className="size-3" />
                 ) : stuck ? (
-                  <XIcon weight="bold" className="size-3" />
+                  <CloseIcon weight="bold" className="size-3" />
                 ) : (
                   index + 1
                 )}

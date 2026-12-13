@@ -26,14 +26,14 @@ struct LocationPickerSheet: View {
                 } label: {
                     CompactEntityRow(
                         title: option.name, imageURL: option.imageURL,
-                        symbol: EntityCatalog[.location].sfSymbol
+                        symbol: EntityCatalog[.location].icon
                     ) {
                         if let path = option.path, !path.isEmpty {
                             Text(path)
                         }
                     } rail: {
                         if option.id == capture.session.location {
-                            Image(systemName: "checkmark")
+                            Image(.check)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(CubbyTokens.interaction)
                         }
@@ -57,7 +57,7 @@ struct LocationPickerSheet: View {
                     ContentUnavailableView.search(text: query)
                 } else if filtered.isEmpty {
                     ContentUnavailableView(
-                        "No locations", systemImage: "mappin.slash",
+                        "No locations", systemImage: CubbyIcon.noLocation.systemName,
                         description: Text("Locations added in Cubby appear here."))
                 }
             }

@@ -143,9 +143,9 @@ public struct HeroActionPlan: Decodable, Sendable, Hashable {
     }
 
     public let kind: Kind
-    /// The menu title and its SF Symbol, single-sourced with the plan.
+    /// The menu title and its icon, single-sourced with the plan.
     public let label: String
-    public let symbol: String
+    public let symbol: CubbyIcon
     /// Entities that may offer the verb; nil means any entity whose declaration names it.
     public let entities: [EntityKey]?
     /// Record actions only: the record conditions under which the action exists at all.
@@ -193,7 +193,7 @@ public struct HeroActionPlan: Decodable, Sendable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, label, symbol, entities, entity, seed, editor, field, value, stateField
+        case kind, label, icon, entities, entity, seed, editor, field, value, stateField
         case flow, requires, web, when, bulk
     }
     private enum WebKeys: String, CodingKey { case section, label }
@@ -201,7 +201,7 @@ public struct HeroActionPlan: Decodable, Sendable, Hashable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         label = try container.decode(String.self, forKey: .label)
-        symbol = try container.decode(String.self, forKey: .symbol)
+        symbol = try container.decode(CubbyIcon.self, forKey: .icon)
         entities = try container.decodeIfPresent([EntityKey].self, forKey: .entities)
         when = try container.decodeIfPresent([HeroActionCondition].self, forKey: .when) ?? []
         bulk = try container.decodeIfPresent(Bool.self, forKey: .bulk) ?? false

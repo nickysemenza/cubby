@@ -1,11 +1,3 @@
-import { ClipboardTextIcon } from "@phosphor-icons/react/dist/csr/ClipboardText";
-import { CodeIcon } from "@phosphor-icons/react/dist/csr/Code";
-import { DownloadSimpleIcon } from "@phosphor-icons/react/dist/csr/DownloadSimple";
-import { FilePdfIcon } from "@phosphor-icons/react/dist/csr/FilePdf";
-import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
-import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import { type FieldValues, useFormContext } from "react-hook-form";
 
@@ -16,6 +8,14 @@ import { roundTo } from "~/lib/round-to";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { Picker } from "~/ui/forms/picker";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { CodeIcon } from "~/ui/icons/code.gen";
+import { DownloadIcon } from "~/ui/icons/download.gen";
+import { ImageIcon } from "~/ui/icons/image.gen";
+import { LinkIcon } from "~/ui/icons/link.gen";
+import { PasteIcon } from "~/ui/icons/paste.gen";
+import { PdfIcon } from "~/ui/icons/pdf.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { FieldLabel } from "~/ui/primitives/field";
@@ -35,9 +35,9 @@ const TEXT_IMPORT_MODES = [
   {
     value: "prose",
     label: "Extract prose / Markdown",
-    icon: <SparkleIcon />,
+    icon: <AiIcon />,
   },
-  { value: "lines", label: "Line-by-line", icon: <ClipboardTextIcon /> },
+  { value: "lines", label: "Line-by-line", icon: <PasteIcon /> },
 ] as const;
 
 type RichInstruction = Parameters<typeof formatRichText>[0];
@@ -82,9 +82,9 @@ function ImportToolToolbar({
 }) {
   const tools = [
     { id: "scrape" as const, label: "Scrape URL", icon: LinkIcon },
-    { id: "text" as const, label: "Paste text", icon: ClipboardTextIcon },
+    { id: "text" as const, label: "Paste text", icon: PasteIcon },
     { id: "photo" as const, label: "Photo", icon: ImageIcon },
-    { id: "pdf" as const, label: "PDF", icon: FilePdfIcon },
+    { id: "pdf" as const, label: "PDF", icon: PdfIcon },
     { id: "html" as const, label: "Paste HTML", icon: CodeIcon },
   ];
   return (
@@ -177,7 +177,7 @@ function ScrapeImportPanel({
             {scrapePending || isResolving ? (
               <Spinner className="mr-1" aria-hidden="true" />
             ) : (
-              <DownloadSimpleIcon className="mr-1 size-4" />
+              <DownloadIcon className="mr-1 size-4" />
             )}
             Scrape
           </Button>
@@ -252,7 +252,7 @@ function PhotoImportPanel({
                 className="absolute top-1 right-1 size-6 p-0"
                 onClick={() => onRemoveImage(image.id)}
               >
-                <XIcon className="size-3.5" />
+                <CloseIcon className="size-3.5" />
               </Button>
               <div className="truncate px-1.5 py-1 text-2xs text-muted-foreground">
                 {image.name}
@@ -284,7 +284,7 @@ function PhotoImportPanel({
           {pending || isResolving ? (
             <Spinner className="mr-1" aria-hidden="true" />
           ) : (
-            <SparkleIcon className="mr-1 size-4" />
+            <AiIcon className="mr-1 size-4" />
           )}
           Extract from photos
         </Button>
@@ -336,7 +336,7 @@ function PdfImportPanel({
           className="rounded border border-[var(--border)] bg-well/30 px-3 py-2 text-sm"
         >
           <Row align="center" gap="sm" className="min-w-0">
-            <FilePdfIcon className="size-4 shrink-0 text-muted-foreground" />
+            <PdfIcon className="size-4 shrink-0 text-muted-foreground" />
             <span className="truncate font-medium">{pdf.name}</span>
             <Description as="span" size="xs" className="shrink-0">
               {formatBytes(pdf.sizeBytes)}
@@ -350,7 +350,7 @@ function PdfImportPanel({
             className="size-6 p-0"
             onClick={onClearPdf}
           >
-            <XIcon className="size-3.5" />
+            <CloseIcon className="size-3.5" />
           </Button>
         </Row>
       )}
@@ -366,7 +366,7 @@ function PdfImportPanel({
           {pending || isResolving ? (
             <Spinner className="mr-1" aria-hidden="true" />
           ) : (
-            <SparkleIcon className="mr-1 size-4" />
+            <AiIcon className="mr-1 size-4" />
           )}
           Extract from PDF
         </Button>
@@ -534,7 +534,7 @@ export function ImportToolsPanel({
                 {extractTextPending || isResolving ? (
                   <Spinner className="mr-1" aria-hidden="true" />
                 ) : (
-                  <SparkleIcon className="mr-1 size-4" />
+                  <AiIcon className="mr-1 size-4" />
                 )}
                 Extract recipe
               </Button>
@@ -632,7 +632,7 @@ export function ImportToolsPanel({
                 {ingredientImport.isImporting ? (
                   <Spinner className="mr-1" aria-hidden="true" />
                 ) : (
-                  <DownloadSimpleIcon className="mr-1 size-4" />
+                  <DownloadIcon className="mr-1 size-4" />
                 )}
                 {ingredientImport.missingCount > 0
                   ? `Import All (create ${ingredientImport.missingCount})`
@@ -719,7 +719,7 @@ export function ImportToolsPanel({
                   className="size-6 shrink-0 p-0"
                   onClick={() => onHtmlInputChange("")}
                 >
-                  <XIcon className="size-3.5" />
+                  <CloseIcon className="size-3.5" />
                 </Button>
               ) : null}
             </Row>
@@ -764,7 +764,7 @@ export function ImportToolsPanel({
             {parseHtmlPending || isResolving ? (
               <Spinner className="mr-1" aria-hidden="true" />
             ) : (
-              <DownloadSimpleIcon className="mr-1 size-4" />
+              <DownloadIcon className="mr-1 size-4" />
             )}
             Parse HTML
           </Button>

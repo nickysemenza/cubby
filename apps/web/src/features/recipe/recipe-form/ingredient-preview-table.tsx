@@ -1,10 +1,5 @@
 import type { WIngredient } from "@cubby/recipebridge";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
-import { EyeIcon } from "@phosphor-icons/react/dist/csr/Eye";
-import { EyeSlashIcon } from "@phosphor-icons/react/dist/csr/EyeSlash";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { cn } from "cn";
 import { uniq } from "es-toolkit";
 import { useMemo, useState } from "react";
@@ -18,6 +13,11 @@ import {
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { HideIcon } from "~/ui/icons/hide.gen";
+import { ShowIcon } from "~/ui/icons/show.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { formatAmounts } from "~/ui/primitives/format-amount";
@@ -173,9 +173,9 @@ export function IngredientPreviewTable({
           onClick={() => setShowRaw((v) => !v)}
         >
           {showRaw ? (
-            <EyeSlashIcon className="size-3" />
+            <HideIcon className="size-3" />
           ) : (
-            <EyeIcon className="size-3" />
+            <ShowIcon className="size-3" />
           )}
           {showRaw ? "Hide raw" : "Show raw"}
         </Button>
@@ -313,7 +313,7 @@ function IngredientNameCell({
           />
         ) : (
           <>
-            <WarningCircleIcon className="size-4 text-warning" />
+            <ErrorIcon className="size-4 text-warning" />
             <span className="min-w-0 truncate text-warning-ink">{name}</span>
             <Button
               type="button"
@@ -322,7 +322,7 @@ function IngredientNameCell({
               className="size-6 p-0 text-warning hover:bg-warning/15 hover:text-warning"
               onClick={onCreateClick}
             >
-              <PlusIcon className="size-4" />
+              <AddIcon className="size-4" />
             </Button>
           </>
         )}

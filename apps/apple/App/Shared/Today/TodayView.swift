@@ -77,7 +77,7 @@ struct AuditHistoryView: View {
             }
             ForEach(AuditEntryFolding.fold(history.entries)) { AuditEntryRow(group: $0) }
             if history.entries.isEmpty && !history.loading && history.error == nil {
-                ContentUnavailableView("No changes yet", systemImage: "clock")
+                ContentUnavailableView("No changes yet", systemImage: CubbyIcon.pending.systemName)
             }
             if history.cursor != nil {
                 Button("Load more") { Task { await history.load(client: appModel.client) } }
@@ -143,8 +143,8 @@ struct AuditEntryRow: View {
         CompactEntityRow(
             title: entry.entityName ?? entry.entityKind.rawValue.capitalized,
             imageURL: entry.displayImage.flatMap { URL(string: $0.representations?.preferred ?? $0.url) },
-            symbol: EntityKey(rawValue: entry.entityKind.rawValue).map { EntityCatalog[$0].sfSymbol }
-                ?? "clock.arrow.circlepath"
+            symbol: EntityKey(rawValue: entry.entityKind.rawValue).map { EntityCatalog[$0].icon }
+                ?? .history
         ) {
             Text(
                 EntityKey(rawValue: entry.entityKind.rawValue).map { EntityCatalog[$0].singular }
@@ -253,26 +253,26 @@ struct TodayView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Button("New task", systemImage: "checklist") { creation = .task }
-                    Button("Log meal", systemImage: "fork.knife") { creation = .meal }
+                    Button("New task", systemImage: CubbyIcon.task.systemName) { creation = .task }
+                    Button("Log meal", systemImage: CubbyIcon.food.systemName) { creation = .meal }
                     #if os(macOS)
-                        Button("Camera", systemImage: "camera") {
+                        Button("Camera", systemImage: CubbyIcon.camera.systemName) {
                             model.navigator.section = .capture
                         }
                     #endif
                     let more = TodayCreation.additionalCreatable
                     if !more.isEmpty {
                         Divider()
-                        Menu("New record", systemImage: "plus.square.on.square") {
+                        Menu("New record", systemImage: CubbyIcon.add.systemName) {
                             ForEach(more, id: \.key) { descriptor in
-                                Button(descriptor.singular, systemImage: descriptor.sfSymbol) {
+                                Button(descriptor.singular, systemImage: descriptor.icon.systemName) {
                                     creation = TodayCreation(key: descriptor.key)
                                 }
                             }
                         }
                     }
                 } label: {
-                    Image(systemName: "plus")
+                    Image(.add)
                 }
                 .accessibilityLabel("Add")
                 .accessibilityIdentifier("today.add")
@@ -297,7 +297,7 @@ struct TodayView: View {
                     NavigationLink {
                         SettingsView()
                     } label: {
-                        Image(systemName: "gearshape")
+                        Image(.settings)
                     }
                     .accessibilityLabel("Settings")
                 }
@@ -529,7 +529,7 @@ struct TodayContent: View {
             ReportBlocksView(report: ReportPresentation(presentation.tasks), model: taskCommands)
             ForEach(presentation.moreReady, id: \.self) { footer in
                 NavigationLink(value: Route.entityList(.task)) {
-                    TodayLinkLabel(title: footer, symbol: "ellipsis.circle")
+                    TodayLinkLabel(title: footer, symbol: .more)
                 }
                 .todayRowStyle()
             }
@@ -597,7 +597,7 @@ struct TodayContent: View {
         case .loaded(let summary):
             MealNutritionCompactView(summary: summary)
             NavigationLink(value: Route.nutrition(day: nutritionDay)) {
-                TodayLinkLabel(title: "Food breakdown", symbol: "chart.bar.doc.horizontal")
+                TodayLinkLabel(title: "Food breakdown", symbol: .breakdown)
             }
             .todayRowStyle()
         }
@@ -613,7 +613,7 @@ struct TodayContent: View {
                 NavigationLink(value: Route.entityList(descriptor.key)) {
                     TodayLinkLabel(
                         title: descriptor.plural,
-                        symbol: descriptor.sfSymbol,
+                        symbol: descriptor.icon,
                         count: browseCounts?.count(for: descriptor.key))
                 }
                 .todayRowStyle()
@@ -621,7 +621,7 @@ struct TodayContent: View {
                     Button {
                         onCreate(TodayCreation(key: descriptor.key))
                     } label: {
-                        Image(systemName: "plus.circle")
+                        Image(.add)
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.borderless)
@@ -637,7 +637,7 @@ struct TodayContent: View {
             AuditEntryRow(group: group)
         }
         NavigationLink(value: Route.auditHistory) {
-            TodayLinkLabel(title: "All changes", symbol: "clock")
+            TodayLinkLabel(title: "All changes", symbol: .pending)
         }
         .todayRowStyle()
         if let error = highlights?.error {
@@ -650,10 +650,10 @@ struct TodayContent: View {
             target: .route(path: "/system/pipelines")
         ) {
             HStack(spacing: CubbyTokens.Space.sm) {
-                Label("Open stuck work on web", systemImage: "safari")
+                Label("Open stuck work on web", icon: .openInBrowser)
                     .foregroundStyle(CubbyTokens.foreground)
                 Spacer(minLength: CubbyTokens.Space.sm)
-                Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
+                Image(.open).foregroundStyle(.secondary)
             }
             .todayRowFrame()
         }
@@ -666,7 +666,7 @@ struct TodayContent: View {
     @ViewBuilder private var pinnedViewLinks: some View {
         ForEach(pinned) { item in
             NavigationLink(value: Route.entityList(item.entity, savedView: item.savedView.id)) {
-                TodayLinkLabel(title: item.savedView.label, symbol: EntityCatalog[item.entity].sfSymbol)
+                TodayLinkLabel(title: item.savedView.label, symbol: EntityCatalog[item.entity].icon)
             }
             .todayRowStyle()
             .accessibilityLabel("\(item.savedView.label), \(EntityCatalog[item.entity].plural)")
@@ -777,7 +777,7 @@ struct TodayContent: View {
             } label: {
                 Label(
                     creation == .task ? "New task" : "Log a meal",
-                    systemImage: creation == .task ? "plus.circle" : "fork.knife.circle"
+                    icon: creation == .task ? .add : .meal
                 )
                 .todayRowFrame()
             }
@@ -791,12 +791,12 @@ struct TodayContent: View {
 /// navigation row draws (Today's rows sit in flat sheets, not a List, on every platform).
 private struct TodayLinkLabel: View {
     let title: String
-    let symbol: String
+    let symbol: CubbyIcon
     var count: Int?
 
     var body: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
-            Label(title, systemImage: symbol)
+            Label(title, icon: symbol)
                 .foregroundStyle(CubbyTokens.foreground)
             Spacer(minLength: CubbyTokens.Space.sm)
             if let count {
@@ -804,7 +804,7 @@ private struct TodayLinkLabel: View {
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            Image(systemName: "chevron.forward")
+            Image(.chevronRight)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)

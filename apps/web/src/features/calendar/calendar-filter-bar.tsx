@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/calendar";
 import { CALENDAR_KIND_SPECS } from "@cubby/schemas/calendar-kind-spec";
 import { multiFilterSpec } from "@cubby/schemas/entity-definitions/list-filters";
-import { UsersIcon } from "@phosphor-icons/react/dist/csr/Users";
 import { useMemo } from "react";
 
 import { MemberAvatar } from "~/entity/components/member-avatar";
@@ -17,6 +16,7 @@ import {
 import { useDeferredEntityRosters } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { FilterPills } from "~/entity/table/filter-pills";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
+import { PeopleIcon } from "~/ui/icons/people.gen";
 
 import {
   useCalendarFilterSpecs,
@@ -145,7 +145,7 @@ export function CalendarFilterBar({
           renderPrefix={(value) => {
             const member = memberByCode.get(value);
             if (!member)
-              return <UsersIcon className="size-3 shrink-0" aria-hidden />;
+              return <PeopleIcon className="size-3 shrink-0" aria-hidden />;
             return (
               <MemberAvatar
                 ledgerPartyId={member.shortcode}

@@ -60,12 +60,12 @@ struct LedgerAttributionsControl: View {
                 Button("Add unattributed share") { append(partyID: nil) }
                     .disabled(attributions.indices.contains { partyID(at: $0) == nil })
             } label: {
-                Label("Add \(roleNoun)", systemImage: "plus")
+                Label("Add \(roleNoun)", icon: .add)
             }
             .accessibilityIdentifier("editor.expense.\(field.key).add")
 
             if let attributionError {
-                Label(attributionError, systemImage: "exclamationmark.circle")
+                Label(attributionError, icon: .error)
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.destructive)
             }
@@ -95,7 +95,7 @@ struct LedgerAttributionsControl: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Button("Remove", systemImage: "minus.circle.fill") {
+                Button("Remove", systemImage: CubbyIcon.remove.systemName) {
                     remove(at: index)
                 }
                 .labelStyle(.iconOnly)

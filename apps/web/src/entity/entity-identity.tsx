@@ -4,9 +4,9 @@ import type {
   ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
-import type { IconProps } from "@phosphor-icons/react/lib";
 import { cn } from "cn";
 
+import type { IconProps } from "~/ui/icon";
 import {
   domainForEntity,
   domainIconClass,
@@ -231,7 +231,7 @@ export const EntityIcon = ({
   if (!isBrowserRoutedEntity(entity)) return null;
   const def = entityIdentity[entity];
   return (
-    <def.phosphorIcon
+    <def.icon
       {...props}
       className={cn(entityIconToneClass(entity), className)}
     />

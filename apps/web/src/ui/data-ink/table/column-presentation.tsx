@@ -1,14 +1,15 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
-import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank";
-import { CurrencyDollarIcon } from "@phosphor-icons/react/dist/csr/CurrencyDollar";
-import { HashIcon } from "@phosphor-icons/react/dist/csr/Hash";
-import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
-import { LinkSimpleIcon } from "@phosphor-icons/react/dist/csr/LinkSimple";
-import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
-import { TextTIcon } from "@phosphor-icons/react/dist/csr/TextT";
-import { ToggleLeftIcon } from "@phosphor-icons/react/dist/csr/ToggleLeft";
 import { createContext, useContext, type ReactNode } from "react";
+
+import { BooleanIcon } from "~/ui/icons/boolean.gen";
+import { CalendarIcon } from "~/ui/icons/calendar.gen";
+import { ImageIcon } from "~/ui/icons/image.gen";
+import { LinkIcon } from "~/ui/icons/link.gen";
+import { MoneyIcon } from "~/ui/icons/money.gen";
+import { NumberIcon } from "~/ui/icons/number.gen";
+import { TaskIcon } from "~/ui/icons/task.gen";
+import { TextIcon } from "~/ui/icons/text.gen";
 
 /** App composition supplies canonical marks without coupling shared UI to entities. */
 export const ColumnMarkContext = createContext<
@@ -59,15 +60,15 @@ export function ListFieldTypeMark({
   className?: string;
 }) {
   const Icon = {
-    record: LinkSimpleIcon,
-    text: TextTIcon,
-    choice: ListChecksIcon,
-    boolean: ToggleLeftIcon,
-    date: CalendarBlankIcon,
-    number: HashIcon,
-    money: CurrencyDollarIcon,
-    count: HashIcon,
-    structured: ListChecksIcon,
+    record: LinkIcon,
+    text: TextIcon,
+    choice: TaskIcon,
+    boolean: BooleanIcon,
+    date: CalendarIcon,
+    number: NumberIcon,
+    money: MoneyIcon,
+    count: NumberIcon,
+    structured: TaskIcon,
     images: ImageIcon,
   }[valueType];
   return <Icon className={className} aria-hidden="true" />;

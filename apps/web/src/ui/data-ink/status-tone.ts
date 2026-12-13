@@ -4,15 +4,15 @@ import {
   taskStatusSchema,
 } from "@cubby/schemas/project";
 import { selectControlOptions } from "@cubby/schemas/select-control-options";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { CircleIcon } from "@phosphor-icons/react/dist/csr/Circle";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
-import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
-import { ShieldWarningIcon } from "@phosphor-icons/react/dist/csr/ShieldWarning";
-import type { Icon } from "@phosphor-icons/react/lib";
 import { z } from "zod";
 
 import { STAGE_PRESENTATION } from "~/ui/domain/state-badge";
+import type { Icon } from "~/ui/icon";
+import { IncompleteIcon } from "~/ui/icons/incomplete.gen";
+import { PendingIcon } from "~/ui/icons/pending.gen";
+import { RiskIcon } from "~/ui/icons/risk.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
+import { TaskIcon } from "~/ui/icons/task.gen";
 import type { BadgeVariant } from "~/ui/primitives/badge";
 import type { RecordStage } from "~/ui/primitives/record-stage";
 
@@ -79,12 +79,12 @@ const AUDIT_LABELS = new Map([
  * (icon) only.
  */
 const projectStatus = new Map([
-  ["done", { label: "Done", icon: CheckCircleIcon }],
-  ["in_progress", { label: "In progress", icon: ClockIcon }],
-  ["blocked", { label: "Blocked", icon: ShieldWarningIcon }],
-  ["planning", { label: "Planning", icon: ListChecksIcon }],
-  ["not_started", { label: "Not started", icon: CircleIcon }],
-  ["later", { label: "Later", icon: ClockIcon }],
+  ["done", { label: "Done", icon: SuccessIcon }],
+  ["in_progress", { label: "In progress", icon: PendingIcon }],
+  ["blocked", { label: "Blocked", icon: RiskIcon }],
+  ["planning", { label: "Planning", icon: TaskIcon }],
+  ["not_started", { label: "Not started", icon: IncompleteIcon }],
+  ["later", { label: "Later", icon: PendingIcon }],
 ] as const);
 
 const trackerStatusSchema = z.union([projectStatusSchema, taskStatusSchema]);
@@ -134,7 +134,7 @@ export function getStatusBadgeProps(
       : statusTone(domain, value);
   const found = value ? statusLookups[domain](value) : undefined;
   if (found) return { ...found, variant };
-  return { label: value ?? "Unknown", variant: "slate", icon: CircleIcon };
+  return { label: value ?? "Unknown", variant: "slate", icon: IncompleteIcon };
 }
 
 // -- Cost-type colors (monochrome ink ladder + ultramarine accent) --

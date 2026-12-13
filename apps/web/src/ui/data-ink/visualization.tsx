@@ -1,6 +1,6 @@
-import type { Icon } from "@phosphor-icons/react/lib";
 import { Suspense, type ReactNode } from "react";
 
+import type { Icon } from "~/ui/icon";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";

@@ -1,6 +1,5 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { productMergePreview } from "@cubby/schemas/recommendations";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import type { z } from "zod";
@@ -12,6 +11,7 @@ import {
 import type { MergeDisplayRow, MergeableConfig } from "~/entity/types";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { CheckIcon } from "~/ui/icons/check.gen";
 import { ActionChip } from "~/ui/primitives/action-chip";
 import { Alert } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";

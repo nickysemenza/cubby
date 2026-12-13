@@ -1,11 +1,11 @@
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
 import { dataTypeLabel } from "@cubby/usda";
-import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
 
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import { servingBasisUnit } from "~/lib/unit-mapping-utils";
 import { UsdaDataTypeDot } from "~/lib/usda-data-type";
 import { nutrientCount } from "~/lib/usda-food-stats";
+import { LinkIcon } from "~/ui/icons/link.gen";
 import { Row } from "~/ui/surfaces/row";
 
 import { CoreNutrientCoverage } from "./core-nutrient-coverage";

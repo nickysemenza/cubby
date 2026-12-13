@@ -3,14 +3,14 @@ import { describeRunWait, type RunWaitingOn } from "@cubby/schemas/execution";
 import { TARGETED_MAIL_SEARCH_WAIT_KIND } from "@cubby/schemas/execution";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import { countLabel } from "@cubby/shared/pluralize";
-import { PauseIcon } from "@phosphor-icons/react/dist/csr/Pause";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 
 import { formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { PauseIcon } from "~/ui/icons/pause.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Pill } from "~/ui/primitives/pill";
 import type { RecordStage } from "~/ui/primitives/record-stage";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
@@ -184,7 +184,7 @@ export function StateMark({
   className?: string;
 }) {
   return kind === "failed" ? (
-    <XIcon
+    <CloseIcon
       aria-hidden
       weight="bold"
       className={cn("size-3 shrink-0 text-destructive", className)}

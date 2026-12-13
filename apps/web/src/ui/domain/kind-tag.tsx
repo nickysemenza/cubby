@@ -1,4 +1,4 @@
-import { OptionGlyph } from "~/ui/domain/option-glyph";
+import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import { Pill } from "~/ui/primitives/pill";
 
 /**
@@ -9,16 +9,17 @@ import { Pill } from "~/ui/primitives/pill";
 export function KindTag({
   option,
 }: {
-  option: { label: string; glyph?: { phosphor: string } };
+  option: { label: string; glyph?: string };
 }) {
+  const glyph = optionGlyphName(option.glyph);
   return (
     <Pill
       data-kind-tag=""
       className="h-4.5 shrink-0 border-transparent bg-muted ps-1.25 pe-1.5 whitespace-nowrap text-foreground"
     >
-      {option.glyph ? (
+      {glyph ? (
         <OptionGlyph
-          name={option.glyph.phosphor}
+          name={glyph}
           weight="bold"
           className="size-3 text-muted-foreground"
         />

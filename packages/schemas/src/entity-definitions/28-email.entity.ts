@@ -43,7 +43,7 @@ const RELEVANCE_PRESENTATION = {
   unrelated: { color: "neutral-status" },
   uncertain: {
     color: "warning",
-    glyph: { phosphor: "Question", sfSymbol: "questionmark.circle" },
+    glyph: "unknown",
   },
 } satisfies Record<z.infer<typeof mailboxClassification>, OptionPresentation>;
 
@@ -51,20 +51,20 @@ const STATUS_PRESENTATION = {
   pending: { color: "warning" },
   researching: {
     color: "info",
-    glyph: { phosphor: "MagnifyingGlass", sfSymbol: "magnifyingglass" },
+    glyph: "search",
   },
   completed: { color: "positive" },
   unsettled: {
     color: "destructive",
-    glyph: { phosphor: "WarningCircle", sfSymbol: "exclamationmark.circle" },
+    glyph: "error",
   },
   deleted: {
     color: "neutral-status",
-    glyph: { phosphor: "Trash", sfSymbol: "trash" },
+    glyph: "delete",
   },
   excluded: {
     color: "neutral-status",
-    glyph: { phosphor: "MinusCircle", sfSymbol: "minus.circle" },
+    glyph: "excluded",
   },
 } satisfies Record<z.infer<typeof emailStatus>, OptionPresentation>;
 
@@ -125,11 +125,11 @@ const IMPORT_OUTCOME_PRESENTATION = {
   waiting: { color: "info" },
   needs_research: {
     color: "warning",
-    glyph: { phosphor: "MagnifyingGlass", sfSymbol: "magnifyingglass" },
+    glyph: "search",
   },
   needs_member: {
     color: "warning",
-    glyph: { phosphor: "WarningCircle", sfSymbol: "exclamationmark.circle" },
+    glyph: "error",
   },
   unresolved_exhausted: { color: "neutral-status" },
   importing: { color: "info" },
@@ -333,7 +333,7 @@ const { definition, readSchemas } = defineEntityModel({
       title: "No Emails yet",
       description: "Mail discovery records metadata for every scanned message.",
     },
-    icons: { phosphor: "Envelope", sfSymbol: "envelope", emoji: "✉️" },
+    icons: { emoji: "✉️" },
     detail: {
       summary: [
         {
@@ -524,7 +524,7 @@ const { definition, readSchemas } = defineEntityModel({
           listHidden: true,
           optionRole: "category",
           optionColor: "domain-purchases",
-          optionGlyph: { phosphor: "ListChecks", sfSymbol: "checklist" },
+          optionGlyph: "task",
         },
         validation: readOnly(mailboxClassificationStage.nullable()),
       },

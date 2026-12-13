@@ -1,9 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
 import { countLabel } from "@cubby/shared/pluralize";
-import { BookmarkIcon } from "@phosphor-icons/react/dist/csr/Bookmark";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";
@@ -26,6 +23,9 @@ import { useSlidingIndicator } from "~/lib/hooks/use-sliding-indicator";
 import { formatCount } from "~/lib/number-format";
 import { applyColumnLayout } from "~/ui/data-ink/table/column-layout";
 import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { SavedViewIcon } from "~/ui/icons/saved-view.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -294,7 +294,7 @@ function ViewTabs({
             }
           >
             More
-            <CaretDownIcon className="size-3" aria-hidden="true" />
+            <ChevronDownIcon className="size-3" aria-hidden="true" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-52">
             <DropdownMenuGroup>
@@ -436,7 +436,7 @@ export function SavedViewsMenu(props: SavedViewsMenuProps) {
           />
         }
       >
-        <BookmarkIcon className="size-3.5" />
+        <SavedViewIcon className="size-3.5" />
         Saved views
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-[240px]">

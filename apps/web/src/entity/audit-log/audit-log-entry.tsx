@@ -3,9 +3,6 @@ import { storedDateRangeSchema } from "@cubby/schemas/date-range";
 import { identifierEffects } from "@cubby/schemas/external-id";
 import { parseShortcode } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { RobotIcon } from "@phosphor-icons/react/dist/csr/Robot";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { sortBy } from "es-toolkit";
@@ -22,6 +19,9 @@ import { wasm } from "~/lib/wasm";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { getStatusBadgeProps } from "~/ui/data-ink/status-tone";
 import { RecordDot, RecordRow } from "~/ui/domain/record-list";
+import { AgentIcon } from "~/ui/icons/agent.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Avatar, AvatarFallback } from "~/ui/primitives/avatar";
 import { Button } from "~/ui/primitives/button";
 import { InlineTextDiff } from "~/ui/primitives/inline-text-diff";
@@ -371,7 +371,7 @@ function AuditActor({ entry }: { entry: AuditLogEntry }) {
     return (
       <Avatar className="size-4 shrink-0" title={`by ${name}`}>
         <AvatarFallback className="bg-muted text-2xs text-muted-foreground">
-          <RobotIcon className="size-2.5" />
+          <AgentIcon className="size-2.5" />
         </AvatarFallback>
         <span className="sr-only">by {name}</span>
       </Avatar>
@@ -523,9 +523,9 @@ export function AuditRecordRow({
             onClick={() => setOpen(!open)}
           >
             {open ? (
-              <CaretDownIcon aria-hidden />
+              <ChevronDownIcon aria-hidden />
             ) : (
-              <CaretRightIcon aria-hidden />
+              <ChevronRightIcon aria-hidden />
             )}
           </Button>
         ) : null

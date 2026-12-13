@@ -17,9 +17,9 @@ package struct RowCommandGlyph: View {
     package var body: some View {
         Group {
             if action.isApplied {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary)
+                Image(.success).foregroundStyle(.secondary)
             } else {
-                Image(systemName: action.symbol)
+                Image(action.symbol)
                     .foregroundStyle(action.enabled ? CubbyTokens.interaction : Color.secondary)
                     .opacity(action.enabled ? 1 : 0.4)
             }

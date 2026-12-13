@@ -11,8 +11,6 @@ import {
 } from "@cubby/schemas/meal-classification";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CalendarPlusIcon } from "@phosphor-icons/react/dist/csr/CalendarPlus";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -37,6 +35,8 @@ import { formatDateSpan } from "~/lib/date-span";
 import type { EntityBrowserMutationResult } from "~/server/entity-kernel/contracts";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { AddToCalendarIcon } from "~/ui/icons/add-to-calendar.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
@@ -285,7 +285,7 @@ export function AddToMeal({
         size="sm"
         onClick={() => setOpen(true)}
       >
-        <CalendarPlusIcon className="size-4" />
+        <AddToCalendarIcon className="size-4" />
         Add to meal
       </Button>
       <Overlay

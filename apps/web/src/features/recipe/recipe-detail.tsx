@@ -8,11 +8,6 @@ import type {
 import type { RecipeGraphOut } from "@cubby/schemas/recipe";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { BookOpenIcon } from "@phosphor-icons/react/dist/csr/BookOpen";
-import { CoffeeIcon } from "@phosphor-icons/react/dist/csr/Coffee";
-import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
-import { PrinterIcon } from "@phosphor-icons/react/dist/csr/Printer";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -50,6 +45,11 @@ import { deriveRecipeTotalsGaps } from "~/lib/recipe-totals-gaps";
 import NutritionBars from "~/ui/data-ink/nutrition-bars";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { CookbookIcon } from "~/ui/icons/cookbook.gen";
+import { DrinkIcon } from "~/ui/icons/drink.gen";
+import { PrintIcon } from "~/ui/icons/print.gen";
+import { ResetIcon } from "~/ui/icons/reset.gen";
+import { TaskIcon } from "~/ui/icons/task.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { LoadingLine } from "~/ui/primitives/loading-line";
@@ -89,12 +89,12 @@ const RECIPE_VIEW_OPTIONS: readonly (PickerOption & {
   {
     value: "standard",
     label: "Standard",
-    icon: <BookOpenIcon className="size-4" />,
+    icon: <CookbookIcon className="size-4" />,
   },
   {
     value: "prep",
     label: "Prep",
-    icon: <ListChecksIcon className="size-4" />,
+    icon: <TaskIcon className="size-4" />,
   },
 ];
 const NUTRITION_BASIS_OPTIONS: readonly (PickerOption & {
@@ -157,7 +157,7 @@ function ActiveDecisionsBar({
         ) : null}
       </Row>
       <Button type="button" variant="outline" size="xs" onClick={onReset}>
-        <ArrowCounterClockwiseIcon className="size-3.5" />
+        <ResetIcon className="size-3.5" />
         Reset choices
       </Button>
     </Row>
@@ -711,7 +711,7 @@ function RecipeWorkflowControls({
             className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
             title="Open the print / export sheet"
           >
-            <PrinterIcon className="size-3" />
+            <PrintIcon className="size-3" />
             Print / export
           </Link>
         </DetailAction>
@@ -742,7 +742,7 @@ function WakeLockButton({
           : "border-border text-muted-foreground hover:text-foreground",
       )}
     >
-      <CoffeeIcon className="size-3.5" />
+      <DrinkIcon className="size-3.5" />
       {wakeLock.enabled ? "Awake" : "Keep awake"}
     </button>
   );

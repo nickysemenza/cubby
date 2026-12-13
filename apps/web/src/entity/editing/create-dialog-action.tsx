@@ -1,10 +1,10 @@
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { z } from "zod";
 
 import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 
 const routeSearchValueSchema = z.json();
@@ -75,7 +75,7 @@ export function CreateDialogAction({
   return (
     <>
       <Button onClick={() => setOpen(true)}>
-        <PlusIcon />
+        <AddIcon />
         {children}
       </Button>
       {open ? (

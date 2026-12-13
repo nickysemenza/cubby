@@ -29,7 +29,7 @@ struct RecordMark: View {
                 Thumb(url: url, size: size * scale, symbol: entitySymbol(for: ref.entity), contentMode: .fill)
                     .environment(\.logoPlate, ref.entity.showsLogo)
             } else {
-                Image(systemName: entitySymbol(for: ref.entity))
+                Image(entitySymbol(for: ref.entity))
                     .font(.system(size: size * scale * 0.75))
                     .foregroundStyle(.secondary)
                     .frame(width: size * scale, height: size * scale)

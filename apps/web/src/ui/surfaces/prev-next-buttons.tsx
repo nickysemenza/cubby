@@ -1,7 +1,7 @@
-import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import type { ReactNode } from "react";
 
+import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Button } from "~/ui/primitives/button";
 
 type Step = {
@@ -38,7 +38,7 @@ export function PrevNextButtons({
         disabled={previous.disabled}
         onClick={previous.onClick}
       >
-        <CaretLeftIcon aria-hidden />
+        <ChevronLeftIcon aria-hidden />
       </Button>
       {children}
       <Button
@@ -52,7 +52,7 @@ export function PrevNextButtons({
         disabled={next.disabled}
         onClick={next.onClick}
       >
-        <CaretRightIcon aria-hidden />
+        <ChevronRightIcon aria-hidden />
       </Button>
     </>
   );

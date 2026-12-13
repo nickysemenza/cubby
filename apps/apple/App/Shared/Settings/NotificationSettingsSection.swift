@@ -53,7 +53,7 @@ struct NotificationSettingsSection: View {
                     value: systemActivitiesEnabled.map { $0 ? "Allowed" : "Disabled in system settings" }
                         ?? "Checking…")
             #endif
-            Button("Open System Settings", systemImage: "arrow.up.forward.app") {
+            Button("Open System Settings", systemImage: CubbyIcon.externalLink.systemName) {
                 NotificationSystemPermission.openSystemSettings()
             }
             .accessibilityIdentifier("settings.notificationSystemSettings")

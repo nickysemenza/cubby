@@ -1,5 +1,3 @@
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { cn } from "cn";
 import {
   type CSSProperties,
@@ -13,6 +11,8 @@ import {
 } from "react";
 
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
@@ -328,7 +328,7 @@ export const ChipsInput: FC<ChipsInputProps> = ({
             onClick={() => inputValue.trim() && addTag(inputValue)}
             disabled={disabled || !inputValue.trim()}
           >
-            <PlusIcon aria-hidden className="size-4" />
+            <AddIcon aria-hidden className="size-4" />
           </Button>
         </Row>
 

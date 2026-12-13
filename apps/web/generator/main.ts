@@ -145,7 +145,9 @@ const main = async () => {
     ...collectEdgeDeclarations(declarations),
     ...declaredLinkEdges,
   ];
+  const { renderIconArtifacts } = await import("./icons.ts");
   await settle([
+    ...(await renderIconArtifacts(ROOT)),
     ...renderEntityArtifacts(entities),
     renderOverrideComparisonArtifact(declarations, entities),
     ...renderRelationArtifacts(entities),

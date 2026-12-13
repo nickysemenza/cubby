@@ -1,6 +1,7 @@
-import { ProhibitIcon } from "@phosphor-icons/react/dist/csr/Prohibit";
 import { cn } from "cn";
 import type { ComponentProps } from "react";
+
+import { BlockedIcon } from "~/ui/icons/blocked.gen";
 
 /**
  * The floating card that follows a drag. A drop that will be refused shows a
@@ -26,7 +27,7 @@ export function DragPreviewFrame({
       {...props}
     >
       {valid ? null : (
-        <ProhibitIcon
+        <BlockedIcon
           aria-hidden
           className="size-3.5 shrink-0 text-destructive"
         />

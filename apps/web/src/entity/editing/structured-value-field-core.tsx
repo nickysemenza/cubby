@@ -4,7 +4,6 @@ import type {
   StructuredOption,
   StructuredValueSchema,
 } from "@cubby/schemas/structured-value-schema";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import {
   type ComponentProps,
   type ComponentType,
@@ -37,6 +36,7 @@ import {
 import { Picker } from "~/ui/forms/picker";
 import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
@@ -451,7 +451,7 @@ function NullableWhole(props: NodeProps) {
           })
         }
       >
-        <PlusIcon className="mr-2 size-3.5" />
+        <AddIcon className="mr-2 size-3.5" />
         Add {noun}
       </Button>
     );

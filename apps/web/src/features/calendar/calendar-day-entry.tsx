@@ -7,9 +7,6 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { TRADE_LABELS } from "@cubby/schemas/project";
 import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
 import { TASK_STATUS_LABELS } from "@cubby/schemas/task-fields";
-import { ArrowUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUpRight";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
 import { cn } from "cn";
 import {
   type CSSProperties,
@@ -23,6 +20,9 @@ import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { NotStartedIcon } from "~/ui/icons/not-started.gen";
+import { OpenIcon } from "~/ui/icons/open.gen";
 
 import {
   type CalendarMoneyTone,
@@ -300,7 +300,7 @@ function CalendarDayEntry({
             </span>
           ) : null}
         </span>
-        <CaretDownIcon
+        <ChevronDownIcon
           aria-hidden
           className={cn(
             "mt-0.5 size-3 shrink-0 text-muted-foreground opacity-0 transition-[rotate,opacity] duration-(--brand-motion-standard) group-hover/entry:opacity-100 group-focus-visible/entry:opacity-100 pointer-coarse:opacity-100",
@@ -328,10 +328,7 @@ function CalendarDayEntry({
                     )}
                   >
                     {fact.tone === "warning" ? (
-                      <CircleDashedIcon
-                        className="size-3 shrink-0"
-                        aria-hidden
-                      />
+                      <NotStartedIcon className="size-3 shrink-0" aria-hidden />
                     ) : null}
                     {fact.value}
                   </dd>
@@ -348,7 +345,7 @@ function CalendarDayEntry({
                 className="inline-flex h-6 items-center gap-1 rounded-sm border border-hairline-strong bg-card px-2 text-xs font-medium text-foreground-strong outline-none hover:border-primary/50 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-9 pointer-coarse:px-3"
               >
                 Open
-                <ArrowUpRightIcon className="size-3" aria-hidden />
+                <OpenIcon className="size-3" aria-hidden />
               </button>
             </div>
           ) : null}

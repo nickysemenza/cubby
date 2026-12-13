@@ -22,27 +22,27 @@ const bundleOptions = [
   {
     value: "release",
     label: "Release",
-    glyph: { phosphor: "AppWindow", sfSymbol: "app" },
+    glyph: "app",
   },
   {
     value: "dev",
     label: "Dev",
-    glyph: { phosphor: "Wrench", sfSymbol: "hammer" },
+    glyph: "debug",
   },
   {
     value: "cli",
     label: "CLI",
-    glyph: { phosphor: "Terminal", sfSymbol: "terminal" },
+    glyph: "terminal",
   },
   {
     value: "simulator",
     label: "Simulator",
-    glyph: { phosphor: "DeviceMobile", sfSymbol: "iphone" },
+    glyph: "mobile",
   },
   {
     value: "e2e",
     label: "E2E",
-    glyph: { phosphor: "Flask", sfSymbol: "testtube.2" },
+    glyph: "experiment",
   },
 ] as const;
 
@@ -145,7 +145,7 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "An app install registers itself the first time it connects.",
     },
-    icons: { phosphor: "AppWindow", sfSymbol: "app.badge", emoji: "📲" },
+    icons: { emoji: "📲" },
     detail: {
       summary: [
         {

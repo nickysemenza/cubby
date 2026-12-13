@@ -1,11 +1,11 @@
 import type { ShoppingListOut, UnexpandedSubRecipe } from "@cubby/schemas/meal";
 import { countLabel } from "@cubby/shared/pluralize";
-import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
+import { InfoIcon } from "~/ui/icons/info.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";

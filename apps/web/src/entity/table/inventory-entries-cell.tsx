@@ -1,6 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { type LocationShortcode } from "@cubby/schemas/identifiers";
-import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, type ReactNode } from "react";
 
@@ -17,6 +16,7 @@ import {
   type InventoryRelatedEntity,
 } from "~/ui/data-ink/table/inventory-column-helpers";
 import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { EditIcon } from "~/ui/icons/edit.gen";
 import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { Button } from "~/ui/primitives/button";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
@@ -180,7 +180,7 @@ function InventoryEntriesCellBody<
         onQuickEdit(row);
       }}
     >
-      <PencilIcon className="size-3 text-muted-foreground" />
+      <EditIcon className="size-3 text-muted-foreground" />
     </Button>
   ) : null;
 

@@ -48,7 +48,7 @@ private struct TrayContainerSpecimen: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             TrayContainer(
                 config.worstCase ? "Needs you — Household decisions awaiting confirmation" : "Needs you",
-                symbol: "bolt.fill",
+                symbol: .automation,
                 tint: CubbyTokens.cta
             ) {
                 SheetCard(padding: CubbyTokens.Space.sm, spacing: CubbyTokens.Space.xs) {
@@ -171,12 +171,12 @@ private struct ScreenStyleSpecimen: View {
             LazyVGrid(columns: cubbyTwoColumns, spacing: CubbyTokens.Space.md) {
                 ActionTile(
                     title: config.worstCase ? "Scan shelf barcode or handwritten code" : "Scan code",
-                    symbol: "barcode.viewfinder",
+                    symbol: .scanBarcode,
                     detail: config.worstCase ? "Pantry, garage bins, and freezer shelves" : "Code & count"
                 )
                 ActionTile(
                     title: "Add photo",
-                    symbol: "camera",
+                    symbol: .camera,
                     detail: "Receipts & stock"
                 )
             }

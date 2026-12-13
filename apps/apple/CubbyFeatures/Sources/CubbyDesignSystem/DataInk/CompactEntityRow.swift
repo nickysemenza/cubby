@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// One visual row for entity records and event projections. Callers own data and navigation:
@@ -11,7 +12,7 @@ import SwiftUI
 package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: View {
     package let title: String
     package var imageURL: URL? = nil
-    package var symbol: String = "square.dashed"
+    package var symbol: CubbyIcon = .emptySlot
     package var emoji: String? = nil
     package var thumbnailSize: CGFloat = RecordRowMetrics.thumbnail
     package var titleIdentifier: String = ""
@@ -28,7 +29,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
     package init(
         title: String,
         imageURL: URL? = nil,
-        symbol: String = "square.dashed",
+        symbol: CubbyIcon = .emptySlot,
         emoji: String? = nil,
         thumbnailSize: CGFloat = RecordRowMetrics.thumbnail,
         titleIdentifier: String = "",
@@ -112,7 +113,7 @@ package extension CompactEntityRow where Supplement == EmptyView {
     init(
         title: String,
         imageURL: URL? = nil,
-        symbol: String = "square.dashed",
+        symbol: CubbyIcon = .emptySlot,
         emoji: String? = nil,
         thumbnailSize: CGFloat = RecordRowMetrics.thumbnail,
         titleIdentifier: String = "",
@@ -133,7 +134,7 @@ package extension CompactEntityRow where Rail == EmptyView, Supplement == EmptyV
     init(
         title: String,
         imageURL: URL? = nil,
-        symbol: String = "square.dashed",
+        symbol: CubbyIcon = .emptySlot,
         emoji: String? = nil,
         thumbnailSize: CGFloat = RecordRowMetrics.thumbnail,
         titleIdentifier: String = "",

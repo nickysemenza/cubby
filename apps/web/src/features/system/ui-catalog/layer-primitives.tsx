@@ -1,14 +1,5 @@
 import { PreviewCard } from "@base-ui/react/preview-card";
 import { Toggle } from "@base-ui/react/toggle";
-import { BellIcon } from "@phosphor-icons/react/dist/csr/Bell";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
-import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
-import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
-import { PencilSimpleIcon } from "@phosphor-icons/react/dist/csr/PencilSimple";
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import {
   QueryClient,
   QueryClientProvider,
@@ -20,6 +11,15 @@ import { toast } from "sonner";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { Picker } from "~/ui/forms/picker";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { EditIcon } from "~/ui/icons/edit.gen";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { InfoIcon } from "~/ui/icons/info.gen";
+import { ItemIcon } from "~/ui/icons/item.gen";
+import { NotificationIcon } from "~/ui/icons/notification.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
 import { ActionChip, ActionGlyph } from "~/ui/primitives/action-chip";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import {
@@ -203,14 +203,14 @@ const ALERTS = [
     title: "Pantry count is a week old",
   },
   { variant: "info", icon: InfoIcon, title: "Prices update overnight" },
-  { variant: "success", icon: CheckCircleIcon, title: "Receipt filed" },
-  { variant: "warning", icon: WarningCircleIcon, title: "Running low" },
+  { variant: "success", icon: SuccessIcon, title: "Receipt filed" },
+  { variant: "warning", icon: ErrorIcon, title: "Running low" },
   {
     variant: "destructive",
-    icon: WarningCircleIcon,
+    icon: ErrorIcon,
     title: "Couldn't sync the receipt",
   },
-  { variant: "signal", icon: BellIcon, title: "Needs you" },
+  { variant: "signal", icon: NotificationIcon, title: "Needs you" },
 ] as const;
 
 function ButtonSpecimen() {
@@ -230,7 +230,7 @@ function ButtonSpecimen() {
         <Button>Default</Button>
         <Button size="lg">Large</Button>
         <Button size="icon-sm" variant="outline" aria-label="Edit">
-          <PencilSimpleIcon />
+          <EditIcon />
         </Button>
         <Button size="icon" variant="outline" aria-label="Copy">
           <CopyIcon />
@@ -448,7 +448,7 @@ function ToggleSpecimen() {
   return (
     <Demo label="Variants and sizes">
       <Toggle aria-label="Notify" defaultPressed className={toggleVariants()}>
-        <BellIcon />
+        <NotificationIcon />
       </Toggle>
       <Toggle className={toggleVariants({ variant: "outline" })}>
         Outlined
@@ -548,7 +548,7 @@ function InputGroupSpecimen() {
     <Demo label="Addons" stack className="max-w-sm">
       <InputGroup>
         <InputGroupAddon>
-          <MagnifyingGlassIcon />
+          <SearchIcon />
         </InputGroupAddon>
         <input
           data-slot="input-group-control"
@@ -833,7 +833,7 @@ function TraceSpecimen() {
     <Trace>
       <TraceLine>
         <TraceIcon>
-          <PackageIcon />
+          <ItemIcon />
         </TraceIcon>
         <TraceTitle>Read receipt</TraceTitle>
         <TraceDescription>3 lines matched</TraceDescription>
@@ -986,7 +986,7 @@ function EmptyStateSpecimen() {
       </EmptyState>
       <EmptyState
         size="page"
-        icon={PackageIcon}
+        icon={ItemIcon}
         description="Products you buy or receive show up here."
         action={<Button variant="outline">Add product</Button>}
       >
@@ -1255,7 +1255,7 @@ function DropdownMenuSpecimen() {
             Product
           </p>
           <StaticMenuItem active>
-            <PencilSimpleIcon /> Rename
+            <EditIcon /> Rename
             <Kbd className="ml-auto">R</Kbd>
           </StaticMenuItem>
           <StaticMenuItem>
@@ -1263,7 +1263,7 @@ function DropdownMenuSpecimen() {
           </StaticMenuItem>
           <Separator className="-mx-1 my-1 w-auto" />
           <StaticMenuItem destructive>
-            <TrashIcon /> Delete
+            <DeleteIcon /> Delete
           </StaticMenuItem>
         </StaticOverlay>
       }
@@ -1276,7 +1276,7 @@ function DropdownMenuSpecimen() {
             <DropdownMenuGroup>
               <DropdownMenuLabel>Product</DropdownMenuLabel>
               <DropdownMenuItem>
-                <PencilSimpleIcon /> Rename
+                <EditIcon /> Rename
                 <DropdownMenuShortcut>R</DropdownMenuShortcut>
               </DropdownMenuItem>
               <DropdownMenuItem>
@@ -1299,7 +1299,7 @@ function DropdownMenuSpecimen() {
             </DropdownMenuSubmenu>
             <DropdownMenuSeparator />
             <DropdownMenuItem variant="destructive">
-              <TrashIcon /> Delete
+              <DeleteIcon /> Delete
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

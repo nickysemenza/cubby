@@ -1,6 +1,6 @@
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { ErrorIcon } from "~/ui/icons/error.gen";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
@@ -67,7 +67,7 @@ export function ProgressStepStrip({
             data-stage-state={step.state}
           >
             {index > 0 && (
-              <CaretRightIcon
+              <ChevronRightIcon
                 aria-hidden
                 className="size-3 shrink-0 text-muted-foreground/50"
               />
@@ -82,7 +82,7 @@ export function ProgressStepStrip({
                   aria-hidden
                 />
               ) : step.state === "error" ? (
-                <WarningCircleIcon
+                <ErrorIcon
                   weight="bold"
                   className="size-2.5 shrink-0"
                   aria-hidden

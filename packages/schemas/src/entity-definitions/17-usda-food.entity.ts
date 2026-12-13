@@ -36,7 +36,7 @@ export const { definition, readSchemas } = defineEntityModel(
         title: "Nothing found in the USDA database",
         description: "Search for a food to pull in its nutrition details.",
       },
-      icons: { phosphor: "BowlFood", sfSymbol: "leaf.fill", emoji: "🍎" },
+      icons: { emoji: "🍎" },
       detail: {
         summary: [
           {

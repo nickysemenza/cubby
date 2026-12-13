@@ -1,8 +1,8 @@
 import type { LocationTreeNode } from "@cubby/schemas/location";
-import { SidebarIcon } from "@phosphor-icons/react/dist/csr/Sidebar";
 import { cn } from "cn";
 import { useEffect, useRef } from "react";
 
+import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 

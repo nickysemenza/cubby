@@ -63,7 +63,7 @@ struct StraysView: View {
                 if session.strays.isEmpty && summary == nil {
                     ContentUnavailableView(
                         "Nothing found elsewhere",
-                        systemImage: "tray",
+                        systemImage: CubbyIcon.unsorted.systemName,
                         description: Text("Scans that turn up stocked in another location queue here.")
                     )
                 }

@@ -3,8 +3,6 @@ import type {
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
-import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
-import { StackPlusIcon } from "@phosphor-icons/react/dist/csr/StackPlus";
 import { useRouter } from "@tanstack/react-router";
 import { useState } from "react";
 
@@ -13,6 +11,8 @@ import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { useProductBrandIngress } from "~/features/product/use-product-brand-ingress";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { AddToStackIcon } from "~/ui/icons/add-to-stack.gen";
+import { LinkIcon } from "~/ui/icons/link.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -65,7 +65,7 @@ export function UsdaFoodActions({
           disabled={preparing}
           onClick={() => void open("product")}
         >
-          <StackPlusIcon />
+          <AddToStackIcon />
           Create product from this food
         </Button>
         <Button

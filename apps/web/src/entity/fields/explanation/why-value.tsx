@@ -13,8 +13,6 @@ import {
   type FieldExplanationOutput,
 } from "@cubby/schemas/field-explanation";
 import { parseShortcode } from "@cubby/shared";
-import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { z } from "zod";
@@ -34,6 +32,8 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import { CELL_RAIL_BUTTON_CLASS } from "~/ui/data-ink/table/cell-frame";
 import { Facts } from "~/ui/domain/facts";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/domain/ledger";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { InfoIcon } from "~/ui/icons/info.gen";
 import {
   ProvenanceGlyph,
   provenanceKindOf,
@@ -847,7 +847,7 @@ export function WhyValueContents({
             aria-label="Close"
             onClick={onClose}
           >
-            <XIcon />
+            <CloseIcon />
           </Button>
         ) : null}
       </div>

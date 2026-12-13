@@ -1,10 +1,6 @@
 import type { Entity, EntityRef } from "@cubby/schemas/entity";
 import type { EntityGraphNode } from "@cubby/schemas/entity-graph";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { PathIcon } from "@phosphor-icons/react/dist/csr/Path";
-import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -24,6 +20,10 @@ import {
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { toggleInSet } from "~/lib/toggle-in-set";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { PathIcon } from "~/ui/icons/path.gen";
+import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -695,7 +695,7 @@ export function GraphExplorer({
                   }}
                   className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted"
                 >
-                  <ArrowSquareOutIcon className="size-3.5" aria-hidden />
+                  <ExternalLinkIcon className="size-3.5" aria-hidden />
                   Open studio
                 </Link>
                 {onList ? (
@@ -721,7 +721,7 @@ export function GraphExplorer({
                 onClick={() => setPathPickStartKey(undefined)}
                 className="rounded p-0.5 hover:bg-primary-foreground/15"
               >
-                <XIcon className="size-3.5" aria-hidden />
+                <CloseIcon className="size-3.5" aria-hidden />
               </button>
             </div>
           )}
@@ -739,7 +739,7 @@ export function GraphExplorer({
                   onClick={() => setAskResult(null)}
                   className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
                 >
-                  <XIcon className="size-3" aria-hidden />
+                  <CloseIcon className="size-3" aria-hidden />
                 </button>
               </div>
             )}
@@ -753,7 +753,7 @@ export function GraphExplorer({
                 else setShowInspector((value) => !value);
               }}
             >
-              <SidebarSimpleIcon className="size-3.5" aria-hidden />
+              <SidebarIcon className="size-3.5" aria-hidden />
               {isMobile ? "Inspect" : "Inspector"}
             </Button>
           </div>

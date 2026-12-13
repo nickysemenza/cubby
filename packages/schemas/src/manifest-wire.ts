@@ -86,7 +86,7 @@ export const manifestWire = {
       label: "string",
       color: "string?",
       role: "string?",
-      glyph: "EnumOptionIcon?",
+      glyph: "CubbyIcon?",
       quiet: "boolean?",
       closed: "boolean?",
       phase: "EntityPhase?",
@@ -106,7 +106,6 @@ export const manifestWire = {
       },
     },
   ),
-  EnumOptionIcon: record({ phosphor: "string", sfSymbol: "string" }),
   /** Where a state option leaves its record (`ENTITY_PHASES`). */
   EntityPhase: raw({ needs: "needs", active: "active", finished: "finished" }),
   /** The stage word a state option draws as (`kernelStage`). */
@@ -520,8 +519,8 @@ export const manifestWire = {
   }),
   EntityTimelineMode: raw({ default: "default", custom: "custom" }),
   PrimarySearchDescriptor: record({ key: "string", placeholder: "string" }),
-  /** Option value → SF Symbol for a record without an emoji or image. */
-  RecordGlyph: record({ field: "string", symbols: "[string:string]" }),
+  /** Option value → icon for a record without an emoji or image. */
+  RecordGlyph: record({ field: "string", symbols: "[string:CubbyIcon]" }),
   RecordFactFormat: raw({
     currency: "currency",
     date: "date",
@@ -545,7 +544,7 @@ export const manifestWire = {
       sortFields: "[string]",
       grouping: "[GroupChoice]",
       domain: "WayfindingDomain~",
-      sfSymbol: "string",
+      icon: "CubbyIcon",
       emoji: "string",
       recordEmojiField: "string~",
       recordIconEntityField: "string~",
@@ -618,6 +617,7 @@ export const manifestWire = {
   }),
 } as const;
 
+import type { CrossPlatformIconName } from "@cubby/shared/icons";
 import type { z } from "zod";
 
 export type ManifestWireName = keyof typeof manifestWire;
@@ -662,15 +662,17 @@ export type WireValue<T extends string> = T extends `${infer V}~`
                 | "EntityListActionID"
                 | "WayfindingDomain"
             ? string
-            : T extends "integer"
-              ? number
-              : T extends "boolean"
-                ? boolean
-                : T extends "Json"
-                  ? DeepReadonly<z.core.util.JSONType>
-                  : T extends ManifestWireName
-                    ? ManifestWire<T>
-                    : never;
+            : T extends "CubbyIcon"
+              ? CrossPlatformIconName
+              : T extends "integer"
+                ? number
+                : T extends "boolean"
+                  ? boolean
+                  : T extends "Json"
+                    ? DeepReadonly<z.core.util.JSONType>
+                    : T extends ManifestWireName
+                      ? ManifestWire<T>
+                      : never;
 
 export type ManifestWire<N extends ManifestWireName> =
   Definition<N> extends { readonly kind: "struct"; readonly fields: infer F }

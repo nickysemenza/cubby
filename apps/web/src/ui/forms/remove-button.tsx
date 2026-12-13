@@ -1,7 +1,7 @@
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import type { ComponentProps } from "react";
 
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
 import { Button } from "~/ui/primitives/button";
 
 type Props = Omit<
@@ -19,7 +19,11 @@ export function RemoveButton({
 }: Props) {
   return (
     <Button type="button" variant="ghost" size={size} {...props}>
-      {meaning === "delete" ? <TrashIcon aria-hidden /> : <XIcon aria-hidden />}
+      {meaning === "delete" ? (
+        <DeleteIcon aria-hidden />
+      ) : (
+        <CloseIcon aria-hidden />
+      )}
     </Button>
   );
 }

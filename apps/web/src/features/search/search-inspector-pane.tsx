@@ -2,12 +2,6 @@ import type {
   SearchDestination,
   SearchResultGroup,
 } from "@cubby/schemas/search";
-import { ArrowRightIcon } from "@phosphor-icons/react/dist/csr/ArrowRight";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
-import { LinkSimpleIcon } from "@phosphor-icons/react/dist/csr/LinkSimple";
-import { MapPinIcon } from "@phosphor-icons/react/dist/csr/MapPin";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { cn } from "cn";
 import { useCallback, useEffect, useState } from "react";
 
@@ -30,6 +24,12 @@ import {
   useProductFamilyDetails,
 } from "~/features/search/product-family";
 import { copyText } from "~/lib/clipboard";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { ForwardIcon } from "~/ui/icons/forward.gen";
+import { LinkIcon } from "~/ui/icons/link.gen";
+import { LocationIcon } from "~/ui/icons/location.gen";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -155,7 +155,7 @@ export function SearchInspectorPane({
               </span>
               {isSemantic ? (
                 <span className="inline-flex items-center gap-0.5 rounded-sm bg-primary/15 px-1.5 py-0.5 text-2xs font-medium text-primary">
-                  <SparkleIcon className="size-3" />
+                  <AiIcon className="size-3" />
                   Related
                 </span>
               ) : null}
@@ -186,7 +186,7 @@ export function SearchInspectorPane({
                 key={path}
                 className="inline-flex max-w-full items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-xs"
               >
-                <MapPinIcon className="size-3 shrink-0" />
+                <LocationIcon className="size-3 shrink-0" />
                 <span className="truncate">{path}</span>
               </span>
             ))}
@@ -286,7 +286,7 @@ export function SearchInspectorPane({
                         }
                         className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
                       >
-                        <MapPinIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <LocationIcon className="size-3.5 shrink-0 text-muted-foreground" />
                         <div className="min-w-0 flex-1">
                           <div className="truncate font-medium text-foreground">
                             {placement.locationPath}
@@ -364,7 +364,7 @@ export function SearchInspectorPane({
                           </div>
                         )}
                       </div>
-                      <ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <ForwardIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     </button>
                   ))}
                 </div>
@@ -420,7 +420,7 @@ export function SearchInspectorPane({
           {copiedKey === "link" ? (
             <CheckIcon className="size-3.5 text-positive" />
           ) : (
-            <LinkSimpleIcon className="size-3.5" />
+            <LinkIcon className="size-3.5" />
           )}
         </Button>
       </div>

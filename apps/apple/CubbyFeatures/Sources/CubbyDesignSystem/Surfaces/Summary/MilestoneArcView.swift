@@ -1,3 +1,4 @@
+import CubbyKitCore
 import Foundation
 import SwiftUI
 
@@ -110,16 +111,13 @@ private struct MilestoneRow: View {
 
     var body: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
-            Image(
-                systemName: milestone.isDone
-                    ? "checkmark.circle.fill" : overdue ? "exclamationmark.circle" : "circle"
-            )
-            .foregroundStyle(
-                milestone.isDone
-                    ? CubbyTokens.positive : overdue ? CubbyTokens.urgency : CubbyTokens.graphiteSecondary
-            )
-            .font(.caption)
-            .accessibilityHidden(true)
+            Image(milestone.isDone ? .success : overdue ? .error : .incomplete)
+                .foregroundStyle(
+                    milestone.isDone
+                        ? CubbyTokens.positive : overdue ? CubbyTokens.urgency : CubbyTokens.graphiteSecondary
+                )
+                .font(.caption)
+                .accessibilityHidden(true)
             Text(milestone.label)
                 .font(.subheadline)
                 .foregroundStyle(milestone.isDone ? CubbyTokens.foregroundSecondary : CubbyTokens.foreground)

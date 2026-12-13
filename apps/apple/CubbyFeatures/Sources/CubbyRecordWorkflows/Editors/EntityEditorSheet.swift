@@ -352,8 +352,10 @@ package struct EntityEditorSheet: View {
                     }
                 }
                 if !optional.isEmpty && !showingOptionalFields {
-                    Button("More fields", systemImage: "plus") { showingOptionalFields = true }
-                        .accessibilityHint(optional.map(\.label).joined(separator: ", "))
+                    Button("More fields", systemImage: CubbyIcon.add.systemName) {
+                        showingOptionalFields = true
+                    }
+                    .accessibilityHint(optional.map(\.label).joined(separator: ", "))
                 }
             }
         }

@@ -209,7 +209,7 @@ struct LocationGalleryListView: View {
                         CompactEntityRow(
                             title: node.name,
                             imageURL: node.coverImageURL,
-                            symbol: EntityCatalog[.location].sfSymbol
+                            symbol: EntityCatalog[.location].icon
                         ) {
                             HStack(spacing: CubbyTokens.Space.xs) {
                                 // The fact reads only `dataQuality`; encoding the whole node would re-encode its

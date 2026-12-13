@@ -1,6 +1,5 @@
 import type { EntityImage } from "@cubby/schemas/entity";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
-import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
 import { useMutation } from "@tanstack/react-query";
 import prettyBytes from "pretty-bytes";
 import { useCallback, useState } from "react";
@@ -10,6 +9,7 @@ import { imageUpload } from "~/integrations/tanstack-query/generated/domains/ima
 import { putPresignedObject } from "~/lib/presigned-upload";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { DocumentIcon } from "~/ui/icons/document.gen";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Label } from "~/ui/primitives/label";
@@ -59,7 +59,7 @@ function DocumentRow({
       gap="sm"
       className="min-w-0 border border-[var(--border)] px-2 py-1"
     >
-      <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
+      <DocumentIcon className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate text-sm">
         {document.filename}
       </span>

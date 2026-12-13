@@ -4,10 +4,6 @@ import type {
   SearchResultGroup,
 } from "@cubby/schemas/search";
 import { type ParsedShortcode, parseShortcode } from "@cubby/shared";
-import { EqualsIcon } from "@phosphor-icons/react/dist/csr/Equals";
-import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -32,6 +28,10 @@ import {
 import { SearchServiceNotice } from "~/features/search/search-service-notice";
 import { useDebug } from "~/lib/hooks/use-debug";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { EqualsIcon } from "~/ui/icons/equals.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
+import { SettingsIcon } from "~/ui/icons/settings.gen";
 import { Badge } from "~/ui/primitives/badge";
 import {
   CommandDialog,
@@ -425,7 +425,7 @@ export function GlobalCommandMenu({
                     }
                   >
                     {scopeLabel}
-                    <XIcon data-icon="inline-end" />
+                    <CloseIcon data-icon="inline-end" />
                   </Badge>
                 ) : undefined
               }
@@ -448,7 +448,7 @@ export function GlobalCommandMenu({
                         }}
                         className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-well hover:text-foreground"
                       >
-                        <XIcon className="size-3.5" />
+                        <CloseIcon className="size-3.5" />
                       </button>
                     ) : null}
                   </div>
@@ -690,7 +690,7 @@ export function GlobalCommandMenu({
                   onClick={seeAll}
                   className="inline-flex min-w-0 items-center gap-1.5 truncate font-medium text-foreground hover:text-primary"
                 >
-                  <MagnifyingGlassIcon className="size-3.5 shrink-0" />
+                  <SearchIcon className="size-3.5 shrink-0" />
                   <span className="truncate">
                     See all results for &ldquo;{trimmedSearch}&rdquo;
                   </span>
@@ -1023,7 +1023,7 @@ function DefaultCommandMenu({
             onClose();
           }}
         >
-          <GearIcon className="size-4" />
+          <SettingsIcon className="size-4" />
           <span>Settings</span>
         </CommandItem>
       </CommandGroup>

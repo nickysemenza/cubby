@@ -191,7 +191,7 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "A device registers itself the first time its companion app connects.",
     },
-    icons: { phosphor: "DeviceMobile", sfSymbol: "iphone", emoji: "📱" },
+    icons: { emoji: "📱" },
     detail: {
       summary: [
         {
@@ -287,12 +287,12 @@ const { definition, readSchemas } = defineEntityModel({
             {
               value: "ios",
               label: "iOS",
-              glyph: { phosphor: "DeviceMobile", sfSymbol: "iphone" },
+              glyph: "mobile",
             },
             {
               value: "macos",
               label: "macOS",
-              glyph: { phosphor: "Laptop", sfSymbol: "laptopcomputer" },
+              glyph: "laptop",
             },
           ],
         },

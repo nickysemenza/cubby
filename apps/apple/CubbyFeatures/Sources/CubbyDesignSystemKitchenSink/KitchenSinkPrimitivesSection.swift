@@ -51,6 +51,13 @@ enum KitchenSinkPrimitivesSection {
             files: ["Primitives/NativeCountBadge.swift"],
             summary: "Plain, muted, monospaced-digit trailing record counts with no badge box."
         ) { NativeCountBadgeSpecimen(config: $0) },
+        .nonVisual(
+            "cubbyIcon",
+            layer: .primitives,
+            title: "CubbyIcon helpers",
+            files: ["Primitives/CubbyIcon+SwiftUI.swift"],
+            reason: "Image(_ icon:) and Label(_:icon:) draw a registry icon; every specimen uses them."
+        ),
     ]
 }
 
@@ -63,12 +70,12 @@ private struct CubbyButtonSpecimen: View {
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 CubbyButton(
                     config.worstCase ? "Approve all 148 pending proposals now" : "Approve",
-                    systemImage: "checkmark",
+                    icon: .check,
                     role: .primary
                 ) { tapCount += 1 }
                 CubbyButton(
                     config.worstCase ? "Review conflicting vendor matches" : "Review",
-                    systemImage: "eye",
+                    icon: .show,
                     role: .secondary
                 ) { tapCount += 1 }
                 CubbyButton(
@@ -77,7 +84,7 @@ private struct CubbyButtonSpecimen: View {
                 ) { tapCount += 1 }
                 CubbyButton(
                     config.worstCase ? "Discard all unsaved shelf changes" : "Discard",
-                    systemImage: "trash",
+                    icon: .delete,
                     role: .destructive
                 ) { tapCount += 1 }
             }
@@ -93,7 +100,7 @@ private struct CubbyButtonSpecimen: View {
                 config.worstCase
                     ? "Full-width confirmation action with an unusually verbose household prompt"
                     : "Full-width primary CTA",
-                systemImage: "checkmark.circle",
+                icon: .approve,
                 role: .primary,
                 fullWidth: true
             ) { tapCount += 1 }
@@ -149,7 +156,7 @@ private struct StatusPillSpecimen: View {
         LabeledOption(
             value: "photo_inventory",
             label: config.worstCase ? "Household photo inventory & pantry grouping" : "Photo import",
-            glyph: KitchenSinkFixtures.optionIcon(sfSymbol: "photo.stack")
+            glyph: .photos
         )
     }
 
@@ -158,14 +165,14 @@ private struct StatusPillSpecimen: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("Condition voice & category option").cubbyEyebrow()
                 WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                    StatusPill(text: "Neutral", tone: .neutral, symbol: "circle")
-                    StatusPill(text: "Complete", tone: .positive, symbol: "checkmark.circle.fill")
-                    StatusPill(text: "Needs data", tone: .warning, symbol: "exclamationmark.triangle.fill")
-                    StatusPill(text: "Overdue", tone: .destructive, symbol: "flame.fill")
+                    StatusPill(text: "Neutral", tone: .neutral, symbol: .incomplete)
+                    StatusPill(text: "Complete", tone: .positive, symbol: .success)
+                    StatusPill(text: "Needs data", tone: .warning, symbol: .warning).symbolVariant(.fill)
+                    StatusPill(text: "Overdue", tone: .destructive, symbol: .calories).symbolVariant(.fill)
                     StatusPill(
                         text: config.worstCase ? "Bulk dry-goods & specialty baking" : "Dry goods",
                         color: CubbyTokens.categoryRamp[2],
-                        symbol: "tag",
+                        symbol: .productCategory,
                         category: true
                     )
                 }

@@ -1,6 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProjectStatus, TaskStatus } from "@cubby/schemas/project";
-import { FunnelIcon } from "@phosphor-icons/react/dist/csr/Funnel";
 import { type QueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
@@ -27,6 +26,7 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { FilterIcon } from "~/ui/icons/filter.gen";
 import { badgeVariantColor } from "~/ui/primitives/badge";
 import { NoneValue } from "~/ui/primitives/none-value";
 
@@ -164,7 +164,7 @@ export function expenseOrderIdColumn(
             className="text-muted-foreground hover:text-foreground"
             aria-label={`Show the rest of order ${v}`}
           >
-            <FunnelIcon className="size-3.5" />
+            <FilterIcon className="size-3.5" />
           </Link>
           <VendorOrderLink
             orderUrl={effectiveExpenseOrderUrl}

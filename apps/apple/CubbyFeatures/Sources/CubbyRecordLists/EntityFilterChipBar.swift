@@ -32,7 +32,7 @@ struct EntityFilterChipBar: View {
                 }
                 .scrollIndicators(.hidden)
                 if let onEdit {
-                    Button("Edit", systemImage: "line.3.horizontal.decrease.circle", action: onEdit)
+                    Button("Edit", systemImage: CubbyIcon.filter.systemName, action: onEdit)
                         .font(.footnote)
                         .buttonStyle(.borderless)
                         .fixedSize()
@@ -62,7 +62,7 @@ struct EntityFilterChipBar: View {
                 Text(shortLabel(chip))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Image(systemName: "xmark.circle.fill")
+                Image(.clear)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                     .layoutPriority(1)

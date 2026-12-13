@@ -9,9 +9,6 @@ import {
 } from "@cubby/schemas/entity-graph";
 import { allEntities, entityRoster } from "@cubby/schemas/entity-roster";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
-import { ListIcon } from "@phosphor-icons/react/dist/csr/List";
-import { NetworkIcon } from "@phosphor-icons/react/dist/csr/Network";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
@@ -28,6 +25,9 @@ import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { GraphIcon } from "~/ui/icons/graph.gen";
+import { ListIcon } from "~/ui/icons/list.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -55,7 +55,7 @@ import { GraphRecordLink } from "./graph-record-content";
 
 const VIEW_OPTIONS = [
   { value: "list", label: "List", icon: <ListIcon className="size-4" /> },
-  { value: "graph", label: "Graph", icon: <NetworkIcon className="size-4" /> },
+  { value: "graph", label: "Graph", icon: <GraphIcon className="size-4" /> },
 ] as const satisfies readonly PickerOption[];
 const DEPTH_OPTIONS: readonly PickerOption[] = [
   { value: "1", label: "1" },
@@ -1100,7 +1100,7 @@ function VisitedRecords({
               disabled={busy.has(selectedKey)}
               onClick={() => void reload()}
             >
-              <ArrowClockwiseIcon className="size-3.5" /> Reload neighborhood
+              <RefreshIcon className="size-3.5" /> Reload neighborhood
             </Button>
           </Row>
           <nav

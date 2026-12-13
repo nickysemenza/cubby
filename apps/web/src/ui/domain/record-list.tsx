@@ -1,5 +1,4 @@
 import type { ReportRowState } from "@cubby/schemas/entity-report";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { Link, type LinkProps } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
@@ -9,6 +8,7 @@ import {
   useContext,
 } from "react";
 
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -338,17 +338,17 @@ export function RecordMore({
         {link ? (
           <Link {...link} className={className}>
             {label}
-            <CaretRightIcon aria-hidden className="size-3" />
+            <ChevronRightIcon aria-hidden className="size-3" />
           </Link>
         ) : href ? (
           <a href={href} className={className}>
             {label}
-            <CaretRightIcon aria-hidden className="size-3" />
+            <ChevronRightIcon aria-hidden className="size-3" />
           </a>
         ) : (
           <button type="button" className={className} onClick={onClick}>
             {label}
-            <CaretRightIcon aria-hidden className="size-3" />
+            <ChevronRightIcon aria-hidden className="size-3" />
           </button>
         )}
       </LedgerCell>

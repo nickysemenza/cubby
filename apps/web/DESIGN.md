@@ -81,6 +81,10 @@ When adding a component under `src/ui/`, register its file in `src/features/syst
 - **Charts.** Analytics use `@nivo/*` with the warm theme (`lib/nivo-theme.ts`), multi-hue palette series, readable legends/center totals, and a `Rows` toggle. Finance → Insights holds financial analytics only; inventory, product and recipe analytics live in their domain hubs.
 - **Motion.** Motion animates only `transform` and `opacity` through interruptible CSS transitions and `@starting-style` (`--brand-motion-exit` 100ms, `-fast` 120ms, `-standard` 180ms, `-slow` 240ms, `ease-cozy`). Hover states are gated on `@media (hover: hover)`. Every 100+/day keyboard action is instant. No `transition-all`, no skeleton shimmer, no infinite `animate-ping`.
 
+## Icons
+
+Every icon is named for what it means in `packages/shared/src/icons.ts`, which pairs a Phosphor glyph (web) with an SF Symbol (Apple). To add one, add an entry named for the meaning (`archive`, not `box`), mark a reused glyph with `sameGlyphAs`, and run `pnpm generate`. Web imports `~/ui/icons/<name>.gen` (`EditIcon`); schema data (option glyphs, entity and sidebar icons) stores the name. Only the registry modules import `@phosphor-icons/*`.
+
 ## Do's and Don'ts
 
 ### Do
@@ -106,6 +110,7 @@ These Oxlint rules hold the system in place (`vite.config.ts`, `tools/oxlint/cub
 | Semantic tokens only, no `dark:` / palette classes / rgba shadows | `cubby/no-dark-variant`, `cubby/no-hardcoded-color-class`, `cubby/no-inline-rgba-shadow`                                                                        |
 | Nothing renders under 11px (`text-2xs`)                           | `cubby/no-sub-floor-text-size`                                                                                                                                  |
 | Entity shortcodes render as pills                                 | `cubby/no-raw-entity-shortcode`, `cubby/no-placeholder-entity-ref-name`                                                                                         |
+| Icons come from the registry (`packages/shared/src/icons.ts`)     | `cubby/no-direct-icon-import`                                                                                                                                   |
 | Owned primitives instead of raw elements                          | `cubby/no-raw-kbd`, `cubby/no-raw-table`, `cubby/no-raw-details`, `cubby/no-native-select`, `eslint/no-restricted-imports`, `cubby/no-native-number-date-input` |
 | Ordinary overlays go through `Overlay`                            | `cubby/no-ordinary-dialog-bypass`                                                                                                                               |
 | One record-list engine                                            | `cubby/no-direct-column-layout`                                                                                                                                 |

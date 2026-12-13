@@ -1,12 +1,9 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-
-import "~/ui/data-ink/table/table.css";
-import { ListIcon } from "@phosphor-icons/react/dist/csr/List";
-import { ListDashesIcon } from "@phosphor-icons/react/dist/csr/ListDashes";
 import type { RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
+
+import "~/ui/data-ink/table/table.css";
 import type { ReactNode } from "react";
 import {
   useCallback,
@@ -54,6 +51,9 @@ import {
   type VirtualRecordRow,
 } from "~/ui/data-ink/table/virtual-body";
 import { TreeStatusRow } from "~/ui/data-ink/tree-status-row";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { ListIcon } from "~/ui/icons/list.gen";
+import { OutlineIcon } from "~/ui/icons/outline.gen";
 import { ValueChangeScope } from "~/ui/machinery/value-change";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -490,7 +490,7 @@ function NestedListToggle({ toggle }: { toggle: NestToggle }) {
       {toggle.nested ? (
         <ListIcon className="size-4" />
       ) : (
-        <ListDashesIcon className="size-4" />
+        <OutlineIcon className="size-4" />
       )}
     </Button>
   );

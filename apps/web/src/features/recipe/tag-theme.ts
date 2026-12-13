@@ -1,8 +1,8 @@
-import { BookIcon } from "@phosphor-icons/react/dist/csr/Book";
-import { ForkKnifeIcon } from "@phosphor-icons/react/dist/csr/ForkKnife";
-import { TagIcon } from "@phosphor-icons/react/dist/csr/Tag";
-import { UserIcon } from "@phosphor-icons/react/dist/csr/User";
-import type { Icon } from "@phosphor-icons/react/lib";
+import type { Icon } from "~/ui/icon";
+import { CookbookIcon } from "~/ui/icons/cookbook.gen";
+import { FoodIcon } from "~/ui/icons/food.gen";
+import { PersonIcon } from "~/ui/icons/person.gen";
+import { ProductCategoryIcon } from "~/ui/icons/product-category.gen";
 
 /**
  * Known tag prefixes with their display info
@@ -75,13 +75,13 @@ export const getTagTint = (prefix: TagPrefix): string =>
 export const getTagIcon = (prefix: TagPrefix): Icon => {
   switch (prefix) {
     case "cuisine":
-      return ForkKnifeIcon;
+      return FoodIcon;
     case "author":
-      return UserIcon;
+      return PersonIcon;
     case "cookbook":
-      return BookIcon;
+      return CookbookIcon;
     case "none":
-      return TagIcon;
+      return ProductCategoryIcon;
   }
 };
 

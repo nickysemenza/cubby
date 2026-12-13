@@ -1,10 +1,10 @@
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { ClipboardIcon } from "@phosphor-icons/react/dist/csr/Clipboard";
 import { cn } from "cn";
 
 import { copyShortcodes } from "~/lib/clipboard";
 import { useCopiedFlag } from "~/lib/hooks/use-copied-flag";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { CopyIcon } from "~/ui/icons/copy.gen";
 
 /**
  * A shortcode, click-to-copy.
@@ -50,7 +50,7 @@ export function CopyableShortcode({
           (copied ? (
             <CheckIcon className="size-3" />
           ) : (
-            <ClipboardIcon className="size-3 opacity-60" />
+            <CopyIcon className="size-3 opacity-60" />
           ))}
       </button>
       <span aria-live="polite" className="sr-only">

@@ -53,7 +53,7 @@ private struct KitchenSinkTokensSpecimen: View {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                     ForEach(AppDomain.allCases) { domain in
                         HStack(spacing: CubbyTokens.Space.xs) {
-                            Image(systemName: domain.symbol)
+                            Image(domain.symbol)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(domain.color)
                             Text(domain.title)

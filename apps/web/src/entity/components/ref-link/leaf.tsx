@@ -2,7 +2,6 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
-import { FunnelIcon } from "@phosphor-icons/react/dist/csr/Funnel";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { Link, type LinkProps, useParams } from "@tanstack/react-router";
 import { cva } from "class-variance-authority";
@@ -39,6 +38,7 @@ import {
   RecordPillHost,
   useRecordPillSlots,
 } from "~/ui/domain/record-pill";
+import { FilterIcon } from "~/ui/icons/filter.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { ExternalLinkIcon } from "~/ui/primitives/external-link";
 import { HoverCard, HoverCardContent } from "~/ui/primitives/hover-card";
@@ -711,7 +711,7 @@ export function FilterRefLink({
         className,
       )}
     >
-      <FunnelIcon aria-hidden className="size-3.5" />
+      <FilterIcon aria-hidden className="size-3.5" />
     </Link>
   );
 

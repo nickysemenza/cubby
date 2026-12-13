@@ -1,10 +1,10 @@
 import tokenCatalog from "@cubby/design-tokens/catalog.json";
 import tokens from "@cubby/design-tokens/tokens.json";
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
 import { type CSSProperties, useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 
@@ -435,7 +435,7 @@ function MotionSpecimen() {
           variant="outline"
           onClick={() => setFilled((value) => !value)}
         >
-          <ArrowCounterClockwiseIcon /> Replay
+          <ResetIcon /> Replay
         </Button>
         <span className="font-mono text-2xs text-muted-foreground">
           ease-cozy {tokens.values["ease-cozy"]}

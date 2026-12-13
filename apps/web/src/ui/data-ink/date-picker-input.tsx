@@ -1,6 +1,5 @@
 "use client";
 
-import { CalendarIcon } from "@phosphor-icons/react/dist/csr/Calendar";
 import { cn } from "cn";
 import type { ComponentProps } from "react";
 import {
@@ -18,6 +17,7 @@ import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import { parsePlainDateInput } from "~/lib/plain-date-input";
 import type { Calendar as CalendarComponent } from "~/ui/data-ink/calendar";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { DateIcon } from "~/ui/icons/date.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import {
   Popover,
@@ -284,7 +284,7 @@ export function DatePickerInput({
             disabled={disabled}
             className="inline-flex h-full w-7 shrink-0 items-center justify-center border-l border-input-border text-muted-foreground transition-colors hover:bg-input/40 hover:text-foreground focus-visible:ring-[2px] focus-visible:ring-ring/40 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 max-sm:w-10"
           >
-            <CalendarIcon className="size-3.5" />
+            <DateIcon className="size-3.5" />
           </PopoverTrigger>
         </div>
         {error && (

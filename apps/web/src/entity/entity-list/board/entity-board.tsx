@@ -9,7 +9,6 @@ import {
   useDroppable,
   type DragEndEvent,
 } from "@dnd-kit/core";
-import { DotsSixVerticalIcon } from "@phosphor-icons/react/dist/csr/DotsSixVertical";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useMemo, useState, type ReactNode } from "react";
@@ -48,6 +47,7 @@ import {
 import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
 import { Picker } from "~/ui/forms/picker";
 import { useCubbyDndSensors } from "~/ui/forms/sensors";
+import { DragHandleIcon } from "~/ui/icons/drag-handle.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import {
@@ -680,7 +680,7 @@ function BoardCard({
             aria-label={`Drag ${String(row[metadata.summary.titleField] ?? row.id)}`}
             className="-ml-0.5 flex min-h-11 shrink-0 cursor-grab touch-none items-center text-muted-foreground opacity-40 group-hover/card:opacity-100 active:cursor-grabbing md:min-h-(--control-height-xs)"
           >
-            <DotsSixVerticalIcon aria-hidden="true" className="size-3" />
+            <DragHandleIcon aria-hidden="true" className="size-3" />
           </button>
         )}
         <span className="min-w-0 flex-1 truncate">

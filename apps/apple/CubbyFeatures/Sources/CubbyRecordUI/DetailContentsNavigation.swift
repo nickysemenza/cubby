@@ -1,4 +1,5 @@
 import CubbyDesignSystem
+import CubbyKitCore
 import SwiftUI
 
 package struct DetailContentsEntry: Identifiable {
@@ -159,7 +160,7 @@ package struct DetailContentsNavigation: ViewModifier {
                         Button {
                             presented.toggle()
                         } label: {
-                            Label("Contents", systemImage: "list.bullet.indent")
+                            Label("Contents", icon: .outline)
                         }
                         .accessibilityIdentifier("detail.contents")
                         .popover(isPresented: popoverBinding(width: geometry.size.width)) {
@@ -236,7 +237,7 @@ package struct DetailContentsNavigation: ViewModifier {
                                 }
                                 Spacer()
                                 if current == entry.id {
-                                    Image(systemName: "checkmark").accessibilityHidden(true)
+                                    Image(.check).accessibilityHidden(true)
                                 }
                             }
                             .contentShape(Rectangle())

@@ -1,8 +1,9 @@
 import { NumberField } from "@base-ui/react/number-field";
-import { MinusIcon } from "@phosphor-icons/react/dist/csr/Minus";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { cn } from "cn";
 import type * as React from "react";
+
+import { AddIcon } from "~/ui/icons/add.gen";
+import { DecrementIcon } from "~/ui/icons/decrement.gen";
 
 import { inputFrameClassName } from "./input-frame";
 
@@ -90,7 +91,7 @@ export function NumberInput({
       >
         {stepButtons && (
           <NumberField.Decrement aria-label="Decrease" className={buttonClass}>
-            <MinusIcon aria-hidden className={iconClass} />
+            <DecrementIcon aria-hidden className={iconClass} />
           </NumberField.Decrement>
         )}
         {startAdornment != null && (
@@ -129,7 +130,7 @@ export function NumberInput({
         )}
         {stepButtons && (
           <NumberField.Increment aria-label="Increase" className={buttonClass}>
-            <PlusIcon aria-hidden className={iconClass} />
+            <AddIcon aria-hidden className={iconClass} />
           </NumberField.Increment>
         )}
       </NumberField.Group>

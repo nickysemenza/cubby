@@ -2,13 +2,14 @@ import {
   fieldDecisionOf,
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
-import { ArrowElbowDownRightIcon } from "@phosphor-icons/react/dist/csr/ArrowElbowDownRight";
-import { GearSixIcon } from "@phosphor-icons/react/dist/csr/GearSix";
-import { PencilSimpleIcon } from "@phosphor-icons/react/dist/csr/PencilSimple";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import type { Icon } from "@phosphor-icons/react/lib";
 import { cn } from "cn";
 import type { ComponentPropsWithoutRef } from "react";
+
+import type { Icon } from "~/ui/icon";
+import { ComputedIcon } from "~/ui/icons/computed.gen";
+import { EditIcon } from "~/ui/icons/edit.gen";
+import { InheritedIcon } from "~/ui/icons/inherited.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 
 /**
  * Where a value came from, as one of Sunroom's four inline provenance chips:
@@ -31,19 +32,19 @@ const GLYPH: Record<
   { Icon: Icon; label: string; title: string; className: string }
 > = {
   inherited: {
-    Icon: ArrowElbowDownRightIcon,
+    Icon: InheritedIcon,
     label: "Inherited",
     title: "Inherited from another record",
     className: "bg-info-surface text-info",
   },
   ai: {
-    Icon: GearSixIcon,
+    Icon: ComputedIcon,
     label: "Cubby",
     title: "Worked out by Cubby",
     className: "bg-muted text-foreground-secondary",
   },
   direct: {
-    Icon: PencilSimpleIcon,
+    Icon: EditIcon,
     label: "Direct",
     title: "Set on this record",
     className: "bg-positive-surface text-positive",

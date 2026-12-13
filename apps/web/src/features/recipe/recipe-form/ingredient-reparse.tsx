@@ -1,6 +1,4 @@
 import type { Amount } from "@cubby/schemas/codec";
-import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
-import { ArrowsSplitIcon } from "@phosphor-icons/react/dist/csr/ArrowsSplit";
 import { useMemo, useState } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import { toast } from "sonner";
@@ -11,6 +9,8 @@ import {
   trackedItemName,
 } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
+import { SplitIcon } from "~/ui/icons/split.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { formatAmounts } from "~/ui/primitives/format-amount";
@@ -238,7 +238,7 @@ export function IngredientReparse({
             onClick={apply}
             title="Re-parse this line with the current parser and apply"
           >
-            <ArrowClockwiseIcon className="size-3" />
+            <RefreshIcon className="size-3" />
             Re-parse
           </Button>
         </div>
@@ -259,7 +259,7 @@ export function IngredientReparse({
               .map((item) => primaryIngredientName(item.parsed))
               .join(", ")}`}
           >
-            <ArrowsSplitIcon className="size-3" />
+            <SplitIcon className="size-3" />
             Split
           </Button>
         </div>

@@ -1,8 +1,6 @@
 import { imageProcessingJobStateOptions } from "@cubby/schemas/compiler/activity-fields";
 import type { ImageProcessingJobState } from "@cubby/schemas/image-processing";
 import type { PhotoRunImage } from "@cubby/schemas/photo-import-run";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import {
@@ -12,6 +10,8 @@ import {
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Image } from "~/ui/domain/image";
 import { StateBadge } from "~/ui/domain/state-badge";
+import { PendingIcon } from "~/ui/icons/pending.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
 import { Badge } from "~/ui/primitives/badge";
 import {
   Tooltip,
@@ -64,7 +64,7 @@ function ProcessingBadge({
   if (!state)
     return (
       <span className="text-2xs text-muted-foreground">
-        <ClockIcon className="mr-1 inline size-3" aria-hidden="true" />
+        <PendingIcon className="mr-1 inline size-3" aria-hidden="true" />
         {label}: not queued
       </span>
     );
@@ -191,9 +191,9 @@ export function PhotoTable({
                     }
                   >
                     {photo.localAnalysisReady ? (
-                      <CheckCircleIcon className="size-3" aria-hidden="true" />
+                      <SuccessIcon className="size-3" aria-hidden="true" />
                     ) : (
-                      <ClockIcon className="size-3" aria-hidden="true" />
+                      <PendingIcon className="size-3" aria-hidden="true" />
                     )}
                     Device: {photo.localAnalysisReady ? "Done" : "Not received"}
                   </Badge>

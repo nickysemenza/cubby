@@ -8,11 +8,6 @@ import {
   type EntityTimelineOut,
   type EntityTimelineRow,
 } from "@cubby/schemas/entity-timeline";
-import { ArrowDownIcon } from "@phosphor-icons/react/dist/csr/ArrowDown";
-import { ArrowUpIcon } from "@phosphor-icons/react/dist/csr/ArrowUp";
-import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank";
-import { CalendarCheckIcon } from "@phosphor-icons/react/dist/csr/CalendarCheck";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { type ReactNode, useId, useMemo, useState } from "react";
@@ -48,6 +43,11 @@ import {
 } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { CalendarIcon } from "~/ui/icons/calendar.gen";
+import { MoveDownIcon } from "~/ui/icons/move-down.gen";
+import { MoveUpIcon } from "~/ui/icons/move-up.gen";
+import { ScheduledIcon } from "~/ui/icons/scheduled.gen";
+import { TimeIcon } from "~/ui/icons/time.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EnumPill } from "~/ui/primitives/enum-pill";
@@ -97,12 +97,12 @@ const MODE_OPTIONS: readonly (PickerOption & { value: EntityTimelineMode })[] =
     {
       value: "events",
       label: "Events",
-      icon: <ClockIcon className="size-4" />,
+      icon: <TimeIcon className="size-4" />,
     },
     {
       value: "lifecycles",
       label: "Lifecycles",
-      icon: <CalendarBlankIcon className="size-4" />,
+      icon: <CalendarIcon className="size-4" />,
     },
   ];
 
@@ -206,9 +206,9 @@ const ORDER_OPTIONS: readonly (PickerOption & {
   {
     value: "desc",
     label: "Newest",
-    icon: <ArrowDownIcon className="size-4" />,
+    icon: <MoveDownIcon className="size-4" />,
   },
-  { value: "asc", label: "Oldest", icon: <ArrowUpIcon className="size-4" /> },
+  { value: "asc", label: "Oldest", icon: <MoveUpIcon className="size-4" /> },
 ];
 
 /** One labelled From / To chip of the band. */
@@ -380,7 +380,7 @@ function Controls({
           size="sm"
           onClick={() => onChange({ order: order === "desc" ? "asc" : "desc" })}
         >
-          {order === "desc" ? <ArrowDownIcon /> : <ArrowUpIcon />}
+          {order === "desc" ? <MoveDownIcon /> : <MoveUpIcon />}
           {order === "desc" ? "Newest first" : "Oldest first"}
         </Button>
       </Row>
@@ -442,7 +442,7 @@ function EventLine({
             {event.label}
           </TimelineLink>
           <EnumPill
-            icon={<ClockIcon />}
+            icon={<TimeIcon />}
             color={kindColor(event.kind)}
             className="text-xs"
           >
@@ -513,7 +513,7 @@ function EventsView({
     return (
       <Visualization
         state={{ status: "empty" }}
-        icon={CalendarCheckIcon}
+        icon={ScheduledIcon}
         message="Nothing dated in this window."
       />
     );
@@ -564,7 +564,7 @@ function LifecyclesView({
     return (
       <Visualization
         state={{ status: "empty" }}
-        icon={CalendarCheckIcon}
+        icon={ScheduledIcon}
         message="Nothing dated in this window."
       />
     );
@@ -679,7 +679,7 @@ function LifecyclesView({
       </Panel>
       <Row wrap gap="md" className="text-xs">
         {kinds.map((kind) => (
-          <EnumPill key={kind} icon={<ClockIcon />} color={kindColor(kind)}>
+          <EnumPill key={kind} icon={<TimeIcon />} color={kindColor(kind)}>
             {kindLabel(kind)}
           </EnumPill>
         ))}

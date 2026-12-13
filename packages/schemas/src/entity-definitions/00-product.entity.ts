@@ -579,10 +579,7 @@ export const { definition, readSchemas } = defineEntityModel(
                 value: "unknown",
                 label: "Unclassified",
                 color: "neutral-status",
-                glyph: {
-                  phosphor: "Question",
-                  sfSymbol: "questionmark.circle",
-                },
+                glyph: "unknown",
               },
               {
                 value: "purchased",
@@ -610,7 +607,7 @@ export const { definition, readSchemas } = defineEntityModel(
             listOrder: 22,
             optionRole: "category",
             optionColor: "domain-pantry",
-            optionGlyph: { phosphor: "Package", sfSymbol: "shippingbox" },
+            optionGlyph: "item",
           },
           validation: {
             read: z

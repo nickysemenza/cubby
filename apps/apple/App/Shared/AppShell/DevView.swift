@@ -47,7 +47,7 @@ struct DevView: View {
                             .foregroundStyle(.secondary)
                         }
                     } icon: {
-                        Image(systemName: "paintpalette")
+                        Image(.appearance)
                             .foregroundStyle(CubbyTokens.cta)
                     }
                 }

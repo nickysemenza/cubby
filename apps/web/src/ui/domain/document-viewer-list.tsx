@@ -1,8 +1,8 @@
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import { cn } from "cn";
 import prettyBytes from "pretty-bytes";
 import { type FC, useEffect, useRef } from "react";
 
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -88,7 +88,7 @@ const DocumentViewer: FC<{
             "shrink-0",
           )}
         >
-          <ArrowSquareOutIcon aria-hidden className="size-3" />
+          <ExternalLinkIcon aria-hidden className="size-3" />
           Open
         </a>
       </Row>

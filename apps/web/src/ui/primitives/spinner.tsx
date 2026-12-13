@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { CircleNotchIcon } from "@phosphor-icons/react/dist/csr/CircleNotch";
+import { LoadingIcon } from "~/ui/icons/loading.gen";
 
 const sizeClasses = {
   sm: "size-3",
@@ -23,7 +23,7 @@ interface SpinnerProps extends Omit<React.ComponentProps<"svg">, "size"> {
 function Spinner({ className, size = "default", ...props }: SpinnerProps) {
   const labelled = props["aria-label"] !== undefined;
   return (
-    <CircleNotchIcon
+    <LoadingIcon
       data-slot="spinner"
       {...(labelled ? { role: "status" } : { "aria-hidden": true })}
       className={cn("animate-spin", sizeClasses[size], className)}

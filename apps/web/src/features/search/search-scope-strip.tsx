@@ -2,7 +2,6 @@ import {
   type SearchableEntity,
   searchableEntities,
 } from "@cubby/schemas/search";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { cn } from "cn";
 import { useRef } from "react";
 
@@ -11,6 +10,7 @@ import {
   useOverflowFade,
   OVERFLOW_FADE_X,
 } from "~/lib/hooks/use-overflow-fade";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -178,7 +178,7 @@ export function SearchScopeStrip({
                 className="inline-flex shrink-0 items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <span>More</span>
-                <CaretDownIcon className="size-3" />
+                <ChevronDownIcon className="size-3" />
               </button>
             }
           />

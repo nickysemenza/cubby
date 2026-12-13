@@ -107,13 +107,13 @@ package struct RecordSelectionIdentity: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else if resolver.missing.contains(id) {
-            Label(resolver.title(id, descriptor: descriptor), systemImage: "questionmark.folder")
+            Label(resolver.title(id, descriptor: descriptor), icon: .unfiled)
                 .foregroundStyle(.secondary)
         } else if let message = resolver.errors[id] {
             if let retry {
                 InlineLoadFailure(message: message, retry: retry)
             } else {
-                Label(resolver.title(id, descriptor: descriptor), systemImage: "exclamationmark.triangle")
+                Label(resolver.title(id, descriptor: descriptor), icon: .warning)
                     .foregroundStyle(.secondary)
             }
         } else {

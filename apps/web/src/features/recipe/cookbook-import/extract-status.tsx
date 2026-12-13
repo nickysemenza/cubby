@@ -1,11 +1,11 @@
 import type { RunShortcode } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ProhibitIcon } from "@phosphor-icons/react/dist/csr/Prohibit";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatMinutesSeconds } from "~/lib/format-duration";
 import { formatSmallCurrency } from "~/lib/number-format";
+import { BlockedIcon } from "~/ui/icons/blocked.gen";
+import { ErrorIcon } from "~/ui/icons/error.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import {
@@ -425,7 +425,7 @@ export function ExtractStatusLine({
         gap="xs"
         className="text-xs text-destructive"
       >
-        <WarningCircleIcon className="size-3" /> {phase.message}
+        <ErrorIcon className="size-3" /> {phase.message}
       </Row>
     );
   }
@@ -530,7 +530,7 @@ export function ExtractProgressPanel({
           ) : null}
         </Row>
         <Button type="button" variant="outline" size="sm" onClick={onCancel}>
-          <ProhibitIcon className="mr-1 size-3" />
+          <BlockedIcon className="mr-1 size-3" />
           Cancel
         </Button>
       </Row>

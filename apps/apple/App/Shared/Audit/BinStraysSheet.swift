@@ -28,7 +28,7 @@ struct BinStraysSheet: View {
                 if session.strays.isEmpty && session.adoptions.isEmpty && summary == nil && failure == nil {
                     ContentUnavailableView(
                         "No items to move here",
-                        systemImage: "tray",
+                        systemImage: CubbyIcon.unsorted.systemName,
                         description: Text(
                             "Products stocked elsewhere and bins scanned inside this one appear here.")
                     )

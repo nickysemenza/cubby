@@ -1,4 +1,4 @@
-import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
@@ -45,7 +45,7 @@ export function BackgroundRefreshStatus() {
           })
         }
       >
-        <ArrowClockwiseIcon aria-hidden />
+        <RefreshIcon aria-hidden />
       </Button>
     );
   if (!visible) return null;

@@ -2,8 +2,6 @@ import type { EntityRef } from "@cubby/schemas/entity";
 import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
-import { ArrowRightIcon } from "@phosphor-icons/react/dist/csr/ArrowRight";
-import { NetworkIcon } from "@phosphor-icons/react/dist/csr/Network";
 import {
   useInfiniteQuery,
   useQuery,
@@ -31,6 +29,8 @@ import {
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
 import { toggleInSet } from "~/lib/toggle-in-set";
+import { ForwardIcon } from "~/ui/icons/forward.gen";
+import { GraphIcon } from "~/ui/icons/graph.gen";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Panel } from "~/ui/surfaces/panel";
@@ -178,7 +178,7 @@ function ProjectScheduleSurface({
               }
               className="inline-flex size-10 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
             >
-              <NetworkIcon className="size-3.5" aria-hidden="true" />
+              <GraphIcon className="size-3.5" aria-hidden="true" />
             </button>
           )}
         </span>
@@ -197,7 +197,7 @@ function ProjectScheduleSurface({
         </span>
         <span className="inline-flex items-center gap-1">
           Open a name for its record{" "}
-          <ArrowRightIcon className="size-3" aria-hidden="true" />
+          <ForwardIcon className="size-3" aria-hidden="true" />
         </span>
       </div>
       {selected && (

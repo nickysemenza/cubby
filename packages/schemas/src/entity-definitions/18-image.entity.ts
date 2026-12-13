@@ -397,7 +397,7 @@ export const { definition, readSchemas } = defineEntityModel(
         description:
           "Add photos to attach them to recipes, products, and places.",
       },
-      icons: { phosphor: "Image", sfSymbol: "photo", emoji: "🖼️" },
+      icons: { emoji: "🖼️" },
       detail: {
         omitRelations: {
           "sighting-devices":
@@ -694,10 +694,7 @@ export const { definition, readSchemas } = defineEntityModel(
                 value: "unknown",
                 label: "Unknown",
                 color: "neutral-status",
-                glyph: {
-                  phosphor: "Question",
-                  sfSymbol: "questionmark.circle",
-                },
+                glyph: "unknown",
               },
               {
                 value: "screenshot",
@@ -709,7 +706,7 @@ export const { definition, readSchemas } = defineEntityModel(
             columnGroup: "Provenance",
             optionRole: "category",
             optionColor: "neutral-status",
-            optionGlyph: { phosphor: "Image", sfSymbol: "photo" },
+            optionGlyph: "image",
           },
           validation: {
             read: z.enum(imageSourceValues),

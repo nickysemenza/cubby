@@ -460,7 +460,7 @@ const { definition, readSchemas } = defineEntityModel({
         "Track the places money goes \u2014 retailers, contractors, suppliers \u2014 so every purchase and expense can point at one.",
       actionLabel: "Add Vendor",
     },
-    icons: { phosphor: "Storefront", sfSymbol: "storefront", emoji: "🏪" },
+    icons: { emoji: "🏪" },
     detail: {
       hero: { extraActions: ["fetchLogo", "refreshLogo"] },
       summary: [
@@ -702,10 +702,7 @@ const { definition, readSchemas } = defineEntityModel({
               label: "Unspecified",
               description: "Insufficient evidence",
               color: "neutral-status",
-              glyph: {
-                phosphor: "Question",
-                sfSymbol: "questionmark.circle",
-              },
+              glyph: "unknown",
             },
             {
               value: "mixed_retail",
@@ -741,7 +738,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnLabel: "Profile",
           optionRole: "category",
           optionColor: "domain-purchases",
-          optionGlyph: { phosphor: "Storefront", sfSymbol: "storefront" },
+          optionGlyph: "vendor",
         },
         validation: {
           read: vendorSpendingProfile.default("unspecified"),
@@ -792,10 +789,7 @@ const { definition, readSchemas } = defineEntityModel({
               description:
                 "Insufficient or mixed evidence; leave itemization expectation unclassified",
               color: "neutral-status",
-              glyph: {
-                phosphor: "Question",
-                sfSymbol: "questionmark.circle",
-              },
+              glyph: "unknown",
             },
             {
               value: "required",
@@ -937,7 +931,7 @@ const { definition, readSchemas } = defineEntityModel({
               quiet: true,
               label: "Business",
               description: "A company or merchant",
-              glyph: { phosphor: "Storefront", sfSymbol: "storefront" },
+              glyph: "vendor",
             },
             {
               value: "individual",
@@ -945,7 +939,7 @@ const { definition, readSchemas } = defineEntityModel({
               description:
                 "A person paid commercially, such as a landlord or contractor",
               color: "neutral-status",
-              glyph: { phosphor: "User", sfSymbol: "person" },
+              glyph: "person",
             },
           ],
         },
@@ -968,18 +962,18 @@ const { definition, readSchemas } = defineEntityModel({
             {
               value: "online_account",
               label: "Online account",
-              glyph: { phosphor: "Globe", sfSymbol: "globe" },
+              glyph: "web",
             },
             {
               value: "receipt_only",
               label: "Receipt only",
-              glyph: { phosphor: "Receipt", sfSymbol: "receipt" },
+              glyph: "receipt",
             },
             {
               value: "not_expected",
               label: "Not expected",
               color: "neutral-status",
-              glyph: { phosphor: "MinusCircle", sfSymbol: "minus.circle" },
+              glyph: "excluded",
             },
           ],
         },
@@ -1104,28 +1098,25 @@ const { definition, readSchemas } = defineEntityModel({
               value: "seller",
               label: "Seller",
               color: "category-1",
-              glyph: { phosphor: "Storefront", sfSymbol: "storefront" },
+              glyph: "vendor",
             },
             {
               value: "brand",
               label: "Brand",
               color: "category-2",
-              glyph: { phosphor: "Tag", sfSymbol: "tag" },
+              glyph: "productCategory",
             },
             {
               value: "both",
               label: "Both",
               color: "category-3",
-              glyph: {
-                phosphor: "Intersect",
-                sfSymbol: "circle.lefthalf.filled",
-              },
+              glyph: "partial",
             },
             {
               value: "unused",
               label: "Unused",
               color: "neutral-status",
-              glyph: { phosphor: "MinusCircle", sfSymbol: "minus.circle" },
+              glyph: "excluded",
             },
           ],
         },

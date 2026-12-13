@@ -46,15 +46,15 @@ struct CodeModePanel: View {
                 Button("Count here") { Task { await camera.openRecount(scope: LocationCode(id)) } }
             }
         case .link(.entity(let key, let id)):
-            heading(id, detail: nil, symbol: EntityCatalog[key].sfSymbol)
+            heading(id, detail: nil, symbol: EntityCatalog[key].icon)
             actions { Button("Open") { open(.entity(key, id: id)) } }
         case .link(let link):
-            heading(link.url.absoluteString, detail: nil, symbol: "link")
+            heading(link.url.absoluteString, detail: nil, symbol: .link)
             actions { Button("Open") { model.navigator.open(link) } }
         case .products(let rows, let code):
             heading(
                 rows.count == 1 ? "1 product carries this code" : "\(rows.count) products carry this code",
-                detail: code, symbol: "barcode")
+                detail: code, symbol: .product)
             SheetCard(padding: 0, spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 {
@@ -88,7 +88,7 @@ struct CodeModePanel: View {
                 camera.stockHere(code: code)
             }
         case .text(let value):
-            heading("“\(value)” is not a code", detail: nil, symbol: "magnifyingglass")
+            heading("“\(value)” is not a code", detail: nil, symbol: .search)
             actions {
                 Button("Search for it") {
                     model.navigator.pendingSearchQuery = value
@@ -105,10 +105,10 @@ struct CodeModePanel: View {
     }
 
     private func heading(
-        _ title: String, detail: String?, symbol: String = EntityCatalog[.location].sfSymbol
+        _ title: String, detail: String?, symbol: CubbyIcon = EntityCatalog[.location].icon
     ) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            Image(systemName: symbol).foregroundStyle(CubbyTokens.graphiteSecondary)
+            Image(symbol).foregroundStyle(CubbyTokens.graphiteSecondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.cubbyTitle)
@@ -122,7 +122,7 @@ struct CodeModePanel: View {
                 }
             }
             Spacer(minLength: CubbyTokens.Space.sm)
-            Button("Clear", systemImage: "xmark.circle.fill", action: camera.clearOutcome)
+            Button("Clear", systemImage: CubbyIcon.clear.systemName, action: camera.clearOutcome)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)

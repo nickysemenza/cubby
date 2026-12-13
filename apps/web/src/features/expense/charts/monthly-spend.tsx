@@ -1,5 +1,4 @@
 import type { ExpenseMonthlyAggregate } from "@cubby/schemas/project";
-import { CalendarDotsIcon } from "@phosphor-icons/react/dist/csr/CalendarDots";
 import { useMemo } from "react";
 
 import { monthLabel } from "~/features/project/project-formatting";
@@ -14,6 +13,7 @@ import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
 import { ChartSwatch, NivoChartCard } from "~/ui/data-ink/nivo-chart-card";
 import { ResponsiveBar } from "~/ui/data-ink/nivo-responsive";
 import { Visualization } from "~/ui/data-ink/visualization";
+import { CalendarIcon } from "~/ui/icons/calendar.gen";
 
 type MonthDatum = {
   month: string;
@@ -68,7 +68,7 @@ export function MonthlySpend({
     return (
       <Visualization
         state={{ status: "empty" }}
-        icon={CalendarDotsIcon}
+        icon={CalendarIcon}
         message="No dated expense data."
       />
     );

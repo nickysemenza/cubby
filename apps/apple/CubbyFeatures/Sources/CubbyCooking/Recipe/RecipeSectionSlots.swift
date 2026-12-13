@@ -181,7 +181,7 @@ package struct CookbookImportProgressSlot: View {
             if retired == true {
                 Label(
                     "Extracted with a retired format. Re-extract from the EPUB on web to restore the source, its run report, and sub-recipe links.",
-                    systemImage: "exclamationmark.triangle"
+                    icon: .warning
                 )
                 .font(.caption).foregroundStyle(CubbyTokens.warning)
             }

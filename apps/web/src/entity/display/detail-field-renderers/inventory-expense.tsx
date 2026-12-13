@@ -3,7 +3,6 @@ import {
   inventoryShortcode,
   productShortcode,
 } from "@cubby/schemas/identifiers";
-import { ReceiptIcon } from "@phosphor-icons/react/dist/csr/Receipt";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
@@ -17,6 +16,7 @@ import { expense } from "~/integrations/tanstack-query/generated/domains/expense
 import { formatCurrency } from "~/lib/number-format";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { ExpenseIcon } from "~/ui/icons/expense.gen";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
@@ -128,7 +128,7 @@ export function InventoryRecordExpenseAction({
         disabled={!context.data}
         onClick={() => setOpen(true)}
       >
-        <ReceiptIcon />
+        <ExpenseIcon />
         Record expense
       </Button>
       <EntityEditDialog

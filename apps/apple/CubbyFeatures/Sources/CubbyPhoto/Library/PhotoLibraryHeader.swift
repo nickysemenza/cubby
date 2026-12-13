@@ -231,9 +231,9 @@ struct PhotoLibraryHeader: View {
             Toggle("Dim photos in Cubby", isOn: $dimPhotosInCubby)
                 .accessibilityIdentifier("photos.dimInCubby")
                 .help("Greys out strong Cubby matches. Photos remain selectable.")
-            Button("Badge key…", systemImage: "info.circle") { showsBadgeKey = true }
+            Button("Badge key…", systemImage: CubbyIcon.info.systemName) { showsBadgeKey = true }
         } label: {
-            Label("View options", systemImage: "ellipsis.circle")
+            Label("View options", icon: .more)
                 .labelStyle(.iconOnly)
                 #if os(iOS)
                     .frame(minWidth: 44, minHeight: 44)
@@ -281,17 +281,17 @@ private struct PhotoBadgeKey: View {
                     Circle().fill(.gray).frame(width: 12, height: 12).accessibilityHidden(true)
                     Text("Analyzed; no category found")
                 }
-                Label("Plain badge: classification pending", systemImage: "circle")
+                Label("Plain badge: classification pending", icon: .incomplete)
                 Divider()
                 Text("The symbol or record abbreviation shows the Cubby match.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading) {
-                    Label("In Cubby", systemImage: "checkmark.circle.fill")
-                    Label("Possible match", systemImage: "questionmark.circle.fill")
-                    Label("No match found", systemImage: "photo.badge.plus")
-                    Label("Not checked", systemImage: "questionmark.circle")
-                    Label("Checking", systemImage: "arrow.trianglehead.2.clockwise")
-                    Label("Unavailable", systemImage: "exclamationmark.triangle.fill")
+                    Label("In Cubby", icon: .success)
+                    Label("Possible match", icon: .unknown).symbolVariant(.fill)
+                    Label("No match found", icon: .addPhoto)
+                    Label("Not checked", icon: .unknown)
+                    Label("Checking", icon: .sync)
+                    Label("Unavailable", icon: .warning).symbolVariant(.fill)
                 }
                 Text(
                     "A record abbreviation names an owner; a question mark means it is only a possible match."
@@ -382,7 +382,7 @@ private struct PhotoLibraryStagePanel: View {
                 .frame(width: barWidth)
                 .animation(reduceMotion ? nil : .default, value: value)
         case .warning:
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(CubbyTokens.destructive)
+            Image(.warning).foregroundStyle(CubbyTokens.destructive)
         }
     }
 
@@ -415,7 +415,7 @@ private struct PhotoLibraryStagePanel: View {
     @ViewBuilder private func stageGlyph(_ state: PhotoLibraryStages.State) -> some View {
         switch state {
         case .done:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            Image(.success).foregroundStyle(.green)
         case .running(let value, let total):
             if let value, let total, total > 0 {
                 ProgressView(value: value, total: total)
@@ -425,11 +425,11 @@ private struct PhotoLibraryStagePanel: View {
                 ProgressView().controlSize(.small)
             }
         case .waiting:
-            Image(systemName: "clock").foregroundStyle(.secondary)
+            Image(.pending).foregroundStyle(.secondary)
         case .off:
-            Image(systemName: "minus.circle").foregroundStyle(.secondary)
+            Image(.excluded).foregroundStyle(.secondary)
         case .failed:
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(CubbyTokens.destructive)
+            Image(.warning).foregroundStyle(CubbyTokens.destructive)
         }
     }
 

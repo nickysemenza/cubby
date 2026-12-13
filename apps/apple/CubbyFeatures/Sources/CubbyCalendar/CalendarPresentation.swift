@@ -16,17 +16,17 @@ enum CalendarStyle {
         kind.spec.map { CubbyTokens.asset($0.color.asset) } ?? CubbyTokens.graphiteSecondary
     }
 
-    static func symbol(_ entry: CalendarEntry, today: EpochDay) -> String {
-        if entry.lateDays(today: today) != nil { return "exclamationmark.circle" }
-        if entry.kind == .task { return entry.isDone ? "checkmark.circle.fill" : "circle" }
-        if entry.kind == .planting { return "leaf" }
+    static func symbol(_ entry: CalendarEntry, today: EpochDay) -> CubbyIcon {
+        if entry.lateDays(today: today) != nil { return .error }
+        if entry.kind == .task { return entry.isDone ? .success : .incomplete }
+        if entry.kind == .planting { return .garden }
         return symbol(entry.kind)
     }
 
-    static func symbol(_ kind: CalendarEntryKind) -> String {
+    static func symbol(_ kind: CalendarEntryKind) -> CubbyIcon {
         switch kind {
-        case .task: "circle"
-        case .planting: "leaf"
+        case .task: .incomplete
+        case .planting: .planting
         default: entitySymbol(for: kind.entity)
         }
     }
@@ -111,11 +111,11 @@ enum CalendarStyle {
 
 /// The kind mark: a tinted SF Symbol, never a coloured edge.
 struct CalendarKindMark: View {
-    let symbol: String
+    let symbol: CubbyIcon
     let color: Color
 
     var body: some View {
-        Image(systemName: symbol)
+        Image(symbol)
             .font(.caption.weight(.semibold))
             .foregroundStyle(color)
             .frame(minWidth: 16)
@@ -171,8 +171,8 @@ struct CalendarEntryRow: View {
         } else {
             let symbol =
                 late != nil
-                ? "exclamationmark.circle" : card.statusSymbol ?? CalendarStyle.symbol(entry, today: today)
-            Image(systemName: symbol)
+                ? CubbyIcon.error : card.statusSymbol ?? CalendarStyle.symbol(entry, today: today)
+            Image(symbol)
                 .font(.system(size: leadSize * 0.5, weight: .semibold))
                 .foregroundStyle(color)
                 .frame(width: leadSize, height: leadSize)
@@ -191,7 +191,7 @@ struct CalendarEntryRow: View {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 if let mark = card.contextMark {
                     if let url = mark.imageURL {
-                        Thumb(url: url, size: 14, symbol: "shippingbox", contentMode: .fit)
+                        Thumb(url: url, size: 14, symbol: .item, contentMode: .fit)
                             .environment(\.logoPlate, true)
                             .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
                             .accessibilityHidden(true)
@@ -236,7 +236,7 @@ struct CalendarEntryRow: View {
 
     private func gapText(_ gap: String?) -> Text {
         guard let gap else { return Text("") }
-        return Text("\(Image(systemName: "circle.dashed")) \(gap)").foregroundStyle(CubbyTokens.warningInk)
+        return Text("\(Image(.notStarted)) \(gap)").foregroundStyle(CubbyTokens.warningInk)
     }
 
     private func accessibilityText(_ card: CalendarCard, late: Int?) -> String {
@@ -261,7 +261,7 @@ struct CalendarMoneyText: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            if let symbol = money.symbol { Image(systemName: symbol).imageScale(.small) }
+            if let symbol = money.symbol { Image(symbol).imageScale(.small) }
             Text(money.text)
         }
         .font(.footnote.monospacedDigit())

@@ -392,7 +392,7 @@ private struct ProvenanceRolesStrip: View {
                             Button {
                                 onOpenWhy(why)
                             } label: {
-                                Image(systemName: "info.circle")
+                                Image(.info)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -504,7 +504,7 @@ private struct ProvenanceFactRowView: View {
                         } label: {
                             Label(
                                 why == "imageChain" ? "Inspect image chain" : "Why this value",
-                                systemImage: "info.circle"
+                                icon: .info
                             )
                             .font(.caption.weight(.medium))
                         }

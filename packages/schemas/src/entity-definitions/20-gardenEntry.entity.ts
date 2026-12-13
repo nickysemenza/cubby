@@ -62,11 +62,7 @@ export const { definition, readSchemas } = defineEntityModel({
         "Add a dated observation, harvest, or photo batch to keep a simple garden history.",
       actionLabel: "New log entry",
     },
-    icons: {
-      phosphor: "CalendarDots",
-      sfSymbol: "text.badge.plus",
-      emoji: "📓",
-    },
+    icons: { emoji: "📓" },
     detail: {
       summary: [
         {
@@ -180,17 +176,14 @@ export const { definition, readSchemas } = defineEntityModel({
             {
               value: "note",
               label: "Note",
-              glyph: {
-                phosphor: "NotePencil",
-                sfSymbol: "square.and.pencil",
-              },
+              glyph: "note",
               description: "A note, observation, or photo record",
             },
             {
               value: "harvest",
               label: "Harvest",
               color: "positive",
-              glyph: { phosphor: "Basket", sfSymbol: "basket" },
+              glyph: "harvest",
               description: "A record of gathered produce",
             },
           ],

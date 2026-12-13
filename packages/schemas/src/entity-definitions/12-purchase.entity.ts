@@ -514,10 +514,7 @@ export const { definition, readSchemas } = defineEntityModel({
               value: "unknown",
               label: "Unclassified",
               color: "neutral-status",
-              glyph: {
-                phosphor: "Question",
-                sfSymbol: "questionmark.circle",
-              },
+              glyph: "unknown",
             },
           ],
         },
@@ -558,10 +555,7 @@ export const { definition, readSchemas } = defineEntityModel({
               value: "unknown",
               label: "Unclassified",
               color: "neutral-status",
-              glyph: {
-                phosphor: "Question",
-                sfSymbol: "questionmark.circle",
-              },
+              glyph: "unknown",
             },
           ],
         },
@@ -607,10 +601,7 @@ export const { definition, readSchemas } = defineEntityModel({
               value: "unknown",
               label: "Unclassified",
               color: "neutral-status",
-              glyph: {
-                phosphor: "Question",
-                sfSymbol: "questionmark.circle",
-              },
+              glyph: "unknown",
             },
           ],
         },
@@ -665,7 +656,7 @@ export const { definition, readSchemas } = defineEntityModel({
           list: false,
           optionRole: "category",
           optionColor: "domain-purchases",
-          optionGlyph: { phosphor: "Clock", sfSymbol: "clock" },
+          optionGlyph: "pending",
           valueOptions: [
             { value: "legacy", label: "Legacy" },
             { value: "manual", label: "Manual" },
@@ -750,10 +741,7 @@ export const { definition, readSchemas } = defineEntityModel({
               description:
                 "Insufficient or mixed evidence; leave itemization expectation unclassified",
               color: "neutral-status",
-              glyph: {
-                phosphor: "Question",
-                sfSymbol: "questionmark.circle",
-              },
+              glyph: "unknown",
             },
             {
               value: "required",
@@ -1269,10 +1257,7 @@ export const { definition, readSchemas } = defineEntityModel({
               phase: "active",
               stage: "waiting",
               color: "neutral-status",
-              glyph: {
-                phosphor: "Question",
-                sfSymbol: "questionmark.circle",
-              },
+              glyph: "unknown",
             },
           ],
           optionRole: "status",
@@ -1314,10 +1299,7 @@ export const { definition, readSchemas } = defineEntityModel({
               label: "No evidence",
               stage: "waiting",
               color: "neutral-status",
-              glyph: {
-                phosphor: "Question",
-                sfSymbol: "questionmark.circle",
-              },
+              glyph: "unknown",
             },
             {
               value: "pending",

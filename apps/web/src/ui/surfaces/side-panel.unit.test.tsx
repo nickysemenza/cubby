@@ -1,8 +1,11 @@
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import { entityRoster } from "@cubby/schemas/entity-roster";
+import { ICONS } from "@cubby/shared/icons";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { OPTION_GLYPH_NAMES } from "~/ui/domain/option-glyph";
+import { optionGlyphName } from "~/ui/domain/option-glyph";
+import { OPTION_GLYPH_NAMES } from "~/ui/domain/option-glyphs.gen";
 
 import {
   FloatingInspectorLayout,
@@ -135,13 +138,26 @@ describe("declared option glyphs", () => {
           ...(field.control?.options ?? []),
           ...(field.display.valueOptions ?? []),
         ].flatMap((option) =>
-          "glyph" in option && option.glyph ? [option.glyph.phosphor] : [],
+          "glyph" in option && option.glyph ? [option.glyph] : [],
         ),
       ),
     );
     expect(declared.length).toBeGreaterThan(0);
-    expect(declared.filter((name) => !OPTION_GLYPH_NAMES.has(name))).toEqual(
+    expect(declared.filter((name) => optionGlyphName(name) === null)).toEqual(
       [],
     );
+  });
+
+  it("draws every option glyph and entity icon on both platforms", () => {
+    const names = [
+      ...OPTION_GLYPH_NAMES,
+      ...Object.values(entityRoster).map((roster) => roster.icon),
+    ];
+    expect(
+      names.filter((name) => {
+        const spec: { phosphor?: string; sfSymbol?: string } = ICONS[name];
+        return !spec.phosphor || !spec.sfSymbol;
+      }),
+    ).toEqual([]);
   });
 });

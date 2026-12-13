@@ -109,7 +109,7 @@ private struct CollectionValueControl: View {
                     .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Button("Add \(StructuredValue.rowNoun(field.label))", systemImage: "plus") {
+            Button("Add \(StructuredValue.rowNoun(field.label))", systemImage: CubbyIcon.add.systemName) {
                 var blank = StructuredValue.blank(item, populated: true).objectValue ?? [:]
                 if field.controlRenderer == .externalIds { blank["kind"] = "" }
                 change(state) { $0.rows.append(CollectionEdit.Row(baseline: nil, value: blank)) }
@@ -205,13 +205,13 @@ private struct StructuredSchemaView: View {
     @ViewBuilder
     private var nullableComposite: some View {
         if value == .null {
-            Button("Add \(addNoun)", systemImage: "plus") {
+            Button("Add \(addNoun)", systemImage: CubbyIcon.add.systemName) {
                 context.set(path, StructuredValue.blank(schema, populated: true))
             }
             .accessibilityIdentifier(context.identifier(path + ["add"]))
         } else {
             content
-            Button("Remove \(addNoun)", systemImage: "minus.circle") {
+            Button("Remove \(addNoun)", systemImage: CubbyIcon.excluded.systemName) {
                 context.set(path, .null)
             }
             .foregroundStyle(CubbyTokens.destructive)
@@ -355,7 +355,7 @@ private struct StructuredSchemaView: View {
         } else if upper {
             // A range end is optional and rarely used; it stays one tap away instead of an
             // empty row under every amount. A saved upper value always shows.
-            Button("Add upper amount", systemImage: "plus") { showsUpper = true }
+            Button("Add upper amount", systemImage: CubbyIcon.add.systemName) { showsUpper = true }
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier(context.identifier(path + ["upperValue", "add"]))
         }
@@ -468,7 +468,7 @@ private struct StructuredSchemaView: View {
                 }
             }
         }
-        Button("Add \(rowTitle.lowercased())", systemImage: "plus") {
+        Button("Add \(rowTitle.lowercased())", systemImage: CubbyIcon.add.systemName) {
             context.set(path, .array(items + [StructuredValue.blank(item, populated: true)]))
         }
         .accessibilityIdentifier(context.identifier(path + ["add"]))
@@ -477,7 +477,7 @@ private struct StructuredSchemaView: View {
     private func removeButton(label: String, identifier: [String], action: @escaping () -> Void)
         -> some View
     {
-        Button(label, systemImage: "minus.circle.fill", action: action)
+        Button(label, systemImage: CubbyIcon.remove.systemName, action: action)
             .foregroundStyle(CubbyTokens.destructive)
             .buttonStyle(.borderless)
             .frame(minHeight: CubbyTokens.touchTarget)
@@ -520,7 +520,7 @@ private struct StructuredSchemaView: View {
                     }
                 }
             } label: {
-                Label("Add", systemImage: "plus")
+                Label("Add", icon: .add)
             }
             .accessibilityIdentifier(context.identifier(path + ["add"]))
         }
@@ -584,7 +584,7 @@ private struct StructuredReferenceRow: View {
             .accessibilityIdentifier(context.identifier(path))
             if id != nil && clearable {
                 let name = title.replacingOccurrences(of: " *", with: "")
-                Button("Clear \(name)", systemImage: "xmark.circle.fill") {
+                Button("Clear \(name)", systemImage: CubbyIcon.clear.systemName) {
                     context.set(path, .null)
                 }
                 .labelStyle(.iconOnly)

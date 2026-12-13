@@ -11,12 +11,12 @@ import {
   KEY_NUTRIENT_KEYS,
   type NutrientKey,
 } from "@cubby/usda";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useId, useMemo, useState } from "react";
 
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { wasm } from "~/lib/wasm";
 import { NumberInput } from "~/ui/forms/number-input";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
@@ -151,7 +151,7 @@ export function ServingAliasField({
         {updateProductMutation.isPending ? (
           <Spinner size="sm" aria-hidden="true" />
         ) : (
-          <PlusIcon aria-hidden />
+          <AddIcon aria-hidden />
         )}
         Add alias
       </Button>

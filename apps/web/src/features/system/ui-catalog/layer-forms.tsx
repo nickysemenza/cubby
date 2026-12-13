@@ -1,4 +1,3 @@
-import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
 import { useId, useState } from "react";
 import { type FieldValues, useForm } from "react-hook-form";
 
@@ -25,6 +24,7 @@ import { PickerVisual } from "~/ui/forms/picker-visual";
 import { QuantityInput } from "~/ui/forms/quantity-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { SearchField } from "~/ui/forms/search-field";
+import { ItemIcon } from "~/ui/icons/item.gen";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
 
@@ -116,7 +116,7 @@ function PickerSpecimen() {
 function PickerVisualSpecimen() {
   return (
     <Demo label="Icon, colour and sizes">
-      <PickerVisual item={{ icon: <PackageIcon /> }} />
+      <PickerVisual item={{ icon: <ItemIcon /> }} />
       <PickerVisual item={{ color: "var(--category-1)" }} />
       <PickerVisual item={{ color: "var(--category-5)" }} size={24} />
       <PickerVisual item={{}} size={16} />

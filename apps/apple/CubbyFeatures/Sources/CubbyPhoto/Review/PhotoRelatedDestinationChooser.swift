@@ -62,7 +62,7 @@ struct PhotoRelatedDestinationChooser: View {
                         ContentUnavailableView {
                             Label(
                                 "No related \(descriptor.plural)",
-                                systemImage: entitySymbol(for: context.option.route.target))
+                                systemImage: entitySymbol(for: context.option.route.target).systemName)
                         } description: {
                             Text("No existing destination matches this photo's capture time or day.")
                         } actions: {

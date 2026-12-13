@@ -244,14 +244,14 @@ package struct EntityDetailView: View {
                         Button {
                             appModel.navigator.openCamera(mode: nil)
                         } label: {
-                            Label("Camera", systemImage: "camera")
+                            Label("Camera", icon: .camera)
                         }
                         .accessibilityIdentifier("detail.\(key.rawValue).camera")
                     }
                 } else {
                     ToolbarItem {
                         ShareLink(item: appModel.webHandoff.url(.record(key: key, id: row.id))) {
-                            Label("Share", systemImage: "square.and.arrow.up")
+                            Label("Share", icon: .share)
                         }
                     }
                 }
@@ -260,7 +260,7 @@ package struct EntityDetailView: View {
                 Menu {
                     moreMenu(row: row)
                 } label: {
-                    Label("More", systemImage: "ellipsis.circle")
+                    Label("More", icon: .more)
                 }
                 .accessibilityIdentifier("detail.\(key.rawValue).more")
             }
@@ -305,7 +305,7 @@ package struct EntityDetailView: View {
                     Button {
                         Clipboard.copy(row.id)
                     } label: {
-                        Label("Copy shortcode", systemImage: "number")
+                        Label("Copy shortcode", icon: .number)
                     }
                 }
                 if group.contains(where: { $0.kind == .openOnWeb }) {
@@ -322,7 +322,7 @@ package struct EntityDetailView: View {
         switch action.kind {
         case .share:
             ShareLink(item: appModel.webHandoff.url(.record(key: key, id: row.id))) {
-                Label(action.label, systemImage: action.symbol)
+                Label(action.label, icon: action.symbol)
             }
         case .openOnWeb:
             OpenOnWebButton(target: .record(key: key, id: row.id), label: action.label)
@@ -337,13 +337,13 @@ package struct EntityDetailView: View {
         if key == .run {
             // The evidence sheet is presented from this view: a sheet owned by a menu item is
             // torn down with the menu.
-            Button("Transcript, logs and AI usage", systemImage: "doc.text.magnifyingglass") {
+            Button("Transcript, logs and AI usage", systemImage: CubbyIcon.evidence.systemName) {
                 showingRunEvidence = true
             }
         }
         #if os(iOS)
             // The record owns presentation; menu-item state disappears when the menu closes.
-            Button("Open connections", systemImage: "arrow.up.left.and.arrow.down.right") {
+            Button("Open connections", systemImage: CubbyIcon.maximize.systemName) {
                 showingConnections = true
             }
         #else
@@ -362,10 +362,10 @@ package struct EntityDetailView: View {
                 if group.count == 1 {
                     Button(
                         first.id == journalRelationID ? "Log entry" : "New \(first.target.singular)",
-                        systemImage: "plus"
+                        systemImage: CubbyIcon.add.systemName
                     ) { creatingRelation = first }
                 } else {
-                    Menu("New \(first.target.singular)", systemImage: "plus") {
+                    Menu("New \(first.target.singular)", systemImage: CubbyIcon.add.systemName) {
                         ForEach(group) { section in
                             Button(section.section.title ?? section.target.plural) {
                                 creatingRelation = section
@@ -439,13 +439,13 @@ package struct EntityDetailView: View {
             case .idle, .loading:
                 LoadingIndicator.screen(label: "Loading \(descriptor.singular)")
             case .unavailable(let message):
-                missingRecord(message, systemImage: entitySymbol(for: key))
+                missingRecord(message, icon: entitySymbol(for: key))
             case .failed(let message):
                 LoadFailureView(title: "Couldn't load \(descriptor.singular)", message: message) {
                     await setup()
                 }
             case .loaded:
-                missingRecord("Not found", systemImage: "questionmark.folder")
+                missingRecord("Not found", icon: .unfiled)
             }
         } else {
             LoadingIndicator.screen(label: "Loading \(descriptor.singular)")
@@ -454,11 +454,11 @@ package struct EntityDetailView: View {
 
     /// A record this app cannot show still has two ways forward: search for it, or open the web
     /// record, which may render what native does not.
-    private func missingRecord(_ title: String, systemImage: String) -> some View {
+    private func missingRecord(_ title: String, icon: CubbyIcon) -> some View {
         ContentUnavailableView {
-            Label(title, systemImage: systemImage)
+            Label(title, icon: icon)
         } actions: {
-            Button("Search Cubby", systemImage: "magnifyingglass") {
+            Button("Search Cubby", systemImage: CubbyIcon.search.systemName) {
                 appModel.navigator.pendingSearchQuery = id
                 appModel.navigator.open(.search)
             }
@@ -686,7 +686,7 @@ struct EntityDetailContent: View {
                         Button {
                             showsInspector.toggle()
                         } label: {
-                            Label("Properties", systemImage: "sidebar.trailing")
+                            Label("Properties", icon: .inspector)
                         }
                         .help(showsInspector ? "Hide Properties" : "Show Properties")
                         .accessibilityIdentifier("detail.properties.toggle")
@@ -974,9 +974,9 @@ struct EntityDetailContent: View {
                     onAction(action)
                 } label: {
                     HStack {
-                        Label(action.label, systemImage: action.symbol)
+                        Label(action.label, icon: action.symbol)
                         Spacer(minLength: CubbyTokens.Space.sm)
-                        Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(
+                        Image(.open).foregroundStyle(.secondary).accessibilityHidden(
                             true)
                     }
                     .frame(minHeight: CubbyTokens.touchTarget)

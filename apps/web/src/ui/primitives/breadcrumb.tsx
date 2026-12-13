@@ -2,7 +2,7 @@ import * as React from "react"
 import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
 import { cn } from "cn"
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight"
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 function Breadcrumb({ className, ...props }: React.ComponentProps<"nav">) {
   return (
     <nav
@@ -82,7 +82,7 @@ function BreadcrumbSeparator({
       {...props}
     >
       {children ?? (
-        <CaretRightIcon />
+        <ChevronRightIcon />
       )}
     </li>
   )

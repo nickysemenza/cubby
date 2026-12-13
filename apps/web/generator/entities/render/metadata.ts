@@ -4,6 +4,13 @@ import {
   compactFilterDescriptor,
   compactListPresentation,
 } from "@cubby/schemas/metadata-hydration";
+import {
+  assertCrossPlatformIcon,
+  entityIconName,
+  iconExportName,
+  phosphorGlyph,
+  phosphorModule,
+} from "../../icons.ts";
 import { z } from "zod";
 import { compileRelatedViews } from "./related-views.ts";
 
@@ -151,11 +158,9 @@ export const renderEntityMetadataArtifacts = (
     }
   }
   const projections = entityProjectionMaps(entities);
-  const browserIcons = [
-    ...new Set(
-      projections.routes.map((entity) => entity.inspector.icons.phosphor),
-    ),
-  ].sort();
+  const browserIcons = projections.routes
+    .map((entity) => entityIconName(entity.key))
+    .sort();
   const resultEntities = entities.filter((entity) =>
     Object.values(entity.fieldModel.stored).some(
       (stored) => stored.resultSchema,
@@ -765,6 +770,10 @@ export const renderEntityMetadataArtifacts = (
               {
                 singular: entity.inspector.singular,
                 plural: entity.inspector.plural,
+                icon: assertCrossPlatformIcon(
+                  entityIconName(entity.key),
+                  `entity ${entity.key}`,
+                ),
                 icons: entity.inspector.icons,
                 domain: entity.inspector.domain,
                 titleField: entity.inspector.titleField,
@@ -1312,16 +1321,20 @@ export const renderEntityMetadataArtifacts = (
         },
       ],
     }),
+    // Keyed by icon name; each entity's glyph loads eagerly with the shell.
     artifact("apps/web/src/entity/generated/entity-icon-data.gen.ts", {
       imports: browserIcons.map((name) => ({
-        from: `@phosphor-icons/react/dist/csr/${name}`,
-        names: [`${name}Icon`],
+        from: phosphorModule(phosphorGlyph(name)),
+        names: [`${phosphorGlyph(name)}Icon as ${iconExportName(name)}`],
       })),
       consts: [
         {
-          name: "PHOSPHOR_ICONS",
+          name: "ENTITY_ICONS",
           value: Object.fromEntries(
-            browserIcons.map((name) => [name, tsReference(`${name}Icon`)]),
+            browserIcons.map((name) => [
+              name,
+              tsReference(iconExportName(name)),
+            ]),
           ),
         },
       ],

@@ -1,7 +1,8 @@
+import type { CrossPlatformIconName } from "@cubby/shared/icons";
 import type { BrowserRoutedEntity } from "./entity-manifest";
 import type { WayfindingDomain } from "./entity-definitions/definition/primitives";
 
-/** Entity glyphs come from the catalog; specialist routes declare their Apple glyph. */
+/** Entity rows draw their entity's icon; specialist routes name theirs. */
 type SidebarDestination = {
   readonly label: string;
   readonly route: string;
@@ -11,8 +12,8 @@ type SidebarDestination = {
    */
   readonly nativeOnly?: true;
 } & (
-  | { readonly entity: BrowserRoutedEntity; readonly sfSymbol?: never }
-  | { readonly entity?: never; readonly sfSymbol: string }
+  | { readonly entity: BrowserRoutedEntity; readonly icon?: never }
+  | { readonly entity?: never; readonly icon: CrossPlatformIconName }
 );
 export type SidebarSection = {
   readonly id: string;
@@ -34,12 +35,12 @@ export const SIDEBAR_SECTIONS = [
       {
         label: "Today",
         route: "/",
-        sfSymbol: "sun.horizon",
+        icon: "today",
       },
       {
         label: "Work",
         route: "/work",
-        sfSymbol: "waveform.path.ecg",
+        icon: "work",
       },
     ],
   },
@@ -52,7 +53,7 @@ export const SIDEBAR_SECTIONS = [
       {
         label: "Calendar",
         route: "/calendar",
-        sfSymbol: "calendar",
+        icon: "calendar",
       },
       {
         label: "Meals",
@@ -62,12 +63,12 @@ export const SIDEBAR_SECTIONS = [
       {
         label: "What can I make?",
         route: "/meals/suggestions",
-        sfSymbol: "sparkles",
+        icon: "whatCanIMake",
       },
       {
         label: "Shopping list",
         route: "/meals/shopping-list",
-        sfSymbol: "cart",
+        icon: "shoppingList",
       },
     ],
   },
@@ -95,7 +96,7 @@ export const SIDEBAR_SECTIONS = [
       {
         label: "Import recipes",
         route: "/recipes/import",
-        sfSymbol: "book",
+        icon: "fileImport",
       },
       {
         label: "USDA foods",
@@ -133,7 +134,7 @@ export const SIDEBAR_SECTIONS = [
       {
         label: "Print labels",
         route: "/labels",
-        sfSymbol: "qrcode",
+        icon: "labels",
       },
     ],
   },
@@ -146,7 +147,7 @@ export const SIDEBAR_SECTIONS = [
       {
         label: "Overview",
         route: "/garden",
-        sfSymbol: "leaf",
+        icon: "garden",
       },
       {
         label: "Plantings",
@@ -235,12 +236,12 @@ export const SIDEBAR_SECTIONS = [
       {
         label: "Cash flow",
         route: "/finance/cash-flow",
-        sfSymbol: "chart.xyaxis.line",
+        icon: "cashFlow",
       },
       {
         label: "Contributions",
         route: "/finance/contributions",
-        sfSymbol: "arrow.left.arrow.right",
+        icon: "contributions",
       },
       {
         label: "Accounts",
@@ -295,7 +296,7 @@ export const SIDEBAR_SECTIONS = [
       {
         label: "Graph",
         route: "/graph",
-        sfSymbol: "point.3.connected.trianglepath.dotted",
+        icon: "graph",
         nativeOnly: true,
       },
     ],
@@ -309,7 +310,7 @@ export const SIDEBAR_SECTIONS = [
       {
         label: "System",
         route: "/system",
-        sfSymbol: "gauge.with.dots.needle.33percent",
+        icon: "system",
       },
     ],
   },

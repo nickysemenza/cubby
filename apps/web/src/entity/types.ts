@@ -1,7 +1,7 @@
-import type { Icon } from "@phosphor-icons/react/lib";
 import type { ReactNode } from "react";
 
 import type { ListQueryPlan } from "~/entity/table/use-paginated-table-core";
+import type { Icon } from "~/ui/icon";
 
 interface EntityRoutes {
   detail: string;
@@ -116,7 +116,7 @@ export interface EntityDefinition {
   label: string;
   basePath: string;
   pluralLabel: string;
-  phosphorIcon: Icon;
+  icon: Icon;
   color: EntityColor;
   routes: EntityRoutes;
   detailParam?: "id";

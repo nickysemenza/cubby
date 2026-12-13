@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// Sunroom button roles. Primary is the Botanica forest (Warm Dark Warm Bone) call to action with `onAccent`
@@ -79,20 +80,20 @@ package extension ButtonStyle where Self == CubbyButtonStyle {
     }
 }
 
-/// A labelled Sunroom button: `CubbyButton("Approve", systemImage: "checkmark", role: .primary)`.
+/// A labelled Sunroom button: `CubbyButton("Approve", icon: .check, role: .primary)`.
 package struct CubbyButton: View {
     private let title: String
-    private let systemImage: String?
+    private let icon: CubbyIcon?
     private let role: CubbyButtonStyle.Role
     private let fullWidth: Bool
     private let action: () -> Void
 
     package init(
-        _ title: String, systemImage: String? = nil, role: CubbyButtonStyle.Role = .secondary,
+        _ title: String, icon: CubbyIcon? = nil, role: CubbyButtonStyle.Role = .secondary,
         fullWidth: Bool = false, action: @escaping () -> Void
     ) {
         self.title = title
-        self.systemImage = systemImage
+        self.icon = icon
         self.role = role
         self.fullWidth = fullWidth
         self.action = action
@@ -100,8 +101,8 @@ package struct CubbyButton: View {
 
     package var body: some View {
         Button(action: action) {
-            if let systemImage {
-                Label(title, systemImage: systemImage)
+            if let icon {
+                Label(title, icon: icon)
             } else {
                 Text(title)
             }

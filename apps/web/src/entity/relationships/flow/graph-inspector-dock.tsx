@@ -6,18 +6,6 @@ import type {
   EntityGraphPathsOutput,
 } from "@cubby/schemas/entity-graph";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowsOutIcon } from "@phosphor-icons/react/dist/csr/ArrowsOut";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { CompassIcon } from "@phosphor-icons/react/dist/csr/Compass";
-import { CurrencyDollarIcon } from "@phosphor-icons/react/dist/csr/CurrencyDollar";
-import { FunnelIcon } from "@phosphor-icons/react/dist/csr/Funnel";
-import { GitBranchIcon } from "@phosphor-icons/react/dist/csr/GitBranch";
-import { PaperPlaneTiltIcon } from "@phosphor-icons/react/dist/csr/PaperPlaneTilt";
-import { PathIcon } from "@phosphor-icons/react/dist/csr/Path";
-import { PushPinIcon } from "@phosphor-icons/react/dist/csr/PushPin";
-import { PushPinSlashIcon } from "@phosphor-icons/react/dist/csr/PushPinSlash";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
@@ -43,6 +31,18 @@ import {
 import { PhysicalConnectionsPanel } from "~/entity/relationships/physical-connections";
 import type { GraphExplorerOperations } from "~/entity/relationships/use-graph-explorer";
 import { formatCount, formatCurrency } from "~/lib/number-format";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { BranchIcon } from "~/ui/icons/branch.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { ExploreIcon } from "~/ui/icons/explore.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { FilterIcon } from "~/ui/icons/filter.gen";
+import { MaximizeIcon } from "~/ui/icons/maximize.gen";
+import { MoneyIcon } from "~/ui/icons/money.gen";
+import { PathIcon } from "~/ui/icons/path.gen";
+import { PinIcon } from "~/ui/icons/pin.gen";
+import { SendIcon } from "~/ui/icons/send.gen";
+import { UnpinIcon } from "~/ui/icons/unpin.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -230,7 +230,7 @@ function InspectorHeader({
               aria-label={`Open ${selected.label}`}
               className="inline-flex size-(--control-height-sm) items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
-              <ArrowSquareOutIcon className="size-3.5" aria-hidden />
+              <ExternalLinkIcon className="size-3.5" aria-hidden />
             </Link>
           </LazyTooltip>
         ) : null}
@@ -243,7 +243,7 @@ function InspectorHeader({
               aria-label="Close inspector"
               onClick={onClose}
             >
-              <XIcon aria-hidden />
+              <CloseIcon aria-hidden />
             </Button>
           </LazyTooltip>
         ) : null}
@@ -290,7 +290,7 @@ function ConnectionEvidenceCard({
             aria-label="Clear selected connection"
             onClick={onClear}
           >
-            <XIcon className="size-3" aria-hidden />
+            <CloseIcon className="size-3" aria-hidden />
           </Button>
         ) : null}
       </div>
@@ -380,7 +380,7 @@ function MultiSelectionSummaryCard({
             size="sm"
             className="gap-1 font-mono tabular-nums"
           >
-            <CurrencyDollarIcon className="size-3" aria-hidden />
+            <MoneyIcon className="size-3" aria-hidden />
             <span>{formatCurrency(summary.spendTotal)}</span>
           </Badge>
         ) : null}
@@ -406,7 +406,7 @@ function MultiSelectionSummaryCard({
             mobileSize="compact"
             onClick={onIsolateSelection}
           >
-            <FunnelIcon className="size-3" aria-hidden />
+            <FilterIcon className="size-3" aria-hidden />
             <span>Isolate selection</span>
           </Button>
         ) : null}
@@ -509,7 +509,7 @@ function OverviewTab({
               disabled={isBusy || isExpanded || isRoot || atCapacity}
               onClick={() => onExpand(selected)}
             >
-              <ArrowsOutIcon className="size-3.5" aria-hidden />
+              <MaximizeIcon className="size-3.5" aria-hidden />
               <span>
                 {isBusy ? "Loading connections…" : "Expand connections"}
               </span>
@@ -519,7 +519,7 @@ function OverviewTab({
               size="sm"
               onClick={() => onStartNewMap(selected)}
             >
-              <CompassIcon className="size-3.5" aria-hidden />
+              <ExploreIcon className="size-3.5" aria-hidden />
               <span>Start new map here</span>
             </Button>
             <Button
@@ -529,9 +529,9 @@ function OverviewTab({
               onClick={() => onTogglePin(selectedKey)}
             >
               {isPinned ? (
-                <PushPinSlashIcon className="size-3.5" aria-hidden />
+                <UnpinIcon className="size-3.5" aria-hidden />
               ) : (
-                <PushPinIcon className="size-3.5" aria-hidden />
+                <PinIcon className="size-3.5" aria-hidden />
               )}
               <span>{isPinned ? "Unpin" : "Pin"}</span>
             </Button>
@@ -544,7 +544,7 @@ function OverviewTab({
                 className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
               >
                 <span>Open record</span>
-                <ArrowSquareOutIcon className="size-3" aria-hidden />
+                <ExternalLinkIcon className="size-3" aria-hidden />
               </Link>
             </div>
           ) : null}
@@ -597,7 +597,7 @@ function ConnectionsTab({
       <Stack gap="sm" aria-label="Relationship branches">
         <div className="flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-            <GitBranchIcon
+            <BranchIcon
               className="size-3.5 text-muted-foreground"
               aria-hidden
             />
@@ -809,7 +809,7 @@ function AskTab({
       <section aria-label="Ask this map" className="space-y-2.5">
         <div className="space-y-1">
           <h3 className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-            <SparkleIcon className="size-3.5 text-primary" aria-hidden />
+            <AiIcon className="size-3.5 text-primary" aria-hidden />
             <span>Ask this map</span>
           </h3>
           <Description size="xs">
@@ -840,7 +840,7 @@ function AskTab({
             aria-label="Submit map question"
             disabled={!onAskMap || prompt.trim().length === 0}
           >
-            <PaperPlaneTiltIcon aria-hidden />
+            <SendIcon aria-hidden />
           </Button>
         </form>
 
@@ -881,7 +881,7 @@ function AskTab({
                     onClearAskSpotlight?.();
                   }}
                 >
-                  <XIcon className="size-3" aria-hidden />
+                  <CloseIcon className="size-3" aria-hidden />
                 </Button>
               ) : null}
             </div>

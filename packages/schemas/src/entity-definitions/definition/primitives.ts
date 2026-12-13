@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { CrossPlatformIconName } from "@cubby/shared/icons";
 
 /** The scalar shapes the entity compiler can persist and project. */
 /** One `model.derived.<key>.stored.inputs` row (ADR 0021), for shared input lists. */
@@ -89,22 +90,22 @@ export type WayfindingDomain = (typeof WAYFINDING_DOMAINS)[number];
 
 /**
  * What each line is called and drawn as. The web shell reads `label`; the
- * Swift `WayfindingDomain.title`/`.sfSymbol` are generated from this table
+ * Swift `WayfindingDomain.title`/`.icon` are generated from this table
  * (`Generated/SharedConstants.swift`). The group glyph is used where a domain
  * itself is the subject (a Browse header, a Mac sidebar row), not one entity
  * within it.
  */
 export const WAYFINDING_DOMAIN_PRESENTATION = {
-  cook: { label: "Cook", sfSymbol: "fork.knife" },
-  pantry: { label: "Inventory", sfSymbol: "shippingbox" },
-  plan: { label: "Plan", sfSymbol: "hammer" },
-  garden: { label: "Garden", sfSymbol: "leaf" },
-  house: { label: "House", sfSymbol: "house" },
-  purchases: { label: "Purchases", sfSymbol: "bag" },
-  finance: { label: "Finance", sfSymbol: "creditcard" },
+  cook: { label: "Cook", icon: "cook" },
+  pantry: { label: "Inventory", icon: "pantry" },
+  plan: { label: "Plan", icon: "plan" },
+  garden: { label: "Garden", icon: "garden" },
+  house: { label: "House", icon: "house" },
+  purchases: { label: "Purchases", icon: "purchases" },
+  finance: { label: "Finance", icon: "finance" },
 } as const satisfies Record<
   WayfindingDomain,
-  { label: string; sfSymbol: string }
+  { label: string; icon: CrossPlatformIconName }
 >;
 
 /**
@@ -133,7 +134,7 @@ export type CompiledEditSection = {
 /** Option value → glyph pair, resolved from the declared enum options. */
 export type CompiledRecordGlyph = {
   field: string;
-  glyphs: Readonly<Record<string, { phosphor: string; sfSymbol: string }>>;
+  glyphs: Readonly<Record<string, CrossPlatformIconName>>;
 };
 
 export const detailLensSchema = z.enum(["summary", "record"]);
