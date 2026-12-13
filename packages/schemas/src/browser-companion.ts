@@ -352,6 +352,17 @@ export const resumeBrowserHandoffOut = z.object({
   resumed: z.boolean(),
 });
 
+/**
+ * `POST /api/capture/held-receipts/:observationId/release`: a member releases
+ * a clipped receipt the Browser Companion held for review. Only this books
+ * it; nothing else (bank matching, later captures) settles a held receipt.
+ */
+export const releaseHeldReceiptOut = z.object({
+  released: z.literal(true),
+  purchaseShortcode: purchaseShortcode.nullable(),
+});
+export type ReleaseHeldReceiptOut = z.infer<typeof releaseHeldReceiptOut>;
+
 // ---------------------------------------------------------------------------
 // Settings overview (Cubby web, Mac app)
 // ---------------------------------------------------------------------------
@@ -402,13 +413,13 @@ export type BrowserCompanionHeartbeatInput = z.infer<
 // Media upload
 // ---------------------------------------------------------------------------
 
-const BROWSER_MEDIA_CONTENT_TYPES = [
+export const BROWSER_MEDIA_CONTENT_TYPES = [
   "image/jpeg",
   "image/png",
   "image/webp",
   "application/pdf",
 ] as const;
-const BROWSER_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
+export const BROWSER_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
 
 /** `POST /api/capture/media-upload`: presigned PUTs, outside the JSON body cap. */
 export const browserMediaUploadInput = z.strictObject({

@@ -19,6 +19,7 @@ import {
   browserTaskReportOut,
   createBrowserCompanionGrantInput,
   createBrowserCompanionGrantOut,
+  releaseHeldReceiptOut,
   resumeBrowserHandoffOut,
   updateMemberBrowserCompanionSettingsInput,
   type BrowserClipInput,
@@ -42,6 +43,7 @@ import {
   type BrowserTaskReportInput,
   type BrowserTaskReportOut,
   type CreateBrowserCompanionGrantOut,
+  type ReleaseHeldReceiptOut,
   type UpdateMemberBrowserCompanionSettingsInput,
 } from "@cubby/schemas/browser-companion";
 import type { ActorContext } from "@cubby/schemas/context";
@@ -54,6 +56,10 @@ import {
 import { z } from "zod";
 
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
+import {
+  appErrorFromUnknown,
+  isExpectedAppError,
+} from "~/server/errors/app-error";
 
 import { configEtag, etagMatches } from "../policy/browser-policy";
 import {
@@ -63,7 +69,11 @@ import {
   presentedCaptureToken,
 } from "../policy/capture-token";
 import { verifiedReceiptSubmission } from "../policy/intake-to-capture";
-import type { CaptureMember, GrantLookup } from "../repo/grants";
+import {
+  GrantFenceError,
+  type CaptureMember,
+  type GrantLookup,
+} from "../repo/grants";
 import { ClipRefusal } from "./clip-handler";
 
 /** Order facts for one page; anything larger is not an order page reading. */
@@ -147,10 +157,16 @@ export type CaptureEndpointDeps = {
     input: BrowserTaskReportInput,
   ): Promise<BrowserTaskReportOut | null>;
   handoffs(member: CaptureMember): Promise<BrowserHandoffsOut>;
+  /** `grantId` is set when a browser key (not a session) asks. */
   resumeHandoff(
-    member: CaptureMember,
+    caller: { member: CaptureMember; grantId: string | null },
     coordinationId: string,
   ): Promise<boolean>;
+  /** Null when the observation is not the member's held receipt. */
+  releaseHeldReceipt(
+    session: AuthenticatedMember,
+    observationId: string,
+  ): Promise<ReleaseHeldReceiptOut | null>;
   mintToken?: () => string;
 };
 
@@ -233,6 +249,45 @@ async function readJson(
     return { ok: true, value: JSON.parse(text) };
   } catch {
     return { ok: false, tooLarge: false };
+  }
+}
+
+/**
+ * An expected failure inside a handler, as the typed refusal the extension
+ * reads, with the request's CORS headers. Anything unexpected is rethrown.
+ */
+function refusalFor(error: unknown, headers: Headers): Response {
+  if (error instanceof ClipRefusal || error instanceof GrantFenceError)
+    return refuse(error.code, error.message, headers);
+  if (error instanceof z.ZodError)
+    return invalid(error, headers, "The request could not be read.");
+  const appError = appErrorFromUnknown(error);
+  if (appError && isExpectedAppError(appError)) {
+    const code: BrowserCompanionErrorCode =
+      appError.code === "NOT_FOUND"
+        ? "not_found"
+        : appError.code === "CONFLICT" ||
+            appError.code === "PRECONDITION_FAILED"
+          ? "conflict"
+          : "invalid_payload";
+    return refuse(code, appError.message, headers);
+  }
+  // Image storage refuses a staged file it cannot accept (wrong size or
+  // type) with an attach failure: that is the member's payload, not a fault.
+  if (appError?.reason === "IMAGE_ATTACH_FAILED")
+    return refuse("invalid_payload", appError.message, headers);
+  throw error;
+}
+
+/** Run a handler body, answering expected failures as typed refusals. */
+async function guarded(
+  headers: Headers,
+  run: () => Promise<Response>,
+): Promise<Response> {
+  try {
+    return await run();
+  } catch (error) {
+    return refusalFor(error, headers);
   }
 }
 
@@ -367,15 +422,18 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     request: Request,
     headers: Headers,
   ): Promise<
-    { ok: true; member: CaptureMember } | { ok: false; refusal: Response }
+    | { ok: true; member: CaptureMember; grantId: string | null }
+    | { ok: false; refusal: Response }
   > {
     if (presentedCaptureToken(request.headers)) {
       const grant = await activeGrant(request, headers);
-      return grant.ok ? { ok: true, member: grant.grant.member } : grant;
+      return grant.ok
+        ? { ok: true, member: grant.grant.member, grantId: grant.grant.grantId }
+        : grant;
     }
     const session = await deps.sessionMember(request);
     return session
-      ? { ok: true, member: session.member }
+      ? { ok: true, member: session.member, grantId: null }
       : {
           ok: false,
           refusal: refuse("unauthorized", "Sign in to Cubby.", headers),
@@ -402,10 +460,12 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         if (!grant.ok) return grant.refusal;
         const body = await parseBody(request, schema, headers, options.limit);
         if (!body.ok) return body.response;
-        const result = await run(grant.grant, body.value, request, headers);
-        return result instanceof Response
-          ? result
-          : json(out.parse(result), options.status ?? 200, headers);
+        return guarded(headers, async () => {
+          const result = await run(grant.grant, body.value, request, headers);
+          return result instanceof Response
+            ? result
+            : json(out.parse(result), options.status ?? 200, headers);
+        });
       },
     };
   }
@@ -442,19 +502,21 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         );
       const grant = await activeGrant(request, headers);
       if (!grant.ok) return grant.refusal;
-      const result = await deps.ingestRetailerOrder(
-        grant.grant,
-        parsed.data.order,
-      );
-      if (typeof result === "string")
-        return refuse(
-          result,
-          result === "account_conflict"
-            ? "No unique matching account or an ownership conflict. Review this order in Cubby."
-            : "The capture authorization or account changed. Check the account and try again.",
-          headers,
+      return guarded(headers, async () => {
+        const result = await deps.ingestRetailerOrder(
+          grant.grant,
+          parsed.data.order,
         );
-      return json(retailerIntakeResult.parse(result), 200, headers);
+        if (typeof result === "string")
+          return refuse(
+            result,
+            result === "account_conflict"
+              ? "No unique matching account or an ownership conflict. Review this order in Cubby."
+              : "The capture authorization or account changed. Check the account and try again.",
+            headers,
+          );
+        return json(retailerIntakeResult.parse(result), 200, headers);
+      });
     },
   };
 
@@ -617,12 +679,16 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       headers.set("Cache-Control", "private, no-cache");
       const grant = await activeGrant(request, headers);
       if (!grant.ok) return grant.refusal;
-      const body = browserCompanionConfig.parse(await deps.config(grant.grant));
-      const etag = await configEtag(body);
-      headers.set("ETag", etag);
-      if (etagMatches(request.headers.get("if-none-match"), etag))
-        return new Response(null, { status: 304, headers });
-      return json(body, 200, headers);
+      return guarded(headers, async () => {
+        const body = browserCompanionConfig.parse(
+          await deps.config(grant.grant),
+        );
+        const etag = await configEtag(body);
+        headers.set("ETag", etag);
+        if (etagMatches(request.headers.get("if-none-match"), etag))
+          return new Response(null, { status: 304, headers });
+        return json(body, 200, headers);
+      });
     },
   };
 
@@ -642,8 +708,10 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         headers,
       );
       if (!body.ok) return body.response;
-      await deps.heartbeat(grant.grant, body.value);
-      return new Response(null, { status: 204, headers });
+      return guarded(headers, async () => {
+        await deps.heartbeat(grant.grant, body.value);
+        return new Response(null, { status: 204, headers });
+      });
     },
   };
 
@@ -656,15 +724,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   const clip = tokenPost(
     browserClipInput,
     browserClipOut,
-    async (grant, input, request, headers) => {
-      try {
-        return await deps.clip(grant, input, request);
-      } catch (error) {
-        if (error instanceof ClipRefusal)
-          return refuse(error.code, error.message, headers);
-        throw error;
-      }
-    },
+    (grant, input, request) => deps.clip(grant, input, request),
     { limit: MAX_CLIP_BODY_BYTES },
   );
 
@@ -698,18 +758,20 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           return refuse("invalid_payload", "Not a task id.", headers);
         const body = await parseBody(request, browserTaskReportInput, headers);
         if (!body.ok) return body.response;
-        const out = await deps.reportTask(
-          grant.grant,
-          params.taskId,
-          body.value,
-        );
-        return out
-          ? json(browserTaskReportOut.parse(out), 200, headers)
-          : refuse(
-              "conflict",
-              "This browser holds no live claim on that task.",
-              headers,
-            );
+        return guarded(headers, async () => {
+          const out = await deps.reportTask(
+            grant.grant,
+            params.taskId,
+            body.value,
+          );
+          return out
+            ? json(browserTaskReportOut.parse(out), 200, headers)
+            : refuse(
+                "conflict",
+                "This browser holds no live claim on that task.",
+                headers,
+              );
+        });
       },
     };
 
@@ -742,13 +804,45 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       if (!member.ok) return member.refusal;
       if (!z.uuid().safeParse(params.coordinationId).success)
         return refuse("invalid_payload", "Not a handoff id.", headers);
-      const resumed = await deps.resumeHandoff(
-        member.member,
-        params.coordinationId,
-      );
-      return resumed
-        ? json(resumeBrowserHandoffOut.parse({ resumed: true }), 200, headers)
-        : refuse("not_found", "No open handoff with that id.", headers);
+      return guarded(headers, async () => {
+        const resumed = await deps.resumeHandoff(
+          { member: member.member, grantId: member.grantId },
+          params.coordinationId,
+        );
+        return resumed
+          ? json(resumeBrowserHandoffOut.parse({ resumed: true }), 200, headers)
+          : refuse("not_found", "No open handoff with that id.", headers);
+      });
+    },
+  };
+
+  /**
+   * `POST /api/capture/held-receipts/$observationId/release`: Cubby web or the
+   * Mac app. A browser key never releases its own held receipt.
+   */
+  const heldReceiptRelease: HttpRouteHandlers<
+    { observationId: string },
+    "POST"
+  > = {
+    POST: async ({ request, params }) => {
+      const headers = new Headers({ "Cache-Control": "private, no-store" });
+      const session = await sessionFor(request, headers, true);
+      if (!session.ok) return session.refusal;
+      if (!z.uuid().safeParse(params.observationId).success)
+        return refuse("invalid_payload", "Not a held receipt id.", headers);
+      return guarded(headers, async () => {
+        const out = await deps.releaseHeldReceipt(
+          session.member,
+          params.observationId,
+        );
+        return out
+          ? json(releaseHeldReceiptOut.parse(out), 200, headers)
+          : refuse(
+              "not_found",
+              "No held receipt of yours with that id.",
+              headers,
+            );
+      });
     },
   };
 
@@ -768,5 +862,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     taskReport,
     handoffs,
     handoffResume,
+    heldReceiptRelease,
   };
 }

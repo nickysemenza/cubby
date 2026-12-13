@@ -112,15 +112,22 @@ function buildExtractionOutcome(
   reviewHold?: string,
 ): ImportExtractionOutcome {
   const outcome = conservedExtractionOutcome(order, vendorName);
-  // A held capture keeps its candidate for review and never books money.
-  return reviewHold && outcome.status === "ready"
-    ? importExtractionOutcome.parse({
-        status: "needs_review",
-        candidate: outcome.candidate,
-        reason: "browser_review_hold",
-        detail: reviewHold,
-      })
-    : outcome;
+  if (!reviewHold) return outcome;
+  // A held capture keeps its candidate for review and never books money,
+  // whatever its arithmetic says: the hold is recorded on every status, so an
+  // unpriced or foreign order that would otherwise book alone waits too.
+  const browserReviewHold = { detail: reviewHold };
+  return importExtractionOutcome.parse(
+    outcome.status === "ready"
+      ? {
+          status: "needs_review",
+          candidate: outcome.candidate,
+          reason: "browser_review_hold",
+          detail: reviewHold,
+          browserReviewHold,
+        }
+      : { ...outcome, browserReviewHold },
+  );
 }
 
 function conservedExtractionOutcome(
@@ -251,8 +258,9 @@ export async function ingestRetailerCapture(
     wakeAfterCommit?: (tx: Database) => Promise<void>;
     requestLineEnrichment?: typeof requestOrderLineEnrichment;
     /**
-     * Hold every conserving order for review with this detail instead of
-     * letting it settle (Browser Companion clips that failed a gate).
+     * Hold every order for review with this detail instead of letting it
+     * settle (Browser Companion clips that failed a gate). The hold is
+     * durable: no later reconcile books it until a member releases it.
      */
     reviewHold?: string;
   },

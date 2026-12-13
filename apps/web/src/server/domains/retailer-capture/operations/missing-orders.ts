@@ -16,6 +16,7 @@ import { purchase } from "~/server/generated/entity-table-definitions.gen";
 
 import { orderDetailUrl, vendorDomainsOf } from "../policy/browser-policy";
 import { memberAccounts, type CaptureMember } from "../repo/grants";
+import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readPurchaseStates } from "../repo/purchase-state";
 
 /**
@@ -77,6 +78,7 @@ export async function findMissingOrders(
           inArray(purchase.orderId, orderIds),
           inArray(purchase.vendorId, vendorIds),
           isNull(purchase.deletedAt),
+          memberOwnsPurchase(member),
         ),
       ),
   ]);

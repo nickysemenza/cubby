@@ -15,6 +15,7 @@ export const browserExtractedOrderSchema = z.object({
   /** ISO calendar day the order was placed. */
   orderedAt: z.string().nullable(),
   merchantName: z.string().nullable(),
+  /** The ISO 4217 code the page prints or states; null when not shown. */
   currency: z.string().nullable(),
   /** The printed grand total, in dollars. */
   total: z.number().nullable(),
@@ -37,6 +38,13 @@ export const browserExtractedOrderSchema = z.object({
   ),
   /** Tender other than one card: gift cards, points, store credit, pending refunds. */
   tenderNotes: z.array(z.string()),
+  /**
+   * How the order was paid, as printed: `single_payment` only when the page
+   * shows exactly one card or bank payment covering the grand total;
+   * `split_or_stored_value` for gift cards, points, store credit or more than
+   * one payment; `not_printed` when the page does not show the payment.
+   */
+  tender: z.enum(["single_payment", "split_or_stored_value", "not_printed"]),
   confidence: z.enum(["high", "medium", "low"]),
   warnings: z.array(z.string()),
 });
@@ -80,7 +88,7 @@ export function browserOrderExtractionRequest(
 ): AiChatRequest {
   return {
     systemPrompts: [
-      "Extract the one order or receipt shown on this retailer page. Copy amounts exactly as printed, in dollars. Each line amount is the printed line total. Report shipping, tax, discounts (negative), fees and tips as charges, never as lines. Report gift cards, points, store credit, split tenders or pending refunds in tenderNotes. Use null for anything not printed; never compute or invent a value. Set confidence high only when the order number, date, every line amount and the grand total are printed and legible. List anything uncertain in warnings.",
+      "Extract the one order or receipt shown on this retailer page. Copy amounts exactly as printed, in dollars. Each line amount is the printed line total. Report shipping, tax, discounts (negative), fees and tips as charges, never as lines. Report gift cards, points, store credit, split tenders or pending refunds in tenderNotes. Set tender to single_payment only when the page prints exactly one card or bank payment covering the grand total, split_or_stored_value when gift cards, points, store credit or several payments apply, and not_printed otherwise. Set currency to the ISO 4217 code only when the page prints or states it. Use null for anything not printed; never compute or invent a value. Set confidence high only when the order number, date, every line amount and the grand total are printed and legible. List anything uncertain in warnings.",
     ],
     messages: [{ role: "user", content: bundleMessage(bundle) }],
   };

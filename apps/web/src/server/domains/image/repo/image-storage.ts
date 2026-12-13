@@ -25,6 +25,7 @@ import {
   MAX_IMAGE_UPLOAD_BYTES,
   PDF_CONTENT_TYPE,
 } from "@cubby/schemas/image";
+import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
 import {
   ExternalFetchError,
   fetchExternalResponse,
@@ -55,6 +56,7 @@ import type { Database } from "~/server/db";
 import { boundTransaction } from "~/server/db/helpers/core";
 import { scheduleAutomaticSubjectLiftIfEligible } from "~/server/domains/image-processing/repo/image-processing-submission";
 import {
+  type AttachableImageRef,
   assertAttachableEntityExists,
   attachExistingImageToProduct,
   createOrReuseAttachedImage,
@@ -929,6 +931,50 @@ export async function linkStagedPurchaseAttachment(
       "image.attachFile",
     );
   return attached.row.id;
+}
+
+/**
+ * Promote a bound upload onto an entity under the caller's transaction, so
+ * the attachment commits or rolls back with the caller's other writes. After
+ * commit, release the binding as `attached` (or `unused` when `reused`) and
+ * delete `detachedImageKeys`; on rollback, release it as `failed`.
+ */
+export async function linkBoundImageUpload(
+  db: Database,
+  bound: BoundImageUpload,
+  entity: AttachableImageRef,
+  options: {
+    documentKind?: PurchaseDocumentKind;
+    actor?: ActorContext;
+    sourcePageUrl?: string | null;
+  } = {},
+): Promise<{
+  imageId: ImageShortcode;
+  reused: boolean;
+  detachedImageKeys: string[];
+}> {
+  const created = await createOrReuseAttachedImage(
+    db,
+    {
+      ...bound.record,
+      sourcePageUrl: options.sourcePageUrl ?? bound.record.sourcePageUrl,
+    },
+    entity,
+    options.documentKind,
+    options.actor,
+  );
+  if (!created.reused && bound.record.contentType !== PDF_CONTENT_TYPE)
+    await publishImageMetadataExtraction(
+      db,
+      bound.record.pendingImageId,
+      bound.record.contentType,
+      "image.attachFile",
+    );
+  return {
+    imageId: parseShortcodeFor("image", created.row.shortcode),
+    reused: created.reused,
+    detachedImageKeys: created.detachedImageKeys ?? [],
+  };
 }
 
 /**

@@ -119,6 +119,11 @@ export function orderFromJsonLd(
     null;
   const orderId = text(order.orderNumber ?? order.confirmationNumber);
   const orderedAt = isoDay(order.orderDate);
+  // The page's own markup names its tender only through `paymentMethod`:
+  // one method is one payment, several are a split; none says nothing.
+  const paymentMethods = asArray(order.paymentMethod).filter(
+    (method) => text(method) !== null,
+  );
   const complete =
     !!orderId &&
     !!orderedAt &&
@@ -129,11 +134,18 @@ export function orderFromJsonLd(
     orderId,
     orderedAt,
     merchantName: text(order.seller ?? order.merchant),
-    currency: currency?.toUpperCase() ?? "USD",
+    // Never assumed: a page that does not state its currency is held.
+    currency: currency?.toUpperCase() ?? null,
     total,
     lines,
     charges: [],
     tenderNotes: [],
+    tender:
+      paymentMethods.length === 1
+        ? "single_payment"
+        : paymentMethods.length > 1
+          ? "split_or_stored_value"
+          : "not_printed",
     confidence: complete ? "high" : "medium",
     warnings: [],
   };
@@ -176,23 +188,32 @@ const wholeCents = (value: number) =>
 
 export type ConservationRefusal =
   | "missing_total"
+  | "missing_currency"
   | "foreign_currency"
   | "unpriced_line"
   | "fractional_cents"
   | "sum_mismatch"
   | "no_lines";
 
+/** The order's stated ISO 4217 currency, or null when absent or malformed. */
+const statedCurrency = (order: BrowserExtractedOrder): string | null => {
+  const code = order.currency?.trim().toUpperCase() ?? "";
+  return /^[A-Z]{3}$/u.test(code) ? code : null;
+};
+
 /**
  * Exact-cent conservation: every line and charge is printed in whole cents,
- * in US dollars, and they add up to the printed total to the cent.
+ * in explicitly stated US dollars, and they add up to the printed total to
+ * the cent. A missing currency is never read as dollars.
  */
 export function conservationRefusal(
   order: BrowserExtractedOrder,
 ): ConservationRefusal | null {
   if (!order.lines.length) return "no_lines";
   if (order.total === null) return "missing_total";
-  if ((order.currency ?? "USD").toUpperCase() !== "USD")
-    return "foreign_currency";
+  const currency = statedCurrency(order);
+  if (!currency) return "missing_currency";
+  if (currency !== "USD") return "foreign_currency";
   if (order.lines.some((line) => line.amount === null)) return "unpriced_line";
   const amounts = [
     order.total,
@@ -209,9 +230,14 @@ export function conservationRefusal(
 const TENDER_PATTERN =
   /\b(gift ?cards?|e-?gift|reward|points?|store credit|balance applied|promo(?:tional)? credit|refund|pending|split payment)\b/iu;
 
-/** Single plain tender: no gift card, points, store credit or pending refund. */
+/**
+ * Single plain tender, on positive evidence: the page shows exactly one card
+ * or bank payment, and nothing mentions a gift card, points, store credit or
+ * a pending refund. An order that does not show its payment is not clean.
+ */
 export function tenderClean(order: BrowserExtractedOrder): boolean {
   return (
+    order.tender === "single_payment" &&
     order.tenderNotes.length === 0 &&
     !order.charges.some((charge) => TENDER_PATTERN.test(charge.label)) &&
     !order.lines.some((line) => TENDER_PATTERN.test(line.title))
@@ -227,13 +253,15 @@ export function amazonReceiptRefusal(
   pageUrl: string,
 ): string | null {
   if (!isRetailerOrderPage("amazon", pageUrl) || !order.orderId) return null;
+  const currency = statedCurrency(order);
+  if (!currency) return "missing_currency";
   const page = new URL(pageUrl);
   return receiptRefusal({
     retailer: "amazon",
     orderId: order.orderId,
     pageUrl: `${page.origin}${page.pathname}?orderID=${order.orderId}`,
     orderedAt: order.orderedAt,
-    currency: order.currency ?? "USD",
+    currency,
     grandTotal: order.total,
     lines: order.lines.map((line) => ({
       title: line.title,
@@ -256,17 +284,19 @@ export type AutoSettleFacts = {
   validatorRefusal: string | null;
   vendor: "resolved" | "unknown" | "ambiguous";
   tenderClean: boolean;
-  /** An existing Email or FinancialTransaction matches the total and date. */
+  /**
+   * An independent existing record of this member's order at this vendor: an
+   * order Email, or exactly one posted or pending spending charge.
+   */
   corroboratedByLedger: boolean;
   confidence: BrowserExtractedOrder["confidence"];
   warnings: readonly string[];
-  hasOrderId: boolean;
 };
 
 /**
  * Whether an extracted order may settle directly, and every reason it may
- * not. A clean printed order id with high confidence and no warnings counts
- * as corroboration only when nothing else is in doubt.
+ * not. The page alone never vouches for itself: a printed order number or
+ * the page's own JSON-LD is not corroboration, only an independent record is.
  */
 export function autoSettleDecision(facts: AutoSettleFacts): {
   settle: boolean;
@@ -278,16 +308,16 @@ export function autoSettleDecision(facts: AutoSettleFacts): {
   if (facts.validatorRefusal) reasons.push(facts.validatorRefusal);
   if (facts.vendor !== "resolved") reasons.push(`vendor_${facts.vendor}`);
   if (!facts.tenderClean) reasons.push("ambiguous_tender");
-  const printedIdCorroborates =
-    facts.hasOrderId &&
-    facts.confidence === "high" &&
-    facts.warnings.length === 0;
-  if (!facts.corroboratedByLedger && !printedIdCorroborates)
-    reasons.push("uncorroborated");
+  if (facts.confidence !== "high") reasons.push("low_confidence");
+  if (facts.warnings.length) reasons.push("extraction_warnings");
+  if (!facts.corroboratedByLedger) reasons.push("uncorroborated");
   return { settle: reasons.length === 0, reasons };
 }
 
-/** The ingest payload for an extracted order. */
+/**
+ * The ingest payload for an extracted order. The caller ingests only an
+ * order with lines and a stated currency (see {@link conservationRefusal}).
+ */
 export function captureInputFromExtraction(
   order: BrowserExtractedOrder,
   target: {
@@ -309,7 +339,7 @@ export function captureInputFromExtraction(
           : { orderLocator: target.externalKey.slice(-128) }),
         orderedAt: order.orderedAt,
         merchant: order.merchantName ?? target.vendorName,
-        currency: (order.currency ?? "USD").toUpperCase(),
+        currency: statedCurrency(order),
         printedGrandTotal: order.total,
         lines: [
           ...order.lines.map((line) => ({

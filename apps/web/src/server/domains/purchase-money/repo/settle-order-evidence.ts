@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 
 import type { Database } from "~/server/db";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -6,6 +7,7 @@ import type { sourceOrderObservation } from "~/server/db/schema";
 import { requestOrderLineEnrichment } from "~/server/domains/purchase-import/repo/order-line-enrichment";
 import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
 import {
+  BROWSER_REVIEW_HOLD,
   reconcilePurchaseOrder,
   type OrderReconcileGap,
   type OrderRelatedPaymentOutcome,
@@ -165,13 +167,33 @@ export async function settleOrderEvidence(
   if (!orders.length) return [];
   const outcomes: SettleOrderOutcome[] = [];
   for (const order of orders) {
+    // A held Browser Companion clip waits for its member: no reconcile and
+    // no Product enrichment request until it is released.
+    if (isBrowserReviewHeld(order.extraction)) {
+      outcomes.push({
+        scope: { kind: "purchaseEvent", key: orderEventKey(order) },
+        observationId: order.id,
+        purchaseId: order.purchaseId ?? null,
+        status: "waiting",
+        gaps: [],
+        error: BROWSER_REVIEW_HOLD,
+        result: { kind: "noop", reason: BROWSER_REVIEW_HOLD },
+      });
+      continue;
+    }
     const result = await withMoneyLock(db, async (tx) => {
       const reconciled = await reconcilePurchaseOrder(
         tx,
         { kind: "order", observationId: order.id },
         { actor: options?.actor },
       );
-      if (ENRICHABLE_RESULTS.has(reconciled.kind))
+      if (
+        ENRICHABLE_RESULTS.has(reconciled.kind) &&
+        !(
+          reconciled.kind === "noop" &&
+          reconciled.reason === BROWSER_REVIEW_HOLD
+        )
+      )
         await requestOrderLineEnrichment(tx, {
           observationIds: [order.id],
         });

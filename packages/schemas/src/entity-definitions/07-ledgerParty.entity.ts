@@ -103,6 +103,38 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "BrowserMediaReservation.ledgerPartyId",
+      from: "row:BrowserMediaReservation",
+      to: "ledgerParty",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "An upload reservation is bound to the member that staged it, not a relationship between entities.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser media reservations",
+        description:
+          "Files this member's browsers staged for a clip to attach once.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason: "A deleted member attaches no further staged files.",
+        },
+      },
+      order: 93,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Keep the original member so a deleted party never attaches the file.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description: "Never transfer a staged upload to the surviving party.",
+      },
+    }),
+    fkEdge({
       column: "SourceOrderObservation.ledgerPartyId",
       from: "row:SourceOrderObservation",
       to: "ledgerParty",

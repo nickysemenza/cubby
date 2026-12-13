@@ -4,6 +4,7 @@ import type {
 } from "@cubby/schemas/browser-companion";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
+import { moneyToMinor } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -15,10 +16,12 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, sourceOrderObservation } from "~/server/db/schema";
+import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
+  accountPauseScope,
   claimNextTask,
   listHandoffs,
   readHeldClaim,
@@ -247,6 +250,7 @@ describe("Browser Companion", () => {
       targetShortcode: `PUR-SYN${n}`,
       url: `https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-000000${n}`,
       vendorAccountId: parseEntityId("vendorAccount", t.account.id),
+      pauseScopeKey: accountPauseScope(t.account.id),
     });
     const candidates = [candidate(1), candidate(2)];
     const now = new Date("2026-03-01T12:00:00Z");
@@ -323,9 +327,10 @@ describe("Browser Companion", () => {
     expect(handoffs[0]!.resumeUrl?.startsWith("https://")).toBe(true);
     expect(await resumeHandoff(t.db, t.member, handoffs[0]!.id)).toBe(true);
     expect(await listHandoffs(t.db, t.member)).toEqual([]);
-    // Two targets were issued today: a cap of two stops the runner.
-    expect((await claim(t.grant.id, at(9), 2)).kind).toBe("daily_cap");
-    expect((await claim(t.grant.id, at(9), 3)).kind).toBe("claimed");
+    // Three page loads were issued today, the re-issued target included: a
+    // cap of three stops the runner.
+    expect((await claim(t.grant.id, at(9), 3)).kind).toBe("daily_cap");
+    expect((await claim(t.grant.id, at(9), 4)).kind).toBe("claimed");
   });
 
   it("names only the visible orders Cubby lacks", async () => {
@@ -374,8 +379,23 @@ describe("Browser Companion", () => {
     expect(await viaRoute.json()).toEqual({ missingOrders: [] });
   });
 
-  it("settles a clean clipped order and holds an unbalanced one for review", async () => {
+  it("settles a corroborated clipped order and holds an unbalanced one for review", async () => {
     const t = await setup();
+    // The member's own posted card charge at the shop corroborates the read.
+    const card = await insert(t.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "cash" },
+      ledgerPartyId: t.party.id,
+    });
+    await seedBankTransaction(t.db, {
+      accountId: card.id,
+      kind: "purchase",
+      status: "posted",
+      amount: moneyToMinor(10),
+      transactionDate: "2026-02-01",
+      postedDate: "2026-02-01",
+      merchant: "Synthetic shop",
+    });
     const clip = (orderId: string, total: string) =>
       t.postJson(t.endpoint.clip, "/api/capture/clip", {
         destination: "auto",
@@ -388,6 +408,7 @@ describe("Browser Companion", () => {
             orderNumber: orderId,
             orderDate: "2026-02-01",
             seller: { "@type": "Organization", name: "Synthetic shop" },
+            paymentMethod: "https://schema.org/CreditCard",
             totalPaymentDue: { price: total, priceCurrency: "USD" },
             acceptedOffer: [
               {
@@ -435,7 +456,10 @@ describe("Browser Companion", () => {
           "clip:shop.example.test:SYN-1002",
         ),
       );
-    expect(observation?.extraction).toMatchObject({ status: "needs_review" });
+    expect(observation?.extraction).toMatchObject({
+      status: "needs_review",
+      browserReviewHold: expect.anything(),
+    });
 
     const denied = await t.postJson(t.endpoint.clip, "/api/capture/clip", {
       destination: "product",

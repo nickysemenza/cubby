@@ -1,0 +1,865 @@
+import type {
+  BrowserClipOut,
+  BrowserMediaUploadOut,
+} from "@cubby/schemas/browser-companion";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type UserId,
+} from "@cubby/schemas/identifiers";
+import { testUserId } from "@cubby/schemas/testing";
+import { moneyToMinor } from "@cubby/shared";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import { setCfEnv } from "~/server/cf-env";
+import { user } from "~/server/db/auth.schema";
+import {
+  browserCaptureCoordination,
+  browserMediaReservation,
+} from "~/server/db/browser-companion-schema";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  entityAttachment,
+  expense,
+  financialTransactionAllocation,
+  purchase,
+  sourceOrderObservation,
+} from "~/server/db/schema";
+import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
+import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { convergeFinancialEvidence } from "~/server/domains/purchase-money/repo/financial-convergence";
+import {
+  BROWSER_REVIEW_HOLD,
+  reconcilePurchaseOrder,
+} from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
+import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
+import { image } from "~/server/generated/entity-table-definitions.gen";
+import { updateThroughKernel } from "~/server/testing/entity-kernel";
+
+import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
+import {
+  claimNextTask,
+  domainPauseScope,
+  listHandoffs,
+  readHeldClaim,
+  resumeHandoff,
+  settleClaim,
+  type TaskCandidate,
+} from "../repo/coordination";
+import {
+  GrantFenceError,
+  insertMemberGrant,
+  revokeMemberGrant,
+  withGrantFence,
+  type CaptureMember,
+} from "../repo/grants";
+import { releaseHeldReceipt } from "../repo/held-receipts";
+import {
+  approveBrowserDomain,
+  readMemberSettings,
+  updateMemberSettings,
+} from "../repo/settings";
+import { orderFetchEnabled } from "./background-tasks";
+import { captureForDatabase } from "./capture-routes";
+import { ledgerCorroborates } from "./clip-vendor";
+import { matchProduct } from "./context-lookup";
+import { findMissingOrders } from "./missing-orders";
+
+const ORIGIN = "https://cubby.example.test";
+const EXTENSION = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+const SHOP_HOST = "shop.example.test";
+
+/** A real 1x1 PNG: image storage inspects the bytes it binds. */
+const ONE_PIXEL_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+type Handler<P> = {
+  POST: (ctx: { request: Request; params: P }) => Response | Promise<Response>;
+};
+
+// Every member, Vendor, order number, item, card and amount here is synthetic.
+describe("Browser Companion guards", () => {
+  const ctx = withTestDb();
+
+  afterEach(() => {
+    setCfEnv(undefined);
+  });
+
+  async function setup() {
+    const { db, actor } = ctx;
+    const shop = await insert(db, "vendor", {
+      name: "Synthetic shop",
+      browserDomains: [SHOP_HOST],
+    });
+    const endpoint = captureForDatabase(db);
+
+    /** One member with a login, a shop account, a card and a browser key. */
+    async function member(userId: UserId, name: string) {
+      const party = await insert(db, "ledgerParty", {
+        kind: "member",
+        userId,
+        name,
+      });
+      const account = await insert(db, "vendorAccount", {
+        ledgerPartyId: party.id,
+        vendorId: shop.id,
+      });
+      const card = await insert(db, "financialAccount", {
+        name: `${name} card`,
+        identity: { kind: "cash" },
+        ledgerPartyId: party.id,
+      });
+      const key: CaptureMember = { userId, ledgerPartyId: party.id };
+      const token = mintCaptureToken();
+      const grant = await insertMemberGrant(
+        db,
+        key,
+        `${name} laptop`,
+        await captureTokenHash(token),
+      );
+      const headers = {
+        authorization: `CubbyCapture ${token}`,
+        origin: EXTENSION,
+        "content-type": "application/json",
+      };
+      const post = async <P extends Record<string, string>>(
+        handler: Handler<P>,
+        path: string,
+        body: unknown,
+        params = {} as P,
+      ) => {
+        const response = await handler.POST({
+          params,
+          request: new Request(`${ORIGIN}${path}`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(body),
+          }),
+        });
+        const text = await response.text();
+        return {
+          status: response.status,
+          headers: response.headers,
+          body: (text ? JSON.parse(text) : null) as Record<string, unknown>,
+        };
+      };
+      const charge = (amount: number, orderedAt: string, merchant: string) =>
+        seedBankTransaction(db, {
+          accountId: card.id,
+          kind: "purchase",
+          status: "posted",
+          amount: moneyToMinor(amount),
+          transactionDate: orderedAt,
+          postedDate: orderedAt,
+          merchant,
+        });
+      const ownPurchase = (orderId: string) =>
+        insert(db, "purchase", {
+          vendorId: shop.id,
+          vendorAccountId: account.id,
+          orderId,
+        });
+      return {
+        party,
+        account,
+        card,
+        key,
+        grant: { grantId: grant.id, member: key },
+        post,
+        charge,
+        ownPurchase,
+      };
+    }
+
+    const first = await member(actor.userId, "Synthetic member");
+    const otherUser = testUserId("synthetic-guards-other");
+    await getDb(db).insert(user).values({
+      id: otherUser,
+      name: "Synthetic second member",
+      email: "browser-guards-other@example.test",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const second = await member(otherUser, "Synthetic second member");
+    return { db, actor, shop, endpoint, first, second };
+  }
+
+  type Member = Awaited<ReturnType<typeof setup>>["first"];
+
+  const jsonLdOrder = (input: {
+    orderId: string;
+    total: string;
+    currency?: string;
+    paid?: boolean;
+    priced?: boolean;
+    lines?: boolean;
+  }) => ({
+    "@context": "https://schema.org",
+    "@type": "Order",
+    orderNumber: input.orderId,
+    orderDate: "2026-02-01",
+    seller: { "@type": "Organization", name: "Synthetic shop" },
+    ...(input.paid === false
+      ? {}
+      : { paymentMethod: "https://schema.org/CreditCard" }),
+    totalPaymentDue: {
+      price: input.total,
+      ...(input.currency === undefined
+        ? { priceCurrency: "USD" }
+        : input.currency
+          ? { priceCurrency: input.currency }
+          : {}),
+    },
+    acceptedOffer:
+      input.lines === false
+        ? []
+        : [
+            {
+              "@type": "Offer",
+              ...(input.priced === false ? {} : { price: input.total }),
+              itemOffered: {
+                "@type": "Product",
+                name: `Synthetic gadget ${input.orderId}`,
+              },
+            },
+          ],
+  });
+
+  const clipOrder = async (
+    endpoint: ReturnType<typeof captureForDatabase>,
+    who: Member,
+    order: Parameters<typeof jsonLdOrder>[0],
+  ) => {
+    const response = await who.post(endpoint.clip, "/api/capture/clip", {
+      destination: "order",
+      pageUrl: `https://${SHOP_HOST}/orders/${order.orderId}`,
+      title: `Order ${order.orderId}`,
+      jsonLd: [jsonLdOrder(order)],
+    });
+    expect(response.status).toBe(200);
+    return response.body as BrowserClipOut;
+  };
+
+  const observationFor = async (
+    db: Awaited<ReturnType<typeof setup>>["db"],
+    orderId: string,
+  ) => {
+    const [row] = await repositoryQueries(db)
+      .select()
+      .from(sourceOrderObservation)
+      .where(
+        eq(
+          sourceOrderObservation.sourceExternalKey,
+          `clip:${SHOP_HOST}:${orderId}`,
+        ),
+      );
+    return row ?? null;
+  };
+
+  const purchasesFor = (
+    db: Awaited<ReturnType<typeof setup>>["db"],
+    orderIds: string[],
+  ) =>
+    repositoryQueries(db)
+      .select({ id: purchase.id, orderId: purchase.orderId })
+      .from(purchase)
+      .where(
+        and(inArray(purchase.orderId, orderIds), isNull(purchase.deletedAt)),
+      );
+
+  it("holds risky clips through later bank convergence and books one only on release", async () => {
+    const t = await setup();
+    const { db, actor, first: a, second: b } = t;
+
+    // Corroborated, single-tender and conserved: the only clip that books.
+    await a.charge(10, "2026-02-01", "Synthetic shop");
+    expect(
+      await clipOrder(t.endpoint, a, { orderId: "SYN-1101", total: "10.00" }),
+    ).toMatchObject({ stage: expect.any(String), reviewReasons: [] });
+    expect(await purchasesFor(db, ["SYN-1101"])).toHaveLength(1);
+
+    // Every other clip has its own matching bank charge, so only the hold
+    // stands between it and the ledger.
+    const charges = {
+      "SYN-1102": await a.charge(11, "2026-02-01", "Synthetic shop"),
+      "SYN-1103": await a.charge(12, "2026-02-01", "Synthetic shop"),
+      "SYN-1104": await a.charge(13, "2026-02-01", "Synthetic shop"),
+      "SYN-1105": await a.charge(14, "2026-02-01", "Synthetic shop"),
+    };
+    await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false });
+    const disabled = await clipOrder(t.endpoint, a, {
+      orderId: "SYN-1102",
+      total: "11.00",
+    });
+    await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: true });
+    const tender = await clipOrder(t.endpoint, a, {
+      orderId: "SYN-1103",
+      total: "12.00",
+      paid: false,
+    });
+    const unpriced = await clipOrder(t.endpoint, a, {
+      orderId: "SYN-1104",
+      total: "13.00",
+      priced: false,
+    });
+    const foreign = await clipOrder(t.endpoint, a, {
+      orderId: "SYN-1105",
+      total: "14.00",
+      currency: "EUR",
+    });
+    expect(disabled.reviewReasons).toEqual(["auto_settle_disabled"]);
+    expect(tender.reviewReasons).toEqual(["ambiguous_tender"]);
+    expect(unpriced.reviewReasons).toContain("unpriced_line");
+    expect(foreign.reviewReasons).toContain("foreign_currency");
+    for (const out of [disabled, tender, unpriced, foreign])
+      expect(out).toMatchObject({ stage: "needs_review", entity: null });
+
+    // No currency stated, or no lines: a preview only, nothing ingested.
+    const unstated = await clipOrder(t.endpoint, a, {
+      orderId: "SYN-1106",
+      total: "15.00",
+      currency: "",
+    });
+    expect(unstated.reviewReasons).toEqual(["missing_currency"]);
+    const empty = await clipOrder(t.endpoint, a, {
+      orderId: "SYN-1107",
+      total: "16.00",
+      lines: false,
+    });
+    expect(empty.reviewReasons).toEqual(["no_lines"]);
+    expect(await observationFor(db, "SYN-1106")).toBeNull();
+    expect(await observationFor(db, "SYN-1107")).toBeNull();
+
+    const heldIds = ["SYN-1102", "SYN-1103", "SYN-1104", "SYN-1105"];
+    const held = await Promise.all(heldIds.map((id) => observationFor(db, id)));
+    for (const row of held) {
+      expect(row?.extraction).toHaveProperty("browserReviewHold");
+      expect(row?.purchaseId).toBeNull();
+    }
+
+    // Later bank convergence, a direct settle and a direct reconcile of each
+    // held observation all leave the ledger untouched.
+    for (const charge of Object.values(charges))
+      await convergeFinancialEvidence(
+        db,
+        {
+          transactionId: parseShortcodeFor(
+            "financialTransaction",
+            charge.shortcode,
+          ),
+        },
+        actor,
+      );
+    const settled = await settleOrderEvidence(
+      db,
+      held.map((row) => row!),
+      {
+        actor,
+      },
+    );
+    expect(settled.every((outcome) => outcome.status === "waiting")).toBe(true);
+    for (const row of held)
+      expect(
+        await withTransactionDatabase(db, (tx) =>
+          reconcilePurchaseOrder(
+            tx,
+            { kind: "order", observationId: row!.id },
+            { actor },
+          ),
+        ),
+      ).toEqual({ kind: "noop", reason: BROWSER_REVIEW_HOLD });
+
+    expect(await purchasesFor(db, heldIds)).toEqual([]);
+    expect(
+      await repositoryQueries(db)
+        .select({ id: expense.id })
+        .from(expense)
+        .where(
+          inArray(
+            expense.name,
+            heldIds.map((id) => `Synthetic gadget ${id}`),
+          ),
+        ),
+    ).toEqual([]);
+    expect(
+      await repositoryQueries(db)
+        .select({ id: financialTransactionAllocation.id })
+        .from(financialTransactionAllocation)
+        .innerJoin(
+          purchase,
+          eq(purchase.id, financialTransactionAllocation.purchaseId),
+        )
+        .where(
+          and(
+            inArray(
+              financialTransactionAllocation.transactionId,
+              Object.values(charges).map((charge) => charge.id),
+            ),
+            inArray(purchase.orderId, heldIds),
+          ),
+        ),
+    ).toEqual([]);
+    for (const id of heldIds)
+      expect((await observationFor(db, id))?.purchaseId).toBeNull();
+
+    // Only the member releases; then it books like any other capture.
+    const disabledRow = held[0]!;
+    expect(await releaseHeldReceipt(db, actor, b.key, disabledRow.id)).toEqual({
+      released: false,
+    });
+    expect(
+      await releaseHeldReceipt(db, actor, a.key, disabledRow.id),
+    ).toMatchObject({ released: true });
+    expect(await purchasesFor(db, ["SYN-1102"])).toHaveLength(1);
+    expect(await releaseHeldReceipt(db, actor, a.key, disabledRow.id)).toEqual({
+      released: false,
+    });
+    expect(
+      await purchasesFor(db, ["SYN-1103", "SYN-1104", "SYN-1105"]),
+    ).toEqual([]);
+  });
+
+  it("corroborates only with one live spending charge of the member's at the vendor", async () => {
+    const t = await setup();
+    const { db, shop, first: a, second: b } = t;
+    const ask = (total: number, orderedAt = "2026-03-01") =>
+      ledgerCorroborates(db, a.key, {
+        vendorId: shop.id,
+        orderId: "SYN-2001",
+        orderedAt,
+        total,
+      });
+
+    // Another member's charge, a refund and a charge elsewhere never vouch.
+    await b.charge(20, "2026-03-01", "Synthetic shop");
+    expect(await ask(20)).toBe(false);
+    await seedBankTransaction(db, {
+      accountId: a.card.id,
+      kind: "refund",
+      status: "posted",
+      amount: moneyToMinor(-21),
+      transactionDate: "2026-03-01",
+      postedDate: "2026-03-01",
+      merchant: "Synthetic shop",
+    });
+    expect(await ask(21)).toBe(false);
+    await a.charge(22, "2026-03-01", "Unrelated synthetic diner");
+    expect(await ask(22)).toBe(false);
+
+    // One matching charge vouches; two identical ones are ambiguous.
+    await a.charge(23, "2026-03-02", "SYNTHETIC SHOP");
+    expect(await ask(23)).toBe(true);
+    expect(await ask(23, "2026-04-01")).toBe(false);
+    await a.charge(23, "2026-03-03", "Synthetic shop");
+    expect(await ask(23)).toBe(false);
+  });
+
+  it("binds staged media to its member and key, checks the bytes and consumes it once", async () => {
+    const t = await setup();
+    const { db, first: a, second: b } = t;
+    // An in-memory R2 bucket: the extension's PUT is the test writing bytes.
+    const objects = new Map<string, Uint8Array<ArrayBuffer>>();
+    setCfEnv(
+      fromPartial<Env>({
+        BETTER_AUTH_SECRET: "synthetic-signing-secret-for-browser-guards",
+        MEDIA_BUCKET: {
+          get: async (key: string) => {
+            const bytes = objects.get(key);
+            return bytes
+              ? {
+                  body: new Blob([bytes]).stream(),
+                  size: bytes.byteLength,
+                  httpEtag: '"synthetic"',
+                  httpMetadata: {},
+                }
+              : null;
+          },
+          put: async (key: string, bytes: Uint8Array) => {
+            objects.set(key, new Uint8Array(bytes));
+          },
+          delete: async (keys: string | string[]) => {
+            for (const key of Array.isArray(keys) ? keys : [keys])
+              objects.delete(key);
+          },
+        },
+        BACKGROUND_QUEUE: {
+          send: async () => undefined,
+          sendBatch: async () => undefined,
+        },
+      }),
+    );
+    const stagedKey = async (shortcode: string) => {
+      const [row] = await repositoryQueries(db)
+        .select({ key: image.key })
+        .from(image)
+        .where(eq(image.shortcode, shortcode));
+      return row!.key;
+    };
+
+    const upload = async (who: Member, byteLength: number) => {
+      const out = await who.post(
+        t.endpoint.mediaUpload,
+        "/api/capture/media-upload",
+        { files: [{ contentType: "image/png", byteLength }] },
+      );
+      expect(out.status).toBe(200);
+      const [file] = (out.body as BrowserMediaUploadOut).uploads;
+      // The extension's PUT lands the real bytes at the staged key.
+      objects.set(
+        await stagedKey(file!.stagedMediaKey),
+        new Uint8Array(ONE_PIXEL_PNG),
+      );
+      return file!.stagedMediaKey;
+    };
+    const attach = (who: Member, purchaseShortcode: string, key: string) =>
+      who.post(t.endpoint.clip, "/api/capture/clip", {
+        destination: "document",
+        pageUrl: `https://${SHOP_HOST}/orders/receipt`,
+        title: "Synthetic receipt",
+        targetPurchaseId: purchaseShortcode,
+        stagedMediaKeys: [key],
+      });
+
+    const mine = await a.ownPurchase("SYN-3001");
+    const theirs = await b.ownPurchase("SYN-3002");
+    const key = await upload(a, ONE_PIXEL_PNG.length);
+    expect(
+      await repositoryQueries(db)
+        .select({ grantId: browserMediaReservation.grantId })
+        .from(browserMediaReservation),
+    ).toEqual([{ grantId: a.grant.grantId }]);
+
+    // Another member never attaches this member's staged file, and this
+    // member never attaches to another member's Purchase.
+    expect(await attach(b, theirs.shortcode, key)).toMatchObject({
+      status: 404,
+      body: { error: "not_found" },
+    });
+    expect(await attach(a, theirs.shortcode, key)).toMatchObject({
+      status: 404,
+      body: { error: "not_found" },
+    });
+    // A declared size the bytes do not match is refused.
+    const lying = await upload(a, ONE_PIXEL_PNG.length + 5);
+    const refused = await attach(a, mine.shortcode, lying);
+    expect(refused).toMatchObject({
+      status: 422,
+      body: { error: "invalid_payload" },
+    });
+    expect(refused.headers.get("access-control-allow-origin")).toBe(EXTENSION);
+    // Oversized files never get a presigned PUT.
+    expect(
+      (
+        await a.post(t.endpoint.mediaUpload, "/api/capture/media-upload", {
+          files: [
+            { contentType: "image/png", byteLength: 25 * 1024 * 1024 + 1 },
+          ],
+        })
+      ).status,
+    ).toBe(422);
+
+    // The member's own key attaches once; a replay is refused.
+    expect(await attach(a, mine.shortcode, key)).toMatchObject({
+      status: 200,
+      body: { stage: "attached", attachedMedia: [expect.any(String)] },
+    });
+    expect([404, 409]).toContain((await attach(a, mine.shortcode, key)).status);
+    expect(
+      await repositoryQueries(db)
+        .select({ id: entityAttachment.id })
+        .from(entityAttachment)
+        .where(eq(entityAttachment.entityId, mine.id)),
+    ).toHaveLength(1);
+    expect(
+      await repositoryQueries(db)
+        .select({ id: entityAttachment.id })
+        .from(entityAttachment)
+        .where(eq(entityAttachment.entityId, theirs.id)),
+    ).toEqual([]);
+  });
+
+  it("scopes Purchase history, missing orders and context to the purchasing member", async () => {
+    const t = await setup();
+    const { db, first: a, second: b } = t;
+    const gadget = await insert(db, "product", {
+      name: "Synthetic shared gadget",
+    });
+    const theirs = await b.ownPurchase("SYN-4001");
+    await createPurchaseEventRecord(db, "expense", {
+      lineKind: "principal",
+      name: "Synthetic shared gadget",
+      cost: 4200n,
+      date: "2026-04-01",
+      costType: "materials",
+      productId: gadget.id,
+      purchaseId: theirs.id,
+    });
+
+    // Member A sees the Product, never member B's purchase of it.
+    expect(
+      await matchProduct(db, a.key, {
+        url: `https://${SHOP_HOST}/p/gadget`,
+        title: "Synthetic shared gadget",
+      }),
+    ).toMatchObject({
+      purchaseCount: 0,
+      lastPurchasedAt: null,
+      lastPrice: null,
+    });
+    expect(
+      await matchProduct(db, b.key, {
+        url: `https://${SHOP_HOST}/p/gadget`,
+        title: "Synthetic shared gadget",
+      }),
+    ).toMatchObject({ purchaseCount: 1, lastPrice: 42 });
+
+    // Member B's itemized order at a proven retailer is still missing for
+    // member A, who never bought it.
+    const marketplace = await insert(db, "vendor", {
+      name: "Synthetic marketplace",
+      website: "https://www.amazon.com",
+    });
+    const accountAt = (who: Member) =>
+      insert(db, "vendorAccount", {
+        ledgerPartyId: who.party.id,
+        vendorId: marketplace.id,
+      });
+    await accountAt(a);
+    const theirMarketplace = await accountAt(b);
+    const amazonOrder = "111-0000000-0000401";
+    const theirOrder = await insert(db, "purchase", {
+      vendorId: marketplace.id,
+      vendorAccountId: theirMarketplace.id,
+      orderId: amazonOrder,
+    });
+    await createPurchaseEventRecord(db, "expense", {
+      lineKind: "principal",
+      name: "Synthetic marketplace gadget",
+      cost: 1500n,
+      date: "2026-04-01",
+      costType: "materials",
+      purchaseId: theirOrder.id,
+    });
+    const missing = async (who: Member) =>
+      (
+        await findMissingOrders(db, who.key, {
+          vendorDomain: "www.amazon.com",
+          orderIds: [amazonOrder],
+        })
+      ).missingOrders.map((row) => `${row.orderId}:${row.reason}`);
+    expect(await missing(a)).toEqual([`${amazonOrder}:not_captured`]);
+    expect(await missing(b)).not.toContain(`${amazonOrder}:not_captured`);
+
+    // The popup never names member B's Purchase to member A.
+    const context = (who: Member) =>
+      who.post(t.endpoint.context, "/api/capture/context", {
+        url: `https://${SHOP_HOST}/orders/SYN-4001`,
+        orderId: "SYN-4001",
+      });
+    expect((await context(a)).body).toMatchObject({ purchase: null });
+    expect((await context(b)).body).toMatchObject({
+      purchase: { shortcode: theirs.shortcode },
+    });
+
+    // An explicit purchaser override moves ownership with it.
+    await updateThroughKernel(db, t.actor, "purchase", theirs.shortcode, {
+      purchaserOverrideId: a.party.shortcode,
+    });
+    expect((await context(a)).body).toMatchObject({
+      purchase: { shortcode: theirs.shortcode },
+    });
+    expect((await context(b)).body).toMatchObject({ purchase: null });
+  });
+
+  it("counts every page load in a rolling day, re-issued targets included", async () => {
+    const t = await setup();
+    const { db, first: a } = t;
+    const candidate: TaskCandidate = {
+      kind: "order_detail",
+      targetEntityId: "00000000-0000-4000-8000-000000000501",
+      targetKey: "synthetic-target",
+      targetShortcode: "PUR-SYN5",
+      url: "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000005",
+      vendorAccountId: parseEntityId("vendorAccount", a.account.id),
+      pauseScopeKey: `account:${a.account.id}`,
+    };
+    const start = new Date("2026-05-01T08:00:00Z");
+    const at = (minutes: number) =>
+      new Date(start.getTime() + minutes * 60_000);
+    const claim = (when: Date, cap = 3) =>
+      withTransactionDatabase(db, (tx) =>
+        claimNextTask(tx, a.key, a.grant.grantId, [candidate], cap, when),
+      );
+    // The same target, abandoned and re-issued, counts on every load.
+    expect((await claim(at(0))).kind).toBe("claimed");
+    expect((await claim(at(6))).kind).toBe("claimed");
+    expect((await claim(at(12))).kind).toBe("claimed");
+    expect(await claim(at(18))).toMatchObject({
+      kind: "daily_cap",
+      claimsToday: 3,
+    });
+    // Loads age out one by one as the window rolls past them.
+    expect((await claim(at(24 * 60 + 1))).kind).toBe("claimed");
+    expect(await claim(at(24 * 60 + 2))).toMatchObject({
+      kind: "daily_cap",
+      claimsToday: 3,
+    });
+  });
+
+  it("pauses an accountless retailer domain once and resumes it", async () => {
+    const t = await setup();
+    const { db, first: a } = t;
+    const product = (n: number): TaskCandidate => ({
+      kind: "product_enrichment",
+      targetEntityId: `00000000-0000-4000-8000-00000000060${n}`,
+      targetKey: `00000000-0000-4000-8000-00000000060${n}`,
+      targetShortcode: `PRD-SYN${n}`,
+      url: `https://www.example-retailer.test/item/${n}`,
+      vendorAccountId: null,
+      pauseScopeKey: domainPauseScope("example-retailer.test"),
+    });
+    const other: TaskCandidate = {
+      ...product(9),
+      url: "https://www.other-retailer.test/item/9",
+      pauseScopeKey: domainPauseScope("other-retailer.test"),
+    };
+    const now = new Date("2026-06-01T08:00:00Z");
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+    const claim = (candidates: TaskCandidate[], when: Date) =>
+      withTransactionDatabase(db, (tx) =>
+        claimNextTask(tx, a.key, a.grant.grantId, candidates, 50, when),
+      );
+    const holdOn = async (when: Date) => {
+      const claimed = await claim([product(1), product(2)], when);
+      if (claimed.kind !== "claimed") throw new Error("expected a claim");
+      await withTransactionDatabase(db, async (tx) => {
+        const row = await readHeldClaim(
+          tx,
+          a.key,
+          a.grant.grantId,
+          claimed.row.id,
+          when,
+        );
+        await settleClaim(
+          tx,
+          a.key,
+          row!,
+          { outcome: "needs_human", reason: "captcha" },
+          true,
+          when,
+        );
+      });
+    };
+    await holdOn(at(0));
+    // The hold pauses every product page on the domain, not just its own.
+    const paused = await claim([product(2)], at(1));
+    expect(paused.kind).toBe("paused");
+    await holdOn(at(2)).catch(() => undefined);
+    const rows = await repositoryQueries(db)
+      .select({ notifiedAt: browserCaptureCoordination.notifiedAt })
+      .from(browserCaptureCoordination)
+      .where(eq(browserCaptureCoordination.status, "needs_human"));
+    expect(rows.filter((row) => row.notifiedAt !== null)).toHaveLength(1);
+    // Another domain keeps running.
+    expect((await claim([product(2), other], at(3))).kind).toBe("claimed");
+
+    const handoffs = await listHandoffs(db, a.key);
+    expect(handoffs).toHaveLength(1);
+    expect(handoffs[0]!.resumeUrl).toContain("example-retailer.test");
+    expect(await resumeHandoff(db, a.key, handoffs[0]!.id)).toBe(true);
+    expect(await listHandoffs(db, a.key)).toEqual([]);
+    expect((await claim([product(2)], at(10))).kind).toBe("claimed");
+  });
+
+  it("lets an account override turn order fetch on when the member default is off", async () => {
+    const t = await setup();
+    const { db, actor, first: a } = t;
+    await updateMemberSettings(db, a.key, { backgroundOrderFetch: false });
+    const settings = await readMemberSettings(db, a.key);
+    expect(await orderFetchEnabled(db, a.key, settings)).toBe(false);
+    await updateThroughKernel(db, actor, "vendorAccount", a.account.shortcode, {
+      browserBackgroundFetchOverride: true,
+    });
+    expect(await orderFetchEnabled(db, a.key, settings)).toBe(true);
+    const next = await a.post(t.endpoint.tasksNext, "/api/capture/tasks/next", {
+      kinds: ["order_detail"],
+    });
+    expect(next.status).toBe(200);
+    expect(next.body).not.toMatchObject({ idleReason: "disabled" });
+  });
+
+  it("applies concurrent partial settings patches and domain approvals atomically", async () => {
+    const t = await setup();
+    const { db, first: a } = t;
+    await Promise.all([
+      updateMemberSettings(db, a.key, { backgroundOrderFetch: false }),
+      updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false }),
+      approveBrowserDomain(db, a.key, "https://www.alpha-shop.test/item"),
+      approveBrowserDomain(db, a.key, "https://www.beta-shop.test/item"),
+    ]);
+    const settings = await readMemberSettings(db, a.key);
+    expect(settings).toMatchObject({
+      backgroundOrderFetch: false,
+      aiReceiptAutoSettle: false,
+    });
+    expect(settings.approvedDomains).toEqual(
+      expect.arrayContaining(["alpha-shop.test", "beta-shop.test"]),
+    );
+    await updateMemberSettings(db, a.key, {
+      deniedDomains: ["gamma-shop.test"],
+    });
+    expect(
+      await approveBrowserDomain(db, a.key, "https://gamma-shop.test/item"),
+    ).toBe(false);
+    expect((await readMemberSettings(db, a.key)).approvedDomains).not.toContain(
+      "gamma-shop.test",
+    );
+  });
+
+  it("fences every key-driven write on a live key and a live member", async () => {
+    const t = await setup();
+    const { db, first: a } = t;
+    let wrote = false;
+    await withGrantFence(db, a.grant, async () => {
+      wrote = true;
+    });
+    expect(wrote).toBe(true);
+    expect(await revokeMemberGrant(db, a.key.userId, a.grant.grantId)).toBe(
+      true,
+    );
+    wrote = false;
+    await expect(
+      withGrantFence(db, a.grant, async () => {
+        wrote = true;
+      }),
+    ).rejects.toMatchObject({ code: "grant_revoked" });
+    expect(wrote).toBe(false);
+    // A key presented for a member the user no longer is.
+    await expect(
+      withGrantFence(
+        db,
+        { grantId: t.second.grant.grantId, member: a.key },
+        async () => undefined,
+      ),
+    ).rejects.toBeInstanceOf(GrantFenceError);
+    // The endpoint answers a revoked key's writes with a typed refusal.
+    const heartbeat = await a.post(
+      t.endpoint.heartbeat,
+      "/api/capture/heartbeat",
+      {
+        extensionVersion: "1.0.0",
+        grantedOrigins: [],
+      },
+    );
+    expect(heartbeat.status).toBe(401);
+    expect(heartbeat.body).toMatchObject({ error: "grant_revoked" });
+  });
+});

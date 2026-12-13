@@ -1,6 +1,7 @@
-import type {
-  BrowserCompanionSettings,
-  BrowserTaskKind,
+import {
+  normalizeBrowserDomain,
+  type BrowserCompanionSettings,
+  type BrowserTaskKind,
 } from "@cubby/schemas/browser-companion";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, isNull, notExists, sql } from "drizzle-orm";
@@ -20,8 +21,13 @@ import {
   resolveAccountPolicy,
   vendorDomainsOf,
 } from "../policy/browser-policy";
-import type { TaskCandidate } from "../repo/coordination";
+import {
+  accountPauseScope,
+  domainPauseScope,
+  type TaskCandidate,
+} from "../repo/coordination";
 import { memberAccounts, type CaptureMember } from "../repo/grants";
+import { memberOwnsPurchase } from "../repo/purchase-scope";
 
 /** Shortlist blockers a read of the order page can resolve. */
 const FETCHABLE_BLOCKERS = new Set([
@@ -87,14 +93,17 @@ async function orderDetailCandidates(
           "vendorAccount",
           account.vendorAccountId,
         ),
+        pauseScopeKey: accountPauseScope(account.vendorAccountId),
       });
     }
   }
-  return resolvePurchaseIds(db, candidates.slice(0, MAX_CANDIDATES));
+  return resolvePurchaseIds(db, member, candidates.slice(0, MAX_CANDIDATES));
 }
 
+/** Live Purchases the member owns; never another member's order. */
 async function resolvePurchaseIds(
   db: Database,
+  member: CaptureMember,
   candidates: TaskCandidate[],
 ): Promise<TaskCandidate[]> {
   if (!candidates.length) return [];
@@ -108,6 +117,7 @@ async function resolvePurchaseIds(
           candidates.map((candidate) => candidate.targetShortcode),
         ),
         notDeleted(purchase),
+        memberOwnsPurchase(member),
       ),
     );
   const ids = new Map(rows.map((row) => [row.shortcode, row.id as string]));
@@ -162,7 +172,8 @@ async function productEnrichmentCandidates(
     .limit(MAX_CANDIDATES);
   return rows.flatMap((row) => {
     const url = amazonProductUrl(row.asin);
-    return url
+    const domain = url ? retailerDomainOf(url) : null;
+    return url && domain
       ? [
           {
             kind: "product_enrichment" as const,
@@ -171,13 +182,40 @@ async function productEnrichmentCandidates(
             targetShortcode: row.shortcode,
             url,
             vendorAccountId: null,
+            // No account: a sign-in or CAPTCHA hold pauses the retailer's
+            // whole domain for this member.
+            pauseScopeKey: domainPauseScope(domain),
           },
         ]
       : [];
   });
 }
 
-/** Every eligible background gap for this member, derived fresh each call. */
+/** The registrable domain of a retailer page (`www.amazon.com` → `amazon.com`). */
+function retailerDomainOf(url: string): string | null {
+  const host = normalizeBrowserDomain(url);
+  return host ? host.split(".").slice(-2).join(".") : null;
+}
+
+/**
+ * Whether any order-detail fetch can run: the member default, or an account
+ * whose own override turns it on while the default is off.
+ */
+export async function orderFetchEnabled(
+  db: Database,
+  member: CaptureMember,
+  settings: BrowserCompanionSettings,
+): Promise<boolean> {
+  return (await memberAccounts(db, member)).some(
+    (row) => resolveAccountPolicy(row, settings).backgroundFetch.value,
+  );
+}
+
+/**
+ * Every eligible background gap for this member, derived fresh each call.
+ * Order-detail fetch is gated per account on its resolved policy, so an
+ * account's explicit override works whatever the member default says.
+ */
 export async function deriveTaskCandidates(
   db: Database,
   member: CaptureMember,
@@ -185,7 +223,7 @@ export async function deriveTaskCandidates(
   kinds: readonly BrowserTaskKind[] = ["order_detail", "product_enrichment"],
 ): Promise<TaskCandidate[]> {
   const [orders, products] = await Promise.all([
-    kinds.includes("order_detail") && settings.backgroundOrderFetch
+    kinds.includes("order_detail")
       ? orderDetailCandidates(db, member, settings)
       : Promise.resolve([]),
     kinds.includes("product_enrichment") && settings.backgroundProductEnrichment

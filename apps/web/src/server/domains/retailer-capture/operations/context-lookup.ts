@@ -26,6 +26,7 @@ import { product } from "~/server/generated/identity-storage-tables.gen";
 
 import { isApprovedHost, vendorDomainsOf } from "../policy/browser-policy";
 import { memberAccounts, type CaptureMember } from "../repo/grants";
+import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readPurchaseStates } from "../repo/purchase-state";
 
 const RECENT_LIMIT = 8;
@@ -45,8 +46,13 @@ function asinFromUrl(url: string): string | null {
 const gtin14 = (value: string) =>
   /^\d{8,14}$/u.test(value) ? value.padStart(14, "0") : null;
 
+/**
+ * The Product a page names, with the member's own history of it: purchase
+ * count, last date and last price come only from Purchases the member owns.
+ */
 export async function matchProduct(
   db: Database,
+  member: CaptureMember,
   input: BrowserContextInput,
 ): Promise<BrowserContextOut["product"]> {
   const q = repositoryQueries(db);
@@ -107,6 +113,12 @@ export async function matchProduct(
     if (byName.length === 1) productId = byName[0]!.id;
   }
   if (!productId) return null;
+  const ownedExpense = and(
+    eq(expense.productId, productId),
+    isNull(expense.deletedAt),
+    isNull(purchase.deletedAt),
+    memberOwnsPurchase(member),
+  );
   const [[row], [history], [latest], [cover]] = await Promise.all([
     q
       .select({ shortcode: product.shortcode, name: product.name })
@@ -117,11 +129,13 @@ export async function matchProduct(
         purchaseCount: sql<number>`count(DISTINCT ${expense.purchaseId})::int`,
       })
       .from(expense)
-      .where(and(eq(expense.productId, productId), isNull(expense.deletedAt))),
+      .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
+      .where(ownedExpense),
     q
       .select({ date: expense.date, cost: expense.cost })
       .from(expense)
-      .where(and(eq(expense.productId, productId), isNull(expense.deletedAt)))
+      .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
+      .where(ownedExpense)
       .orderBy(desc(expense.date))
       .limit(1),
     q
@@ -155,7 +169,6 @@ async function matchPurchase(
       label: purchase.displayLabel,
       date: purchase.date,
       total: purchase.statedTotal,
-      purchaserOverrideId: purchase.purchaserOverrideId,
     })
     .from(purchase)
     .where(
@@ -163,15 +176,11 @@ async function matchPurchase(
         eq(purchase.orderId, orderId),
         inArray(purchase.vendorId, [...vendorIds]),
         isNull(purchase.deletedAt),
+        memberOwnsPurchase(member),
       ),
     )
-    .limit(5);
-  const own = rows.filter(
-    (row) =>
-      row.purchaserOverrideId === null ||
-      row.purchaserOverrideId === member.ledgerPartyId,
-  );
-  const row = own[0];
+    .limit(1);
+  const row = rows[0];
   if (!row) return null;
   const state = (await readPurchaseStates(db, [row.id])).get(row.id)!;
   return {
@@ -234,7 +243,7 @@ export async function lookupContext(
     : [];
   const [purchaseMatch, productMatch, recent] = await Promise.all([
     matchPurchase(db, member, vendorIds, input.orderId),
-    matchProduct(db, input),
+    matchProduct(db, member, input),
     recentTargets(db),
   ]);
   const policy = account

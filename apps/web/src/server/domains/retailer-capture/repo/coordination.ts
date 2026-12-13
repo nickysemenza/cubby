@@ -10,7 +10,17 @@ import {
   parseShortcodeFor,
   type VendorAccountId,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  sql,
+} from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { browserCaptureCoordination } from "~/server/db/browser-companion-schema";
@@ -38,7 +48,18 @@ export type TaskCandidate = {
   targetShortcode: string;
   url: string;
   vendorAccountId: VendorAccountId | null;
+  /** What a sign-in hold on this target pauses; see {@link accountPauseScope}. */
+  pauseScopeKey: string;
 };
+
+/**
+ * A sign-in or CAPTCHA hold pauses everything behind the same login: the
+ * member's VendorAccount when the target has one, otherwise the retailer's
+ * registrable domain (an accountless Product page).
+ */
+export const accountPauseScope = (vendorAccountId: string) =>
+  `account:${vendorAccountId}`;
+export const domainPauseScope = (domain: string) => `domain:${domain}`;
 
 type CoordinationRow = typeof browserCaptureCoordination.$inferSelect;
 
@@ -53,9 +74,10 @@ async function lockMemberRunner(db: Database, member: CaptureMember) {
 }
 
 /**
- * Targets issued to this member within the last day. `lastClaimedAt` outlives
- * the claim, so a settled or abandoned task still counts; re-issuing the same
- * target counts once.
+ * Page loads issued to this member across all of its browsers in the rolling
+ * last day. Each claim appends to its target's `claimHistory`, which outlives
+ * the claim, so a settled or abandoned task still counts and re-issuing the
+ * same target counts every time.
  */
 async function claimsInLastDay(
   db: Database,
@@ -64,24 +86,21 @@ async function claimsInLastDay(
 ): Promise<number> {
   const since = new Date(now.getTime() - DAY_MS);
   const [row] = await repositoryQueries(db)
-    .select({ count: sql<number>`count(*)::int` })
+    .select({
+      count: sql<number>`coalesce(sum((SELECT count(*) FROM unnest(${browserCaptureCoordination.claimHistory}) AS issued WHERE issued > ${since.toISOString()}::timestamp)), 0)::int`,
+    })
     .from(browserCaptureCoordination)
-    .where(
-      and(
-        memberScope(member),
-        gt(browserCaptureCoordination.lastClaimedAt, since),
-      ),
-    );
+    .where(memberScope(member));
   return row?.count ?? 0;
 }
 
-/** VendorAccounts paused by a sign-in hold. */
-async function pausedAccounts(
+/** Scopes (accounts or domains) paused by a sign-in hold. */
+async function pausedScopes(
   db: Database,
   member: CaptureMember,
 ): Promise<Set<string>> {
   const rows = await repositoryQueries(db)
-    .selectDistinct({ id: browserCaptureCoordination.vendorAccountId })
+    .selectDistinct({ key: browserCaptureCoordination.pauseScopeKey })
     .from(browserCaptureCoordination)
     .where(
       and(
@@ -89,7 +108,7 @@ async function pausedAccounts(
         eq(browserCaptureCoordination.status, "needs_human"),
       ),
     );
-  return new Set(rows.flatMap((row) => (row.id ? [row.id] : [])));
+  return new Set(rows.map((row) => row.key));
 }
 
 export type ClaimResult =
@@ -128,10 +147,9 @@ export async function claimNextTask(
   const claimsToday = await claimsInLastDay(db, member, now);
   if (claimsToday >= dailyCap) return { kind: "daily_cap", claimsToday };
   if (!candidates.length) return { kind: "no_gaps", claimsToday };
-  const paused = await pausedAccounts(db, member);
+  const paused = await pausedScopes(db, member);
   const open = candidates.filter(
-    (candidate) =>
-      !candidate.vendorAccountId || !paused.has(candidate.vendorAccountId),
+    (candidate) => !paused.has(candidate.pauseScopeKey),
   );
   if (!open.length) return { kind: "paused", claimsToday };
   const existing = await q
@@ -157,6 +175,7 @@ export async function claimNextTask(
       if (row.cooldownUntil && row.cooldownUntil > now) continue;
     }
     const claimExpiresAt = new Date(now.getTime() + CLAIM_TTL_MS);
+    const since = new Date(now.getTime() - DAY_MS);
     const [claimed] = await q
       .insert(browserCaptureCoordination)
       .values({
@@ -168,6 +187,8 @@ export async function claimNextTask(
         claimedByGrantId: grantId,
         claimExpiresAt,
         lastClaimedAt: now,
+        claimHistory: [now],
+        pauseScopeKey: candidate.pauseScopeKey,
         status: "active",
         attemptCount: 1,
       })
@@ -182,6 +203,9 @@ export async function claimNextTask(
           claimedByGrantId: grantId,
           claimExpiresAt,
           lastClaimedAt: now,
+          // Drop loads older than the window, then record this one.
+          claimHistory: sql`array_append(ARRAY(SELECT issued FROM unnest(${browserCaptureCoordination.claimHistory}) AS issued WHERE issued > ${since.toISOString()}::timestamp), ${now.toISOString()}::timestamp)`,
+          pauseScopeKey: candidate.pauseScopeKey,
           status: "active",
           reason: null,
           cooldownUntil: null,
@@ -226,8 +250,10 @@ const failureCooldown = (attempts: number) =>
 
 /**
  * Settle a held claim. A completion is accepted only after the caller
- * re-derived whether the gap is still open; a sign-in hold pauses the whole
- * account and is announced once per account.
+ * re-derived whether the gap is still open; a sign-in hold pauses its whole
+ * scope (the account, or the retailer domain of an accountless target) and is
+ * announced once per scope. The member's runner lock serializes the check
+ * against concurrent holds; a unique index is the backstop.
  */
 export async function settleClaim(
   db: Database,
@@ -256,8 +282,7 @@ export async function settleClaim(
             cooldownUntil: null,
           })
           .where(where);
-        if (row.vendorAccountId)
-          await clearAccountHolds(db, member, row.vendorAccountId);
+        await clearScopeHolds(db, member, row.pauseScopeKey);
         return { accepted: true, stillEligible: false, status: "closed" };
       }
       await q
@@ -272,24 +297,22 @@ export async function settleClaim(
       return { accepted: true, stillEligible: true, status: "cooldown" };
     }
     case "needs_human": {
-      const alreadyAnnounced = row.vendorAccountId
-        ? (
-            await q
-              .select({ id: browserCaptureCoordination.id })
-              .from(browserCaptureCoordination)
-              .where(
-                and(
-                  memberScope(member),
-                  eq(
-                    browserCaptureCoordination.vendorAccountId,
-                    row.vendorAccountId,
-                  ),
-                  eq(browserCaptureCoordination.status, "needs_human"),
-                ),
-              )
-              .limit(1)
-          ).length > 0
-        : false;
+      await lockMemberRunner(db, member);
+      const alreadyAnnounced =
+        (
+          await q
+            .select({ id: browserCaptureCoordination.id })
+            .from(browserCaptureCoordination)
+            .where(
+              and(
+                memberScope(member),
+                eq(browserCaptureCoordination.pauseScopeKey, row.pauseScopeKey),
+                eq(browserCaptureCoordination.status, "needs_human"),
+                isNotNull(browserCaptureCoordination.notifiedAt),
+              ),
+            )
+            .limit(1)
+        ).length > 0;
       await q
         .update(browserCaptureCoordination)
         .set({
@@ -323,11 +346,11 @@ export async function settleClaim(
   }
 }
 
-/** A successful capture or an explicit resume lifts an account's holds. */
-export async function clearAccountHolds(
+/** A successful capture or an explicit resume lifts a scope's holds. */
+async function clearScopeHolds(
   db: Database,
   member: CaptureMember,
-  vendorAccountId: string,
+  scopeKey: string,
 ) {
   await repositoryQueries(db)
     .update(browserCaptureCoordination)
@@ -341,16 +364,25 @@ export async function clearAccountHolds(
     .where(
       and(
         memberScope(member),
-        eq(
-          browserCaptureCoordination.vendorAccountId,
-          parseEntityId("vendorAccount", vendorAccountId),
-        ),
+        eq(browserCaptureCoordination.pauseScopeKey, scopeKey),
         eq(browserCaptureCoordination.status, "needs_human"),
       ),
     );
 }
 
-/** Resume the account (or lone target) behind one handoff. */
+/** A successful capture at an account lifts that account's holds. */
+export const clearAccountHolds = (
+  db: Database,
+  member: CaptureMember,
+  vendorAccountId: string,
+) =>
+  clearScopeHolds(
+    db,
+    member,
+    accountPauseScope(parseEntityId("vendorAccount", vendorAccountId)),
+  );
+
+/** Resume the account or domain behind one handoff. */
 export async function resumeHandoff(
   db: Database,
   member: CaptureMember,
@@ -368,25 +400,13 @@ export async function resumeHandoff(
     )
     .limit(1);
   if (!row) return false;
-  if (row.vendorAccountId) {
-    await clearAccountHolds(db, member, row.vendorAccountId);
-    return true;
-  }
-  await repositoryQueries(db)
-    .update(browserCaptureCoordination)
-    .set({
-      status: "active",
-      reason: null,
-      notifiedAt: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(browserCaptureCoordination.id, row.id));
+  await clearScopeHolds(db, member, row.pauseScopeKey);
   return true;
 }
 
 /**
- * The member's open sign-in handoffs, one per VendorAccount (the earliest
- * announced hold represents the account).
+ * The member's open sign-in handoffs, one per paused scope (the announced
+ * hold represents its account or domain).
  */
 export async function listHandoffs(
   db: Database,
@@ -397,6 +417,7 @@ export async function listHandoffs(
       id: browserCaptureCoordination.id,
       vendorAccountId: browserCaptureCoordination.vendorAccountId,
       targetKind: browserCaptureCoordination.targetKind,
+      pauseScopeKey: browserCaptureCoordination.pauseScopeKey,
       reason: browserCaptureCoordination.reason,
       createdAt: browserCaptureCoordination.updatedAt,
       notifiedAt: browserCaptureCoordination.notifiedAt,
@@ -427,11 +448,11 @@ export async function listHandoffs(
   const seen = new Set<string>();
   const handoffs: BrowserHandoff[] = [];
   for (const row of rows) {
-    const key = row.vendorAccountId ?? row.id;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const domain =
-      row.website !== null || row.browserDomains !== null
+    if (seen.has(row.pauseScopeKey)) continue;
+    seen.add(row.pauseScopeKey);
+    const domain = row.pauseScopeKey.startsWith("domain:")
+      ? row.pauseScopeKey.slice("domain:".length)
+      : row.website !== null || row.browserDomains !== null
         ? vendorDomainsOf({
             website: row.website ?? null,
             browserDomains: row.browserDomains ?? null,

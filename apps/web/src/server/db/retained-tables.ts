@@ -9,6 +9,7 @@ export { qualitySnapshot } from "./quality-snapshot-schema";
 export {
   browserCaptureCoordination,
   browserCompanionGrant,
+  browserMediaReservation,
   memberBrowserCompanionSettings,
 } from "./browser-companion-schema";
 export { answer, decision } from "./tables/field-provenance";

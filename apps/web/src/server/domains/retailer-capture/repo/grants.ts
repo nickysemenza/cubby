@@ -31,6 +31,7 @@ import {
 
 import type { Database } from "~/server/db";
 import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
@@ -302,16 +303,32 @@ export async function receiptBinding(
     : null;
 }
 
+export type GrantFenceRefusal = "grant_revoked" | "binding_invalid";
+
+/** A browser key that stopped speaking for its member mid-request. */
+export class GrantFenceError extends Error {
+  constructor(readonly code: GrantFenceRefusal) {
+    super(
+      code === "grant_revoked"
+        ? "This browser key was revoked."
+        : "The member this key was issued to no longer holds this login.",
+    );
+  }
+}
+
 /**
- * Whether the grant is still live for this member, under a row lock, so a
- * completed revocation also fences an in-flight request.
+ * Whether the grant is still live for this member, under row locks held to
+ * the end of the caller's transaction: the grant `FOR NO KEY UPDATE`, so a
+ * revocation waits for (or fences) an in-flight write, and the member party
+ * `FOR SHARE`, so the login cannot lose the party mid-write.
  */
 async function lockLiveGrant(
   db: Database,
   member: CaptureMember,
   grantId: string,
-): Promise<boolean> {
-  const [live] = await repositoryQueries(db)
+): Promise<GrantFenceRefusal | null> {
+  const q = repositoryQueries(db);
+  const [live] = await q
     .select({ id: browserCompanionGrant.id })
     .from(browserCompanionGrant)
     .where(
@@ -322,8 +339,45 @@ async function lockLiveGrant(
         eq(browserCompanionGrant.ledgerPartyId, member.ledgerPartyId),
       ),
     )
-    .for("update");
-  return !!live;
+    .for("no key update");
+  if (!live) return "grant_revoked";
+  const [party] = await q
+    .select({ id: ledgerParty.id })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.id, member.ledgerPartyId),
+        eq(ledgerParty.userId, member.userId),
+        eq(ledgerParty.kind, ledgerPartyKind.enum.member),
+        isNull(ledgerParty.deletedAt),
+      ),
+    )
+    .for("share");
+  return party ? null : "binding_invalid";
+}
+
+/**
+ * Revalidate a browser key inside the caller's write transaction, or throw
+ * {@link GrantFenceError}. Every Browser Companion write runs behind this.
+ */
+export async function fenceGrant(
+  db: Database,
+  grant: { member: CaptureMember; grantId: string },
+): Promise<void> {
+  const refusal = await lockLiveGrant(db, grant.member, grant.grantId);
+  if (refusal) throw new GrantFenceError(refusal);
+}
+
+/** One write transaction fenced by a still-live browser key. */
+export function withGrantFence<T>(
+  db: Database,
+  grant: { member: CaptureMember; grantId: string },
+  write: (tx: Database) => Promise<T>,
+): Promise<T> {
+  return withTransactionDatabase(db, async (tx) => {
+    await fenceGrant(tx, grant);
+    return write(tx);
+  });
 }
 
 /** Serialize simultaneous captures of one retailer order, then revalidate the
@@ -341,8 +395,9 @@ export async function lockCapture(
   await q.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(k,0)) FROM unnest(ARRAY[${sql.join(locks, sql`,`)}]) AS k ORDER BY k`,
   );
-  if (!(await lockLiveGrant(db, binding, grantId)))
-    return "grant_revoked" as const;
+  const refusal = await lockLiveGrant(db, binding, grantId);
+  if (refusal === "grant_revoked") return refusal;
+  if (refusal) return "binding_invalid" as const;
   const accountIds = [
     ...new Set([binding.vendorAccountId, destination.vendorAccountId]),
   ];

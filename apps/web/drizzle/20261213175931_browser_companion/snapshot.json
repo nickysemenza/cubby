@@ -480,6 +480,253 @@
         "n|col|public.LedgerParty.id",
         "e|uniqueness|public.LedgerParty.id"
       ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserMediaReservation"
+      ],
+      "writes": [
+        "s|tbl|public.BrowserMediaReservation",
+        "n|tbl|public.BrowserMediaReservation",
+        "e|tbl|public.BrowserMediaReservation",
+        "n|rel|public.BrowserMediaReservation",
+        "n|type|public.BrowserMediaReservation",
+        "n|rel|public.BrowserMediaReservation_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserCaptureCoordination",
+        "claimHistory"
+      ],
+      "writes": [
+        "s|col|public.BrowserCaptureCoordination.claimHistory",
+        "n|col|public.BrowserCaptureCoordination.claimHistory",
+        "e|col|public.BrowserCaptureCoordination.claimHistory"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserCaptureCoordination",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserCaptureCoordination",
+        "pauseScopeKey"
+      ],
+      "writes": [
+        "s|col|public.BrowserCaptureCoordination.pauseScopeKey",
+        "n|col|public.BrowserCaptureCoordination.pauseScopeKey",
+        "e|col|public.BrowserCaptureCoordination.pauseScopeKey"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserCaptureCoordination",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "BrowserCaptureCoordination",
+        "BrowserCaptureCoordination_needs_human_idx"
+      ],
+      "writes": [
+        "s|idx|public.BrowserCaptureCoordination_needs_human_idx",
+        "n|idx|public.BrowserCaptureCoordination_needs_human_idx",
+        "e|idx|public.BrowserCaptureCoordination_needs_human_idx",
+        "n|rel|public.BrowserCaptureCoordination_needs_human_idx"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserCaptureCoordination",
+        "n|sch|public",
+        "n|col|public.BrowserCaptureCoordination.ledgerPartyId",
+        "n|col|public.BrowserCaptureCoordination.pauseScopeKey"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "5719d2490d48537f"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "BrowserCaptureCoordination",
+        "BrowserCaptureCoordination_announced_scope_key"
+      ],
+      "writes": [
+        "s|idx|public.BrowserCaptureCoordination_announced_scope_key",
+        "n|idx|public.BrowserCaptureCoordination_announced_scope_key",
+        "e|idx|public.BrowserCaptureCoordination_announced_scope_key",
+        "n|rel|public.BrowserCaptureCoordination_announced_scope_key"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserCaptureCoordination",
+        "n|sch|public",
+        "n|col|public.BrowserCaptureCoordination.ledgerPartyId",
+        "n|col|public.BrowserCaptureCoordination.pauseScopeKey"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "BrowserMediaReservation",
+        "BrowserMediaReservation_imageId_key"
+      ],
+      "writes": [
+        "s|idx|public.BrowserMediaReservation_imageId_key",
+        "n|idx|public.BrowserMediaReservation_imageId_key",
+        "e|idx|public.BrowserMediaReservation_imageId_key",
+        "n|rel|public.BrowserMediaReservation_imageId_key"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserMediaReservation",
+        "n|sch|public",
+        "n|col|public.BrowserMediaReservation.imageId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "BrowserMediaReservation",
+        "BrowserMediaReservation_grantId_idx"
+      ],
+      "writes": [
+        "s|idx|public.BrowserMediaReservation_grantId_idx",
+        "n|idx|public.BrowserMediaReservation_grantId_idx",
+        "e|idx|public.BrowserMediaReservation_grantId_idx",
+        "n|rel|public.BrowserMediaReservation_grantId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserMediaReservation",
+        "n|sch|public",
+        "n|col|public.BrowserMediaReservation.grantId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "BrowserMediaReservation",
+        "BrowserMediaReservation_ledgerPartyId_idx"
+      ],
+      "writes": [
+        "s|idx|public.BrowserMediaReservation_ledgerPartyId_idx",
+        "n|idx|public.BrowserMediaReservation_ledgerPartyId_idx",
+        "e|idx|public.BrowserMediaReservation_ledgerPartyId_idx",
+        "n|rel|public.BrowserMediaReservation_ledgerPartyId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserMediaReservation",
+        "n|sch|public",
+        "n|col|public.BrowserMediaReservation.ledgerPartyId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserMediaReservation"
+      ],
+      "writes": [
+        "s|fk|public.BrowserMediaReservation.BrowserMediaReservation_userId_user_id_fk",
+        "n|fk|public.BrowserMediaReservation.BrowserMediaReservation_userId_user_id_fk",
+        "e|fk|public.BrowserMediaReservation.BrowserMediaReservation_userId_user_id_fk",
+        "n|con|public.BrowserMediaReservation.BrowserMediaReservation_userId_user_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserMediaReservation",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.BrowserMediaReservation.userId",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserMediaReservation"
+      ],
+      "writes": [
+        "s|fk|public.BrowserMediaReservation.BrowserMediaReservation_ledgerPartyId_LedgerParty_id_fk",
+        "n|fk|public.BrowserMediaReservation.BrowserMediaReservation_ledgerPartyId_LedgerParty_id_fk",
+        "e|fk|public.BrowserMediaReservation.BrowserMediaReservation_ledgerPartyId_LedgerParty_id_fk",
+        "n|con|public.BrowserMediaReservation.BrowserMediaReservation_ledgerPartyId_LedgerParty_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserMediaReservation",
+        "n|sch|public",
+        "n|tbl|public.LedgerParty",
+        "n|sch|public",
+        "n|col|public.BrowserMediaReservation.ledgerPartyId",
+        "n|col|public.LedgerParty.id",
+        "e|uniqueness|public.LedgerParty.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserMediaReservation"
+      ],
+      "writes": [
+        "s|fk|public.BrowserMediaReservation.BrowserMediaReservation_grantId_BrowserCompanionGrant_id_fk",
+        "n|fk|public.BrowserMediaReservation.BrowserMediaReservation_grantId_BrowserCompanionGrant_id_fk",
+        "e|fk|public.BrowserMediaReservation.BrowserMediaReservation_grantId_BrowserCompanionGrant_id_fk",
+        "n|con|public.BrowserMediaReservation.BrowserMediaReservation_grantId_BrowserCompanionGrant_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserMediaReservation",
+        "n|sch|public",
+        "n|tbl|public.BrowserCompanionGrant",
+        "n|sch|public",
+        "n|col|public.BrowserMediaReservation.grantId",
+        "n|col|public.BrowserCompanionGrant.id",
+        "e|uniqueness|public.BrowserCompanionGrant.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserCaptureCoordination"
+      ],
+      "writes": [
+        "s|ck|public.BrowserCaptureCoordination.BrowserCaptureCoordination_pauseScopeKey_check",
+        "n|ck|public.BrowserCaptureCoordination.BrowserCaptureCoordination_pauseScopeKey_check",
+        "e|ck|public.BrowserCaptureCoordination.BrowserCaptureCoordination_pauseScopeKey_check",
+        "n|con|public.BrowserCaptureCoordination.BrowserCaptureCoordination_pauseScopeKey_check"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserCaptureCoordination",
+        "n|sch|public",
+        "n|col|public.BrowserCaptureCoordination.pauseScopeKey"
+      ]
     }
   ],
   "deltas": [
@@ -1833,6 +2080,415 @@
     {
       "op": "drop",
       "key": "checks\u0000[\"public\",\"RetailerCaptureGrant\",\"RetailerCaptureGrant_tokenHash_check\"]"
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "BrowserMediaReservation",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserCaptureCoordination",
+        "name": "claimHistory",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserCaptureCoordination",
+        "name": "pauseScopeKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "imageId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "userId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "ledgerPartyId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "grantId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "contentType",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "byteLength",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "consumedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserCaptureCoordination",
+        "name": "BrowserCaptureCoordination_announced_scope_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "pauseScopeKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"status\" = 'needs_human' AND \"notifiedAt\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "BrowserMediaReservation_imageId_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "imageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "BrowserMediaReservation_grantId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "grantId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "BrowserMediaReservation_ledgerPartyId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "BrowserMediaReservation_userId_user_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "userId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "BrowserMediaReservation_ledgerPartyId_LedgerParty_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "ledgerPartyId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "LedgerParty",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "BrowserMediaReservation_grantId_BrowserCompanionGrant_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "grantId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "BrowserCompanionGrant",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "BrowserMediaReservation_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserCaptureCoordination",
+        "name": "BrowserCaptureCoordination_pauseScopeKey_check",
+        "value": "\"pauseScopeKey\" ~ '^(account|domain):.+'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "BrowserMediaReservation_contentType_check",
+        "value": "\"contentType\" IN ('image/jpeg', 'image/png', 'image/webp', 'application/pdf')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserMediaReservation",
+        "name": "BrowserMediaReservation_byteLength_check",
+        "value": "\"byteLength\" BETWEEN 1 AND 26214400",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"BrowserCaptureCoordination_needs_human_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "pauseScopeKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
     }
   ]
 }

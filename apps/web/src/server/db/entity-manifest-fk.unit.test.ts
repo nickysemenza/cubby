@@ -62,7 +62,7 @@ for (const entity of entities) {
 // all need an entry here as well, since none of them are app-domain entities.
 const NON_ENTITY_FK_TARGETS = {
   BrowserCompanionGrant:
-    "revocable Browser Companion key whose claims a coordination row records",
+    "revocable Browser Companion key whose claims and staged uploads a coordination or reservation row records",
   ShipmentSourceCapture:
     "retained shipment source evidence, owned by the shipment intake workflow",
   ShipmentObservation:
@@ -387,6 +387,11 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
   "BrowserCaptureCoordination.ledgerPartyId": {
     classification: "metadata",
     reason: "scopes ephemeral background-runner state to one member",
+  },
+  "BrowserMediaReservation.ledgerPartyId": {
+    classification: "metadata",
+    reason:
+      "binds a staged Browser Companion upload to the member that staged it",
   },
   "BrowserCaptureCoordination.vendorAccountId": {
     classification: "metadata",

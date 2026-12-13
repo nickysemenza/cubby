@@ -1,5 +1,7 @@
 import {
   BROWSER_BACKGROUND_DAILY_CAP,
+  BROWSER_MEDIA_CONTENT_TYPES,
+  BROWSER_MEDIA_MAX_BYTES,
   DEFAULT_BROWSER_COMPANION_SETTINGS,
   browserCoordinationStatus,
   browserTaskFailureReason,
@@ -196,8 +198,23 @@ export const browserCaptureCoordination = pgTable(
     targetKey: text("targetKey").notNull(),
     claimedByGrantId: uuid("claimedByGrantId"),
     claimExpiresAt: timestamp("claimExpiresAt", { mode: "date" }),
-    /** When a browser last took this target; kept after release for the daily cap. */
+    /** When a browser last took this target. */
     lastClaimedAt: timestamp("lastClaimedAt", { mode: "date" }),
+    /**
+     * Every page load issued for this target in the last day, kept after the
+     * claim is released: the rolling daily cap counts these, so re-issuing
+     * the same target counts each time.
+     */
+    claimHistory: timestamp("claimHistory", { mode: "date" })
+      .array()
+      .notNull()
+      .default(sql`'{}'::timestamp[]`),
+    /**
+     * What a sign-in hold pauses: `account:<VendorAccount id>` for a target
+     * at one of the member's accounts, `domain:<registrable domain>` for an
+     * accountless target such as a Product page.
+     */
+    pauseScopeKey: text("pauseScopeKey").notNull(),
     status: text("status")
       .notNull()
       .default("active")
@@ -249,10 +266,21 @@ export const browserCaptureCoordination = pgTable(
       table.claimedByGrantId,
     ),
     index("BrowserCaptureCoordination_needs_human_idx")
-      .on(table.ledgerPartyId, table.vendorAccountId)
+      .on(table.ledgerPartyId, table.pauseScopeKey)
       .where(
         sql`${table.status} = ${sqlEnumConstant(browserCoordinationStatus, "needs_human")}`,
       ),
+    // One announced sign-in hold per paused scope: a second hold on the same
+    // account or domain waits silently behind the first.
+    uniqueIndex("BrowserCaptureCoordination_announced_scope_key")
+      .on(table.ledgerPartyId, table.pauseScopeKey)
+      .where(
+        sql`${table.status} = ${sqlEnumConstant(browserCoordinationStatus, "needs_human")} AND ${table.notifiedAt} IS NOT NULL`,
+      ),
+    check(
+      "BrowserCaptureCoordination_pauseScopeKey_check",
+      sql`${table.pauseScopeKey} ~ '^(account|domain):.+'`,
+    ),
     check(
       "BrowserCaptureCoordination_targetKind_check",
       sql`${table.targetKind} IN (${sqlEnumList(browserTaskKind)})`,
@@ -264,6 +292,60 @@ export const browserCaptureCoordination = pgTable(
     check(
       "BrowserCaptureCoordination_reason_check",
       sql`${table.reason} IS NULL OR ${table.reason} IN (${sqlEnumList(browserTaskFailureReason)})`,
+    ),
+  ],
+);
+
+/**
+ * One Browser Companion media upload Cubby presigned, bound to the member and
+ * the browser key that asked for it. A clip may attach the staged file only
+ * while it is this member's, from this key, and unconsumed; attaching consumes
+ * it, so a staged key is never attached twice or by another member.
+ */
+export const browserMediaReservation = pgTable(
+  "BrowserMediaReservation",
+  {
+    id: pkUuid(),
+    /** The staged PENDING Image row; it is hard-deleted once attached. */
+    imageId: uuid("imageId").notNull(),
+    userId: text("userId").notNull().$type<UserId>(),
+    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    grantId: uuid("grantId").notNull(),
+    contentType: text("contentType").notNull(),
+    byteLength: integer("byteLength").notNull(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    consumedAt: timestamp("consumedAt", { mode: "date" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: fk("BrowserMediaReservation", "userId", getTableName(user)),
+      columns: [table.userId],
+      foreignColumns: [user.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: fk(
+        "BrowserMediaReservation",
+        "ledgerPartyId",
+        getTableName(ledgerParty),
+      ),
+      columns: [table.ledgerPartyId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    foreignKey({
+      name: fk("BrowserMediaReservation", "grantId", "BrowserCompanionGrant"),
+      columns: [table.grantId],
+      foreignColumns: [browserCompanionGrant.id],
+    }).onDelete("cascade"),
+    uniqueIndex("BrowserMediaReservation_imageId_key").on(table.imageId),
+    index("BrowserMediaReservation_grantId_idx").on(table.grantId),
+    index("BrowserMediaReservation_ledgerPartyId_idx").on(table.ledgerPartyId),
+    check(
+      "BrowserMediaReservation_contentType_check",
+      sql`${table.contentType} IN (${sql.raw(BROWSER_MEDIA_CONTENT_TYPES.map((type) => `'${type}'`).join(", "))})`,
+    ),
+    check(
+      "BrowserMediaReservation_byteLength_check",
+      sql`${table.byteLength} BETWEEN 1 AND ${sql.raw(String(BROWSER_MEDIA_MAX_BYTES))}`,
     ),
   ],
 );

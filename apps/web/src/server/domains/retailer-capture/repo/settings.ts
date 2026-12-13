@@ -15,11 +15,13 @@ import {
   browserCaptureCoordination,
   memberBrowserCompanionSettings,
 } from "~/server/db/browser-companion-schema";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
 import { siblingRetailerDomains } from "~/server/domains/purchase-money/policy/sibling-retailers";
 
 import {
+  approveDomain,
   isBuiltInDeniedDomain,
   originCoversDomain,
   resolveAccountPolicy,
@@ -64,36 +66,111 @@ export async function readMemberSettings(
 }
 
 /**
- * Apply a partial update. Approved domains on a built-in deny list are
- * dropped: approval never overrides a bank, mail or medical host.
+ * Lock the member's settings row for the rest of the caller's transaction,
+ * creating the defaults first so there is always a row to lock. `update`
+ * serializes writers; `share` lets a reader act on a value no writer can
+ * change until it commits.
  */
-export async function updateMemberSettings(
+export async function lockMemberSettings(
   db: Database,
   member: CaptureMember,
-  patch: UpdateMemberBrowserCompanionSettingsInput,
+  mode: "update" | "share",
 ): Promise<BrowserCompanionSettings> {
-  const current = await readMemberSettings(db, member);
-  const next = resolveBrowserSettings({
-    ...current,
-    ...Object.fromEntries(
-      Object.entries(patch).filter(([, value]) => value !== undefined),
-    ),
-  });
-  next.approvedDomains = next.approvedDomains.filter(
-    (domain) =>
-      !isBuiltInDeniedDomain(domain) && !next.deniedDomains.includes(domain),
-  );
-  await repositoryQueries(db)
+  const q = repositoryQueries(db);
+  await q
     .insert(memberBrowserCompanionSettings)
-    .values({ ...member, ...next })
-    .onConflictDoUpdate({
+    .values({ userId: member.userId, ledgerPartyId: member.ledgerPartyId })
+    .onConflictDoNothing({
       target: [
         memberBrowserCompanionSettings.userId,
         memberBrowserCompanionSettings.ledgerPartyId,
       ],
-      set: { ...next, updatedAt: new Date() },
     });
-  return next;
+  const [row] = await q
+    .select(settingsColumns)
+    .from(memberBrowserCompanionSettings)
+    .where(memberRow(member))
+    .for(mode);
+  return resolveBrowserSettings(row);
+}
+
+/** Approved domains on a built-in or member deny list never stand. */
+const withoutDeniedApprovals = (
+  settings: BrowserCompanionSettings,
+): BrowserCompanionSettings => ({
+  ...settings,
+  approvedDomains: settings.approvedDomains.filter(
+    (domain) =>
+      !isBuiltInDeniedDomain(domain) &&
+      !settings.deniedDomains.includes(domain),
+  ),
+});
+
+/** Write only the columns whose value changed, under the caller's row lock. */
+async function writeChangedSettings(
+  db: Database,
+  member: CaptureMember,
+  current: BrowserCompanionSettings,
+  next: BrowserCompanionSettings,
+) {
+  const changed = Object.fromEntries(
+    (Object.keys(next) as (keyof BrowserCompanionSettings)[]).flatMap((key) =>
+      JSON.stringify(next[key]) === JSON.stringify(current[key])
+        ? []
+        : [[key, next[key]]],
+    ),
+  ) as Partial<BrowserCompanionSettings>;
+  if (!Object.keys(changed).length) return;
+  await repositoryQueries(db)
+    .update(memberBrowserCompanionSettings)
+    .set({ ...changed, updatedAt: new Date() })
+    .where(memberRow(member));
+}
+
+/**
+ * Apply a partial update atomically: the member's row is locked, and only the
+ * fields the patch names (plus approvals a new denial retracts) change, so two
+ * concurrent patches never overwrite each other's toggles. Approved domains on
+ * a deny list are dropped: approval never overrides a bank, mail or medical
+ * host.
+ */
+export function updateMemberSettings(
+  db: Database,
+  member: CaptureMember,
+  patch: UpdateMemberBrowserCompanionSettingsInput,
+): Promise<BrowserCompanionSettings> {
+  return withTransactionDatabase(db, async (tx) => {
+    const current = await lockMemberSettings(tx, member, "update");
+    const next = withoutDeniedApprovals(
+      resolveBrowserSettings({
+        ...current,
+        ...Object.fromEntries(
+          Object.entries(patch).filter(([, value]) => value !== undefined),
+        ),
+      }),
+    );
+    await writeChangedSettings(tx, member, current, next);
+    return next;
+  });
+}
+
+/**
+ * Add a page's domain to the member's approved list under the settings row
+ * lock, leaving every other setting as the latest writer left it. False when
+ * the domain is denied (built in or by the member) or unreadable.
+ */
+export function approveBrowserDomain(
+  db: Database,
+  member: CaptureMember,
+  pageUrl: string,
+): Promise<boolean> {
+  return withTransactionDatabase(db, async (tx) => {
+    const current = await lockMemberSettings(tx, member, "update");
+    const next = approveDomain(current, pageUrl);
+    if (next.approved)
+      await writeChangedSettings(tx, member, current, next.settings);
+    return next.approved;
+  });
 }
 
 /**

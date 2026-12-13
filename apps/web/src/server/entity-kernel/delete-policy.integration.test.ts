@@ -79,6 +79,7 @@ import type { Database } from "~/server/db";
 import {
   browserCaptureCoordination,
   browserCompanionGrant,
+  browserMediaReservation,
   memberBrowserCompanionSettings,
 } from "~/server/db/browser-companion-schema";
 import {
@@ -1421,14 +1422,23 @@ async function seedDeletePolicyStagingRows(
     if (account?.ledgerPartyId) {
       const userId = buildKernelContext(db).actorContext.userId;
       const ledgerPartyId = parseEntityId("ledgerParty", account.ledgerPartyId);
-      await getDb(db)
+      const [grant] = await getDb(db)
         .insert(browserCompanionGrant)
         .values({
           userId,
           ledgerPartyId,
           deviceLabel: "Synthetic browser",
           tokenHash: "a".repeat(64),
-        });
+        })
+        .returning({ id: browserCompanionGrant.id });
+      await getDb(db).insert(browserMediaReservation).values({
+        imageId: account.id,
+        userId,
+        ledgerPartyId,
+        grantId: grant!.id,
+        contentType: "image/png",
+        byteLength: 1,
+      });
       await getDb(db)
         .insert(memberBrowserCompanionSettings)
         .values({ userId, ledgerPartyId });
@@ -1440,6 +1450,7 @@ async function seedDeletePolicyStagingRows(
           targetKind: "order_detail",
           targetEntityId: account.id,
           targetKey: "synthetic-order",
+          pauseScopeKey: `account:${account.id}`,
           status: "active",
         });
     }

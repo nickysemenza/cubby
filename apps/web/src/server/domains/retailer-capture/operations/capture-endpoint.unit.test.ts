@@ -1,6 +1,7 @@
 import {
   DEFAULT_BROWSER_COMPANION_SETTINGS,
   type BrowserCompanionConfig,
+  type ReleaseHeldReceiptOut,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext } from "@cubby/schemas/context";
 import {
@@ -10,7 +11,14 @@ import {
 import { sha256Hex } from "@cubby/shared/sha256";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import type { CaptureMember, GrantLookup, GrantRow } from "../repo/grants";
+import { createAppError } from "~/server/errors/app-error";
+
+import {
+  GrantFenceError,
+  type CaptureMember,
+  type GrantLookup,
+  type GrantRow,
+} from "../repo/grants";
 import {
   createCaptureHandlers,
   MAX_CAPTURE_BODY_BYTES,
@@ -148,6 +156,9 @@ function harness(initial: GrantLookup["kind"] = "active") {
     reportTask: vi.fn(async () => null),
     handoffs: vi.fn(async () => ({ handoffs: [] })),
     resumeHandoff: vi.fn(async () => false),
+    releaseHeldReceipt: vi.fn(
+      async (): Promise<ReleaseHeldReceiptOut | null> => null,
+    ),
     mintToken: () => TOKEN,
   } satisfies CaptureEndpointDeps;
   return { deps, state, handlers: createCaptureHandlers(deps) };
@@ -417,6 +428,47 @@ describe("token-authenticated JSON routes", () => {
     );
   });
 
+  it("answers expected failures inside a handler as typed JSON with CORS", async () => {
+    const heartbeat = (deps: ReturnType<typeof harness>["deps"]) =>
+      Promise.resolve(
+        createCaptureHandlers(deps).heartbeat.POST({
+          request: new Request(`${ORIGIN}/api/capture/heartbeat`, {
+            method: "POST",
+            headers: { ...keyed, "content-type": "application/json" },
+            body: JSON.stringify({
+              extensionVersion: "1.0.0",
+              grantedOrigins: ["https://www.amazon.com/*"],
+            }),
+          }),
+          params: {},
+        }),
+      ).then(read);
+    const cases: Array<[unknown, number, string]> = [
+      [new GrantFenceError("grant_revoked"), 401, "grant_revoked"],
+      [new GrantFenceError("binding_invalid"), 403, "binding_invalid"],
+      [createAppError("OPERATION_NOT_FOUND", "Gone."), 404, "not_found"],
+      [createAppError("RECORD_WORK_STALE", "Stale."), 409, "conflict"],
+      [
+        createAppError("IMAGE_ATTACH_FAILED", "Too big."),
+        422,
+        "invalid_payload",
+      ],
+    ];
+    for (const [error, status, code] of cases) {
+      const { deps } = harness();
+      deps.heartbeat.mockRejectedValueOnce(error);
+      const response = await heartbeat(deps);
+      expect(response.status).toBe(status);
+      expect(response.body).toMatchObject({ error: code });
+      expect(response.headers.get("access-control-allow-origin")).toBe(
+        EXTENSION,
+      );
+    }
+    const { deps } = harness();
+    deps.heartbeat.mockRejectedValueOnce(new Error("database down"));
+    await expect(heartbeat(deps)).rejects.toThrow("database down");
+  });
+
   it("records a heartbeat without a body", async () => {
     const { handlers, deps } = harness();
     const response = await handlers.heartbeat.POST({
@@ -456,6 +508,68 @@ describe("token-authenticated JSON routes", () => {
     });
     expect(anonymous.status).toBe(401);
     expect(deps.handoffs).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("POST /api/capture/held-receipts/:id/release", () => {
+  const OBSERVATION = "00000000-0000-4000-8000-0000000000dd";
+  const release = (
+    handlers: ReturnType<typeof harness>["handlers"],
+    headers: Record<string, string>,
+    observationId = OBSERVATION,
+  ) =>
+    Promise.resolve(
+      handlers.heldReceiptRelease.POST({
+        request: new Request(
+          `${ORIGIN}/api/capture/held-receipts/${observationId}/release`,
+          { method: "POST", headers },
+        ),
+        params: { observationId },
+      }),
+    ).then(read);
+
+  it("releases only for a signed-in member, never a browser key", async () => {
+    const { handlers, deps } = harness();
+    // A browser key is neither a session nor same-origin.
+    expect((await release(handlers, keyed)).status).toBe(403);
+    expect(
+      (await release(handlers, { authorization: keyed.authorization })).status,
+    ).toBe(401);
+    expect(deps.releaseHeldReceipt).not.toHaveBeenCalled();
+    const missing = await release(handlers, {
+      origin: ORIGIN,
+      cookie: "session=1",
+    });
+    expect(missing.status).toBe(404);
+    deps.releaseHeldReceipt.mockResolvedValueOnce({
+      released: true as const,
+      purchaseShortcode: null,
+    });
+    const ok = await release(handlers, { origin: ORIGIN, cookie: "session=1" });
+    expect(ok).toMatchObject({
+      status: 200,
+      body: { released: true, purchaseShortcode: null },
+    });
+    expect(deps.releaseHeldReceipt).toHaveBeenLastCalledWith(
+      expect.objectContaining({ member }),
+      OBSERVATION,
+    );
+  });
+
+  it("refuses a cross-site release and a malformed id", async () => {
+    const { handlers, deps } = harness();
+    expect(
+      (
+        await release(handlers, {
+          origin: "https://evil.example.test",
+          cookie: "session=1",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await release(handlers, { cookie: "session=1" }, "not-a-uuid")).status,
+    ).toBe(422);
+    expect(deps.releaseHeldReceipt).not.toHaveBeenCalled();
   });
 });
 

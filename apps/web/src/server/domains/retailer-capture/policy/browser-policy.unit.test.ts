@@ -132,6 +132,7 @@ const order = (
   lines: [{ title: "Synthetic widget", quantity: 1, amount: 10, sku: null }],
   charges: [{ kind: "tax", label: "Tax", amount: 2.5 }],
   tenderNotes: [],
+  tender: "single_payment",
   confidence: "high",
   warnings: [],
   ...patch,
@@ -162,10 +163,18 @@ describe("AI receipt gates", () => {
       ),
     ).toBe("fractional_cents");
     expect(conservationRefusal(order({ lines: [] }))).toBe("no_lines");
+    // A currency the page never stated is never assumed to be USD.
+    expect(conservationRefusal(order({ currency: null }))).toBe(
+      "missing_currency",
+    );
+    expect(conservationRefusal(order({ currency: "usd" }))).toBeNull();
   });
 
   it("flags gift cards, points and split tender", () => {
     expect(tenderClean(order())).toBe(true);
+    // No tender notes is not proof of one plain payment.
+    expect(tenderClean(order({ tender: "not_printed" }))).toBe(false);
+    expect(tenderClean(order({ tender: "split_or_stored_value" }))).toBe(false);
     expect(tenderClean(order({ tenderNotes: ["Paid partly by card"] }))).toBe(
       false,
     );
@@ -186,10 +195,9 @@ describe("AI receipt gates", () => {
     validatorRefusal: null,
     vendor: "resolved",
     tenderClean: true,
-    corroboratedByLedger: false,
+    corroboratedByLedger: true,
     confidence: "high",
     warnings: [],
-    hasOrderId: true,
   };
 
   it("settles only when every gate passes", () => {
@@ -207,23 +215,16 @@ describe("AI receipt gates", () => {
     ).toEqual(["sum_mismatch", "vendor_ambiguous", "ambiguous_tender"]);
   });
 
-  it("needs corroboration: the ledger, or a clean printed order id", () => {
-    expect(autoSettleDecision({ ...clean, hasOrderId: false }).reasons).toEqual(
-      ["uncorroborated"],
-    );
+  it("needs independent ledger corroboration, never a printed id alone", () => {
+    expect(
+      autoSettleDecision({ ...clean, corroboratedByLedger: false }).reasons,
+    ).toEqual(["uncorroborated"]);
     expect(
       autoSettleDecision({ ...clean, confidence: "medium" }).reasons,
-    ).toEqual(["uncorroborated"]);
+    ).toEqual(["low_confidence"]);
     expect(
       autoSettleDecision({ ...clean, warnings: ["blurry total"] }).reasons,
-    ).toEqual(["uncorroborated"]);
-    expect(
-      autoSettleDecision({
-        ...clean,
-        hasOrderId: false,
-        corroboratedByLedger: true,
-      }).settle,
-    ).toBe(true);
+    ).toEqual(["extraction_warnings"]);
   });
 
   it("reads a schema.org Order before any model call", () => {
@@ -258,12 +259,28 @@ describe("AI receipt gates", () => {
       orderedAt: "2026-02-01",
       total: 20,
       currency: "USD",
+      // No paymentMethod printed: the markup never proves one plain tender.
+      tender: "not_printed",
       confidence: "high",
       lines: [
         { title: "Synthetic gadget", quantity: 2, amount: 20, sku: "G-1" },
       ],
     });
     expect(orderFromJsonLd([{ "@type": "Product", name: "x" }])).toBeNull();
+    const unstated = orderFromJsonLd([
+      {
+        "@type": "Order",
+        orderNumber: "SYN-2003",
+        paymentMethod: "https://schema.org/CreditCard",
+        totalPaymentDue: { price: "10.00" },
+        acceptedOffer: [{ price: "10.00", itemOffered: { name: "x" } }],
+      },
+    ]);
+    expect(unstated).toMatchObject({
+      currency: null,
+      tender: "single_payment",
+    });
+    expect(conservationRefusal(unstated!)).toBe("missing_currency");
   });
 });
 

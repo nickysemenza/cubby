@@ -23,7 +23,6 @@ import {
   productFromJsonLd,
   tenderClean,
 } from "../policy/ai-receipt-extraction";
-import { approveDomain as approveDomainPolicy } from "../policy/browser-policy";
 import type { VendorResolution } from "./clip-vendor";
 
 /** Everything the clipper reads or writes, injected so tests run without AI or R2. */
@@ -41,21 +40,31 @@ export type ClipPorts = {
     orderedAt: string | null;
     total: number;
   }): Promise<boolean>;
-  /** Ingest (and settle, when `reviewHold` is absent) under the money lock. */
+  /**
+   * Ingest under the money lock, and settle only when `gateReasons` is empty
+   * and the member's auto-settle setting, re-read under lock, still allows
+   * it. `reviewReasons` is every reason the order was held.
+   */
   ingestOrder(input: {
     vendor: Extract<VendorResolution, { kind: "resolved" }>;
     order: BrowserExtractedOrder;
     externalKey: string;
-    reviewHold: string | null;
+    gateReasons: string[];
   }): Promise<
     | {
         kind: "ingested";
         purchaseId: string | null;
         purchaseShortcode: string | null;
         stage: BrowserClipOut["stage"];
+        reviewReasons: string[];
       }
-    | { kind: "refused"; reason: "grant_revoked" | "account_conflict" }
+    | {
+        kind: "refused";
+        reason: "grant_revoked" | "binding_invalid" | "account_conflict";
+      }
   >;
+  /** Whether the member owns this Purchase (see `memberOwnsPurchase`). */
+  ownsPurchase(purchaseShortcode: string): Promise<boolean>;
   findProduct(input: {
     url: string;
     identifiers: BrowserExtractedProduct["identifiers"];
@@ -78,7 +87,8 @@ export type ClipPorts = {
     sourcePageUrl: string;
   }): Promise<ImageShortcode>;
   setCover(productShortcode: string, imageId: ImageShortcode): Promise<void>;
-  saveSettings(settings: BrowserCompanionSettings): Promise<void>;
+  /** Approve the page's domain atomically; false when it is denied. */
+  approveDomain(pageUrl: string): Promise<boolean>;
 };
 
 export class ClipRefusal extends Error {
@@ -87,7 +97,10 @@ export class ClipRefusal extends Error {
       | "invalid_payload"
       | "domain_denied"
       | "grant_revoked"
-      | "account_conflict",
+      | "binding_invalid"
+      | "account_conflict"
+      | "not_found"
+      | "conflict",
     message: string,
   ) {
     super(message);
@@ -158,13 +171,8 @@ export async function handleClip(
   let domainApproved = context.settings.approvedDomains.some((domain) =>
     browserHostMatchesDomain(host, domain),
   );
-  if (input.approveDomain && !domainApproved) {
-    const next = approveDomainPolicy(context.settings, input.pageUrl);
-    if (next.approved) {
-      await context.ports.saveSettings(next.settings);
-      domainApproved = true;
-    }
-  }
+  if (input.approveDomain && !domainApproved)
+    domainApproved = await context.ports.approveDomain(input.pageUrl);
   const destination = resolveDestination(input);
   const base = { destination, domainApproved };
   switch (destination) {
@@ -216,11 +224,15 @@ async function clipOrder(
     reviewReasons: reasons,
   });
   if (!extracted) return held(["unreadable"]);
+  // Nothing to ingest: an order with no lines, or no stated currency, is a
+  // preview for the member, never an observation (the intake needs both).
+  const conservation = conservationRefusal(extracted);
+  if (conservation === "no_lines" || conservation === "missing_currency")
+    return held([conservation]);
 
   const vendor = await ports.resolveVendor(host);
   if (vendor.kind !== "resolved") return held([`vendor_${vendor.kind}`]);
 
-  const conservation = conservationRefusal(extracted);
   const corroboratedByLedger =
     !conservation && extracted.total !== null
       ? await ports.ledgerCorroborates({
@@ -239,23 +251,22 @@ async function clipOrder(
     corroboratedByLedger,
     confidence: extracted.confidence,
     warnings: extracted.warnings,
-    hasOrderId: !!extracted.orderId,
   });
   const externalKey = `clip:${host}:${extracted.orderId ?? (await sha256Hex(input.canonicalUrl ?? input.pageUrl)).slice(0, 32)}`;
   const outcome = await ports.ingestOrder({
     vendor,
     order: extracted,
     externalKey,
-    reviewHold: decision.settle
-      ? null
-      : `Held by the Browser Companion: ${decision.reasons.join(", ")}.`,
+    gateReasons: decision.reasons,
   });
   if (outcome.kind === "refused")
     throw new ClipRefusal(
       outcome.reason,
       outcome.reason === "grant_revoked"
         ? "This browser key was revoked."
-        : "This order belongs to another member or merchant. Review it in Cubby.",
+        : outcome.reason === "binding_invalid"
+          ? "The member this key was issued to no longer holds this login."
+          : "This order belongs to another member or merchant. Review it in Cubby.",
     );
   const attachedMedia: ImageShortcode[] = [];
   if (outcome.purchaseShortcode)
@@ -268,8 +279,9 @@ async function clipOrder(
           sourcePageUrl: input.pageUrl,
         }),
       );
+  const settled = outcome.reviewReasons.length === 0;
   return {
-    stage: decision.settle ? outcome.stage : "needs_review",
+    stage: settled ? outcome.stage : "needs_review",
     entity: outcome.purchaseShortcode
       ? {
           kind: "purchase",
@@ -279,7 +291,7 @@ async function clipOrder(
       : null,
     preview: orderPreview(extracted),
     attachedMedia,
-    reviewReasons: decision.reasons,
+    reviewReasons: outcome.reviewReasons,
   };
 }
 
@@ -423,6 +435,9 @@ async function clipDocument(
       "invalid_payload",
       "Choose a Purchase, Product or Project and upload the file first.",
     );
+  // Never load or attach to another member's Purchase.
+  if (target.kind === "purchase" && !(await ports.ownsPurchase(target.id)))
+    throw new ClipRefusal("not_found", "No Purchase of yours has that id.");
   return {
     stage: "attached",
     entity: { kind: target.kind, shortcode: target.id, title: null },

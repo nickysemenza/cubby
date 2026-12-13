@@ -42,6 +42,7 @@ import { abortError } from "~/lib/concurrency-limiter";
 import { topoLevels } from "~/lib/cookbook-graph";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { deleteStoredObjects } from "~/server/clients/s3";
+import type { Database } from "~/server/db";
 import {
   cookbookRecipesById,
   deleteCookbook,
@@ -189,12 +190,17 @@ export async function insertImportWorkflow(
   operation: AuthenticatedOperationContext,
   input: ImportRecipeInput,
   ports: RecipeImportWorkflowPorts = productionRecipeImportWorkflowPorts,
+  options: {
+    /** Runs inside the recipe write's transaction, before it. */
+    beforeWrite?: (tx: Database) => Promise<void>;
+  } = {},
 ) {
   const imported = await upsertImportRecipe(
     input,
     operation.db,
     operation.actorContext,
     {
+      ...options,
       parseLines: (rawLines) =>
         parseIngredientLinesHybrid(rawLines, {
           ai: recipeImportAiContext(operation, "recipe.import"),
