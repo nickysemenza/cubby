@@ -545,7 +545,14 @@ export function compactPageBundle(limits: {
         !isOgTextKey &&
         !/\s/u.test(raw) &&
         /^(?:https?:\/\/|\/\/|\/|\.\.?\/)/iu.test(raw);
-      const bare = isUrlLike ? bareUrl(raw, ["https:", "http:"]) : null;
+      const isOgUrlValue =
+        !/\s/u.test(raw) &&
+        (/^(?:https?:\/\/|\/\/|\/|\.\.?\/)/iu.test(raw) ||
+          raw.includes("/") ||
+          /\.[a-z0-9]{2,5}(?:[?#]|$)/iu.test(raw));
+      const bare = (isOgUrlKey ? isOgUrlValue : isUrlLike)
+        ? bareUrl(raw, ["https:", "http:"])
+        : null;
       const value = bare
         ? redact(bare)
         : isOgUrlKey
