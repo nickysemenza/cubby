@@ -73,6 +73,7 @@ import {
   sourceTransactionRecord,
   spendingCategory,
   transactionImport,
+  user,
   vendor,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -101,6 +102,7 @@ import {
 } from "~/server/domains/financial-transaction/policy/fungible-dedup";
 import {
   isStoredValueP2pAccount,
+  matchHouseholdMemberP2p,
   matchesP2pPassThrough,
   paymentAppVendorName,
   planP2pBooking,
@@ -1109,6 +1111,8 @@ export function validateTwinTransactionMerge(
 
 export type EnrichedAccount = typeof financialAccount.$inferSelect & {
   ledgerParty: typeof ledgerParty.$inferSelect | null;
+  /** Full name of the user backing `ledgerParty` when it is a household member. */
+  ledgerPartyFullName?: string | null;
   vendorName: string | null;
   vendorAliases: string[] | null;
   institutions: string[];
@@ -1154,6 +1158,21 @@ export async function loadLiveEnrichedAccounts(
           )
       : Promise.resolve([]),
   ]);
+  const userIds = [
+    ...new Set(
+      parties
+        .map((p) => p.userId)
+        .filter((id): id is NonNullable<typeof id> => id !== null),
+    ),
+  ];
+  const users =
+    userIds.length > 0
+      ? await q
+          .select({ id: user.id, name: user.name })
+          .from(user)
+          .where(inArray(user.id, userIds))
+      : [];
+  const userNameById = new Map(users.map((u) => [u.id, u.name]));
   const vendorById = new Map(vendors.map((v) => [v.id, v]));
   const partyById = new Map(parties.map((p) => [p.id, p]));
 
@@ -1161,10 +1180,14 @@ export async function loadLiveEnrichedAccounts(
     const issuer = row.providerVendorId
       ? (vendorById.get(row.providerVendorId) ?? null)
       : null;
+    const party = row.ledgerPartyId
+      ? (partyById.get(row.ledgerPartyId) ?? null)
+      : null;
     return {
       ...row,
-      ledgerParty: row.ledgerPartyId
-        ? (partyById.get(row.ledgerPartyId) ?? null)
+      ledgerParty: party,
+      ledgerPartyFullName: party?.userId
+        ? (userNameById.get(party.userId) ?? null)
         : null,
       vendorName: row.identity.kind === "loan" ? (issuer?.name ?? null) : null,
       vendorAliases:
@@ -3837,12 +3860,46 @@ function ambiguousDuplicateSubject(
   );
 }
 
+/** Other household members' full and short names visible from the account roster. */
+function otherHouseholdMemberNames(
+  accounts: readonly EnrichedAccount[],
+  resolvedAccount: EnrichedAccount,
+): { fullNames: string[]; shortNames: string[]; allNames: string[] } {
+  const fullNames = new Set<string>();
+  const shortNames = new Set<string>();
+  for (const acc of accounts) {
+    const party = acc.ledgerParty;
+    if (!party || party.kind !== "member") continue;
+    if (
+      resolvedAccount.ledgerPartyId &&
+      party.id === resolvedAccount.ledgerPartyId
+    )
+      continue;
+    const full = acc.ledgerPartyFullName?.trim();
+    const short = party.name.trim();
+    if (full) fullNames.add(full);
+    if (short) shortNames.add(short);
+  }
+  const allNames = [...new Set([...fullNames, ...shortNames])].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  return {
+    fullNames: [...fullNames].sort((a, b) => a.localeCompare(b)),
+    shortNames: [...shortNames].sort((a, b) => a.localeCompare(b)),
+    allNames,
+  };
+}
+
 /** The counterparty question for a held payment-app row. */
 function heldRowP2pSubject(
   input: AttachOrCreateInput,
   direction: BankTriageContext["direction"],
   app: PaymentAppVendorName,
 ): string {
+  const members = otherHouseholdMemberNames(
+    input.accounts,
+    input.resolvedAccount,
+  );
   return p2pCounterpartySubject({
     app,
     direction,
@@ -3850,6 +3907,7 @@ function heldRowP2pSubject(
     description: input.observationDescription,
     merchant: input.record.merchant,
     category: input.record.sourceCategory,
+    ...(members.allNames.length ? { householdMembers: members.allNames } : {}),
   });
 }
 
@@ -4040,6 +4098,39 @@ async function baseCreatePlan(
       notes: null,
       spendingCategoryId: resolvedCategoryId,
     };
+  }
+  if (
+    !input.options?.kindHint &&
+    !input.options?.allowSignKind &&
+    input.movementClass === "standard"
+  ) {
+    const names = accountNames(resolvedAccount);
+    const p2pApp = isStoredValueP2pAccount({
+      kind: resolvedAccount.identity.kind,
+      names,
+    })
+      ? paymentAppVendorName(names)
+      : null;
+    if (p2pApp) {
+      const members = otherHouseholdMemberNames(accounts, resolvedAccount);
+      const memberMatch = matchHouseholdMemberP2p({
+        merchant: record.merchant,
+        rawDescription: observationDescription,
+        memberFullNames: members.fullNames,
+        memberShortNames: members.shortNames,
+      });
+      if (memberMatch) {
+        return {
+          createKind: { kind: "create", transactionKind: "account_transfer" },
+          proofTier: "proven",
+          kindSource: "p2p_member_match",
+          notes: memberMatch.memo
+            ? `${memberMatch.memberName} — ${memberMatch.memo}`
+            : null,
+          merchantOverride: p2pApp,
+        };
+      }
+    }
   }
   const ownAccounts: OwnAccount[] = accounts.map((acc) => ({
     id: acc.id,

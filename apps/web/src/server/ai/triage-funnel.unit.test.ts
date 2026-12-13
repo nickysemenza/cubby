@@ -633,6 +633,19 @@ describe("p2pCounterpartySubject", () => {
     ).toBe(
       '{"app":"Venmo","direction":"outflow","amountMinor":"4250","description":"Venmo payment to Robin Example","merchant":null,"category":"Transfer"}',
     );
+    expect(
+      p2pCounterpartySubject({
+        app: "Venmo",
+        direction: "inflow",
+        amountMinor: -4_250n,
+        description: "Dinner from Taylor Example",
+        merchant: "Venmo",
+        category: "Transfer",
+        householdMembers: ["Taylor Example", "Taylor"],
+      }),
+    ).toBe(
+      '{"app":"Venmo","direction":"inflow","amountMinor":"-4250","description":"Dinner from Taylor Example","merchant":"Venmo","category":"Transfer","householdMembers":["Taylor","Taylor Example"]}',
+    );
   });
 });
 
