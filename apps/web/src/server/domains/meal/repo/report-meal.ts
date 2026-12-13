@@ -348,6 +348,11 @@ function portionBlocks(
       summary
         ? assignedText(summary)
         : `From ${targetLabel(preparation.sourceMeal)}`,
+      ...(preparation.sharedGrams > 0
+        ? [`Shared ${preparation.sharedGrams} g`]
+        : []),
+      ...(preparation.closedAt ? ["Finished"] : []),
+      ...(preparation.cookNote ? [preparation.cookNote] : []),
     ].join(" · "),
     commands: [
       ...(preparation.preparedHere && freeEaters.length > 0
@@ -425,6 +430,71 @@ function portionBlocks(
           { grams: "actualYieldGrams" },
         ),
       },
+      ...(preparation.preparedHere
+        ? [
+            {
+              id: `shared:${mealRecipeId}`,
+              label:
+                preparation.sharedGrams > 0
+                  ? `Shared with guests (${preparation.sharedGrams} g)`
+                  : "Shared with guests",
+              prominent: false,
+              confirm: null,
+              inputs: [
+                {
+                  kind: "number",
+                  key: "grams",
+                  label: "Shared (g)",
+                  initial: preparation.sharedGrams || null,
+                  min: 0,
+                },
+              ],
+              request: operationCommandRequest(
+                mealContract,
+                "savePreparation",
+                { mealRecipeId: mealRecipeId, sharedGrams: 0, changes: [] },
+                { grams: "sharedGrams" },
+              ),
+            } satisfies ReportCommand,
+            {
+              id: `note:${mealRecipeId}`,
+              label: preparation.cookNote ? "Edit cook note" : "Add cook note",
+              prominent: false,
+              confirm: null,
+              inputs: [
+                {
+                  kind: "text",
+                  key: "note",
+                  label: "Cook note",
+                  initial: preparation.cookNote ?? null,
+                },
+              ],
+              request: operationCommandRequest(
+                mealContract,
+                "savePreparation",
+                { mealRecipeId: mealRecipeId, cookNote: null, changes: [] },
+                { note: "cookNote" },
+              ),
+            } satisfies ReportCommand,
+            {
+              id: `close:${mealRecipeId}`,
+              label: preparation.closedAt
+                ? "Reopen leftovers"
+                : "Mark finished",
+              prominent: false,
+              confirm: null,
+              request: operationCommandRequest(
+                mealContract,
+                "savePreparation",
+                {
+                  mealRecipeId: mealRecipeId,
+                  closed: !preparation.closedAt,
+                  changes: [],
+                },
+              ),
+            } satisfies ReportCommand,
+          ]
+        : []),
     ],
   };
   return [block];

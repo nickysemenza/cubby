@@ -35,14 +35,14 @@ describe("recipe-decisions pure helpers", () => {
     expect(joinLinePath("row-sauce", "")).toBe("row-sauce");
   });
 
-  it("treats pure on_hand as non-nutrition-affecting while detecting option/exclude/substitute/override", () => {
+  it("detects option/exclude/on_hand/substitute/override decisions that can affect totals", () => {
     expect(hasNutritionAffectingDecisions(undefined)).toBe(false);
     expect(hasNutritionAffectingDecisions({})).toBe(false);
     expect(
       hasNutritionAffectingDecisions({
         "row-sauce": { subRecipeMode: "on_hand" },
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       hasNutritionAffectingDecisions({
         "row-sauce": { optionIndex: 1 },

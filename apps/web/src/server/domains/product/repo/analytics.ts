@@ -1,4 +1,9 @@
-import type { LocationId, ProductId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  type LocationId,
+  type ProductId,
+  type ProductShortcode,
+} from "@cubby/schemas/identifiers";
 /**
  * Product analytics operations.
  * Category distribution, duplicate detection, and backfill operations.
@@ -6,11 +11,14 @@ import type { LocationId, ProductId } from "@cubby/schemas/identifiers";
 import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
 import {
   and,
+  asc,
   count,
   countDistinct,
   desc,
   eq,
+  isNotNull,
   isNull,
+  or,
   type SQL,
   sql,
 } from "drizzle-orm";
@@ -294,4 +302,38 @@ export const getCategoryDistribution = async (
   result.sort((a, b) => b.productCount - a.productCount);
 
   return result;
+};
+
+/** Live products with a recorded empty weight (`tareGrams`) or working capacity (`usableCapacityMl`). */
+export const getKitchenEquipmentProducts = async (
+  db: Database,
+): Promise<
+  Array<{
+    id: ProductShortcode;
+    name: string;
+    tareGrams: number | null;
+    usableCapacityMl: number | null;
+  }>
+> => {
+  const rows = await getDb(db)
+    .select({
+      shortcode: product.shortcode,
+      name: product.name,
+      tareGrams: product.tareGrams,
+      usableCapacityMl: product.usableCapacityMl,
+    })
+    .from(product)
+    .where(
+      and(
+        notDeleted(product),
+        or(isNotNull(product.tareGrams), isNotNull(product.usableCapacityMl)),
+      ),
+    )
+    .orderBy(asc(product.name));
+  return rows.map((row) => ({
+    id: parseShortcodeFor("product", row.shortcode),
+    name: row.name,
+    tareGrams: row.tareGrams,
+    usableCapacityMl: row.usableCapacityMl,
+  }));
 };

@@ -75,6 +75,8 @@ export const makeProduct = (
   materialComposition: null,
   careInstructions: null,
   season: null,
+  tareGrams: null,
+  usableCapacityMl: null,
   notes: null,
   expectedQuantity: null,
   price: opts.price ?? null,

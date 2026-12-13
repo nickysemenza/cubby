@@ -45,6 +45,7 @@ import {
   getIngredientCooccurrence,
   getIngredientUsage,
   getRecipeDependencyGraph,
+  getRecipePreviousCooks,
 } from "~/server/domains/recipe/repo/queries";
 import { generateRecipeFlow } from "~/server/domains/recipe/service/recipe-flow/recipe-flow.service";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
@@ -344,6 +345,13 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     cookbookScoped(getIngredientUsage)(context.db, input),
   recomputeOne: (context, input) =>
     recomputeOne(context.db, input, context.services.recipeCosting),
+  previousCooks: async (context, input) =>
+    getRecipePreviousCooks(
+      context.db,
+      await recipeShortcodes.one(context.db, input.id),
+      input.id,
+      input.limit,
+    ),
   dryRunRecomputeTotals: (context, input) =>
     context.services.recipeCosting.dryRunRecomputeTotals(input),
   explainCosting: (context, input) =>

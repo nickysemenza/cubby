@@ -14,6 +14,8 @@ import { toast } from "sonner";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityFilterOptions } from "~/integrations/tanstack-query/generated/domains/entityFilterOptions.gen";
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { formatCount } from "~/lib/number-format";
+import { formatYieldContainersLabel } from "~/lib/preparation-yield";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
 import type {
@@ -42,26 +44,37 @@ function sourceChoicesFor(
         (target) => target.date <= beforeDate && target.id !== currentMealId,
       )
       .flatMap((target) =>
-        target.recipes.map((recipe, index) => {
-          const duplicate =
-            target.recipes.filter(
-              (candidate) => candidate.recipeId === recipe.recipeId,
-            ).length > 1;
-          const ordinal = duplicate
-            ? target.recipes.filter(
-                (candidate, candidateIndex) =>
-                  candidate.recipeId === recipe.recipeId &&
-                  candidateIndex < index,
-              ).length + 1
-            : null;
-          return {
-            value: `${target.id}:${recipe.id}`,
-            mealId: target.id,
-            mealRecipeId: recipe.id,
-            label: `${recipe.recipe.name}${ordinal ? ` · ${ordinal}` : ""} · ${target.name ?? target.date}`,
-            servings: fieldValueOf(recipe.recipe.fields.servings) ?? null,
-          };
-        }),
+        target.recipes
+          .filter((recipe) => recipe.closedAt == null)
+          .map((recipe, index) => {
+            const duplicate =
+              target.recipes.filter(
+                (candidate) => candidate.recipeId === recipe.recipeId,
+              ).length > 1;
+            const ordinal = duplicate
+              ? target.recipes.filter(
+                  (candidate, candidateIndex) =>
+                    candidate.recipeId === recipe.recipeId &&
+                    candidateIndex < index,
+                ).length + 1
+              : null;
+            const containers = formatYieldContainersLabel(recipe.yieldDetails);
+            const madeGrams =
+              recipe.actualYieldGrams ?? recipe.estimatedYieldGrams;
+            const meta = [
+              madeGrams != null ? `${formatCount(madeGrams, 0)} g` : null,
+              containers,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return {
+              value: `${target.id}:${recipe.id}`,
+              mealId: target.id,
+              mealRecipeId: recipe.id,
+              label: `${recipe.recipe.name}${ordinal ? ` · ${ordinal}` : ""} · ${target.name ?? target.date}${meta ? ` (${meta})` : ""}`,
+              servings: fieldValueOf(recipe.recipe.fields.servings) ?? null,
+            };
+          }),
       ) ?? []
   );
 }

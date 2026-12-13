@@ -463,6 +463,10 @@
           "sortOrder": 1,
           "estimatedYieldGrams": null,
           "actualYieldGrams": null,
+          "yieldDetails": null,
+          "cookNote": null,
+          "sharedGrams": 0,
+          "closedAt": null,
           "scaledTotals": null,
           "createdAt": "2026-01-01T00:00:00.000Z",
           "updatedAt": "2026-01-01T00:00:00.000Z"

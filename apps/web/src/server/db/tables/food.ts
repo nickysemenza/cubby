@@ -9,7 +9,10 @@ import type {
   ProductId,
   RecipeId,
 } from "@cubby/schemas/identifiers";
-import type { MealFoodNutrients } from "@cubby/schemas/meal";
+import type {
+  MealFoodNutrients,
+  MealRecipeYieldDetails,
+} from "@cubby/schemas/meal";
 import type {
   DensityQualifier,
   IngredientUsage,
@@ -284,6 +287,10 @@ export const mealRecipe = pgTable(
     sortOrder: integer("sortOrder"),
     estimatedYieldGrams: integer("estimatedYieldGrams"),
     actualYieldGrams: integer("actualYieldGrams"),
+    yieldDetails: jsonb("yieldDetails").$type<MealRecipeYieldDetails>(),
+    cookNote: text("cookNote"),
+    sharedGrams: integer("sharedGrams").notNull().default(0),
+    closedAt: timestamp("closedAt", { mode: "date" }),
     decisions: jsonb("decisions").$type<RecipeDecisions>(),
     // Decision-adjusted recipe totals (unscaled), stored only while `decisions`
     // affect cost/nutrition. `decisionTotalsComputedAt IS NULL` with decisions
@@ -325,6 +332,7 @@ export const mealRecipe = pgTable(
       "MealRecipe_actualYieldGrams_check",
       sql`${table.actualYieldGrams} IS NULL OR ${table.actualYieldGrams} > 0`,
     ),
+    check("MealRecipe_sharedGrams_check", sql`${table.sharedGrams} >= 0`),
   ],
 );
 

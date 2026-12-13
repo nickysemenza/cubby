@@ -24,6 +24,7 @@ import { AddToMeal } from "../meal/add-to-meal";
 import { IngredientComponentGrid } from "./ingredient-component-grid";
 import { RecipeCookSpread } from "./recipe-cook-spread";
 import { RecipeFormulaView } from "./recipe-formula-view";
+import { RecipeLastTimeStrip } from "./recipe-last-time-strip";
 import { RecipePrepSheetView } from "./recipe-prep-sheet-view";
 import { useRecipeSummaryModel } from "./recipe-summary-model";
 
@@ -215,6 +216,13 @@ export const RecipeSummary: EntitySummaryComponent<"recipe"> = ({
           </Button>
         </Row>
       </Row>
+      <RecipeLastTimeStrip
+        recipeId={recipe.id}
+        recipeYield={recipe.yield}
+        factor={factor}
+        onFactorChange={setFactor}
+        enabled={hydrated}
+      />
       {body}
       <FullRecordBridgeFooter
         items={fullRecordLinks}
