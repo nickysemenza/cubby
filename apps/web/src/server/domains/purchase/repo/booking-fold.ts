@@ -527,21 +527,22 @@ export function planFold(
   const nextDefaultTrade =
     carriedDefaults.defaultTrade ?? survivor.defaultTrade;
 
-  // The Purchase fold pins effective attribution when the source default
-  // would otherwise be lost. Show that even when no retired line carries it.
+  // The Purchase fold preserves effective attribution whenever the source
+  // default differs from the survivor's prior default (either by carrying the
+  // default onto the survivor or pinning it on moving lines).
   const preservedInheritance = keepAbsorbedLines
     ? lines.flatMap((line) => {
         const carry = retirement.carries.find(({ to }) => to.id === line.id);
         const projectId =
           !line.projectId &&
           !carry?.values.projectId &&
-          absorbed.defaultProjectId !== nextDefaultProjectId
+          absorbed.defaultProjectId !== survivor.defaultProjectId
             ? line.fallback.projectId
             : null;
         const trade =
           !line.trade &&
           !carry?.values.trade &&
-          absorbed.defaultTrade !== nextDefaultTrade
+          absorbed.defaultTrade !== survivor.defaultTrade
             ? line.fallback.trade
             : null;
         return projectId || trade
