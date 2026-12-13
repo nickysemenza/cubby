@@ -1,14 +1,8 @@
-import {
-  defineRule,
-  type ESTree,
-  type Scope,
-  type SourceCode,
-} from "vite-plus/lint/plugins";
+import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 
 const DATE_FNS = /^date-fns(?:\/fp)?$/u;
-// Every date-fns display formatter. `formatDate` is `format` under another
-// name, so the `format` exceptions below admit it too.
-const DATE_FNS_FORMATS = new Set([
+// Every date-fns display formatter; `formatDate` is `format` by another name.
+const DATE_FNS_FORMATS = [
   "format",
   "formatDate",
   "formatDistance",
@@ -16,41 +10,12 @@ const DATE_FNS_FORMATS = new Set([
   "formatDistanceToNow",
   "formatDistanceToNowStrict",
   "formatRelative",
-]);
-const DATE_FNS_FORMAT_ALIASES = new Set(["format", "formatDate"]);
+];
 const DATE_FNS_FORMAT_SUBPATH = new RegExp(
-  `^date-fns/(?:fp/)?(?:${[...DATE_FNS_FORMATS].join("|")})(?:\\.js)?$`,
+  `^date-fns/(?:fp/)?(?:${DATE_FNS_FORMATS.join("|")})(?:\\.js)?$`,
   "u",
 );
-const LOCALE_METHODS = new Set([
-  "toLocaleString",
-  "toLocaleDateString",
-  "toLocaleTimeString",
-]);
-
-// Each exception allows only its listed formatting operation.
-const DATE_FNS_FORMAT_EXCEPTIONS = new Set([
-  // Event calendar adapters support caller-supplied locales and patterns.
-  "features/calendar/event-calendar/event-calendar-i18n.tsx",
-  "features/calendar/event-calendar/event-calendar-month-view.tsx",
-  // Machine-readable export names and query bounds.
-  "features/expense/expense-analyze-csv.ts",
-  "server/domains/expense/repo/analyze.ts",
-  "server/generic/entity-detail/repo/detail-data.ts",
-  // Import weekday verification and wire output.
-  "server/domains/purchase-import/service/mail-financial-event.ts",
-]);
-const INTL_DATE_TIME_EXCEPTIONS = new Set([
-  // Runtime zone discovery and validation.
-  "features/calendar/event-calendar/event-calendar-context.tsx",
-  "server/domains/calendar/service/caldav-ics.ts",
-  // Lexical shipment ordering.
-  "server/domains/shipment/repo/timeline.ts",
-  // Scheduling, quiet hours and metrics hour extraction.
-  "server/domains/work/repo/scheduled-jobs.ts",
-  "server/machinery/cron-gate/durable-object-impl.ts",
-  "server/observability/execution-metrics.ts",
-]);
+const LOCALE_METHOD = /^toLocale(?:Date|Time)?String$/u;
 
 function propertyName(node: ESTree.MemberExpression): string | null {
   const { computed, property } = node;
@@ -60,39 +25,15 @@ function propertyName(node: ESTree.MemberExpression): string | null {
     : null;
 }
 
-function isDateFnsNamespace(
-  sourceCode: SourceCode,
-  receiver: ESTree.Expression,
-): boolean {
-  if (receiver.type !== "Identifier") return false;
-  let scope: Scope | null = sourceCode.getScope(receiver);
-  while (scope !== null) {
-    const variable = scope.set.get(receiver.name);
-    if (variable) {
-      return variable.defs.some(
-        (definition) =>
-          definition.type === "ImportBinding" &&
-          definition.node.type === "ImportNamespaceSpecifier" &&
-          definition.parent?.type === "ImportDeclaration" &&
-          typeof definition.parent.source.value === "string" &&
-          DATE_FNS.test(definition.parent.source.value),
-      );
-    }
-    scope = scope.upper;
-  }
-  return false;
-}
+const isIntl = (node: ESTree.Expression): boolean =>
+  (node.type === "Identifier" && node.name === "Intl") ||
+  (node.type === "MemberExpression" &&
+    propertyName(node) === "Intl" &&
+    node.object.type === "Identifier" &&
+    node.object.name === "globalThis");
 
-function isIntl(receiver: ESTree.Expression): boolean {
-  return (
-    (receiver.type === "Identifier" && receiver.name === "Intl") ||
-    (receiver.type === "MemberExpression" &&
-      propertyName(receiver) === "Intl" &&
-      receiver.object.type === "Identifier" &&
-      receiver.object.name === "globalThis")
-  );
-}
-
+// A deliberate exception (a parse, a wire format, a caller-supplied locale)
+// says why in `oxlint-disable-next-line cubby/no-inline-display-format -- …`.
 export const noInlineDisplayFormatRule = defineRule({
   meta: {
     type: "problem",
@@ -106,65 +47,36 @@ export const noInlineDisplayFormatRule = defineRule({
     },
   },
   create(context) {
-    const appPath = context.filename
-      .replaceAll("\\", "/")
-      .split(/(?:^|\/)apps\/web\/src\//u)
-      .at(-1)!;
-    const allowDateFnsFormat = DATE_FNS_FORMAT_EXCEPTIONS.has(appPath);
-    const allowIntlDateTime = INTL_DATE_TIME_EXCEPTIONS.has(appPath);
-    const forbiddenDateFnsFormat = (name: string) =>
-      DATE_FNS_FORMATS.has(name) &&
-      !(allowDateFnsFormat && DATE_FNS_FORMAT_ALIASES.has(name));
-
     return {
       ImportDeclaration(node) {
         const source = node.source.value;
         if (node.importKind === "type" || typeof source !== "string") return;
-        if (DATE_FNS_FORMAT_SUBPATH.test(source)) {
-          if (
-            forbiddenDateFnsFormat(
-              source.split("/").at(-1)!.replace(/\.js$/u, ""),
-            )
-          ) {
-            context.report({ node, messageId: "date" });
-          }
-        } else if (DATE_FNS.test(source)) {
-          for (const specifier of node.specifiers) {
-            if (
-              specifier.type !== "ImportSpecifier" ||
-              specifier.importKind === "type"
-            )
-              continue;
-            const { imported } = specifier;
-            if (
-              forbiddenDateFnsFormat(
-                imported.type === "Identifier" ? imported.name : imported.value,
-              )
-            )
-              context.report({ node: specifier, messageId: "date" });
-          }
+        if (DATE_FNS_FORMAT_SUBPATH.test(source))
+          return context.report({ node, messageId: "date" });
+        if (!DATE_FNS.test(source)) return;
+        for (const specifier of node.specifiers) {
+          // A namespace import reaches every formatter, so none is allowed.
+          if (specifier.type === "ImportNamespaceSpecifier")
+            context.report({ node: specifier, messageId: "date" });
+          if (specifier.type !== "ImportSpecifier") continue;
+          const { imported, importKind } = specifier;
+          const name =
+            imported.type === "Identifier" ? imported.name : imported.value;
+          if (importKind !== "type" && DATE_FNS_FORMATS.includes(name))
+            context.report({ node: specifier, messageId: "date" });
         }
       },
       MemberExpression(node) {
-        if (
-          !allowIntlDateTime &&
-          propertyName(node) === "DateTimeFormat" &&
-          isIntl(node.object)
-        )
+        if (propertyName(node) === "DateTimeFormat" && isIntl(node.object))
           context.report({ node, messageId: "date" });
       },
       CallExpression(node) {
         const { callee } = node;
-        if (callee.type !== "MemberExpression") return;
-        const method = propertyName(callee);
-        if (method === null) return;
-        if (LOCALE_METHODS.has(method))
-          context.report({ node, messageId: "locale" });
-        else if (
-          forbiddenDateFnsFormat(method) &&
-          isDateFnsNamespace(context.sourceCode, callee.object)
+        if (
+          callee.type === "MemberExpression" &&
+          LOCALE_METHOD.test(propertyName(callee) ?? "")
         )
-          context.report({ node, messageId: "date" });
+          context.report({ node, messageId: "locale" });
       },
     };
   },

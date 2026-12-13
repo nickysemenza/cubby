@@ -1,3 +1,4 @@
+// oxlint-disable-next-line cubby/no-inline-display-format -- the event calendar takes caller-supplied locales and patterns
 import { addDays, format, isSameYear, type Locale } from "date-fns";
 
 import type {

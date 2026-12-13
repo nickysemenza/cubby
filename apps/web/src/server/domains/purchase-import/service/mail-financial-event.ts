@@ -11,6 +11,7 @@ import {
 } from "@cubby/schemas/financial-mail-event";
 import type { EmailId } from "@cubby/schemas/identifiers";
 import type { MailFinancialEventModelOutput } from "@cubby/schemas/mailbox-research";
+// oxlint-disable-next-line cubby/no-inline-display-format -- weekday verification and wire output
 import { format, isValid, parse } from "date-fns";
 
 import { currencyMinorDigits } from "~/lib/number-format";

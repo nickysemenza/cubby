@@ -146,10 +146,7 @@ test("inline display formats are rejected in handwritten app code", () => {
     lintScopedFixture(rule, fixture)
       .map((diagnostic) => diagnostic.labels[0]?.span.line)
       .sort((left, right) => (left ?? 0) - (right ?? 0)),
-    [
-      1, 2, 3, 4, 10, 11, 12, 13, 14, 15, 16, 17, 18, 30, 31, 32, 32, 33, 34,
-      35,
-    ],
+    [1, 2, 3, 4, 9, 10, 11, 12],
   );
   assert.deepEqual(lintFixture(rule, fixture), []);
 });
