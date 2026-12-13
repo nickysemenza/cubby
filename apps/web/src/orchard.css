@@ -1,0 +1,111 @@
+/* The active workspace owns the palette at the root so portalled panels,
+   popovers and dialogs inherit the same semantic roles. The Kitchen Sink
+   opts in only for its workflow samples. */
+:is(
+  :root:has([data-task-workspace], [data-calendar-surface]),
+  [data-sink],
+  .sink-summary
+)[data-theme="light"] {
+  --brand-canvas: #fbfcf8;
+  --brand-tray: #f4f6ee;
+  --brand-inset: #f4f6ee;
+  --brand-foreground: #1c241e;
+  --brand-graphite-secondary: #61695f;
+  --brand-hairline: #e2e6de;
+  --brand-input-border: #cdd6ca;
+  --brand-interaction: #22633d;
+  --brand-interaction-hover: #184d2e;
+  --row-selected: #e7f3e7;
+}
+:is(
+  :root:has([data-task-workspace], [data-calendar-surface]),
+  [data-sink],
+  .sink-summary
+)[data-theme="dark"] {
+  --brand-canvas: #151a16;
+  --brand-surface: #202721;
+  --brand-tray: #29372b;
+  --brand-inset: #29372b;
+  --brand-foreground: #edf3eb;
+  --brand-graphite-secondary: #b4bfb2;
+  --brand-hairline: #39443a;
+  --brand-input-border: #526153;
+  --brand-interaction: #a4d9ab;
+  --brand-interaction-hover: #bdebc0;
+  --row-selected: #29372b;
+}
+
+:root:has([data-task-workspace], [data-calendar-surface]) {
+  --brand-foreground-secondary: color-mix(
+    in srgb,
+    var(--brand-foreground) 77%,
+    var(--brand-canvas)
+  );
+  --brand-menu-focus: var(--row-selected);
+  --brand-hairline-strong: var(--brand-input-border);
+  --brand-input-border-hover: var(--brand-graphite-secondary);
+  --brand-link: var(--brand-interaction);
+  --brand-link-surface: var(--row-selected);
+  --checkbox-border: var(--brand-graphite-secondary);
+  --section-gap: 0.75rem;
+
+  [data-slot="table-identity"] {
+    gap: 0;
+    & > span:nth-child(2) {
+      line-height: 14px;
+    }
+  }
+  [data-app-rail] a[aria-current="page"] {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-weight: 600;
+    & :is(svg, span) {
+      color: inherit;
+    }
+  }
+  [data-slot="badge"] {
+    border-color: transparent;
+    border-radius: 5px;
+  }
+  [data-slot="field"][data-orientation="vertical"] {
+    row-gap: 3px;
+  }
+  [data-slot="dialog-form-body"] {
+    padding-inline: 12px;
+    padding-bottom: 12px;
+  }
+  [data-slot="dialog-form-body"] > :not(:last-child) {
+    margin-block-end: 0.375rem;
+  }
+  [data-slot="dialog-form-body"] [data-slot="section-heading"] h4 {
+    font-size: var(--text-2xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+  [data-slot="overlay-actions"] {
+    padding-block: 8px;
+  }
+  @media (min-width: 40rem) and (pointer: fine) {
+    --input-height: 30px;
+    --control-height: 30px;
+    --control-height-sm: 26px;
+    --fact-row-height: 1.625rem;
+    --ledger-label-height: var(--input-height);
+    --ledger-label-width: 8rem;
+    --ledger-column-gap: 0.625rem;
+  }
+}
+[data-task-workspace] article[data-summary-layout] {
+  gap: 0.875rem;
+  padding: 0.875rem 1rem 1rem;
+  @media (min-width: 40rem) {
+    gap: 1.125rem;
+    padding: 1rem 1.25rem 1.25rem;
+  }
+  .text-hero {
+    font-size: var(--text-xl);
+    line-height: var(--text-xl--line-height);
+  }
+}

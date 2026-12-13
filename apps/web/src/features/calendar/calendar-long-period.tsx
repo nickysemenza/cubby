@@ -972,6 +972,7 @@ function LongPeriodFrame({
       aria-label={`${WEEKS_PER_ROW[period] === 1 ? "A week" : `${WEEKS_PER_ROW[period]} weeks`} to a row`}
       aria-colcount={cols + 1}
       data-testid="calendar-long-period"
+      data-slot="calendar-long-period"
       data-shade={shade}
       className="flex min-w-0 flex-col overflow-hidden rounded-sheet border bg-sheet text-2xs"
     >
@@ -1200,7 +1201,8 @@ const LongPeriodDay = memo(function LongPeriodDay({
       {isToday && (
         <i
           aria-hidden
-          className="pointer-events-none absolute inset-0 border-[1.5px] border-urgency"
+          data-slot="calendar-long-today"
+          className="pointer-events-none absolute inset-0 border-[1.5px] border-primary"
         />
       )}
       <span
@@ -1217,7 +1219,7 @@ const LongPeriodDay = memo(function LongPeriodDay({
             className={cn(
               "font-medium tabular-nums",
               isToday
-                ? "rounded-[4px] bg-urgency px-1 font-bold text-primary-foreground"
+                ? "rounded-[4px] bg-primary px-1 font-semibold text-primary-foreground"
                 : heat
                   ? "text-foreground"
                   : "text-foreground-secondary",
