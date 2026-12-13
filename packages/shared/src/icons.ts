@@ -211,6 +211,7 @@ export const ICONS = {
   collapse: { phosphor: "ArrowsInLineVertical" },
   play: { phosphor: "Play", sfSymbol: "play" },
   pause: { phosphor: "Pause", sfSymbol: "pause" },
+  stop: { phosphor: "StopCircle", sfSymbol: "stop.circle" },
   send: { phosphor: "PaperPlaneTilt", sfSymbol: "paperplane" },
   signIn: { phosphor: "SignIn" },
   signOut: { phosphor: "SignOut" },
@@ -286,6 +287,8 @@ export const ICONS = {
   notStarted: { phosphor: "CircleDashed", sfSymbol: "circle.dashed" },
   inProgress: { phosphor: "CircleHalf", sfSymbol: "circle.lefthalf.filled" },
   incomplete: { phosphor: "Circle", sfSymbol: "circle" },
+  checkbox: { phosphor: "Square", sfSymbol: "square" },
+  checkboxChecked: { phosphor: "CheckSquare", sfSymbol: "checkmark.square" },
   paused: { phosphor: "PauseCircle", sfSymbol: "pause.circle" },
   blocked: { phosphor: "Prohibit", sfSymbol: "nosign" },
   excluded: {
@@ -602,7 +605,7 @@ export const ICONS = {
     sfSymbol: "hammer",
     sameGlyphAs: "project",
   },
-  drywall: { phosphor: "Square", sfSymbol: "square" },
+  drywall: { phosphor: "Square", sfSymbol: "square", sameGlyphAs: "checkbox" },
   electrical: {
     phosphor: "Lightning",
     sfSymbol: "bolt",
@@ -656,9 +659,9 @@ type HasBoth<K extends IconName> = (typeof ICONS)[K] extends {
 /** Names drawable on both platforms: what entity and enum option glyphs may use. */
 export type CrossPlatformIconName = { [K in IconName]: HasBoth<K> }[IconName];
 
-/** Names drawable on web. */
-export type WebIconName = {
-  [K in IconName]: (typeof ICONS)[K] extends { readonly phosphor: string }
+/** Names drawable on Apple: what native-only surfaces (native action plans) may use. */
+export type AppleIconName = {
+  [K in IconName]: (typeof ICONS)[K] extends { readonly sfSymbol: string }
     ? K
     : never;
 }[IconName];

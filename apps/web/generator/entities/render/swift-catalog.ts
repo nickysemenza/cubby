@@ -1,7 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { assertManifestWire, renderManifestWire } from "./manifest-wire.ts";
-import { assertCrossPlatformIcon, entityIconName } from "../../icons.ts";
+import {
+  assertAppleIcon,
+  assertCrossPlatformIcon,
+  entityIconName,
+} from "../../icons.ts";
 import type { CrossPlatformIconName } from "@cubby/shared/icons";
 import {
   fieldDisplayWire,
@@ -1370,6 +1374,17 @@ export const renderSwiftEntityCatalog = (
         );
     }
   }
+  // Every native action plan's menu icon must draw on Apple.
+  for (const [group, groupPlans] of [
+    ["hero", plans],
+    ["collection", collectionPlans],
+    ["record", recordPlans],
+  ] as const)
+    for (const [id, plan] of Object.entries(groupPlans))
+      assertAppleIcon(
+        plan.icon,
+        `native-coverage.ts: ${group} action ${JSON.stringify(id)}`,
+      );
   const nativeCoverageJSON = {
     control: classified("control", coverageVocabulary.control),
     list: classified("list", coverageVocabulary.list),

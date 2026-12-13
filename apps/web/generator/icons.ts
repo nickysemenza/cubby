@@ -18,14 +18,14 @@ import type { EntityArtifacts } from "./entities/declarations.ts";
  * would pull every glyph into each importer's dev graph.
  */
 
-export const WEB_ICON_DIRECTORY = "apps/web/src/ui/icons";
+const WEB_ICON_DIRECTORY = "apps/web/src/ui/icons";
 const SWIFT_ICON_PATH =
   "apps/apple/CubbyKit/Sources/CubbyKit/Generated/CubbyIcon.swift";
 
 const entries = Object.entries(ICONS) as [IconName, IconSpec][];
 
 /** `cashFlow` → `cash-flow`: the module file name. */
-export const iconModuleName = (name: string): string =>
+const iconModuleName = (name: string): string =>
   name.replaceAll(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`);
 
 /** `cashFlow` → `CashFlowIcon`: the module's export. */
@@ -60,7 +60,7 @@ const sameGlyphTargets = (spec: IconSpec): readonly string[] =>
       : spec.sameGlyphAs;
 
 /** Fails `pnpm generate` on any registry rule the type system cannot hold. */
-export const validateIconRegistry = (): void => {
+const validateIconRegistry = (): void => {
   const problems: string[] = [];
   const require = createRequire(import.meta.url);
   for (const [name, spec] of entries) {
@@ -137,6 +137,15 @@ export const assertCrossPlatformIcon = (
 };
 
 /** The Phosphor glyph a web-capable name draws. */
+/** Throws unless `name` is a registry icon Apple can draw (a native-only surface). */
+export const assertAppleIcon = (name: string, where: string): void => {
+  const spec: IconSpec | undefined = (ICONS as Record<string, IconSpec>)[name];
+  if (spec === undefined)
+    throw new Error(`${where}: unknown icon ${JSON.stringify(name)}`);
+  if (spec.sfSymbol === undefined)
+    throw new Error(`${where}: icon ${name} has no sfSymbol`);
+};
+
 export const phosphorGlyph = (name: string): string => {
   const glyph = (ICONS as Record<string, IconSpec>)[name]?.phosphor;
   if (glyph === undefined) throw new Error(`Icon ${name} has no web glyph`);
@@ -202,7 +211,7 @@ const renderSwift = (): EntityArtifacts => {
 /// (\`packages/shared/src/icons.ts\`). Draw one with \`Image(_ icon:)\` or
 /// \`systemImage: icon.systemName\`. Depends on nothing, so app extensions that
 /// do not link CubbyKit compile this file directly.
-public enum CubbyIcon: String, Codable, Sendable, CaseIterable {
+nonisolated public enum CubbyIcon: String, Codable, Sendable, CaseIterable {
 ${apple.map(([name, spec]) => `    /// ${docComment(spec)}\n    case ${swiftCase(name)}`).join("\n")}
 
     /// The SF Symbol this icon draws.
