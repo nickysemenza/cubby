@@ -122,7 +122,7 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
         guard remaining(in: rowChoices + form.choices) == 0, commitInput(for: form) == nil
         else { return nil }
         return
-            "An answer cannot be sent: a reason is at most \(Self.count(SharedConstants.productDecisionReasonMax)) characters, a Product must be chosen from the picker, and a Source needs a full URL."
+            "An answer cannot be sent: a reason is at most \(ValueFormat.count(SharedConstants.productDecisionReasonMax)) characters, a Product must be chosen from the picker, and a Source needs a full URL."
     }
 
     /// Per-field feedback for one typed Source under the bounds the commit parses (web's
@@ -139,12 +139,12 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
         return SourceFeedback(
             url: url.isEmpty || validURL(url)
                 ? nil
-                : "Enter a full URL of at most \(count(SharedConstants.distinctFromURLMax)) characters.",
+                : "Enter a full URL of at most \(ValueFormat.count(SharedConstants.distinctFromURLMax)) characters.",
             quote: quote.utf16.count > SharedConstants.distinctFromQuoteMax
-                ? "Shorten the quote to at most \(count(SharedConstants.distinctFromQuoteMax)) characters."
+                ? "Shorten the quote to at most \(ValueFormat.count(SharedConstants.distinctFromQuoteMax)) characters."
                 : nil,
             quoteLength:
-                "\(count(quote.utf16.count)) of \(count(SharedConstants.distinctFromQuoteMax)) characters."
+                "\(ValueFormat.count(quote.utf16.count)) of \(ValueFormat.count(SharedConstants.distinctFromQuoteMax)) characters."
         )
     }
 
@@ -156,11 +156,6 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
             components.scheme?.isEmpty == false, components.host?.isEmpty == false
         else { return false }
         return true
-    }
-
-    /// A count as web's `toLocaleString("en-US")` writes it.
-    private static func count(_ value: Int) -> String {
-        value.formatted(.number.locale(Locale(identifier: "en_US")))
     }
 
     /// "2 Product decisions remaining." or the form's completion sentence, then what approving does.

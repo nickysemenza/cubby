@@ -30,4 +30,35 @@ struct HouseholdDayTests {
             #expect(HouseholdDay.string(for: instant) == vector.day, "instant \(vector.instant)")
         }
     }
+
+    @Test func mealSummaryDefaultsUseTheEffectiveHouseholdDay() throws {
+        let now = try #require(DatePresentation.parse("2026-01-05T07:30:00Z"))
+        let past = MealSummaryDay(raw: .object(["date": .string("2026-01-03")]))
+        let today = MealSummaryDay(raw: .object(["date": .string("2026-01-04")]))
+        let future = MealSummaryDay(raw: .object(["date": .string("2026-01-05")]))
+        let missing = MealSummaryDay(raw: .object([:]))
+        let invalid = MealSummaryDay(raw: .object(["date": .string("2026-02-30")]))
+        let enveloped = MealSummaryDay(
+            raw: .object([
+                "date": .string("2026-01-05"),
+                "fields": .object([
+                    "date": .object([
+                        "result": .object([
+                            "kind": .string("live"),
+                            "decision": .object([
+                                "outcome": .object(["kind": .string("value"), "value": .string("2026-01-03")])
+                            ]),
+                        ])
+                    ])
+                ]),
+            ]))
+        #expect(!past.isAhead(now: now))
+        #expect(today.isAhead(now: now))
+        #expect(future.isAhead(now: now))
+        #expect(missing.isAhead(now: now))
+        #expect(invalid.isAhead(now: now))
+        #expect(invalid.value == nil)
+        #expect(enveloped.value == past.value)
+        #expect(!enveloped.isAhead(now: now))
+    }
 }

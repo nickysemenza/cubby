@@ -269,7 +269,7 @@ package struct WhyThisValueView: View {
 
     /// One line naming who set a suggested field's value, or Cubby's guess for an empty one.
     static func originLine(_ origin: FieldOrigin) -> String? {
-        let when = origin.at.map { " · \($0.formatted(.dateTime.day().month(.abbreviated)))" } ?? ""
+        let when = origin.at.map { " · \(DatePresentation.format($0, as: .monthDay))" } ?? ""
         if origin.released { return "You let Cubby decide\(when)" }
         switch origin.holder {
         case .cubby:
@@ -277,7 +277,7 @@ package struct WhyThisValueView: View {
             return "Set by Cubby\(when)\(sure)"
         case .person:
             if let kept = origin.keptAt {
-                return "Set by Cubby · kept by you \(kept.formatted(.dateTime.day().month(.abbreviated)))"
+                return "Set by Cubby · kept by you \(DatePresentation.format(kept, as: .monthDay))"
             }
             switch origin.writer?.kind {
             case .agent?: return "Set by an agent\(when)"

@@ -191,7 +191,7 @@ struct CalendarWeekGrid: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .caption) private var lanePitch: CGFloat = 18
-    @ScaledMetric(relativeTo: .subheadline) private var header: CGFloat = 24
+    @ScaledMetric(relativeTo: .subheadline) private var header: CGFloat = 34
     @ScaledMetric(relativeTo: .caption) private var gutterWidth: CGFloat = 76
 
     private var showsGutter: Bool { model.period != .quarter }
@@ -278,29 +278,8 @@ struct CalendarWeekGrid: View {
             onSelect(day)
         } label: {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: CubbyTokens.Space.xs) {
-                    let number = CalendarDays.civil(day).day
-                    Text(number == 1 ? "\(CalendarStyle.monthName(day, wide: false)) 1" : "\(number)")
-                        .font(.subheadline.weight(isToday ? .bold : .regular).monospacedDigit())
-                        .foregroundStyle(
-                            isToday
-                                ? CubbyTokens.onInteraction
-                                : inActive ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
-                        )
-                        .padding(.horizontal, isToday ? 6 : 0)
-                        .background { if isToday { Capsule().fill(CubbyTokens.urgency) } }
-                    Spacer(minLength: 0)
-                    if summary.actualSpend != 0 || summary.plannedSpend != 0 {
-                        Text(CalendarStyle.money(summary.actualSpend + summary.plannedSpend))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(
-                                summary.plannedSpend != 0
-                                    ? CubbyTokens.warningInk : CubbyTokens.graphiteSecondary
-                            )
-                            .lineLimit(1)
-                    }
-                }
-                .frame(height: header)
+                dayHeading(day, inActive: inActive, isToday: isToday, summary: summary)
+                    .frame(height: header)
                 Spacer(minLength: 0)
                 if overflow > 0 {
                     Text("+\(overflow) more")
@@ -327,6 +306,41 @@ struct CalendarWeekGrid: View {
         )
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityHint("Shows the day")
+    }
+
+    private func dayHeading(_ day: EpochDay, inActive: Bool, isToday: Bool, summary: CalendarDay) -> some View
+    {
+        let number = CalendarDays.civil(day).day
+        let date = Text(number == 1 ? CalendarStyle.monthDay(day) : String(number))
+            .font(.subheadline.weight(isToday ? .bold : .regular).monospacedDigit())
+            .foregroundStyle(
+                isToday
+                    ? CubbyTokens.onInteraction
+                    : inActive ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
+            )
+            .padding(.horizontal, isToday ? 6 : 0)
+            .background { if isToday { Capsule().fill(CubbyTokens.urgency) } }
+        let money = Text(CalendarStyle.money(summary.actualSpend + summary.plannedSpend))
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(
+                summary.plannedSpend != 0 ? CubbyTokens.warningInk : CubbyTokens.graphiteSecondary
+            )
+            .lineLimit(1)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                date.fixedSize()
+                Spacer(minLength: 0)
+                if summary.actualSpend != 0 || summary.plannedSpend != 0 { money.fixedSize() }
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                date.lineLimit(1).minimumScaleFactor(0.75)
+                if summary.actualSpend != 0 || summary.plannedSpend != 0 {
+                    money.minimumScaleFactor(0.75)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func gutterView(_ row: CalendarGridLayout.Row) -> some View {

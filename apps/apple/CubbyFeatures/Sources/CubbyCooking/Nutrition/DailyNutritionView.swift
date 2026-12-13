@@ -90,9 +90,7 @@ package struct DailyNutritionView: View {
     }
 
     private var displayDate: String {
-        HouseholdDay.date(from: selectedDay)?.formatted(
-            Date.FormatStyle(date: .omitted, time: .omitted, timeZone: HouseholdDay.timeZone)
-                .weekday(.wide).month(.wide).day()) ?? selectedDay
+        DatePresentation.format(day: selectedDay, as: .weekdayLongMonthDay) ?? selectedDay
     }
 
     private var selectedDate: Binding<Date> {

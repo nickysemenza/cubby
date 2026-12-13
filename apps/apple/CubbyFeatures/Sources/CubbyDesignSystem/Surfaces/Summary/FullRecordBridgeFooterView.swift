@@ -28,7 +28,7 @@ package struct FullRecordBridgeFooterView: View {
         if !links.isEmpty {
             Menu {
                 ForEach(links) { link in
-                    Button(link.count.map { "\(link.label) · \($0.formatted())" } ?? link.label) {
+                    Button(link.count.map { "\(link.label) · \(ValueFormat.count($0))" } ?? link.label) {
                         open(link)
                     }
                     .accessibilityIdentifier("summary.bridge.\(link.id)")

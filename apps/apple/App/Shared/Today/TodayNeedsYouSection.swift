@@ -33,13 +33,13 @@ struct TodayNeedsYouRows: View {
                             .font(.subheadline)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                         Spacer(minLength: CubbyTokens.Space.sm)
-                        Text(digest.missingFactCount, format: .number)
+                        Text(ValueFormat.count(digest.missingFactCount))
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(
-                        "Missing facts, \(digest.missingFactCount.formatted()), optional")
+                        "Missing facts, \(ValueFormat.count(digest.missingFactCount)), optional")
                 }
                 // Each folded cluster draws its own frame, so the disclosure itself stays bare
                 // rather than nesting sheets inside a sheet.
@@ -125,7 +125,7 @@ private struct NeedsYouClusterRow: View {
                         NeedsYouAIBadge(confidence: suggestion.confidence)
                     }
                     if style == .cards || !isAlert {
-                        Text(group.count, format: .number)
+                        Text(ValueFormat.count(group.count))
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     } else {
@@ -166,7 +166,7 @@ private struct NeedsYouClusterRow: View {
         switch candidates.count {
         case 0: refText(primary)
         case 1: "\(refText(primary)) vs \(refText(candidates[0]))"
-        default: "\(refText(primary)) vs \(candidates.count.formatted()) candidates"
+        default: "\(refText(primary)) vs \(ValueFormat.count(candidates.count)) candidates"
         }
     }
 

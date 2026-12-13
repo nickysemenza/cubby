@@ -23,6 +23,7 @@
         "{projectRoot}/.swift-format",
         "{workspaceRoot}/apps/apple/tooling/apple-check.sh",
         "{workspaceRoot}/apps/apple/tooling/check-icon-names.pl",
+        "{workspaceRoot}/apps/apple/tooling/check-display-format.pl",
         // stdout only: some Swift builds print a driver version to stderr.
         { "runtime": "swift --version 2>/dev/null" },
         {

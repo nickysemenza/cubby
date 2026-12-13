@@ -78,6 +78,6 @@ struct ProductUnitMappingsDetailSlot: View {
         guard let number = value?["value"]?.doubleValue, let unit = value?["unit"]?.stringValue else {
             return "Unknown amount"
         }
-        return "\(number.formatted(.number.precision(.fractionLength(0...6)))) \(unit)"
+        return ValueFormat.amount(unit: unit, value: number, upperValue: value?["upperValue"]?.doubleValue)
     }
 }
