@@ -533,16 +533,24 @@ export function compactPageBundle(limits: {
       }
       // URLs (absolute, protocol-relative, or relative) keep only origin and
       // path so signed tokens and fragments never leave the browser. Text
-      // fields like `og:image:alt` stay in `redact(...)`.
+      // fields like `og:image:alt` always go through `redact(...)` and never
+      // undergo relative-URL resolution.
       const isOgUrlKey =
         /^(?:og:url|og:image(?::(?:url|secure_url))?|og:video(?::(?:url|secure_url))?|og:audio(?::(?:url|secure_url))?|twitter:image(?::src)?|twitter:url|product:retailer_item_url)$/u.test(
           key,
         );
+      const isOgTextKey =
+        /(?:^|:)(?:alt|title|description|site_name|locale|type)$/u.test(key);
       const isUrlLike =
-        !/\s/u.test(raw) && /^(?:https?:\/\/|\/\/|\/|\.\.?\/)/iu.test(raw);
-      const value =
-        isOgUrlKey || isUrlLike
-          ? bareUrl(raw, ["https:", "http:"])
+        !isOgTextKey &&
+        !/\s/u.test(raw) &&
+        /^(?:https?:\/\/|\/\/|\/|\.\.?\/)/iu.test(raw);
+      const bare =
+        isOgUrlKey || isUrlLike ? bareUrl(raw, ["https:", "http:"]) : null;
+      const value = bare
+        ? redact(bare)
+        : isOgUrlKey
+          ? null
           : redact(raw).slice(0, 500);
       if (value && Object.keys(openGraph).length < 40) openGraph[key] = value;
     }
