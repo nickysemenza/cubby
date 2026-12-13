@@ -29,8 +29,11 @@ import {
   findDuplicatePurchaseCandidates,
   findTwinTransactionConvergenceActions,
   identityPairKey,
+  matchRefundToPurchase,
+  REFUND_MATCH_WINDOW,
   type PurchaseConvergenceAction,
   type PurchaseDuplicateQuestion,
+  type RefundPurchaseCandidate,
   type TwinConvergenceAction,
 } from "~/server/domains/financial-transaction/policy/finance-duplicate-convergence";
 import {
@@ -66,6 +69,7 @@ const PURCHASE_CLUSTER = "purchaseDuplicate";
 const CONVERGE_PAGE_HEADROOM_MS = 5_000;
 const DEFAULT_MAX_FINANCE_MERGES = 6;
 const DEFAULT_MAX_P2P_BOOKINGS = 8;
+const DEFAULT_MAX_REFUND_BOOKINGS = 8;
 
 type TwinQuestion = Extract<TwinConvergenceAction, { kind: "open_question" }>;
 type PurchaseAutoMerge = Extract<
@@ -611,6 +615,229 @@ export async function convergeP2pReimbursementsPage(
       booked += 1;
     } catch {
       // SILENT: concurrent booking or validation conflict leaves the inflow untouched for a later pass.
+      skipped += 1;
+    }
+  }
+
+  return {
+    booked,
+    skipped,
+    remaining: Math.max(0, matches.length - attempted),
+  };
+}
+
+/**
+ * Bounded catch-up pass over unallocated posted `refund` rows. When a refund
+ * uniquely matches one paid Purchase on the same account (either exact-amount
+ * full return or a single same-merchant order in the refund window), books it
+ * as a negative vendor refund allocation onto that Purchase. Leaves ambiguous
+ * or unmatched refunds untouched.
+ */
+export async function convergeRefundsPage(
+  db: Database,
+  options: {
+    maxBookings?: number;
+    claim?: Pick<DirectPageClaim, "deadline">;
+  } = {},
+): Promise<{ booked: number; skipped: number; remaining: number }> {
+  const maxBookings = Math.max(
+    1,
+    Math.min(options.maxBookings ?? DEFAULT_MAX_REFUND_BOOKINGS, 50),
+  );
+  const stopAtMs = options.claim
+    ? options.claim.deadline.getTime() - CONVERGE_PAGE_HEADROOM_MS
+    : null;
+  const q = repositoryQueries(db);
+  const postedStatus = sqlEnumConstant(financialTransactionStatus, "posted");
+  const refundKind = sqlEnumConstant(financialTransactionKind, "refund");
+  const activeDisposition = sqlEnumConstant(
+    purchaseLifecycleDisposition,
+    "active",
+  );
+  const refunds = await q.execute<{
+    id: string;
+    shortcode: string;
+    account_id: string;
+    amount_minor: string;
+    dt: string;
+    merchant: string | null;
+    raw_description: string | null;
+  }>(sql`
+    SELECT
+      ft.id,
+      ft.shortcode,
+      ft."accountId" AS account_id,
+      ft."amountMinor"::text AS amount_minor,
+      coalesce(ft."postedDate", ft."transactionDate")::text AS dt,
+      ft.merchant,
+      ft."rawDescription" AS raw_description
+    FROM "FinancialTransaction" ft
+    JOIN "FinancialAccount" fa ON fa.id = ft."accountId"
+    WHERE ${notDeleted("ft")}
+      AND ${notDeleted("fa")}
+      AND ft.status = ${postedStatus}
+      AND ft.kind = ${refundKind}
+      AND ft."amountMinor" < 0
+      AND ft."ledgerTransferId" IS NULL
+      AND coalesce(ft."postedDate", ft."transactionDate") IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM "FinancialTransactionAllocation" fta
+        WHERE fta."transactionId" = ft.id AND ${notDeleted("fta")}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "Expense" e
+        WHERE e."bookingTransactionCode" = ft.shortcode AND ${notDeleted("e")}
+      )
+    ORDER BY coalesce(ft."postedDate", ft."transactionDate") DESC, ft.id
+    LIMIT 200
+  `);
+  if (refunds.rows.length === 0) {
+    return { booked: 0, skipped: 0, remaining: 0 };
+  }
+
+  let minDate = refunds.rows[0]!.dt;
+  let maxDate = refunds.rows[0]!.dt;
+  for (const row of refunds.rows) {
+    if (row.dt < minDate) minDate = row.dt;
+    if (row.dt > maxDate) maxDate = row.dt;
+  }
+  const chargeFrom = shiftPlainDate(minDate, -REFUND_MATCH_WINDOW.daysBefore);
+  const chargeTo = shiftPlainDate(maxDate, REFUND_MATCH_WINDOW.daysAfter);
+  const accountIds = [...new Set(refunds.rows.map((row) => row.account_id))];
+
+  const accountIdList = sql.join(
+    accountIds.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  );
+
+  const candidateRows = await q.execute<{
+    purchase_id: string;
+    purchase_shortcode: string;
+    account_id: string;
+    charge_date: string;
+    charge_amount_minor: string;
+    existing_refund_minor: string;
+    vendor_name: string | null;
+    charge_merchant: string | null;
+    charge_raw_description: string | null;
+  }>(sql`
+    SELECT
+      p.id AS purchase_id,
+      p.shortcode AS purchase_shortcode,
+      ft."accountId" AS account_id,
+      coalesce(ft."postedDate", ft."transactionDate")::text AS charge_date,
+      fta."amountMinor"::text AS charge_amount_minor,
+      coalesce((
+        SELECT sum(-ref_fta."amountMinor")
+        FROM "FinancialTransactionAllocation" ref_fta
+        JOIN "FinancialTransaction" ref_ft ON ref_ft.id = ref_fta."transactionId"
+        WHERE ref_fta."purchaseId" = p.id
+          AND ${notDeleted("ref_fta")}
+          AND ${notDeleted("ref_ft")}
+          AND ref_fta."amountMinor" < 0
+          AND ref_ft.kind = ${refundKind}
+      ), 0)::text AS existing_refund_minor,
+      v.name AS vendor_name,
+      ft.merchant AS charge_merchant,
+      ft."rawDescription" AS charge_raw_description
+    FROM "FinancialTransaction" ft
+    JOIN "FinancialTransactionAllocation" fta
+      ON fta."transactionId" = ft.id AND ${notDeleted("fta")}
+    JOIN "Purchase" p
+      ON p.id = fta."purchaseId" AND ${notDeleted("p")}
+    LEFT JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+    WHERE ${notDeleted("ft")}
+      AND ft."accountId" IN (${accountIdList})
+      AND ft."amountMinor" > 0
+      AND fta."amountMinor" > 0
+      AND p."lifecycleDisposition" = ${activeDisposition}
+      AND coalesce(ft."postedDate", ft."transactionDate")
+          BETWEEN ${chargeFrom}::date AND ${chargeTo}::date
+  `);
+
+  const candidates: RefundPurchaseCandidate[] = candidateRows.rows.map(
+    (row) => {
+      const chargeAmount = BigInt(row.charge_amount_minor);
+      const existingRefund = BigInt(row.existing_refund_minor);
+      return {
+        purchaseId: row.purchase_id,
+        purchaseShortcode: row.purchase_shortcode,
+        accountId: row.account_id,
+        chargeDate: row.charge_date,
+        chargeAmountMinor: chargeAmount,
+        remainingChargeMinor: chargeAmount - existingRefund,
+        vendorName: row.vendor_name,
+        chargeMerchant: row.charge_merchant,
+        chargeRawDescription: row.charge_raw_description,
+      };
+    },
+  );
+
+  // Track remaining capacity per Purchase as we match within this sweep so
+  // multiple partial refunds never exceed a Purchase's paid charge.
+  const remainingByPurchase = new Map<string, bigint>();
+  for (const candidate of candidates) {
+    const existing = remainingByPurchase.get(candidate.purchaseId);
+    if (existing === undefined || candidate.remainingChargeMinor > existing) {
+      remainingByPurchase.set(
+        candidate.purchaseId,
+        candidate.remainingChargeMinor,
+      );
+    }
+  }
+
+  const matches: { txShortcode: string; purchaseShortcode: string }[] = [];
+  for (const row of refunds.rows) {
+    const amountMinor = BigInt(row.amount_minor);
+    const liveCandidates = candidates.map((candidate) => ({
+      ...candidate,
+      remainingChargeMinor:
+        remainingByPurchase.get(candidate.purchaseId) ??
+        candidate.remainingChargeMinor,
+    }));
+    const match = matchRefundToPurchase(
+      {
+        accountId: row.account_id,
+        amountMinor,
+        date: row.dt,
+        merchant: row.merchant,
+        rawDescription: row.raw_description,
+      },
+      liveCandidates,
+    );
+    if (match) {
+      const prev = remainingByPurchase.get(match.purchaseId) ?? 0n;
+      remainingByPurchase.set(match.purchaseId, prev + amountMinor);
+      matches.push({
+        txShortcode: row.shortcode,
+        purchaseShortcode: match.purchaseShortcode,
+      });
+    }
+  }
+
+  let booked = 0;
+  let skipped = 0;
+  let attempted = 0;
+  const actor = systemActor();
+  for (const item of matches) {
+    if (attempted >= maxBookings) break;
+    if (attempted > 0 && stopAtMs !== null && Date.now() >= stopAtMs) break;
+    attempted += 1;
+    try {
+      await bookFinancialTransaction(
+        db,
+        financialBookingInput.parse({
+          transactionId: item.txShortcode,
+          purchaseId: item.purchaseShortcode,
+          economicRole: "vendor",
+          costType: "materials",
+          trade: "other",
+        }),
+        actor,
+      );
+      booked += 1;
+    } catch {
+      // SILENT: concurrent booking or validation conflict leaves the refund untouched for a later pass.
       skipped += 1;
     }
   }
