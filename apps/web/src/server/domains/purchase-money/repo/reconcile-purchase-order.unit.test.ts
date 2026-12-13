@@ -2,6 +2,7 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  allocationsAgreeWithTenders,
   arePurchasersCompatible,
   canInsertAllocationExpense,
   checkLumpReplacementConservation,
@@ -370,6 +371,7 @@ describe("matchOrderToExistingPurchases (order-first, order-after-bank, and Souv
     itemizedTotalMinor: null,
     settledMinor: 6699n,
     allocationTransactionIds: ["00000000-0000-4000-8000-000000008001"],
+    allocationAccounts: [],
     ...overrides,
   });
 
@@ -392,6 +394,7 @@ describe("matchOrderToExistingPurchases (order-first, order-after-bank, and Souv
     itemizedTotalMinor: 6699n,
     settledMinor: 0n,
     allocationTransactionIds: [],
+    allocationAccounts: [],
     ...overrides,
   });
 
@@ -676,5 +679,53 @@ describe("planAdjustmentRefinement (idempotent order line reconciliation)", () =
       removedIds: [taxExpense.id],
       inserted: [newTax],
     });
+  });
+});
+
+describe("allocationsAgreeWithTenders (split receipt tender guard)", () => {
+  const card = (amountMinor: bigint) => ({
+    accountId: "00000000-0000-4000-8000-00000000c001",
+    storedValue: false,
+    amountMinor,
+  });
+  const gift = (amountMinor: bigint) => ({
+    accountId: "00000000-0000-4000-8000-00000000c002",
+    storedValue: true,
+    amountMinor,
+  });
+  const split = [
+    { tender: "stored_value", amount: 40 },
+    { tender: "card", amount: 35 },
+    { tender: "card", amount: 25 },
+  ];
+
+  it("accepts a statement Purchase whose card legs are exactly the receipt's charges", () => {
+    expect(allocationsAgreeWithTenders([card(3_500n)], split)).toBe(true);
+    expect(
+      allocationsAgreeWithTenders(
+        [card(2_500n), card(3_500n), gift(4_000n)],
+        split,
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses a card lump for the whole gross of a gift card split", () => {
+    expect(allocationsAgreeWithTenders([card(10_000n)], split)).toBe(false);
+    expect(
+      allocationsAgreeWithTenders([card(3_500n), card(3_500n)], split),
+    ).toBe(false);
+    expect(allocationsAgreeWithTenders([], split)).toBe(false);
+  });
+
+  it("never folds an all-gift-card receipt into a card-paid lump", () => {
+    const allGift = [{ tender: "stored_value", amount: 60 }];
+    expect(allocationsAgreeWithTenders([card(6_000n)], allGift)).toBe(false);
+    expect(allocationsAgreeWithTenders([gift(6_000n)], allGift)).toBe(true);
+  });
+
+  it("ignores refund credits when comparing charges", () => {
+    expect(
+      allocationsAgreeWithTenders([card(3_500n), card(-1_000n)], split),
+    ).toBe(true);
   });
 });

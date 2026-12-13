@@ -18,7 +18,17 @@ import {
   type RetailerCaptureSettings,
   type RetailerIntakeKey,
 } from "@cubby/schemas/retailer-intake";
-import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -475,9 +485,13 @@ export async function readCaptureSettings(
 }
 
 /**
- * Whether this order is already filed under someone else: another member's
- * observation of the same order, or a Purchase with this order number booked
- * to a different account. Either means the binding cannot be trusted for it.
+ * Whether this order is already filed under another household member or
+ * merchant: an observation of the same order owned by another member, this
+ * capture key already filed under another merchant, or a Purchase with
+ * this order number whose owning account or pinned purchaser is another
+ * member's. Unowned rows (no ledger party, no account) are not a conflict, and
+ * the member's own Purchase under another Vendor (a Whole Foods order first
+ * seen in mail under Amazon, then captured from `/fopo/`) is not refused.
  */
 export async function orderAccountConflict(
   db: Database,
@@ -490,6 +504,20 @@ export async function orderAccountConflict(
     q
       .select({ id: sourceOrderObservation.id })
       .from(sourceOrderObservation)
+      .leftJoin(
+        purchase,
+        and(
+          eq(purchase.id, sourceOrderObservation.purchaseId),
+          isNull(purchase.deletedAt),
+        ),
+      )
+      .leftJoin(
+        vendorAccount,
+        and(
+          eq(vendorAccount.id, purchase.vendorAccountId),
+          isNull(vendorAccount.deletedAt),
+        ),
+      )
       .where(
         and(
           or(
@@ -500,9 +528,35 @@ export async function orderAccountConflict(
             ),
           ),
           or(
-            ne(sourceOrderObservation.orderKey, orderKey),
-            isNull(sourceOrderObservation.ledgerPartyId),
-            ne(sourceOrderObservation.ledgerPartyId, binding.ledgerPartyId),
+            // One capture key never changes merchant, even for its member.
+            and(
+              eq(
+                sourceOrderObservation.sourceExternalKey,
+                retailerIntakeExternalKey(binding.retailer, orderId),
+              ),
+              ne(sourceOrderObservation.orderKey, orderKey),
+            ),
+            and(
+              isNotNull(sourceOrderObservation.ledgerPartyId),
+              ne(sourceOrderObservation.ledgerPartyId, binding.ledgerPartyId),
+            ),
+            // A prior observation bound to a Purchase owned by another member
+            // or another Vendor must also conflict even when the Purchase has
+            // no orderId yet.
+            and(
+              isNotNull(purchase.id),
+              or(
+                ne(purchase.vendorId, binding.vendorId),
+                and(
+                  isNotNull(vendorAccount.ledgerPartyId),
+                  ne(vendorAccount.ledgerPartyId, binding.ledgerPartyId),
+                ),
+                and(
+                  isNotNull(purchase.purchaserOverrideId),
+                  ne(purchase.purchaserOverrideId, binding.ledgerPartyId),
+                ),
+              ),
+            ),
           ),
         ),
       )
@@ -510,13 +564,29 @@ export async function orderAccountConflict(
     q
       .select({ id: purchase.id })
       .from(purchase)
+      .leftJoin(
+        vendorAccount,
+        and(
+          eq(vendorAccount.id, purchase.vendorAccountId),
+          isNull(vendorAccount.deletedAt),
+        ),
+      )
       .where(
         and(
           eq(purchase.orderId, orderId),
           isNull(purchase.deletedAt),
           or(
+            // Keep cross-vendor orderId collisions held until cross-vendor
+            // reconciliation can converge them without creating a duplicate.
             ne(purchase.vendorId, binding.vendorId),
-            ne(purchase.vendorAccountId, binding.vendorAccountId),
+            and(
+              isNotNull(vendorAccount.ledgerPartyId),
+              ne(vendorAccount.ledgerPartyId, binding.ledgerPartyId),
+            ),
+            and(
+              isNotNull(purchase.purchaserOverrideId),
+              ne(purchase.purchaserOverrideId, binding.ledgerPartyId),
+            ),
           ),
         ),
       )

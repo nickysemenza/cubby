@@ -181,6 +181,14 @@ const ingestRetailerCaptureItemOut = z.object({
   vendorId: vendorShortcode,
   targetPurchaseId: purchaseShortcode.nullable(),
   status: z.enum(["ingested", "replayed"]),
+  /**
+   * `needs_review`: the observation is stored, but its extraction did not
+   * conserve (for example lines that do not sum to the printed total), so it
+   * waits for review instead of settling.
+   */
+  extractionStatus: z.enum(["ok", "needs_review"]),
+  /** The extraction's review reason, such as `sum_mismatch`; null when ok. */
+  extractionReason: z.string().nullable(),
   recordedDecisionCount: z.number().int().nonnegative(),
   queuedScopeCount: z.number().int().nonnegative(),
 });

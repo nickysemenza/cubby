@@ -58,6 +58,7 @@ import { loadAccountPurchaserProofs } from "~/server/domains/financial-account/r
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import { bookingAction as decideBookingAction } from "~/server/domains/financial-transaction/policy/booking-action";
 import { digestValue } from "~/server/domains/financial-transaction/policy/booking-fingerprint";
+import { isRefundPairedLine } from "~/server/domains/financial-transaction/policy/refund-paired";
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
 import { readSettlementBooking } from "~/server/domains/financial-transaction/repo/financial-transaction-allocations";
 import {
@@ -301,14 +302,48 @@ async function bookingAction(
           sql`a."purchaseId" = ${graph.target.id} AND ${notDeleted("a")} AND ${notDeleted("f")} AND f.status <> ${voidTransaction} AND f."ledgerTransferId" IS NULL AND f.kind <> 'income' AND f.id <> ${row.id} AND SIGN((${minorToDollarsSql(sql`a."amountMinor"`, "numeric")})) = SIGN(${row.amount}::numeric) AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."bookingTransactionCode" = f.shortcode AND ${notDeleted("e")} AND e."economicRole" = ${reimbursementRole})`,
         )
     : [];
+  const refundPairs =
+    graph.target &&
+    graph.lines.some(
+      (line) => line.bookingTransactionCode && (line.cost ?? 0) < 0,
+    )
+      ? await getDb(db)
+          .select({
+            transactionCode: financialTransaction.shortcode,
+            amountMinor: financialTransactionAllocation.amountMinor,
+            live: sql<boolean>`${financialTransaction.status} <> ${voidTransaction}`,
+          })
+          .from(financialTransactionAllocation)
+          .innerJoin(
+            financialTransaction,
+            eq(
+              financialTransaction.id,
+              financialTransactionAllocation.transactionId,
+            ),
+          )
+          .where(
+            and(
+              eq(financialTransactionAllocation.purchaseId, graph.target.id),
+              notDeleted(financialTransactionAllocation),
+              notDeleted(financialTransaction),
+            ),
+          )
+      : [];
   const decision = decideBookingAction({
     economicRole: input.economicRole,
     transactionAmountMinor: moneyToMinor(row.amount),
-    expenses: graph.lines.map((line) => ({
-      ...line,
-      costMinor: line.cost === null ? null : moneyToMinor(line.cost),
-      carriedElsewhere: carriedElsewhere.has(line.id),
-    })),
+    expenses: graph.lines.map((line) => {
+      const costMinor = line.cost === null ? null : moneyToMinor(line.cost);
+      return {
+        ...line,
+        costMinor,
+        carriedElsewhere: carriedElsewhere.has(line.id),
+        refundPaired: isRefundPairedLine(
+          { costMinor, bookingTransactionCode: line.bookingTransactionCode },
+          refundPairs,
+        ),
+      };
+    }),
     previouslySettledMinor: moneyToMinor(previous[0]?.amount ?? 0),
   });
   if (decision.kind === "refused") return constraintViolation(decision.reason);

@@ -280,6 +280,9 @@ export const retailerIntakeSubmission = z.strictObject({
 const retailerIntakeResult = z.object({
   status: z.enum(["ingested", "replayed"]),
   externalKey: z.string(),
+  /** Stored but not conserving (lines vs printed total): it waits for review. */
+  extractionStatus: z.enum(["ok", "needs_review"]),
+  extractionReason: z.string().nullable(),
   /** The existing preview's reading of the order before this capture. */
   match: z.enum([
     "already_captured",

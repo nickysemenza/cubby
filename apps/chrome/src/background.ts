@@ -124,6 +124,8 @@ async function request(
     error?: string;
     message?: string;
     match?: string;
+    extractionStatus?: "ok" | "needs_review";
+    extractionReason?: string | null;
     gaps?: OrderGap[];
     missing?: unknown;
     held?: unknown;
@@ -323,7 +325,9 @@ async function captureTab(
         tabId,
         id,
         body.status,
-        body.match ?? "",
+        body.extractionStatus === "needs_review"
+          ? `Needs review: ${body.extractionReason ?? "totals do not reconcile"}`
+          : (body.match ?? ""),
         fingerprint,
         preview,
       );

@@ -161,15 +161,20 @@ export function extractAmazonOrder(
 
   // Items: the current layout marks each title and price; an item's row is
   // the nearest ancestor holding both. Older layouts use `.yohtmlc-item`.
+  // The climb never reaches an ancestor holding another item's title (such as
+  // the shipment's `purchasedItems` list), which would read that item twice.
   const itemContainer = (title: Element): Element => {
     let node: Element = title;
     for (let depth = 0; depth < 6; depth++) {
+      if (node.querySelector('[data-component="unitPrice"]')) break;
+      const parent = node.parentElement;
       if (
-        node.querySelector('[data-component="unitPrice"]') ||
-        !node.parentElement
+        !parent ||
+        parent.matches('[data-component="purchasedItems"]') ||
+        parent.querySelectorAll('[data-component="itemTitle"]').length > 1
       )
         break;
-      node = node.parentElement;
+      node = parent;
     }
     return node;
   };
@@ -203,8 +208,14 @@ export function extractAmazonOrder(
   };
   const itemQuantity = (item: Element, photo: HTMLImageElement | null) => {
     // A quantity badge can live beside the thumbnail, outside the price row.
-    // Only use a sibling badge for a single title and an exact photo link.
-    const grid = photo?.closest(".a-fixed-left-grid");
+    // Only use a sibling badge from the item's own grid, and only when that
+    // grid holds a single title and a single badge.
+    const gridSelector = ".a-fixed-left-grid";
+    const inner = item.querySelectorAll(gridSelector);
+    const grid =
+      photo?.closest(gridSelector) ??
+      item.closest(gridSelector) ??
+      (inner.length === 1 ? inner[0] : null);
     const badges = [
       ...(grid?.querySelectorAll(
         ".product-image__qty, .item-view-qty, .od-item-view-qty, [data-component='itemQuantity']",
@@ -256,11 +267,22 @@ export function extractAmazonOrder(
     )?.[1];
     const photo = itemPhoto(item, asin);
     const quantity = itemQuantity(item, photo);
-    const priceText = clean(
-      item.querySelector(
-        '[data-component="unitPrice"] .a-offscreen, .a-price .a-offscreen, .a-color-price, [data-component="unitPrice"]',
-      )?.textContent,
-    );
+    // The paid price, never a struck-through list price beside or nested inside it.
+    const struck = '.a-text-price, [data-a-strike="true"], s, del';
+    const textWithoutStruck = (el: Element | null): string => {
+      if (!el) return "";
+      const copy = el.cloneNode(true) as Element;
+      for (const node of copy.querySelectorAll(struck)) node.remove();
+      return clean(copy.textContent);
+    };
+    const priceNode = Array.from(
+      item.querySelectorAll(
+        '[data-component="unitPrice"] .a-offscreen, .a-price .a-offscreen, .a-color-price',
+      ),
+    ).find((node) => !node.closest(struck) && textWithoutStruck(node) !== "");
+    const priceText = priceNode
+      ? textWithoutStruck(priceNode)
+      : textWithoutStruck(item.querySelector('[data-component="unitPrice"]'));
     if (foreign(priceText))
       return { ok: false, reason: "unsupported_currency" };
     const unit = money(priceText);
@@ -350,8 +372,14 @@ export function extractAmazonOrder(
           amounts.length !== 1 ||
           (grandTotal !== null && grandTotal !== amount);
         grandTotal = amount;
-      } else if (/subtotal|before tax/u.test(lower) || amount === 0) continue;
+      } else if (amount === 0) continue;
       else if (amount < 0) charges.push({ kind: "discount", label, amount });
+      else if (
+        /before tax|subtotal|total for this shipment|shipment total/u.test(
+          lower,
+        )
+      )
+        continue;
       else if (/tax/u.test(lower)) charges.push({ kind: "tax", label, amount });
       else if (/shipping|handling|delivery/u.test(lower))
         charges.push({ kind: "shipping", label, amount });

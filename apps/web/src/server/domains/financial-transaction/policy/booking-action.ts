@@ -1,4 +1,8 @@
-/** Live Expense rows after provenance has identified costs carried by another line. */
+/**
+ * Live Expense rows after provenance has identified costs carried by another line. A
+ * refund-paired line (`isRefundPairedLine`) backs a credit, so a charge on
+ * a refunded order still sees the order's full gross as its capacity.
+ */
 export function bookingAction(input: {
   economicRole: string;
   transactionAmountMinor: bigint;
@@ -8,6 +12,8 @@ export function bookingAction(input: {
     economicRole: string;
     lineKind: string;
     carriedElsewhere: boolean;
+    /** `isRefundPairedLine`: returned money, never charge capacity. */
+    refundPaired: boolean;
   }[];
   previouslySettledMinor: bigint;
 }) {
@@ -37,10 +43,12 @@ export function bookingAction(input: {
   const bookedMinor = vendorLines
     .filter((line) =>
       negative
-        ? line.costMinor !== null &&
-          line.costMinor < 0n &&
-          line.lineKind === "principal"
-        : (line.costMinor ?? 0n) >= 0n || line.lineKind !== "principal",
+        ? line.refundPaired ||
+          (line.costMinor !== null &&
+            line.costMinor < 0n &&
+            line.lineKind === "principal")
+        : !line.refundPaired &&
+          ((line.costMinor ?? 0n) >= 0n || line.lineKind !== "principal"),
     )
     .reduce((sum, line) => sum + (line.costMinor ?? 0n), 0n);
   const difference = bookedMinor - input.previouslySettledMinor;

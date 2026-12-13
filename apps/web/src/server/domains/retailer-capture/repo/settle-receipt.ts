@@ -7,8 +7,10 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import { generateShortcode, minorToMoney, moneyToMinor } from "@cubby/shared";
+import * as Sentry from "@sentry/tanstackstart-react";
 import { and, desc, eq, inArray } from "drizzle-orm";
 
+import { scrubbedError } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -24,7 +26,9 @@ import {
   purchase,
   sourceOrderObservation,
   vendor,
+  vendorAccount,
 } from "~/server/db/schema";
+import { isRefundPairedLine } from "~/server/domains/financial-transaction/policy/refund-paired";
 import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
 import { attachResidualOrderPayments } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import {
@@ -101,6 +105,8 @@ export type SettleCapturedReceiptResult = {
   giftCard: ReceiptMovementResult | null;
   refunds: (ReceiptMovementResult & { reference: string })[];
   residualTransactionIds: string[];
+  /** Why the residual card payments could not be linked; the rest still settled. */
+  residualError?: string;
 };
 
 const held = (
@@ -146,9 +152,18 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
       shortcode: purchase.shortcode,
       vendorId: purchase.vendorId,
       vendorAccountId: purchase.vendorAccountId,
+      vendorAccountOwnerId: vendorAccount.ledgerPartyId,
+      purchaserOverrideId: purchase.purchaserOverrideId,
       date: purchase.date,
     })
     .from(purchase)
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
     .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)));
   if (!row) return null;
   const [expenses, allocations] = await Promise.all([
@@ -168,6 +183,7 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
         kind: financialTransaction.kind,
         amountMinor: financialTransactionAllocation.amountMinor,
         accountId: financialTransaction.accountId,
+        status: financialTransaction.status,
       })
       .from(financialTransactionAllocation)
       .innerJoin(
@@ -185,21 +201,20 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
         ),
       ),
   ]);
-  // Compare the original receipt with gross expenses. Exclude only an
-  // exact, allocated refund adjustment. Discounts stay in the gross total.
+  // Compare the original receipt with gross expenses. Exclude only a
+  // refund-paired credit (receipt- or statement-first). Discounts stay in the
+  // gross total.
+  const pairs = allocations.map((a) => ({
+    transactionCode: a.code,
+    amountMinor: a.amountMinor,
+    live: a.status !== "void",
+  }));
   const live = expenses.filter(
     (line) =>
       !line.future &&
-      !(
-        line.lineKind === "other_adjustment" &&
-        line.booking &&
-        allocations.some(
-          (a) =>
-            a.kind === "refund" &&
-            a.code === line.booking &&
-            a.amountMinor < 0n &&
-            a.amountMinor === line.cost,
-        )
+      !isRefundPairedLine(
+        { costMinor: line.cost, bookingTransactionCode: line.booking },
+        pairs,
       ),
   );
   return {
@@ -210,13 +225,18 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
     discountMinor: live
       .filter((line) => line.lineKind === "discount")
       .reduce((sum, line) => sum + (line.cost ?? 0n), 0n),
-    allocations: allocations.map(
-      ({ transactionId, amountMinor, accountId }) => ({
+    expenseBookings: new Set(
+      expenses.flatMap((line) => (line.booking ? [line.booking] : [])),
+    ),
+    // Live (non-void) allocations — including pending/observed — count toward
+    // settled capacity and duplicate prevention.
+    allocations: allocations
+      .filter((a) => a.status !== "void")
+      .map(({ transactionId, amountMinor, accountId }) => ({
         transactionId,
         amountMinor,
         accountId,
-      }),
-    ),
+      })),
   };
 }
 
@@ -303,15 +323,22 @@ export async function settleCapturedReceipt(
     if (!wantsDebit && refundsIn.length === 0) return result;
 
     const books = await readPurchaseBooks(tx, observation.purchaseId);
+    // An unowned Purchase (no account, or an account with no member) is the
+    // member's to settle; only another member's account refuses.
     if (
       !books ||
       books.vendorId !== input.vendorId ||
-      books.vendorAccountId !== input.vendorAccountId
+      (books.purchaserOverrideId !== null &&
+        books.purchaserOverrideId !== input.ledgerPartyId) ||
+      (books.vendorAccountId !== null &&
+        books.vendorAccountId !== input.vendorAccountId &&
+        books.vendorAccountOwnerId !== null &&
+        books.vendorAccountOwnerId !== input.ledgerPartyId)
     ) {
       result.status = "held";
       return holdAll(
         "purchase_missing",
-        "The order needs a live Purchase on the same account.",
+        "The order needs a live Purchase at this Vendor that no other member owns.",
       );
     }
     const account = await soleStoredValueAccount(tx, {
@@ -358,28 +385,39 @@ export async function settleCapturedReceipt(
         orderId: input.orderId,
       });
       const debit = result.giftCard;
+      // Refund credits never stand in for the order's charges: only another
+      // positive charge already settling the order skips the residual attach.
       if (
         debit.status !== "held" &&
-        books.allocations.every(
-          (row) =>
-            row.transactionId === debit.transactionId &&
-            row.amountMinor === giftMinor,
-        )
+        books.allocations
+          .filter((row) => row.amountMinor > 0n)
+          .every(
+            (row) =>
+              row.transactionId === debit.transactionId &&
+              row.amountMinor === giftMinor,
+          )
       ) {
         const residual = candidate.payments.filter(
           (payment) => payment.tender !== "stored_value",
         );
-        const attached = await withTransactionDatabase(tx, (savepoint) =>
-          attachResidualOrderPayments(savepoint, {
-            observation,
-            purchaseId: books.id,
-            purchaseDate: books.date,
-            purchaserId: input.ledgerPartyId,
-            payments: residual,
-            actor,
-          }),
-        ).catch(() => ({ matchedTransactionIds: [] as string[] }));
-        result.residualTransactionIds = attached.matchedTransactionIds;
+        // Its own savepoint: a refused residual link rolls back alone and never
+        // the observation or the gift card debit already written.
+        try {
+          const attached = await withTransactionDatabase(tx, (savepoint) =>
+            attachResidualOrderPayments(savepoint, {
+              observation,
+              purchaseId: books.id,
+              purchaseDate: books.date,
+              purchaserId: input.ledgerPartyId,
+              payments: residual,
+              actor,
+            }),
+          );
+          result.residualTransactionIds = attached.matchedTransactionIds;
+        } catch (error) {
+          result.residualError = errorText(error);
+          Sentry.captureException(scrubbedError(error));
+        }
       }
     }
 
@@ -506,7 +544,9 @@ async function settleGiftCardRefund(
   },
 ): Promise<ReceiptMovementResult> {
   const { refund, books } = input;
-  // A replay can be linked to a Purchase before its expense conflict is resolved.
+  // A replay can be linked to a Purchase before its expense conflict is
+  // resolved. A statement-first refund already booked here is refund-paired,
+  // so it stays out of the gross total and does not block its own adoption.
   if (input.grossMinor === null || books.expenseTotalMinor !== input.grossMinor)
     return held(
       "purchase_total_mismatch",
@@ -535,9 +575,16 @@ async function settleGiftCardRefund(
     date: creditedOn,
     description: `Gift card refund ${refund.reference} for order ${input.orderId}`,
   });
-  // Only a newly issued credit gets a new expense. An adopted statement
-  // row or a replay must never silently repair historical books.
-  if (outcome.status === "created") {
+  // Receipt-first (`created`) and statement-first (`adopted`) converge on the
+  // same books: one refund-paired Expense booked to the credit. An adopted row
+  // that already carries a booked Expense keeps it; a replay
+  // (`already_settled`) never rewrites historical books.
+  if (
+    outcome.status === "created" ||
+    (outcome.status === "adopted" &&
+      !books.expenseBookings.has(outcome.transactionShortcode))
+  ) {
+    books.expenseBookings.add(outcome.transactionShortcode);
     const adjustment = await repositoryTransaction(db, (tx) =>
       insertPayloadWithIdentity(tx, expense, "expense", {
         shortcode: generateShortcode("expense"),
