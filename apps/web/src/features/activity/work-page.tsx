@@ -32,6 +32,7 @@ import {
   useNeedsYouDecision,
 } from "~/entity/machinery/needs-you-triage";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { BrowserCompanionStatus } from "~/features/browser-companion/browser-companion-status";
 import { StuckWork } from "~/features/system/stuck-work";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
@@ -50,7 +51,6 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
-import { CaptureSettings } from "./capture-settings";
 import { MemberPi } from "./member-pi";
 import { OrderExportImport } from "./order-export-import";
 import { RetailerSessions } from "./retailer-sessions";
@@ -686,8 +686,10 @@ export function WorkPage({
         ))}
       {tab === "laptop" && (
         <>
+          <BrowserCompanionStatus
+            onReviewExtractions={() => setTab("engineering")}
+          />
           <RetailerSessions lane="laptop" />
-          <CaptureSettings />
           <OrderExportImport />
           <Disclosure summary="Purchases without a verified account">
             <RetailerSessions lane="unassigned" />

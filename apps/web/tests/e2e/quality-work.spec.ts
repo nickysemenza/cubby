@@ -13,7 +13,7 @@ test("Work opens on decisions and preserves the active queue across reloads", as
     page.getByRole("heading", { name: /Retailer visits/ }),
   ).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: /Desktop order capture/ }),
+    page.getByRole("heading", { name: /Browser Companion/ }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Import retailer files" }),

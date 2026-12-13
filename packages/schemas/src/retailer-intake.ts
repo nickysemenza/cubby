@@ -9,7 +9,8 @@ import {
 } from "./retailer-registry";
 import { plainDate } from "./base-entity";
 import { extractedStoredValueRefund } from "./purchase-import";
-import { vendorAccountShortcode } from "./identifier-fields";
+import { purchaseShortcode } from "./identifier-fields";
+import { browserOrderStage } from "./browser-companion";
 
 /**
  * The private Chrome extension sends only allowlisted order
@@ -195,7 +196,8 @@ const retailerIntakeOrder = z
 export type RetailerIntakeOrder = z.infer<typeof retailerIntakeOrder>;
 
 /**
- * The required Chrome capture grant identifies both member and account.
+ * The member's Browser Companion grant identifies the member; the server
+ * resolves the VendorAccount from the retailer and page.
  */
 export const retailerIntakeSubmission = z.strictObject({
   version: z.literal(RETAILER_INTAKE_VERSION),
@@ -218,74 +220,16 @@ const retailerIntakeResult = z.object({
     "ambiguous",
     "unknown",
   ]),
+  /** How far the order has converged in Cubby after this capture. */
+  stage: browserOrderStage,
+  /** The Purchase the order converged on, once materialized. */
+  purchaseShortcode: purchaseShortcode.nullable(),
+  /** Share of the Purchase's quality checks that pass (0..1), once assessed. */
+  completenessScore: z.number().min(0).max(1).nullable(),
+  openGapCount: z.int().nonnegative().nullable(),
 });
 export type RetailerIntakeResult = z.infer<typeof retailerIntakeResult>;
-
-/** Machine-readable refusals a client turns into its own status. */
-const retailerIntakeErrorCode = z.enum([
-  "unauthorized",
-  "grant_revoked",
-  "binding_invalid",
-  "retailer_mismatch",
-  "account_conflict",
-  "invalid_payload",
-  "payload_too_large",
-  "origin_forbidden",
-]);
-export type RetailerIntakeErrorCode = z.infer<typeof retailerIntakeErrorCode>;
-
-/** What the extension may learn about its own grant. */
-const retailerCaptureGrantStatus = z.object({
-  status: z.enum(["active", "revoked"]),
-  retailer: retailerIntakeKey,
-  accountLabel: z.string(),
-  lastCaptureAt: z.iso.datetime().nullable(),
-  captureCount: z.number().int().nonnegative(),
-});
-export type RetailerCaptureGrantStatus = z.infer<
-  typeof retailerCaptureGrantStatus
->;
-
-/** Member-facing grant management, read from Cubby web settings. */
-const retailerCaptureGrantSummary = z.object({
-  id: z.uuid(),
-  retailer: retailerIntakeKey,
-  vendorAccountId: vendorAccountShortcode,
-  accountLabel: z.string(),
-  createdAt: z.iso.datetime(),
-  revokedAt: z.iso.datetime().nullable(),
-  lastCaptureAt: z.iso.datetime().nullable(),
-  captureCount: z.number().int().nonnegative(),
-});
-export type RetailerCaptureGrantSummary = z.infer<
-  typeof retailerCaptureGrantSummary
->;
-
-export const retailerCaptureSettings = z.object({
-  grants: z.array(retailerCaptureGrantSummary),
-  eligibleAccounts: z.array(
-    z.object({
-      retailer: retailerIntakeKey,
-      vendorAccountId: vendorAccountShortcode,
-      accountLabel: z.string(),
-    }),
-  ),
-});
-export type RetailerCaptureSettings = z.infer<typeof retailerCaptureSettings>;
-
-export const createRetailerCaptureGrantInput = z.strictObject({
-  retailer: retailerIntakeKey,
-  vendorAccountId: vendorAccountShortcode,
-});
-
-export const createRetailerCaptureGrantOut = z.object({
-  grant: retailerCaptureGrantSummary,
-  /** Shown once; the server keeps only its hash. */
-  connectionCode: z.string(),
-});
-export type CreateRetailerCaptureGrantOut = z.infer<
-  typeof createRetailerCaptureGrantOut
->;
+export { retailerIntakeResult };
 
 /**
  * `cubbycap1.<base64url origin>.<token>`: everything the extension needs to

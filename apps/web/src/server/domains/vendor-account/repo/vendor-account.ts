@@ -131,7 +131,30 @@ export async function foldVendorAccountsInto(
       account.inventoryOwnerDefaultEnabled;
     const standingMailPurchaser =
       survivor.standingMailPurchaser || account.standingMailPurchaser;
+    // The survivor's own browser decisions win; it adopts the merged
+    // account's only where it inherited.
+    const browserOverrides = {
+      browserPassiveCaptureOverride:
+        survivor.browserPassiveCaptureOverride ??
+        account.browserPassiveCaptureOverride,
+      browserQuietBackfillOverride:
+        survivor.browserQuietBackfillOverride ??
+        account.browserQuietBackfillOverride,
+      browserBackgroundFetchOverride:
+        survivor.browserBackgroundFetchOverride ??
+        account.browserBackgroundFetchOverride,
+    };
+    const browserChanges = Object.fromEntries(
+      (
+        Object.keys(browserOverrides) as (keyof typeof browserOverrides)[]
+      ).flatMap((key) =>
+        browserOverrides[key] === survivor[key]
+          ? []
+          : [[key, { from: survivor[key], to: browserOverrides[key] }]],
+      ),
+    );
     const survivorChanges = {
+      ...browserChanges,
       ...(standingMailPurchaser !== survivor.standingMailPurchaser
         ? {
             standingMailPurchaser: {
@@ -152,12 +175,17 @@ export async function foldVendorAccountsInto(
     };
     await tx
       .update(vendorAccount)
-      .set({ inventoryOwnerDefaultEnabled, standingMailPurchaser })
+      .set({
+        inventoryOwnerDefaultEnabled,
+        standingMailPurchaser,
+        ...browserOverrides,
+      })
       .where(eq(vendorAccount.id, survivor.id));
     survivors.set(account.ledgerPartyId, {
       ...survivor,
       inventoryOwnerDefaultEnabled,
       standingMailPurchaser,
+      ...browserOverrides,
     });
     await finalizeMerge(tx, {
       entity: "vendorAccount",
@@ -335,6 +363,11 @@ export const createVendorAccount = defineMutationWriter({
         ...refs,
         inventoryOwnerDefaultEnabled: data.inventoryOwnerDefaultEnabled,
         standingMailPurchaser: data.standingMailPurchaser,
+        browserPassiveCaptureOverride:
+          data.browserPassiveCaptureOverride ?? null,
+        browserQuietBackfillOverride: data.browserQuietBackfillOverride ?? null,
+        browserBackgroundFetchOverride:
+          data.browserBackgroundFetchOverride ?? null,
       });
       await logAuditEntry(tx, actor, {
         entityKind: "vendorAccount",
@@ -377,6 +410,10 @@ export const updateVendorAccount = defineMutationWriter({
     const patch = {
       inventoryOwnerDefaultEnabled: data.inventoryOwnerDefaultEnabled,
       standingMailPurchaser: data.standingMailPurchaser,
+      // Null resets an override to the member's Browser Companion default.
+      browserPassiveCaptureOverride: data.browserPassiveCaptureOverride,
+      browserQuietBackfillOverride: data.browserQuietBackfillOverride,
+      browserBackgroundFetchOverride: data.browserBackgroundFetchOverride,
       ...refs,
     };
     await withTransaction(db, async (tx) => {

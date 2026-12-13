@@ -1,17 +1,30 @@
 {
   "manifest_version": 3,
   "name": "Cubby Capture",
-  "version": "0.7.0",
-  "description": "Sends the approved order pages you visit to Cubby.",
+  "version": "0.8.0",
+  "description": "Saves orders, products, recipes and PDFs you choose to Cubby, and keeps approved retailer receipts in sync.",
   "minimum_chrome_version": "120",
-  "permissions": ["storage", "scripting"],
-  "optional_host_permissions": ["https://www.amazon.com/*"],
-  "background": { "service_worker": "background.js", "type": "module" },
+  "permissions": [
+    "storage",
+    "scripting",
+    "activeTab",
+    "contextMenus",
+    "alarms",
+    "downloads"
+  ],
+  "optional_host_permissions": ["https://www.amazon.com/*", "https://*/*"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
   "action": {
     "default_title": "Cubby Capture",
     "default_popup": "options.html"
   },
-  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
   }

@@ -32,6 +32,7 @@
     "./retailer-registry": "./src/retailer-registry.ts",
     "./receipt-validator": "./src/receipt-validator.ts",
     "./retailer-intake": "./src/retailer-intake.ts",
+    "./browser-companion": "./src/browser-companion.ts",
     "./retailer-capture": "./src/retailer-capture.ts",
     "./message-intake": "./src/message-intake.ts",
     "./purchase-import-debug": "./src/purchase-import-debug.ts",

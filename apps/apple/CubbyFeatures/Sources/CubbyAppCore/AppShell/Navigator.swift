@@ -193,6 +193,9 @@ package final class Navigator {
     package var focusSearchRequest = 0
     /// Set by a `cli-auth` link; the confirmation dialog takes it once the user answers.
     package var pendingCliAuth: CliAuthRequest?
+    /// Set by a Browser Companion link or notification. The Mac shell opens its Settings window on
+    /// the Browser pane and iOS presents the pane as a sheet; the pane takes the request once.
+    package var pendingBrowserCompanion: BrowserCompanionRequest?
     /// Set the first time a deep link, Spotlight continuation, or Handoff activity opens a
     /// destination this launch. `RootSplitView`'s persisted-section restore checks this so a link
     /// that arrives either before or after the restore still wins — see that view's doc comment.
@@ -286,6 +289,10 @@ package final class Navigator {
         case .cliAuth(let port, let nonce):
             // Not navigation: the confirmation dialog in `RootView` takes this once answered.
             pendingCliAuth = CliAuthRequest(port: port, nonce: nonce)
+        case .browserSettings:
+            pendingBrowserCompanion = BrowserCompanionRequest(handoffID: nil)
+        case .browserHandoff(let id):
+            pendingBrowserCompanion = BrowserCompanionRequest(handoffID: id)
         }
     }
 
@@ -382,6 +389,16 @@ package final class Navigator {
         defer { pendingSearchQuery = nil }
         return pendingSearchQuery
     }
+}
+
+/// One request to show Browser Companion settings, optionally focused on a paused sign-in
+/// handoff. A fresh `token` makes a repeated link to the same handoff a new request.
+package struct BrowserCompanionRequest: Hashable, Identifiable {
+    package let handoffID: String?
+    package let token = UUID()
+    package var id: UUID { token }
+
+    package init(handoffID: String?) { self.handoffID = handoffID }
 }
 
 /// One request to show Camera: the mode (nil keeps the current one), Count's write mode, and

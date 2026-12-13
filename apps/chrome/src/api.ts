@@ -1,0 +1,227 @@
+/**
+ * Cubby's browser-companion wire contract, and the one function that calls it.
+ *
+ * Every request carries `Authorization: CubbyCapture <token>`, omits
+ * credentials (no Cubby cookies), refuses redirects and times out. A refusal
+ * that means the key is gone (`unauthorized`, `grant_revoked`,
+ * `binding_invalid`) stops the connection until the member pastes a new code.
+ *
+ * Every request and response type is the server's own schema from
+ * `@cubby/schemas/browser-companion` (type-only, so the build strips it), so a
+ * contract change fails `typecheck` here before it ships.
+ */
+import type {
+  BrowserClipDestination,
+  BrowserClipOut,
+  BrowserCompanionConfig,
+  BrowserContextOut,
+  BrowserHandoff,
+  BrowserMediaUploadOut,
+  BrowserMissingOrdersOut,
+  BrowserOrderStage,
+  BrowserTaskClaimOut,
+  BrowserTaskFailureReason,
+  BrowserTaskReportOut,
+  VendorAccountBrowserPolicy,
+  browserClipInput,
+  browserCompanionHeartbeatInput,
+  browserContextInput,
+  browserMediaUploadInput,
+  browserMissingOrdersInput,
+  browserTaskClaimInput,
+  browserTaskReportInput,
+} from "@cubby/schemas/browser-companion";
+import type { RetailerIntakeResult } from "@cubby/schemas/retailer-intake";
+
+import {
+  isAllowedCaptureOrigin,
+  readState,
+  writeConnection,
+  type Connection,
+} from "./state.ts";
+
+/** A request body as the server's schema accepts it (before transforms). */
+type WireInput<Schema extends { _zod: { input: unknown } }> =
+  Schema["_zod"]["input"];
+
+export type Stage = BrowserOrderStage;
+export type CaptureConfig = BrowserCompanionConfig;
+export type VendorAccountPolicy = VendorAccountBrowserPolicy;
+export type Handoff = BrowserHandoff;
+export type RetailerCaptureResponse = RetailerIntakeResult;
+export type ClipDestination = BrowserClipDestination;
+export type ClipPayload = WireInput<typeof browserClipInput>;
+export type ClipResponse = BrowserClipOut;
+export type ContextRequest = WireInput<typeof browserContextInput>;
+export type PageContext = BrowserContextOut;
+export type ProductIdentifier = NonNullable<
+  ContextRequest["identifiers"]
+>[number];
+export type HeartbeatRequest = WireInput<typeof browserCompanionHeartbeatInput>;
+export type MediaUploadRequest = WireInput<typeof browserMediaUploadInput>;
+export type MediaUploadResponse = BrowserMediaUploadOut;
+export type MediaContentType =
+  MediaUploadRequest["files"][number]["contentType"];
+export type MissingOrdersRequest = WireInput<typeof browserMissingOrdersInput>;
+export type MissingOrdersResponse = BrowserMissingOrdersOut;
+export type MissingOrder = MissingOrdersResponse["missingOrders"][number];
+export type TaskClaimRequest = WireInput<typeof browserTaskClaimInput>;
+export type TaskClaimResponse = BrowserTaskClaimOut;
+export type CaptureTask = NonNullable<TaskClaimResponse["task"]>;
+export type TaskReportRequest = WireInput<typeof browserTaskReportInput>;
+export type TaskReportResponse = BrowserTaskReportOut;
+export type TaskOutcome = TaskReportRequest["outcome"];
+export type TaskFailureReason = BrowserTaskFailureReason;
+export type ResumeHandoffResponse = { resumed: boolean };
+
+/** Content types `POST /api/capture/media-upload` accepts. */
+export const MEDIA_CONTENT_TYPES: readonly MediaContentType[] = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/pdf",
+];
+
+/** The line the popup and activity list show for a saved clip. */
+export function clipSummary(response: ClipResponse) {
+  return response.preview.summary || "Saved to Cubby.";
+}
+
+/** Whether `value` is an absolute `https:` URL the clip contract accepts. */
+export function isHttpsUrl(value: string | null | undefined): value is string {
+  if (!value || value.length > 2_000 || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.protocol === "https:" && !url.username && !url.password;
+}
+
+/**
+ * `value` as origin and path only: no query string or fragment, so a signed
+ * link's token never leaves the browser. Null for anything not https.
+ */
+export function bareUrl(value: string | null | undefined): string | null {
+  if (!isHttpsUrl(value)) return null;
+  const url = new URL(value);
+  return url.origin + url.pathname;
+}
+
+/**
+ * A PDF's title for Cubby. Chrome titles a PDF without its own title by its
+ * URL, signed query and all, so a title naming the PDF's host gives way to
+ * the file name its path ends with.
+ */
+export function pdfTitle(title: string | null | undefined, rawUrl: string) {
+  const url = URL.canParse(rawUrl) ? new URL(rawUrl) : null;
+  const name = url?.pathname.split("/").pop() ?? "";
+  let file = "document.pdf";
+  try {
+    file = decodeURIComponent(name) || file;
+  } catch {
+    file = name || file;
+  }
+  const trimmed = (title ?? "").trim();
+  return !trimmed ||
+    (url && (trimmed.includes(url.host) || /[?#]/u.test(trimmed)))
+    ? file
+    : trimmed;
+}
+
+const REQUEST_TIMEOUT = 25_000;
+const TERMINAL_REFUSALS = new Set([
+  "unauthorized",
+  "grant_revoked",
+  "binding_invalid",
+]);
+
+export type ApiResult<T> = {
+  ok: boolean;
+  status: number;
+  body: T & { error?: string; message?: string };
+  etag: string | null;
+  /** True when this answer revoked the connection. */
+  revoked: boolean;
+};
+
+export class CubbyUnavailable extends Error {}
+
+async function connected(connection: Connection) {
+  const { connection: latest } = await readState();
+  return (
+    latest?.token === connection.token &&
+    latest.origin === connection.origin &&
+    !latest.refusedAt
+  );
+}
+
+async function stopRevoked(connection: Connection, message: string) {
+  if (await connected(connection))
+    await writeConnection({
+      ...connection,
+      refusedAt: new Date().toISOString(),
+      refusal: message,
+    });
+}
+
+/** Calls `<origin>/api/capture/<path>` with the capture key. */
+export async function cubby<T>(
+  connection: Connection,
+  path: string,
+  init: {
+    method?: "GET" | "POST" | "DELETE";
+    body?: unknown;
+    ifNoneMatch?: string | null;
+    timeout?: number;
+  } = {},
+): Promise<ApiResult<T>> {
+  if (!isAllowedCaptureOrigin(connection.origin))
+    throw new CubbyUnavailable("Cubby origin is not allowed by this build.");
+  const method = init.method ?? (init.body === undefined ? "GET" : "POST");
+  let response: Response;
+  try {
+    response = await fetch(connection.origin + "/api/capture/" + path, {
+      method,
+      headers: {
+        authorization: "CubbyCapture " + connection.token,
+        ...(init.body === undefined
+          ? {}
+          : { "content-type": "application/json" }),
+        ...(init.ifNoneMatch ? { "if-none-match": init.ifNoneMatch } : {}),
+      },
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(init.timeout ?? REQUEST_TIMEOUT),
+    });
+  } catch (error) {
+    throw new CubbyUnavailable(
+      error instanceof Error ? error.message : "Cubby unreachable",
+    );
+  }
+  const text =
+    response.status === 204 || response.status === 304
+      ? ""
+      : await response.text().catch(() => "");
+  let body = {} as ApiResult<T>["body"];
+  if (text)
+    try {
+      body = JSON.parse(text) as ApiResult<T>["body"];
+    } catch {
+      body = {} as ApiResult<T>["body"];
+    }
+  const revoked =
+    response.status === 401 ||
+    TERMINAL_REFUSALS.has(body.error ?? "") ||
+    (body as { status?: string }).status === "revoked";
+  if (revoked)
+    await stopRevoked(
+      connection,
+      body.message ?? "This capture key was revoked.",
+    );
+  return {
+    ok: response.ok,
+    status: response.status,
+    body,
+    etag: response.headers.get("etag"),
+    revoked,
+  };
+}

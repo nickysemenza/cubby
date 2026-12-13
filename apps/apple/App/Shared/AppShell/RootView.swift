@@ -8,6 +8,9 @@ struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var appliedStashedLaunchLink = false
     @AppStorage("developerOverlays") private var developerOverlays = false
+    #if os(macOS)
+        @Environment(\.openSettings) private var openSettings
+    #endif
 
     var body: some View {
         content
@@ -82,6 +85,17 @@ struct RootView: View {
                 )
                 .nativeSheet(.errorReport)
             }
+            #if os(macOS)
+                // Browser Companion lives in the Settings window, which takes the request itself.
+                .onChange(of: model.navigator.pendingBrowserCompanion?.id, initial: true) { _, id in
+                    if id != nil { openSettings() }
+                }
+            #else
+                .sheet(item: browserCompanionRequest) { request in
+                    BrowserCompanionSettingsSheet(request: request)
+                    .nativeSheet(.editor)
+                }
+            #endif
             .id(ObjectIdentifier(model.client))
             .task(id: model.host) {
                 await model.spotlight.refreshIfNeeded(client: model.client, host: model.host)
@@ -99,6 +113,12 @@ struct RootView: View {
                 }
             #endif
         }
+    }
+
+    private var browserCompanionRequest: Binding<BrowserCompanionRequest?> {
+        Binding(
+            get: { model.navigator.pendingBrowserCompanion },
+            set: { model.navigator.pendingBrowserCompanion = $0 })
     }
 
     private var signedInFailure: Binding<PresentedError?> {
