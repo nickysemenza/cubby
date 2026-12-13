@@ -516,13 +516,13 @@ struct NativeHTTPTransportTests {
                         as? [String: Any])
                 #expect(body["operation"] == nil)
                 #expect(body["macSignInNotifications"] as? Bool == true)
-                return (200, Data(#"{"ok":true}"#.utf8), [:])
+                return (200, Data(#"{"macSignInNotifications":true}"#.utf8), [:])
             }
         }
         let data = try await transport(credentials).sendREST(
             method: "PUT", path: "api/capture/settings", body: Data(#"{"macSignInNotifications":true}"#.utf8),
             operationName: "capture.settings.update")
-        #expect(String(decoding: data, as: UTF8.self) == #"{"ok":true}"#)
+        #expect(String(decoding: data, as: UTF8.self) == #"{"macSignInNotifications":true}"#)
     }
 
     @Test func restRefusalsDecodeAsAPIErrorsAndOperationPathsAreRefused() async throws {
@@ -531,7 +531,7 @@ struct NativeHTTPTransportTests {
             $0 = { request in
                 #expect(request.httpMethod == "DELETE")
                 #expect(request.httpBody == nil)
-                return (404, Data(#"{"code":"NOT_FOUND","message":"synthetic"}"#.utf8), [:])
+                return (404, Data(#"{"error":"not_found","message":"synthetic"}"#.utf8), [:])
             }
         }
         do {
@@ -542,6 +542,7 @@ struct NativeHTTPTransportTests {
         } catch let error as CubbyAPIError {
             #expect(error.status == 404)
             #expect(error.operationID == "capture.grants.revoke")
+            #expect(error.detail?.code == "not_found")
         }
         await #expect(throws: URLError.self) {
             _ = try await transport(credentials).sendREST(

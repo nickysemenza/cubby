@@ -171,14 +171,18 @@ package final class BrowserCompanionNotificationCoordinator {
         guard status == .authorized || status == .provisional else { return }
         for handoff in plan.deliver {
             let content = UNMutableNotificationContent()
-            content.title = "Sign in to \(handoff.vendorName)"
+            let name = handoff.displayName
+            content.title = "Sign in to \(name)"
             content.body =
-                handoff.reason.isEmpty
-                ? "Cubby paused a \(handoff.targetKind.noun) capture until you sign in to \(handoff.vendorName) in Chrome."
-                : "\(handoff.reason) Sign in to \(handoff.vendorName) in Chrome so Cubby can finish this \(handoff.targetKind.noun)."
+                handoff.reasonDescription.map {
+                    "\($0) Sign in to \(name) in Chrome so Cubby can finish this \(handoff.targetKind.noun)."
+                }
+                ?? "Cubby paused a \(handoff.targetKind.noun) capture until you sign in to \(name) in Chrome."
             content.categoryIdentifier = Self.categoryIdentifier
             content.threadIdentifier = "browser-companion"
-            content.userInfo = ["handoffId": handoff.id, "targetUrl": handoff.targetUrl]
+            var userInfo: [String: String] = ["handoffId": handoff.id]
+            if let resumeUrl = handoff.resumeUrl { userInfo["resumeUrl"] = resumeUrl }
+            content.userInfo = userInfo
             let request = UNNotificationRequest(
                 identifier: BrowserHandoffNotificationLedger.notificationIdentifier(
                     account: handoff.accountKey),
@@ -212,24 +216,17 @@ package final class BrowserCompanionNotificationCoordinator {
     }
 
     /// A tap on the notification or its "Open to sign in" action opens the retailer page in
-    /// Chrome. A target that is not a plain `https` URL is never opened; Cubby shows the
-    /// handoff in Settings instead.
-    package func handle(actionIdentifier: String, handoffID: String?, targetURL: String?) {
+    /// Chrome. A missing resume URL, or one that is not a plain `https` URL, is never opened;
+    /// Cubby shows the handoff in Settings instead.
+    package func handle(actionIdentifier: String, handoffID: String?, resumeURL: String?) {
         guard actionIdentifier != UNNotificationDismissActionIdentifier else { return }
-        if let url = targetURL.flatMap(Self.safeURL) {
+        if let url = resumeURL.flatMap(BrowserCaptureHandoff.safeURL) {
             Self.openInBrowser(url)
         } else if let handoffID {
             model?.navigator.open(.browserHandoff(coordinationId: handoffID))
         } else {
             model?.navigator.open(.browserSettings)
         }
-    }
-
-    private static func safeURL(_ raw: String) -> URL? {
-        BrowserCaptureHandoff(
-            id: "", vendorName: "", vendorAccountId: nil, targetKind: .other(""), targetUrl: raw, reason: "",
-            createdAt: .distantPast, notifiedAt: nil
-        ).safeTargetURL
     }
 
     /// Opens a retailer page in Chrome when it is installed, else the default browser.

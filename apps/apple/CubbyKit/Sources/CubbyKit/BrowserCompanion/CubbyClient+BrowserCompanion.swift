@@ -25,13 +25,11 @@ extension CubbyClient {
             method: "DELETE", path: path, body: nil, operationName: "capture.grants.revoke")
     }
 
+    /// Writes the set fields; the server answers with every default as it now stands.
     public func updateBrowserCompanionSettings(_ patch: BrowserCompanionSettingsPatch) async throws
         -> BrowserCompanionSettingsState
     {
-        struct Response: Decodable, Sendable { let settings: BrowserCompanionSettingsState }
-        let response: Response = try await captureREST(
-            "PUT", "api/capture/settings", name: "capture.settings.update", body: patch)
-        return response.settings
+        try await captureREST("PUT", "api/capture/settings", name: "capture.settings.update", body: patch)
     }
 
     /// The member's paused `needs_human` captures, oldest first as the server orders them.
@@ -41,13 +39,15 @@ extension CubbyClient {
         return list.handoffs
     }
 
-    /// Clears the pause so the extension retries the target on its next pass.
-    public func resumeBrowserCaptureHandoff(id: String) async throws {
+    /// Clears the pause so the extension retries the target on its next pass. A handoff that is
+    /// no longer open is refused with 404.
+    @discardableResult
+    public func resumeBrowserCaptureHandoff(id: String) async throws -> Bool {
         struct Empty: Encodable, Sendable {}
         let path = try "api/capture/handoffs/\(Self.capturePathID(id))/resume"
-        _ = try await nativeTransport.sendREST(
-            method: "POST", path: path, body: JSONEncoder.cubby().encode(Empty()),
-            operationName: "capture.handoffs.resume")
+        let result: BrowserCaptureHandoffResumeResult = try await captureREST(
+            "POST", path, name: "capture.handoffs.resume", body: Empty())
+        return result.resumed
     }
 
     /// A server id interpolated into a path: a bounded ASCII token, so it can never add a

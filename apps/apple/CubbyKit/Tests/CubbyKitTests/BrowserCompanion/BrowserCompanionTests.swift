@@ -7,15 +7,32 @@ import Testing
 @Suite("Browser Companion")
 struct BrowserCompanionTests {
     private static func handoff(
-        _ id: String, vendor: String = "Example Shop", account: String? = "VACCT-EXAMPLE1",
-        url: String = "https://shop.example/orders/1", minute: Int = 0
+        _ id: String, vendor: String? = "Example Shop", account: String? = "VACCT-EXAMPLE1",
+        url: String? = "https://shop.example/", minute: Int = 0
     ) -> BrowserCaptureHandoff {
         BrowserCaptureHandoff(
-            id: id, vendorName: vendor, vendorAccountId: account, targetKind: .orderDetail, targetUrl: url,
-            reason: "Sign-in required.",
+            id: id, vendorAccountId: account, vendorName: vendor, accountLabel: vendor,
+            targetKind: .orderDetail, reason: "login_required", resumeUrl: url,
             createdAt: Date(timeIntervalSince1970: 1_800_000_000 + Double(minute * 60)),
             notifiedAt: nil)
     }
+
+    private static let settingsJSON = """
+        {
+          "passiveOrderCapture": true,
+          "quietOrderListBackfill": false,
+          "checkoutBadgeDetection": true,
+          "livePopupMemory": true,
+          "downloadPdfPrompt": true,
+          "aiReceiptAutoSettle": true,
+          "backgroundProductEnrichment": true,
+          "backgroundOrderFetch": true,
+          "backgroundDailyCap": 15,
+          "macSignInNotifications": true,
+          "approvedDomains": ["shop.example"],
+          "deniedDomains": []
+        }
+        """
 
     @Test func overviewDecodesTheWireContract() throws {
         let json = """
@@ -44,24 +61,57 @@ struct BrowserCompanionTests {
                   "captureCount": 0
                 }
               ],
-              "settings": {
-                "passiveOrderCapture": true,
-                "quietOrderListBackfill": false,
-                "checkoutBadgeDetection": true,
-                "livePopupMemory": true,
-                "downloadPdfPrompt": true,
-                "aiReceiptAutoSettle": true,
-                "backgroundProductEnrichment": true,
-                "backgroundOrderFetch": true,
-                "backgroundDailyCap": 15,
-                "macSignInNotifications": true,
-                "approvedDomains": ["shop.example"],
-                "deniedDomains": []
-              }
+              "settings": \(Self.settingsJSON),
+              "builtInDeniedDomains": ["bank.example", "mail.example"],
+              "vendorAccounts": [
+                {
+                  "vendorAccountId": "VACCT-EXAMPLE1",
+                  "vendorId": "VEN-EXAMPLE1",
+                  "vendorName": "Example Shop",
+                  "accountLabel": "Example Shop",
+                  "vendorDomains": ["shop.example"],
+                  "siblingDomains": [],
+                  "passiveCapture": {
+                    "mode": "inherit", "storedValue": null, "value": true, "fallbackValue": true,
+                    "source": "member_default", "matchesFallback": true, "canReset": false
+                  },
+                  "quietBackfill": {
+                    "mode": "explicit", "storedValue": true, "value": true, "fallbackValue": false,
+                    "source": "vendor_account", "matchesFallback": false, "canReset": true
+                  },
+                  "backgroundFetch": {
+                    "mode": "inherit", "storedValue": null, "value": true, "fallbackValue": true,
+                    "source": "member_default", "matchesFallback": true, "canReset": false
+                  },
+                  "health": {
+                    "lastCaptureAt": "2026-12-10T10:00:00.000Z",
+                    "needsHumanCount": 1,
+                    "chromePermissionHealthy": true
+                  }
+                }
+              ],
+              "handoffs": [
+                {
+                  "id": "00000000-0000-4000-8000-0000000000a1",
+                  "vendorAccountId": "VACCT-EXAMPLE1",
+                  "vendorName": "Example Shop",
+                  "accountLabel": "Example Shop",
+                  "targetKind": "order_detail",
+                  "reason": "login_required",
+                  "resumeUrl": "https://shop.example/",
+                  "createdAt": "2026-12-12T09:00:00.000Z",
+                  "notifiedAt": null
+                }
+              ]
             }
             """
         let overview = try JSONDecoder.cubby().decode(BrowserCompanionOverview.self, from: Data(json.utf8))
         #expect(overview.grants.count == 2)
+        #expect(overview.builtInDeniedDomains == ["bank.example", "mail.example"])
+        #expect(overview.vendorAccounts.first?.quietBackfill.storedValue == true)
+        #expect(overview.vendorAccounts.first?.passiveCapture.storedValue == nil)
+        #expect(overview.vendorAccounts.first?.health.needsHumanCount == 1)
+        #expect(overview.handoffs.map(\.displayName) == ["Example Shop"])
         #expect(overview.activeGrants.map(\.deviceLabel) == ["Example Mac Chrome"])
         #expect(overview.grants[0].extensionVersion == "0.8.0")
         #expect(overview.grants[1].revokedAt != nil)
@@ -81,21 +131,44 @@ struct BrowserCompanionTests {
 
         let list = """
             {"handoffs":[
-              {"id":"h1","vendorName":"Example Shop","vendorAccountId":"VACCT-EXAMPLE1","targetKind":"order_detail",
-               "targetUrl":"https://shop.example/orders/1","reason":"Sign-in required.",
+              {"id":"h1","vendorAccountId":"VACCT-EXAMPLE1","vendorName":"Example Shop","accountLabel":"Example Shop",
+               "targetKind":"order_detail","reason":"login_required","resumeUrl":"https://shop.example/",
                "createdAt":"2026-12-01T10:00:00.000Z","notifiedAt":null},
-              {"id":"h2","vendorName":"Other Shop","vendorAccountId":null,"targetKind":"product_enrichment",
-               "targetUrl":"https://other.example/p/2","reason":"","createdAt":"2026-12-01T10:00:00Z",
-               "notifiedAt":"2026-12-01T11:00:00Z"},
-              {"id":"h3","vendorName":"Third","vendorAccountId":null,"targetKind":"something_new",
-               "targetUrl":"https://third.example","reason":"","createdAt":"2026-12-01T10:00:00Z","notifiedAt":null}
+              {"id":"h2","vendorAccountId":null,"vendorName":"Other Shop","accountLabel":null,
+               "targetKind":"product_enrichment","reason":"captcha","resumeUrl":null,
+               "createdAt":"2026-12-01T10:00:00Z","notifiedAt":"2026-12-01T11:00:00Z"},
+              {"id":"h3","vendorAccountId":null,"vendorName":null,"accountLabel":null,"targetKind":"something_new",
+               "reason":null,"resumeUrl":null,"createdAt":"2026-12-01T10:00:00Z","notifiedAt":null}
             ]}
             """
         let handoffs = try JSONDecoder.cubby().decode(BrowserCaptureHandoffList.self, from: Data(list.utf8))
             .handoffs
         #expect(handoffs.map(\.targetKind) == [.orderDetail, .productEnrichment, .other("something_new")])
-        #expect(handoffs[0].accountKey == "VACCT-EXAMPLE1")
-        #expect(handoffs[1].accountKey == "vendor:other shop")
+        #expect(handoffs.map(\.accountKey) == ["VACCT-EXAMPLE1", "handoff:h2", "handoff:h3"])
+        #expect(handoffs.map(\.displayName) == ["Example Shop", "Other Shop", "Retailer"])
+        #expect(handoffs.map(\.safeResumeURL?.absoluteString) == ["https://shop.example/", nil, nil])
+        #expect(handoffs[0].reasonDescription == "The retailer asked you to sign in.")
+        #expect(handoffs[2].reasonDescription == nil)
+        #expect(handoffs[1].notifiedAt != nil)
+    }
+
+    @Test func settingsUpdateAndResumeDecodeTheirTopLevelBodies() throws {
+        // `PUT /api/capture/settings` answers with the settings themselves, not a wrapper.
+        let settings = try JSONDecoder.cubby().decode(
+            BrowserCompanionSettingsState.self, from: Data(Self.settingsJSON.utf8))
+        #expect(settings.backgroundDailyCap == 15)
+        #expect(settings.approvedDomains == ["shop.example"])
+        let resumed = try JSONDecoder.cubby().decode(
+            BrowserCaptureHandoffResumeResult.self, from: Data(#"{"resumed":true}"#.utf8))
+        #expect(resumed.resumed)
+    }
+
+    @Test func captureRefusalsDecodeTheirCode() {
+        let error = CubbyAPIError.decode(
+            status: 404, operationID: "capture.handoffs.resume",
+            body: Data(#"{"error":"not_found","message":"No open handoff with that id."}"#.utf8))
+        #expect(error.detail?.code == "not_found")
+        #expect(error.detail?.message == "No open handoff with that id.")
     }
 
     @Test func settingsPatchSendsOnlySetFields() throws {
@@ -120,7 +193,7 @@ struct BrowserCompanionTests {
         ]
     )
     func onlyPlainHTTPSTargetsOpen(url: String, opens: Bool) {
-        #expect((Self.handoff("h", url: url).safeTargetURL != nil) == opens)
+        #expect((Self.handoff("h", url: url).safeResumeURL != nil) == opens)
     }
 
     @Test func pathIDsCannotAddSegments() throws {
@@ -151,7 +224,7 @@ struct BrowserCompanionTests {
         // The other account resolved: withdraw it, and stay quiet for the first.
         let resolved = ledger.plan(for: [second])
         #expect(resolved.deliver.isEmpty)
-        #expect(resolved.withdraw == ["vendor:other shop"])
+        #expect(resolved.withdraw == ["handoff:h3"])
         ledger.forget(accounts: resolved.withdraw)
 
         // Everything resolved, then a new pause for the first account notifies again.
