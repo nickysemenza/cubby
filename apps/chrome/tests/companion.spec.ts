@@ -16,6 +16,7 @@ import {
   visit,
   type Harness,
 } from "./harness.ts";
+import { amazonAccount, policy } from "./mock-cubby.ts";
 
 /**
  * The 0.8.0 companion: config sync, live Cubby memory, the universal clipper,
@@ -28,6 +29,11 @@ const RECIPE_URL = "https://recipes.example/recipe/synthetic-soup";
 const BANK_URL = "https://www.chase.com/account/order-confirmation";
 const THANKS_URL = `${SHOP}/checkout/thank-you`;
 const PDF_URL = `${SHOP}/files/synthetic-manual.pdf`;
+const TASK_ORDER = "00000000-0000-4000-8000-00000000000a";
+const TASK_PRODUCT = "00000000-0000-4000-8000-00000000000b";
+const TASK_SIGNIN = "00000000-0000-4000-8000-00000000000c";
+const TASK_STALE = "00000000-0000-4000-8000-00000000000d";
+const HANDOFF = "00000000-0000-4000-8000-0000000000e1";
 
 const productPage = `<!doctype html><html><head>
 <title>Synthetic Kettle – Example Shop</title>
@@ -141,24 +147,26 @@ test("the popup shows live Cubby memory for a known order and a known product", 
       {
         purchase: {
           shortcode: "PUR-SYN42",
-          vendorName: "Amazon",
-          totalFormatted: "$26.47",
+          title: "Amazon",
+          date: null,
+          amount: 26.47,
+          stage: "settled",
           completenessScore: 1,
           openGapCount: 0,
-          statusLabel: "Settled",
+          openGaps: [],
         },
       },
     );
     harness.mock.contexts.set(PRODUCT_URL, {
       product: {
-        shortcode: "PRD-SYN07",
+        shortcode: "PRD-SYN27",
         name: "Synthetic Kettle",
         purchaseCount: 2,
-        lastBoughtAt: "2026-01-15",
-        lastPriceFormatted: "$17.99",
+        lastPurchasedAt: "2026-01-15",
+        lastPrice: 17.99,
         hasCover: true,
       },
-      recentProducts: [{ shortcode: "PRD-SYN07", name: "Synthetic Kettle" }],
+      recentProducts: [{ shortcode: "PRD-SYN27", name: "Synthetic Kettle" }],
     });
     const options = await connect(harness);
     const order = await visit(harness, ORDER_URL);
@@ -182,7 +190,7 @@ test("the popup shows live Cubby memory for a known order and a known product", 
 
     const product = await visit(harness, PRODUCT_URL);
     await popupFor(options, product);
-    await expect(memory).toContainText("PRD-SYN07");
+    await expect(memory).toContainText("PRD-SYN27");
     await expect(memory).toContainText(
       "Synthetic Kettle · Bought 2× · last $17.99",
     );
@@ -191,7 +199,10 @@ test("the popup shows live Cubby memory for a known order and a known product", 
     ).toBeVisible();
     await expect(options.locator("#clipper")).toBeHidden();
     expect(harness.mock.callsTo("context").at(-1)!.body).toMatchObject({
-      identifiers: { sku: "SYN-KTL-1", gtin13: "0000000000017" },
+      identifiers: expect.arrayContaining([
+        { kind: "sku", value: "SYN-KTL-1" },
+        { kind: "ean", value: "0000000000017" },
+      ]),
     });
   } finally {
     await harness.cleanup();
@@ -214,7 +225,7 @@ test("a recipe saves in one click, with no form values, scripts or tokens", asyn
       options
         .locator("#clip-result")
         .getByRole("link", { name: "Open in Cubby ↗" }),
-    ).toHaveAttribute("href", `${harness.mock.origin}/RCP-SYN01`);
+    ).toHaveAttribute("href", `${harness.mock.origin}/RCP-SYN22`);
     const [clip] = harness.mock.callsTo("clip");
     const body = clip!.body as Record<string, unknown>;
     expect(body).toMatchObject({
@@ -227,7 +238,7 @@ test("a recipe saves in one click, with no form values, scripts or tokens", asyn
     expect(JSON.stringify(body)).not.toContain("SECRET");
     expect(await storedActivity(harness)).toEqual([
       expect.objectContaining({
-        entityShortcode: "RCP-SYN01",
+        entityShortcode: "RCP-SYN22",
         outcome: "saved",
       }),
     ]);
@@ -242,8 +253,8 @@ test("an unseen product asks for its destination and can remember the store", as
     await serveFixtures(harness);
     harness.mock.contexts.set(PRODUCT_URL, {
       recentProjects: [
-        { shortcode: "PRJ-SYN01", name: "Kitchen refresh" },
-        { shortcode: "PRJ-SYN02", name: "Garden beds" },
+        { shortcode: "PRJ-SYN23", name: "Kitchen refresh" },
+        { shortcode: "PRJ-SYN24", name: "Garden beds" },
       ],
     });
     const options = await connect(harness);
@@ -271,18 +282,18 @@ test("an unseen product asks for its destination and can remember the store", as
     >;
     expect(body).toMatchObject({
       destination: "product",
-      targetProjectId: "PRJ-SYN01",
+      targetProjectId: "PRJ-SYN23",
       approveDomain: true,
       canonicalUrl: PRODUCT_URL,
       candidateImageUrls: [`${SHOP}/img/kettle.png`],
       openGraph: expect.objectContaining({ "og:type": "product" }),
-      links: [`${SHOP}/products/synthetic-lid`],
+      links: [{ href: `${SHOP}/products/synthetic-lid`, text: "Matching lid" }],
     });
     expect(String(body["compactText"])).toMatch(/^Member note: Matte black\n/u);
     expect(String(body["compactText"])).toContain("[email]");
     expect(JSON.stringify(body)).not.toContain("SECRET");
     // A picture is staged when the worker can fetch it; the URL always goes.
-    const staged = body["stagedMediaKeys"] as string[];
+    const staged = (body["stagedMediaKeys"] ?? []) as string[];
     for (const key of staged)
       expect(harness.mock.uploads.get(key)?.bytes).toBeGreaterThan(0);
   } finally {
@@ -295,8 +306,8 @@ test("a PDF page attaches to the Product, Purchase or Project picked", async () 
   try {
     await serveFixtures(harness);
     harness.mock.contexts.set(PDF_URL, {
-      recentProducts: [{ shortcode: "PRD-SYN07", name: "Synthetic Kettle" }],
-      recentProjects: [{ shortcode: "PRJ-SYN01", name: "Kitchen refresh" }],
+      recentProducts: [{ shortcode: "PRD-SYN27", name: "Synthetic Kettle" }],
+      recentProjects: [{ shortcode: "PRJ-SYN23", name: "Kitchen refresh" }],
     });
     const options = await connect(harness);
     const pdf = await visit(harness, PDF_URL);
@@ -314,7 +325,7 @@ test("a PDF page attaches to the Product, Purchase or Project picked", async () 
     );
     expect(harness.mock.callsTo("clip")[0]!.body).toMatchObject({
       destination: "document",
-      targetProductId: "PRD-SYN07",
+      targetProductId: "PRD-SYN27",
       pageUrl: PDF_URL,
     });
   } finally {
@@ -393,14 +404,14 @@ test("a cover pick previews the image and falls back to a visible-tab crop", asy
     );
     harness.mock.contexts.set(PRODUCT_URL, {
       product: {
-        shortcode: "PRD-SYN07",
+        shortcode: "PRD-SYN27",
         name: "Synthetic Kettle",
         purchaseCount: 1,
-        lastBoughtAt: null,
-        lastPriceFormatted: null,
+        lastPurchasedAt: null,
+        lastPrice: null,
         hasCover: false,
       },
-      recentProducts: [{ shortcode: "PRD-SYN07", name: "Synthetic Kettle" }],
+      recentProducts: [{ shortcode: "PRD-SYN27", name: "Synthetic Kettle" }],
     });
     const options = await connect(harness);
     const product = await visit(harness, PRODUCT_URL);
@@ -439,7 +450,7 @@ test("a cover pick previews the image and falls back to a visible-tab crop", asy
     >;
     expect(body).toMatchObject({
       destination: "product_cover",
-      targetProductId: "PRD-SYN07",
+      targetProductId: "PRD-SYN27",
       candidateImageUrls: [`${SHOP}/img/kettle.png`],
     });
     const [key] = body["stagedMediaKeys"] as string[];
@@ -505,7 +516,7 @@ test("quiet backfill syncs a Your Orders page on load when Cubby enables it", as
   const harness = await launch("consented");
   try {
     harness.mock.setConfig((config) => {
-      config.vendorAccounts[0]!.effectiveQuietBackfill = true;
+      config.vendorAccounts[0]!.quietBackfill = policy(true);
     });
     await connect(harness);
     await visit(harness, HISTORY_URL);
@@ -545,31 +556,27 @@ test("the background runner completes tasks in one quiet tab, stops at sign-in, 
     const claim = new Date(Date.now() + 120_000).toISOString();
     harness.mock.tasks.push(
       {
-        id: "task-order",
-        targetKind: "order_detail",
-        targetUrl: `https://www.amazon.com/gp/your-account/order-details?orderID=${SECOND_ORDER}`,
-        vendorDomain: "amazon.com",
-        vendorName: "Amazon",
-        orderId: SECOND_ORDER,
+        id: TASK_ORDER,
+        kind: "order_detail",
+        url: `https://www.amazon.com/gp/your-account/order-details?orderID=${SECOND_ORDER}`,
+        targetShortcode: "PUR-SYN43",
+        vendorAccountId: amazonAccount.vendorAccountId,
         claimExpiresAt: claim,
       },
       {
-        id: "task-product",
-        targetKind: "product_enrichment",
-        targetUrl: PRODUCT_URL,
-        vendorDomain: "shop.example",
-        vendorName: "Example Shop",
-        productShortcode: "PRD-SYN07",
+        id: TASK_PRODUCT,
+        kind: "product_enrichment",
+        url: PRODUCT_URL,
+        targetShortcode: "PRD-SYN27",
+        vendorAccountId: null,
         claimExpiresAt: claim,
       },
       {
-        id: "task-signin",
-        targetKind: "order_detail",
-        targetUrl:
-          "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000009",
-        vendorDomain: "amazon.com",
-        vendorName: "Amazon",
-        orderId: "111-0000000-0000009",
+        id: TASK_SIGNIN,
+        kind: "order_detail",
+        url: "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000009",
+        targetShortcode: "PUR-SYN44",
+        vendorAccountId: amazonAccount.vendorAccountId,
         claimExpiresAt: claim,
       },
     );
@@ -580,25 +587,36 @@ test("the background runner completes tasks in one quiet tab, stops at sign-in, 
     await expect
       .poll(() => harness.mock.reports.length, { timeout: 30_000 })
       .toBe(3);
+    // Granted origins travel on the heartbeat, never on a claim.
     expect(harness.mock.callsTo("tasks/next")[0]!.body).toEqual({
-      grantedOrigins: expect.arrayContaining(["https://*/*"]),
+      kinds: ["order_detail", "product_enrichment"],
     });
     const [order, product, signin] = harness.mock.reports;
-    expect(order).toEqual({ id: "task-order", body: { outcome: "completed" } });
+    expect(order).toEqual({ id: TASK_ORDER, body: { outcome: "completed" } });
     expect(harness.mock.requests.map((sent) => sent.orderId)).toEqual([
       SECOND_ORDER,
     ]);
-    expect(product!.body).toMatchObject({
-      outcome: "completed",
-      clipPayload: {
-        destination: "product",
-        targetProductId: "PRD-SYN07",
-        title: "Synthetic Kettle",
-      },
+    // What a task read goes to its own endpoint before the report.
+    expect(harness.mock.callsTo("clip")).toHaveLength(1);
+    expect(harness.mock.callsTo("clip")[0]!.body).toMatchObject({
+      destination: "product",
+      targetProductId: "PRD-SYN27",
+      title: "Synthetic Kettle",
     });
+    expect(product).toEqual({
+      id: TASK_PRODUCT,
+      body: { outcome: "completed" },
+    });
+    const clipAt = harness.mock.calls.findIndex((call) =>
+      call.path.endsWith("/clip"),
+    );
+    const reportAt = harness.mock.calls.findIndex((call) =>
+      call.path.endsWith(`/tasks/${TASK_PRODUCT}/report`),
+    );
+    expect(clipAt).toBeLessThan(reportAt);
     expect(signin).toEqual({
-      id: "task-signin",
-      body: { outcome: "needs_human", reason: "sign_in_required" },
+      id: TASK_SIGNIN,
+      body: { outcome: "needs_human", reason: "login_required" },
     });
     // At most one background tab at a time, each closed when done.
     expect(opened).toHaveLength(3);
@@ -609,28 +627,35 @@ test("the background runner completes tasks in one quiet tab, stops at sign-in, 
       )
       .toBe(0);
     expect((await storedActivity(harness))[0]).toMatchObject({
-      key: "task:task-signin",
+      key: "task:" + TASK_SIGNIN,
       outcome: "needs_human",
     });
 
     // A worker that stopped mid-task left its tab: the next wake closes it
     // and reports the task skipped.
     const orphan = await visit(harness, PRODUCT_URL);
-    await harness.worker.evaluate(async (url) => {
-      const [tab] = (await chrome.tabs.query({})).filter(
-        (candidate) => candidate.url === url,
-      );
-      await chrome.storage.session.set({
-        runner: { tabId: tab!.id, taskId: "task-stale", startedAt: Date.now() },
-      });
-    }, PRODUCT_URL);
+    await harness.worker.evaluate(
+      async ({ url, taskId }) => {
+        const [tab] = (await chrome.tabs.query({})).filter(
+          (candidate) => candidate.url === url,
+        );
+        await chrome.storage.session.set({
+          runner: { tabId: tab!.id, taskId, startedAt: Date.now() },
+        });
+      },
+      { url: PRODUCT_URL, taskId: TASK_STALE },
+    );
     await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => orphan.isClosed()).toBe(true);
     await expect
       .poll(() => harness.mock.reports.at(-1))
       .toEqual({
-        id: "task-stale",
-        body: { outcome: "skipped", reason: "worker_restarted" },
+        id: TASK_STALE,
+        body: {
+          outcome: "skipped",
+          reason: "other",
+          detail: "worker_restarted",
+        },
       });
   } finally {
     await harness.cleanup();
@@ -643,13 +668,15 @@ test("sign-in handoffs open in front and resume in Cubby", async () => {
     harness.mock.setConfig((config) => {
       config.activeHandoffs = [
         {
-          id: "handoff-1",
+          id: HANDOFF,
+          vendorAccountId: "VACCT-SHP22",
           vendorName: "Example Shop",
-          vendorAccountId: "VACCT-SHOP1",
+          accountLabel: null,
           targetKind: "order_detail",
-          targetUrl: `${SHOP}/orders/SYN-1001`,
-          reason: "Sign in to finish reading an order.",
+          reason: "login_required",
+          resumeUrl: `${SHOP}/orders/SYN-1001`,
           createdAt: "2026-01-15T00:00:00.000Z",
+          notifiedAt: null,
         },
       ];
     });
@@ -658,11 +685,19 @@ test("sign-in handoffs open in front and resume in Cubby", async () => {
     await expect(options.locator("#handoffs")).toContainText(
       "Sign in to Example Shop to resume",
     );
+    await expect(options.locator("#handoffs")).toContainText(
+      "Sign in to finish reading an order.",
+    );
+    // The same Settings section the Mac app opens.
+    await expect(options.locator("#manage")).toHaveAttribute(
+      "href",
+      `${harness.mock.origin}/settings#browser-companion`,
+    );
     const opened = harness.context.waitForEvent("page");
     await options.getByRole("button", { name: "Open to sign in" }).click();
     await (await opened).waitForURL(`${SHOP}/orders/SYN-1001`);
     await expect
-      .poll(() => harness.mock.callsTo("handoffs/handoff-1/resume").length)
+      .poll(() => harness.mock.callsTo(`handoffs/${HANDOFF}/resume`).length)
       .toBe(1);
     await expect(options.locator("#handoffs")).toBeHidden();
   } finally {

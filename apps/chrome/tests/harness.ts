@@ -139,6 +139,8 @@ export async function launch(
       await context.close();
       await mock.close();
       await rm(scratch, { recursive: true, force: true });
+      // Any request or mock answer off the server's schema fails the test.
+      expect(mock.violations, "Browser Companion wire contract").toEqual([]);
     },
   };
 }

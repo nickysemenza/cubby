@@ -2,25 +2,56 @@ import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 
 import {
+  browserClipInput,
+  browserClipOut,
+  browserCompanionConfig,
+  browserCompanionHeartbeatInput,
+  browserContextInput,
+  browserContextOut,
+  browserMediaUploadInput,
+  browserMediaUploadOut,
+  browserMissingOrdersInput,
+  browserMissingOrdersOut,
+  browserTaskClaimInput,
+  browserTaskClaimOut,
+  browserTaskReportInput,
+  browserTaskReportOut,
+  resumeBrowserHandoffOut,
+  type BrowserTaskReportInput,
+} from "@cubby/schemas/browser-companion";
+import {
   retailerIntakeExternalKey,
+  retailerIntakeResult,
   retailerIntakeSubmission,
   type RetailerIntakeOrder,
 } from "@cubby/schemas/retailer-intake";
 
-import type {
-  CaptureConfig,
-  CaptureTask,
-  PageContext,
-  VendorAccountPolicy,
-} from "../src/api.ts";
-
 /**
- * A local stand-in for Cubby's browser-companion endpoints. It validates
- * receipt captures against the real intake schema, answers with the wire
- * contract's shapes and status codes, keeps everything in memory and writes
- * nothing anywhere. All data is synthetic.
+ * A local stand-in for Cubby's browser-companion endpoints. Every request body
+ * is parsed with the server's own schema from `@cubby/schemas` (receipts with
+ * the real intake schema), and every answer is parsed with the server's
+ * output schema before it is sent, so drift on either side fails the test
+ * that hit it. It keeps everything in memory and writes nothing anywhere.
+ * All data is synthetic.
  */
+type WireInput<Schema extends { _zod: { input: unknown } }> =
+  Schema["_zod"]["input"];
+
+export type MockConfig = WireInput<typeof browserCompanionConfig>;
+export type MockVendorAccount = MockConfig["vendorAccounts"][number];
+export type MockHandoff = MockConfig["activeHandoffs"][number];
+export type MockContext = WireInput<typeof browserContextOut>;
+export type MockTask = NonNullable<
+  WireInput<typeof browserTaskClaimOut>["task"]
+>;
+
 export type Call = { method: string; path: string; body: unknown };
+/** A request or answer that does not match the server's schema. */
+export type ContractViolation = {
+  path: string;
+  side: "request" | "response";
+  issues: unknown;
+};
 
 export type MockCubby = {
   origin: string;
@@ -35,17 +66,19 @@ export type MockCubby = {
   /** Every authorized call, in order. */
   calls: Call[];
   callsTo(path: string): Call[];
-  /** Bytes PUT to presigned upload URLs, by key. */
+  /** Bytes PUT to presigned upload URLs, by staged media key. */
   uploads: Map<string, { contentType: string; bytes: number }>;
-  config: CaptureConfig;
+  config: MockConfig;
   /** Bumps the config; the next sync gets a new ETag. */
-  setConfig(edit: (config: CaptureConfig) => void): void;
+  setConfig(edit: (config: MockConfig) => void): void;
   /** Answers for `POST /context`, by page URL prefix. */
-  contexts: Map<string, Partial<PageContext>>;
+  contexts: Map<string, Partial<MockContext>>;
   /** Tasks handed out by `POST /tasks/next`, first first. */
-  tasks: CaptureTask[];
-  reports: { id: string; body: Record<string, unknown> }[];
+  tasks: MockTask[];
+  reports: { id: string; body: BrowserTaskReportInput }[];
   configResponses: number[];
+  /** Requests and answers that broke the wire contract; must stay empty. */
+  violations: ContractViolation[];
   revoke(): void;
   revokedBy: "member_web" | "extension" | null;
   close(): Promise<void>;
@@ -59,36 +92,66 @@ const readBody = (request: IncomingMessage) =>
     request.on("error", reject);
   });
 
-export const amazonAccount: VendorAccountPolicy = {
-  vendorAccountId: "VACCT-AMZ01",
+/** Shortcode body characters (no 0/O, 1/I/L), as Cubby mints them. */
+const SHORTCODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+
+/** The synthetic Purchase shortcode the mock files an order under. */
+export const purchaseShortcodeFor = (orderId: string) =>
+  "PUR-" +
+  orderId
+    .replaceAll("-", "")
+    .slice(-5)
+    .replaceAll(/\d/gu, (digit) => SHORTCODE_CHARS[Number(digit)]!);
+
+/** A VendorAccount override set explicitly to `value`. */
+export const policy = (value: boolean) => ({
+  mode: "explicit" as const,
+  storedValue: value,
+  value,
+  fallbackValue: value,
+  source: "vendorAccount",
+  matchesFallback: true,
+  canReset: true,
+});
+
+const health = () => ({
+  lastCaptureAt: null,
+  needsHumanCount: 0,
+  chromePermissionHealthy: true,
+});
+
+export const amazonAccount: MockVendorAccount = {
+  vendorAccountId: "VACCT-AMZ22",
+  vendorId: "VEN-AMZ22",
   vendorName: "Amazon",
-  retailerKey: "amazon",
-  domains: ["amazon.com"],
-  effectivePassiveCapture: true,
-  effectiveQuietBackfill: false,
-  effectiveBackgroundFetch: true,
-  lastCaptureAt: null,
-  needsHumanCount: 0,
+  accountLabel: "Example Member",
+  vendorDomains: ["amazon.com"],
+  siblingDomains: ["wholefoodsmarket.com"],
+  passiveCapture: policy(true),
+  quietBackfill: policy(false),
+  backgroundFetch: policy(true),
+  health: health(),
 };
 
-export const wholeFoodsAccount: VendorAccountPolicy = {
-  vendorAccountId: "VACCT-WFM01",
+export const wholeFoodsAccount: MockVendorAccount = {
+  vendorAccountId: "VACCT-WFM22",
+  vendorId: "VEN-WFM22",
   vendorName: "Whole Foods Market",
-  retailerKey: null,
-  domains: ["wholefoodsmarket.com"],
-  effectivePassiveCapture: true,
-  effectiveQuietBackfill: false,
-  effectiveBackgroundFetch: false,
-  lastCaptureAt: null,
-  needsHumanCount: 0,
+  accountLabel: "Example Member",
+  vendorDomains: ["wholefoodsmarket.com"],
+  siblingDomains: ["amazon.com"],
+  passiveCapture: policy(true),
+  quietBackfill: policy(false),
+  backgroundFetch: policy(false),
+  health: health(),
 };
 
-export function defaultConfig(): CaptureConfig {
+export function defaultConfig(): MockConfig {
   return {
+    version: 1,
     grant: {
       id: "00000000-0000-4000-8000-000000000001",
       deviceLabel: "Test Chrome",
-      status: "active",
     },
     member: { name: "Example Member" },
     settings: {
@@ -105,13 +168,14 @@ export function defaultConfig(): CaptureConfig {
       approvedDomains: ["amazon.com", "wholefoodsmarket.com"],
       deniedDomains: [],
     },
+    vendorAccounts: [structuredClone(amazonAccount)],
+    approvedDomains: ["amazon.com", "wholefoodsmarket.com"],
     effectiveDeniedDomains: ["blocked.example"],
-    vendorAccounts: [{ ...amazonAccount }],
     activeHandoffs: [],
   };
 }
 
-const emptyContext = (): PageContext => ({
+const emptyContext = (): MockContext => ({
   purchase: null,
   product: null,
   recentProjects: [],
@@ -119,6 +183,15 @@ const emptyContext = (): PageContext => ({
   domainApproved: false,
   vendorAccount: null,
 });
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+const ENTITY_PREFIX = {
+  purchase: "PUR",
+  product: "PRD",
+  recipe: "RCP",
+  project: "PRJ",
+} as const;
 
 export async function startMockCubby(): Promise<MockCubby> {
   const token = `cct_${"T".repeat(43)}`;
@@ -130,10 +203,11 @@ export async function startMockCubby(): Promise<MockCubby> {
     uploads: new Map<string, { contentType: string; bytes: number }>(),
     config: defaultConfig(),
     configVersion: 1,
-    contexts: new Map<string, Partial<PageContext>>(),
-    tasks: [] as CaptureTask[],
-    reports: [] as { id: string; body: Record<string, unknown> }[],
+    contexts: new Map<string, Partial<MockContext>>(),
+    tasks: [] as MockTask[],
+    reports: [] as { id: string; body: BrowserTaskReportInput }[],
     configResponses: [] as number[],
+    violations: [] as ContractViolation[],
     revokedBy: null as MockCubby["revokedBy"],
     uploadCount: 0,
   };
@@ -144,8 +218,67 @@ export async function startMockCubby(): Promise<MockCubby> {
       .digest("hex")
       .slice(0, 12)}"`;
 
-  /** Answers an authorized capture-API call. */
   type Send = (status: number, body?: unknown, extra?: object) => void;
+  type Schema<T> = {
+    safeParse(
+      value: unknown,
+    ):
+      | { success: true; data: T }
+      | { success: false; error: { issues: unknown } };
+  };
+
+  /** Parses a request body with the server's schema, or answers 422. */
+  const accept = <T>(
+    path: string,
+    schema: Schema<T>,
+    body: unknown,
+    send: Send,
+  ): T | null => {
+    const parsed = schema.safeParse(body ?? {});
+    if (parsed.success) return parsed.data;
+    state.violations.push({
+      path,
+      side: "request",
+      issues: parsed.error.issues,
+    });
+    send(422, {
+      error: "invalid_payload",
+      message: "The request does not match the Browser Companion contract.",
+      issues: parsed.error.issues,
+    });
+    return null;
+  };
+
+  /** Sends `body` only once the server's output schema accepts it. */
+  const reply = <T>(
+    path: string,
+    schema: Schema<T>,
+    body: unknown,
+    send: Send,
+    status = 200,
+    extra?: object,
+  ) => {
+    const parsed = schema.safeParse(body);
+    if (parsed.success) return send(status, parsed.data, extra);
+    state.violations.push({
+      path,
+      side: "response",
+      issues: parsed.error.issues,
+    });
+    return send(500, { error: "invalid_payload", message: "Mock drift." });
+  };
+
+  const stagedKey = () => {
+    let n = ++state.uploadCount;
+    let body = "";
+    for (let index = 0; index < 5; index++) {
+      body = SHORTCODE_CHARS[n % SHORTCODE_CHARS.length] + body;
+      n = Math.floor(n / SHORTCODE_CHARS.length);
+    }
+    return "IMG-" + body;
+  };
+
+  /** Answers an authorized capture-API call. */
   const answer = (
     path: string,
     method: string,
@@ -165,10 +298,17 @@ export async function startMockCubby(): Promise<MockCubby> {
         return send(304, undefined, { etag: tag });
       }
       state.configResponses.push(200);
-      return send(200, state.config, { etag: tag });
+      return reply(path, browserCompanionConfig, state.config, send, 200, {
+        etag: tag,
+      });
     }
-    if (path === "/api/capture/heartbeat") return send(200, { ok: true });
-    if (path === "/api/capture/retailer" && method === "POST") {
+    if (method !== "POST")
+      return send(404, { error: "not_found", message: "Not found." });
+    if (path === "/api/capture/heartbeat") {
+      if (!accept(path, browserCompanionHeartbeatInput, body, send)) return;
+      return send(204);
+    }
+    if (path === "/api/capture/retailer") {
       state.rawBodies.push(raw);
       const parsed = retailerIntakeSubmission.safeParse(body);
       if (!parsed.success)
@@ -181,90 +321,193 @@ export async function startMockCubby(): Promise<MockCubby> {
       const key = retailerIntakeExternalKey(order.retailer, order.orderId);
       const replayed = state.orders.has(key);
       state.orders.set(key, order);
-      return send(200, {
-        status: replayed ? "replayed" : "ingested",
-        externalKey: key,
-        extractionStatus: "ok",
-        extractionReason: null,
-        match: replayed ? "already_captured" : "new_order",
-        stage: "itemized",
-        purchaseShortcode: "PUR-" + order.orderId.slice(-5),
-        completenessScore: 0.8,
-        openGapCount: 1,
-      });
+      return reply(
+        path,
+        retailerIntakeResult,
+        {
+          status: replayed ? "replayed" : "ingested",
+          externalKey: key,
+          extractionStatus: "ok",
+          extractionReason: null,
+          match: replayed ? "already_captured" : "new_order",
+          stage: "itemized",
+          purchaseShortcode: purchaseShortcodeFor(order.orderId),
+          completenessScore: 0.8,
+          openGapCount: 1,
+        },
+        send,
+      );
     }
     if (path === "/api/capture/media-upload") {
-      const files = (body?.["files"] ?? []) as { contentType: string }[];
-      return send(200, {
-        uploads: files.map((file) => {
-          const key = `staged/${++state.uploadCount}`;
-          return {
-            key,
-            uploadUrl: `${origin}/upload/${encodeURIComponent(key)}`,
-            contentType: file.contentType,
-          };
-        }),
-      });
+      const input = accept(path, browserMediaUploadInput, body, send);
+      if (!input) return;
+      return reply(
+        path,
+        browserMediaUploadOut,
+        {
+          uploads: input.files.map((file) => {
+            const stagedMediaKey = stagedKey();
+            return {
+              stagedMediaKey,
+              uploadUrl: `${origin}/upload/${stagedMediaKey}`,
+              contentType: file.contentType,
+            };
+          }),
+        },
+        send,
+      );
     }
     if (path === "/api/capture/clip") {
-      const destination = String(body?.["destination"] ?? "auto");
-      const resolved = destination === "auto" ? "document" : destination;
-      const prefix =
+      const input = accept(path, browserClipInput, body, send);
+      if (!input) return;
+      const resolved =
+        input.destination === "auto" ? "document" : input.destination;
+      const attachedTo = input.targetProductId
+        ? ("product" as const)
+        : input.targetProjectId
+          ? ("project" as const)
+          : input.targetPurchaseId
+            ? ("purchase" as const)
+            : null;
+      const kind =
         resolved === "recipe"
-          ? "RCP"
+          ? ("recipe" as const)
           : resolved === "order"
-            ? "PUR"
-            : resolved === "document"
-              ? "DOC"
-              : "PRD";
-      return send(200, {
-        status: "saved",
-        destination: resolved,
-        stage: resolved === "order" ? "needs_review" : null,
-        entityKind: resolved,
-        entityShortcode: `${prefix}-SYN01`,
-        title: String(body?.["title"] ?? ""),
-        message: `Saved ${resolved} to Cubby.`,
-        needsReview: resolved === "order",
-      });
+            ? ("purchase" as const)
+            : resolved === "product"
+              ? ("product" as const)
+              : attachedTo;
+      return reply(
+        path,
+        browserClipOut,
+        {
+          destination: resolved,
+          stage:
+            resolved === "order"
+              ? "needs_review"
+              : resolved === "document" || resolved === "product_cover"
+                ? "attached"
+                : "created",
+          entity: kind
+            ? {
+                kind,
+                shortcode: `${ENTITY_PREFIX[kind]}-SYN22`,
+                title: input.title,
+              }
+            : null,
+          preview: { summary: `Saved ${resolved} to Cubby.` },
+          attachedMedia: input.stagedMediaKeys ?? [],
+          domainApproved: input.approveDomain ?? false,
+          reviewReasons: resolved === "order" ? ["synthetic_review"] : [],
+        },
+        send,
+      );
     }
     if (path === "/api/capture/context") {
-      const pageUrl = String(body?.["url"] ?? "");
+      const input = accept(path, browserContextInput, body, send);
+      if (!input) return;
       const match = [...state.contexts.entries()].find(([prefix]) =>
-        pageUrl.startsWith(prefix),
+        input.url.startsWith(prefix),
       );
-      return send(200, { ...emptyContext(), ...match?.[1] });
+      return reply(
+        path,
+        browserContextOut,
+        { ...emptyContext(), ...match?.[1] },
+        send,
+      );
     }
     if (path === "/api/capture/missing-orders") {
-      const ids = (body?.["orderIds"] ?? []) as string[];
-      return send(200, {
-        missingOrders: ids
-          .filter(
-            (id) => !state.orders.has(retailerIntakeExternalKey("amazon", id)),
-          )
-          .map((id) => ({
-            orderId: id,
-            detailUrl: `https://www.amazon.com/gp/your-account/order-details?orderID=${id}`,
-            reason: "not_in_cubby",
-          })),
-      });
+      const input = accept(path, browserMissingOrdersInput, body, send);
+      if (!input) return;
+      return reply(
+        path,
+        browserMissingOrdersOut,
+        {
+          missingOrders: input.orderIds
+            .filter(
+              (id) =>
+                !state.orders.has(retailerIntakeExternalKey("amazon", id)),
+            )
+            .map((id) => ({
+              orderId: id,
+              detailUrl: `https://www.amazon.com/gp/your-account/order-details?orderID=${id}`,
+              reason: "not_captured",
+            })),
+        },
+        send,
+      );
     }
-    if (path === "/api/capture/tasks/next")
-      return send(200, { task: state.tasks.shift() ?? null });
+    if (path === "/api/capture/tasks/next") {
+      const input = accept(path, browserTaskClaimInput, body, send);
+      if (!input) return;
+      const index = state.tasks.findIndex(
+        (task) => !input.kinds || input.kinds.includes(task.kind),
+      );
+      const task = index === -1 ? null : state.tasks.splice(index, 1)[0]!;
+      return reply(
+        path,
+        browserTaskClaimOut,
+        {
+          task,
+          remainingToday: 10,
+          idleReason: task ? null : "no_gaps",
+        },
+        send,
+      );
+    }
     const reportMatch = /^\/api\/capture\/tasks\/([^/]+)\/report$/u.exec(path);
     if (reportMatch) {
-      state.reports.push({
-        id: decodeURIComponent(reportMatch[1]!),
-        body: body ?? {},
-      });
-      return send(200, { ok: true });
+      const id = decodeURIComponent(reportMatch[1]!);
+      if (!UUID.test(id)) {
+        state.violations.push({ path, side: "request", issues: "task id" });
+        return send(422, {
+          error: "invalid_payload",
+          message: "Not a task id.",
+        });
+      }
+      const input = accept(path, browserTaskReportInput, body, send);
+      if (!input) return;
+      state.reports.push({ id, body: input });
+      return reply(
+        path,
+        browserTaskReportOut,
+        {
+          accepted: true,
+          stillEligible: input.outcome !== "completed",
+          status:
+            input.outcome === "completed"
+              ? "closed"
+              : input.outcome === "needs_human"
+                ? "needs_human"
+                : "active",
+        },
+        send,
+      );
     }
-    if (/^\/api\/capture\/handoffs\/[^/]+\/resume$/u.test(path)) {
-      state.config.activeHandoffs = [];
+    const resumeMatch = /^\/api\/capture\/handoffs\/([^/]+)\/resume$/u.exec(
+      path,
+    );
+    if (resumeMatch) {
+      const id = decodeURIComponent(resumeMatch[1]!);
+      if (!UUID.test(id)) {
+        state.violations.push({ path, side: "request", issues: "handoff id" });
+        return send(422, {
+          error: "invalid_payload",
+          message: "Not a handoff id.",
+        });
+      }
+      if (!state.config.activeHandoffs.some((handoff) => handoff.id === id))
+        return send(404, {
+          error: "not_found",
+          message: "No open handoff with that id.",
+        });
+      state.config.activeHandoffs = state.config.activeHandoffs.filter(
+        (handoff) => handoff.id !== id,
+      );
       state.configVersion += 1;
-      return send(200, { ok: true });
+      return reply(path, resumeBrowserHandoffOut, { resumed: true }, send);
     }
-    return send(404, { error: "invalid_payload", message: "Not found." });
+    return send(404, { error: "not_found", message: "Not found." });
   };
 
   const server: Server = createServer((request, response) => {
@@ -379,6 +622,9 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     get configResponses() {
       return state.configResponses;
+    },
+    get violations() {
+      return state.violations;
     },
     get revokedBy() {
       return state.revokedBy;

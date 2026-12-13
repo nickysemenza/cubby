@@ -5,7 +5,34 @@
  * credentials (no Cubby cookies), refuses redirects and times out. A refusal
  * that means the key is gone (`unauthorized`, `grant_revoked`,
  * `binding_invalid`) stops the connection until the member pastes a new code.
+ *
+ * Every request and response type is the server's own schema from
+ * `@cubby/schemas/browser-companion` (type-only, so the build strips it), so a
+ * contract change fails `typecheck` here before it ships.
  */
+import type {
+  BrowserClipDestination,
+  BrowserClipOut,
+  BrowserCompanionConfig,
+  BrowserContextOut,
+  BrowserHandoff,
+  BrowserMediaUploadOut,
+  BrowserMissingOrdersOut,
+  BrowserOrderStage,
+  BrowserTaskClaimOut,
+  BrowserTaskFailureReason,
+  BrowserTaskReportOut,
+  VendorAccountBrowserPolicy,
+  browserClipInput,
+  browserCompanionHeartbeatInput,
+  browserContextInput,
+  browserMediaUploadInput,
+  browserMissingOrdersInput,
+  browserTaskClaimInput,
+  browserTaskReportInput,
+} from "@cubby/schemas/browser-companion";
+import type { RetailerIntakeResult } from "@cubby/schemas/retailer-intake";
+
 import {
   isAllowedCaptureOrigin,
   readState,
@@ -13,145 +40,70 @@ import {
   type Connection,
 } from "./state.ts";
 
-export type Stage = "captured" | "itemized" | "settled" | "needs_review";
+/** A request body as the server's schema accepts it (before transforms). */
+type WireInput<Schema extends { _zod: { input: unknown } }> =
+  Schema["_zod"]["input"];
 
-type CompanionSettings = {
-  passiveOrderCapture: boolean;
-  quietOrderListBackfill: boolean;
-  checkoutBadgeDetection: boolean;
-  livePopupMemory: boolean;
-  downloadPdfPrompt: boolean;
-  aiReceiptAutoSettle: boolean;
-  backgroundProductEnrichment: boolean;
-  backgroundOrderFetch: boolean;
-  backgroundDailyCap: number;
-  macSignInNotifications: boolean;
-  approvedDomains: string[];
-  deniedDomains: string[];
-};
+export type Stage = BrowserOrderStage;
+export type CaptureConfig = BrowserCompanionConfig;
+export type VendorAccountPolicy = VendorAccountBrowserPolicy;
+export type Handoff = BrowserHandoff;
+export type RetailerCaptureResponse = RetailerIntakeResult;
+export type ClipDestination = BrowserClipDestination;
+export type ClipPayload = WireInput<typeof browserClipInput>;
+export type ClipResponse = BrowserClipOut;
+export type ContextRequest = WireInput<typeof browserContextInput>;
+export type PageContext = BrowserContextOut;
+export type ProductIdentifier = NonNullable<
+  ContextRequest["identifiers"]
+>[number];
+export type HeartbeatRequest = WireInput<typeof browserCompanionHeartbeatInput>;
+export type MediaUploadRequest = WireInput<typeof browserMediaUploadInput>;
+export type MediaUploadResponse = BrowserMediaUploadOut;
+export type MediaContentType =
+  MediaUploadRequest["files"][number]["contentType"];
+export type MissingOrdersRequest = WireInput<typeof browserMissingOrdersInput>;
+export type MissingOrdersResponse = BrowserMissingOrdersOut;
+export type MissingOrder = MissingOrdersResponse["missingOrders"][number];
+export type TaskClaimRequest = WireInput<typeof browserTaskClaimInput>;
+export type TaskClaimResponse = BrowserTaskClaimOut;
+export type CaptureTask = NonNullable<TaskClaimResponse["task"]>;
+export type TaskReportRequest = WireInput<typeof browserTaskReportInput>;
+export type TaskReportResponse = BrowserTaskReportOut;
+export type TaskOutcome = TaskReportRequest["outcome"];
+export type TaskFailureReason = BrowserTaskFailureReason;
+export type ResumeHandoffResponse = { resumed: boolean };
 
-export type VendorAccountPolicy = {
-  vendorAccountId: string;
-  vendorName: string;
-  retailerKey: string | null;
-  domains: string[];
-  effectivePassiveCapture: boolean;
-  effectiveQuietBackfill: boolean;
-  effectiveBackgroundFetch: boolean;
-  lastCaptureAt: string | null;
-  needsHumanCount: number;
-};
+/** Content types `POST /api/capture/media-upload` accepts. */
+export const MEDIA_CONTENT_TYPES: readonly MediaContentType[] = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/pdf",
+];
 
-type Handoff = {
-  id: string;
-  vendorName: string;
-  vendorAccountId: string | null;
-  targetKind: "order_detail" | "product_enrichment";
-  targetUrl: string;
-  reason: string;
-  createdAt: string;
-};
+/** Product identifier kinds `POST /api/capture/context` accepts. */
+export const IDENTIFIER_KINDS: readonly ProductIdentifier["kind"][] = [
+  "asin",
+  "gtin",
+  "upc",
+  "ean",
+  "isbn",
+  "mpn",
+  "sku",
+];
 
-export type CaptureConfig = {
-  grant: { id: string; deviceLabel: string; status: string };
-  member: { name: string };
-  settings: CompanionSettings;
-  effectiveDeniedDomains: string[];
-  vendorAccounts: VendorAccountPolicy[];
-  activeHandoffs: Handoff[];
-};
+/** The line the popup and activity list show for a saved clip. */
+export function clipSummary(response: ClipResponse) {
+  return response.preview.summary || "Saved to Cubby.";
+}
 
-export type RetailerCaptureResponse = {
-  status: "ingested" | "replayed";
-  externalKey: string;
-  extractionStatus?: "ok" | "needs_review";
-  extractionReason?: string | null;
-  match?: string;
-  stage?: Stage;
-  purchaseShortcode?: string | null;
-  completenessScore?: number | null;
-  openGapCount?: number | null;
-};
-
-export type ClipDestination =
-  | "auto"
-  | "order"
-  | "product"
-  | "recipe"
-  | "document"
-  | "product_cover";
-
-export type ClipPayload = {
-  destination: ClipDestination;
-  pageUrl: string;
-  canonicalUrl?: string;
-  title: string;
-  compactText?: string;
-  tables?: string[][][];
-  jsonLd?: unknown[];
-  openGraph?: Record<string, string>;
-  recipeHtml?: string;
-  links?: string[];
-  stagedMediaKeys?: string[];
-  candidateImageUrls?: string[];
-  targetProductId?: string;
-  targetProjectId?: string;
-  targetPurchaseId?: string;
-  approveDomain?: boolean;
-};
-
-export type ClipResponse = {
-  status: string;
-  destination: ClipDestination;
-  stage: Stage | null;
-  entityKind: string | null;
-  entityShortcode: string | null;
-  title: string;
-  message: string;
-  needsReview?: boolean;
-};
-
-export type PageContext = {
-  purchase: {
-    shortcode: string;
-    vendorName: string;
-    totalFormatted: string;
-    completenessScore: number | null;
-    openGapCount: number | null;
-    statusLabel: string;
-  } | null;
-  product: {
-    shortcode: string;
-    name: string;
-    purchaseCount: number;
-    lastBoughtAt: string | null;
-    lastPriceFormatted: string | null;
-    hasCover: boolean;
-  } | null;
-  recentProjects: { shortcode: string; name: string }[];
-  recentProducts: { shortcode: string; name: string }[];
-  domainApproved: boolean;
-  vendorAccount: { shortcode: string; vendorName: string } | null;
-};
-
-export type MissingOrder = {
-  orderId: string;
-  detailUrl: string;
-  reason: string;
-};
-
-export type CaptureTask = {
-  id: string;
-  targetKind: "order_detail" | "product_enrichment";
-  targetUrl: string;
-  vendorDomain: string;
-  vendorName: string;
-  orderId?: string;
-  productShortcode?: string;
-  claimExpiresAt: string;
-};
-
-export type TaskOutcome = "completed" | "needs_human" | "failed" | "skipped";
+/** Whether `value` is an absolute `https:` URL the clip contract accepts. */
+export function isHttpsUrl(value: string | null | undefined): value is string {
+  if (!value || value.length > 2_000 || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.protocol === "https:" && !url.username && !url.password;
+}
 
 const REQUEST_TIMEOUT = 25_000;
 const TERMINAL_REFUSALS = new Set([

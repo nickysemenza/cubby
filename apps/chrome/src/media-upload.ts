@@ -9,12 +9,21 @@
  * an upload error) leaves that image out: a clip never fails because of a
  * picture, and its `candidateImageUrls` still name it.
  */
-import { cubby } from "./api.ts";
+import {
+  cubby,
+  MEDIA_CONTENT_TYPES,
+  type MediaContentType,
+  type MediaUploadRequest,
+  type MediaUploadResponse,
+} from "./api.ts";
 import type { Connection } from "./state.ts";
 
 const MAX_IMAGE_EDGE = 1600;
 const MAX_RAW_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
+/** `browserMediaUploadInput`: at most 10 files of at most 25 MiB each. */
+const MAX_FILES = 10;
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const FETCH_TIMEOUT = 12_000;
 
 export type StagedFile = { blob: Blob; contentType: string; filename?: string };
@@ -121,20 +130,34 @@ export async function stageFiles(
   connection: Connection,
   files: StagedFile[],
 ): Promise<string[]> {
-  if (!files.length) return [];
-  let uploads: { key: string; uploadUrl: string; contentType: string }[];
+  // Cubby stages only JPEG, PNG, WebP and PDF; anything else stays a URL.
+  const accepted = files
+    .filter(
+      (file) =>
+        MEDIA_CONTENT_TYPES.includes(file.contentType as MediaContentType) &&
+        file.blob.size > 0 &&
+        file.blob.size <= MAX_FILE_BYTES,
+    )
+    .slice(0, MAX_FILES);
+  if (!accepted.length) return [];
+  files = accepted;
+  let uploads: MediaUploadResponse["uploads"];
   try {
-    const result = await cubby<{
-      uploads: { key: string; uploadUrl: string; contentType: string }[];
-    }>(connection, "media-upload", {
-      body: {
-        files: files.map((file) => ({
-          contentType: file.contentType,
+    const body: MediaUploadRequest = {
+      files: files.map((file) => {
+        const filename = file.filename?.trim().slice(0, 200);
+        return {
+          contentType: file.contentType as MediaContentType,
           byteLength: file.blob.size,
-          ...(file.filename ? { filename: file.filename } : {}),
-        })),
-      },
-    });
+          ...(filename ? { filename } : {}),
+        };
+      }),
+    };
+    const result = await cubby<MediaUploadResponse>(
+      connection,
+      "media-upload",
+      { body },
+    );
     if (!result.ok || !Array.isArray(result.body.uploads)) return [];
     uploads = result.body.uploads;
   } catch {
@@ -152,13 +175,13 @@ export async function stageFiles(
           credentials: "omit",
           signal: AbortSignal.timeout(30_000),
         });
-        return response.ok ? upload.key : null;
+        return response.ok ? upload.stagedMediaKey : null;
       } catch {
         return null;
       }
     }),
   );
-  return keys.filter((key): key is string => key !== null);
+  return keys.filter((key) => key !== null);
 }
 
 /** Fetches and stages up to `max` images, never throwing. */

@@ -4,7 +4,7 @@
  * An order details page is read once it loads and sent to Cubby's receipt
  * intake when all of these hold: the extension is connected and not paused,
  * Cubby's config says passive capture is on for the matching VendorAccount
- * (`effectivePassiveCapture`), Chrome grants host access, and the page is not
+ * (`passiveCapture.value`), Chrome grants host access, and the page is not
  * on the deny list. The same reader serves the background runner and the
  * missing-orders sync, which pass `mode: "background"` and their own gate.
  *
@@ -103,7 +103,7 @@ async function setBadge(tabId: number, outcome: ActivityRecord["outcome"]) {
 
 /**
  * Whether the member's policy lets this tab's receipt be read now. Passive
- * and retry captures need `effectivePassiveCapture`; background reads need
+ * and retry captures need `passiveCapture.value`; background reads need
  * the caller's own gate and only the shared checks here.
  */
 async function receiptAllowed(
@@ -117,7 +117,7 @@ async function receiptAllowed(
   if (!config || isDenied(url, state)) return false;
   if (mode !== "background") {
     const account = vendorAccountForUrl(config, url);
-    if (!account?.effectivePassiveCapture) return false;
+    if (!account?.passiveCapture.value) return false;
   }
   return hasHostPermission(url);
 }

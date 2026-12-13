@@ -8,7 +8,9 @@
  * the deny list is checked first, every time.
  */
 import {
+  clipSummary,
   cubby,
+  isHttpsUrl,
   type ClipDestination,
   type ClipPayload,
   type ClipResponse,
@@ -19,6 +21,7 @@ import {
   type PageBundle,
 } from "./compact-bundle.ts";
 import { isDenied, syncConfig } from "./config-sync.ts";
+import { displayDomain } from "./deny-list.ts";
 import {
   cropVisibleTab,
   fetchImage,
@@ -75,32 +78,22 @@ export async function readBundle(tabId: number): Promise<PageBundle | null> {
   return bundle;
 }
 
-/** The clip payload for a bundle, with its pictures staged when possible. */
-export async function clipPayload(
-  connection: Connection,
-  bundle: PageBundle,
-  destination: ClipDestination,
-  targets: ClipTargets = {},
-): Promise<ClipPayload> {
-  const stagedMediaKeys = await stageImages(
-    connection,
-    bundle.candidateImageUrls,
-    destination === "recipe" || destination === "product" ? 3 : 1,
+/** A clip title within the contract: 1–500 characters, never blank. */
+export function clipTitle(title: string | null | undefined, pageUrl: string) {
+  return (
+    (title ?? "").replace(/\s+/gu, " ").trim().slice(0, 500) ||
+    displayDomain(pageUrl) ||
+    "Untitled page"
   );
-  const note = targets.note?.trim();
+}
+
+/** Up to 10 https image URLs, the most `candidateImageUrls` accepts. */
+export const candidateUrls = (urls: readonly string[]) =>
+  [...new Set(urls.filter(isHttpsUrl))].slice(0, 10);
+
+/** Only the targets a clip names, each at most once. */
+function targetFields(targets: ClipTargets) {
   return {
-    destination,
-    pageUrl: bundle.pageUrl,
-    ...(bundle.canonicalUrl ? { canonicalUrl: bundle.canonicalUrl } : {}),
-    title: bundle.title,
-    compactText: (note ? `Member note: ${note}\n` : "") + bundle.compactText,
-    tables: bundle.tables,
-    jsonLd: bundle.jsonLd,
-    openGraph: bundle.openGraph,
-    ...(bundle.recipeHtml ? { recipeHtml: bundle.recipeHtml } : {}),
-    links: bundle.links,
-    stagedMediaKeys,
-    candidateImageUrls: bundle.candidateImageUrls,
     ...(targets.targetProductId
       ? { targetProductId: targets.targetProductId }
       : {}),
@@ -110,11 +103,63 @@ export async function clipPayload(
     ...(targets.targetPurchaseId
       ? { targetPurchaseId: targets.targetPurchaseId }
       : {}),
+  };
+}
+
+/** The clip payload for a bundle, with its pictures staged when possible. */
+export async function clipPayload(
+  connection: Connection,
+  bundle: PageBundle,
+  destination: ClipDestination,
+  targets: ClipTargets = {},
+): Promise<ClipPayload> {
+  const images = candidateUrls(bundle.candidateImageUrls);
+  const stagedMediaKeys = await stageImages(
+    connection,
+    images,
+    destination === "recipe" || destination === "product" ? 3 : 1,
+  );
+  const note = targets.note?.trim();
+  const compactText = (
+    (note ? `Member note: ${note}\n` : "") + bundle.compactText
+  ).slice(0, 60_000);
+  return {
+    destination,
+    pageUrl: bundle.pageUrl,
+    ...(isHttpsUrl(bundle.canonicalUrl)
+      ? { canonicalUrl: bundle.canonicalUrl }
+      : {}),
+    title: clipTitle(bundle.title, bundle.pageUrl),
+    ...(compactText ? { compactText } : {}),
+    ...(bundle.tables.length ? { tables: bundle.tables.slice(0, 20) } : {}),
+    // Parsed with JSON.parse in the page, so every entry is plain JSON.
+    ...(bundle.jsonLd.length
+      ? {
+          jsonLd: bundle.jsonLd.slice(0, 20) as NonNullable<
+            ClipPayload["jsonLd"]
+          >,
+        }
+      : {}),
+    ...(Object.keys(bundle.openGraph).length
+      ? { openGraph: bundle.openGraph }
+      : {}),
+    ...(bundle.recipeHtml ? { recipeHtml: bundle.recipeHtml } : {}),
+    ...(bundle.links.length
+      ? {
+          links: bundle.links
+            .filter((link) => isHttpsUrl(link.href))
+            .slice(0, 100),
+        }
+      : {}),
+    ...(stagedMediaKeys.length ? { stagedMediaKeys } : {}),
+    ...(images.length ? { candidateImageUrls: images } : {}),
+    ...targetFields(targets),
     ...(targets.approveDomain ? { approveDomain: true } : {}),
   };
 }
 
-async function sendClip(
+/** `POST /api/capture/clip`, recorded in the popup's activity list. */
+export async function sendClip(
   connection: Connection,
   payload: ClipPayload,
 ): Promise<ClipResult> {
@@ -127,15 +172,23 @@ async function sendClip(
     if (revoked) return { ok: false, message: "Reconnect in Cubby." };
     if (!ok)
       return { ok: false, message: body.message ?? "Cubby refused this clip." };
+    const stage = body.stage;
     await appendActivity(connection, {
       key: "clip:" + crypto.randomUUID(),
       kind: "clip",
       at: new Date().toISOString(),
-      title: body.title || payload.title,
+      title: body.entity?.title || payload.title,
       outcome: "saved",
-      detail: body.message ?? "",
-      stage: body.stage ?? (body.needsReview ? "needs_review" : null),
-      entityShortcode: body.entityShortcode ?? null,
+      detail: clipSummary(body),
+      stage:
+        stage === "captured" ||
+        stage === "itemized" ||
+        stage === "settled" ||
+        stage === "needs_review"
+          ? stage
+          : null,
+      entityShortcode: body.entity?.shortcode ?? null,
+      ...(body.preview.total != null ? { total: body.preview.total } : {}),
     });
     return { ok: true, response: body };
   } catch {
@@ -219,14 +272,18 @@ export async function commitCover(
   if (!connection) return { ok: false, message: "Connect Cubby first." };
   const { pendingCover } = await readSession();
   if (!pendingCover) return { ok: false, message: "Pick an image first." };
+  const images = candidateUrls([pendingCover.sourceUrl]);
   const result = await sendClip(connection, {
     destination: "product_cover",
     pageUrl: pendingCover.pageUrl,
-    title: pendingCover.pageTitle || "Cover photo",
-    stagedMediaKeys: pendingCover.stagedMediaKey
-      ? [pendingCover.stagedMediaKey]
-      : [],
-    candidateImageUrls: [pendingCover.sourceUrl],
+    title: clipTitle(
+      pendingCover.pageTitle || "Cover photo",
+      pendingCover.pageUrl,
+    ),
+    ...(pendingCover.stagedMediaKey
+      ? { stagedMediaKeys: [pendingCover.stagedMediaKey] }
+      : {}),
+    ...(images.length ? { candidateImageUrls: images } : {}),
     targetProductId,
   });
   if (result.ok) await writeSession("pendingCover", null);
@@ -239,22 +296,16 @@ export async function sendDownload(targets: ClipTargets): Promise<ClipResult> {
   const { pendingDownload } = await readState();
   if (!connection) return { ok: false, message: "Connect Cubby first." };
   if (!pendingDownload) return { ok: false, message: "No PDF waiting." };
+  if (!isHttpsUrl(pendingDownload.url))
+    return { ok: false, message: "Cubby only takes PDFs from https pages." };
   const file = await fetchPdf(pendingDownload.url, pendingDownload.filename);
   const stagedMediaKeys = file ? await stageFiles(connection, [file]) : [];
   const result = await sendClip(connection, {
     destination: "document",
     pageUrl: pendingDownload.url,
-    title: pendingDownload.filename,
-    stagedMediaKeys,
-    ...(targets.targetProductId
-      ? { targetProductId: targets.targetProductId }
-      : {}),
-    ...(targets.targetProjectId
-      ? { targetProjectId: targets.targetProjectId }
-      : {}),
-    ...(targets.targetPurchaseId
-      ? { targetPurchaseId: targets.targetPurchaseId }
-      : {}),
+    title: clipTitle(pendingDownload.filename, pendingDownload.url),
+    ...(stagedMediaKeys.length ? { stagedMediaKeys } : {}),
+    ...targetFields(targets),
   });
   if (result.ok) {
     await setPendingDownload(null);

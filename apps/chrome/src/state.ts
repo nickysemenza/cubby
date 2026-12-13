@@ -101,9 +101,7 @@ export async function readState(): Promise<ExtensionState> {
       : null;
   return {
     connection,
-    config: connection
-      ? ((stored["config"] as CachedConfig | undefined) ?? null)
-      : null,
+    config: connection ? currentCachedConfig(stored["config"]) : null,
     paused: stored["paused"] === true,
     activity: connection
       ? ((stored["activity"] as ActivityRecord[] | undefined) ?? [])
@@ -111,6 +109,23 @@ export async function readState(): Promise<ExtensionState> {
     pendingDownload:
       (stored["pendingDownload"] as PendingDownload | undefined) ?? null,
   };
+}
+
+/**
+ * The cached config, unless it predates this build's wire contract (an
+ * earlier build's shape); the next sync fetches a fresh one.
+ */
+function currentCachedConfig(value: unknown): CachedConfig | null {
+  const cached = value as CachedConfig | undefined;
+  const config = cached?.config as Partial<CaptureConfig> | undefined;
+  return cached &&
+    config?.version === 1 &&
+    Array.isArray(config.vendorAccounts) &&
+    config.vendorAccounts.every((account) =>
+      Array.isArray(account.vendorDomains),
+    )
+    ? cached
+    : null;
 }
 
 /** Restricts storage to trusted contexts and drops 0.7.0 keys. */

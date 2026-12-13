@@ -12,17 +12,22 @@
  */
 export type PageKind = "order" | "product" | "recipe" | "pdf" | "page";
 
+/** One visible table, as `browserClipInput.tables` takes it. */
+export type BundleTable = { caption?: string; rows: string[][] };
+/** One same-site product, order or recipe link, as `browserClipInput.links` takes it. */
+export type BundleLink = { href: string; text?: string };
+
 export type PageBundle = {
   pageUrl: string;
   canonicalUrl?: string;
   title: string;
   kind: PageKind;
   compactText: string;
-  tables: string[][][];
+  tables: BundleTable[];
   jsonLd: unknown[];
   openGraph: Record<string, string>;
   recipeHtml?: string;
-  links: string[];
+  links: BundleLink[];
   candidateImageUrls: string[];
   /** Product identifiers found in JSON-LD (gtin, sku, mpn, asin). */
   identifiers: Record<string, string>;
@@ -130,6 +135,7 @@ export function compactPageBundle(limits: {
         ""
       ).toLowerCase();
       if (
+        key.length > 100 ||
         !/^(?:og|product|twitter):/u.test(key) ||
         /token|csrf|nonce|session/u.test(key)
       )
@@ -184,8 +190,8 @@ export function compactPageBundle(limits: {
     return lines.join("\n");
   };
 
-  const readTables = (): string[][][] => {
-    const tables: string[][][] = [];
+  const readTables = (): BundleTable[] => {
+    const tables: BundleTable[] = [];
     for (const table of document.querySelectorAll("table")) {
       if (tables.length >= 5 || !visible(table)) continue;
       const rows: string[][] = [];
@@ -200,13 +206,16 @@ export function compactPageBundle(limits: {
           );
         if (cells.some(Boolean)) rows.push(cells);
       }
-      if (rows.length) tables.push(rows);
+      const caption = table.caption
+        ? redact(clean(table.caption.textContent)).slice(0, 300)
+        : "";
+      if (rows.length) tables.push({ ...(caption ? { caption } : {}), rows });
     }
     return tables;
   };
 
-  const readLinks = (): string[] => {
-    const links: string[] = [];
+  const readLinks = (): BundleLink[] => {
+    const links: BundleLink[] = [];
     for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
       "a[href]",
     )) {
@@ -215,13 +224,16 @@ export function compactPageBundle(limits: {
       const href = safeUrl(anchor.getAttribute("href"));
       if (
         href &&
+        href.length <= 2_000 &&
         new URL(href).hostname === location.hostname &&
         /\/(?:dp|gp\/product|product|products|p|item|items|ip|order|orders|order-details|recipe|recipes)\b/iu.test(
           new URL(href).pathname,
         ) &&
-        !links.includes(href)
-      )
-        links.push(href);
+        !links.some((link) => link.href === href)
+      ) {
+        const text = redact(clean(anchor.textContent)).slice(0, 300);
+        links.push({ href, ...(text ? { text } : {}) });
+      }
     }
     return links;
   };
