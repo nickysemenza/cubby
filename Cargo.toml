@@ -7,7 +7,6 @@ members = [
   "crates/recipebridge",
   "crates/cubby-media",
   "crates/cubby-html",
-  "crates/cubby-receipt",
   "crates/cookbook-wasm",
   "crates/cubby-ffi",
   "crates/cubby-ffi/bindgen",

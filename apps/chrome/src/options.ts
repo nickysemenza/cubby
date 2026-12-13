@@ -1,14 +1,3 @@
-import {
-  evidencePage,
-  evidenceLabels,
-  knownOrders,
-  type EvidenceKind,
-} from "./page-evidence.ts";
-import {
-  isOrderHistory,
-  orderHistory,
-  type HistoryOrder,
-} from "./order-history.ts";
 import { orderNumber, RETAILERS, type Retailer } from "./retailers.ts";
 import {
   parseConnectionCode,
@@ -16,7 +5,6 @@ import {
   updateApprovals,
   writeConnection,
   type CaptureRecord,
-  type ExtensionState,
 } from "./state.ts";
 
 const byId = <T extends HTMLElement>(id: string) =>
@@ -39,7 +27,6 @@ const capturesEmpty = byId<HTMLParagraphElement>("captures-empty");
 const OUTCOME_LABELS: Record<CaptureRecord["outcome"], string> = {
   ingested: "Sent",
   replayed: "Already in Cubby",
-  skipped_unchanged: "Already sent",
   refused: "Refused",
   failed: "Not sent",
 };
@@ -81,10 +68,13 @@ async function serverStatus(
   }
 }
 
+/** Cubby's search for the order number shows its receipt and Purchase. */
 function orderLink(origin: string, id: string, label: string) {
+  const url = new URL("/search", origin);
+  url.searchParams.set("q", id);
   const link = document.createElement("a");
-  link.href = new URL("/orders/amazon/" + encodeURIComponent(id), origin).href;
-  link.className = "captured-order__link";
+  link.href = url.href;
+  link.className = "order-link";
   link.target = "_blank";
   link.rel = "noreferrer";
   link.textContent = label;
@@ -101,7 +91,7 @@ function captureMessage(id: string, latest: CaptureRecord | null | undefined) {
   if (latest?.detail === "incomplete_receipt")
     return "Couldn’t verify every item against the receipt total. Nothing sent.";
   return !id
-    ? "Open Amazon Your Orders or an order details page to capture automatically."
+    ? "Open an Amazon order details page to capture it automatically."
     : !latest
       ? "Captures automatically when the order page loads."
       : latest.detail === "unsupported_payment"
@@ -121,26 +111,14 @@ type OrderPresentation = {
 };
 type OrderRow = OrderPresentation & {
   orderId: string;
-  date?: string | null;
   capturedAt?: string;
   status?: string;
   problem?: boolean;
-};
-type HistoryProgress = {
-  message: string;
-  states: Record<string, string>;
-  updatedAt: number;
 };
 
 const usd = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
-});
-const dateFormat = new Intl.DateTimeFormat("en-US", {
-  year: "numeric",
-  month: "short",
-  day: "numeric",
-  timeZone: "UTC",
 });
 const captureDateFormat = new Intl.DateTimeFormat("en-US", {
   year: "numeric",
@@ -159,42 +137,35 @@ setTheme();
 function orderRow(origin: string, order: OrderRow, current = false) {
   const row = document.createElement("li");
   const heading = document.createElement("div");
-  heading.className = "captured-order__heading";
+  heading.className = "order-heading";
   const title = document.createElement("h3");
-  title.className = "captured-order__title";
+  title.className = "order-title";
   title.textContent = `${order.kind ?? "Amazon"} order`;
   heading.append(title);
   if (order.total != null && Number.isFinite(order.total)) {
     const amount = document.createElement("span");
-    amount.className = "captured-order__amount";
+    amount.className = "order-amount";
     amount.textContent = usd.format(order.total);
     heading.append(amount);
   }
 
   const meta = document.createElement("div");
-  meta.className = "captured-order__meta";
-  if (order.date || order.capturedAt) {
+  meta.className = "order-meta";
+  if (order.capturedAt) {
     const date = document.createElement("time");
-    date.dateTime = order.date || order.capturedAt || "";
+    date.dateTime = order.capturedAt;
     const value = new Date(date.dateTime);
-    date.textContent = order.date
-      ? Number.isNaN(value.getTime())
-        ? order.date
-        : dateFormat.format(value)
-      : Number.isNaN(value.getTime())
-        ? ""
-        : "Captured " + captureDateFormat.format(value);
-    if (date.textContent) meta.append(date);
+    if (!Number.isNaN(value.getTime())) {
+      date.textContent = "Captured " + captureDateFormat.format(value);
+      meta.append(date);
+    }
   }
   const status = document.createElement("span");
-  status.className = "order-progress";
+  status.className = "order-status";
   status.classList.toggle("problem", Boolean(order.problem));
   status.textContent = order.status ?? "";
-  status.dataset["fallback"] = status.textContent;
-  status.dataset["problem"] = String(Boolean(order.problem));
   status.hidden = !order.status;
   if (order.orderId) {
-    row.dataset["orderId"] = order.orderId;
     meta.append(
       orderLink(
         origin,
@@ -212,7 +183,7 @@ function orderRow(origin: string, order: OrderRow, current = false) {
     products.className = "order-products";
     for (const product of previews.slice(0, 2)) {
       const item = document.createElement("li");
-      item.className = "captured-order__item";
+      item.className = "order-item";
       if (product.imageUrl && URL.canParse(product.imageUrl)) {
         const url = new URL(product.imageUrl);
         if (
@@ -227,7 +198,7 @@ function orderRow(origin: string, order: OrderRow, current = false) {
           !url.hash
         ) {
           const image = document.createElement("img");
-          image.className = "captured-order__thumb";
+          image.className = "order-thumb";
           image.alt = "";
           image.loading = "lazy";
           image.referrerPolicy = "no-referrer";
@@ -237,7 +208,7 @@ function orderRow(origin: string, order: OrderRow, current = false) {
         }
       }
       const name = document.createElement("span");
-      name.className = "captured-order__item-body";
+      name.className = "order-item-body";
       name.textContent = product.title;
       item.append(name);
       products.append(item);
@@ -285,105 +256,7 @@ function renderRecent(
   capturesEmpty.hidden = rows.length > 0;
 }
 
-type HistoryView = {
-  key: string;
-  url: string;
-  wholeFoods: boolean;
-  orders: Promise<(HistoryOrder & OrderPresentation)[] | null>;
-  progress?: HistoryProgress | null;
-  fallback: string;
-};
-
-let history: HistoryView | undefined;
-
-function historyView(tabId: number, url: string, wholeFoods: boolean) {
-  const key = `history:${tabId}`;
-  if (
-    history?.key === key &&
-    history.url === url &&
-    history.wholeFoods === wholeFoods
-  )
-    return history;
-  const view: HistoryView = {
-    key,
-    url,
-    wholeFoods,
-    orders: chrome.scripting
-      .executeScript({
-        target: { tabId },
-        func: orderHistory,
-        args: [url, wholeFoods],
-      })
-      .then(
-        ([scan]) => scan?.result ?? null,
-        () => null,
-      ),
-    fallback: "Reading order summaries…",
-  };
-  history = view;
-  void chrome.storage.session
-    .get([key])
-    .then((stored) => {
-      if (view.progress === undefined) {
-        view.progress = (stored[key] as HistoryProgress | undefined) ?? null;
-        if (view === history) renderProgress(view);
-      }
-    })
-    .catch(() => {});
-  return view;
-}
-
-function renderProgress(view: HistoryView) {
-  const message = view.progress?.message || view.fallback;
-  if (result.textContent !== message) result.textContent = message;
-  for (const row of orderList.children) {
-    if (!(row instanceof HTMLElement)) continue;
-    const status = row.querySelector<HTMLElement>(".order-progress");
-    const orderId = row.dataset["orderId"];
-    if (!status || !orderId) continue;
-    const live = view.progress?.states[orderId];
-    const label = live ?? status.dataset["fallback"] ?? "";
-    if (status.textContent !== label) status.textContent = label;
-    status.hidden = !status.textContent;
-    status.classList.toggle(
-      "problem",
-      live
-        ? ["Failed", "Review", "Payment needs review", "Partial"].includes(live)
-        : status.dataset["problem"] === "true",
-    );
-  }
-}
-
 let revision = 0;
-let accessConnection: ExtensionState["connection"] = null;
-function renderAccess(enabled: boolean, state: ExtensionState) {
-  accessConnection = state.connection;
-  byId("page-access").hidden = !enabled;
-  const container = byId("page-types");
-  const access = state.approvals.amazon?.evidence;
-  for (const [key, name] of Object.entries(evidenceLabels)) {
-    const kind = key as EvidenceKind;
-    const existing = container.querySelector<HTMLInputElement>(
-      `input[name="${key}"]`,
-    );
-    const input = existing ?? document.createElement("input");
-    if (!existing) {
-      const label = document.createElement("label");
-      input.type = "checkbox";
-      input.name = key;
-      label.append(input, document.createTextNode(name));
-      container.append(label);
-      input.addEventListener("change", () => {
-        const checked = input.checked;
-        void updateApprovals(({ amazon }) => {
-          if (amazon) amazon.evidence = { ...amazon.evidence, [kind]: checked };
-        }, accessConnection);
-      });
-    }
-    input.checked = !!access?.[kind];
-  }
-}
-let evidenceKey: string | undefined;
 async function render() {
   const version = ++revision;
   const state = await readState();
@@ -397,8 +270,6 @@ async function render() {
   if (version !== revision) return;
   const enabled = rows.some((row) => row.enabled);
   const active = Boolean(status?.active && enabled);
-  renderAccess(active, state);
-  evidenceKey = undefined;
   connectForm.hidden = Boolean(usable && status?.active);
   byId("settings").hidden = !connection;
   openLink.hidden = !connection;
@@ -421,54 +292,25 @@ async function render() {
     ...(status?.active ? rows.map((row) => row.item) : []),
   );
   byId("current").hidden = !active;
-  return renderPage(state, tabs[0]?.url, tabs[0]?.id, active, version);
-}
-async function renderSupportingPage(
-  page: NonNullable<ReturnType<typeof evidencePage>>,
-  tabId: number,
-  state: Awaited<ReturnType<typeof readState>>,
-  version: number,
-) {
-  history = undefined;
-  orderList.replaceChildren();
-  byId("current-heading").textContent = evidenceLabels[page.kind];
-  result.classList.remove("problem");
-
-  if (!state.approvals.amazon?.evidence?.[page.kind]) {
-    result.textContent = "Off · Enable in Capture settings.";
-  } else if (!knownOrders(page, state).length) {
-    result.textContent = "No matching order captured in this browser.";
-  } else {
-    const key = "evidence:" + tabId;
-    const stored = await chrome.storage.session.get(key);
-    if (version !== revision) return;
-    evidenceKey = key;
-    result.textContent =
-      typeof stored[key] === "string"
-        ? stored[key]
-        : "Revisit this page to check for details.";
-  }
+  renderPage(state, tabs[0]?.url, active);
 }
 function showGroceryControl(
   active: boolean,
   groceryPage: boolean,
-  historyPage: boolean,
   allowed: boolean,
 ) {
   const grocery = byId<HTMLButtonElement>("grocery");
 
-  grocery.hidden = !active || (!groceryPage && !historyPage && !allowed);
+  grocery.hidden = !active || (!groceryPage && !allowed);
   grocery.textContent = allowed
     ? "Turn off Whole Foods"
     : "Allow Whole Foods receipts";
   grocery.classList.toggle("secondary", allowed || !groceryPage);
 }
-async function renderPage(
+function renderPage(
   state: Awaited<ReturnType<typeof readState>>,
   url: string | undefined,
-  tabId: number | undefined,
   active: boolean,
-  version: number,
 ) {
   const { connection, captures } = state;
   const id = orderNumber(url ?? "");
@@ -479,9 +321,8 @@ async function renderPage(
     : orderPath.startsWith("/uff/")
       ? "Fresh"
       : "Amazon";
-  const historyPage = isOrderHistory(url);
   const allowed = Boolean(state.approvals.amazon?.wholeFoods);
-  showGroceryControl(active, groceryPage, historyPage, allowed);
+  showGroceryControl(active, groceryPage, allowed);
   const recent = latestCaptures(captures);
   const latest = recent.get(id);
   capture.hidden =
@@ -489,61 +330,11 @@ async function renderPage(
   capture.dataset["order"] = id;
   byId("history").hidden = !connection;
   if (!connection) {
-    history = undefined;
     orderList.replaceChildren();
     captureList.replaceChildren();
     return;
   }
 
-  const page = url && evidencePage(url);
-  if (active && page && tabId !== undefined) {
-    renderRecent(connection.origin, recent, new Set());
-    await renderSupportingPage(page, tabId, state, version);
-    return;
-  }
-  if (active && historyPage && url && tabId !== undefined) {
-    byId("current-heading").textContent = "Orders on this page";
-    result.classList.remove("problem");
-    const view = historyView(tabId, url, allowed);
-    result.textContent = view.progress?.message || view.fallback;
-    const orders = await view.orders;
-    if (version !== revision) return;
-    view.fallback = !orders
-      ? "Couldn’t read this order page."
-      : orders.length
-        ? "Waiting for Cubby to check this list…"
-        : "No approved order summaries found.";
-    const onPage = new Set<string>();
-    const entries = [];
-    for (const order of orders ?? []) {
-      if (onPage.has(order.orderId)) continue;
-      onPage.add(order.orderId);
-      const record = recent.get(order.orderId);
-      const presentation = record ? captureRow(record) : undefined;
-      entries.push(
-        orderRow(connection.origin, {
-          ...order,
-          productCount: Math.max(
-            order.products.length,
-            presentation?.productCount ?? 0,
-          ),
-          date: order.orderedAt,
-          total: order.total ?? presentation?.total,
-          previews: order.previews?.length
-            ? order.previews
-            : presentation?.previews,
-          status: presentation?.status,
-          problem: presentation?.problem,
-        }),
-      );
-    }
-    orderList.replaceChildren(...entries);
-    renderProgress(view);
-    renderRecent(connection.origin, recent, onPage);
-    return;
-  }
-
-  history = undefined;
   byId("current-heading").textContent = "Current page";
   result.textContent =
     groceryPage && !allowed
@@ -678,27 +469,6 @@ disconnect.addEventListener("click", () => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "session" && evidenceKey && changes[evidenceKey]) {
-    const message = changes[evidenceKey]?.newValue;
-    if (typeof message === "string") result.textContent = message;
-  }
-  if (area === "session" && history && Object.hasOwn(changes, history.key)) {
-    history.progress =
-      (changes[history.key]?.newValue as HistoryProgress | undefined) ?? null;
-    const view = history;
-    renderProgress(view);
-    const ids = Object.keys(view.progress?.states ?? {});
-    if (ids.length)
-      void view.orders.then((rows) => {
-        if (
-          history === view &&
-          ids.some((id) => !rows?.some((r) => r.orderId === id))
-        ) {
-          history = undefined;
-          void render();
-        }
-      });
-  }
   if (
     area === "local" &&
     ["connection", "approvals", "captures"].some((key) =>
@@ -708,11 +478,4 @@ chrome.storage.onChanged.addListener((changes, area) => {
     void render();
 });
 
-void chrome.tabs
-  .query({ active: true, currentWindow: true })
-  .then(([tab]) => {
-    if (tab?.id !== undefined)
-      return chrome.runtime.sendMessage({ checkHistory: tab.id });
-  })
-  .catch(() => {});
 void render();

@@ -1,13 +1,11 @@
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
-import { systemPrincipal } from "~/server/http/authenticate";
-import { requireActor } from "~/server/http/request-context";
-import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
-import { createTestRequestContext } from "~/server/testing/request-context";
+import { readCaptureConvergenceReceipt } from "~/server/domains/purchase-import/operations/capture-convergence";
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
@@ -17,11 +15,10 @@ import {
   revokeMemberGrant,
 } from "../repo/grants";
 import { captureForDatabase } from "./capture-routes";
-import { readCapturedOrder } from "./order-detail";
 
 describe("Member-bound capture", () => {
   const ctx = withTestDb();
-  it("checks ownership, replays once and refuses a revoked credential", async () => {
+  it("checks ownership, replays once, keeps printed refunds and refuses a revoked credential", async () => {
     const { db, actor } = ctx;
     const party = await insert(db, "ledgerParty", {
       kind: "member",
@@ -98,126 +95,40 @@ describe("Member-bound capture", () => {
         ),
       });
     const id = "111-0000000-0000001";
-    const history = (returnStatus?: string) =>
-      endpoint.history.POST({
-        params: {},
-        request: new Request("https://cubby.example.test/api/capture/history", {
-          method: "POST",
-          headers: { Authorization: "CubbyCapture " + token },
-          body: JSON.stringify({
-            version: 1,
-            orders: [
-              {
-                orderId: id,
-                kind: "Amazon",
-                orderedAt: "2026-01-15",
-                total: 10,
-                products: [],
-                returnStatus,
-              },
-            ],
+    const observations = (orderId: string) =>
+      repositoryQueries(db)
+        .select({
+          party: sourceOrderObservation.ledgerPartyId,
+          extraction: sourceOrderObservation.extraction,
+        })
+        .from(sourceOrderObservation)
+        .where(
+          eq(sourceOrderObservation.sourceExternalKey, "amazon:" + orderId),
+        );
+    const outcomes = async (orderId: string) =>
+      (
+        await readCaptureConvergenceReceipt(db, {
+          externalKeys: ["amazon:" + orderId],
+          includeItems: true,
+        })
+      ).items ?? [];
+    expect(await (await submit()).json()).toMatchObject({ status: "ingested" });
+    expect(await (await submit()).json()).toMatchObject({ status: "replayed" });
+    expect(await (await submit()).json()).toMatchObject({ status: "replayed" });
+    expect(await observations(id)).toEqual([
+      expect.objectContaining({
+        party: party.id,
+        extraction: expect.objectContaining({
+          candidate: expect.objectContaining({
+            printedGrandTotal: 10,
+            lines: [expect.objectContaining({ title: "Synthetic Widget" })],
           }),
         }),
-      });
-    expect(await (await history()).json()).toEqual({
-      missing: [id],
-      held: [],
-      gaps: [],
-    });
-    expect(await readCapturedOrder(db, party.id, id)).toMatchObject({
-      summary: { total: 10 },
-      receipt: null,
-      outcome: null,
-    });
-    expect(await readCapturedOrder(db, other.id, id)).toBeNull();
-    expect(await (await submit()).json()).toMatchObject({ status: "ingested" });
-    // A ready receipt gets one gap entry: its product page is still unread.
-    expect(await (await history()).json()).toEqual({
-      missing: [],
-      held: [],
-      gaps: [
-        {
-          orderId: id,
-          products: ["B000000001"],
-          shipment: true,
-          return: false,
-          gift_card: false,
-          review: false,
-        },
-      ],
-    });
-    // The first request can be interrupted before the detail tab loads.
-    expect(await (await history("refunded")).json()).toMatchObject({
-      missing: [id],
-      held: [],
-      gaps: [{ orderId: id, return: true }],
-    });
-    expect(await (await history("refunded")).json()).toMatchObject({
-      missing: [id],
-      held: [],
-    });
-    expect(await (await submit()).json()).toMatchObject({ status: "replayed" });
-    expect(await (await history("refunded")).json()).toMatchObject({
-      missing: [],
-      held: [],
-    });
-    expect(await readCapturedOrder(db, party.id, id)).toMatchObject({
-      receipt: { total: 10, lines: [{ title: "Synthetic Widget" }] },
-    });
-    expect(await readCapturedOrder(db, other.id, id)).toBeNull();
-    expect(await (await submit()).json()).toMatchObject({ status: "replayed" });
+      }),
+    ]);
     expect(
       (await readCaptureSettings(db, member)).grants[0]?.captureCount,
     ).toBe(1);
-    const product = {
-      kind: "product",
-      orderId: id,
-      asin: "B000000001",
-      title: "Synthetic Widget",
-      brand: "Example",
-    };
-    const postProduct = async () => {
-      const result = await endpoint.evidence.POST({
-        params: {},
-        request: new Request(
-          "https://cubby.example.test/api/capture/evidence",
-          {
-            method: "POST",
-            headers: { Authorization: "CubbyCapture " + token },
-            body: JSON.stringify({ version: 1, items: [product] }),
-          },
-        ),
-      });
-      expect(result.status).toBe(200);
-      return result.json();
-    };
-    expect(await postProduct()).toMatchObject({ saved: 1, replayed: 0 });
-    expect(await postProduct()).toMatchObject({ saved: 0, replayed: 1 });
-    expect(await readCapturedOrder(db, other.id, id)).toBeNull();
-    const context = requireActor(
-      createTestRequestContext(db, { auth: { userId: actor.userId } }),
-    );
-    const { handleOperationRequest } = createOperationDispatch({
-      authenticate: async () =>
-        systemPrincipal(context, { channel: "browser", credential: "cookie" }),
-    });
-    const response = await handleOperationRequest(
-      new Request("https://cubby.example/api/operations/work.capturedOrder", {
-        method: "POST",
-        body: JSON.stringify({
-          operation: "work.capturedOrder",
-          input: { orderId: id },
-        }),
-      }),
-    );
-    expect(await response.json()).toMatchObject({
-      ok: true,
-      data: {
-        receipt: { total: 10 },
-        summary: { orderId: id },
-        pageEvidence: [product],
-      },
-    });
     const paidId = "111-0000000-0000003";
     const paid = {
       orderId: paidId,
@@ -235,14 +146,22 @@ describe("Member-bound capture", () => {
       200,
     );
     expect((await submit(paid)).status).toBe(200);
-    expect(await readCapturedOrder(db, party.id, paidId)).toMatchObject({
-      receipt: {
-        giftCardApplied: 10,
-        total: 10,
-        giftHold: "no_stored_value_account",
-        refunds: [{ ...refund, posted: false }],
-      },
-    });
+    // With no stored value account the credit is held, yet it stays on the
+    // immutable observation that printed it; a later page without it does
+    // not erase it.
+    const candidates = (await observations(paidId)).map(
+      (row) => row.extraction.candidate,
+    );
+    expect(candidates).toHaveLength(2);
+    expect(candidates).toContainEqual(
+      expect.objectContaining({
+        printedGrandTotal: 10,
+        storedValueRefunds: [refund],
+      }),
+    );
+    expect(
+      candidates.filter((candidate) => !candidate?.storedValueRefunds),
+    ).toHaveLength(1);
     await insert(db, "financialAccount", {
       name: "Synthetic stored value",
       identity: { kind: "stored_value" },
@@ -252,22 +171,25 @@ describe("Member-bound capture", () => {
     expect((await submit({ ...paid, giftCardRefunds: [refund] })).status).toBe(
       200,
     );
-    expect(await readCapturedOrder(db, party.id, paidId)).toMatchObject({
-      receipt: { giftHold: null, refunds: [{ ...refund, posted: true }] },
-      outcome: { settledAmount: 8, netSpend: 8, paymentSettled: true },
-    });
+    expect(await outcomes(paidId)).toContainEqual(
+      expect.objectContaining({
+        settledAmount: 8,
+        netSpend: 8,
+        paymentSettled: true,
+      }),
+    );
     const remainder = { ...refund, reference: "credit-2", amount: 8 };
     expect(
       (await submit({ ...paid, giftCardRefunds: [refund, remainder] })).status,
     ).toBe(200);
-    expect(await readCapturedOrder(db, party.id, paidId)).toMatchObject({
-      outcome: {
+    expect(await outcomes(paidId)).toContainEqual(
+      expect.objectContaining({
         settledAmount: 0,
         netSpend: 0,
         paymentSettled: true,
         itemLines: 1,
-      },
-    });
+      }),
+    );
     const grocery = {
       orderId: "111-0000000-0000002",
       pageUrl:
@@ -319,35 +241,6 @@ describe("Member-bound capture", () => {
       title: "Synthetic produce (0.5 lb)",
     });
     const freshId = "111-0000000-0000004";
-    const mixed = () =>
-      endpoint.history.POST({
-        params: {},
-        request: new Request("https://cubby.example.test/api/capture/history", {
-          method: "POST",
-          headers: {
-            Authorization: "CubbyCapture " + token,
-            origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
-          },
-          body: JSON.stringify({
-            version: 1,
-            orders: [
-              { orderId: id, kind: "Amazon" },
-              { orderId: grocery.orderId, kind: "Whole Foods" },
-              { orderId: freshId, kind: "Fresh" },
-            ].map((o) => ({
-              ...o,
-              orderedAt: "2026-01-15",
-              total: 10,
-              products: ["B000000001"],
-            })),
-          }),
-        }),
-      });
-    expect(await (await mixed()).json()).toMatchObject({
-      missing: [freshId],
-      held: [],
-      gaps: [{ orderId: id }, { orderId: grocery.orderId }],
-    });
     const fresh = {
       orderId: freshId,
       pageUrl:
@@ -358,27 +251,46 @@ describe("Member-bound capture", () => {
       ],
       charges: [{ kind: "tip", label: "Driver tip", amount: 2 }],
     };
-    expect((await submit({ ...fresh, grandTotal: 11 })).status).toBe(422);
+    const unbalanced = await submit({ ...fresh, grandTotal: 11 });
+    expect(unbalanced.status).toBe(422);
+    expect(await unbalanced.json()).toMatchObject({
+      issues: [
+        {
+          path: "order",
+          message: expect.stringContaining("incomplete_receipt"),
+        },
+      ],
+    });
     expect(await (await submit(fresh)).json()).toMatchObject({
       status: "ingested",
     });
-    expect(await (await mixed()).json()).toMatchObject({
-      missing: [],
-      held: [],
-      gaps: [
-        { orderId: id },
-        { orderId: grocery.orderId },
-        { orderId: freshId },
-      ],
+    expect(
+      (await observations(freshId))[0]?.extraction.candidate,
+    ).toMatchObject({
+      merchant: "Amazon Fresh",
+      printedGrandTotal: 10,
+      lines: [{ amount: 8 }, { amount: 2, lineKind: "tip" }],
     });
-    expect(await readCapturedOrder(db, party.id, freshId)).toMatchObject({
-      summary: { kind: "Fresh" },
-      receipt: {
-        merchant: "Amazon Fresh",
-        total: 10,
-        lines: [{ amount: 8 }, { amount: 2, kind: "tip" }],
-      },
+    // An order whose Purchase is booked to another member's account at the
+    // Vendor is refused, not re-filed under this capture key's account.
+    const bookedId = "111-0000000-0000005";
+    await insert(db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: foreign.id,
+      orderId: bookedId,
+      date: "2026-01-15",
     });
+    expect(
+      (
+        await submit({
+          orderId: bookedId,
+          pageUrl:
+            "https://www.amazon.com/gp/your-account/order-details?orderID=" +
+            bookedId,
+        })
+      ).status,
+    ).toBe(409);
+    expect(await observations(bookedId)).toEqual([]);
     const second = await insert(db, "vendor", {
       name: "Second grocery fixture",
       browserDomains: ["wholefoodsmarket.com"],
@@ -390,11 +302,10 @@ describe("Member-bound capture", () => {
     expect((await submit(grocery)).status).toBe(409);
     expect(await revokeMemberGrant(db, actor.userId, grant.id)).toBe(true);
     expect((await submit()).status).toBe(401);
-    expect((await history()).status).toBe(401);
     expect(
       await repositoryQueries(db)
         .select({ id: sourceOrderObservation.id })
         .from(sourceOrderObservation),
-    ).toHaveLength(4);
+    ).toHaveLength(6);
   });
 });

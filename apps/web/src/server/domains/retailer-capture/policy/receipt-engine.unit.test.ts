@@ -1,18 +1,25 @@
 import { readFileSync } from "node:fs";
 
+import {
+  canonicalImageUrl,
+  canonicalProductUrl,
+  parsePrintedUsd,
+  receiptRefusal,
+} from "@cubby/schemas/receipt-validator";
 import { type RetailerIntakeOrder } from "@cubby/schemas/retailer-intake";
 import { describe, expect, it } from "vite-plus/test";
 
 import { verifiedReceiptSubmission } from "./intake-to-capture";
-import { parsePrintedUsd, validateReceipt } from "./receipt-engine";
 
 /**
- * The crate's own vectors, which its native tests and the extension's service
- * worker spec (`apps/chrome/tests/receipt-engine.spec.ts`) also run: the same
- * payloads must get the same answer from the same module in every host.
+ * The shared validator's vectors, which the extension's service worker spec
+ * (`apps/chrome/tests/receipt-engine.spec.ts`) also runs: the same payloads
+ * must get the same answer from the same module in every host.
  */
 type Golden = {
   usd: [text: string, cents: number | null][];
+  product_urls: [url: string, canonical: string | null][];
+  image_urls: [url: string, canonical: string | null][];
   orders: Record<string, RetailerIntakeOrder>;
   receipts: {
     name: string;
@@ -22,11 +29,11 @@ type Golden = {
     unset?: string[];
   }[];
 };
-// SAFETY: the crate's tests deserialize this file into the same shape.
+// SAFETY: the Chrome spec reads this file into the same shape.
 const golden = JSON.parse(
   readFileSync(
     new URL(
-      "../../../../../../../crates/cubby-receipt/fixtures/receipts.json",
+      "../../../../../../../packages/schemas/src/__fixtures__/receipt-vectors.json",
       import.meta.url,
     ),
     "utf8",
@@ -70,11 +77,11 @@ const submitted = (order: unknown) =>
     order,
   });
 
-describe("receipt engine", () => {
-  it("gives every golden receipt the verdict the crate and the extension give", () => {
+describe("receipt validator", () => {
+  it("gives every golden receipt its refusal code, or none", () => {
     expect(
-      receipts.map(({ name, order }) => [name, validateReceipt(order)]),
-    ).toEqual(receipts.map(({ name, refusal }) => [name, refusal === null]));
+      receipts.map(({ name, order }) => [name, receiptRefusal(order)]),
+    ).toEqual(receipts.map(({ name, refusal }) => [name, refusal]));
   });
 
   it("enforces every golden verdict at the server intake boundary", () => {
@@ -83,9 +90,35 @@ describe("receipt engine", () => {
     ).toEqual(receipts.map(({ name, refusal }) => [name, refusal === null]));
   });
 
+  it("names the refusal in the intake issue", () => {
+    const refused = receipts.find(
+      ({ refusal }) => refusal === "unsupported_payment",
+    )!;
+    expect(submitted(refused.order).error?.issues).toContainEqual(
+      expect.objectContaining({
+        path: ["order"],
+        params: { refusal: "unsupported_payment" },
+      }),
+    );
+  });
+
+  it("refuses what is not an order payload", () => {
+    for (const payload of [undefined, null, [], {}, { retailer: "amazon" }])
+      expect(receiptRefusal(payload)).toBe("invalid_receipt");
+  });
+
   it("parses golden printed USD amounts to signed whole cents", () => {
     expect(golden.usd.map(([text]) => [text, parsePrintedUsd(text)])).toEqual(
       golden.usd.map(([text, cents]) => [text, cents ?? NaN]),
     );
+  });
+
+  it("canonicalizes golden product and image addresses", () => {
+    expect(
+      golden.product_urls.map(([url]) => [url, canonicalProductUrl(url)]),
+    ).toEqual(golden.product_urls);
+    expect(
+      golden.image_urls.map(([url]) => [url, canonicalImageUrl(url)]),
+    ).toEqual(golden.image_urls);
   });
 });

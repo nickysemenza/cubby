@@ -13,8 +13,6 @@ import {
   type Worker,
 } from "@playwright/test";
 
-import { sameDestination } from "../src/history-tabs.ts";
-import { planEvidence } from "../src/enrichment.ts";
 import { freshReceipt } from "../src/fresh.ts";
 import { extractAmazonOrder } from "../src/extract-amazon.ts";
 import { RETAILERS } from "../src/retailers.ts";
@@ -28,20 +26,17 @@ const ORDER_URL =
   "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000001&ref=ppx_yo_dt_b_order_details_o00";
 const HISTORY_URL = "https://www.amazon.com/gp/css/order-history";
 const FIRST_ORDER = "111-0000000-0000001";
-const orderId = (suffix: number) =>
-  "111-0000000-" + String(suffix).padStart(7, "0");
-const detailUrl = (id: string) =>
-  "https://www.amazon.com/gp/your-account/order-details?orderID=" + id;
+const SECOND_ORDER = "111-0000000-0000002";
+/** A Your Orders card: an order the member has not opened. */
 const historyCard = (id: string, path = "/gp/your-account/order-details") => `
 <div class="order-card">
   <div class="order-header">
     <span class="aok-break-word">January 15, 2026</span>
     <span class="aok-break-word">$26.47</span>
-    ${id}<a href="${path}?orderID=${id}&amp;ref=discard#discard">Details</a>
+    ${id}<a href="${path}?orderID=${id}">Details</a>
   </div>
   <a href="/dp/B000000001"><img width="50" height="50" alt=""></a>
-  <a href="/gp/product/B000000001"><img width="50" height="50" alt=""></a>
-  <a hidden href="/dp/B000000009"><img width="50" height="50" alt=""></a>
+  <a href="/progress-tracker/package?orderId=${id}">Track package</a>
 </div>`;
 const SEARCH_URL = "https://www.amazon.com/s?k=synthetic";
 /** Long enough for an unwanted capture to have reached the mock. */
@@ -109,7 +104,7 @@ async function launch(variant: "store" | "consented"): Promise<Harness> {
     if (path === "/gp/css/order-history")
       return route.fulfill({
         contentType: "text/html",
-        body: historyCard(FIRST_ORDER),
+        body: historyCard(FIRST_ORDER) + historyCard(SECOND_ORDER),
       });
     if (path === "/s")
       return route.fulfill({ contentType: "text/html", body: searchHtml });
@@ -164,6 +159,10 @@ async function visit(harness: Harness, url: string) {
   return page;
 }
 
+/** The search for an order number on the connected Cubby. */
+const cubbyOrder = (harness: Harness, id: string) =>
+  harness.mock.origin + "/search?q=" + id;
+
 const storedCaptures = (harness: Harness) =>
   harness.worker.evaluate(async () => {
     const { captures } = await chrome.storage.local.get("captures");
@@ -207,14 +206,13 @@ test("without a grant, a connected extension reads no retailer page", async () =
     await visit(harness, HISTORY_URL);
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(harness.mock.requests).toHaveLength(0);
-    expect(harness.mock.histories).toHaveLength(0);
     expect(await storedCaptures(harness)).toHaveLength(0);
   } finally {
     await harness.cleanup();
   }
 });
 
-test("after opt-in, a visited order page is captured once and replays converge", async () => {
+test("after opt-in, every visit to an order page is sent and Cubby replays an unchanged one", async () => {
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
@@ -225,7 +223,6 @@ test("after opt-in, a visited order page is captured once and replays converge",
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(harness.mock.requests).toHaveLength(0);
 
-    expect(harness.mock.histories).toHaveLength(0);
     await options
       .getByRole("button", { name: "Allow Amazon order pages" })
       .click();
@@ -289,31 +286,20 @@ test("after opt-in, a visited order page is captured once and replays converge",
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(harness.mock.requests).toHaveLength(1);
 
-    // Revisiting an unchanged order sends nothing.
-    await visit(harness, ORDER_URL);
-    await expect
-      .poll(async () => (await storedCaptures(harness))[0]?.outcome)
-      .toBe("skipped_unchanged");
-    expect(harness.mock.requests).toHaveLength(1);
-
-    // With local history gone (another profile, a reinstall), Cubby replays.
-    await harness.worker.evaluate(() =>
-      chrome.storage.local.remove("captures"),
-    );
+    // Revisiting an unchanged order sends it again: Cubby's replay, not a
+    // local cache, decides that nothing changed.
     await visit(harness, ORDER_URL);
     await expect.poll(() => harness.mock.requests.length).toBe(2);
     await expect
       .poll(async () => (await storedCaptures(harness))[0]?.outcome)
       .toBe("replayed");
+    expect(harness.mock.requests[1]).toEqual(harness.mock.requests[0]);
     expect(harness.mock.orders.size).toBe(1);
     await options.bringToFront();
     await options.reload();
     await expect(options.locator("#captures a").first()).toHaveAttribute(
       "href",
-      new URL(
-        "/orders/amazon/111-0000000-0000001",
-        new URL(harness.mock.origin).origin,
-      ).href,
+      cubbyOrder(harness, FIRST_ORDER),
     );
     await expect(options.locator("#captures")).toContainText(
       "Already in Cubby",
@@ -445,311 +431,101 @@ test("capture retries only after a failure and links a sent order directly", asy
     await expect(options.locator("#capture")).toBeHidden();
     await expect(
       options.getByRole("link", { name: "View order ↗" }),
-    ).toHaveAttribute(
-      "href",
-      harness.mock.origin + "/orders/amazon/" + FIRST_ORDER,
-    );
+    ).toHaveAttribute("href", cubbyOrder(harness, FIRST_ORDER));
     expect(harness.mock.requests).toHaveLength(1);
   } finally {
     await harness.cleanup();
   }
 });
 
-test("history submits visible approved summaries and opens only missing supported details", async () => {
+test("an order list or supporting page is never read, and no tab is opened", async () => {
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
     await options.locator("#retailers button").click();
-    const fresh = orderId(2);
-    const grocery = orderId(3);
-    const held = orderId(4);
-    const captured = orderId(5);
-    const missing2 = orderId(6);
-    const hidden = orderId(7);
-    const html = await readFile(
-      join(fixtures, "amazon-order-details.html"),
-      "utf8",
+    await expect(options.locator("#retailers")).toContainText(
+      "Turn off Amazon",
+    );
+    await harness.context.route(
+      /^https:\/\/www\.amazon\.com\/(?:progress-tracker|dp)\//u,
+      (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: historyCard(FIRST_ORDER),
+        }),
     );
     const opened: string[] = [];
-    let ownedOpen = 0;
-    await harness.context.route(
-      "https://www.amazon.com/gp/your-account/order-details**",
-      async (route) => {
-        const url = route.request().url();
-        opened.push(url);
-        const id = new URL(url).searchParams.get("orderID")!;
-        await route.fulfill({
-          contentType: "text/html",
-          body: html.replaceAll(FIRST_ORDER, id),
-        });
-      },
-    );
-    await harness.context.route(HISTORY_URL, (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body: [
-          historyCard(FIRST_ORDER),
-          historyCard(FIRST_ORDER),
-          historyCard(fresh, "/uff/your-account/order-details"),
-          historyCard(grocery, "/fopo/order-details"),
-          historyCard(held),
-          historyCard(captured),
-          historyCard(missing2),
-          `<div style="display:none">${historyCard(hidden)}</div>`,
-          '<a href="/gp/css/order-history?next=1">Next</a><a href="/dp/B000000008">Recommendation</a>',
-        ].join(""),
-      }),
-    );
-    const userTab = await visit(harness, detailUrl(captured));
-    await expect.poll(() => harness.mock.requests.length).toBe(1);
-    harness.mock.respondToHistory = () => ({
-      missing: [
-        ...[FIRST_ORDER, missing2, captured].filter(
-          (id) => !harness.mock.orders.has("amazon:" + id),
-        ),
-        grocery,
-        held,
-        hidden,
-        orderId(99),
-      ],
-      held: [held],
-    });
-    const list = await harness.context.newPage();
-    let peak = 0;
-    harness.context.on("page", (tab) => {
-      ownedOpen++;
-      peak = Math.max(peak, ownedOpen);
-      tab.once("close", () => {
-        ownedOpen--;
-      });
-    });
-    await list.goto(HISTORY_URL);
-    await expect
-      .poll(() => harness.mock.requests.map((order) => order.orderId))
-      .toEqual([captured, FIRST_ORDER, missing2]);
-    await expect.poll(() => ownedOpen).toBe(0);
-    expect(peak).toBe(1);
-    expect(userTab.isClosed()).toBe(false);
-    expect(list.isClosed()).toBe(false);
-    expect(opened).toEqual([
-      detailUrl(captured),
-      detailUrl(FIRST_ORDER),
-      detailUrl(missing2),
-    ]);
-    expect(harness.mock.histories).toEqual([
-      {
-        version: 1,
-        orders: [FIRST_ORDER, fresh, held, captured, missing2].map((id) => ({
-          orderId: id,
-          kind: id === fresh ? "Fresh" : "Amazon",
-          orderedAt: "2026-01-15",
-          total: 26.47,
-          products: ["B000000001"],
-        })),
-      },
-    ]);
+    harness.context.on("page", (page) => opened.push(page.url()));
+    const list = await visit(harness, HISTORY_URL);
     await list.bringToFront();
-    await options.reload();
-    await expect(options.locator("#orders a").first()).toHaveAttribute(
-      "href",
-      harness.mock.origin + "/orders/amazon/" + FIRST_ORDER,
+    await visit(
+      harness,
+      "https://www.amazon.com/progress-tracker/package?orderId=" + FIRST_ORDER,
     );
-    await list.reload();
-    await expect.poll(() => harness.mock.histories.length).toBe(2);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    await visit(harness, "https://www.amazon.com/dp/B000000001");
+    await new Promise((resolve) => setTimeout(resolve, QUIET_MS * 2));
+    expect(harness.mock.requests).toHaveLength(0);
+    expect(harness.mock.rawBodies).toHaveLength(0);
+    // Only the three pages this test opened itself.
     expect(opened).toHaveLength(3);
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("history payload and detail work are bounded", async () => {
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    await options.locator("#retailers button").click();
-    await harness.context.route(HISTORY_URL, (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body: Array.from({ length: 55 }, (_, i) =>
-          historyCard(orderId(i + 1)),
-        ).join(""),
-      }),
-    );
-    harness.mock.respondToHistory = ({ orders }) => ({
-      missing: orders.map(({ orderId }) => orderId),
-      held: [],
-    });
-    await visit(harness, HISTORY_URL);
-    await expect
-      .poll(() => harness.mock.requests.length, { timeout: 30000 })
-      .toBe(10);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
-    expect(harness.mock.requests.map(({ orderId: id }) => id)).toEqual(
-      Array.from({ length: 10 }, (_, i) => orderId(i + 1)),
-    );
-    expect(harness.mock.histories[0]?.orders).toHaveLength(50);
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("a history detail redirected to sign-in stays open and stops the batch", async () => {
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    await options.locator("#retailers button").click();
-    const next = orderId(2);
-    await harness.context.route(HISTORY_URL, (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body: historyCard(FIRST_ORDER) + historyCard(next),
-      }),
-    );
-    await harness.context.route(detailUrl(FIRST_ORDER), (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body: `<script>location.replace("/ap/signin")</script>`,
-      }),
-    );
-    await harness.context.route("https://www.amazon.com/ap/signin", (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body: '<form id="ap_signin_form"></form>',
-      }),
-    );
-    harness.mock.respondToHistory = () => ({
-      missing: [FIRST_ORDER, next],
-      held: [],
-    });
-    const signInUrl = "https://www.amazon.com/ap/signin";
-    await visit(harness, HISTORY_URL);
-    const openSignIn = () =>
-      harness.context.pages().some((tab) => tab.url() === signInUrl);
-    await expect.poll(openSignIn).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
-    expect(openSignIn()).toBe(true);
-    await expect
-      .poll(() =>
-        harness.worker.evaluate(async () => {
-          const [list] = await chrome.tabs.query({
-            active: true,
-            currentWindow: true,
-          });
-          const key = "history:" + list?.id;
-          return (await chrome.storage.session.get(key))[key];
-        }),
-      )
-      .toMatchObject({
-        states: { [FIRST_ORDER]: "Retry later", [next]: "Retry later" },
-      });
-    expect(harness.mock.requests).toHaveLength(0);
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("taking over a history detail makes it a user tab and stops the batch", async () => {
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    await options.locator("#retailers button").click();
-    const next = orderId(2);
-    await harness.context.route(HISTORY_URL, (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body: historyCard(FIRST_ORDER) + historyCard(next),
-      }),
-    );
-    const list = await harness.context.newPage();
-    // A navigation request can precede Playwright attaching its frame.
-    const created = harness.context.waitForEvent("page");
-    await harness.context.route(detailUrl(FIRST_ORDER), async (route) => {
-      const tab = await created;
-      await tab.bringToFront();
-      await route.fulfill({ contentType: "text/html", body: "User took over" });
-    });
-    harness.mock.respondToHistory = () => ({
-      missing: [FIRST_ORDER, next],
-      held: [],
-    });
-    await list.goto(HISTORY_URL);
-    await expect
-      .poll(() =>
-        harness.context
-          .pages()
-          .some((tab) => tab.url() === detailUrl(FIRST_ORDER)),
-      )
-      .toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
     expect(
-      harness.context
-        .pages()
-        .some((tab) => tab.url() === detailUrl(FIRST_ORDER)),
-    ).toBe(true);
-    expect(harness.mock.requests).toHaveLength(0);
+      harness.context.pages().filter((page) => page.url().includes("orderID")),
+    ).toHaveLength(0);
   } finally {
     await harness.cleanup();
   }
 });
 
-test("revoking after a history response prevents opening any detail tab", async () => {
-  const harness = await launch("consented");
+test("a connection code for a Cubby this build was not configured for is refused", async () => {
+  const harness = await launch("store");
   try {
-    const options = await connect(harness);
-    await options.locator("#retailers button").click();
-    let opened = false;
-    await harness.context.route(detailUrl(FIRST_ORDER), (route) => {
-      opened = true;
-      return route.abort();
-    });
-    harness.mock.respondToHistory = () => {
-      harness.mock.revoke();
-      return { missing: [FIRST_ORDER], held: [] };
-    };
-    await visit(harness, HISTORY_URL);
-    await expect(options.locator("#connection-status")).toContainText(
-      "Stopped:",
+    const options = await openOptions(harness);
+    const elsewhere = Buffer.from("https://cubby.example").toString(
+      "base64url",
     );
-    expect(opened).toBe(false);
-    expect(harness.mock.requests).toHaveLength(0);
+    await options
+      .getByLabel("Connection code from Cubby")
+      .fill(`cubbycap1.${elsewhere}.${harness.mock.token}`);
+    await options.getByRole("button", { name: "Connect" }).click();
+    await expect(options.locator("#connect-error")).toHaveText(
+      "That is not a Cubby connection code.",
+    );
+    expect(
+      await harness.worker.evaluate(() =>
+        chrome.storage.local.get("connection"),
+      ),
+    ).toEqual({});
   } finally {
     await harness.cleanup();
   }
 });
 
-test("Whole Foods details capture automatically after separate approval", async () => {
+test("Whole Foods receipts capture automatically after separate approval", async () => {
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
     await options.locator("#retailers button").click();
-    const id = orderId(2);
-    const path = "/fopo/order-details";
-    const receipt = "https://www.amazon.com" + path + "?orderID=" + id;
-    await harness.context.route(HISTORY_URL, (route) =>
-      route.fulfill({ contentType: "text/html", body: historyCard(id, path) }),
-    );
+    const id = SECOND_ORDER;
+    const receipt = "https://www.amazon.com/fopo/order-details?orderID=" + id;
     await harness.context.route(receipt, (route) =>
       route.fulfill({
         contentType: "text/html",
         body: `<div id="f3_food_ItemList"><div class="a-row a-spacing-base"><a href="/dp/B000000001">Fixture beans</a><span>$4.00</span><span>Qty: 1</span><span>$1.00 promotions applied</span></div><div hidden><div class="a-row a-spacing-base"><a href="/dp/B000000002">Fixture produce</a><img src="https://m.media-amazon.com/images/W/test/images/I/item.jpg?private"><span>$2.50</span><span>Qty: 0.5 lb</span><span>$5.00/lb</span></div></div></div><div id="f3_food_WfmInStoreOrderSummary">Order #: ${id} Purchased Thursday, January 15, 2026 Total Savings -$1.00 Grand Total $6.50 Payment Methods Private</div>`,
       }),
     );
-    harness.mock.respondToHistory = () => ({ missing: [id], held: [] });
-    const list = await visit(harness, HISTORY_URL);
-    await list.bringToFront();
+    // Amazon approval alone does not cover Whole Foods.
+    const page = await visit(harness, receipt);
+    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    expect(harness.mock.requests).toHaveLength(0);
+    await page.bringToFront();
     await options.reload();
     await expect(options.locator("#grocery")).toBeVisible();
-    expect(harness.mock.histories).toHaveLength(0);
     await options
       .locator("#grocery")
       .evaluate((button: HTMLButtonElement) => button.click());
     await expect.poll(() => harness.mock.requests.length).toBe(1);
-    expect(harness.mock.histories[0]?.orders[0]).toMatchObject({
-      orderId: id,
-      kind: "Whole Foods",
-    });
     expect(harness.mock.requests[0]).toMatchObject({
+      orderId: id,
       grandTotal: 6.5,
       lines: [
         { amount: 4 },
@@ -957,86 +733,6 @@ test("refunds require explicit completed gift-card credit, amount, date and even
   });
 });
 
-test("explicit history return status requests a server acknowledgment for an unchanged receipt", async () => {
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    await options.locator("#retailers button").click();
-    await visit(harness, ORDER_URL);
-    await expect.poll(() => harness.mock.requests.length).toBe(1);
-    const other = orderId(2);
-    const addStatus = (id: string, status: string) =>
-      historyCard(id)
-        .trim()
-        .replace(/<\/div>$/u, status + "</div>");
-    await harness.context.route(HISTORY_URL, (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body:
-          addStatus(
-            FIRST_ORDER,
-            '<div data-component="returnStatus">Refund issued</div>',
-          ) +
-          addStatus(
-            other,
-            '<div data-component="returnStatus">Return started</div>',
-          ) +
-          addStatus(
-            orderId(3),
-            '<div data-component="returnStatus">Refund pending</div><div hidden data-component="returnStatus">Refund issued</div>',
-          ),
-      }),
-    );
-    harness.mock.respondToHistory = () => ({
-      missing: [FIRST_ORDER, FIRST_ORDER],
-      held: [],
-    });
-    await visit(harness, HISTORY_URL);
-    await expect.poll(() => harness.mock.requests.length).toBe(2);
-    expect(harness.mock.requests[1]).toEqual(harness.mock.requests[0]);
-    expect(
-      harness.mock.histories[0]?.orders.map(({ returnStatus }) => returnStatus),
-    ).toEqual(["refunded", "started", undefined]);
-    await expect
-      .poll(async () => (await storedCaptures(harness))[0]?.outcome)
-      .toBe("replayed");
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("a history detail failure is throttled across repeated visits", async () => {
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    await options.locator("#retailers button").click();
-    let opened = 0;
-    await harness.context.route(detailUrl(FIRST_ORDER), (route) => {
-      opened++;
-      return route.fulfill({
-        contentType: "text/html",
-        body: "<main>Incomplete order</main>",
-      });
-    });
-    harness.mock.respondToHistory = () => ({
-      missing: [FIRST_ORDER],
-      held: [],
-    });
-    const history = await visit(harness, HISTORY_URL);
-    await expect
-      .poll(async () => (await storedCaptures(harness))[0]?.outcome)
-      .toBe("failed");
-    for (let visit = 2; visit <= 3; visit++) {
-      await history.reload();
-      await expect.poll(() => harness.mock.histories.length).toBe(visit);
-    }
-    expect(opened).toBe(1);
-    expect(harness.mock.requests).toHaveLength(0);
-  } finally {
-    await harness.cleanup();
-  }
-});
-
 test("automatic intake sends separate gift card tender and confirmed credit fields", async () => {
   const harness = await launch("consented");
   try {
@@ -1071,59 +767,6 @@ test("automatic intake sends separate gift card tender and confirmed credit fiel
       ],
       charges: [{ kind: "shipping" }, { kind: "discount" }, { kind: "tax" }],
     });
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-test("a timed-out history load cannot capture when the inactive tab eventually finishes", async () => {
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    await options.locator("#retailers button").click();
-    const next = orderId(2);
-    await harness.context.route(HISTORY_URL, (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body: historyCard(FIRST_ORDER) + historyCard(next),
-      }),
-    );
-    let release: () => void = () => {};
-    const stalled = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let opened = 0;
-    const html = await readFile(
-      join(fixtures, "amazon-order-details.html"),
-      "utf8",
-    );
-    await harness.context.route(
-      "https://www.amazon.com/gp/your-account/order-details**",
-      async (route) => {
-        opened++;
-        await stalled;
-        await route.fulfill({ contentType: "text/html", body: html });
-      },
-    );
-    harness.mock.respondToHistory = () => ({
-      missing: [FIRST_ORDER, next],
-      held: [],
-    });
-    await visit(harness, HISTORY_URL);
-    await expect.poll(() => opened).toBe(1);
-    // The route has started navigating, but deliberately outlasts the load deadline.
-    await new Promise((resolve) => setTimeout(resolve, 16_000));
-    release();
-    await expect
-      .poll(() =>
-        harness.context
-          .pages()
-          .some((tab) => tab.url() === detailUrl(FIRST_ORDER)),
-      )
-      .toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
-    expect(harness.mock.requests).toHaveLength(0);
-    expect(opened).toBe(1);
   } finally {
     await harness.cleanup();
   }
@@ -1167,43 +810,24 @@ test("Fresh holds unsupported payment details and mismatched item counts", async
   await page.setContent(freshFixture.replace("(1)", "(2)"));
   expect(await read()).toEqual({ ok: false, reason: "incomplete_receipt" });
 });
-test("late Fresh cards retain thumbnails locally and send only balanced receipts", async () => {
+
+test("a visited Fresh receipt sends only a balanced receipt", async () => {
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
     await options.locator("#retailers button").click();
-    const path = "/uff/your-account/order-details";
-    const card = historyCard(FIRST_ORDER, path).replace(
-      'alt=""',
-      'alt="Test fruit" src="https://m.media-amazon.com/images/I/sample.jpg"',
+    const url =
+      "https://www.amazon.com/uff/your-account/order-details?orderID=" +
+      FIRST_ORDER;
+    await harness.context.route(url, (route) =>
+      route.fulfill({ contentType: "text/html", body: freshFixture }),
     );
-    await harness.context.route(HISTORY_URL, (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body:
-          '<main></main><script>setTimeout(()=>document.querySelector("main").innerHTML=' +
-          JSON.stringify(card) +
-          ",350)</script>",
-      }),
-    );
-    await harness.context.route(
-      "https://www.amazon.com" + path + "**",
-      (route) =>
-        route.fulfill({
-          contentType: "text/html",
-          body: freshFixture,
-        }),
-    );
-    harness.mock.respondToHistory = () => ({
-      held: [],
-      missing: [FIRST_ORDER],
-    });
-    const current = await visit(harness, HISTORY_URL);
+    const current = await visit(harness, url);
+    await expect.poll(() => harness.mock.requests.length).toBe(1);
     await current.bringToFront();
     await options.reload();
-    await expect.poll(() => harness.mock.requests.length).toBe(1);
-    await expect(options.locator("#orders")).toContainText("Test fruit");
-    await expect(options.locator("#result")).toContainText("1 of 1");
+    await expect(options.locator("#orders")).toContainText("Fresh order");
+    await expect(options.locator("#result")).toHaveText("Sent");
     const manifest = JSON.parse(
       await readFile(join(root, "manifest.json"), "utf8"),
     ) as { version: string };
@@ -1213,10 +837,6 @@ test("late Fresh cards retain thumbnails locally and send only balanced receipts
     await expect(options.locator("#build")).toHaveText(
       / · [a-f0-9]{8,}( · dirty)?$/u,
     );
-    expect(harness.mock.histories[0]?.orders[0]).toMatchObject({
-      kind: "Fresh",
-    });
-    expect(harness.mock.histories[0]?.orders[0]).not.toHaveProperty("previews");
     expect(harness.mock.requests[0]).toMatchObject({
       grandTotal: 26.47,
       charges: [
@@ -1234,574 +854,4 @@ test("late Fresh cards retain thumbnails locally and send only balanced receipts
   } finally {
     await harness.cleanup();
   }
-});
-
-test("approved visited pages send only order-bound evidence with no receipt replay", async () => {
-  const h = await launch("consented");
-  try {
-    const options = await connect(h);
-    await options.locator("#retailers button").click();
-    await visit(h, detailUrl(FIRST_ORDER));
-    await expect.poll(() => h.mock.requests.length).toBe(1);
-    const open = async (path: string, body: string) => {
-      const url = "https://www.amazon.com" + path;
-      await h.context.route(url, (r) =>
-        r.fulfill({ contentType: "text/html", body }),
-      );
-      return visit(h, url);
-    };
-    const product =
-      '<input id="ASIN" value="B000000001"><span id="productTitle">Test fruit</span><div id="productOverview_feature_div"><table><tr><td>Brand</td><td>Orchard</td></tr></table></div><img id="landingImage" src="https://m.media-amazon.com/images/I/fruit.jpg?discard=1"><span>PRIVATE</span>';
-    await open("/dp/B000000001", product);
-    await options.bringToFront();
-    await options.locator("#settings summary").click();
-    for (const name of [
-      "Products from captured orders",
-      "Package tracking",
-      "Returns and refund status",
-      "Order-linked gift card activity",
-    ]) {
-      await options.getByLabel(name).check();
-      await expect(options.getByLabel(name)).toBeChecked();
-    }
-    await open("/dp/B000000009", product.replace("B000000001", "B000000009"));
-    await open(
-      "/dp/B000000001?variant=2",
-      product.replace("B000000001", "B000000009"),
-    );
-    await open("/dp/B000000001?ok=1", product);
-    await expect.poll(() => h.mock.evidence.length).toBe(1);
-    expect(h.mock.evidence[0]).toEqual({
-      kind: "product",
-      orderId: FIRST_ORDER,
-      asin: "B000000001",
-      title: "Test fruit",
-      brand: "Orchard",
-      imageUrl: "https://m.media-amazon.com/images/I/fruit.jpg",
-    });
-    await open(
-      "/progress-tracker/package?orderId=" + FIRST_ORDER + "&packageIndex=2",
-      "<h1>Delivered December 1</h1><div>Tracking ID: wrong123</div>" +
-        '<a href="/gp/your-account/order-details?orderId=111-0000000-0000002">View order details</a>',
-    );
-    await open(
-      "/progress-tracker/package?orderId=" + FIRST_ORDER,
-      '<h1>Track package</h1><a href="/your-orders/order-details?orderID=' +
-        FIRST_ORDER +
-        '">Order</a><div id="tracking-page">' +
-        FIRST_ORDER +
-        '<div id="primaryStatus">Out for delivery</div><div>Tracking ID: example123</div></div>',
-    );
-    await expect.poll(() => h.mock.evidence.length).toBe(2);
-    expect(h.mock.evidence[1]).toMatchObject({ tracking: "EXAMPLE123" });
-    await open(
-      "/spr/returns/details",
-      '<section data-return-id="RET12345">' +
-        FIRST_ORDER +
-        '<h1>Refund issued</h1><div class="refund-amount">$2.50</div></section>',
-    );
-    await expect.poll(() => h.mock.evidence.length).toBe(3);
-    await open(
-      "/gc/balance",
-      '<table id="gcActivityTable"><tbody><tr data-transaction-id="TEST1234"><td>January 15, 2026</td><td>' +
-        FIRST_ORDER +
-        '</td><td>+$2.50</td><td>$98.12</td></tr><tr data-transaction-id="TEST1235"><td>January 15, 2026</td><td>' +
-        FIRST_ORDER +
-        '</td><td>- $5.50</td><td>$92.62</td></tr><tr data-transaction-id="TEST1236"><td>January 15, 2026</td><td>' +
-        FIRST_ORDER +
-        "</td><td>+$-1.00</td><td>$91.62</td></tr><tr><td>PRIVATE</td></tr></tbody></table>",
-    );
-    await expect.poll(() => h.mock.evidence.length).toBe(5);
-    expect(h.mock.evidence.slice(1)).toEqual([
-      {
-        kind: "shipment",
-        orderId: FIRST_ORDER,
-        tracking: "EXAMPLE123",
-        status: "out_for_delivery",
-      },
-      {
-        kind: "return",
-        orderId: FIRST_ORDER,
-        reference: "RET12345",
-        status: "refunded",
-        amount: 2.5,
-      },
-      {
-        kind: "gift_card",
-        orderId: FIRST_ORDER,
-        reference: "TEST1234",
-        amount: 2.5,
-        occurredAt: "2026-01-15",
-      },
-      {
-        kind: "gift_card",
-        orderId: FIRST_ORDER,
-        reference: "TEST1235",
-        amount: -5.5,
-        occurredAt: "2026-01-15",
-      },
-    ]);
-    expect(h.mock.requests).toHaveLength(1);
-  } finally {
-    await h.cleanup();
-  }
-});
-
-test("a saved list can identify a product without opening receipts and disconnect clears that scope", async () => {
-  const h = await launch("consented");
-  try {
-    const options = await connect(h);
-    await options.locator("#retailers button").click();
-    await options.locator("#settings summary").click();
-    const toggle = options.getByLabel("Products from captured orders");
-    await toggle.check();
-    await visit(h, HISTORY_URL);
-    await expect.poll(() => h.mock.histories.length).toBe(1);
-    await expect
-      .poll(() =>
-        h.worker.evaluate(
-          async () =>
-            (await chrome.storage.local.get("summaries"))["summaries"],
-        ),
-      )
-      .toEqual([
-        { orderId: FIRST_ORDER, kind: "Amazon", products: ["B000000001"] },
-      ]);
-    const url = "https://www.amazon.com/dp/B000000001";
-    await h.context.route(url, (r) =>
-      r.fulfill({
-        contentType: "text/html",
-        body: '<input id="ASIN" value="B000000001"><span id="productTitle">Test fruit</span>',
-      }),
-    );
-    await visit(h, url);
-    await expect.poll(() => h.mock.evidence.length).toBe(1);
-    expect(h.mock.requests).toHaveLength(0);
-    await options.bringToFront();
-    await options.locator("#disconnect").click();
-    await expect
-      .poll(() =>
-        h.worker.evaluate(
-          async () =>
-            (await chrome.storage.local.get("summaries"))["summaries"],
-        ),
-      )
-      .toBeUndefined();
-  } finally {
-    await h.cleanup();
-  }
-});
-
-test("visited list fills only approved gaps, rechecks and closes its own tabs", async () => {
-  const h = await launch("consented");
-  try {
-    const options = await connect(h);
-    await options.locator("#retailers button").click();
-    await options.locator("#settings summary").click();
-    for (const name of [
-      "Products from captured orders",
-      "Package tracking",
-      "Returns and refund status",
-      "Order-linked gift card activity",
-    ])
-      await options.getByLabel(name).check();
-    const id = FIRST_ORDER;
-    const tracking = "/progress-tracker/package?orderId=" + id;
-    const ret = "/spr/returns/details?orderID=" + id;
-    const card = historyCard(id).replace(
-      '<div class="order-header">',
-      '<a href="' +
-        tracking +
-        '">Track</a><a href="' +
-        ret +
-        '">Return</a><a href="/spr/returns/details?orderID=' +
-        orderId(8) +
-        '">Other</a><div class="order-header">',
-    );
-    const opened: string[] = [];
-    const pages: Record<string, string> = {
-      [tracking]:
-        '<div id="tracking-page">' +
-        id +
-        '<div id="primaryStatus">Out for delivery</div><div>Tracking ID: example123</div></div>',
-      [ret]:
-        '<section data-return-id="RET12345">' +
-        id +
-        '<h1>Refund issued</h1><div class="refund-amount">$2.50</div></section>',
-      "/gc/balance":
-        '<table id="gcActivityTable"><tbody><tr data-transaction-id="TEST1234"><td>January 15, 2026</td><td>' +
-        id +
-        "</td><td>+$2.50</td></tr></tbody></table>",
-      "/dp/B000000001":
-        '<input id="ASIN" value="B000000001"><span id="productTitle">Test fruit</span>',
-    };
-    await h.context.route("https://www.amazon.com/**", (r) => {
-      const url = new URL(r.request().url());
-      const path = url.pathname + url.search;
-      if (url.href === HISTORY_URL)
-        return r.fulfill({ contentType: "text/html", body: card });
-      opened.push(path);
-      return r.fulfill({ contentType: "text/html", body: pages[path] ?? "" });
-    });
-    h.mock.respondToHistory = () => {
-      const need = h.mock.evidence.length < 4;
-      return {
-        missing: [],
-        held: [],
-        gaps: [
-          {
-            orderId: id,
-            products: need ? ["B000000001", "B000000009"] : [],
-            shipment: need,
-            return: need,
-            gift_card: need,
-            review: false,
-          },
-        ],
-      };
-    };
-    const before = h.context.pages().length;
-    const list = await visit(h, HISTORY_URL);
-    await expect.poll(() => h.mock.evidence.length, { timeout: 15000 }).toBe(4);
-    await expect.poll(() => h.mock.histories.length).toBe(2);
-    expect(h.context.pages()).toHaveLength(before + 1);
-    expect(opened.sort()).toEqual(Object.keys(pages).sort());
-    expect(JSON.stringify(h.mock.histories)).not.toContain("progress-tracker");
-    await list.reload();
-    await expect.poll(() => h.mock.histories.length).toBe(3);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
-    expect(opened).toHaveLength(4);
-    expect(h.mock.requests).toHaveLength(0);
-  } finally {
-    await h.cleanup();
-  }
-});
-
-test("unresolved product gaps stay pending and do not reopen on refresh", async () => {
-  const h = await launch("consented");
-  try {
-    const options = await connect(h);
-    await options.locator("#retailers button").click();
-    await options.locator("#settings summary").click();
-    await options.getByLabel("Products from captured orders").check();
-    const opened: string[] = [];
-    await h.context.route("https://www.amazon.com/**", (route) => {
-      const url = route.request().url();
-      if (url === HISTORY_URL)
-        return route.fulfill({
-          contentType: "text/html",
-          body: historyCard(FIRST_ORDER) + historyCard(orderId(2)),
-        });
-      opened.push(url);
-      return route.fulfill({
-        contentType: "text/html",
-        body: '<input id="ASIN" value="B000000001"><span id="productTitle">Example</span>',
-      });
-    });
-    h.mock.respondToHistory = ({ orders }) => ({
-      missing: [],
-      held: [],
-      gaps: orders.map((o) => ({
-        orderId: o.orderId,
-        products: ["B000000001"],
-        shipment: false,
-        return: false,
-        gift_card: true,
-        review: o.orderId === FIRST_ORDER,
-      })),
-    });
-    const list = await visit(h, HISTORY_URL);
-    await expect.poll(() => h.mock.histories.length).toBe(2);
-    expect(h.mock.evidence).toHaveLength(2);
-    const progress = () =>
-      h.worker.evaluate(async () => {
-        const [tab] = await chrome.tabs.query({
-          active: true,
-          currentWindow: true,
-        });
-        const key = "history:" + tab?.id;
-        return (await chrome.storage.session.get(key))[key];
-      });
-    await expect.poll(progress).toMatchObject({
-      message: "2 checked · 0 complete · 1 pending · 1 needs review",
-    });
-    await list.reload();
-    await expect.poll(() => h.mock.histories.length).toBe(3);
-    await expect.poll(progress).toMatchObject({
-      message: "2 checked · 0 complete · 1 pending · 1 needs review",
-    });
-    expect(opened).toEqual(["https://www.amazon.com/dp/B000000001"]);
-  } finally {
-    await h.cleanup();
-  }
-});
-
-test("a saved order discovers its package link without resending the receipt", async () => {
-  const h = await launch("consented");
-  try {
-    const options = await connect(h);
-    await options.locator("#retailers button").click();
-    await options.locator("#settings summary").click();
-    await options.getByLabel("Package tracking").check();
-    const tracking = "/progress-tracker/package?orderId=" + FIRST_ORDER;
-    const opened: string[] = [];
-    await h.context.route("https://www.amazon.com/**", (route) => {
-      const url = route.request().url();
-      if (url === HISTORY_URL)
-        return route.fulfill({
-          contentType: "text/html",
-          body: historyCard(FIRST_ORDER).replace(
-            '<div class="order-header">',
-            '<div class="shipment-status">Shipped</div><div class="order-header">',
-          ),
-        });
-      opened.push(url);
-      return route.fulfill({
-        contentType: "text/html",
-        body:
-          url === detailUrl(FIRST_ORDER)
-            ? '<a href="' + tracking + '">Track</a>'
-            : "<h1>Delivered  February 12</h1><section>Tracking ID: example123</section>" +
-              '<a href="/gp/your-account/order-details?orderId=' +
-              FIRST_ORDER +
-              '">View order details</a>',
-      });
-    });
-    h.mock.respondToHistory = () => ({
-      missing: [],
-      held: [],
-      gaps: [
-        {
-          orderId: FIRST_ORDER,
-          products: [],
-          shipment: !h.mock.evidence.length,
-          return: false,
-          gift_card: false,
-          review: false,
-        },
-      ],
-    });
-    await visit(h, HISTORY_URL);
-    await expect.poll(() => h.mock.evidence.length).toBe(1);
-    expect(h.mock.requests).toHaveLength(0);
-    expect(opened).toEqual([
-      detailUrl(FIRST_ORDER),
-      "https://www.amazon.com" + tracking,
-    ]);
-  } finally {
-    await h.cleanup();
-  }
-});
-
-test("tracking links cannot consume the entire supporting page budget", () => {
-  const id = FIRST_ORDER;
-  const products = ["B000000001"];
-  const links = Array.from(
-    { length: 12 },
-    (_, i) =>
-      "https://www.amazon.com/progress-tracker/package?orderId=" +
-      id +
-      "&packageIndex=" +
-      i,
-  );
-  const { jobs } = planEvidence(
-    [
-      {
-        orderId: id,
-        kind: "Amazon",
-        url: detailUrl(id),
-        orderedAt: null,
-        total: null,
-        products,
-        links,
-        hasPackage: true,
-      },
-    ],
-    [
-      {
-        orderId: id,
-        products,
-        shipment: true,
-        return: false,
-        gift_card: true,
-        review: false,
-      },
-    ],
-    {
-      connection: null,
-      captures: [],
-      summaries: [],
-      approvals: {
-        amazon: {
-          approvedAt: "",
-          evidence: { shipment: true, product: true, gift_card: true },
-        },
-      },
-    },
-  );
-  expect(jobs.slice(0, 3).map((j) => j.kind)).toEqual([
-    "shipment",
-    "gift_card",
-    "product",
-  ]);
-  expect(jobs.filter((j) => j.kind === "shipment").map((j) => j.url)).toEqual(
-    links,
-  );
-});
-
-test("payment review survives the automatic recheck and cooldown", async () => {
-  const h = await launch("consented");
-  try {
-    const options = await connect(h);
-    await options.locator("#retailers button").click();
-    await options.locator("#settings summary").click();
-    await options.getByLabel("Products from captured orders").check();
-    const html = await readFile(
-      join(fixtures, "amazon-order-details.html"),
-      "utf8",
-    );
-    await h.context.route(HISTORY_URL, (r) =>
-      r.fulfill({ contentType: "text/html", body: historyCard(FIRST_ORDER) }),
-    );
-    await h.context.route(detailUrl(FIRST_ORDER), (r) =>
-      r.fulfill({
-        contentType: "text/html",
-        body: html.replace(
-          '<div data-component="chargeSummary">',
-          '<div data-component="chargeSummary"><div class="od-line-item-row">Gift Card Amount: -$10.00</div>',
-        ),
-      }),
-    );
-    h.mock.respondToHistory = () => ({
-      missing: [FIRST_ORDER],
-      held: [],
-      gaps: [],
-    });
-    const list = await visit(h, HISTORY_URL);
-    const progress = () =>
-      h.worker.evaluate(async () => {
-        const [tab] = await chrome.tabs.query({
-          active: true,
-          currentWindow: true,
-        });
-        const key = "history:" + tab?.id;
-        return (await chrome.storage.session.get(key))[key];
-      });
-    for (const checks of [2, 3]) {
-      if (checks === 3) await list.reload();
-      await expect.poll(() => h.mock.histories.length).toBe(checks);
-      await expect.poll(progress).toMatchObject({
-        message: "1 checked · 0 complete · 1 needs review",
-        states: { [FIRST_ORDER]: "Payment needs review" },
-      });
-    }
-    expect(h.mock.requests).toHaveLength(0);
-  } finally {
-    await h.cleanup();
-  }
-});
-
-test("a same-order rewrite finishes the managed receipt and advances the list", async () => {
-  const h = await launch("consented");
-  try {
-    const options = await connect(h);
-    await options.locator("#retailers button").click();
-    const next = orderId(2);
-    const list = "https://www.amazon.com/your-orders/orders/ref=test";
-    await h.context.route(list, (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body: historyCard(FIRST_ORDER) + historyCard(next),
-      }),
-    );
-    const html = await readFile(
-      join(fixtures, "amazon-order-details.html"),
-      "utf8",
-    );
-    await h.context.route(detailUrl(FIRST_ORDER), (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body: html.replace(
-          "<head>",
-          '<head><script>history.replaceState(null,"","/your-orders/order-details?orderID=' +
-            FIRST_ORDER +
-            '&ref=test")</script>',
-        ),
-      }),
-    );
-    h.mock.respondToHistory = () => ({
-      missing: [FIRST_ORDER, next],
-      held: [],
-    });
-    await visit(h, list);
-    await expect
-      .poll(() => h.mock.requests.map((r) => r.orderId), { timeout: 15000 })
-      .toEqual([FIRST_ORDER, next]);
-    await expect
-      .poll(() =>
-        h.context.pages().some((p) => p.url().includes("/order-details")),
-      )
-      .toBe(false);
-  } finally {
-    await h.cleanup();
-  }
-});
-
-test("disabled checks and absent packages do not keep a saved order pending", () => {
-  const order = {
-    orderId: FIRST_ORDER,
-    kind: "Amazon" as const,
-    url: detailUrl(FIRST_ORDER),
-    orderedAt: null,
-    total: null,
-    products: ["B000000001"],
-    links: [] as string[],
-    hasPackage: false,
-  };
-  const gap = {
-    orderId: FIRST_ORDER,
-    products: order.products,
-    shipment: true,
-    return: true,
-    gift_card: true,
-    review: false,
-  };
-  const state = {
-    connection: null,
-    captures: [],
-    summaries: [],
-    approvals: { amazon: { approvedAt: "", evidence: { shipment: true } } },
-  };
-  expect(planEvidence([order], [gap], state).statuses[FIRST_ORDER]).toBe(
-    "Complete",
-  );
-  const tracking =
-    "https://www.amazon.com/progress-tracker/package/ref=test?orderId=" +
-    FIRST_ORDER;
-  expect(
-    planEvidence(
-      [{ ...order, hasPackage: true, links: [tracking] }],
-      [gap],
-      state,
-    ).jobs,
-  ).toEqual([{ kind: "shipment", url: tracking, ids: [FIRST_ORDER] }]);
-});
-
-test("managed rewrites keep the merchant, order and package identity", () => {
-  const root = "https://www.amazon.com";
-  const track = root + "/progress-tracker/package";
-  const query = "?orderID=" + FIRST_ORDER + "&packageIndex=1";
-  expect(
-    sameDestination(track + query, track + "/ref=test" + query + "&ref=extra"),
-  ).toBe(true);
-  expect(
-    sameDestination(track + query, track + query.replace("Index=1", "Index=2")),
-  ).toBe(false);
-  expect(
-    sameDestination(ORDER_URL, root + "/gp/css/summary/edit.html" + query),
-  ).toBe(true);
-  expect(sameDestination(ORDER_URL, root + "/fopo/order-details" + query)).toBe(
-    false,
-  );
-  expect(sameDestination(ORDER_URL, detailUrl(orderId(2)))).toBe(false);
 });

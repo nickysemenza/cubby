@@ -8,11 +8,9 @@
     "./workerd.js",
     "./media-workerd.js",
     "./html-workerd.js",
-    "./receipt-workerd.js",
     "./recipebridge/recipebridge.js",
     "./media/cubby_media.js",
     "./html/cubby_html.js",
-    "./receipt/cubby_receipt.js",
     "./cookbook/recipebridge_cookbook.js",
     "./*/snippets/*"
   ],
@@ -34,11 +32,6 @@
       "types": "./html/cubby_html.d.ts",
       "workerd": "./html-workerd.js",
       "default": "./html/cubby_html.js"
-    },
-    "./receipt": {
-      "types": "./receipt/cubby_receipt.d.ts",
-      "workerd": "./receipt-workerd.js",
-      "default": "./receipt/cubby_receipt.js"
     },
     "./cookbook": {
       "types": "./cookbook/recipebridge_cookbook.d.ts",

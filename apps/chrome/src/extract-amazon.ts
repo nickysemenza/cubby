@@ -7,7 +7,7 @@
  * returns only the fields of `retailerIntakeOrder`; nothing else on the page —
  * addresses, payment details, recommendations, cookies or HTML — leaves it.
  *
- * A page function cannot call WebAssembly. It reads and filters; the worker
+ * A page function can only read the DOM. It reads and filters; the worker
  * then passes its result through `validateReceipt`, which decides whether the
  * amounts add up.
  */

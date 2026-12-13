@@ -1,4 +1,4 @@
-import type { EvidenceAccess } from "./page-evidence.ts";
+import { CAPTURE_ORIGINS } from "./capture-origins.ts";
 import type { RetailerKey } from "./retailers.ts";
 
 /** The member connection is kept in `chrome.storage.local`. */
@@ -14,28 +14,22 @@ export type CaptureRecord = {
   retailer: RetailerKey;
   orderId: string;
   at: string;
-  /** SHA-256 of the facts sent; an unchanged revisit is not sent again. */
+  /** SHA-256 of the facts read from the page. */
   fingerprint: string;
-  outcome: "ingested" | "replayed" | "skipped_unchanged" | "refused" | "failed";
+  outcome: "ingested" | "replayed" | "refused" | "failed";
   detail: string;
-  products?: string[];
   previews?: { title: string; imageUrl?: string }[];
   total?: number | null;
   kind?: string;
   productCount?: number;
 };
 
-export type KnownOrder = Pick<CaptureRecord, "kind" | "products" | "orderId">;
 export type ExtensionState = {
   connection: Connection | null;
   approvals: Partial<
-    Record<
-      RetailerKey,
-      { approvedAt: string; wholeFoods?: boolean; evidence?: EvidenceAccess }
-    >
+    Record<RetailerKey, { approvedAt: string; wholeFoods?: boolean }>
   >;
   captures: CaptureRecord[];
-  summaries: KnownOrder[];
 };
 
 const MAX_CAPTURES = 50;
@@ -45,13 +39,11 @@ export async function readState(): Promise<ExtensionState> {
     "connection",
     "approvals",
     "captures",
-    "summaries",
   ]);
   return {
     connection: (stored["connection"] as Connection | undefined) ?? null,
     approvals:
       (stored["approvals"] as ExtensionState["approvals"] | undefined) ?? {},
-    summaries: (stored["summaries"] as KnownOrder[] | undefined) ?? [],
     captures: (stored["captures"] as CaptureRecord[] | undefined) ?? [],
   };
 }
@@ -67,7 +59,6 @@ export async function writeConnection(connection: Connection | null) {
     ) {
       await chrome.storage.local.remove([
         "captures",
-        "summaries",
         "approvals",
         "connection",
         "captureAttempts",
@@ -99,32 +90,6 @@ function writeInOrder<T>(write: () => Promise<T>) {
   return navigator.locks.request("capture-state", write);
 }
 
-// Cards can identify a product even when Cubby has the full receipt from a
-// different device. Keep only identifiers, never the URLs or preview text.
-export function rememberSummaries(
-  connection: Connection,
-  rows: KnownOrder[],
-  held: Set<string>,
-) {
-  return writeInOrder(async () => {
-    const state = await readState();
-    if (
-      state.connection?.token !== connection.token ||
-      state.connection.refusedAt
-    )
-      return;
-    const ids = new Set(rows.map((r) => r.orderId));
-    const summaries = rows
-      .filter((r) => !held.has(r.orderId))
-      .map(({ orderId, kind, products }) => ({ orderId, kind, products }));
-    await chrome.storage.local.set({
-      summaries: [
-        ...summaries,
-        ...state.summaries.filter((r) => !ids.has(r.orderId)),
-      ].slice(0, MAX_CAPTURES),
-    });
-  });
-}
 export function appendCapture(source: Connection, record: CaptureRecord) {
   return writeInOrder(async () => {
     const { captures, connection } = await readState();
@@ -150,8 +115,8 @@ const ATTEMPT_COOLDOWN = 60_000;
 const MAX_ATTEMPTS = 3;
 const MAX_RECENT_FAILED_ORDERS = 500;
 
-/** Reserve before automatically opening a receipt. A successful capture clears
- * the reservation, including a successful dedupe or a server replay. */
+/** Reserve before automatically reading a receipt. A successful capture
+ * clears the reservation, including a server replay. */
 export function updateCaptureAttempts(
   connection: Connection,
   orderId: string,
@@ -238,11 +203,12 @@ export function parseConnectionCode(
       encodedOrigin.replaceAll("-", "+").replaceAll("_", "/"),
     );
     const url = new URL(decoded);
-    // Cubby itself must be https, except a local development server.
+    // Only a Cubby this build was configured for, or a local development
+    // server: a pasted code can never send order data anywhere else.
     const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
     if (
       url.origin !== decoded ||
-      (url.origin !== "https://cubby.nickysemenza.com" &&
+      (!CAPTURE_ORIGINS.includes(url.origin) &&
         !(local && ["https:", "http:"].includes(url.protocol)))
     )
       return null;

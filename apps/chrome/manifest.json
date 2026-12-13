@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Cubby Capture",
-  "version": "0.6.3",
-  "description": "Checks order lists and opens approved receipts, products, tracking, returns and gift card activity to fill gaps in Cubby.",
+  "version": "0.7.0",
+  "description": "Sends the approved order pages you visit to Cubby.",
   "minimum_chrome_version": "120",
   "permissions": ["storage", "scripting"],
   "optional_host_permissions": ["https://www.amazon.com/*"],
@@ -13,6 +13,6 @@
   },
   "options_ui": { "page": "options.html", "open_in_tab": true },
   "content_security_policy": {
-    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'"
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
   }
 }

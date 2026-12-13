@@ -29,7 +29,7 @@ import {
   type PurchaseImportRunExecution,
 } from "./import-source";
 export { importSourceIdentity, importSourceKind } from "./import-source";
-import { money } from "./money";
+import { money, wholeCentAmount } from "./money";
 import {
   shipmentEvidence,
   retainedShipmentEvidence,
@@ -188,6 +188,20 @@ export const extractedPaymentEvidence = z.object({
 });
 export type ExtractedPaymentEvidence = z.infer<typeof extractedPaymentEvidence>;
 
+/**
+ * A completed refund the retailer printed as credited back to stored value
+ * (a gift card balance) for this order. Kept on the immutable observation so
+ * a held or replayed credit stays on record; it is never a card payment.
+ */
+export const extractedStoredValueRefund = z.strictObject({
+  reference: z
+    .string()
+    .regex(/^[a-zA-Z0-9_-]{4,100}$/u)
+    .describe("The retailer's stable printed refund reference."),
+  amount: wholeCentAmount.positive().max(1_000_000),
+  creditedAt: z.iso.date().describe("The printed credit day."),
+});
+
 export const extractedOrderDate = z
   .union([
     // A refinement, not `.pipe(z.iso.date())`: a pipe advertises its output
@@ -254,6 +268,13 @@ export const extractedOrderCandidate = z.object({
   printedGrandTotal: money.nullable(),
   lines: z.array(extractedPurchaseLine).max(500),
   payments: z.array(extractedPaymentEvidence).max(100),
+  storedValueRefunds: z
+    .array(extractedStoredValueRefund)
+    .max(50)
+    .optional()
+    .describe(
+      "Retailer receipt capture only: completed refunds credited to stored value for this order. Omit for Email extraction.",
+    ),
   // Retained-only legacy evidence: old accepted extractions keep their literal
   // boolean. It grants no package identity, delivery or receiving authority.
   allShipmentsDelivered: z.boolean().nullable().optional(),

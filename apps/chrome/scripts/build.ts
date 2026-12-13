@@ -1,8 +1,13 @@
 /**
- * Build the unpacked extension with Node 24+ and the shared receipt WASM.
+ * Build the unpacked extension with Node 24+: each source file has its types
+ * stripped, and the two shared modules it imports from `@cubby/schemas` are
+ * copied beside it.
+ *
+ * `CUBBY_CAPTURE_ORIGINS` (comma-separated `https://` origins) names the Cubby
+ * deployments a connection code may point at. Unset, only a local development
+ * server is accepted.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
@@ -17,6 +22,7 @@ const toJs = async (file: string) =>
     mode: "strip",
   })
     .replaceAll("@cubby/schemas/retailer-registry", "./retailer-registry.js")
+    .replaceAll("@cubby/schemas/receipt-validator", "./receipt-validator.js")
     .replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2");
 
 function gitBuildLabel() {
@@ -40,12 +46,23 @@ const { version } = JSON.parse(await readFile(manifestPath, "utf8")) as {
 };
 const buildLabel = `v${version} · ${gitBuildLabel()}`;
 
+const captureOrigins = (process.env["CUBBY_CAPTURE_ORIGINS"] ?? "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+for (const origin of captureOrigins)
+  if (!URL.canParse(origin) || new URL(origin).origin !== origin)
+    throw new Error(`CUBBY_CAPTURE_ORIGINS: ${origin} is not an origin`);
+  else if (new URL(origin).protocol !== "https:")
+    throw new Error(`CUBBY_CAPTURE_ORIGINS: ${origin} is not https`);
+
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
-await writeFile(
-  join(dist, "retailer-registry.js"),
-  await toJs(join(repo, "packages/schemas/src/retailer-registry.ts")),
-);
+for (const shared of ["retailer-registry", "receipt-validator"])
+  await writeFile(
+    join(dist, shared + ".js"),
+    await toJs(join(repo, "packages/schemas/src", shared + ".ts")),
+  );
 for (const name of await readdir(src)) {
   const from = join(src, name);
   if (name.endsWith(".d.ts")) continue;
@@ -61,29 +78,13 @@ for (const name of await readdir(src)) {
     );
   else await cp(from, join(dist, name));
 }
+await writeFile(
+  join(dist, "capture-origins.js"),
+  `export const CAPTURE_ORIGINS = ${JSON.stringify(captureOrigins)};\n`,
+);
 await cp(manifestPath, join(dist, "manifest.json"));
-// The receipt engine (`src/receipt-engine.ts`) loads `cubby-receipt`, the Rust
-// module the server also runs. wasm-pack writes it to `packages/wasm/receipt`.
-const receipt = join(repo, "packages/wasm/receipt");
-const receiptFiles = ["cubby_receipt_bg.js", "cubby_receipt_bg.wasm"];
-const receiptBuilt = () =>
-  receiptFiles.every((name) => existsSync(join(receipt, name)));
-// Restores or builds it; a no-op inside an Nx task, whose graph owns `wasm`.
-execFileSync(process.execPath, [join(repo, "scripts/ensure.ts"), "wasm"], {
-  stdio: "inherit",
-});
-if (!receiptBuilt())
-  throw new Error(
-    `Receipt engine not built: run \`pnpm wasm\` to create ${receipt}`,
-  );
-for (const name of receiptFiles)
-  await cp(join(receipt, name), join(dist, name));
 await cp(
   join(repo, "packages/design-tokens/brand.css"),
   join(dist, "brand.css"),
-);
-await cp(
-  join(repo, "packages/shared/src/captured-order.css"),
-  join(dist, "captured-order.css"),
 );
 console.log(`Built ${dist}`);

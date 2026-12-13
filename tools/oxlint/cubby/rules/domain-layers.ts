@@ -83,7 +83,6 @@ export function targetPath(
 ): string | undefined {
   if (
     source === "@cubby/recipebridge/media" ||
-    source === "@cubby/recipebridge/receipt" ||
     source === "@cubby/recipebridge/html"
   )
     return `${SERVER}wasm`;
@@ -137,7 +136,7 @@ export function violation(
     return;
   }
   if (
-    /^apps\/web\/src\/server\/wasm(?:-(?:media|html|receipt|telemetry))?(?:\.ts)?$/u.test(
+    /^apps\/web\/src\/server\/wasm(?:-(?:media|html|telemetry))?(?:\.ts)?$/u.test(
       to,
     )
   )

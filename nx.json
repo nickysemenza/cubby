@@ -88,7 +88,6 @@
       "{workspaceRoot}/crates/recipebridge/**/*",
       "{workspaceRoot}/crates/cubby-media/**/*",
       "{workspaceRoot}/crates/cubby-html/**/*",
-      "{workspaceRoot}/crates/cubby-receipt/**/*",
       "{workspaceRoot}/crates/cookbook-wasm/**/*",
       "{workspaceRoot}/crates/cubby-ffi/**/*",
       "{workspaceRoot}/Cargo.{toml,lock}",
