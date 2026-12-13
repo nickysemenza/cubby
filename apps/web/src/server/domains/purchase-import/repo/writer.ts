@@ -347,7 +347,7 @@ function missingIdentityFieldsPatch(
  * is gone or another live Product already holds `(name, brandId)`, which
  * would violate `Product_name_brandId_key` and abort the money commit.
  */
-async function writableBrand(
+export async function writableBrand(
   tx: DrizzleTransaction,
   name: string,
   brandId: string,

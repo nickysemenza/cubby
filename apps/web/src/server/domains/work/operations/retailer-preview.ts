@@ -28,6 +28,8 @@ import {
   lookupBulkProductCandidates,
   productCandidateDedupKey,
 } from "~/server/domains/product/repo/bulk-candidates";
+import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
+import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import { purchaseListsItemsSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import {
@@ -71,6 +73,8 @@ type PreviewOrderContext = {
   >;
   purchasesById: ReadonlyMap<string, PreviewPurchaseRow>;
   purchasesByVendor: ReadonlyMap<string, PreviewPurchaseRow[]>;
+  /** Known sibling retailer Vendors, matched only by the exact order id. */
+  siblingVendorIds: ReadonlyMap<string, readonly string[]>;
   allocsByPurchase: ReadonlyMap<
     string,
     Array<{
@@ -131,11 +135,19 @@ function collectOrderPurchaseCandidates(
   const vendorPurchases = ctx.purchasesByVendor.get(vendorId) ?? [];
   if (order.orderId) {
     const normalizedOrderId = order.orderId.trim().toLowerCase();
-    for (const row of vendorPurchases) {
-      if (row.orderId?.trim().toLowerCase() === normalizedOrderId) {
-        push(row, "order_id");
-      }
-    }
+    const sameOrder = (rows: readonly PreviewPurchaseRow[]) =>
+      rows.filter(
+        (row) => row.orderId?.trim().toLowerCase() === normalizedOrderId,
+      );
+    const own = sameOrder(vendorPurchases);
+    // Reconcile converges a sibling retailer's Purchase of this exact order
+    // (Amazon mail of a Whole Foods Market order) when this Vendor has none.
+    const matches = own.length
+      ? own
+      : (ctx.siblingVendorIds.get(vendorId) ?? []).flatMap((siblingId) =>
+          sameOrder(ctx.purchasesByVendor.get(siblingId) ?? []),
+        );
+    for (const row of matches) push(row, "order_id");
   }
   if (order.orderedAt && targetMinor !== null) {
     for (const row of vendorPurchases) {
@@ -350,6 +362,19 @@ export async function readRetailerPreview(
   const resolvedVendorIds = uniq(
     [...vendorsByCode.values()].map((row) => parseEntityId("vendor", row.id)),
   );
+  const siblingVendorIds = new Map(
+    await Promise.all(
+      resolvedVendorIds.map(
+        async (id) => [id, await loadSiblingVendorIds(db, id)] as const,
+      ),
+    ),
+  );
+  const siblingOnlyIds = uniq([...siblingVendorIds.values()].flat()).filter(
+    (id) => !resolvedVendorIds.includes(id),
+  );
+  const orderIds = uniq(
+    input.orders.flatMap((order) => (order.orderId ? [order.orderId] : [])),
+  );
   const orderKeys = uniq(
     input.orders.flatMap((order) => {
       const vendorRow = vendorsByCode.get(order.vendorId)!;
@@ -448,6 +473,11 @@ export async function readRetailerPreview(
         WHERE ${notDeleted("p")}
           AND (
             p."vendorId" = ANY(${uuidArrayParam(canonicalUuids(resolvedVendorIds))})
+            ${
+              siblingOnlyIds.length && orderIds.length
+                ? sql`OR (p."vendorId" = ANY(${uuidArrayParam(canonicalUuids(siblingOnlyIds))}) AND ${vendorOrderIdsSql(sql`p."orderId"`, orderIds)})`
+                : sql``
+            }
             ${
               targetPurchaseIds.length
                 ? sql`OR p.id = ANY(${uuidArrayParam(canonicalUuids(targetPurchaseIds))})`
@@ -565,6 +595,7 @@ export async function readRetailerPreview(
     obsByOrderKey,
     purchasesById,
     purchasesByVendor,
+    siblingVendorIds,
     allocsByPurchase,
     windowTransactions,
     productCandidateByDedupKey,

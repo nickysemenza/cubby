@@ -263,6 +263,7 @@ function expenseSpendingCategoryChoiceSql(
     } facts AS (
       SELECT ${source ? sql`${column(alias, "id")} AS "expenseId",` : sql``}
         ${principal} AS principal, ${unclassified} AS unclassified, ${productId} AS product_id,
+        g.id AS live_product_id, ${productCategory} AS product_category_id,
         override_category.id AS override_id,override_category.shortcode AS override_code,
         p.id AS purchase_id,p.shortcode AS purchase_code,COALESCE(p."displayLabel",p."orderId") AS purchase_name,
         purchase_category.id AS purchase_category_id,purchase_category.shortcode AS purchase_category_code,p."spendingCategoryOrigin" AS purchase_category_origin,
@@ -292,7 +293,7 @@ function expenseSpendingCategoryChoiceSql(
       SELECT f.*,
         f.principal AND COALESCE(mapping_mode<>${blockedMode},TRUE) AND food AND COALESCE(profile IN (${restaurantProfile},${coffeeShopProfile}),FALSE) AS context_eligible,
         f.principal AND (COALESCE(mapping_mode=${blockedMode},FALSE) OR NOT food OR COALESCE(profile IN (${mixedRetail},${foodRetail}),FALSE)) AS mapping_eligible,
-        f.principal AND COALESCE(mapping_mode<>${blockedMode},TRUE) AND COALESCE(profile=${sqlEnumConstant(vendorSpendingProfile, vendorSpendingProfile.enum.single_category)} OR (f.product_id IS NULL AND profile IN (${foodRetail},${restaurantProfile},${coffeeShopProfile})),FALSE) AS merchant_eligible
+        f.principal AND COALESCE(mapping_mode<>${blockedMode},TRUE) AND COALESCE(profile=${sqlEnumConstant(vendorSpendingProfile, vendorSpendingProfile.enum.single_category)} OR ((f.product_id IS NULL OR (f.live_product_id IS NOT NULL AND f.product_category_id IS NULL)) AND profile IN (${foodRetail},${restaurantProfile},${coffeeShopProfile})),FALSE) AS merchant_eligible
       FROM facts f
     ), candidates AS (
       SELECT f.*,

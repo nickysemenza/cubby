@@ -5,6 +5,7 @@ import { db as productionDb, type Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
+import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import { readRetailerPreview } from "~/server/domains/work/operations/retailer-preview";
 import {
@@ -82,11 +83,23 @@ export function captureForDatabase(db: Database) {
           vendorId: binding.vendorId,
           orderId: order.orderId,
         });
+        // A sibling retailer's capture of the same order (Amazon mail, a
+        // Whole Foods `/fopo/` receipt) converges on one Purchase, so both
+        // take every sibling's order lock in one sorted order.
+        const siblingKeys = (
+          await loadSiblingVendorIds(tx, binding.vendorId)
+        ).map((vendorId) =>
+          sourceOrderKey({ vendorId, orderId: order.orderId }),
+        );
         const denied = await lockCapture(
           tx,
           source,
           binding,
-          [key, retailerIntakeExternalKey(order.retailer, order.orderId)],
+          [
+            key,
+            ...siblingKeys,
+            retailerIntakeExternalKey(order.retailer, order.orderId),
+          ].toSorted(),
           grantId,
         );
         if (denied) return denied;

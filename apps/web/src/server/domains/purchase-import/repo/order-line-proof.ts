@@ -99,9 +99,11 @@ export async function proveOrderLine(
  * seller is read once and each distinct line identity is looked up once. Only
  * a unique winner binds a line, and any other live Product holding one of the
  * line's identifier values (under any identifier kind, such as an ASIN also
- * filed as a retailer SKU) blocks it.
+ * filed as a retailer SKU) blocks it. `blockedLineIndexes` names the lines
+ * the catalog could not settle (an ambiguous proof or a contested winner), so
+ * a caller never creates another Product for them.
  */
-export async function provenOrderLineProducts(
+export async function resolveProvenOrderLineProducts(
   db: Database,
   lines: readonly {
     lineIndex: number;
@@ -109,8 +111,12 @@ export async function provenOrderLineProducts(
       Pick<ExtractedPurchaseLine, "fit">;
   }[],
   seller: SellerVendorRef | null,
-): Promise<Map<number, ProductId>> {
+): Promise<{
+  matches: Map<number, ProductId>;
+  blockedLineIndexes: Set<number>;
+}> {
   const lookups = new Map<string, Promise<ProvenProductLookup>>();
+  const blockedLineIndexes = new Set<number>();
   const winners: {
     lineIndex: number;
     productId: ProductId;
@@ -126,6 +132,7 @@ export async function provenOrderLineProducts(
       lookups.set(key, lookup);
     }
     const { status, winner } = await lookup;
+    if (status === "ambiguous") blockedLineIndexes.add(lineIndex);
     if (status !== "unique" || !winner) continue;
     winners.push({
       lineIndex,
@@ -163,7 +170,17 @@ export async function provenOrderLineProducts(
     const contested = owners.some(
       (owner) => own.includes(owner.value) && owner.productId !== productId,
     );
-    if (!contested) matches.set(lineIndex, productId);
+    if (contested) blockedLineIndexes.add(lineIndex);
+    else matches.set(lineIndex, productId);
   }
-  return matches;
+  return { matches, blockedLineIndexes };
+}
+
+/** The lines `resolveProvenOrderLineProducts` binds, by line index. */
+export async function provenOrderLineProducts(
+  db: Database,
+  lines: Parameters<typeof resolveProvenOrderLineProducts>[1],
+  seller: SellerVendorRef | null,
+): Promise<Map<number, ProductId>> {
+  return (await resolveProvenOrderLineProducts(db, lines, seller)).matches;
 }

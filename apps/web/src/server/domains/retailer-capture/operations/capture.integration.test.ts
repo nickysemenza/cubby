@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { sourceOrderObservation } from "~/server/db/schema";
+import { purchase, sourceOrderObservation } from "~/server/db/schema";
 import { readCaptureConvergenceReceipt } from "~/server/domains/purchase-import/operations/capture-convergence";
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
@@ -218,7 +218,8 @@ describe("Member-bound capture", () => {
     expect(await (await submit(grocery)).json()).toMatchObject({
       status: "replayed",
     });
-    // The same external order cannot change merchants even for this member.
+    // Amazon and Whole Foods Market are sibling retailers: the member's
+    // Amazon page of the same order converges on the Whole Foods Purchase.
     expect(
       (
         await submit({
@@ -228,7 +229,13 @@ describe("Member-bound capture", () => {
             grocery.orderId,
         })
       ).status,
-    ).toBe(409);
+    ).toBe(200);
+    expect(
+      await repositoryQueries(db)
+        .select({ vendorId: purchase.vendorId })
+        .from(purchase)
+        .where(eq(purchase.orderId, grocery.orderId)),
+    ).toEqual([{ vendorId: store.id }]);
     const rows = await repositoryQueries(db)
       .select()
       .from(sourceOrderObservation);
@@ -306,6 +313,6 @@ describe("Member-bound capture", () => {
       await repositoryQueries(db)
         .select({ id: sourceOrderObservation.id })
         .from(sourceOrderObservation),
-    ).toHaveLength(6);
+    ).toHaveLength(7);
   });
 });

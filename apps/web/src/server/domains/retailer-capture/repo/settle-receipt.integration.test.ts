@@ -237,11 +237,21 @@ describe("settleCapturedReceipt", () => {
     expect(result.purchaseId).toBeTruthy();
     expect((await capture(s, raw)).purchaseId).toBe(result.purchaseId);
     const rows = await q
-      .select({ id: expense.productId, cost: expense.cost })
+      .select({ id: expense.productId, cost: expense.cost, name: expense.name })
       .from(expense)
       .where(eq(expense.purchaseId, result.purchaseId!));
     expect(rows).toHaveLength(3);
-    expect(rows.filter((r) => r.id)).toEqual([{ id: owner.id, cost: 3000n }]);
+    expect(rows.filter((r) => r.id === owner.id)).toEqual([
+      { id: owner.id, cost: 3000n, name: "Synthetic lamp" },
+    ]);
+    // The contested variant stays unbound and gets no new Product.
+    expect(rows.filter((r) => r.id === null)).toEqual([
+      { id: null, cost: 1000n, name: "Synthetic lamp" },
+    ]);
+    // An item no Product claims gets one observed Product, once.
+    const observed = rows.find((r) => r.name === "Additional lamp")?.id;
+    expect(observed).toBeTruthy();
+    expect([owner.id, rival.id]).not.toContain(observed);
     expect(
       await q
         .select({ source: productCoverLookup.sourceUrl })

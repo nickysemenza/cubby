@@ -63,6 +63,7 @@ import {
 } from "~/server/domains/mail/repo/retained-mail";
 import {
   explicitReceiptTarget,
+  ORDER_ID_REUSE_DAYS,
   RECEIPT_DAYS,
   resolvePurchaseOwner,
 } from "~/server/domains/purchase-money/policy/order-identity";
@@ -70,13 +71,16 @@ import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/acce
 import { purchaseForOrderAliases } from "~/server/domains/purchase-money/repo/order-aliases";
 import {
   canonicalOrderId,
+  findVendorOrderOwner,
   normalizeOrderKey,
   purchaseOwnerFor,
   vendorOrderIdsSql,
+  vendorOrderOwners,
 } from "~/server/domains/purchase-money/repo/order-identity";
 import { matchingOrderIdSql } from "~/server/domains/purchase-money/repo/order-identity-sql";
 import { recordRunWrites } from "~/server/domains/purchase-money/repo/run-audit";
 import { lockPartySettlement } from "~/server/domains/purchase-money/repo/settlement-lock";
+import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { resolveImportSourceOrder } from "~/server/domains/purchase-money/repo/source-claim-family";
 import { sourceObservationIdentityMatches } from "~/server/domains/purchase-money/repo/source-observation-identity";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
@@ -643,6 +647,107 @@ async function assertExistingOrdersReviewed(
 }
 
 /**
+ * The known sibling retailer's Purchase of this exact order id (an Amazon
+ * Purchase for a Whole Foods Market order, or the reverse), which reconcile
+ * converges this order onto. Only a same-member order in the reuse window
+ * qualifies; another member's is an ownership question and several are
+ * ambiguous.
+ */
+async function siblingOrderOwner(
+  db: Database,
+  input: {
+    vendorId: VendorId;
+    orderId: string;
+    partyId: LedgerPartyId;
+    date: string | null;
+  },
+) {
+  const siblings = await loadSiblingVendorIds(db, input.vendorId);
+  if (!siblings.length) return null;
+  const owners = (
+    await Promise.all(
+      siblings.map((vendorId) =>
+        findVendorOrderOwner(db, { vendorId, orderId: input.orderId }),
+      ),
+    )
+  ).flatMap(vendorOrderOwners);
+  const review = (
+    reason: "ambiguous_order" | "other_party",
+    rows: readonly (typeof purchase.$inferSelect)[],
+  ) => ({
+    kind: "review" as const,
+    reason,
+    candidates: rows.map((row) => row.shortcode),
+  });
+  if (owners.length > 1) return review("ambiguous_order", owners);
+  const [target] = owners;
+  if (
+    !target ||
+    (target.date &&
+      input.date &&
+      Math.abs(plainDateDaysBetween(target.date, input.date)) >
+        ORDER_ID_REUSE_DAYS)
+  )
+    return null;
+  const [account] =
+    !target.purchaserOverrideId && target.vendorAccountId
+      ? await getDb(db)
+          .select({ party: vendorAccount.ledgerPartyId })
+          .from(vendorAccount)
+          .where(
+            and(
+              eq(vendorAccount.id, target.vendorAccountId),
+              notDeleted(vendorAccount),
+            ),
+          )
+          .limit(1)
+      : [];
+  const party = target.purchaserOverrideId ?? account?.party ?? null;
+  if (party && party !== input.partyId) return review("other_party", [target]);
+  return { kind: "existing" as const, purchase: target };
+}
+
+/**
+ * The order's owning Purchase at this Vendor or, when this Vendor holds none,
+ * at its known sibling retailer by the exact order id (Amazon mail of a Whole
+ * Foods Market order), which is where reconcile converges it. A requested
+ * target that is that sibling Purchase is the same answer.
+ */
+async function resolveOrderOwner(
+  db: Database,
+  input: {
+    vendorId: VendorId;
+    orderId: string | null;
+    requestedId: string | null;
+    aliasOwner: string | null;
+    partyId: LedgerPartyId;
+    receiptTargetId: string | null;
+    date: string | null;
+  },
+) {
+  const { orderId, requestedId, aliasOwner } = input;
+  const sibling =
+    orderId && !aliasOwner
+      ? await siblingOrderOwner(db, { ...input, orderId })
+      : null;
+  if (
+    requestedId !== null &&
+    sibling?.kind === "existing" &&
+    sibling.purchase.id === requestedId
+  )
+    return sibling;
+  const own = await purchaseOwnerFor(db, {
+    vendorId: input.vendorId,
+    orderId,
+    explicit: requestedId ?? aliasOwner,
+    partyId: input.partyId,
+    receiptTargetId: input.receiptTargetId,
+    date: input.date,
+  });
+  return own.kind === "new" && !requestedId && sibling ? sibling : own;
+}
+
+/**
  * Order-phase target and graph basis. Prepare returns the target to review.
  * Commit supplies the stored target and verifies the same basis under the money gate.
  */
@@ -722,10 +827,11 @@ export async function reviewOrderTarget(
       "ORDER_IDENTITY_CANDIDATE",
       "The selected Purchase and order identifiers disagree.",
     );
-  const resolution = await purchaseOwnerFor(db, {
+  const resolution = await resolveOrderOwner(db, {
     vendorId: input.vendorId,
     orderId,
-    explicit: requestedId ?? aliasOwner,
+    requestedId,
+    aliasOwner,
     partyId: input.ledgerPartyId,
     receiptTargetId,
     date: input.candidate.orderedAt

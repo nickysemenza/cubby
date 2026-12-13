@@ -35,6 +35,7 @@ import {
   settleOrderEvidence,
   type SettleOrderOutcome,
 } from "~/server/domains/purchase-money/repo/settle-order-evidence";
+import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import {
   ensureStoredValueMovement,
@@ -323,11 +324,15 @@ export async function settleCapturedReceipt(
     if (!wantsDebit && refundsIn.length === 0) return result;
 
     const books = await readPurchaseBooks(tx, observation.purchaseId);
+    // A known sibling retailer (Amazon and Whole Foods Market) books one
+    // order under either Vendor, so its Purchase is this receipt's too.
+    const siblingVendorIds = await loadSiblingVendorIds(tx, input.vendorId);
     // An unowned Purchase (no account, or an account with no member) is the
     // member's to settle; only another member's account refuses.
     if (
       !books ||
-      books.vendorId !== input.vendorId ||
+      (books.vendorId !== input.vendorId &&
+        !siblingVendorIds.includes(books.vendorId)) ||
       (books.purchaserOverrideId !== null &&
         books.purchaserOverrideId !== input.ledgerPartyId) ||
       (books.vendorAccountId !== null &&
@@ -341,7 +346,7 @@ export async function settleCapturedReceipt(
         "The order needs a live Purchase at this Vendor that no other member owns.",
       );
     }
-    const account = await soleStoredValueAccount(tx, {
+    const account = await siblingStoredValueAccount(tx, {
       vendorId: books.vendorId,
       ledgerPartyId: input.ledgerPartyId,
     });
@@ -445,6 +450,28 @@ export async function settleCapturedReceipt(
     result.status = anyHeld ? "held" : "settled";
     return result;
   });
+}
+
+/**
+ * The member's one stored-value account at the Purchase's Vendor or, when it
+ * has none there, at its sibling retailer: an Amazon gift card balance pays a
+ * Whole Foods Market order. Several across the siblings stay ambiguous.
+ */
+async function siblingStoredValueAccount(
+  db: Database,
+  input: { vendorId: VendorId; ledgerPartyId: LedgerPartyId },
+): ReturnType<typeof soleStoredValueAccount> {
+  const own = await soleStoredValueAccount(db, input);
+  if (own.kind !== "none") return own;
+  const siblings = await loadSiblingVendorIds(db, input.vendorId);
+  const found = [];
+  for (const vendorId of siblings) {
+    const sibling = await soleStoredValueAccount(db, { ...input, vendorId });
+    if (sibling.kind === "many") return sibling;
+    if (sibling.kind === "one") found.push(sibling);
+  }
+  if (found.length > 1) return { kind: "many", count: found.length };
+  return found[0] ?? own;
 }
 
 type PurchaseBooks = NonNullable<Awaited<ReturnType<typeof readPurchaseBooks>>>;
