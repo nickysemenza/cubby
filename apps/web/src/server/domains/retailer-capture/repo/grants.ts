@@ -13,6 +13,7 @@ import {
   RETAILER_INTAKE_RETAILERS,
   retailerIntakeKey,
   retailerIntakeExternalKey,
+  vendorHasDomain,
   vendorMatchesRetailer,
   type RetailerCaptureGrantSummary,
   type RetailerCaptureSettings,
@@ -26,6 +27,7 @@ import {
   isNotNull,
   isNull,
   ne,
+  notInArray,
   or,
   sql,
 } from "drizzle-orm";
@@ -34,6 +36,8 @@ import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { retailerCaptureGrant } from "~/server/db/retailer-capture-schema";
 import { sourceOrderObservation } from "~/server/db/schema";
+import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
+import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import {
   ledgerParty,
   purchase,
@@ -243,21 +247,11 @@ export async function receiptBinding(
   pageUrl: string,
 ) {
   if (!new URL(pageUrl).pathname.startsWith("/fopo/")) return source;
-  const matches = (await memberAccounts(db, source)).filter((row) => {
-    if (row.vendorId === source.vendorId) return false;
-    return [...(row.browserDomains ?? []), row.website].some((value) => {
-      if (!value) return false;
-      const url = URL.parse(value.includes("://") ? value : "https://" + value);
-      return (
-        !!url &&
-        ["http:", "https:"].includes(url.protocol) &&
-        !url.username &&
-        !url.password &&
-        (url.hostname === "wholefoodsmarket.com" ||
-          url.hostname.endsWith(".wholefoodsmarket.com"))
-      );
-    });
-  });
+  const matches = (await memberAccounts(db, source)).filter(
+    (row) =>
+      row.vendorId !== source.vendorId &&
+      vendorHasDomain(row, "wholefoodsmarket.com"),
+  );
   return matches.length === 1
     ? toBinding(source, source.retailer, matches[0]!)
     : null;
@@ -487,11 +481,14 @@ export async function readCaptureSettings(
 /**
  * Whether this order is already filed under another household member or
  * merchant: an observation of the same order owned by another member, this
- * capture key already filed under another merchant, or a Purchase with
- * this order number whose owning account or pinned purchaser is another
- * member's. Unowned rows (no ledger party, no account) are not a conflict, and
- * the member's own Purchase under another Vendor (a Whole Foods order first
- * seen in mail under Amazon, then captured from `/fopo/`) is not refused.
+ * capture key already filed under an unrelated merchant, or a Purchase with
+ * this order number at an unrelated Vendor, or whose owning account or
+ * pinned purchaser is another member's. Unowned rows (no ledger party, no
+ * account) are not a conflict. A known sibling retailer of the binding's
+ * Vendor (Amazon and Whole Foods Market) shares its order numbers: the same
+ * member's observation or Purchase there is not a conflict, since
+ * reconciliation converges the two on one Purchase by the exact order id.
+ * Another member's row at either sibling still is.
  */
 export async function orderAccountConflict(
   db: Database,
@@ -500,6 +497,23 @@ export async function orderAccountConflict(
   orderId: string,
 ): Promise<boolean> {
   const q = repositoryQueries(db);
+  const siblingVendorIds = await loadSiblingVendorIds(db, binding.vendorId);
+  const allowedVendorIds = [binding.vendorId, ...siblingVendorIds];
+  const siblingOrderKeys = siblingVendorIds.map((vendorId) =>
+    sourceOrderKey({ vendorId, orderId }),
+  );
+  const orderKeys = [orderKey, ...siblingOrderKeys];
+  const captureKey = retailerIntakeExternalKey(binding.retailer, orderId);
+  const otherMemberPurchase = or(
+    and(
+      isNotNull(vendorAccount.ledgerPartyId),
+      ne(vendorAccount.ledgerPartyId, binding.ledgerPartyId),
+    ),
+    and(
+      isNotNull(purchase.purchaserOverrideId),
+      ne(purchase.purchaserOverrideId, binding.ledgerPartyId),
+    ),
+  );
   const [observations, purchases] = await Promise.all([
     q
       .select({ id: sourceOrderObservation.id })
@@ -521,40 +535,28 @@ export async function orderAccountConflict(
       .where(
         and(
           or(
-            eq(sourceOrderObservation.orderKey, orderKey),
-            eq(
-              sourceOrderObservation.sourceExternalKey,
-              retailerIntakeExternalKey(binding.retailer, orderId),
-            ),
+            inArray(sourceOrderObservation.orderKey, orderKeys),
+            eq(sourceOrderObservation.sourceExternalKey, captureKey),
           ),
           or(
-            // One capture key never changes merchant, even for its member.
+            // One capture key never changes merchant, even for its member,
+            // except between the sibling retailers of one order.
             and(
-              eq(
-                sourceOrderObservation.sourceExternalKey,
-                retailerIntakeExternalKey(binding.retailer, orderId),
-              ),
-              ne(sourceOrderObservation.orderKey, orderKey),
+              eq(sourceOrderObservation.sourceExternalKey, captureKey),
+              notInArray(sourceOrderObservation.orderKey, orderKeys),
             ),
             and(
               isNotNull(sourceOrderObservation.ledgerPartyId),
               ne(sourceOrderObservation.ledgerPartyId, binding.ledgerPartyId),
             ),
             // A prior observation bound to a Purchase owned by another member
-            // or another Vendor must also conflict even when the Purchase has
-            // no orderId yet.
+            // or an unrelated Vendor must also conflict even when the
+            // Purchase has no orderId yet.
             and(
               isNotNull(purchase.id),
               or(
-                ne(purchase.vendorId, binding.vendorId),
-                and(
-                  isNotNull(vendorAccount.ledgerPartyId),
-                  ne(vendorAccount.ledgerPartyId, binding.ledgerPartyId),
-                ),
-                and(
-                  isNotNull(purchase.purchaserOverrideId),
-                  ne(purchase.purchaserOverrideId, binding.ledgerPartyId),
-                ),
+                notInArray(purchase.vendorId, allowedVendorIds),
+                otherMemberPurchase,
               ),
             ),
           ),
@@ -576,17 +578,10 @@ export async function orderAccountConflict(
           eq(purchase.orderId, orderId),
           isNull(purchase.deletedAt),
           or(
-            // Keep cross-vendor orderId collisions held until cross-vendor
-            // reconciliation can converge them without creating a duplicate.
-            ne(purchase.vendorId, binding.vendorId),
-            and(
-              isNotNull(vendorAccount.ledgerPartyId),
-              ne(vendorAccount.ledgerPartyId, binding.ledgerPartyId),
-            ),
-            and(
-              isNotNull(purchase.purchaserOverrideId),
-              ne(purchase.purchaserOverrideId, binding.ledgerPartyId),
-            ),
+            // Unrelated cross-vendor orderId collisions stay held: only a
+            // sibling retailer converges on one Purchase by order id.
+            notInArray(purchase.vendorId, allowedVendorIds),
+            otherMemberPurchase,
           ),
         ),
       )

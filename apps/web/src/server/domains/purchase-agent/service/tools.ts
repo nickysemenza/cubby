@@ -17,6 +17,11 @@ import { z } from "zod";
 import type { RunServices } from "./environment";
 import { claimImportTool } from "./mail-attempts";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
+import {
+  handedOffWork,
+  MAIL_YIELD_CONTINUATION,
+  workItemHandoff,
+} from "./work-item-context";
 
 const toolInputs = photoInventoryToolInputs;
 type ToolInputs = typeof toolInputs;
@@ -71,7 +76,7 @@ export async function continueMailImportOnYield({
   if (!pending.success) return undefined;
   return {
     kind: "continue" as const,
-    continue: `The Mail import batch still has unfinished work. Do not end the batch because one Email is blocked. Correct input validation using the tool's describe action. If this Email cannot be settled and escalation is unavailable, resolve this Email unresolved with the concrete reason, then claim the next Email. Stop only when no runnable Email remains or a blocker affects the entire Run. Call claim_next_import_work for its evidence. Current Email: ${JSON.stringify(pending.data.email)}`,
+    continue: `${MAIL_YIELD_CONTINUATION} Do not end the batch because one Email is blocked. Correct input validation using the tool's describe action. If this Email cannot be settled and escalation is unavailable, resolve this Email unresolved with the concrete reason, then claim the next Email. Stop only when no runnable Email remains or a blocker affects the entire Run. Call claim_next_import_work for its evidence. Current Email: ${JSON.stringify(pending.data.email)}`,
   };
 }
 
@@ -96,6 +101,41 @@ function result(
   const content = [{ type: "text" as const, text: JSON.stringify(output) }];
   if (!terminate) return { output: content };
   return { output: content, control: { terminate: true } };
+}
+
+/**
+ * A model-issued claim of an Email other than the current one starts a new
+ * context at it. A nested claim (an import or resolve continuing the batch)
+ * never does: its parent hands off, and reads this claim's full output. The
+ * decision is memoized so a replay after the claim was observed keeps it.
+ */
+async function claimHandoff(
+  api: ToolExecutionApi,
+  context: Context,
+  claimed: unknown,
+  currentEmail: () => { mailboxId: string; messageId: string } | undefined,
+): Promise<string | undefined> {
+  const handoff = workItemHandoff(claimed);
+  if (!handoff) return undefined;
+  const task = await api.getTask(api.taskId, context);
+  if (z.object({ kind: z.literal("nested") }).safeParse(task?.input).success)
+    return undefined;
+  const decision = await step(api, context, "claim-handoff", async () => {
+    const email = z
+      .object({
+        email: z.object({ mailboxId: z.string(), messageId: z.string() }),
+      })
+      .parse(claimed).email;
+    const current = currentEmail();
+    return {
+      handoff:
+        current?.mailboxId !== email.mailboxId ||
+        current.messageId !== email.messageId,
+    };
+  });
+  return z.object({ handoff: z.boolean() }).parse(decision).handoff
+    ? handoff
+    : undefined;
 }
 
 /**
@@ -173,6 +213,12 @@ export function runAgentTools(
     request: z.infer<ToolInputs["research_web"]>,
     callId: string,
   ) => Promise<object>,
+  /**
+   * The Email the model is working on before this claim. A Mail claim of
+   * another Email hands the Run off to it (`work-item-context.ts`); a re-claim
+   * of the same Email keeps its context.
+   */
+  currentEmail?: () => { mailboxId: string; messageId: string } | undefined,
 ): ToolRegistration[] {
   return [
     tool("research_web", {
@@ -237,16 +283,24 @@ export function runAgentTools(
           }
         }
         // The run ended (for example an outdated Mac stopped it): nothing to claim.
-        return result(
+        const claimed =
           purpose === "mail_import" &&
-            z.object({ kind: z.literal("email") }).safeParse(output).success &&
-            typeof output === "object" &&
-            output !== null &&
-            !Array.isArray(output)
+          z.object({ kind: z.literal("email") }).safeParse(output).success &&
+          typeof output === "object" &&
+          output !== null &&
+          !Array.isArray(output)
             ? { ...output, importTool: claimImportTool(output) }
-            : output,
-          claimStopped(output),
-        );
+            : output;
+        const handoff =
+          purpose === "mail_import" && currentEmail
+            ? await claimHandoff(api, context, claimed, currentEmail)
+            : undefined;
+        if (handoff)
+          return {
+            ...result(handedOffWork(claimed) ?? null),
+            control: { handoff },
+          };
+        return result(claimed, claimStopped(output));
       },
     }),
     tool("stop_import_run_for_review", {

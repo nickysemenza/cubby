@@ -28,6 +28,9 @@ import {
   lookupBulkProductCandidates,
   productCandidateDedupKey,
 } from "~/server/domains/product/repo/bulk-candidates";
+import { ORDER_ID_REUSE_DAYS } from "~/server/domains/purchase-money/policy/order-identity";
+import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
+import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import { purchaseListsItemsSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import {
@@ -44,6 +47,7 @@ type PreviewPurchaseRow = {
   orderId: string | null;
   date: string | null;
   lifecycleDisposition: string | null;
+  purchaserId: string | null;
   itemized: boolean;
   amountMinor: string;
 };
@@ -59,7 +63,10 @@ const dayDiff = (a: string, b: string): number =>
 type PreviewOrderContext = {
   dateWindowDays: number;
   vendorsByCode: ReadonlyMap<string, { id: string; name: string }>;
-  accountsByCode: ReadonlyMap<string, { id: string; vendorId: string }>;
+  accountsByCode: ReadonlyMap<
+    string,
+    { id: string; vendorId: string; ledgerPartyId: string | null }
+  >;
   targetPurchaseByCode: ReadonlyMap<string, string>;
   obsByExternalKey: ReadonlyMap<
     string,
@@ -71,6 +78,8 @@ type PreviewOrderContext = {
   >;
   purchasesById: ReadonlyMap<string, PreviewPurchaseRow>;
   purchasesByVendor: ReadonlyMap<string, PreviewPurchaseRow[]>;
+  /** Known sibling retailer Vendors, matched only by the exact order id. */
+  siblingVendorIds: ReadonlyMap<string, readonly string[]>;
   allocsByPurchase: ReadonlyMap<
     string,
     Array<{
@@ -123,19 +132,51 @@ function collectOrderPurchaseCandidates(
       matchBasis,
     });
   };
+  const vendorPurchases = ctx.purchasesByVendor.get(vendorId) ?? [];
+  const normalizedOrderId = order.orderId?.trim().toLowerCase() ?? null;
+  const sameOrder = (rows: readonly PreviewPurchaseRow[]) =>
+    normalizedOrderId === null
+      ? []
+      : rows.filter(
+          (row) => row.orderId?.trim().toLowerCase() === normalizedOrderId,
+        );
+  const own = sameOrder(vendorPurchases);
+  const orderParty = order.vendorAccountId
+    ? (ctx.accountsByCode.get(order.vendorAccountId)?.ledgerPartyId ?? null)
+    : null;
+  const siblingIds = new Set(ctx.siblingVendorIds.get(vendorId) ?? []);
+  const siblingOrderEligible = (row: PreviewPurchaseRow) =>
+    siblingIds.has(row.vendorId) &&
+    normalizedOrderId !== null &&
+    row.orderId?.trim().toLowerCase() === normalizedOrderId &&
+    orderParty !== null &&
+    row.purchaserId === orderParty &&
+    (!row.date ||
+      !order.orderedAt ||
+      dayDiff(row.date, order.orderedAt) <= ORDER_ID_REUSE_DAYS);
+
   if (order.targetPurchaseId) {
     const targetId = ctx.targetPurchaseByCode.get(order.targetPurchaseId);
     const row = targetId ? ctx.purchasesById.get(targetId) : undefined;
-    if (row) push(row, "target");
+    if (
+      row &&
+      (row.vendorId === vendorId ||
+        (own.length === 0 && siblingOrderEligible(row)))
+    )
+      push(row, "target");
   }
-  const vendorPurchases = ctx.purchasesByVendor.get(vendorId) ?? [];
-  if (order.orderId) {
-    const normalizedOrderId = order.orderId.trim().toLowerCase();
-    for (const row of vendorPurchases) {
-      if (row.orderId?.trim().toLowerCase() === normalizedOrderId) {
-        push(row, "order_id");
-      }
-    }
+  if (normalizedOrderId !== null) {
+    // Reconcile converges a sibling retailer's Purchase of this exact order
+    // (Amazon mail of a Whole Foods Market order) when this Vendor has none,
+    // only within the reuse window and for the same explicit member.
+    const matches = own.length
+      ? own
+      : [...siblingIds].flatMap((siblingId) =>
+          sameOrder(ctx.purchasesByVendor.get(siblingId) ?? []).filter(
+            siblingOrderEligible,
+          ),
+        );
+    for (const row of matches) push(row, "order_id");
   }
   if (order.orderedAt && targetMinor !== null) {
     for (const row of vendorPurchases) {
@@ -350,6 +391,19 @@ export async function readRetailerPreview(
   const resolvedVendorIds = uniq(
     [...vendorsByCode.values()].map((row) => parseEntityId("vendor", row.id)),
   );
+  const siblingVendorIds = new Map(
+    await Promise.all(
+      resolvedVendorIds.map(
+        async (id) => [id, await loadSiblingVendorIds(db, id)] as const,
+      ),
+    ),
+  );
+  const siblingOnlyIds = uniq([...siblingVendorIds.values()].flat()).filter(
+    (id) => !resolvedVendorIds.includes(id),
+  );
+  const orderIds = uniq(
+    input.orders.flatMap((order) => (order.orderId ? [order.orderId] : [])),
+  );
   const orderKeys = uniq(
     input.orders.flatMap((order) => {
       const vendorRow = vendorsByCode.get(order.vendorId)!;
@@ -434,6 +488,7 @@ export async function readRetailerPreview(
           p."orderId" AS "orderId",
           p.date::text AS date,
           p."lifecycleDisposition" AS "lifecycleDisposition",
+          coalesce(p."purchaserOverrideId", pva."ledgerPartyId")::text AS "purchaserId",
           ${purchaseListsItemsSql("p")} AS itemized,
           coalesce(
             (SELECT sum(e."costMinor")::bigint FROM "Expense" e
@@ -445,9 +500,16 @@ export async function readRetailerPreview(
             0::bigint
           )::text AS "amountMinor"
         FROM "Purchase" p
+        LEFT JOIN "VendorAccount" pva
+          ON pva.id = p."vendorAccountId" AND ${notDeleted("pva")}
         WHERE ${notDeleted("p")}
           AND (
             p."vendorId" = ANY(${uuidArrayParam(canonicalUuids(resolvedVendorIds))})
+            ${
+              siblingOnlyIds.length && orderIds.length
+                ? sql`OR (p."vendorId" = ANY(${uuidArrayParam(canonicalUuids(siblingOnlyIds))}) AND ${vendorOrderIdsSql(sql`p."orderId"`, orderIds)})`
+                : sql``
+            }
             ${
               targetPurchaseIds.length
                 ? sql`OR p.id = ANY(${uuidArrayParam(canonicalUuids(targetPurchaseIds))})`
@@ -565,6 +627,7 @@ export async function readRetailerPreview(
     obsByOrderKey,
     purchasesById,
     purchasesByVendor,
+    siblingVendorIds,
     allocsByPurchase,
     windowTransactions,
     productCandidateByDedupKey,

@@ -3,6 +3,9 @@
  * agent's text past the cap and Pi cuts the read. */
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ToolExecutionApi } from "@earendil-works/pi-durable";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
@@ -14,11 +17,17 @@ import { createAppError } from "~/server/errors/app-error";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 
 import {
+  cubbyMcpExtension,
   cubbyToolResult,
   mailAttemptOutcome,
   mailWriterOutcome,
   stampGeneration,
 } from "./cubby-mcp";
+import {
+  AttachmentImages,
+  handoffWork,
+  hydrateAttachmentImages,
+} from "./work-item-context";
 
 describe("cubbyToolResult Email reads", () => {
   it("classifies writer refusals only from server metadata", () => {
@@ -361,5 +370,104 @@ describe("stampGeneration", () => {
       run: "RUN-SYNTH",
       operationId: "synthetic-operation",
     });
+  });
+});
+
+describe("Email work-item memory", () => {
+  it("holds attachment media in memory and keeps only a placeholder durable", () => {
+    const dataBase64 = "QUJD".repeat(50_000);
+    const read = {
+      originalAttachment: {
+        attachmentId: "synthetic-attachment",
+        filename: "synthetic-receipt.png",
+        mimeType: "image/png",
+        checksum: "d".repeat(64),
+        dataBase64,
+      },
+    };
+    const images = new AttachmentImages();
+    const result = cubbyToolResult(
+      { content: [], structuredContent: read },
+      false,
+      images,
+    );
+    expect(JSON.stringify(result)).not.toContain(dataBase64);
+    expect(images.size).toBe(1);
+    const [hydrated] = hydrateAttachmentImages(
+      [
+        {
+          role: "toolResult",
+          toolCallId: "call-1",
+          toolName: "mcp__cubby__purchase_import_read",
+          isError: false,
+          timestamp: 0,
+          content: result.output ?? [],
+        },
+      ],
+      images,
+    );
+    expect(hydrated?.role === "toolResult" && hydrated.content[1]).toEqual({
+      type: "image",
+      data: dataBase64,
+      mimeType: "image/png",
+    });
+  });
+
+  it("hands a resolved Email's Run off to the next claimed Email", async () => {
+    const next = {
+      kind: "email",
+      email: {
+        mailboxId: "synthetic-mailbox",
+        messageId: "synthetic-next",
+        subject: "Synthetic next order",
+      },
+      read: { content: { bodyText: "Synthetic next body" } },
+    };
+    const extension = cubbyMcpExtension(
+      [
+        {
+          name: "purchase_import",
+          description: "Synthetic purchase import",
+          inputSchema: { type: "object" },
+        },
+      ],
+      async () => ({
+        content: [{ type: "text", text: '{"disposition":"unresolved"}' }],
+      }),
+      async () => "synthetic-generation",
+      "00000000-0000-4000-8000-000000000001",
+    );
+    const resolve = extension.tools?.[0];
+    if (!resolve) throw new Error("Missing synthetic purchase_import tool");
+    const result = await resolve.execute(
+      {
+        action: "mail_resolve",
+        input: { mailboxId: "synthetic-mailbox", messageId: "synthetic-old" },
+      },
+      fromPartial<ToolExecutionApi>({
+        getTask: async () => undefined,
+        executeTool: async () =>
+          fromPartial({ isError: false, structuredOutput: next }),
+      }),
+      BACKGROUND_CONTEXT,
+    );
+    const handoff = result.control?.handoff;
+    expect(handoff && handoffWork(handoff)).toEqual(next);
+    const continuation = result.output?.at(-1);
+    expect(
+      continuation?.type === "text" && JSON.parse(continuation.text),
+    ).toEqual({
+      kind: "resolve_result",
+      nextWork: {
+        kind: "email",
+        handoff: true,
+        email: {
+          mailboxId: "synthetic-mailbox",
+          messageId: "synthetic-next",
+          subject: "Synthetic next order",
+        },
+      },
+    });
+    expect(JSON.stringify(result.output)).not.toContain("Synthetic next body");
   });
 });

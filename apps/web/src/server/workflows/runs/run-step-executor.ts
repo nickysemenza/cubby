@@ -128,6 +128,35 @@ const MAX_COORDINATOR_SLOTS = 4;
 const COORDINATOR_SLOT_LEASE_MS = 180_000;
 /** Consecutive failed coordinator pages before the Run fails. */
 const MAX_COORDINATOR_ATTEMPTS = 8;
+/**
+ * Isolate memory resets before the Run fails. A coordinator whose durable
+ * context outgrew the 128 MiB isolate fails the same way on every resume, and
+ * a page that makes progress between resets clears the consecutive count, so
+ * these are counted for the Run's whole life (Sentry CUBBY-383 looped 125x).
+ */
+const MAX_COORDINATOR_MEMORY_RESETS = 2;
+
+/** Cloudflare's reset of an isolate that crossed its memory limit. */
+export function isIsolateMemoryLimitError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; current !== undefined && depth < 5; depth++) {
+    const message =
+      current instanceof Error
+        ? current.message
+        : typeof current === "string"
+          ? current
+          : undefined;
+    if (
+      message &&
+      /(?:durable object(?:'s)? isolate|worker) exceeded (?:its )?memory limit/iu.test(
+        message,
+      )
+    )
+      return true;
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return false;
+}
 /** Backoff before the nth retry of a failed coordinator page: 15s, 30s, 60s, then 120s. */
 const coordinatorRetryDelaySeconds = (failures: number) =>
   15 * 2 ** Math.min(Math.max(failures - 1, 0), 3);
@@ -381,10 +410,13 @@ async function recordCoordinatorFailure(
   purpose: "mail_import" | "photo_inventory",
   error: unknown,
 ): Promise<ExecuteRunStepJobResult> {
+  const memoryReset = isIsolateMemoryLimitError(error);
   const [counted] = await getDb(db)
     .update(runTable)
     .set({
-      progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('coordinatorFailures', coalesce((${runTable.progress}->>'coordinatorFailures')::int, 0) + 1)`,
+      progress: memoryReset
+        ? sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('coordinatorFailures', coalesce((${runTable.progress}->>'coordinatorFailures')::int, 0) + 1, 'coordinatorMemoryResets', coalesce((${runTable.progress}->>'coordinatorMemoryResets')::int, 0) + 1)`
+        : sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('coordinatorFailures', coalesce((${runTable.progress}->>'coordinatorFailures')::int, 0) + 1)`,
     })
     .where(
       and(
@@ -397,23 +429,45 @@ async function recordCoordinatorFailure(
     )
     .returning({
       failures: sql<number>`(${runTable.progress}->>'coordinatorFailures')::int`,
+      memoryResets: sql<
+        number | null
+      >`(${runTable.progress}->>'coordinatorMemoryResets')::int`,
     });
   if (!counted) {
     // The Run ended or moved to another generation while this page failed.
     return { status: "skipped", detail: "coordinator_failure_superseded" };
   }
   const failures = counted.failures;
+  const memoryResets = counted.memoryResets ?? 0;
   log.warn("coordinator page failed", {
     runId: row.id,
     purpose,
     failures,
+    memoryResets,
     error: getErrorMessage(error),
   });
   Sentry.withScope((scope) => {
     scope.setTag("cubby.run.purpose", purpose);
-    scope.setContext("coordinator", { runId: row.id, failures });
+    scope.setContext("coordinator", { runId: row.id, failures, memoryResets });
     Sentry.captureException(error);
   });
+  if (memoryReset && memoryResets >= MAX_COORDINATOR_MEMORY_RESETS) {
+    // Resuming reloads the same oversized context. Fail cleanly; the detail
+    // names no raw error so it never reads as a transient write fault.
+    const { failed } = await markRunFailed(db, {
+      runId: row.id,
+      failureCode: "coordinator_retry_exhausted",
+      detail: `Coordinator isolate exceeded its memory limit ${memoryResets} times`,
+      dispatchEventId: row.dispatchEventId,
+    });
+    if (!failed)
+      return { status: "skipped", detail: "coordinator_failure_superseded" };
+    return {
+      status: "terminal",
+      runStatus: "failed",
+      detail: "coordinator_memory_exhausted",
+    };
+  }
   if (failures >= MAX_COORDINATOR_ATTEMPTS) {
     // The detail names no raw error: a transient-looking one would make the
     // Mail import lifecycle spawn a successor and restart the ladder.

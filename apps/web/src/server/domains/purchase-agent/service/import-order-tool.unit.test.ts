@@ -18,6 +18,7 @@ import { z } from "zod";
 
 import { mailAttemptOutcome } from "./cubby-mcp";
 import { importExtractedOrderTool } from "./import-order-tool";
+import { handoffWork } from "./work-item-context";
 
 const runId = "10000000-0000-4000-8000-000000000001";
 const mail = {
@@ -90,6 +91,7 @@ function writerPeer(
     unknownCommit?: boolean;
     uncertainCommit?: boolean;
     refusal?: string;
+    next?: object;
   } = {},
 ) {
   const effects: { action: string; operation: string }[] = [];
@@ -102,7 +104,7 @@ function writerPeer(
         return fromPartial({
           isError: false,
           diagnostics: [],
-          structuredOutput: JSON.stringify({ kind: "none" }),
+          structuredOutput: JSON.stringify(options.next ?? { kind: "none" }),
         });
       }
       expect(name).toBe("mcp__cubby__purchase_import");
@@ -388,5 +390,56 @@ describe("ordinary Email extraction", () => {
       "refused",
     );
     expect(peer.effects).toEqual([]);
+  });
+});
+
+describe("Email work-item handoff", () => {
+  it("hands the Run off to the next Email and keeps one copy of its claim", async () => {
+    const next = {
+      kind: "email",
+      email: {
+        mailboxId: "synthetic-mailbox",
+        messageId: "synthetic-next",
+        subject: "Synthetic next order",
+      },
+      read: { content: { bodyText: "Synthetic next body ".repeat(200) } },
+    };
+    const peer = writerPeer({ next });
+    const result = await importExtractedOrderTool(
+      runId,
+      () => ordinaryMail,
+    ).execute(extraction, peer.api, BACKGROUND_CONTEXT);
+    const handoff = result.control?.handoff;
+    expect(handoff && handoffWork(handoff)).toEqual(next);
+    const compact = {
+      kind: "commit_result",
+      result: { items: [{ outcome: "created" }] },
+      nextWork: {
+        kind: "email",
+        handoff: true,
+        email: {
+          mailboxId: "synthetic-mailbox",
+          messageId: "synthetic-next",
+          subject: "Synthetic next order",
+        },
+      },
+    };
+    expect(result.structuredOutput).toMatchObject(compact);
+    expect(JSON.stringify(result.structuredOutput)).not.toContain(
+      "Synthetic next body",
+    );
+    expect(JSON.stringify(result.output)).not.toContain("Synthetic next body");
+    expect(mailAttemptOutcome(EXTRACT_ORDER_TOOL, result)).toBe("complete");
+  });
+
+  it("does not hand off when no Email remains", async () => {
+    const result = await importExtractedOrderTool(
+      runId,
+      () => ordinaryMail,
+    ).execute(extraction, writerPeer().api, BACKGROUND_CONTEXT);
+    expect(result.control).toBeUndefined();
+    expect(result.structuredOutput).toMatchObject({
+      nextWork: { kind: "none" },
+    });
   });
 });

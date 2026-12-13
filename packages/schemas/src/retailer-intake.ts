@@ -34,6 +34,41 @@ export const retailerIntakeExternalKey = (
   orderId: string,
 ) => `${retailer}:${orderId}`;
 
+/** The hosts a Vendor's recorded website and browser domains name. */
+function vendorHosts(vendor: {
+  website: string | null;
+  browserDomains: readonly string[] | null;
+}): string[] {
+  return [
+    ...(vendor.browserDomains ?? []),
+    ...(vendor.website ? [vendor.website] : []),
+  ].flatMap((value) => {
+    let url: URL;
+    try {
+      url = new URL(value.includes("://") ? value : `https://${value}`);
+    } catch {
+      return [];
+    }
+    return ["http:", "https:"].includes(url.protocol) &&
+      !url.username &&
+      !url.password
+      ? [url.hostname]
+      : [];
+  });
+}
+
+/** Whether `host` is `domain` or one of its subdomains. */
+const hostMatchesDomain = (host: string, domain: string) =>
+  host === domain || host.endsWith(`.${domain}`);
+
+/** Whether a Vendor's recorded domains name `domain` (or a subdomain of it). */
+export function vendorHasDomain(
+  vendor: { website: string | null; browserDomains: readonly string[] | null },
+  domain: string,
+): boolean {
+  return vendorHosts(vendor).some((host) => hostMatchesDomain(host, domain));
+}
+
 /**
  * Whether a Vendor's recorded domains prove it is this retailer. A Vendor with
  * no recorded domain is never assumed to be one.
@@ -44,22 +79,8 @@ export function vendorMatchesRetailer(
 ): boolean {
   const definition: RetailerIntakeDefinition =
     RETAILER_INTAKE_RETAILERS[retailer];
-  const hosts = [
-    ...(vendor.browserDomains ?? []),
-    ...(vendor.website ? [vendor.website] : []),
-  ].flatMap((value) => {
-    try {
-      return [
-        new URL(value.includes("://") ? value : `https://${value}`).hostname,
-      ];
-    } catch {
-      return [];
-    }
-  });
-  return hosts.some((host) =>
-    definition.vendorDomains.some(
-      (domain) => host === domain || host.endsWith(`.${domain}`),
-    ),
+  return definition.vendorDomains.some((domain) =>
+    vendorHasDomain(vendor, domain),
   );
 }
 

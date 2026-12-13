@@ -21,6 +21,7 @@ import { z } from "zod";
 import { hasWriterVerdict, mailWriterOutcome } from "./cubby-mcp";
 import type { MailAttemptEvidence } from "./mail-attempts";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
+import { handedOffWork, workItemHandoff } from "./work-item-context";
 
 const output = z.discriminatedUnion("kind", [
   z.object({
@@ -90,13 +91,26 @@ export function importExtractedOrderTool(
       const finish = (
         value: z.infer<typeof output>,
         diagnostics?: NestedToolExecutionResult["diagnostics"],
-      ) => ({
-        output: [{ type: "text" as const, text: JSON.stringify(value) }],
-        structuredOutput: z.json().parse(value),
-        isError:
-          value.kind === "operation_error" || value.kind === "writer_refusal",
-        diagnostics,
-      });
+      ) => {
+        // A committed order that claimed its next Email hands the Run off to
+        // it: the claim lives once, in pi's reset entry, and this result
+        // (text and programs' copy alike) keeps only which Email that was.
+        const nextWork =
+          value.kind === "commit_result" ? value.nextWork : undefined;
+        const handoff = workItemHandoff(nextWork);
+        const kept =
+          handoff && value.kind === "commit_result"
+            ? { ...value, nextWork: handedOffWork(nextWork) }
+            : value;
+        return {
+          output: [{ type: "text" as const, text: JSON.stringify(kept) }],
+          structuredOutput: z.json().parse(kept),
+          isError:
+            value.kind === "operation_error" || value.kind === "writer_refusal",
+          diagnostics,
+          ...(handoff ? { control: { handoff } } : {}),
+        };
+      };
       const parsed = extractedMailOrderInput.safeParse(raw);
       if (!parsed.success)
         return finish({

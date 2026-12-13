@@ -1,6 +1,7 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import type { CubbyMcpMutationAction } from "@cubby/schemas/mcp-tools";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
+import { sleep } from "@cubby/shared/retry";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -10,9 +11,14 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { PiEvidenceHold } from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
+import { prepareShipmentEvidenceCapture } from "~/server/domains/shipment/repo/evidence";
 import { loadPurchaseAgentProtocolHooks } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
-import { translateDatabaseWriteFailure } from "~/server/errors/db-errors";
+import {
+  canRetryGateRefusal,
+  translateDatabaseWriteFailure,
+  withDatabaseWriteOutcome,
+} from "~/server/errors/db-errors";
 import type { Principal, RunDelegation } from "~/server/http/authenticate";
 import {
   bindWriteContext,
@@ -51,24 +57,58 @@ const purchaseAgentArguments = z.json();
 export async function inPurchaseAgentTransaction<T>(
   principal: Principal,
   run: (transactional: Principal, db: Database) => Promise<T>,
+  options: { wait?: (ms: number) => Promise<void> } = {},
 ): Promise<T> {
   const selected = await selectOperationContext(principal.context, "strong");
-  return withMoneyLock(
-    selected.db,
-    (transactionDb) =>
-      run(
-        {
-          ...principal,
-          budget: null,
-          context: bindWriteContext(selected, transactionDb),
-        },
-        transactionDb,
-      ),
-    { limits: "queued" },
-  ).catch((error: unknown) => {
-    throw translateDatabaseWriteFailure(error) ?? error;
-  });
+  const wait = options.wait ?? sleep;
+  for (let attempt = 0; ; attempt++) {
+    // Each attempt proves its own outcome: a lock refusal before any write SQL
+    // rolled back nothing, so the unchanged transaction may run again.
+    const outcome = await withDatabaseWriteOutcome(
+      async (): Promise<{ done: true; value: T } | { done: false }> => {
+        try {
+          return {
+            done: true,
+            value: await withMoneyLock(
+              selected.db,
+              (transactionDb) =>
+                run(
+                  {
+                    ...principal,
+                    budget: null,
+                    context: bindWriteContext(selected, transactionDb),
+                  },
+                  transactionDb,
+                ),
+              { limits: "queued" },
+            ),
+          };
+        } catch (error) {
+          if (
+            attempt < GATE_RETRY_DELAYS_MS.length &&
+            canRetryGateRefusal(error)
+          )
+            return { done: false };
+          throw translateDatabaseWriteFailure(error) ?? error;
+        }
+      },
+      true,
+    );
+    if (outcome.done) return outcome.value;
+    await wait(
+      GATE_RETRY_DELAYS_MS[attempt]! +
+        Math.floor(Math.random() * GATE_RETRY_JITTER_MS),
+    );
+  }
 }
+
+/**
+ * Waits before re-running a delegated write whose money lock or row lock
+ * timed out (`55P03`) before it wrote anything. Background convergence holds
+ * `cubby:money` in short chunks, so a few spaced attempts outlast it.
+ */
+const GATE_RETRY_DELAYS_MS = [400, 1_000, 2_000] as const;
+const GATE_RETRY_JITTER_MS = 250;
 
 export async function executePurchaseAgentMutation<T>(input: {
   principal: Principal;
@@ -76,6 +116,8 @@ export async function executePurchaseAgentMutation<T>(input: {
   toolName: string;
   args: unknown;
   execution: z.infer<typeof purchaseImportRunExecution>;
+  /** Scope check run before any unlocked preparation (rechecked inside tx). */
+  authorizeBeforePrepare?: () => Promise<void>;
   run: (principal: Principal) => Promise<T>;
 }): Promise<T> {
   const actor = input.principal.context.actorContext;
@@ -160,7 +202,8 @@ export async function executePurchaseAgentMutation<T>(input: {
       .from(runTable)
       .where(eq(runTable.id, run.id))
       .limit(1)
-      .for("update");
+      // Serializes against status changes without blocking FK-only writers.
+      .for("no key update");
     const operation = await readOperation(database, operationKey, {
       forUpdate: true,
     });
@@ -210,6 +253,28 @@ export async function executePurchaseAgentMutation<T>(input: {
       return { refusal: error.message };
     }
   };
+  if (input.toolName === "shipments.record" && run.status === "running") {
+    // Verify delegated Run write scope before unlocked R2/key preparation so a
+    // refused or superseded operation leaves no side effects. A PiEvidenceHold
+    // skips preparation and lets the transactional recheck commit the hold.
+    let prepareAuthorized = true;
+    if (input.authorizeBeforePrepare) {
+      try {
+        await input.authorizeBeforePrepare();
+      } catch (error) {
+        if (error instanceof PiEvidenceHold) prepareAuthorized = false;
+        else throw error;
+      }
+    }
+    if (prepareAuthorized) {
+      // Its R2 read and upload must not run under the transaction's money lock.
+      await prepareShipmentEvidenceCapture(
+        input.principal.context.db,
+        input.args,
+        actor,
+      );
+    }
+  }
   const outcome = await inPurchaseAgentTransaction(input.principal, apply);
   if ("refusal" in outcome)
     throw createAppError("MACHINERY_DECISION_NOT_OFFERED", outcome.refusal);

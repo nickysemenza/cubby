@@ -31,6 +31,7 @@ import {
   purchase,
   user,
 } from "~/server/db/schema";
+import { productionOrderMailContentStorage } from "~/server/domains/mail/repo/order-mail-content-storage";
 import {
   memberImportWorld,
   retainedMailFixture,
@@ -56,7 +57,9 @@ import {
   editShipmentObservation,
   editShipmentReferences,
   convergeShipmentsPage,
+  prepareShipmentEvidenceCapture,
 } from "./evidence";
+import { clearPreparedSourceCaptures } from "./evidence-intake";
 import { readShipmentTimeline } from "./timeline";
 
 const packet = (number = "EXAMPLE-123"): ShipmentEvidence => ({
@@ -1026,6 +1029,111 @@ describe("Shipment retained evidence", () => {
       "Synthetic keeper note\n\nSynthetic donor note",
     );
     expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(2);
+  });
+
+  it("reads and uploads a new Email capture before the money lock, not under it", async () => {
+    const world = await memberImportWorld(ctx.db, ctx.actor);
+    const emailInput = async (messageId: string, checksum: string) => {
+      await retainedMailFixture(ctx.db, {
+        ledgerPartyId: world.party.id,
+        messageId,
+        checksum,
+        content: {
+          snippet: null,
+          bodyText: `Synthetic ${messageId} shipped. Tracking EXAMPLE-${messageId}.`,
+          bodyHtml: null,
+        },
+      });
+      const [message] = await getDb(ctx.db)
+        .select({
+          shortcode: email.shortcode,
+          contentObjectKey: orderMail.contentObjectKey,
+        })
+        .from(email)
+        .innerJoin(orderMail, eq(orderMail.id, email.orderMailId))
+        .where(eq(email.messageId, messageId));
+      if (!message?.contentObjectKey)
+        throw new Error("Synthetic retained Email missing");
+      const input: RecordShipmentEvidenceInput = {
+        source: {
+          kind: "email",
+          emailId: parseShortcodeFor("email", message.shortcode),
+          checksum,
+        },
+        purchaseId: null,
+        shipments: [packet(`EXAMPLE-${messageId}`)],
+      };
+      // Losing the original makes any later read of it fail.
+      const dropOriginal = () =>
+        productionOrderMailContentStorage.delete(message.contentObjectKey!);
+      return { input, dropOriginal };
+    };
+    clearPreparedSourceCaptures();
+    const prepared = await emailInput("synthetic-prepared", "d".repeat(64));
+    await prepareShipmentEvidenceCapture(ctx.db, prepared.input, ctx.actor);
+    await prepared.dropOriginal();
+    // The locked write only inserts the capture row prepared outside it.
+    const recorded = await recordShipmentEvidence(
+      ctx.db,
+      prepared.input,
+      ctx.actor,
+    );
+    expect(recorded.shipmentIds).toHaveLength(1);
+    const [captured] = await getDb(ctx.db)
+      .select()
+      .from(shipmentSourceCapture)
+      .where(eq(shipmentSourceCapture.checksum, "d".repeat(64)));
+    expect(captured?.contentObjectKey).toEqual(expect.any(String));
+    expect(JSON.stringify(captured?.extractedEvidence)).toContain(
+      "synthetic-prepared shipped",
+    );
+
+    // Unprepared (another isolate), the write still reads the original itself.
+    clearPreparedSourceCaptures();
+    const unprepared = await emailInput("synthetic-unprepared", "e".repeat(64));
+    await unprepared.dropOriginal();
+    await expect(
+      recordShipmentEvidence(ctx.db, unprepared.input, ctx.actor),
+    ).rejects.toThrow(/not found/);
+  });
+
+  it("converges a page of Shipments in bounded lock chunks", async () => {
+    const merchant = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Chunk Merchant",
+    });
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: merchant.id,
+      date: "2026-11-29",
+      orderId: null,
+    });
+    await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic linked box",
+      purchaseId: order.id,
+      orderId: "SYN-CHUNK-7",
+    });
+    const boxes = [];
+    for (let index = 0; index < 23; index++)
+      boxes.push(
+        await insertWithShortcode(ctx.db, "shipment", {
+          name: `Synthetic chunk box ${index}`,
+          purchaseId: null,
+          orderId: "SYN-CHUNK-7",
+        }),
+      );
+    expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+    const rows = await getDb(ctx.db)
+      .select({ purchaseId: shipment.purchaseId })
+      .from(shipment)
+      .where(
+        inArray(
+          shipment.id,
+          boxes.map((box) => box.id),
+        ),
+      );
+    expect(rows).toHaveLength(23);
+    expect(new Set(rows.map((row) => row.purchaseId))).toEqual(
+      new Set([order.id]),
+    );
   });
 
   it("checks owned Email originals and checksums before retaining evidence", async () => {

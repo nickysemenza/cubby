@@ -378,17 +378,45 @@ function SignalLine({ message }: { message: AgentConversationMessage }) {
         .map(([key, value]) => `${key}=${value}`)
         .join(" ")
     : "";
+  const detailText = message.parts
+    .flatMap((part) => (part.type === "text" && part.text ? [part.text] : []))
+    .join("\n");
+  const title = (
+    <>
+      {compaction ? "Context compacted" : (signal?.type ?? message.purpose)}
+      {attributes ? ` · ${attributes}` : ""}
+    </>
+  );
+  if (!detailText) {
+    return (
+      <TraceLine className="px-2 py-1" aria-label={`${message.purpose} signal`}>
+        <TraceIcon>
+          {compaction ? <ArrowsInLineVerticalIcon /> : <BellIcon />}
+        </TraceIcon>
+        <TraceTitle>{title}</TraceTitle>
+        <TraceDescription>{message.display}</TraceDescription>
+      </TraceLine>
+    );
+  }
   return (
-    <TraceLine className="px-2 py-1" aria-label={`${message.purpose} signal`}>
-      <TraceIcon>
-        {compaction ? <ArrowsInLineVerticalIcon /> : <BellIcon />}
-      </TraceIcon>
-      <TraceTitle>
-        {compaction ? "Context compacted" : (signal?.type ?? message.purpose)}
-        {attributes ? ` · ${attributes}` : ""}
-      </TraceTitle>
-      <TraceDescription>{message.display}</TraceDescription>
-    </TraceLine>
+    <TraceCollapsible>
+      <TraceCollapsibleTrigger
+        className="px-2 py-1"
+        aria-label={`${message.purpose} signal`}
+      >
+        <TraceIcon>
+          {compaction ? <ArrowsInLineVerticalIcon /> : <BellIcon />}
+        </TraceIcon>
+        <TraceTitle>{title}</TraceTitle>
+        <TraceDescription>{message.display}</TraceDescription>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <CodeBlock>
+          <CodeBlockHeader label="handoff" value={detailText} />
+          <CodeBlockContent>{detailText}</CodeBlockContent>
+        </CodeBlock>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   );
 }
 

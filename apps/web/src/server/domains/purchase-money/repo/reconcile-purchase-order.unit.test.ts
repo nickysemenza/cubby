@@ -433,6 +433,76 @@ describe("matchOrderToExistingPurchases (order-first, order-after-bank, and Souv
     });
   });
 
+  describe("known sibling retailers", () => {
+    const SIBLING_VENDOR_ID = "00000000-0000-4000-8000-0000000000f2";
+    const siblingOrder = {
+      ...baseOrder,
+      canonicalOrderId: "111-0000000-0000009",
+      siblingVendorIds: [SIBLING_VENDOR_ID],
+    };
+    const siblingPurchase = (overrides: Partial<OrderPurchaseMatchCandidate>) =>
+      itemizedOrderCandidate(
+        "00000000-0000-4000-8000-000000006101",
+        "PUR-SIB01",
+        {
+          vendorId: SIBLING_VENDOR_ID,
+          orderId: "111-0000000-0000009",
+          ...overrides,
+        },
+      );
+
+    it("matches the sibling's Purchase by the exact order id", () => {
+      const sibling = siblingPurchase({});
+      expect(matchOrderToExistingPurchases(siblingOrder, [sibling])).toEqual({
+        kind: "existing_order",
+        purchase: sibling,
+      });
+    });
+
+    it("prefers this Vendor's own Purchase of the order", () => {
+      const sibling = siblingPurchase({});
+      const own = itemizedOrderCandidate(
+        "00000000-0000-4000-8000-000000006102",
+        "PUR-SIB02",
+        { orderId: "111-0000000-0000009" },
+      );
+      expect(
+        matchOrderToExistingPurchases(siblingOrder, [sibling, own]),
+      ).toEqual({ kind: "existing_order", purchase: own });
+    });
+
+    it("never matches another member's sibling Purchase", () => {
+      expect(
+        matchOrderToExistingPurchases(siblingOrder, [
+          siblingPurchase({ purchaserId: MEMBER_B }),
+        ]),
+      ).toEqual({ kind: "create_new" });
+    });
+
+    it("never folds a sibling's bank lump by date and amount", () => {
+      const lump = bankLumpCandidate(
+        "00000000-0000-4000-8000-000000006103",
+        "PUR-SIB03",
+        { vendorId: SIBLING_VENDOR_ID },
+      );
+      expect(
+        matchOrderToExistingPurchases(
+          { ...siblingOrder, canonicalOrderId: null },
+          [lump],
+        ),
+      ).toEqual({ kind: "create_new" });
+    });
+
+    it("ignores an unrelated Vendor's Purchase of the same order id", () => {
+      expect(
+        matchOrderToExistingPurchases(
+          { ...siblingOrder, siblingVendorIds: [] },
+          [siblingPurchase({})],
+        ),
+      ).toEqual({ kind: "create_new" });
+    });
+  });
+
   it("creates a new Purchase when no existing candidate matches (order-first)", () => {
     expect(matchOrderToExistingPurchases(baseOrder, [])).toEqual({
       kind: "create_new",

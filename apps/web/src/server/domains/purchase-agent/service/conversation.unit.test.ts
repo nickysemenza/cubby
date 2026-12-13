@@ -9,6 +9,7 @@ import { fromAny } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
 import { projectConversation } from "./conversation";
+import { workItemHandoff } from "./work-item-context";
 
 const usage = {
   input: 120,
@@ -211,5 +212,49 @@ describe("projectConversation", () => {
     });
     expect(assistant.metadata?.contextBreakdown?.calls).toHaveLength(1);
     expect(assistant.metadata?.usage?.cacheReadTokens).toBe(100);
+  });
+});
+
+describe("work-item handoffs in the transcript", () => {
+  it("shows a handoff's claim as a signal row and hides bare resets", () => {
+    const claim = {
+      kind: "email",
+      email: { mailboxId: "synthetic-mailbox", messageId: "synthetic-next" },
+    };
+    const timestamp = Date.parse("2026-10-04T10:05:00Z");
+    const projected = projectConversation({
+      entries: [
+        {
+          id: entryId(10),
+          conversationId: root,
+          kind: "pi.reset",
+          model: [
+            { role: "user", content: workItemHandoff(claim)!, timestamp },
+          ],
+        },
+        {
+          id: entryId(11),
+          conversationId: root,
+          kind: "pi.reset",
+          model: [{ role: "user", content: "Synthetic bare reset", timestamp }],
+        },
+      ],
+      running: false,
+      settlements: [],
+      contextCalls: new Map(),
+    });
+    expect(agentConversationSchema.parse(projected)).toEqual(projected);
+    expect(projected.messages).toHaveLength(1);
+    expect(projected.messages[0]).toMatchObject({
+      role: "signal",
+      signal: { type: "handoff" },
+    });
+    expect(
+      JSON.parse(
+        projected.messages[0]?.parts[0]?.type === "text"
+          ? projected.messages[0].parts[0].text
+          : "null",
+      ),
+    ).toEqual(claim);
   });
 });

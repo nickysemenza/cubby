@@ -45,7 +45,7 @@ import {
   BACKGROUND_CONTEXT,
   type Context,
 } from "@earendil-works/chord/context";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { createModels, type MutableModels } from "@earendil-works/pi-ai/models";
 import {
   createRegistry,
@@ -112,8 +112,15 @@ import {
   type WebResearchRequest,
 } from "./web-research";
 import {
+  AttachmentImages,
   currentPhotoWorkItemMessages,
   currentWorkItemMessages,
+  handoffWork,
+  hydrateAttachmentImages,
+  persistentInputs,
+  recordPersistentInput,
+  rememberPersistentInputs,
+  withPersistentInputs,
 } from "./work-item-context";
 
 const log = createLogger("purchase-agent");
@@ -167,6 +174,8 @@ const STATE_KEYS = {
   fundingUnavailable: "funding_unavailable",
   /** The latest submission's last model error or failed tool result text. */
   lastFailure: "last_failure",
+  /** Inputs a work-item handoff restores (`work-item-context.ts`). */
+  persistentInputs: "persistent_inputs",
 } as const;
 
 const recordedFailure = z.object({ operationId: z.string(), text: z.string() });
@@ -201,6 +210,11 @@ export class PurchaseImportRunAgent
   private requestTransport: AiUsageTransport = "unknown";
   /** The current request's last gateway response, for its usage row. */
   private requestGateway: GatewayResponseInfo | undefined;
+  /**
+   * Attachment media of the newest reads. Kept out of pi's durable results
+   * (and so out of its context cache) and shown to the model per request.
+   */
+  private readonly attachmentImages = new AttachmentImages();
 
   readonly harness = new PiHarness({
     harness: (input) => this.openPi(input),
@@ -276,6 +290,31 @@ export class PurchaseImportRunAgent
       key,
       value,
     );
+  }
+
+  /**
+   * The Run's kickoff, resume and member inputs, updated with this request's
+   * own. A work-item handoff starts a new context without them
+   * (`withPersistentInputs`).
+   */
+  private recordAdmittedInput(content: string) {
+    const raw = this.readState(STATE_KEYS.persistentInputs);
+    const stored = raw ? persistentInputs.parse(JSON.parse(raw)) : [];
+    const next = recordPersistentInput(stored, {
+      timestamp: Date.now(),
+      content,
+    });
+    if (next !== stored)
+      this.writeState(STATE_KEYS.persistentInputs, JSON.stringify(next));
+  }
+
+  private persistentInputs(messages: readonly Message[]) {
+    const raw = this.readState(STATE_KEYS.persistentInputs);
+    const stored = raw ? persistentInputs.parse(JSON.parse(raw)) : [];
+    const next = rememberPersistentInputs(stored, messages);
+    if (next !== stored)
+      this.writeState(STATE_KEYS.persistentInputs, JSON.stringify(next));
+    return next;
   }
 
   private identity(): RunIdentity | undefined {
@@ -455,6 +494,9 @@ export class PurchaseImportRunAgent
           // The coordinator works one tool at a time; see cubby-ai-provider.
           toolExecution: "sequential",
           retry: { maxRetries: 3 },
+          // pi caches an idle conversation's whole context read; a parked
+          // Mail Run must not hold it in the 128 MiB isolate for minutes.
+          contextRetentionMs: 15_000,
         },
         onReport: (error) => this.report(error),
         // agents ≥0.32 / pi-durable ≥1.4: pass onWake so sleeps hibernate the DO
@@ -678,6 +720,7 @@ export class PurchaseImportRunAgent
             (error) => this.report(error),
             (request, callId) => escalation.escalate(request, callId),
             (request, callId) => webResearch.research(request, callId),
+            attempts ? () => attempts.source() : undefined,
           ),
           ...(attempts
             ? [importExtractedOrderTool(runId, attempts.ordinaryEvidence)]
@@ -750,9 +793,12 @@ export class PurchaseImportRunAgent
                       const text = result.output?.find(
                         (part) => part.type === "text",
                       );
-                      let value: unknown;
+                      // A handing-off claim keeps its evidence in the handoff.
+                      let value: unknown = result.control?.handoff
+                        ? handoffWork(result.control.handoff)
+                        : undefined;
                       try {
-                        value =
+                        value ??=
                           text?.type === "text"
                             ? JSON.parse(text.text)
                             : undefined;
@@ -890,10 +936,17 @@ export class PurchaseImportRunAgent
               this.requestStartedAt = Date.now();
               this.requestTransport = "unknown";
               this.requestGateway = undefined;
+              const requestMessages = withPersistentInputs(
+                hydrateAttachmentImages(
+                  request.messages,
+                  this.attachmentImages,
+                ),
+                this.persistentInputs(request.messages),
+              );
               const messages =
                 manifest.workItemContext === "current"
-                  ? currentWorkItemMessages(request.messages)
-                  : currentPhotoWorkItemMessages(request.messages);
+                  ? currentWorkItemMessages(requestMessages)
+                  : currentPhotoWorkItemMessages(requestMessages);
               const settlementNotices: string[] = [];
               if (attemptLimitSettled)
                 settlementNotices.push(
@@ -963,6 +1016,8 @@ export class PurchaseImportRunAgent
         (api, context) => this.toolGeneration(api, context),
         runId,
         readCode,
+        undefined,
+        this.attachmentImages,
       ),
     );
     this.registry.install(createToolSearchExtension());
@@ -1107,7 +1162,9 @@ export class PurchaseImportRunAgent
       );
       this.writeState(STATE_KEYS.latestSubmission, input.operationId);
     }
-    const receipt = await this.harness.submit(renderSignal(signal), {
+    const rendered = renderSignal(signal);
+    this.recordAdmittedInput(rendered);
+    const receipt = await this.harness.submit(rendered, {
       operationId: input.operationId,
       whenBusy: "steer",
     });
@@ -1283,7 +1340,17 @@ export class PurchaseImportRunAgent
     const operationId =
       request.headers.get("x-cubby-operation") ??
       `prompt:${crypto.randomUUID()}`;
+    const currentSubmission = this.readState(STATE_KEYS.latestSubmission);
+    const currentGeneration = currentSubmission
+      ? this.readState(`submission-generation:${currentSubmission}`)
+      : undefined;
+    if (currentGeneration)
+      this.writeState(
+        `submission-generation:${operationId}`,
+        currentGeneration,
+      );
     this.writeState(STATE_KEYS.latestSubmission, operationId);
+    this.recordAdmittedInput(parsed.data.body);
     const receipt = await this.harness.submit(parsed.data.body, {
       operationId,
       whenBusy: "steer",

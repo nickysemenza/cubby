@@ -29,6 +29,11 @@ import {
   codeCatalogTool,
   ScriptAdmission,
 } from "./tool-protocol";
+import {
+  handedOffWork,
+  workItemHandoff,
+  type AttachmentImages,
+} from "./work-item-context";
 
 // The transport needs a URL. No request leaves the Worker: `mcpFetch` hands
 // it to Cubby's MCP handler in process with the run's bearer.
@@ -199,12 +204,14 @@ export async function settleMailAttemptLimit(input: {
  * `structured`: also expose the result as a script's value. `media: false`
  * leaves an attachment's bytes out of the output: a Code Mode script resolves
  * with the structured value only, so the image would be a dead multi-MiB copy
- * in the durable nested result.
+ * in the durable nested result. `media` as {@link AttachmentImages} holds the
+ * bytes in memory and leaves only a placeholder in the durable result; the
+ * coordinator's `beforeRequest` shows the image to the model.
  */
 export function cubbyToolResult(
   raw: unknown,
   structured = false,
-  media = true,
+  media: boolean | Pick<AttachmentImages, "hold"> = true,
 ): ToolExecutionResult {
   const parsed = callResult.parse(raw);
   // Only server metadata supplies retry codes. Email text is untrusted and
@@ -252,9 +259,11 @@ export function cubbyToolResult(
     const result: ToolExecutionResult = {
       output: [
         { type: "text", text },
-        ...(media
+        ...(media === true
           ? [{ type: "image" as const, data: dataBase64, mimeType }]
-          : []),
+          : media
+            ? [media.hold({ data: dataBase64, mimeType })]
+            : []),
       ],
       isError: parsed.isError === true,
       diagnostics,
@@ -412,6 +421,8 @@ export function cubbyMcpExtension(
     "shipments",
     "playbook",
   ],
+  /** Where attachment media waits for the next request, outside durable results. */
+  images?: Pick<AttachmentImages, "hold">,
 ): Extension {
   return defineExtension({
     name: "cubby.mcp",
@@ -464,7 +475,7 @@ export function cubbyMcpExtension(
             response,
             structuredReads &&
               codeCatalogTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`),
-            !script,
+            script ? false : (images ?? true),
           );
           // A settled Mail source continues with the next durable claim, as
           // `import_extracted_order` does, instead of a claim-only model turn.
@@ -485,15 +496,22 @@ export function cubbyMcpExtension(
             },
           );
           const nextWork = continuationOf(next);
+          // A settled Email that claimed the next one hands the Run off to it;
+          // the claim lives once, in pi's reset entry.
+          const handoff = workItemHandoff(nextWork);
           return {
             ...result,
             output: [
               ...(result.output ?? []),
               {
                 type: "text",
-                text: JSON.stringify({ kind: RESOLVE_CONTINUATION, nextWork }),
+                text: JSON.stringify({
+                  kind: RESOLVE_CONTINUATION,
+                  nextWork: handoff ? handedOffWork(nextWork) : nextWork,
+                }),
               },
             ],
+            ...(handoff ? { control: { handoff } } : {}),
           };
         },
       }),

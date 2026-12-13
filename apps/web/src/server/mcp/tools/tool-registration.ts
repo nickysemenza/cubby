@@ -1335,6 +1335,9 @@ function registerCompiledTool(
             toolName: action.name,
             args: input,
             execution,
+            authorizeBeforePrepare: async () => {
+              await checkScope(unit.principal.context.db);
+            },
             run: async (inTransaction) => {
               const publication = await checkScope(inTransaction.context.db);
               return withPiPublicationCheck(publication, () =>

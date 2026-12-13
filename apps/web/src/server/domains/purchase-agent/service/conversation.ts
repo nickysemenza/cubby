@@ -16,6 +16,7 @@ import type {
 import {
   AssistantEntry,
   CompactionEntry,
+  ResetEntry,
   ToolResultEntry,
   UserEntry,
   type EntryRecord,
@@ -23,6 +24,7 @@ import {
 import { z } from "zod";
 
 import { parseSignal } from "./signals";
+import { handoffWork } from "./work-item-context";
 
 type Projection = {
   entries: readonly EntryRecord[];
@@ -172,8 +174,9 @@ function assistantMessage(
 
 /**
  * The durable transcript as the run page reads it. Tool results join their
- * calls instead of standing as rows of their own; reset and system entries are
- * bookkeeping and stay out.
+ * calls instead of standing as rows of their own; system entries and bare
+ * resets are bookkeeping and stay out. A work-item handoff's reset carries the
+ * next Email's claim, so it shows as a `handoff` signal with that claim.
  */
 export function projectConversation({
   entries,
@@ -205,7 +208,46 @@ export function projectConversation({
         signal: { type: "compaction" },
         parts: [],
       });
-    else if (AssistantEntry.is(entry) && message.role === "assistant")
+    else if (
+      ResetEntry.is(entry) &&
+      message.role === "user" &&
+      typeof message.content === "string" &&
+      handoffWork(message.content) !== undefined
+    ) {
+      const work = handoffWork(message.content);
+      const record =
+        work && typeof work === "object" && !Array.isArray(work)
+          ? (work as Record<string, unknown>)
+          : null;
+      const emailObj =
+        record?.["email"] &&
+        typeof record["email"] === "object" &&
+        !Array.isArray(record["email"])
+          ? (record["email"] as Record<string, unknown>)
+          : null;
+      const attributes: Record<string, string> = {};
+      if (typeof record?.["kind"] === "string")
+        attributes["kind"] = record["kind"];
+      if (typeof emailObj?.["id"] === "string")
+        attributes["email"] = emailObj["id"];
+      messages.push({
+        id: String(entry.id),
+        role: "signal",
+        purpose: "signal",
+        createdAt: timeOf(message.timestamp),
+        display: timeOf(message.timestamp),
+        signal: {
+          type: "handoff",
+          ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
+        },
+        parts: [
+          {
+            type: "text",
+            text: JSON.stringify(work, null, 2),
+          },
+        ],
+      });
+    } else if (AssistantEntry.is(entry) && message.role === "assistant")
       messages.push(
         assistantMessage(String(entry.id), message, results, contextCalls),
       );

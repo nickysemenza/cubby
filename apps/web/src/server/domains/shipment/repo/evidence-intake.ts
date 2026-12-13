@@ -12,6 +12,7 @@ import {
   retainedShipmentEvidence,
   shipmentObservationInput,
   datedShipmentEventTime,
+  type ExtractedCaptureEvidence,
   type RecordShipmentEvidenceInput,
   type ShipmentEvidence,
   type ShipmentObservationInput,
@@ -51,6 +52,7 @@ import {
 } from "~/server/db/schema";
 import {
   readRetainedMail,
+  readRetainedMailIdentity,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
 import { gmailExecutionPolicy } from "~/server/domains/purchase-import/repo/gmail/execution-policy";
@@ -400,13 +402,140 @@ async function carrierApiCaptureKey(
   };
 }
 
+type PreparedCapture = {
+  extractedEvidence: ExtractedCaptureEvidence;
+  contentObjectKey: string;
+};
+
+/**
+ * Email capture content extracted and uploaded before the money lock, bound
+ * to `(sourceKey, checksum, originalContentKey)`. Binding to `OrderMail`'s
+ * `contentObjectKey` prevents a disposed Email body (whose key becomes null
+ * without changing `rawChecksum`) from ever resurrecting pre-disposal content.
+ * A miss (another isolate, an eviction, or disposal) falls back to the in-lock
+ * path.
+ */
+const PREPARED_CAPTURE_LIMIT = 16;
+const preparedCaptures = new Map<string, PreparedCapture>();
+const capturePreparationKey = (
+  sourceKey: string,
+  checksum: string,
+  originalContentKey: string,
+) => `${sourceKey}\n${checksum}\n${originalContentKey}`;
+
+async function captureExists(
+  db: Database,
+  sourceKey: string,
+  checksum: string,
+) {
+  const [existing] = await getDb(db)
+    .select({ id: shipmentSourceCapture.id })
+    .from(shipmentSourceCapture)
+    .where(
+      and(
+        eq(shipmentSourceCapture.sourceKey, sourceKey),
+        eq(shipmentSourceCapture.checksum, checksum),
+      ),
+    )
+    .limit(1);
+  return existing !== undefined;
+}
+
+/**
+ * Before a writer takes `cubby:money`: read a new Email capture's original,
+ * extract its evidence and upload it to R2 without any lock, so the locked
+ * write only inserts the row. Best effort and unlocked: it proves nothing, and
+ * {@link retainSourceCapture} re-checks ownership, checksum and existence
+ * inside the transaction. Other sources carry their content inline.
+ */
+export async function prepareSourceCapture(
+  db: Database,
+  source: ShipmentWriterInput["source"],
+  actor: ActorContext,
+): Promise<void> {
+  if (source.kind !== "email") return;
+  const emailId = await resolveOrThrow(db, "email", source.emailId);
+  const sourceKey = `email:${emailId}`;
+  const [message] = await getDb(db)
+    .select({
+      orderMailId: email.orderMailId,
+      keyed: sql<boolean>`${email.orderKeys} IS NOT NULL AND ${email.mailKeysChecksum} IS NOT DISTINCT FROM ${email.checksum}`,
+    })
+    .from(email)
+    .where(and(eq(email.id, emailId), notDeleted(email)))
+    .limit(1);
+  if (!message?.orderMailId) return;
+  const parties = await getDb(db)
+    .select({ id: ledgerParty.id })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.userId, actor.userId),
+        eq(ledgerParty.kind, "member"),
+        notDeleted(ledgerParty),
+      ),
+    );
+  if (!parties.length) return;
+  const [identity] = await readRetainedMailIdentity(db, {
+    ledgerPartyIds: parties.map((row) => row.id),
+    orderMailIds: [message.orderMailId],
+  });
+  if (
+    !identity ||
+    identity.rawChecksum !== source.checksum ||
+    identity.contentObjectKey === null
+  )
+    return;
+  const key = capturePreparationKey(
+    sourceKey,
+    source.checksum,
+    identity.contentObjectKey,
+  );
+  const captured =
+    preparedCaptures.has(key) ||
+    (await captureExists(db, sourceKey, source.checksum));
+  if (captured && message.keyed) return;
+  const [original] = await readRetainedMail(db, {
+    ledgerPartyIds: parties.map((row) => row.id),
+    orderMailIds: [message.orderMailId],
+  });
+  if (
+    !original ||
+    original.rawChecksum !== source.checksum ||
+    original.contentObjectKey !== identity.contentObjectKey
+  )
+    return;
+  // Unkeyed Emails are keyed (and stored) here, as a claim would, so the
+  // locked packet linker reads the stored keys instead of the original.
+  if (!message.keyed) await readEmailMailKeys(db, original);
+  if (captured) return;
+  const prepared = {
+    extractedEvidence: extractEmailCaptureEvidence(original.content),
+    contentObjectKey: await putShipmentCaptureContent(original.content),
+  };
+  preparedCaptures.delete(key);
+  preparedCaptures.set(key, prepared);
+  for (const oldest of preparedCaptures.keys()) {
+    if (preparedCaptures.size <= PREPARED_CAPTURE_LIMIT) break;
+    preparedCaptures.delete(oldest);
+  }
+}
+
+/** Test seam: forget prepared captures. */
+export function clearPreparedSourceCaptures() {
+  preparedCaptures.clear();
+}
+
 async function insertOrLoadSourceCapture(
   db: Database,
   input: {
     sourceKey: string;
     checksum: string;
     source: ShipmentWriterInput["source"];
-    originalContent: RetainedMail["content"] | null;
+    /** Loads the retained original; called only to create a new capture. */
+    originalContent: (() => Promise<RetainedMail["content"]>) | null;
+    /** Locked `OrderMail.contentObjectKey`; null when the body was disposed. */
+    originalContentKey: string | null;
     emailId: EmailId | null;
     shopOrderId: ShopOrderId | null;
     actorUserId: string;
@@ -426,8 +555,24 @@ async function insertOrLoadSourceCapture(
   let extractedEvidence = null;
   let contentObjectKey: string | null = null;
   if (input.originalContent) {
-    extractedEvidence = extractEmailCaptureEvidence(input.originalContent);
-    contentObjectKey = await putShipmentCaptureContent(input.originalContent);
+    // Prepared outside the lock (`prepareSourceCapture`), revalidated against
+    // the locked `contentObjectKey` so disposed bodies never use cached data.
+    const prepared =
+      input.originalContentKey !== null
+        ? preparedCaptures.get(
+            capturePreparationKey(
+              input.sourceKey,
+              input.checksum,
+              input.originalContentKey,
+            ),
+          )
+        : undefined;
+    if (prepared) ({ extractedEvidence, contentObjectKey } = prepared);
+    else {
+      const content = await input.originalContent();
+      extractedEvidence = extractEmailCaptureEvidence(content);
+      contentObjectKey = await putShipmentCaptureContent(content);
+    }
   }
   const searchText = buildCaptureSearchText(
     {
@@ -480,7 +625,8 @@ export async function retainSourceCapture(
   let ownerId: string | null = null;
   let sourceKey: string;
   let checksum: string;
-  let originalContent: RetainedMail["content"] | null = null;
+  let originalContent: (() => Promise<RetainedMail["content"]>) | null = null;
+  let originalContentKey: string | null = null;
   let notificationDate: string | null = null;
   if (source.kind === "email") {
     emailId = await resolveOrThrow(db, "email", source.emailId);
@@ -503,7 +649,9 @@ export async function retainSourceCapture(
           notDeleted(ledgerParty),
         ),
       );
-    const [original] = await readRetainedMail(
+    // Identity only: the original's content is an R2 read, needed just to
+    // create a capture that was not prepared before the lock.
+    const [original] = await readRetainedMailIdentity(
       db,
       {
         ledgerPartyIds: parties.map((row) => row.id),
@@ -540,9 +688,18 @@ export async function retainSourceCapture(
       }
     }
     ownerId = original.ledgerPartyId;
-    originalContent = original.content;
-    notificationDate = original.receivedAt
-      ? householdLocalDate(original.receivedAt)
+    originalContentKey = original.contentObjectKey;
+    originalContent = async () => {
+      const [retained] = await readRetainedMail(db, {
+        ledgerPartyIds: [original.ledgerPartyId],
+        orderMailIds: [original.id],
+      });
+      if (!retained)
+        throw new Error("Shipment Email original was not retained.");
+      return retained.content;
+    };
+    notificationDate = message.receivedAt
+      ? householdLocalDate(message.receivedAt)
       : null;
     sourceKey = `email:${emailId}`;
     checksum = source.checksum;
@@ -659,6 +816,7 @@ export async function retainSourceCapture(
     checksum,
     source,
     originalContent,
+    originalContentKey,
     emailId,
     shopOrderId,
     actorUserId: actor.userId,
@@ -2154,6 +2312,8 @@ async function readEmailOrderKeysForCapture(
       orderMailId: email.orderMailId,
       ledgerPartyId: email.ledgerPartyId,
       orderKeys: email.orderKeys,
+      keysChecksum: email.mailKeysChecksum,
+      checksum: email.checksum,
     })
     .from(email)
     .where(and(eq(email.id, emailId), notDeleted(email)))
@@ -2164,7 +2324,15 @@ async function readEmailOrderKeysForCapture(
         (key): key is string => typeof key === "string" && key.length > 0,
       )
     : [];
-  if (stored.length > 0) return stored.length === 1 ? stored : [];
+  // Keys stored for this checksum (`prepareSourceCapture` keys a new capture's
+  // Email before the lock) answer without reading the original from R2.
+  if (
+    stored.length > 0 ||
+    (Array.isArray(message.orderKeys) &&
+      message.keysChecksum !== null &&
+      message.keysChecksum === message.checksum)
+  )
+    return stored.length === 1 ? stored : [];
   if (!message.orderMailId) return [];
   const [original] = await readRetainedMail(tdb, {
     ledgerPartyIds: [message.ledgerPartyId],

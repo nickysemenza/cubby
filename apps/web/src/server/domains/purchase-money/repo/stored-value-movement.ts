@@ -254,6 +254,8 @@ export async function ensureStoredValueMovement(
   input: {
     allowNewAllocation: boolean;
     key: string;
+    /** Equivalent sibling-retailer keys that identify the same movement. */
+    alternateKeys?: readonly string[];
     account: { id: FinancialAccountId; shortcode: string };
     purchase: { id: PurchaseId; shortcode: string };
     kind: "purchase" | "refund";
@@ -273,7 +275,17 @@ export async function ensureStoredValueMovement(
     source: RECEIPT_MOVEMENT_SOURCE,
     externalId: input.key,
   };
-  const [keyed] = await receiptMovementsByKey(db, { exact: [input.key] });
+  const lookupKeys = [...new Set([input.key, ...(input.alternateKeys ?? [])])];
+  const keyedMatches = await receiptMovementsByKey(db, { exact: lookupKeys });
+  const distinctKeyed = new Map(keyedMatches.map((row) => [row.id, row]));
+  if (distinctKeyed.size > 1)
+    return {
+      status: "held",
+      reason: "movement_changed",
+      detail:
+        "Multiple stored-value movements already exist across sibling keys for this receipt; review before changing recorded money.",
+    };
+  const [keyed] = distinctKeyed.values();
   if (keyed) {
     if (
       keyed.status !== "posted" ||
