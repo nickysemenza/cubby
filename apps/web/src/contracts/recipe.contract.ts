@@ -56,6 +56,8 @@ import {
   recipeIdInput,
   recipeIdsInput,
   recipeLineOptionInput,
+  recipePreviousCooksInput,
+  recipePreviousCooksOut,
   recipeRecomputeAllOut,
   recipeTagsOut,
   recipeWithSideEffectsOut,
@@ -300,6 +302,18 @@ export const recipeContract = defineContract(
       input: recipeIdInput,
       output: recipeRecomputeAllOut,
       invalidates: ["recipe"],
+    }),
+    previousCooks: query({
+      exposure: "capability",
+      native: {
+        method: "recipePreviousCooks",
+        doc: "Recent genuine cooks of a recipe (scale, yield, containers, and cook note), newest first.",
+      },
+      description:
+        "Recent genuine cooks of a recipe (scale, measured yield, container breakdown, and cook note), newest first. Excludes future plans with no cook evidence.",
+      input: recipePreviousCooksInput,
+      output: recipePreviousCooksOut,
+      cache: { tags: [["meal"], ["recipe"]] },
     }),
     // Reads that drive imports or delegate to modules owning a strong database.
     dryRunRecomputeTotals: query({

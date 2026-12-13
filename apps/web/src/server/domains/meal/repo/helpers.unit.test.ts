@@ -31,6 +31,7 @@ const recipeTotals = stored(800);
 const adjustedTotals = stored(600);
 const computedAt = new Date("2026-01-01T00:00:00Z");
 const excluded: RecipeDecisions = { "line-a": { excluded: true } };
+const expandOnly: RecipeDecisions = { "line-b": { subRecipeMode: "expand" } };
 const onHandOnly: RecipeDecisions = { "line-b": { subRecipeMode: "on_hand" } };
 
 const occurrence = (
@@ -53,9 +54,15 @@ describe("effective planned recipe totals", () => {
   });
 
   it("falls back to recipe totals when decisions do not affect totals", () => {
-    const entry = occurrence({ decisions: onHandOnly, decisionTotals: null });
+    const entry = occurrence({ decisions: expandOnly, decisionTotals: null });
     expect(effectiveMealRecipeTotals(entry).totals).toBe(recipeTotals);
     expect(needsLiveDecisionTotals(entry)).toBe(false);
+  });
+
+  it("treats subRecipeMode on_hand as totals-affecting", () => {
+    const entry = occurrence({ decisions: onHandOnly, decisionTotals: null });
+    expect(effectiveMealRecipeTotals(entry).totals).toBe(recipeTotals);
+    expect(needsLiveDecisionTotals(entry)).toBe(true);
   });
 
   it("falls back to recipe totals until the drain stores decision totals", () => {

@@ -73,6 +73,7 @@ import {
   sourceTransactionRecord,
   spendingCategory,
   transactionImport,
+  user,
   vendor,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -101,6 +102,7 @@ import {
 } from "~/server/domains/financial-transaction/policy/fungible-dedup";
 import {
   isStoredValueP2pAccount,
+  matchHouseholdMemberP2p,
   matchesP2pPassThrough,
   paymentAppVendorName,
   planP2pBooking,
@@ -1109,6 +1111,8 @@ export function validateTwinTransactionMerge(
 
 export type EnrichedAccount = typeof financialAccount.$inferSelect & {
   ledgerParty: typeof ledgerParty.$inferSelect | null;
+  /** Full name of the user backing `ledgerParty` when it is a household member. */
+  ledgerPartyFullName?: string | null;
   vendorName: string | null;
   vendorAliases: string[] | null;
   institutions: string[];
@@ -1154,6 +1158,21 @@ export async function loadLiveEnrichedAccounts(
           )
       : Promise.resolve([]),
   ]);
+  const userIds = [
+    ...new Set(
+      parties
+        .map((p) => p.userId)
+        .filter((id): id is NonNullable<typeof id> => id !== null),
+    ),
+  ];
+  const users =
+    userIds.length > 0
+      ? await q
+          .select({ id: user.id, name: user.name })
+          .from(user)
+          .where(inArray(user.id, userIds))
+      : [];
+  const userNameById = new Map(users.map((u) => [u.id, u.name]));
   const vendorById = new Map(vendors.map((v) => [v.id, v]));
   const partyById = new Map(parties.map((p) => [p.id, p]));
 
@@ -1161,10 +1180,14 @@ export async function loadLiveEnrichedAccounts(
     const issuer = row.providerVendorId
       ? (vendorById.get(row.providerVendorId) ?? null)
       : null;
+    const party = row.ledgerPartyId
+      ? (partyById.get(row.ledgerPartyId) ?? null)
+      : null;
     return {
       ...row,
-      ledgerParty: row.ledgerPartyId
-        ? (partyById.get(row.ledgerPartyId) ?? null)
+      ledgerParty: party,
+      ledgerPartyFullName: party?.userId
+        ? (userNameById.get(party.userId) ?? null)
         : null,
       vendorName: row.identity.kind === "loan" ? (issuer?.name ?? null) : null,
       vendorAliases:
@@ -3495,6 +3518,64 @@ const formatDollars = (minor: bigint) => {
 };
 
 /**
+ * Descriptor shown in an assumed-booking card: prefers `rawDescription` when
+ * it carries a richer memo beyond `merchant` (for example `Alex Rivera "Dinner"`
+ * over `Alex Rivera`), otherwise `merchant`, then `rawDescription`.
+ */
+export function assumedSignalDescriptor(
+  merchant: string | null,
+  rawDescription: string | null,
+): string {
+  const merch = merchant?.trim() ?? "";
+  const raw = rawDescription?.trim() ?? "";
+  if (
+    raw &&
+    (!merch ||
+      (raw.length > merch.length &&
+        raw.toLowerCase().includes(merch.toLowerCase())))
+  ) {
+    return raw;
+  }
+  return merch || raw;
+}
+
+/**
+ * Whether a payment-app statement row already names both a non-app counterparty
+ * and a memo/note, so exporting the payment-app statement would add nothing new.
+ */
+export function p2pRowHasCounterpartyAndMemo(input: {
+  merchant: string | null;
+  rawDescription: string | null;
+  p2pApp: PaymentAppVendorName;
+}): boolean {
+  const raw = input.rawDescription?.trim() ?? "";
+  const merch = input.merchant?.trim() ?? "";
+  const isAppName = (value: string) =>
+    value.toLowerCase() === input.p2pApp.toLowerCase() ||
+    paymentAppVendorName([value]) === input.p2pApp;
+
+  const quoted = /^(.+?)\s+"([^"]+)"\s*$/u.exec(raw);
+  if (quoted) {
+    const counterparty = quoted[1]?.trim() ?? "";
+    const memo = quoted[2]?.trim() ?? "";
+    if (counterparty && memo && !isAppName(counterparty)) return true;
+  }
+
+  if (merch && !isAppName(merch) && raw.length > merch.length) {
+    const lowerRaw = raw.toLowerCase();
+    const lowerMerch = merch.toLowerCase();
+    if (lowerRaw.startsWith(lowerMerch)) {
+      const remainder = raw
+        .slice(merch.length)
+        .replace(/^[\s\-—–:"]+/u, "")
+        .replace(/["\s]+$/u, "");
+      if (remainder.length > 0 && !isAppName(remainder)) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * The one card a best-guess (`assumed`) booking raises, read from the row
  * alone with no extra query: a `large_assumed_charge` alert from `$500`, else
  * a quiet `missing_fact` from `$250`, else none. Never both on one
@@ -3509,6 +3590,8 @@ export function assumedBookingSignal(input: {
   descriptor: string;
   accountName: string;
   p2pApp: PaymentAppVendorName | null;
+  /** True when the row already has both counterparty and memo on the statement. */
+  hasP2pDetails?: boolean;
   memberPartyId: string | null;
 }): UpsertNeedsYouQuestionInput | null {
   const amount = absBig(input.effectiveAmount);
@@ -3587,9 +3670,10 @@ export function assumedBookingSignal(input: {
         supplier: "member",
         unblocksCount: 1,
         materialityMinor: Number(amount),
-        suggestedDrop: input.p2pApp
-          ? `Export your ${input.p2pApp} statement to show who this was with and what it was for.`
-          : null,
+        suggestedDrop:
+          input.p2pApp && !input.hasP2pDetails
+            ? `Export your ${input.p2pApp} statement to show who this was with and what it was for.`
+            : null,
       },
     },
   };
@@ -3776,12 +3860,46 @@ function ambiguousDuplicateSubject(
   );
 }
 
+/** Other household members' full and short names visible from the account roster. */
+function otherHouseholdMemberNames(
+  accounts: readonly EnrichedAccount[],
+  resolvedAccount: EnrichedAccount,
+): { fullNames: string[]; shortNames: string[]; allNames: string[] } {
+  const fullNames = new Set<string>();
+  const shortNames = new Set<string>();
+  for (const acc of accounts) {
+    const party = acc.ledgerParty;
+    if (!party || party.kind !== "member") continue;
+    if (
+      resolvedAccount.ledgerPartyId &&
+      party.id === resolvedAccount.ledgerPartyId
+    )
+      continue;
+    const full = acc.ledgerPartyFullName?.trim();
+    const short = party.name.trim();
+    if (full) fullNames.add(full);
+    if (short) shortNames.add(short);
+  }
+  const allNames = [...new Set([...fullNames, ...shortNames])].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  return {
+    fullNames: [...fullNames].sort((a, b) => a.localeCompare(b)),
+    shortNames: [...shortNames].sort((a, b) => a.localeCompare(b)),
+    allNames,
+  };
+}
+
 /** The counterparty question for a held payment-app row. */
 function heldRowP2pSubject(
   input: AttachOrCreateInput,
   direction: BankTriageContext["direction"],
   app: PaymentAppVendorName,
 ): string {
+  const members = otherHouseholdMemberNames(
+    input.accounts,
+    input.resolvedAccount,
+  );
   return p2pCounterpartySubject({
     app,
     direction,
@@ -3789,6 +3907,7 @@ function heldRowP2pSubject(
     description: input.observationDescription,
     merchant: input.record.merchant,
     category: input.record.sourceCategory,
+    ...(members.allNames.length ? { householdMembers: members.allNames } : {}),
   });
 }
 
@@ -3979,6 +4098,39 @@ async function baseCreatePlan(
       notes: null,
       spendingCategoryId: resolvedCategoryId,
     };
+  }
+  if (
+    !input.options?.kindHint &&
+    !input.options?.allowSignKind &&
+    input.movementClass === "standard"
+  ) {
+    const names = accountNames(resolvedAccount);
+    const p2pApp = isStoredValueP2pAccount({
+      kind: resolvedAccount.identity.kind,
+      names,
+    })
+      ? paymentAppVendorName(names)
+      : null;
+    if (p2pApp) {
+      const members = otherHouseholdMemberNames(accounts, resolvedAccount);
+      const memberMatch = matchHouseholdMemberP2p({
+        merchant: record.merchant,
+        rawDescription: observationDescription,
+        memberFullNames: members.fullNames,
+        memberShortNames: members.shortNames,
+      });
+      if (memberMatch) {
+        return {
+          createKind: { kind: "create", transactionKind: "account_transfer" },
+          proofTier: "proven",
+          kindSource: "p2p_member_match",
+          notes: memberMatch.memo
+            ? `${memberMatch.memberName} — ${memberMatch.memo}`
+            : null,
+          merchantOverride: p2pApp,
+        };
+      }
+    }
   }
   const ownAccounts: OwnAccount[] = accounts.map((acc) => ({
     id: acc.id,
@@ -4590,9 +4742,19 @@ async function attachOrCreateBankTransaction(
         },
         transactionKind: created.transactionKind,
         effectiveAmount: input.effectiveAmount,
-        descriptor: record.merchant ?? input.observationDescription,
+        descriptor: assumedSignalDescriptor(
+          record.merchant,
+          input.observationDescription,
+        ),
         accountName: resolvedAccount.name,
         p2pApp: context.p2pApp,
+        hasP2pDetails: context.p2pApp
+          ? p2pRowHasCounterpartyAndMemo({
+              merchant: record.merchant,
+              rawDescription: input.observationDescription,
+              p2pApp: context.p2pApp,
+            })
+          : false,
         memberPartyId: resolvedAccount.ledgerPartyId ?? null,
       })
     : null;

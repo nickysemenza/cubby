@@ -17,6 +17,7 @@ export type AppearanceSetting = z.infer<typeof appearanceSetting>;
 type ColorScheme = "light" | "dark";
 
 const ColorSchemeOverrideContext = createContext<ColorScheme | null>(null);
+export const ColorSchemeOverrideProvider = ColorSchemeOverrideContext.Provider;
 
 const darkQuery = "(prefers-color-scheme: dark)";
 

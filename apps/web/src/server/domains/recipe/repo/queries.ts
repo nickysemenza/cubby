@@ -1,4 +1,9 @@
-import type { CookbookId, IngredientId } from "@cubby/schemas/identifiers";
+import type {
+  CookbookId,
+  IngredientId,
+  RecipeId,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 /**
  * Recipe analytics and query operations.
@@ -13,20 +18,22 @@ import {
   type IngredientUsage,
   recipeSharePercent,
 } from "@cubby/schemas/ingredient-usage";
+import type { RecipePreviousCooksOut } from "@cubby/schemas/recipe";
 import type {
   RecipeDepEdge,
   RecipeDependencyGraph,
   RecipeDepNode,
 } from "@cubby/schemas/recipe-dependency-graph";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, lte, or } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
+import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
-import { cookbook, recipe } from "~/server/db/schema";
+import { cookbook, meal, mealRecipe, recipe } from "~/server/db/schema";
 
 /**
  * Get ingredient co-occurrence data for building a network graph.
@@ -439,4 +446,65 @@ export const getAllTags = async (db: Database): Promise<string[]> => {
   }
 
   return Array.from(tagSet).sort();
+};
+
+/**
+ * Recent genuine cooks for one recipe (past/today meals or occurrences with
+ * recorded yield or cook notes), newest first.
+ */
+export const getRecipePreviousCooks = async (
+  db: Database,
+  recipeId: RecipeId,
+  recipeCode: RecipeShortcode,
+  limit = 5,
+): Promise<RecipePreviousCooksOut> => {
+  const dbClient = getDb(db);
+  const today = householdLocalDate(new Date());
+  const rows = await dbClient
+    .select({
+      mealRecipeId: mealRecipe.id,
+      mealShortcode: meal.shortcode,
+      mealName: meal.name,
+      date: meal.date,
+      scale: mealRecipe.scale,
+      actualYieldGrams: mealRecipe.actualYieldGrams,
+      estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
+      yieldDetails: mealRecipe.yieldDetails,
+      cookNote: mealRecipe.cookNote,
+      sharedGrams: mealRecipe.sharedGrams,
+      closedAt: mealRecipe.closedAt,
+    })
+    .from(mealRecipe)
+    .innerJoin(meal, and(eq(mealRecipe.mealId, meal.id), notDeleted(meal)))
+    .where(
+      and(
+        eq(mealRecipe.recipeId, recipeId),
+        notDeleted(mealRecipe),
+        or(
+          lte(meal.date, today),
+          isNotNull(mealRecipe.actualYieldGrams),
+          isNotNull(mealRecipe.cookNote),
+          isNotNull(mealRecipe.yieldDetails),
+        ),
+      ),
+    )
+    .orderBy(desc(meal.date), desc(mealRecipe.updatedAt))
+    .limit(limit);
+
+  return {
+    recipeId: recipeCode,
+    items: rows.map((row) => ({
+      mealRecipeId: row.mealRecipeId,
+      mealId: parseShortcodeFor("meal", row.mealShortcode),
+      mealName: row.mealName,
+      date: row.date,
+      scale: row.scale,
+      actualYieldGrams: row.actualYieldGrams,
+      estimatedYieldGrams: row.estimatedYieldGrams,
+      yieldDetails: row.yieldDetails,
+      cookNote: row.cookNote,
+      sharedGrams: row.sharedGrams,
+      closedAt: row.closedAt,
+    })),
+  };
 };

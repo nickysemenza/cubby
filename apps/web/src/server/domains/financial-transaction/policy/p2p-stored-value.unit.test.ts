@@ -2,7 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   isStoredValueP2pAccount,
+  matchHouseholdMemberP2p,
   matchesP2pPassThrough,
+  parseP2pDescriptor,
   paymentAppVendorName,
   planP2pBooking,
   type P2pClassification,
@@ -226,5 +228,57 @@ describe("planP2pBooking", () => {
       reason: "low_confidence",
       recommendation: null,
     });
+  });
+});
+
+describe("parseP2pDescriptor & matchHouseholdMemberP2p", () => {
+  it("parses both Monarch quoted and Copilot from/to P2P descriptors", () => {
+    expect(
+      parseP2pDescriptor("Robin Example", 'Robin Example "Dinner"'),
+    ).toEqual({ counterparty: "Robin Example", memo: "Dinner" });
+    expect(parseP2pDescriptor("Venmo", "Dinner from Robin Example")).toEqual({
+      counterparty: "Robin Example",
+      memo: "Dinner",
+    });
+    expect(
+      parseP2pDescriptor(null, "Groceries from Robin Example paid you"),
+    ).toEqual({
+      counterparty: "Robin Example",
+      memo: "Groceries",
+    });
+    expect(parseP2pDescriptor("Venmo", "Dinner to Robin Example")).toEqual({
+      counterparty: "Robin Example",
+      memo: "Dinner",
+    });
+    expect(
+      parseP2pDescriptor("Pine Bank", "Transfer from Checking"),
+    ).toBeNull();
+  });
+
+  it("matches another household member by full name without matching a different surname", () => {
+    expect(
+      matchHouseholdMemberP2p({
+        merchant: "Venmo",
+        rawDescription: "Rent split from Taylor Example",
+        memberFullNames: ["Taylor Example"],
+        memberShortNames: ["Taylor"],
+      }),
+    ).toEqual({ memberName: "Taylor Example", memo: "Rent split" });
+    expect(
+      matchHouseholdMemberP2p({
+        merchant: "Taylor Other",
+        rawDescription: 'Taylor Other "Concert"',
+        memberFullNames: ["Taylor Example"],
+        memberShortNames: ["Taylor"],
+      }),
+    ).toBeNull();
+    expect(
+      matchHouseholdMemberP2p({
+        merchant: "Venmo",
+        rawDescription: "Coffee from Taylor",
+        memberFullNames: ["Taylor Example"],
+        memberShortNames: ["Taylor"],
+      }),
+    ).toEqual({ memberName: "Taylor", memo: "Coffee" });
   });
 });

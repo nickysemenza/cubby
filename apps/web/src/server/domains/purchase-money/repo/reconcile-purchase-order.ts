@@ -1160,7 +1160,7 @@ async function loadDistinctPurchaseIds(
   return distinctIds;
 }
 
-async function loadMemberEditedExpenseIds(
+export async function loadMemberEditedExpenseIds(
   tx: Database,
   expenseIds: readonly ExpenseId[],
 ): Promise<Set<string>> {
@@ -8173,20 +8173,27 @@ export async function preparePurchasePairMerge(
   const secondaryExpenses = liveExpenses.filter(
     (e) => e.purchaseId === input.secondary.id,
   );
-  const primaryItemized = primaryExpenses.some(
+  const primaryItemLines = primaryExpenses.filter(
     (e) => e.lineBasis === "item_line",
-  );
-  const secondaryItemized = secondaryExpenses.some(
+  ).length;
+  const secondaryItemLines = secondaryExpenses.filter(
     (e) => e.lineBasis === "item_line",
-  );
+  ).length;
+  const primaryItemized = primaryItemLines > 0;
+  const secondaryItemized = secondaryItemLines > 0;
 
   let keeper = input.primary;
   let loser = input.secondary;
-  if (!primaryItemized && secondaryItemized) {
+  if (
+    (!primaryItemized && secondaryItemized) ||
+    (primaryItemized &&
+      secondaryItemized &&
+      secondaryItemLines > primaryItemLines)
+  ) {
     keeper = input.secondary;
     loser = input.primary;
   } else if (
-    primaryItemized === secondaryItemized &&
+    primaryItemLines === secondaryItemLines &&
     !input.primary.orderId &&
     input.secondary.orderId
   ) {

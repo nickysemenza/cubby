@@ -238,6 +238,36 @@ describe("statementTransactionKind", () => {
       ).toEqual({ kind: "account_transfer", kindSource: "rule" });
   });
 
+  it("classifies explicit bank ATM withdrawals as transfers and ATM fees as fees", () => {
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Cash & ATM",
+        amount: 200,
+        accountKind: "bank_account",
+        rawDescription: "NON-BANK ATM WITHDRAWAL AUTHORIZED ON MAIN ST",
+        merchant: "Synthetic Bank",
+      }),
+    ).toEqual({ kind: "account_transfer", kindSource: "rule" });
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Cash & ATM",
+        amount: 80,
+        accountKind: "bank_account",
+        rawDescription: "PAI ISO 100 MAIN ST SYNTHETIC CA US",
+        merchant: "Pai Iso 100 Main St",
+      }),
+    ).toEqual({ kind: "account_transfer", kindSource: "rule" });
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Cash & ATM",
+        amount: 3,
+        accountKind: "bank_account",
+        rawDescription: "PAI ISO 100 MAIN ST SYNTHETIC CA US",
+        merchant: "ATM Fee",
+      }),
+    ).toEqual({ kind: "fee", kindSource: "rule" });
+  });
+
   it.each([
     ["VENMO CASHOUT", "Venmo", "Other"],
     ["APPLE CASH TRANSFER", null, null],

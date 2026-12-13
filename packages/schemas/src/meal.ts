@@ -39,7 +39,12 @@ import {
   nutritionTotalsPartial,
   measureEstimate,
 } from "./nutrition";
-export { type MealRecipeInput } from "./meal-fields";
+export {
+  type MealRecipeInput,
+  type MealRecipeYieldContainer,
+  type MealRecipeYieldDetails,
+} from "./meal-fields";
+import { mealRecipeYieldDetails } from "./meal-fields";
 
 export { type MealKind, type MealType } from "./meal-classification";
 export { mealDateRange } from "./meal-shared";
@@ -84,6 +89,13 @@ export const mealUpdateRecipeInput = z.object({
   decisions: recipeDecisions
     .optional()
     .describe("Per-line cook/plan decisions keyed by transitive line path"),
+  cookNote: z
+    .string()
+    .trim()
+    .max(2000)
+    .nullable()
+    .optional()
+    .describe("Plain cook note for this occurrence (pass null to clear)"),
 });
 
 export const mealRecipeIdInput = z.object({
@@ -156,6 +168,33 @@ export const saveMealRecipePreparationInput = z.object({
   mealRecipeId,
   estimatedYieldGrams: mealYieldGrams.nullable().optional(),
   actualYieldGrams: mealYieldGrams.nullable().optional(),
+  yieldDetails: mealRecipeYieldDetails
+    .nullable()
+    .optional()
+    .describe(
+      "Optional container gross-minus-tare breakdown (when set, its net sum populates actualYieldGrams; pass null to clear)",
+    ),
+  cookNote: z
+    .string()
+    .trim()
+    .max(2000)
+    .nullable()
+    .optional()
+    .describe("Plain cook note for this preparation (pass null to clear)"),
+  sharedGrams: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe(
+      "Grams served to guests or shared outside personal portions (leaves personal intake unchanged)",
+    ),
+  closed: z
+    .boolean()
+    .optional()
+    .describe(
+      "Mark this preparation finished/closed so it drops out of Add leftovers (pass false to reopen)",
+    ),
   changes: z
     .array(mealRecipePreparationChange)
     .refine(
@@ -197,10 +236,14 @@ export type MealRecipePreparationPortionOut = z.infer<
 
 const mealRecipePreparationSourceSummaryOut = z.object({
   assignedGrams: z.number().nonnegative().nullable(),
+  consumedGrams: z.number().nonnegative().nullable().optional(),
   confirmedGrams: z.number().nonnegative().nullable(),
+  sharedGrams: z.number().int().nonnegative().default(0),
   assignedShare: measureEstimate,
   // Negative is meaningful: it exposes an over-assigned preparation.
   unassignedGrams: z.number().nullable(),
+  // Physical food left on hand: produced yield minus consumed (date <= today) portions and sharedGrams.
+  physicalRemainingGrams: z.number().nullable().optional(),
 });
 
 const preparedHereMatchesSourceSummary = [
@@ -219,6 +262,10 @@ const mealRecipePreparationFields = {
   recipeYield: recipeYieldSchema.nullable(),
   estimatedYieldGrams: mealYieldGrams.nullable(),
   actualYieldGrams: mealYieldGrams.nullable(),
+  yieldDetails: mealRecipeYieldDetails.nullable().optional(),
+  cookNote: z.string().nullable().optional(),
+  sharedGrams: z.number().int().nonnegative().default(0),
+  closedAt: dateTime.nullable().optional(),
   decisions: recipeDecisions.optional(),
   yieldBasis: mealPreparationYieldBasis,
   totals: nutritionTotals,
@@ -296,6 +343,10 @@ export const saveMealRecipePreparationOut = z.object({
   mealRecipeId,
   estimatedYieldGrams: mealYieldGrams.nullable(),
   actualYieldGrams: mealYieldGrams.nullable(),
+  yieldDetails: mealRecipeYieldDetails.nullable().optional(),
+  cookNote: z.string().nullable().optional(),
+  sharedGrams: z.number().int().nonnegative().default(0),
+  closedAt: dateTime.nullable().optional(),
   affectedMealIds: z.array(mealShortcode),
 });
 export type SaveMealRecipePreparationOut = z.infer<

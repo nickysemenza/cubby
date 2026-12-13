@@ -757,6 +757,12 @@ export const mergePurchasesInput = z.object({
     .describe(
       "Review two accepted source documents for the same order before folding their exact matching lines. Requires one Purchase in mergeIds.",
     ),
+  sameOrder: z
+    .boolean()
+    .optional()
+    .describe(
+      "Treat every Purchase in the merge as the same order even when one carries no orderId, folding duplicate or lump Expense lines through booking-fold conservation instead of summing them.",
+    ),
 });
 export type MergePurchasesInput = z.infer<typeof mergePurchasesInput>;
 

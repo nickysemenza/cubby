@@ -109,6 +109,15 @@ describe("fungibleEquivalenceKey", () => {
     expect(key("Metropolitan Transportation Authority", null)).toBe(expected);
   });
 
+  it("folds cross-source P2P memo formats for the same person while keeping distinct people apart", () => {
+    expect(key("Robin Example", 'Robin Example "Noodle night"')).toBe(
+      key("Venmo", "Noodle night from Robin Example"),
+    );
+    expect(key("Robin Example", 'Robin Example "Noodle night"')).not.toBe(
+      key("Venmo", "Noodle night from Jordan Sample"),
+    );
+  });
+
   it("matches a raw descriptor to its cleaned name and keeps amount and account apart", () => {
     expect(key(null, "APLPAY MAPLE LANE CAFE 0042 SAN FRANCISCO CA")).toBe(
       key("Maple Lane Cafe", null),

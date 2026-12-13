@@ -261,6 +261,8 @@ const order = (
   vendorName: "Northstar Supply",
   allocationCount: 0,
   expenseCount: 1,
+  isReplaceableBankLump: false,
+  hasItemizedLines: false,
   ...overrides,
 });
 
@@ -351,5 +353,113 @@ describe("findDuplicatePurchaseCandidates", () => {
         distinctPairs: new Set([identityPairKey("purchase", "x", "settled")]),
       }),
     ).toEqual([]);
+  });
+
+  it("auto-merges a unique same-vendor pair with the same normalized orderId", () => {
+    const settled = order("settled", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      orderId: "ORD-99",
+      statedTotalMinor: 75_000n,
+    });
+    const repeat = order("repeat", {
+      vendorId: "vendor-1",
+      orderId: " ord-99 ",
+      statedTotalMinor: 75_000n,
+      hasItemizedLines: true,
+    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [settled, repeat],
+        distinctPairs: none,
+      }),
+    ).toEqual([
+      {
+        kind: "auto_merge",
+        unallocated: repeat,
+        settled,
+        reason: "same_order_id",
+        urgency: "alert",
+      },
+    ]);
+  });
+
+  it("auto-merges a unique id-less replaceable bank lump paired with an itemized order", () => {
+    const settled = order("settled", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      isReplaceableBankLump: true,
+    });
+    const itemized = order("itemized", {
+      vendorId: "vendor-1",
+      orderId: "ORD-123",
+      date: "2026-06-11",
+      hasItemizedLines: true,
+      expenseCount: 3,
+    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [settled, itemized],
+        distinctPairs: none,
+      }),
+    ).toEqual([
+      {
+        kind: "auto_merge",
+        unallocated: itemized,
+        settled,
+        reason: "unique_bank_lump",
+        urgency: "missing_fact",
+      },
+    ]);
+  });
+
+  it("asks instead of auto-merging hand-edited lumps or non-unique pairs", () => {
+    const editedLump = order("edited", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      isReplaceableBankLump: false,
+      hasItemizedLines: true,
+    });
+    const itemized = order("itemized", {
+      vendorId: "vendor-1",
+      orderId: "ORD-200",
+      date: "2026-06-11",
+      hasItemizedLines: true,
+      expenseCount: 3,
+    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [editedLump, itemized],
+        distinctPairs: none,
+      }),
+    ).toEqual([
+      {
+        kind: "open_question",
+        unallocated: itemized,
+        settled: editedLump,
+        urgency: "missing_fact",
+      },
+    ]);
+
+    // Two unallocated itemized orders competing for one bank lump stay manual.
+    const bankLump = order("lump", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      isReplaceableBankLump: true,
+    });
+    const secondItemized = order("itemized-2", {
+      vendorId: "vendor-1",
+      orderId: "ORD-201",
+      date: "2026-06-11",
+      hasItemizedLines: true,
+      expenseCount: 2,
+    });
+    const ambiguous = findDuplicatePurchaseCandidates({
+      purchases: [bankLump, itemized, secondItemized],
+      distinctPairs: none,
+    });
+    expect(ambiguous.every((action) => action.kind === "open_question")).toBe(
+      true,
+    );
   });
 });

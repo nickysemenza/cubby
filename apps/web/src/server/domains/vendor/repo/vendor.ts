@@ -1966,6 +1966,7 @@ export const vendorMergeEdgeHandlers = (context: VendorMergeEdgeContext) => {
           {
             notes,
             lineCarries: booking.carries,
+            carriedDefaults: booking.carriedDefaults,
           },
         );
       }

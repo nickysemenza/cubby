@@ -6,6 +6,7 @@ import type { Database } from "~/server/db/database";
 import {
   assumedBookingSignal,
   assumedFallbackKind,
+  assumedSignalDescriptor,
   bankPurchaseReconcileNeeded,
   buildBankReconcilePageCache,
   closestFungibleCandidate,
@@ -16,6 +17,7 @@ import {
   evaluateBankDedup,
   evaluateBankRecordCurrentGuard,
   merchantHistoryKind,
+  p2pRowHasCounterpartyAndMemo,
   pageCacheAcceptingOwners,
   pageCacheCandidates,
   pageCacheNearby,
@@ -1895,5 +1897,50 @@ describe("assumed booking signal", () => {
       metadata: { missingFact: { materialityMinor: 60_000 } },
     });
     expect(deposit?.metadata).not.toHaveProperty("anomaly");
+  });
+
+  it("omits the statement-export hint when a P2P row already carries counterparty and memo", () => {
+    expect(
+      assumedSignalDescriptor("Sam Rivera", 'Sam Rivera "Camping pass"'),
+    ).toBe('Sam Rivera "Camping pass"');
+    expect(assumedSignalDescriptor("Pine Roasters", "PINE ROASTERS")).toBe(
+      "Pine Roasters",
+    );
+    expect(
+      p2pRowHasCounterpartyAndMemo({
+        merchant: "Sam Rivera",
+        rawDescription: 'Sam Rivera "Camping pass"',
+        p2pApp: "Venmo",
+      }),
+    ).toBe(true);
+    expect(
+      p2pRowHasCounterpartyAndMemo({
+        merchant: "Venmo",
+        rawDescription: "Venmo",
+        p2pApp: "Venmo",
+      }),
+    ).toBe(false);
+    expect(
+      p2pRowHasCounterpartyAndMemo({
+        merchant: "Sam Rivera",
+        rawDescription: "Sam Rivera",
+        p2pApp: "Venmo",
+      }),
+    ).toBe(false);
+    expect(
+      assumedBookingSignal({
+        clusterKey: "finance:acc-aaa01:sam-rivera:inflow",
+        transaction,
+        transactionKind: "other",
+        effectiveAmount: -60_000n,
+        descriptor: 'Sam Rivera "Camping pass"',
+        accountName: "Venmo",
+        p2pApp: "Venmo",
+        hasP2pDetails: true,
+        memberPartyId: null,
+      }),
+    ).toMatchObject({
+      metadata: { missingFact: { suggestedDrop: null } },
+    });
   });
 });

@@ -10,6 +10,7 @@ import {
   type GetMealPreparationsOut,
   getMealPreparationsOut,
   type MealPreparationYieldBasis,
+  type MealRecipeYieldDetails,
   type SaveMealRecipePreparationInput,
   type SaveMealRecipePreparationOut,
   saveMealRecipePreparationOut,
@@ -24,6 +25,7 @@ import type {
 import { and, eq, inArray, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import { householdLocalDate } from "~/lib/household-date";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import {
   aggregateTotals,
@@ -31,6 +33,10 @@ import {
   pendingTotals,
   scaleTotals,
 } from "~/lib/nutrition-estimates";
+import {
+  computePhysicalRemainingGrams,
+  totalNetGramsForYieldDetails,
+} from "~/lib/preparation-yield";
 import { safeConvertAmount } from "~/lib/recipe-costing";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
@@ -191,17 +197,46 @@ const resolveYieldBasisAndValidateShares = async (
     scale: number;
     estimatedYieldGrams: number | null;
     actualYieldGrams: number | null;
+    yieldDetails: MealRecipeYieldDetails | null;
+    sharedGrams: number;
   },
   input: SaveMealRecipePreparationInput,
   finalAmounts: Map<string, MealFoodAmount | null>,
 ): Promise<{
   basis: MealPreparationYieldBasis;
   nextActualYield: number | null;
+  nextYieldDetails: MealRecipeYieldDetails | null;
+  nextSharedGrams: number;
 }> => {
-  const nextActualYield =
-    input.actualYieldGrams === undefined
-      ? occurrence.actualYieldGrams
-      : input.actualYieldGrams;
+  let nextActualYield = occurrence.actualYieldGrams;
+  let nextYieldDetails = occurrence.yieldDetails;
+  if (input.yieldDetails !== undefined) {
+    if (input.yieldDetails === null) {
+      nextYieldDetails = null;
+      if (input.actualYieldGrams !== undefined) {
+        nextActualYield = input.actualYieldGrams;
+      }
+    } else {
+      const computedYield = totalNetGramsForYieldDetails(input.yieldDetails);
+      if (computedYield == null) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Scale reading must be greater than empty container weight.",
+        );
+      }
+      nextYieldDetails = input.yieldDetails;
+      nextActualYield = computedYield;
+    }
+  } else if (input.actualYieldGrams !== undefined) {
+    nextActualYield = input.actualYieldGrams;
+    if (input.actualYieldGrams !== occurrence.actualYieldGrams) {
+      nextYieldDetails = null;
+    }
+  }
+  const nextSharedGrams =
+    input.sharedGrams === undefined
+      ? occurrence.sharedGrams
+      : input.sharedGrams;
   const [sourceRecipe] = await tx
     .select({
       servings: recipe.servings,
@@ -245,35 +280,28 @@ const resolveYieldBasisAndValidateShares = async (
       ? share.lower
       : 0;
   });
-  if (definiteShares.reduce((sum, share) => sum + share, 0) > 1 + 1e-9)
+  const sharedShare =
+    nextActualYield != null && nextSharedGrams > 0
+      ? nextSharedGrams / nextActualYield
+      : 0;
+  if (
+    definiteShares.reduce((sum, share) => sum + share, 0) + sharedShare >
+    1 + 1e-9
+  )
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "Assigned portions exceed the actual cooked yield or the whole batch.",
+      "Assigned and shared portions exceed the actual cooked yield or the whole batch.",
     );
-  return { basis, nextActualYield };
+  return { basis, nextActualYield, nextYieldDetails, nextSharedGrams };
 };
 
-const updatePreparationYields = async (
+const updatePreparationMetadata = async (
   tx: DrizzleTransaction,
   mealRecipeId: MealRecipeId,
-  input: SaveMealRecipePreparationInput,
+  patch: Partial<typeof mealRecipe.$inferInsert>,
 ) => {
-  if (
-    input.estimatedYieldGrams === undefined &&
-    input.actualYieldGrams === undefined
-  )
-    return;
-  if (input.estimatedYieldGrams !== undefined) {
-    await tx
-      .update(mealRecipe)
-      .set({ estimatedYieldGrams: input.estimatedYieldGrams })
-      .where(eq(mealRecipe.id, mealRecipeId));
-  }
-  if (input.actualYieldGrams !== undefined)
-    await tx
-      .update(mealRecipe)
-      .set({ actualYieldGrams: input.actualYieldGrams })
-      .where(eq(mealRecipe.id, mealRecipeId));
+  if (Object.keys(patch).length === 0) return;
+  await tx.update(mealRecipe).set(patch).where(eq(mealRecipe.id, mealRecipeId));
 };
 
 /**
@@ -344,6 +372,10 @@ export const saveMealRecipePreparation = async (
         scale: mealRecipe.scale,
         estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
         actualYieldGrams: mealRecipe.actualYieldGrams,
+        yieldDetails: mealRecipe.yieldDetails,
+        cookNote: mealRecipe.cookNote,
+        sharedGrams: mealRecipe.sharedGrams,
+        closedAt: mealRecipe.closedAt,
       })
       .from(mealRecipe)
       .where(and(eq(mealRecipe.id, input.mealRecipeId), notDeleted(mealRecipe)))
@@ -390,12 +422,13 @@ export const saveMealRecipePreparation = async (
       if (change.action === "remove") finalAmounts.delete(key);
       else finalAmounts.set(key, change.amount);
     }
-    const { nextActualYield } = await resolveYieldBasisAndValidateShares(
-      tx,
-      occurrence,
-      input,
-      finalAmounts,
-    );
+    const { nextActualYield, nextYieldDetails, nextSharedGrams } =
+      await resolveYieldBasisAndValidateShares(
+        tx,
+        occurrence,
+        input,
+        finalAmounts,
+      );
 
     const now = new Date();
     for (const [index, change] of input.changes.entries()) {
@@ -432,7 +465,39 @@ export const saveMealRecipePreparation = async (
           confirmedAt,
         });
     }
-    await updatePreparationYields(tx, occurrence.id, input);
+    const nextCookNote =
+      input.cookNote === undefined
+        ? occurrence.cookNote
+        : input.cookNote === null || input.cookNote.length === 0
+          ? null
+          : input.cookNote;
+    const nextClosedAt =
+      input.closed === undefined
+        ? occurrence.closedAt
+        : input.closed
+          ? (occurrence.closedAt ?? now)
+          : null;
+    const metadataPatch: Partial<typeof mealRecipe.$inferInsert> = {};
+    if (input.estimatedYieldGrams !== undefined) {
+      metadataPatch.estimatedYieldGrams = input.estimatedYieldGrams;
+    }
+    if (
+      input.actualYieldGrams !== undefined ||
+      input.yieldDetails !== undefined
+    ) {
+      metadataPatch.actualYieldGrams = nextActualYield;
+      metadataPatch.yieldDetails = nextYieldDetails;
+    }
+    if (input.cookNote !== undefined) {
+      metadataPatch.cookNote = nextCookNote;
+    }
+    if (input.sharedGrams !== undefined) {
+      metadataPatch.sharedGrams = nextSharedGrams;
+    }
+    if (input.closed !== undefined) {
+      metadataPatch.closedAt = nextClosedAt;
+    }
+    await updatePreparationMetadata(tx, occurrence.id, metadataPatch);
 
     const affectedIds = new Set([
       occurrence.mealId,
@@ -465,6 +530,10 @@ export const saveMealRecipePreparation = async (
           ? occurrence.estimatedYieldGrams
           : input.estimatedYieldGrams,
       actualYieldGrams: nextActualYield,
+      yieldDetails: nextYieldDetails,
+      cookNote: nextCookNote,
+      sharedGrams: nextSharedGrams,
+      closedAt: nextClosedAt,
       affectedMealIds,
     });
   });
@@ -498,6 +567,10 @@ const getMealPreparationsRaw = async (
       scale: mealRecipe.scale,
       estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
       actualYieldGrams: mealRecipe.actualYieldGrams,
+      yieldDetails: mealRecipe.yieldDetails,
+      cookNote: mealRecipe.cookNote,
+      sharedGrams: mealRecipe.sharedGrams,
+      closedAt: mealRecipe.closedAt,
       decisions: mealRecipe.decisions,
       decisionTotals: mealRecipe.decisionTotals,
       decisionTotalsComputedAt: mealRecipe.decisionTotalsComputedAt,
@@ -562,6 +635,10 @@ const getMealPreparationsRaw = async (
       scale: number;
       estimatedYieldGrams: number | null;
       actualYieldGrams: number | null;
+      yieldDetails: MealRecipeYieldDetails | null;
+      cookNote: string | null;
+      sharedGrams: number;
+      closedAt: Date | null;
       decisions: RecipeDecisions | null;
       liveDecisionTotals: boolean;
       yieldBasis: MealPreparationYieldBasis;
@@ -596,6 +673,10 @@ const getMealPreparationsRaw = async (
         scale: row.scale,
         estimatedYieldGrams: row.estimatedYieldGrams,
         actualYieldGrams: row.actualYieldGrams,
+        yieldDetails: row.yieldDetails,
+        cookNote: row.cookNote,
+        sharedGrams: row.sharedGrams,
+        closedAt: row.closedAt,
         decisions: row.decisions,
         liveDecisionTotals: needsLiveDecisionTotals(row),
         yieldBasis,
@@ -661,6 +742,7 @@ const getMealPreparationsRaw = async (
   const projectedTotals: NutritionTotals[] = [];
   let confirmedCount = 0;
   let projectedCount = 0;
+  const today = householdLocalDate(new Date());
   const outputPreparations = [...preparations.values()].map((preparation) => {
     const preparedHere = preparation.sourceMealId === requestedMealId;
     const calculated = preparation.portions.map((portion) => ({
@@ -679,12 +761,23 @@ const getMealPreparationsRaw = async (
         ? null
         : entries.reduce((sum, { result }) => sum + (result.grams ?? 0), 0);
     const assignedGrams = sumGrams(calculated);
+    const consumedGrams = sumGrams(
+      calculated.filter(({ portion }) => portion.targetMealDate <= today),
+    );
     const confirmedGrams = sumGrams(
       calculated.filter(({ portion }) => portion.confirmedAt != null),
     );
     const assignedShare = aggregateEstimates(
       calculated.map(({ result }) => result.batchShare),
     );
+    const physicalRemainingGrams =
+      preparation.yieldBasis.upperGrams != null
+        ? null
+        : computePhysicalRemainingGrams({
+            producedGrams: preparation.yieldBasis.lowerGrams,
+            consumedGrams,
+            sharedGrams: preparation.sharedGrams,
+          });
     const portions = calculated.map(({ portion, result }) => {
       const { totals } = result;
       const servedHere = portion.targetMealId === requestedMealId;
@@ -729,6 +822,10 @@ const getMealPreparationsRaw = async (
       scale: preparation.scale,
       estimatedYieldGrams: preparation.estimatedYieldGrams,
       actualYieldGrams: preparation.actualYieldGrams,
+      yieldDetails: preparation.yieldDetails,
+      cookNote: preparation.cookNote,
+      sharedGrams: preparation.sharedGrams,
+      closedAt: preparation.closedAt,
       ...(preparation.decisions ? { decisions: preparation.decisions } : {}),
       yieldBasis: preparation.yieldBasis,
       recipeYield: preparation.recipeYield,
@@ -737,14 +834,19 @@ const getMealPreparationsRaw = async (
       sourceSummary: preparedHere
         ? {
             assignedGrams,
+            consumedGrams,
             confirmedGrams,
+            sharedGrams: preparation.sharedGrams,
             assignedShare,
             unassignedGrams:
               preparation.yieldBasis.lowerGrams == null ||
               assignedGrams == null ||
               preparation.yieldBasis.upperGrams != null
                 ? null
-                : preparation.yieldBasis.lowerGrams - assignedGrams,
+                : preparation.yieldBasis.lowerGrams -
+                  assignedGrams -
+                  preparation.sharedGrams,
+            physicalRemainingGrams,
           }
         : null,
       portions,
