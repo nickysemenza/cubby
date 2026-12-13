@@ -124,7 +124,9 @@ function boundedPersistentInputs(
 
 /**
  * Append one explicitly admitted Run input (kickoff, resume, or member
- * steering message) by provenance, ignoring automatic yield nudges.
+ * steering message) by provenance, ignoring automatic yield nudges. Repeated
+ * instructions (e.g. `stop -> continue -> stop`) are preserved in order; only
+ * an exact `(timestamp, content)` duplicate is skipped.
  */
 export function recordPersistentInput(
   stored: readonly PersistentInput[],
@@ -136,22 +138,30 @@ export function recordPersistentInput(
     input.content.startsWith(`${HANDOFF_MARKER}\n`)
   )
     return stored;
-  if (stored.some((item) => item.content === input.content)) return stored;
+  if (stored.some((item) => inputKey(item) === inputKey(input))) return stored;
   return boundedPersistentInputs([...stored, input]);
 }
 
 /**
  * `stored` plus any legacy string-content user inputs already in the request
  * (excluding handoffs, yield nudges, and pi-durable compaction summaries,
- * which are emitted as user-role text arrays).
+ * which are emitted as user-role text arrays). Matches by multiset content
+ * count so an admitted prompt whose pi-durable timestamp differs by a few ms
+ * is not duplicated, while repeated member instructions are preserved.
  */
 export function rememberPersistentInputs(
   stored: readonly PersistentInput[],
   messages: readonly Message[],
 ): readonly PersistentInput[] {
-  const knownKeys = new Set(stored.map(inputKey));
-  const knownContents = new Set(stored.map((item) => item.content));
-  const added = messages.flatMap((message): PersistentInput[] => {
+  const remainingByContent = new Map<string, number>();
+  for (const item of stored) {
+    remainingByContent.set(
+      item.content,
+      (remainingByContent.get(item.content) ?? 0) + 1,
+    );
+  }
+  const added: PersistentInput[] = [];
+  for (const message of messages) {
     // pi-durable compaction summaries are emitted as user-role text arrays,
     // whereas admitted harness.submit(...) prompts are string-content messages.
     if (
@@ -159,15 +169,16 @@ export function rememberPersistentInputs(
       typeof message.content !== "string" ||
       isHandoff(message)
     )
-      return [];
+      continue;
     const content = message.content;
-    if (content.startsWith(MAIL_YIELD_CONTINUATION)) return [];
-    const input = { timestamp: message.timestamp, content };
-    if (knownKeys.has(inputKey(input)) || knownContents.has(content)) return [];
-    knownKeys.add(inputKey(input));
-    knownContents.add(content);
-    return [input];
-  });
+    if (content.startsWith(MAIL_YIELD_CONTINUATION)) continue;
+    const accounted = remainingByContent.get(content) ?? 0;
+    if (accounted > 0) {
+      remainingByContent.set(content, accounted - 1);
+      continue;
+    }
+    added.push({ timestamp: message.timestamp, content });
+  }
   if (!added.length) return stored;
   return boundedPersistentInputs([...stored, ...added]);
 }
@@ -175,6 +186,10 @@ export function rememberPersistentInputs(
 /**
  * A context that starts at a handoff lost the inputs before it. Put the ones
  * it does not hold back ahead of the handoff, after the system prompt.
+ * Already-present user inputs (matched from the tail of `stored` by content so
+ * an independently timestamped steer is never duplicated, while earlier
+ * repeated instructions like `stop -> continue -> stop` remain intact) stay
+ * where they are in `messages`.
  */
 export function withPersistentInputs(
   messages: readonly Message[],
@@ -182,16 +197,24 @@ export function withPersistentInputs(
 ): readonly Message[] {
   const handoff = messages.findIndex(isHandoff);
   if (handoff === -1 || !stored.length) return messages;
-  const present = new Set(
-    messages.flatMap((message) => {
-      const content = userText(message);
-      return content === undefined
-        ? []
-        : [inputKey({ timestamp: message.timestamp, content })];
-    }),
-  );
+  const presentCounts = new Map<string, number>();
+  for (const message of messages) {
+    if (message.role !== "user" || isHandoff(message)) continue;
+    const content = userText(message);
+    if (content === undefined) continue;
+    presentCounts.set(content, (presentCounts.get(content) ?? 0) + 1);
+  }
+  const skipIndexes = new Set<number>();
+  for (let i = stored.length - 1; i >= 0; i--) {
+    const content = stored[i]!.content;
+    const remaining = presentCounts.get(content) ?? 0;
+    if (remaining > 0) {
+      skipIndexes.add(i);
+      presentCounts.set(content, remaining - 1);
+    }
+  }
   const restored = stored
-    .filter((input) => !present.has(inputKey(input)))
+    .filter((_, index) => !skipIndexes.has(index))
     .map((input): UserMessage => ({
       role: "user",
       content: input.content,

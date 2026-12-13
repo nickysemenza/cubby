@@ -7474,15 +7474,31 @@ export function matchOrderObservation(
     // An explicitly attached receipt can describe this Purchase and its
     // payments. It supplies neither new ownership nor a second Purchase.
     // A sibling-vendor explicit target still requires exact order identity,
-    // reuse-window, and explicit matching member ownership.
+    // reuse-window, explicit matching member ownership, and no exact
+    // same-vendor match for this order.
     const normKey = input.canonicalOrderId
       ? normalizeOrderKey(input.canonicalOrderId)
       : null;
+    const sameVendorExactExists =
+      normKey !== null &&
+      candidates.some(
+        (row) =>
+          row.vendorId === input.vendorId &&
+          !input.distinctPurchaseIds.has(row.id) &&
+          row.orderId !== null &&
+          normalizeOrderKey(row.orderId) === normKey &&
+          (!row.date ||
+            !input.date ||
+            Math.abs(plainDateDaysBetween(row.date, input.date)) <=
+              ORDER_ID_REUSE_DAYS) &&
+          arePurchasersCompatible(input.purchaserId, row.purchaserId),
+      );
     const target = candidates.find(
       (row) =>
         row.id === input.linkedPurchaseId &&
         (row.vendorId === input.vendorId ||
-          ((input.siblingVendorIds ?? []).includes(row.vendorId) &&
+          (!sameVendorExactExists &&
+            (input.siblingVendorIds ?? []).includes(row.vendorId) &&
             normKey !== null &&
             row.orderId !== null &&
             normalizeOrderKey(row.orderId) === normKey &&

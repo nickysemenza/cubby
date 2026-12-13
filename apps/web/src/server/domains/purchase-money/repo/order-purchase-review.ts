@@ -736,17 +736,28 @@ async function resolveOrderOwner(
     receiptTargetId: input.receiptTargetId,
     date: input.date,
   });
-  if (own.kind === "existing" || own.kind === "review") return own;
+  if (own.kind === "existing") return own;
   if (!orderId || aliasOwner) return own;
-  const sibling = await siblingOrderOwner(db, { ...input, orderId });
-  if (!sibling) return own;
-  if (own.kind === "new" && !requestedId) return sibling;
+  if (own.kind === "new" && !requestedId) {
+    return (await siblingOrderOwner(db, { ...input, orderId })) ?? own;
+  }
+  // Prepare selects a sibling Purchase; commit passes its ID as `requestedId`,
+  // which `purchaseOwnerFor` reports as `target_conflict` because its vendorId
+  // differs. Accept it only when this Vendor has no live owner of `orderId`
+  // and `siblingOrderOwner` resolves to that exact Purchase.
   if (
-    requestedId !== null &&
-    sibling.kind === "existing" &&
-    sibling.purchase.id === requestedId
-  )
-    return sibling;
+    own.kind === "review" &&
+    own.reason === "target_conflict" &&
+    requestedId !== null
+  ) {
+    const sameVendorOwners = vendorOrderOwners(
+      await findVendorOrderOwner(db, { vendorId: input.vendorId, orderId }),
+    );
+    if (sameVendorOwners.length > 0) return own;
+    const sibling = await siblingOrderOwner(db, { ...input, orderId });
+    if (sibling?.kind === "existing" && sibling.purchase.id === requestedId)
+      return sibling;
+  }
   return own;
 }
 

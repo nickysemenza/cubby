@@ -157,9 +157,7 @@ export async function ensureReceiptLineProducts(
       line.amountMinor !== null &&
       line.amountMinor >= 0n &&
       line.costType !== "services" &&
-      (line.costType === "materials" ||
-        line.costType === "tools" ||
-        !SERVICE_TITLE.test(title)) &&
+      !SERVICE_TITLE.test(title) &&
       !line.productId &&
       !line.binding?.createProduct &&
       !input.lineChoices?.has(stableLineOf(line)) &&
@@ -320,6 +318,13 @@ export async function ensureReceiptLineProducts(
         variantsCompatible(earlier!.variants, lineVariants) &&
         (sharesStrongKey || earlier!.nameLower === name.toLowerCase())
       ) {
+        // Accumulate newly observed variant facets onto the reused Product so a
+        // subsequent conflicting variant (e.g. unsized -> S -> L) is caught.
+        earlier!.variants.size ??= lineVariants.size;
+        earlier!.variants.sizeSystem ??= lineVariants.sizeSystem;
+        earlier!.variants.color ??= lineVariants.color;
+        earlier!.variants.fit ??= lineVariants.fit;
+        earlier!.variants.model ??= lineVariants.model;
         created.set(line.lineIndex, earlier!.id);
       }
       continue;

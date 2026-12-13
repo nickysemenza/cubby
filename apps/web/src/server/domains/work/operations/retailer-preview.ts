@@ -28,6 +28,7 @@ import {
   lookupBulkProductCandidates,
   productCandidateDedupKey,
 } from "~/server/domains/product/repo/bulk-candidates";
+import { ORDER_ID_REUSE_DAYS } from "~/server/domains/purchase-money/policy/order-identity";
 import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
@@ -50,9 +51,6 @@ type PreviewPurchaseRow = {
   itemized: boolean;
   amountMinor: string;
 };
-
-/** Same reuse window as `reconcile-purchase-order.ts` (`ORDER_ID_REUSE_DAYS`). */
-const PREVIEW_ORDER_ID_REUSE_DAYS = 90;
 
 const dayDiff = (a: string, b: string): number =>
   Math.abs(
@@ -134,39 +132,50 @@ function collectOrderPurchaseCandidates(
       matchBasis,
     });
   };
+  const vendorPurchases = ctx.purchasesByVendor.get(vendorId) ?? [];
+  const normalizedOrderId = order.orderId?.trim().toLowerCase() ?? null;
+  const sameOrder = (rows: readonly PreviewPurchaseRow[]) =>
+    normalizedOrderId === null
+      ? []
+      : rows.filter(
+          (row) => row.orderId?.trim().toLowerCase() === normalizedOrderId,
+        );
+  const own = sameOrder(vendorPurchases);
+  const orderParty = order.vendorAccountId
+    ? (ctx.accountsByCode.get(order.vendorAccountId)?.ledgerPartyId ?? null)
+    : null;
+  const siblingIds = new Set(ctx.siblingVendorIds.get(vendorId) ?? []);
+  const siblingOrderEligible = (row: PreviewPurchaseRow) =>
+    siblingIds.has(row.vendorId) &&
+    normalizedOrderId !== null &&
+    row.orderId?.trim().toLowerCase() === normalizedOrderId &&
+    orderParty !== null &&
+    row.purchaserId === orderParty &&
+    (!row.date ||
+      !order.orderedAt ||
+      dayDiff(row.date, order.orderedAt) <= ORDER_ID_REUSE_DAYS);
+
   if (order.targetPurchaseId) {
     const targetId = ctx.targetPurchaseByCode.get(order.targetPurchaseId);
     const row = targetId ? ctx.purchasesById.get(targetId) : undefined;
-    if (row) push(row, "target");
+    if (
+      row &&
+      (row.vendorId === vendorId ||
+        (own.length === 0 && siblingOrderEligible(row)))
+    )
+      push(row, "target");
   }
-  const vendorPurchases = ctx.purchasesByVendor.get(vendorId) ?? [];
-  if (order.orderId) {
-    const normalizedOrderId = order.orderId.trim().toLowerCase();
-    const sameOrder = (rows: readonly PreviewPurchaseRow[]) =>
-      rows.filter(
-        (row) => row.orderId?.trim().toLowerCase() === normalizedOrderId,
-      );
-    const own = sameOrder(vendorPurchases);
-    const orderParty = order.vendorAccountId
-      ? (ctx.accountsByCode.get(order.vendorAccountId)?.ledgerPartyId ?? null)
-      : null;
+  if (normalizedOrderId !== null) {
     // Reconcile converges a sibling retailer's Purchase of this exact order
     // (Amazon mail of a Whole Foods Market order) when this Vendor has none,
     // only within the reuse window and for the same explicit member.
     const matches = own.length
       ? own
-      : orderParty === null
-        ? []
-        : (ctx.siblingVendorIds.get(vendorId) ?? []).flatMap((siblingId) =>
-            sameOrder(ctx.purchasesByVendor.get(siblingId) ?? []).filter(
-              (row) =>
-                row.purchaserId === orderParty &&
-                (!row.date ||
-                  !order.orderedAt ||
-                  dayDiff(row.date, order.orderedAt) <=
-                    PREVIEW_ORDER_ID_REUSE_DAYS),
-            ),
-          );
+      : [...siblingIds].flatMap((siblingId) =>
+          sameOrder(ctx.purchasesByVendor.get(siblingId) ?? []).filter(
+            siblingOrderEligible,
+          ),
+        );
     for (const row of matches) push(row, "order_id");
   }
   if (order.orderedAt && targetMinor !== null) {
