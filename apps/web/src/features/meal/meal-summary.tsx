@@ -10,10 +10,6 @@ import {
   MEAL_TYPE_LABELS,
 } from "@cubby/schemas/meal-classification";
 import type { MeasureEstimate } from "@cubby/schemas/nutrition";
-import { BowlFoodIcon } from "@phosphor-icons/react/dist/csr/BowlFood";
-import { GridNineIcon } from "@phosphor-icons/react/dist/csr/GridNine";
-import { MinusIcon } from "@phosphor-icons/react/dist/csr/Minus";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
@@ -35,6 +31,10 @@ import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
 import { FullRecordBridgeFooter } from "~/ui/domain/summary-blocks";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
+import { DecrementIcon } from "~/ui/icons/decrement.gen";
+import { MealIcon } from "~/ui/icons/meal.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -62,9 +62,9 @@ const MODE_OPTIONS: readonly (PickerOption & { value: MealSummaryMode })[] = [
   {
     value: "matrix",
     label: "Matrix",
-    icon: <GridNineIcon className="size-4" />,
+    icon: <ContactSheetIcon className="size-4" />,
   },
-  { value: "menu", label: "Menu", icon: <BowlFoodIcon className="size-4" /> },
+  { value: "menu", label: "Menu", icon: <MealIcon className="size-4" /> },
 ];
 
 const SCALE_STEP = 0.5;
@@ -202,7 +202,7 @@ function RecipeScaleSteppers({ meal }: { meal: MealDetail }) {
                 })
               }
             >
-              <MinusIcon />
+              <DecrementIcon />
             </Button>
             <span className="min-w-12 text-center font-mono text-sm tabular-nums">
               {scaleLabel(mealRecipe.scale)}
@@ -220,7 +220,7 @@ function RecipeScaleSteppers({ meal }: { meal: MealDetail }) {
                 })
               }
             >
-              <PlusIcon />
+              <AddIcon />
             </Button>
           </Row>
         </li>
@@ -524,7 +524,7 @@ function MealMenuMode({
       </section>
       <Row justify="center" gap="sm" wrap className="print:hidden">
         <Button type="button" size="sm" onClick={onAddFood}>
-          <PlusIcon />
+          <AddIcon />
           Add food
         </Button>
         <Button
@@ -533,7 +533,7 @@ function MealMenuMode({
           size="sm"
           onClick={onAddLeftovers}
         >
-          <PlusIcon />
+          <AddIcon />
           Add leftovers
         </Button>
       </Row>
@@ -670,7 +670,7 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
               size="sm"
               onClick={preparation.beginAddPreparedPortion}
             >
-              <PlusIcon />
+              <AddIcon />
               Add leftovers
             </Button>
             <Button
@@ -678,7 +678,7 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
               size="sm"
               onClick={() => setAddFoodOpen(true)}
             >
-              <PlusIcon />
+              <AddIcon />
               Add food
             </Button>
           </Row>

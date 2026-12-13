@@ -16,7 +16,7 @@ import {
   type FilterValueType,
 } from "~/ui/data-ink/table/filter-bar-core";
 import type { FilterConfig } from "~/ui/data-ink/table/table-meta";
-import { OptionGlyph } from "~/ui/domain/option-glyph";
+import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import {
   deferredFilterOptionSource,
   deferredRosterControls,
@@ -37,6 +37,12 @@ import {
   listFieldPresentation,
   type EntityMetadataFor,
 } from "./metadata";
+
+/** A declared option glyph as the picker row's leading icon. */
+const optionGlyphIcon = (glyph: string | null | undefined) => {
+  const name = optionGlyphName(glyph);
+  return name ? { icon: <OptionGlyph name={name} className="size-3.5" /> } : {};
+};
 
 export interface FilterSpec extends FilterSpecCore {
   presentation?: GeneratedListFieldPresentation;
@@ -113,16 +119,9 @@ export const getEntityFilters = (
                 ...("color" in option ? { color: option.color } : {}),
                 ...("role" in option ? { role: option.role } : {}),
                 ...("glyph" in option && option.glyph
-                  ? {
-                      glyph: option.glyph,
-                      icon: (
-                        <OptionGlyph
-                          name={option.glyph.phosphor}
-                          className="size-3.5"
-                        />
-                      ),
-                    }
+                  ? { glyph: option.glyph }
                   : {}),
+                ...optionGlyphIcon("glyph" in option ? option.glyph : null),
               })),
             }),
         ...(descriptor.optionsKey === null

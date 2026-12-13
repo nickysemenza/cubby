@@ -1,6 +1,3 @@
-import { ArrowLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowLeft";
-import { DownloadIcon } from "@phosphor-icons/react/dist/csr/Download";
-import { PrinterIcon } from "@phosphor-icons/react/dist/csr/Printer";
 import { getRouteApi, useRouter } from "@tanstack/react-router";
 import { uniq } from "es-toolkit";
 import { useMemo, useState } from "react";
@@ -23,6 +20,9 @@ import { useShortcodeLookups } from "~/features/labels/use-shortcode-lookups";
 import { generateLabelCsv } from "~/lib/label-generator";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { NumberInput } from "~/ui/forms/number-input";
+import { BackIcon } from "~/ui/icons/back.gen";
+import { DownloadIcon } from "~/ui/icons/download.gen";
+import { PrintIcon } from "~/ui/icons/print.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -127,7 +127,7 @@ export function LabelsPage() {
         actions={
           <div className="flex items-center gap-2 max-md:w-full max-md:flex-wrap">
             <Button variant="outline" onClick={() => router.history.back()}>
-              <ArrowLeftIcon className="mr-2 size-4" />
+              <BackIcon className="mr-2 size-4" />
               Back
             </Button>
             <AddLabelsPopover codes={codes} onCodesChange={handleCodesChange} />
@@ -197,7 +197,7 @@ export function LabelsPage() {
                   })
                 }
               >
-                <PrinterIcon className="mr-2 size-4" />
+                <PrintIcon className="mr-2 size-4" />
                 Print
               </Button>
             ) : (

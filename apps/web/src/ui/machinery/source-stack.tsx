@@ -1,8 +1,9 @@
-import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
-import { ProhibitIcon } from "@phosphor-icons/react/dist/csr/Prohibit";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import type { ReactNode } from "react";
+
+import { BlockedIcon } from "~/ui/icons/blocked.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 
 type SourceStatus =
   | "deciding"
@@ -29,12 +30,12 @@ function StatusMarker({ status }: { status: SourceStatus }) {
       return <span className="h-px w-2 rounded-full bg-hairline-strong" />;
     case "gap":
       return (
-        <CircleDashedIcon weight="bold" className="size-3 text-foreground" />
+        <NotStartedIcon weight="bold" className="size-3 text-foreground" />
       );
     case "blocked":
-      return <ProhibitIcon weight="bold" className="size-3 text-destructive" />;
+      return <BlockedIcon weight="bold" className="size-3 text-destructive" />;
     case "failed":
-      return <XIcon weight="bold" className="size-2.5 text-destructive" />;
+      return <CloseIcon weight="bold" className="size-2.5 text-destructive" />;
   }
 }
 

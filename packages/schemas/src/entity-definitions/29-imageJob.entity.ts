@@ -24,9 +24,9 @@ import {
 import { defineEntity, defineEntityModel } from "./definition.js";
 
 const KIND_GLYPH = {
-  subject_lift: { phosphor: "Scissors", sfSymbol: "scissors" },
-  describe_image: { phosphor: "TextAa", sfSymbol: "text.below.photo" },
-  identify_image: { phosphor: "Scan", sfSymbol: "viewfinder" },
+  subject_lift: "cutOut",
+  describe_image: "describeImage",
+  identify_image: "scan",
 } satisfies Record<z.infer<typeof imageProcessingJobKind>, EnumIcon>;
 const kindOptions = imageProcessingJobKind.options.map((value) => ({
   value,
@@ -143,11 +143,7 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "Uploading an image schedules its subject lift, description and identification.",
     },
-    icons: {
-      phosphor: "ImageSquare",
-      sfSymbol: "photo.badge.checkmark",
-      emoji: "🖼️",
-    },
+    icons: { emoji: "🖼️" },
     detail: {
       summary: [
         {

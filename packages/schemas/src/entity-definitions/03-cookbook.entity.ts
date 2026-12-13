@@ -78,7 +78,7 @@ const { definition, readSchemas } = defineEntityModel(
         description:
           "Drag an EPUB cookbook into the Recipes import page and Cubby will extract its recipes.",
       },
-      icons: { phosphor: "BookOpen", sfSymbol: "book.closed", emoji: "📖" },
+      icons: { emoji: "📖" },
       detail: {
         summary: [
           {

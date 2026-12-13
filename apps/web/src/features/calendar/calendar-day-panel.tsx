@@ -4,8 +4,6 @@ import {
   type CalendarItem,
 } from "@cubby/schemas/calendar";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { cn } from "cn";
 import {
   type CSSProperties,
@@ -25,6 +23,8 @@ import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import { compactEstimateText } from "~/lib/nutrition-format";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 import { Button } from "~/ui/primitives/button";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { SidePanel, SidePanelSection } from "~/ui/surfaces/side-panel";
@@ -435,7 +435,7 @@ function CalendarDayCard({
               className="inline-flex min-w-0 items-center gap-1 text-warning-ink"
               title={card.gap}
             >
-              <CircleDashedIcon className="size-3 shrink-0" aria-hidden />
+              <NotStartedIcon className="size-3 shrink-0" aria-hidden />
               <span className="truncate">{card.gap}</span>
             </span>
           ) : null}
@@ -649,7 +649,7 @@ export function CalendarDayPanel({
                   className="h-6 gap-1 px-2 text-xs"
                   onClick={() => onCreate(kind)}
                 >
-                  <PlusIcon className="size-3" />
+                  <AddIcon className="size-3" />
                   <Icon className="size-3" />
                   {CREATE_LABELS[kind]}
                 </Button>

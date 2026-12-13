@@ -1,10 +1,10 @@
 import type { ExpenseCumulativePoint } from "@cubby/schemas/project";
-import { TrendUpIcon } from "@phosphor-icons/react/dist/csr/TrendUp";
 import { useMemo } from "react";
 
 import { monthLabel } from "~/features/project/project-formatting";
 import { SpendTrend } from "~/ui/data-ink/kit";
 import { Visualization } from "~/ui/data-ink/visualization";
+import { TrendIcon } from "~/ui/icons/trend.gen";
 
 /**
  * Monthly cumulative net spend — the analytics-view lens over
@@ -27,7 +27,7 @@ export function CumulativeSpend({
     return (
       <Visualization
         state={{ status: "empty" }}
-        icon={TrendUpIcon}
+        icon={TrendIcon}
         message="No dated expense data."
       />
     );

@@ -1,8 +1,8 @@
 import type { IngredientUsageRow } from "@cubby/schemas/ingredient-usage";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CarrotIcon } from "@phosphor-icons/react/dist/csr/Carrot";
 
 import { RankedBarBreakdown } from "~/ui/data-ink/kit";
+import { IngredientIcon } from "~/ui/icons/ingredient.gen";
 
 // Cap the bar count so the chart stays legible; the full list lives in the table.
 const MAX_BARS = 25;
@@ -39,7 +39,7 @@ export function IngredientUsageChart({
       formatValue={(value) => countLabel(value, "recipe")}
       formatLabel={(value) => `${value}`}
       axisBottomFormat={(value) => `${value}`}
-      emptyIcon={CarrotIcon}
+      emptyIcon={IngredientIcon}
       emptyTitle="No ingredient usage yet."
       summary={summary}
     />

@@ -1,6 +1,8 @@
 import { entityRoster } from "@cubby/schemas/entity-roster";
 
-import { PHOSPHOR_ICONS } from "../generated/entity-icon-data.gen";
+import type { Icon } from "~/ui/icon";
+
+import { ENTITY_ICONS } from "../generated/entity-icon-data.gen";
 import {
   generatedBrowserRoutes,
   generatedBrowserCrudEntities,
@@ -18,13 +20,14 @@ export const generatedBrowserDefinitions = (color: EntityColor) => {
       // SAFETY: Object.entries enumerates exactly the generated route keys.
       const entity = key as keyof typeof generatedBrowserRoutes;
       const roster = entityRoster[entity];
+      const icon: Icon = ENTITY_ICONS[roster.icon];
       return [
         entity,
         {
           ...routes,
           label: roster.singular,
           pluralLabel: roster.plural,
-          phosphorIcon: PHOSPHOR_ICONS[roster.icons.phosphor],
+          icon,
           color,
         },
       ];
@@ -35,7 +38,7 @@ export const generatedBrowserDefinitions = (color: EntityColor) => {
     ]: (typeof generatedBrowserRoutes)[E] & {
       label: (typeof entityRoster)[E]["singular"];
       pluralLabel: (typeof entityRoster)[E]["plural"];
-      phosphorIcon: (typeof PHOSPHOR_ICONS)[keyof typeof PHOSPHOR_ICONS];
+      icon: Icon;
       color: EntityColor;
     };
   };

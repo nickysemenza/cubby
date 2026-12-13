@@ -1,7 +1,3 @@
-import { ArrowsDownUpIcon } from "@phosphor-icons/react/dist/csr/ArrowsDownUp";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
 import { cn } from "cn";
 import type { FC, KeyboardEvent } from "react";
 import { useState } from "react";
@@ -14,6 +10,10 @@ import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { NumberInput } from "~/ui/forms/number-input";
 import { QuantityInput } from "~/ui/forms/quantity-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { SortIcon } from "~/ui/icons/sort.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -366,7 +366,7 @@ const IngredientOptionRow: FC<{
           onClick={onMakePrimary}
           className="h-7 px-1.5 text-2xs text-muted-foreground"
         >
-          <ArrowsDownUpIcon className="size-3" />
+          <SortIcon className="size-3" />
           Make primary
         </Button>
 
@@ -616,7 +616,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                             )
                           }
                         >
-                          <ArrowSquareOutIcon />
+                          <ExternalLinkIcon />
                           Open{" "}
                           {row.type === "ingredient" ? "ingredient" : "recipe"}
                         </DropdownMenuItem>
@@ -626,7 +626,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                         variant="destructive"
                         onClick={() => remove(ingredientIndex)}
                       >
-                        <TrashIcon />
+                        <DeleteIcon />
                         Delete row
                       </DropdownMenuItem>
                     </DropdownMenuContent>
@@ -852,7 +852,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
 
       <Row gap="sm" className="mt-2">
         <Button type="button" variant="outline" size="sm" onClick={appendRow}>
-          <PlusIcon className="mr-2 size-3.5" />
+          <AddIcon className="mr-2 size-3.5" />
           Ingredient
         </Button>
         <Button
@@ -861,7 +861,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
           size="sm"
           onClick={() => append(newRow("recipe"))}
         >
-          <PlusIcon className="mr-2 size-3.5" />
+          <AddIcon className="mr-2 size-3.5" />
           Sub-recipe
         </Button>
       </Row>

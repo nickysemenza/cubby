@@ -187,7 +187,7 @@ export const { definition, readSchemas } = defineEntityModel({
         "Create a root category, then add optional groups and types.",
       actionLabel: "Add product category",
     },
-    icons: { phosphor: "Tag", sfSymbol: "tag", emoji: "🏷️" },
+    icons: { emoji: "🏷️" },
     list: {
       primarySearch: {
         key: "name",
@@ -287,22 +287,19 @@ export const { definition, readSchemas } = defineEntityModel({
             {
               value: "inherit",
               label: "Inherit",
-              glyph: {
-                phosphor: "ArrowBendDownRight",
-                sfSymbol: "arrow.turn.down.right",
-              },
+              glyph: "inherited",
             },
             {
               value: "mapped",
               label: "Mapped",
               color: "domain-finance",
-              glyph: { phosphor: "Tag", sfSymbol: "tag" },
+              glyph: "productCategory",
             },
             {
               value: "blocked",
               label: "Keep unresolved",
               color: "warning",
-              glyph: { phosphor: "MinusCircle", sfSymbol: "minus.circle" },
+              glyph: "excluded",
             },
           ],
         },
@@ -418,139 +415,97 @@ export const { definition, readSchemas } = defineEntityModel({
           options: [
             {
               value: "services",
-              glyph: { phosphor: "Receipt", sfSymbol: "doc.text" },
+              glyph: "services",
               label: "Services",
               description:
                 "Utilities, insurance, subscriptions and obligations: track charges without physical stock or unit valuation",
             },
             {
               value: "food",
-              glyph: {
-                phosphor: "ForkKnife",
-                sfSymbol: "fork.knife",
-              },
+              glyph: "food",
               label: "Food",
               description:
                 "Edible/consumable products tracked against nutrition (USDA-linkable)",
             },
             {
               value: "books",
-              glyph: {
-                phosphor: "BookOpen",
-                sfSymbol: "book",
-              },
+              glyph: "books",
               label: "Books",
               description: "Books, manuals, and other bound reading matter",
             },
             {
               value: "music",
-              glyph: {
-                phosphor: "VinylRecord",
-                sfSymbol: "music.note",
-              },
+              glyph: "music",
               label: "Music",
               description: "Vinyl records, CDs and other recorded music",
             },
             {
               value: "tools",
-              glyph: {
-                phosphor: "Wrench",
-                sfSymbol: "wrench.and.screwdriver",
-              },
+              glyph: "tools",
               label: "Tools",
               description: "Durable hand or power tools",
             },
             {
               value: "tool-consumables",
-              glyph: {
-                phosphor: "Disc",
-                sfSymbol: "opticaldisc",
-              },
+              glyph: "toolConsumables",
               label: "Tool consumables",
               description:
                 "Consumed alongside tool use: blades, bits, abrasives",
             },
             {
               value: "tool-accessories",
-              glyph: {
-                phosphor: "Gear",
-                sfSymbol: "gearshape",
-              },
+              glyph: "toolAccessories",
               label: "Tool accessories",
               description: "Non-consumed attachments and add-ons for tools",
             },
             {
               value: "storage",
-              glyph: {
-                phosphor: "Archive",
-                sfSymbol: "archivebox",
-              },
+              glyph: "storage",
               label: "Storage",
               description:
                 "Bins, totes, shelving, and other organizational containers",
             },
             {
               value: "hardware",
-              glyph: {
-                phosphor: "Lightning",
-                sfSymbol: "bolt",
-              },
+              glyph: "hardware",
               label: "Hardware",
               description: "Fasteners, fittings, and small hardware components",
             },
             {
               value: "electronics",
-              glyph: {
-                phosphor: "Cpu",
-                sfSymbol: "cpu",
-              },
+              glyph: "electronics",
               label: "Electronics",
               description: "Electronic devices and components",
             },
             {
               value: "software",
-              glyph: {
-                phosphor: "Package",
-                sfSymbol: "shippingbox",
-              },
+              glyph: "software",
               label: "Software",
               description: "Software, licenses, and digital subscriptions",
             },
             {
               value: "household",
-              glyph: {
-                phosphor: "Couch",
-                sfSymbol: "sofa",
-              },
+              glyph: "household",
               label: "Household",
               description:
                 "General household goods with no more specific feature",
             },
             {
               value: "supplies",
-              glyph: {
-                phosphor: "Sparkle",
-                sfSymbol: "sparkles",
-              },
+              glyph: "supplies",
               label: "Supplies",
               description:
                 "Consumable general-purpose supplies (tape, paper, cleaning, …)",
             },
             {
               value: "apparel",
-              glyph: {
-                phosphor: "TShirt",
-                sfSymbol: "tshirt",
-              },
+              glyph: "apparel",
               label: "Apparel",
               description: "Clothing, footwear, and wearable accessories",
             },
             {
               value: "planting",
-              glyph: {
-                phosphor: "Plant",
-                sfSymbol: "leaf",
-              },
+              glyph: "planting",
               label: "Planting stock",
               description:
                 "Seeds, starts, bulbs and other stock that grows a Plant",
@@ -577,7 +532,7 @@ Rules:
           mobile: { slot: "meta", priority: 10 },
           optionRole: "category",
           optionColor: "neutral-status",
-          optionGlyph: { phosphor: "ForkKnife", sfSymbol: "fork.knife" },
+          optionGlyph: "food",
         },
         explanation: {
           ruleId: "productCategory.effective-feature",

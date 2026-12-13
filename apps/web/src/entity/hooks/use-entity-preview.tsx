@@ -1,6 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
-import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import type { ReactNode } from "react";
@@ -30,6 +29,7 @@ import {
   subscribeMediaQuery,
 } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
+import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { Button } from "~/ui/primitives/button";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
 import { INSPECTOR_FLOAT_QUERY } from "~/ui/surfaces/floating-inspector";
@@ -683,7 +683,7 @@ export function useEntityPreview(
           aria-label={isInspectorOpen ? "Close inspector" : "Open inspector"}
           aria-pressed={isInspectorOpen}
         >
-          <SidebarSimpleIcon className="size-4" />
+          <SidebarIcon className="size-4" />
         </Button>
       ) : null,
     [

@@ -1,6 +1,5 @@
-import { HourglassIcon } from "@phosphor-icons/react/dist/csr/Hourglass";
-
 import type { StepWait } from "~/features/run/run-view-model";
+import { WaitingIcon } from "~/ui/icons/waiting.gen";
 import { EnumPill } from "~/ui/primitives/enum-pill";
 
 const TONE = {
@@ -40,7 +39,7 @@ export function WaitNotice({ wait }: { wait: StepWait }) {
   return (
     <div className="grid gap-1.5" data-testid="wait-notice">
       <div className="flex flex-wrap items-center gap-2">
-        <StatusPill tone={tone} icon={<HourglassIcon />}>
+        <StatusPill tone={tone} icon={<WaitingIcon />}>
           {wait.label}
         </StatusPill>
         {wait.until ? (

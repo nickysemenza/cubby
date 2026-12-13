@@ -6,12 +6,12 @@ import {
   FIELD_STALE_LABEL,
   FIELD_WAITING_LABEL,
 } from "@cubby/schemas/field-envelope-presentation";
-import { ArrowsClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowsClockwise";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
+import { ComputedIcon } from "~/ui/icons/computed.gen";
+import { TimeIcon } from "~/ui/icons/time.gen";
 
 /** Static missing-value element for detail and expanded surfaces. */
 export const WAITING_VALUE_NODE = (
@@ -29,7 +29,7 @@ export const DENSE_WAITING_VALUE_NODE = (
     title={FIELD_WAITING_LABEL}
     className="inline-flex items-center text-muted-foreground/65"
   >
-    <ClockIcon aria-hidden className="size-3.5 shrink-0" />
+    <TimeIcon aria-hidden className="size-3.5 shrink-0" />
     <span className="sr-only">{FIELD_WAITING_LABEL}</span>
   </span>
 );
@@ -40,7 +40,7 @@ export const DENSE_STALE_BADGE_NODE = (
     title={FIELD_STALE_LABEL}
     className="inline-flex shrink-0 items-center text-muted-foreground/70"
   >
-    <ArrowsClockwiseIcon aria-hidden className="size-3 shrink-0" />
+    <ComputedIcon aria-hidden className="size-3 shrink-0" />
     <span className="sr-only"> ({FIELD_STALE_LABEL})</span>
   </span>
 );

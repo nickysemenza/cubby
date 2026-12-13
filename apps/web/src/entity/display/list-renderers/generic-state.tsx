@@ -33,7 +33,7 @@ type StateOption = {
   phase?: EntityPhase;
   stage?: KernelStage;
   closed?: true;
-  glyph?: { phosphor: string };
+  glyph?: string;
 };
 
 /** `presentation.state` as every entity reads it; most name only `field`. */
@@ -64,7 +64,7 @@ export function fieldOptions(
         phase: z.enum(["needs", "active", "finished"]).optional(),
         stage: kernelStage.optional(),
         closed: z.literal(true).optional(),
-        glyph: z.looseObject({ phosphor: z.string() }).optional(),
+        glyph: z.string().optional(),
       }),
     )
     .parse(options);

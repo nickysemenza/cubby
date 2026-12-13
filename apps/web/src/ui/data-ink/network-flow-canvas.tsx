@@ -1,6 +1,3 @@
-import { ArrowsOutSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsOutSimple";
-import { MinusIcon } from "@phosphor-icons/react/dist/csr/Minus";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import {
   Background,
   BackgroundVariant,
@@ -27,6 +24,9 @@ import {
 } from "react";
 
 import { useColorScheme } from "~/lib/hooks/use-appearance";
+import { MaximizeIcon } from "~/ui/icons/maximize.gen";
+import { ZoomInIcon } from "~/ui/icons/zoom-in.gen";
+import { ZoomOutIcon } from "~/ui/icons/zoom-out.gen";
 import { Button } from "~/ui/primitives/button";
 
 import type { NetworkChartLink, NetworkChartNode } from "./network-chart";
@@ -414,7 +414,7 @@ export function NetworkFlowCanvas({
                 aria-label="Zoom out"
                 onClick={() => void flowRef.current?.zoomOut({ duration: 150 })}
               >
-                <MinusIcon className="size-3.5" aria-hidden />
+                <ZoomOutIcon className="size-3.5" aria-hidden />
               </Button>
               <ZoomReadout />
               <Button
@@ -424,7 +424,7 @@ export function NetworkFlowCanvas({
                 aria-label="Zoom in"
                 onClick={() => void flowRef.current?.zoomIn({ duration: 150 })}
               >
-                <PlusIcon className="size-3.5" aria-hidden />
+                <ZoomInIcon className="size-3.5" aria-hidden />
               </Button>
               <Button
                 variant="ghost"
@@ -433,7 +433,7 @@ export function NetworkFlowCanvas({
                 aria-label="Fit network"
                 onClick={fitAll}
               >
-                <ArrowsOutSimpleIcon className="size-3.5" aria-hidden />
+                <MaximizeIcon className="size-3.5" aria-hidden />
               </Button>
             </div>
           </Panel>

@@ -1,16 +1,16 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { browserRoutedEntities } from "@cubby/schemas/entity-roster";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { ShoppingCartIcon } from "@phosphor-icons/react/dist/csr/ShoppingCart";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
-import { UploadSimpleIcon } from "@phosphor-icons/react/dist/csr/UploadSimple";
-import type { Icon } from "@phosphor-icons/react/lib";
 
 import {
   entityIdentity,
   isBrowserRoutedEntity,
 } from "~/entity/entity-identity";
+import type { Icon } from "~/ui/icon";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { PurchaseIcon } from "~/ui/icons/purchase.gen";
+import { UploadIcon } from "~/ui/icons/upload.gen";
 
 import { type ActionVerbId, verbDef } from "./action-verbs";
 
@@ -92,7 +92,7 @@ function entityCreate(
     name: `Add ${def.label}`,
     path: newRoute ?? routes.list,
     search: dialog ? { create: true } : undefined,
-    icon: def.phosphorIcon,
+    icon: def.icon,
     keywords: ["create", "new", def.label.toLocaleLowerCase()],
     surfaces,
   };
@@ -139,7 +139,7 @@ export const actionItems: ActionItem[] = [
     id: "what-can-i-make",
     name: "What can I make?",
     path: "/meals/suggestions",
-    icon: SparkleIcon,
+    icon: AiIcon,
     keywords: ["cook", "tonight", "recipe", "available", "pantry", "dinner"],
     surfaces: ["palette-quick", "home-quick"],
   },
@@ -147,7 +147,7 @@ export const actionItems: ActionItem[] = [
     id: "shopping-list",
     name: "Shopping list",
     path: "/meals/shopping-list",
-    icon: ShoppingCartIcon,
+    icon: PurchaseIcon,
     keywords: ["shop", "buy", "groceries", "needs", "meal plan"],
     surfaces: ["palette-quick", "home-quick"],
   },
@@ -157,7 +157,7 @@ export const actionItems: ActionItem[] = [
     name: "Upload photos",
     path: "/images",
     search: { upload: true },
-    icon: UploadSimpleIcon,
+    icon: UploadIcon,
     keywords: ["upload", "photo", "image", "unattached", "camera", "drop"],
     surfaces: ["navbar-create", "palette-quick"],
   },
@@ -173,7 +173,7 @@ export const actionItems: ActionItem[] = [
     name: "Single Item",
     path: entityIdentity.inventory.routes.list,
     search: { create: true },
-    icon: PlusIcon,
+    icon: AddIcon,
     keywords: ["inventory", "add", "manual"],
     surfaces: ["inventory-page"],
   },

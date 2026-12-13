@@ -1,20 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowsOutSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsOutSimple";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
-import { CrosshairIcon } from "@phosphor-icons/react/dist/csr/Crosshair";
-import { EyeIcon } from "@phosphor-icons/react/dist/csr/Eye";
-import { EyeSlashIcon } from "@phosphor-icons/react/dist/csr/EyeSlash";
-import { PathIcon } from "@phosphor-icons/react/dist/csr/Path";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { PushPinIcon } from "@phosphor-icons/react/dist/csr/PushPin";
-import { PushPinSlashIcon } from "@phosphor-icons/react/dist/csr/PushPinSlash";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import {
   Handle,
   type Node,
@@ -38,6 +24,20 @@ import { formatCurrency } from "~/lib/number-format";
 import { HANDLE_POSITIONS } from "~/ui/data-ink/graph-flow-primitives";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { Image } from "~/ui/domain/image";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { FocusIcon } from "~/ui/icons/focus.gen";
+import { HideIcon } from "~/ui/icons/hide.gen";
+import { MaximizeIcon } from "~/ui/icons/maximize.gen";
+import { PathIcon } from "~/ui/icons/path.gen";
+import { PinIcon } from "~/ui/icons/pin.gen";
+import { ShowIcon } from "~/ui/icons/show.gen";
+import { TimeIcon } from "~/ui/icons/time.gen";
+import { UnpinIcon } from "~/ui/icons/unpin.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Spinner } from "~/ui/primitives/spinner";
 
@@ -187,7 +187,7 @@ function RecordToolbar({
           {data.isBusy ? (
             <Spinner size="sm" />
           ) : (
-            <ArrowsOutSimpleIcon className="size-3.5 shrink-0" aria-hidden />
+            <MaximizeIcon className="size-3.5 shrink-0" aria-hidden />
           )}
           <span>
             {data.hiddenConnections > 0
@@ -215,9 +215,9 @@ function RecordToolbar({
         }}
       >
         {isIsolated ? (
-          <EyeSlashIcon className="size-3.5 shrink-0" aria-hidden />
+          <HideIcon className="size-3.5 shrink-0" aria-hidden />
         ) : (
-          <EyeIcon className="size-3.5 shrink-0" aria-hidden />
+          <ShowIcon className="size-3.5 shrink-0" aria-hidden />
         )}
         <span>{isIsolated ? "Unisolate" : "Isolate"}</span>
       </button>
@@ -255,9 +255,9 @@ function RecordToolbar({
         }}
       >
         {data.isPinned ? (
-          <PushPinSlashIcon className="size-3.5 shrink-0" aria-hidden />
+          <UnpinIcon className="size-3.5 shrink-0" aria-hidden />
         ) : (
-          <PushPinIcon className="size-3.5 shrink-0" aria-hidden />
+          <PinIcon className="size-3.5 shrink-0" aria-hidden />
         )}
         <span>{data.isPinned ? "Unpin" : "Pin"}</span>
       </button>
@@ -271,7 +271,7 @@ function RecordToolbar({
           actions.onReRoot(record);
         }}
       >
-        <CrosshairIcon className="size-3.5 shrink-0" aria-hidden />
+        <FocusIcon className="size-3.5 shrink-0" aria-hidden />
         <span>Focus</span>
       </button>
 
@@ -282,7 +282,7 @@ function RecordToolbar({
           aria-label={`Open ${record.label}`}
           onClick={(event) => event.stopPropagation()}
         >
-          <ArrowSquareOutIcon className="size-3.5 shrink-0" aria-hidden />
+          <ExternalLinkIcon className="size-3.5 shrink-0" aria-hidden />
           <span>Open</span>
         </a>
       ) : null}
@@ -344,7 +344,7 @@ function RecordLensOverlay({
           className="gap-1 px-1.5 py-0.5 text-2xs"
         >
           {isCritical ? (
-            <WarningCircleIcon className="size-3 shrink-0" aria-hidden />
+            <ErrorIcon className="size-3 shrink-0" aria-hidden />
           ) : (
             <WarningIcon className="size-3 shrink-0" aria-hidden />
           )}
@@ -363,7 +363,7 @@ function RecordLensOverlay({
           variant="secondary"
           className="gap-1 px-1.5 py-0.5 text-2xs text-muted-foreground tabular-nums"
         >
-          <ClockIcon className="size-3 shrink-0" aria-hidden />
+          <TimeIcon className="size-3 shrink-0" aria-hidden />
           <span>{formatCompactRelative(data.recencyMs)}</span>
         </Badge>
       </div>
@@ -431,7 +431,7 @@ function RecordExpandFooter({
         {data.isBusy ? (
           <Spinner size="sm" />
         ) : (
-          <PlusIcon className="size-3 shrink-0" aria-hidden />
+          <AddIcon className="size-3 shrink-0" aria-hidden />
         )}
         <span>{badgeLabel}</span>
       </button>
@@ -603,7 +603,7 @@ const GraphRecordNode = memo(function GraphRecordNode({
                   title="Pinned"
                   aria-label="Pinned"
                 >
-                  <PushPinIcon className="size-3" weight="fill" aria-hidden />
+                  <PinIcon className="size-3" weight="fill" aria-hidden />
                 </span>
               ) : null}
               <Badge
@@ -771,7 +771,7 @@ const GraphBranchNode = memo(function GraphBranchNode({
           }}
           className="nodrag nopan flex shrink-0 cursor-pointer items-center gap-0.5 rounded-r-xl border-l border-border/80 px-2.5 text-2xs font-semibold text-primary transition-colors hover:bg-primary/10 disabled:pointer-events-none disabled:opacity-50"
         >
-          <PlusIcon className="size-3 shrink-0" aria-hidden />
+          <AddIcon className="size-3 shrink-0" aria-hidden />
           <span>More</span>
         </button>
       ) : null}
@@ -817,9 +817,9 @@ const GraphGroupNode = memo(function GraphGroupNode({
             className="nodrag nopan inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             {data.collapsed ? (
-              <CaretRightIcon className="size-3.5" aria-hidden />
+              <ChevronRightIcon className="size-3.5" aria-hidden />
             ) : (
-              <CaretDownIcon className="size-3.5" aria-hidden />
+              <ChevronDownIcon className="size-3.5" aria-hidden />
             )}
           </button>
 

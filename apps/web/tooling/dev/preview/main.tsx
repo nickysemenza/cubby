@@ -1,6 +1,5 @@
 import "~/styles.css";
 
-import { IconContext } from "@phosphor-icons/react/dist/lib/context";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createRootRoute,
@@ -36,6 +35,7 @@ import {
   type PreviewEntity,
   type PreviewState,
 } from "./fixtures";
+import { IconProvider } from "~/ui/icon";
 
 installFeatures();
 
@@ -57,8 +57,6 @@ const STATE_LABELS = {
   empty: "Empty",
   edge: "Edge rows",
 } satisfies Record<PreviewState, string>;
-const iconDefaults = { size: 24, weight: "regular" as const };
-
 const previewSearchSchema = z.looseObject({
   entity: previewEntitySchema,
   state: previewStateSchema,
@@ -76,13 +74,13 @@ function openPreview(entity: PreviewEntity, state: PreviewState) {
 
 const rootRoute = createRootRoute({
   component: () => (
-    <IconContext.Provider value={iconDefaults}>
+    <IconProvider>
       <Provider queryClient={queryClient}>
         <Outlet />
         <Toaster />
         <ErrorDetailsDialogHost />
       </Provider>
-    </IconContext.Provider>
+    </IconProvider>
   ),
 });
 

@@ -7,7 +7,6 @@ import {
 } from "@cubby/schemas/project";
 import { capitalize } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ShoppingBagIcon } from "@phosphor-icons/react/dist/csr/ShoppingBag";
 import { cn } from "cn";
 import { useMemo } from "react";
 
@@ -31,6 +30,7 @@ import {
 import { NivoChartCard } from "~/ui/data-ink/nivo-chart-card";
 import { getCostTypeColor } from "~/ui/data-ink/status-tone";
 import { Visualization } from "~/ui/data-ink/visualization";
+import { PurchasesIcon } from "~/ui/icons/purchases.gen";
 
 import { pivotTradeCostContributions } from "./trade-cost-pivot";
 
@@ -93,7 +93,7 @@ export function TradeBarsAggregate({
     return (
       <Visualization
         state={{ status: "empty" }}
-        icon={ShoppingBagIcon}
+        icon={PurchasesIcon}
         message="No expense data."
       />
     );
@@ -206,7 +206,7 @@ export function TradeCostMatrixAggregate({
     return (
       <Visualization
         state={{ status: "empty" }}
-        icon={ShoppingBagIcon}
+        icon={PurchasesIcon}
         message="No expense data."
       />
     );

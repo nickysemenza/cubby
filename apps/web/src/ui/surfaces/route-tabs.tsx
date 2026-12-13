@@ -1,9 +1,9 @@
-import type { Icon } from "@phosphor-icons/react/lib";
 import { Link, type LinkProps } from "@tanstack/react-router";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { useSlidingIndicator } from "~/lib/hooks/use-sliding-indicator";
+import type { Icon } from "~/ui/icon";
 
 export type RouteTab = {
   to: NonNullable<LinkProps["to"]>;

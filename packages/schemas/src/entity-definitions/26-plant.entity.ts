@@ -141,7 +141,7 @@ const { definition, readSchemas } = defineEntityModel({
         "Plants appear here as cultivars are planted, bought, or judged worth growing.",
       actionLabel: "New Plant",
     },
-    icons: { phosphor: "Leaf", sfSymbol: "leaf.circle", emoji: "🌿" },
+    icons: { emoji: "🌿" },
     detail: {
       summary: [
         {
@@ -240,7 +240,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnLabel: "Guide",
           optionRole: "category",
           optionColor: "domain-garden",
-          optionGlyph: { phosphor: "Plant", sfSymbol: "leaf" },
+          optionGlyph: "planting",
         },
         validation: defaultVal(gardenCropKey.nullable(), null),
       },
@@ -317,7 +317,7 @@ const { definition, readSchemas } = defineEntityModel({
           list: false,
           optionRole: "category",
           optionColor: "domain-garden",
-          optionGlyph: { phosphor: "Flower", sfSymbol: "camera.macro" },
+          optionGlyph: "planter",
         },
         validation: defaultVal(plantBreeding.nullable(), null),
       },

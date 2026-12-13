@@ -1,10 +1,10 @@
 import type { ListGroupSummary } from "@cubby/schemas/pagination";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { RowsIcon } from "@phosphor-icons/react/dist/csr/Rows";
 import type { RowData } from "@tanstack/react-table";
 import { useCallback, useMemo, useState } from "react";
 
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { RowsIcon } from "~/ui/icons/rows.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -204,7 +204,7 @@ function LocalGroupByControl<T>({
       >
         <RowsIcon aria-hidden="true" className="size-3.5" />
         {active ? `Group: ${active.label}` : "Group by"}
-        <CaretDownIcon aria-hidden="true" className="size-3.5" />
+        <ChevronDownIcon aria-hidden="true" className="size-3.5" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-44">
         {options.map((option) => (

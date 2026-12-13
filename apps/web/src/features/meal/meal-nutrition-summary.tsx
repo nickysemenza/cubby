@@ -9,8 +9,6 @@ import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
 import type { NutritionTotals } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/shared";
-import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -26,6 +24,8 @@ import {
 } from "~/lib/nutrition-format";
 import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { EditIcon } from "~/ui/icons/edit.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -192,14 +192,14 @@ function FoodDetail({
                   size="sm"
                   onClick={() => onEdit(person, food)}
                 >
-                  <PencilIcon className="size-3.5" />
+                  <EditIcon className="size-3.5" />
                   Edit amount
                 </Button>
               )
             )}
             {food.sourceKind !== "recipe" && onRemove && (
               <Button variant="ghost" size="sm" onClick={() => onRemove(food)}>
-                <TrashIcon className="size-3.5" />
+                <DeleteIcon className="size-3.5" />
                 Remove food
               </Button>
             )}
@@ -328,7 +328,7 @@ function NutritionPeople({
                                   aria-label={`Edit ${food.name} portion for ${person.eater.name}`}
                                   onClick={() => onEdit(person, food)}
                                 >
-                                  <PencilIcon className="size-3.5" />
+                                  <EditIcon className="size-3.5" />
                                 </Button>
                               ) : null}
                             </Row>

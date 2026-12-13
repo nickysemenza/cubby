@@ -2,16 +2,6 @@ import { listPresentationLabel } from "@cubby/schemas/entity-definitions/definit
 import { listViewId } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
-import { CalendarCheckIcon } from "@phosphor-icons/react/dist/csr/CalendarCheck";
-import { CardsIcon } from "@phosphor-icons/react/dist/csr/Cards";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { GridFourIcon } from "@phosphor-icons/react/dist/csr/GridFour";
-import { GridNineIcon } from "@phosphor-icons/react/dist/csr/GridNine";
-import { IntersectSquareIcon } from "@phosphor-icons/react/dist/csr/IntersectSquare";
-import { RowsIcon } from "@phosphor-icons/react/dist/csr/Rows";
-import { TableIcon } from "@phosphor-icons/react/dist/csr/Table";
-import type { Icon } from "@phosphor-icons/react/lib";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { entities, EntityIcon } from "~/entity/entities";
@@ -23,6 +13,16 @@ import {
 import { DisplayRow } from "~/entity/table/display-menu";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { ListFieldTypeMark } from "~/ui/data-ink/table/column-presentation";
+import type { Icon } from "~/ui/icon";
+import { CardsIcon } from "~/ui/icons/cards.gen";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
+import { GridIcon } from "~/ui/icons/grid.gen";
+import { OverlapIcon } from "~/ui/icons/overlap.gen";
+import { RowsIcon } from "~/ui/icons/rows.gen";
+import { ScheduledIcon } from "~/ui/icons/scheduled.gen";
+import { TableIcon } from "~/ui/icons/table.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -48,8 +48,8 @@ import { resolveListView } from "./resolve-list-view";
 
 const VIEW_ICONS = {
   table: TableIcon,
-  shelf: GridFourIcon,
-  timeline: CalendarCheckIcon,
+  shelf: GridIcon,
+  timeline: ScheduledIcon,
 } satisfies Record<"table" | "shelf" | "timeline", Icon>;
 
 const TIMELINE_GROUP_REASON = "This view is already arranged by date.";
@@ -105,13 +105,13 @@ function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
     reason?: string | null;
   }[] = [
     ...declared,
-    { value: "contact-sheet", label: "Contact sheet", icon: GridNineIcon },
+    { value: "contact-sheet", label: "Contact sheet", icon: ContactSheetIcon },
     ...(pivot
       ? [
           {
             value: PIVOT_VIEW_ID,
             label: "Pivot",
-            icon: IntersectSquareIcon,
+            icon: OverlapIcon,
             reason: pivotReason,
           },
         ]
@@ -171,7 +171,7 @@ function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
         >
           {SelectedIcon && <SelectedIcon className="size-3.5" />}
           {viewLabel}
-          <CaretDownIcon className="size-3.5" />
+          <ChevronDownIcon className="size-3.5" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-52">
           {options.map((option) => (

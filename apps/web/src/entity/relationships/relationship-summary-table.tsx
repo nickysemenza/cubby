@@ -3,8 +3,6 @@ import type {
   RelatedSummaryOutput,
   RelatedSummaryRelationKey,
 } from "@cubby/schemas/related-view";
-import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import type {
   CellData,
@@ -27,6 +25,8 @@ import {
   type CubbyColumnDef,
   useCubbyTable,
 } from "~/ui/data-ink/table/table-features";
+import { ImageIcon } from "~/ui/icons/image.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
 import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
 import { Stack } from "~/ui/surfaces/stack";
@@ -493,7 +493,7 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
       {/* min-w floor, because these sections also sit in the narrow aside rail
           where a flex-1 input otherwise collapses to a few characters. */}
       <div className="relative min-w-32 flex-1">
-        <MagnifyingGlassIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={search}
           onChange={(event) => setSearch(event.target.value)}

@@ -12,10 +12,6 @@ import { CALENDAR_KIND_SPECS } from "@cubby/schemas/calendar-kind-spec";
 import type { EntityRef } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
-import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { EyeSlashIcon } from "@phosphor-icons/react/dist/csr/EyeSlash";
-import type { Icon } from "@phosphor-icons/react/lib";
 import {
   useQuery,
   useQueryClient,
@@ -73,6 +69,10 @@ import { useHouseholdToday } from "~/lib/use-household-today";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
+import type { Icon } from "~/ui/icon";
+import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { HideIcon } from "~/ui/icons/hide.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -366,7 +366,7 @@ function CalendarGridEvent({
   return (
     <span className="flex min-w-0 flex-1 items-center gap-0.5 text-2xs leading-none">
       {segment.continuesBefore && (
-        <CaretLeftIcon className="size-2.5 shrink-0" aria-hidden />
+        <ChevronLeftIcon className="size-2.5 shrink-0" aria-hidden />
       )}
       <span
         className={cn(
@@ -383,7 +383,7 @@ function CalendarGridEvent({
           <span className="hidden shrink-0 text-muted-foreground @[10rem]:inline">
             {barEndHint(datum)}
           </span>
-          <CaretRightIcon className="size-2.5 shrink-0" aria-hidden />
+          <ChevronRightIcon className="size-2.5 shrink-0" aria-hidden />
         </>
       )}
     </span>
@@ -799,7 +799,7 @@ export function UnifiedCalendar({
             {shownKinds.length === 0 ? (
               <EmptyState
                 size="page"
-                icon={EyeSlashIcon}
+                icon={HideIcon}
                 action={
                   onShowAllKinds && (
                     <Button

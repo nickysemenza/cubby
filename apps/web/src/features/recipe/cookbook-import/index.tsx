@@ -16,7 +16,6 @@ import {
 import { cookbookBundleManifestSchema } from "@cubby/schemas/import-recipe";
 import { getErrorMessage } from "@cubby/shared";
 import { encodeBase64 } from "@cubby/shared/base64";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -43,6 +42,7 @@ import {
   putPresignedObject,
 } from "~/lib/presigned-upload";
 import { wasm } from "~/lib/wasm";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import {

@@ -472,7 +472,6 @@ type EntityInspectorOptionValue =
   | number
   | boolean
   | null
-  | Readonly<{ phosphor: string; sfSymbol: string }>
   | Readonly<{
       targets: string;
       exclusions: string;

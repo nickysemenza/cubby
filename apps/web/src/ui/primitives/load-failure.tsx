@@ -1,6 +1,6 @@
-import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { WarningOctagonIcon } from "@phosphor-icons/react/dist/csr/WarningOctagon";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { cn } from "cn";
 
 import { getAppErrorDetails } from "~/lib/error-utils";
@@ -65,7 +65,7 @@ export function LoadFailureView({
         className="mt-2 max-md:min-h-11"
         onClick={onRetry}
       >
-        <ArrowClockwiseIcon aria-hidden />
+        <RefreshIcon aria-hidden />
         Retry
       </Button>
     </output>
@@ -113,7 +113,7 @@ export function ActionFailureNotice({
       data-slot="action-failure"
       className={cn("flex min-w-0 items-start gap-2", className)}
     >
-      <WarningOctagonIcon
+      <ErrorIcon
         aria-hidden
         className="mt-0.5 size-3.5 shrink-0 text-destructive"
       />

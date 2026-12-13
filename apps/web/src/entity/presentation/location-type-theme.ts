@@ -5,18 +5,19 @@ import {
 } from "@cubby/schemas/field-envelope";
 import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { getLocationTypeColor, type LocationType } from "@cubby/shared";
-import { CubeIcon } from "@phosphor-icons/react/dist/csr/Cube";
-import { FileArchiveIcon } from "@phosphor-icons/react/dist/csr/FileArchive";
-import { FlowerIcon } from "@phosphor-icons/react/dist/csr/Flower";
-import { HouseIcon } from "@phosphor-icons/react/dist/csr/House";
-import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
-import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
-import { ShoppingBagIcon } from "@phosphor-icons/react/dist/csr/ShoppingBag";
-import { ShoppingCartIcon } from "@phosphor-icons/react/dist/csr/ShoppingCart";
-import { SquaresFourIcon } from "@phosphor-icons/react/dist/csr/SquaresFour";
-import { StackIcon } from "@phosphor-icons/react/dist/csr/Stack";
-import { TableIcon } from "@phosphor-icons/react/dist/csr/Table";
-import type { Icon } from "@phosphor-icons/react/lib";
+
+import type { Icon } from "~/ui/icon";
+import { AreaIcon } from "~/ui/icons/area.gen";
+import { BagIcon } from "~/ui/icons/bag.gen";
+import { BedIcon } from "~/ui/icons/bed.gen";
+import { CabinetIcon } from "~/ui/icons/cabinet.gen";
+import { DrawerIcon } from "~/ui/icons/drawer.gen";
+import { FurnitureIcon } from "~/ui/icons/furniture.gen";
+import { HouseIcon } from "~/ui/icons/house.gen";
+import { PlanterIcon } from "~/ui/icons/planter.gen";
+import { PurchaseIcon } from "~/ui/icons/purchase.gen";
+import { ShelfIcon } from "~/ui/icons/shelf.gen";
+import { TableIcon } from "~/ui/icons/table.gen";
 
 import { getCategoryIcon } from "./category-theme";
 
@@ -71,17 +72,17 @@ const typeToGroup = {
 const locationIcons = {
   house: HouseIcon,
   room: HouseIcon,
-  area: SquaresFourIcon,
-  bag: ShoppingBagIcon,
-  shelf: StackIcon,
+  area: AreaIcon,
+  bag: BagIcon,
+  shelf: ShelfIcon,
   table: TableIcon,
-  drawer: FileArchiveIcon,
-  cart: ShoppingCartIcon,
-  cabinet: CubeIcon,
-  box: CubeIcon,
-  bed: PlantIcon,
-  planter: FlowerIcon,
-  furniture: PackageIcon,
+  drawer: DrawerIcon,
+  cart: PurchaseIcon,
+  cabinet: CabinetIcon,
+  box: CabinetIcon,
+  bed: BedIcon,
+  planter: PlanterIcon,
+  furniture: FurnitureIcon,
 } satisfies Record<LocationType, Icon>;
 
 /**
@@ -92,7 +93,7 @@ export const getLocationIcon = (type: LocationType | null): Icon =>
   // Product; callers holding that Product should prefer `getLocationGlyph`,
   // which resolves the SKU's category icon instead. Null is a type-less hint
   // (a search hit that carries no type).
-  type ? locationIcons[type] : PackageIcon;
+  type ? locationIcons[type] : FurnitureIcon;
 
 /**
  * The glyph for a location, resolving identity before form factor.
@@ -116,5 +117,5 @@ export const getLocationGlyph = (location: {
     ? getCategoryIcon(
         productCategoryFeature.nullable().parse(fieldValueOf(feature)),
       )
-    : PackageIcon;
+    : FurnitureIcon;
 };

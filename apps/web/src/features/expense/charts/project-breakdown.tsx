@@ -1,5 +1,4 @@
 import type { ExpenseProjectAggregate } from "@cubby/schemas/project";
-import { BuildingsIcon } from "@phosphor-icons/react/dist/csr/Buildings";
 import { useMemo } from "react";
 
 import {
@@ -8,6 +7,7 @@ import {
   useRecordEmojiById,
 } from "~/entity/components/record-mark";
 import { RankedBarBreakdown } from "~/ui/data-ink/kit";
+import { BuildingIcon } from "~/ui/icons/building.gen";
 
 /**
  * Net spend by project — sourced from `expense.analytics`'s `byProject`
@@ -61,7 +61,7 @@ export function ProjectBreakdown({
           }
         />
       )}
-      emptyIcon={BuildingsIcon}
+      emptyIcon={BuildingIcon}
       emptyTitle="No project-linked expenses."
     />
   );

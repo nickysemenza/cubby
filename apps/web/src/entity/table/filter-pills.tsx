@@ -4,11 +4,11 @@ import {
   joinFilterList,
   splitFilterList,
 } from "@cubby/schemas/filter-sentinel-fields";
-import type { Icon } from "@phosphor-icons/react/lib";
 import { cn } from "cn";
 import { type ReactNode, useRef } from "react";
 
 import type { FilterSpec } from "~/entity/filter-manifest";
+import type { Icon } from "~/ui/icon";
 
 /** Holding a pill this long shows only its value (touch's ⌥-click). */
 const LONG_PRESS_MS = 500;

@@ -1,4 +1,3 @@
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import {
   Background,
   BackgroundVariant,
@@ -24,6 +23,7 @@ import {
 
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 import { Overlay } from "~/ui/surfaces/overlay";
 
@@ -294,7 +294,7 @@ function FlowStudioInspector({
               aria-label={`Close ${title}`}
               onClick={onClose}
             >
-              <XIcon aria-hidden />
+              <CloseIcon aria-hidden />
             </Button>
           ) : null}
         </header>

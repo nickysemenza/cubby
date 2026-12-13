@@ -1,7 +1,5 @@
 import type { CookbookRunReport } from "@cubby/schemas/cookbook";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { useMemo } from "react";
 
 import { formatMinutesSeconds } from "~/lib/format-duration";
@@ -16,6 +14,8 @@ import {
   RecordList,
   RecordRow,
 } from "~/ui/domain/record-list";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -69,7 +69,7 @@ export function FailuresPanel({
           gap="xs"
           className="text-xs text-warning-ink"
         >
-          <WarningCircleIcon className="size-3 shrink-0" />
+          <ErrorIcon className="size-3 shrink-0" />
           {failedCount > 0 &&
             `${countLabel(failedCount, "chunk")} failed — recipes in ${failedCount === 1 ? "it" : "them"} were lost`}
           {failedCount > 0 && troubled.length > failedCount && " · "}
@@ -80,7 +80,7 @@ export function FailuresPanel({
         </Row>
         {canRetry && (
           <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-            <ArrowCounterClockwiseIcon className="mr-1 size-3" />
+            <ResetIcon className="mr-1 size-3" />
             Retry extraction
           </Button>
         )}

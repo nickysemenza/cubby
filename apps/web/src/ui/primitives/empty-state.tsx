@@ -1,4 +1,4 @@
-import type { Icon } from "@phosphor-icons/react/lib";
+import type { Icon } from "~/ui/icon";
 import { cn } from "cn";
 import type { HTMLAttributes, ReactNode } from "react";
 

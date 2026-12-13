@@ -25,14 +25,14 @@ export function booleanCellOptions(
       label: labels.true,
       color: colors.true,
       role: "status",
-      glyph: { phosphor: "CheckCircle", sfSymbol: "checkmark.circle.fill" },
+      glyph: "success",
     },
     {
       value: "false",
       label: labels.false,
       color: colors.false,
       role: "status",
-      glyph: { phosphor: "MinusCircle", sfSymbol: "minus.circle" },
+      glyph: "excluded",
     },
   ];
 }
@@ -43,5 +43,5 @@ export const expenseLineAutoOption = {
   label: "Decide from receipt evidence",
   role: "category",
   color: "var(--brand-domain-finance)",
-  glyph: { phosphor: "Sparkle", sfSymbol: "sparkles" },
+  glyph: "ai",
 } as const;

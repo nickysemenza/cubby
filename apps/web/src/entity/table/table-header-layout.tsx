@@ -7,20 +7,6 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowDownIcon } from "@phosphor-icons/react/dist/csr/ArrowDown";
-import { ArrowsDownUpIcon } from "@phosphor-icons/react/dist/csr/ArrowsDownUp";
-import { ArrowUpIcon } from "@phosphor-icons/react/dist/csr/ArrowUp";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { DotsSixVerticalIcon } from "@phosphor-icons/react/dist/csr/DotsSixVertical";
-import { EyeSlashIcon } from "@phosphor-icons/react/dist/csr/EyeSlash";
-import { FunnelSimpleIcon } from "@phosphor-icons/react/dist/csr/FunnelSimple";
-import { PushPinIcon } from "@phosphor-icons/react/dist/csr/PushPin";
-import { PushPinSlashIcon } from "@phosphor-icons/react/dist/csr/PushPinSlash";
-import { RowsIcon } from "@phosphor-icons/react/dist/csr/Rows";
-import { SortAscendingIcon } from "@phosphor-icons/react/dist/csr/SortAscending";
-import { SortDescendingIcon } from "@phosphor-icons/react/dist/csr/SortDescending";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import type { Column, Header, RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -49,6 +35,20 @@ import {
   hasColumnFilterEditor,
   requestColumnFilterEdit,
 } from "~/ui/data-ink/table/table-meta";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { DragHandleIcon } from "~/ui/icons/drag-handle.gen";
+import { FilterIcon } from "~/ui/icons/filter.gen";
+import { HideIcon } from "~/ui/icons/hide.gen";
+import { MoveDownIcon } from "~/ui/icons/move-down.gen";
+import { MoveUpIcon } from "~/ui/icons/move-up.gen";
+import { PinIcon } from "~/ui/icons/pin.gen";
+import { RowsIcon } from "~/ui/icons/rows.gen";
+import { SortAscendingIcon } from "~/ui/icons/sort-ascending.gen";
+import { SortDescendingIcon } from "~/ui/icons/sort-descending.gen";
+import { SortIcon } from "~/ui/icons/sort.gen";
+import { UnpinIcon } from "~/ui/icons/unpin.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -67,9 +67,9 @@ const headerDragModifiers = [restrictToHorizontalAxis];
 
 const sortIcon = (direction: false | "asc" | "desc", styles: HeaderStyles) =>
   direction === "desc" ? (
-    <ArrowDownIcon className={styles.sortIcon} aria-hidden="true" />
+    <MoveDownIcon className={styles.sortIcon} aria-hidden="true" />
   ) : direction === "asc" ? (
-    <ArrowUpIcon className={styles.sortIcon} aria-hidden="true" />
+    <MoveUpIcon className={styles.sortIcon} aria-hidden="true" />
   ) : null;
 
 const ariaSort = (direction: false | "asc" | "desc") => {
@@ -223,7 +223,7 @@ function HeaderMenu<TData extends RowData>({
           />
         }
       >
-        <CaretDownIcon className="size-3" aria-hidden="true" />
+        <ChevronDownIcon className="size-3" aria-hidden="true" />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align={numeric ? "start" : "end"}
@@ -249,7 +249,7 @@ function HeaderMenu<TData extends RowData>({
               </DropdownMenuItem>
               {sorted && (
                 <DropdownMenuItem onClick={() => column.clearSorting()}>
-                  <XIcon aria-hidden="true" />
+                  <CloseIcon aria-hidden="true" />
                   Clear sort
                 </DropdownMenuItem>
               )}
@@ -286,16 +286,16 @@ function HeaderMenu<TData extends RowData>({
             }
           >
             {pinned ? (
-              <PushPinSlashIcon aria-hidden="true" />
+              <UnpinIcon aria-hidden="true" />
             ) : (
-              <PushPinIcon aria-hidden="true" />
+              <PinIcon aria-hidden="true" />
             )}
             {pinned ? "Unpin" : "Pin to start"}
           </DropdownMenuItem>
         )}
         {canHide && (
           <DropdownMenuItem onClick={() => column.toggleVisibility(false)}>
-            <EyeSlashIcon aria-hidden="true" />
+            <HideIcon aria-hidden="true" />
             Hide column
           </DropdownMenuItem>
         )}
@@ -326,7 +326,7 @@ function ColumnFilterMenuItems<TData extends RowData>({
         <DropdownMenuItem
           onClick={() => requestColumnFilterEdit(table, column.id, anchor())}
         >
-          <FunnelSimpleIcon aria-hidden="true" />
+          <FilterIcon aria-hidden="true" />
           Filter…
         </DropdownMenuItem>
       )}
@@ -338,7 +338,7 @@ function ColumnFilterMenuItems<TData extends RowData>({
             )
           }
         >
-          <XIcon aria-hidden="true" />
+          <CloseIcon aria-hidden="true" />
           Clear filter
         </DropdownMenuItem>
       )}
@@ -386,7 +386,7 @@ function HeaderHoverChrome({
     >
       <FieldProvenance compact provenance={provenance} />
       {sortable && (
-        <ArrowsDownUpIcon
+        <SortIcon
           className={cn(styles.sortIcon, "opacity-60")}
           aria-hidden="true"
         />
@@ -429,7 +429,7 @@ function HeaderTitle<TData extends RowData>({
         )}
       </HeaderLabel>
       {header.column.getIsFiltered() && (
-        <FunnelSimpleIcon
+        <FilterIcon
           data-header-filtered=""
           className="size-3 shrink-0 text-info"
           aria-label="Filtered"
@@ -613,7 +613,7 @@ function SortableHeader<TData extends RowData>({
             {...attributes}
             {...listeners}
           >
-            <DotsSixVerticalIcon className="size-3" />
+            <DragHandleIcon className="size-3" />
           </Button>
         )}
         {canSort ? (

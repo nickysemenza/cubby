@@ -183,7 +183,7 @@ const { definition, readSchemas } = defineEntityModel({
         "Classify spending and decide which purchases should be itemized.",
       actionLabel: "Add spending category",
     },
-    icons: { phosphor: "Tag", sfSymbol: "tag", emoji: "🏷️" },
+    icons: { emoji: "🏷️" },
     detail: {
       summary: [
         {
@@ -372,10 +372,7 @@ const { definition, readSchemas } = defineEntityModel({
               description:
                 "Insufficient or mixed evidence; leave itemization expectation unclassified",
               color: "neutral-status",
-              glyph: {
-                phosphor: "Question",
-                sfSymbol: "questionmark.circle",
-              },
+              glyph: "unknown",
             },
             {
               value: "required",
@@ -422,10 +419,7 @@ const { definition, readSchemas } = defineEntityModel({
               description:
                 "Insufficient or mixed evidence; leave Product expectation unclassified",
               color: "neutral-status",
-              glyph: {
-                phosphor: "Question",
-                sfSymbol: "questionmark.circle",
-              },
+              glyph: "unknown",
             },
             {
               value: "required",

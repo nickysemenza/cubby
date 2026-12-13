@@ -1,8 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { LocationShortcode } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/shared/pluralize";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { UsersIcon } from "@phosphor-icons/react/dist/csr/Users";
 import { useQueryClient } from "@tanstack/react-query";
 import { uniq } from "es-toolkit";
 import { useState } from "react";
@@ -12,6 +10,8 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { typeSupportsQrCode } from "~/entity/presentation/location-type-theme";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { PeopleIcon } from "~/ui/icons/people.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,
@@ -111,7 +111,7 @@ export function AddLabelsPopover({
       <PopoverTrigger
         render={
           <Button variant="outline" size="sm">
-            <PlusIcon className="mr-2 size-4" />
+            <AddIcon className="mr-2 size-4" />
             Add
           </Button>
         }
@@ -138,7 +138,7 @@ export function AddLabelsPopover({
                 size="sm"
                 onClick={() => void handleAddChildren(selected)}
               >
-                <UsersIcon className="size-4" />
+                <PeopleIcon className="size-4" />
                 Add children
               </Button>
               <Button

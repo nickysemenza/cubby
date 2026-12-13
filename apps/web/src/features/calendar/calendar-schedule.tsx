@@ -1,10 +1,6 @@
 import type { EntityRef } from "@cubby/schemas/entity";
 import { TASK_STATUS_LABELS } from "@cubby/schemas/task-fields";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { CircleIcon } from "@phosphor-icons/react/dist/csr/Circle";
-import { CircleHalfIcon } from "@phosphor-icons/react/dist/csr/CircleHalf";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 
@@ -24,6 +20,10 @@ import type { calendar } from "~/integrations/tanstack-query/generated/domains/c
 import { householdLocalDate } from "~/lib/household-date";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 import { Picker } from "~/ui/forms/picker";
+import { InProgressIcon } from "~/ui/icons/in-progress.gen";
+import { IncompleteIcon } from "~/ui/icons/incomplete.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Description } from "~/ui/primitives/description";
 
 type CalendarScheduleOut = Awaited<ReturnType<typeof calendar.schedule.call>>;
@@ -157,11 +157,11 @@ function calendarSchedulePackedRows(
       mark: late ? (
         <WarningIcon aria-hidden />
       ) : done ? (
-        <CheckCircleIcon aria-hidden />
+        <SuccessIcon aria-hidden />
       ) : task.status === "in_progress" ? (
-        <CircleHalfIcon aria-hidden />
+        <InProgressIcon aria-hidden />
       ) : (
-        <CircleIcon aria-hidden />
+        <IncompleteIcon aria-hidden />
       ),
       tone: late ? "late" : done ? "muted" : undefined,
       segments:

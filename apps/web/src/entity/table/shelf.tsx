@@ -1,5 +1,4 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { ArrowUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUpRight";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { Fragment, type ReactNode } from "react";
@@ -12,6 +11,7 @@ import {
 } from "~/ui/data-ink/table/use-grouped-list";
 import { Image } from "~/ui/domain/image";
 import { TileOverlay } from "~/ui/domain/tile-overlay";
+import { OpenIcon } from "~/ui/icons/open.gen";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
@@ -261,7 +261,7 @@ export function ShelfCard({
           title={`Open ${title}`}
           className="absolute top-1.5 right-1.5 flex size-9 items-center justify-center rounded-sm border border-border/80 bg-card/90 text-muted-foreground backdrop-blur-[2px] transition-[opacity,color,transform] duration-150 group-hover/shelf-card:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring active:scale-95 md:size-6 md:opacity-0 pointer-coarse:opacity-100"
         >
-          <ArrowUpRightIcon className="size-3.5" />
+          <OpenIcon className="size-3.5" />
         </Link>
       )}
     </Panel>

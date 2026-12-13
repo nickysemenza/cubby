@@ -1,5 +1,4 @@
 import type { BarDatum, ResponsiveBarSvgProps } from "@nivo/bar";
-import type { Icon } from "@phosphor-icons/react/lib";
 import { sumBy } from "es-toolkit";
 import type { ComponentProps, ReactNode } from "react";
 import { useMemo } from "react";
@@ -27,6 +26,7 @@ import {
 } from "~/ui/data-ink/nivo-responsive";
 import type { ValuePolarity } from "~/ui/data-ink/spark-bars";
 import { Visualization } from "~/ui/data-ink/visualization";
+import type { Icon } from "~/ui/icon";
 import { Button } from "~/ui/primitives/button";
 
 // Shared building blocks behind Sunroom charts: a horizontal bar primitive, a

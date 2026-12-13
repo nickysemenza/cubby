@@ -3,7 +3,6 @@ import {
   hasKnownEstimate,
   type MeasureEstimate,
 } from "@cubby/schemas/nutrition";
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { totalsLookStuck } from "~/entity/presentation/recipe-totals-staleness";
@@ -19,6 +18,7 @@ import {
   estimateStatusText,
 } from "~/lib/nutrition-format";
 import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
+import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Button } from "~/ui/primitives/button";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Row } from "~/ui/surfaces/row";
@@ -60,9 +60,7 @@ function StuckTotalsCell({
           recompute.mutate({ id: recipe.id });
         }}
       >
-        <ArrowCounterClockwiseIcon
-          className={recompute.isPending ? "animate-spin" : ""}
-        />
+        <ResetIcon className={recompute.isPending ? "animate-spin" : ""} />
         Recompute
       </Button>
     </Row>

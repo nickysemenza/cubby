@@ -281,12 +281,9 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
     ),
     /** The roster field naming what kind of record this is: a title tag, and its option `explanation`. */
     kind: orNull(z.strictObject({ field: fieldKey })),
+    /** The entity's icon is the `packages/shared/src/icons.ts` entry named by its key. */
     icons: z.strictObject({
-      /** A `@phosphor-icons/react` export name; the browser registry resolves it. */
-      phosphor: nonEmptyString(),
-      /** An SF Symbol name for the native app. */
-      sfSymbol: nonEmptyString(),
-      /** Text fallback where an SF Symbol can't render: CLI output, notifications, share text. */
+      /** Text fallback where an icon can't render: CLI output, notifications, share text. */
       emoji: nonEmptyString(),
     }),
     detail: z

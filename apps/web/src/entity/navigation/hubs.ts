@@ -1,25 +1,24 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
-import { BasketIcon } from "@phosphor-icons/react/dist/csr/Basket";
-import { BookOpenTextIcon } from "@phosphor-icons/react/dist/csr/BookOpenText";
-import { ChartLineIcon } from "@phosphor-icons/react/dist/csr/ChartLine";
-import { ChartPieSliceIcon } from "@phosphor-icons/react/dist/csr/ChartPieSlice";
-import { CpuIcon } from "@phosphor-icons/react/dist/csr/Cpu";
-import { FlowArrowIcon } from "@phosphor-icons/react/dist/csr/FlowArrow";
-import { GraphIcon } from "@phosphor-icons/react/dist/csr/Graph";
-import { LightbulbIcon } from "@phosphor-icons/react/dist/csr/Lightbulb";
-import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
-import { PulseIcon } from "@phosphor-icons/react/dist/csr/Pulse";
-import { ReceiptIcon } from "@phosphor-icons/react/dist/csr/Receipt";
-import { ScalesIcon } from "@phosphor-icons/react/dist/csr/Scales";
-import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
-import { ShoppingCartIcon } from "@phosphor-icons/react/dist/csr/ShoppingCart";
-import { TrayArrowDownIcon } from "@phosphor-icons/react/dist/csr/TrayArrowDown";
-import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
-import { UsersThreeIcon } from "@phosphor-icons/react/dist/csr/UsersThree";
-import type { Icon } from "@phosphor-icons/react/lib";
 import type { LinkProps } from "@tanstack/react-router";
 
 import { entityIdentity } from "~/entity/entity-identity";
+import type { Icon } from "~/ui/icon";
+import { CashFlowIcon } from "~/ui/icons/cash-flow.gen";
+import { ContributionsIcon } from "~/ui/icons/contributions.gen";
+import { FileImportIcon } from "~/ui/icons/file-import.gen";
+import { GardenIcon } from "~/ui/icons/garden.gen";
+import { GraphIcon } from "~/ui/icons/graph.gen";
+import { HandledIcon } from "~/ui/icons/handled.gen";
+import { InfrastructureIcon } from "~/ui/icons/infrastructure.gen";
+import { InsightsIcon } from "~/ui/icons/insights.gen";
+import { PipelinesIcon } from "~/ui/icons/pipelines.gen";
+import { QualityIcon } from "~/ui/icons/quality.gen";
+import { RulesIcon } from "~/ui/icons/rules.gen";
+import { SchemaIcon } from "~/ui/icons/schema.gen";
+import { ShoppingListIcon } from "~/ui/icons/shopping-list.gen";
+import { SourcesIcon } from "~/ui/icons/sources.gen";
+import { WhatCanIMakeIcon } from "~/ui/icons/what-can-i-make.gen";
+import { WorkIcon } from "~/ui/icons/work.gen";
 
 /**
  * One page of a hub. `label` is the short tab text; `name` is how the page is
@@ -56,7 +55,7 @@ function entityList(
     to,
     label,
     name: entityIdentity[entity].pluralLabel,
-    icon: entityIdentity[entity].phosphorIcon,
+    icon: entityIdentity[entity].icon,
     entity,
   };
 }
@@ -72,18 +71,18 @@ export const HUBS: readonly Hub[] = [
     label: "Work",
     prefix: "/work",
     tabs: [
-      { to: "/work", label: "Needs you", name: "Needs you", icon: PulseIcon },
+      { to: "/work", label: "Needs you", name: "Needs you", icon: WorkIcon },
       {
         to: "/work/handled",
         label: "Handled",
         name: "Handled",
-        icon: ReceiptIcon,
+        icon: HandledIcon,
       },
       {
         to: "/work/standing-rules",
         label: "Rules",
         name: "Standing rules",
-        icon: ScalesIcon,
+        icon: RulesIcon,
       },
     ],
   },
@@ -97,7 +96,7 @@ export const HUBS: readonly Hub[] = [
         to: "/inventory/insights",
         label: "Insights",
         name: "Inventory insights",
-        icon: ChartPieSliceIcon,
+        icon: InsightsIcon,
         aliases: ["Products by category", "Inventory by location"],
       },
     ],
@@ -112,13 +111,13 @@ export const HUBS: readonly Hub[] = [
         to: "/meals/suggestions",
         label: "What can I make?",
         name: "What can I make?",
-        icon: BasketIcon,
+        icon: WhatCanIMakeIcon,
       },
       {
         to: "/meals/shopping-list",
         label: "Shopping list",
         name: "Shopping list",
-        icon: ShoppingCartIcon,
+        icon: ShoppingListIcon,
       },
     ],
   },
@@ -132,7 +131,7 @@ export const HUBS: readonly Hub[] = [
         to: "/recipes/import",
         label: "Import",
         name: "Import recipes",
-        icon: BookOpenTextIcon,
+        icon: FileImportIcon,
       },
       {
         to: "/recipes/graph",
@@ -144,7 +143,7 @@ export const HUBS: readonly Hub[] = [
         to: "/recipes/insights",
         label: "Insights",
         name: "Recipe insights",
-        icon: ChartPieSliceIcon,
+        icon: InsightsIcon,
         aliases: ["Ingredient co-occurrence", "Ingredients by recipe"],
       },
     ],
@@ -168,7 +167,7 @@ export const HUBS: readonly Hub[] = [
     label: "Garden",
     prefix: "/garden",
     tabs: [
-      { to: "/garden", label: "Overview", name: "Garden", icon: PlantIcon },
+      { to: "/garden", label: "Overview", name: "Garden", icon: GardenIcon },
       entityList("planting", "/garden/plantings", "Plantings"),
       entityList("plant", "/garden/plants", "Plants"),
       entityList("gardenEntry", "/garden/log", "Log"),
@@ -184,25 +183,25 @@ export const HUBS: readonly Hub[] = [
         to: "/finance/cash-flow",
         label: "Cash flow",
         name: "Cash flow",
-        icon: ChartLineIcon,
+        icon: CashFlowIcon,
       },
       {
         to: "/finance/contributions",
         label: "Contributions",
         name: "Contributions",
-        icon: UsersThreeIcon,
+        icon: ContributionsIcon,
       },
       {
         to: "/finance/insights",
         label: "Insights",
         name: "Insights",
-        icon: LightbulbIcon,
+        icon: InsightsIcon,
       },
       {
         to: "/finance/triage",
         label: "Triage",
         name: "Finance triage",
-        icon: ScalesIcon,
+        icon: RulesIcon,
       },
     ],
   },
@@ -215,33 +214,33 @@ export const HUBS: readonly Hub[] = [
         to: "/system/sources",
         label: "Sources",
         name: "Sources",
-        icon: TrayArrowDownIcon,
+        icon: SourcesIcon,
       },
       {
         to: "/system/pipelines",
         label: "Pipelines",
         name: "Pipelines",
-        icon: FlowArrowIcon,
+        icon: PipelinesIcon,
       },
       entityList("run", "/system/runs", "Runs"),
       {
         to: "/system/quality",
         label: "Quality",
         name: "Data quality",
-        icon: SealCheckIcon,
+        icon: QualityIcon,
       },
       {
         to: "/system/infra",
         label: "Infra",
         name: "Infra",
-        icon: CpuIcon,
+        icon: InfrastructureIcon,
         aliases: ["Web fetches", "AI usage", "AI decisions", "Database"],
       },
       {
         to: "/system/schema",
         label: "Schema",
         name: "Schema",
-        icon: TreeStructureIcon,
+        icon: SchemaIcon,
       },
     ],
   },

@@ -1,8 +1,8 @@
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { MACRO_KEYS } from "@cubby/usda";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 
 import { BASE_KINDS } from "~/lib/conversion-coverage";
+import { CheckIcon } from "~/ui/icons/check.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Row } from "~/ui/surfaces/row";
 

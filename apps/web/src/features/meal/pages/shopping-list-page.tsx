@@ -1,6 +1,3 @@
-import { GridNineIcon } from "@phosphor-icons/react/dist/csr/GridNine";
-import { ListIcon } from "@phosphor-icons/react/dist/csr/List";
-import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
 import { getRouteApi } from "@tanstack/react-router";
 
 import { Page } from "~/entity/page/page";
@@ -12,6 +9,9 @@ import {
 import { ShoppingListPage } from "~/features/meal/shopping-list-page";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
+import { HierarchyIcon } from "~/ui/icons/hierarchy.gen";
+import { ListIcon } from "~/ui/icons/list.gen";
 
 const route = getRouteApi("/_authenticated/meals/shopping-list");
 
@@ -19,7 +19,7 @@ const VIEW_OPTIONS: readonly (PickerOption & { value: ShoppingListView })[] = [
   {
     value: "matrix",
     label: "Matrix",
-    icon: <GridNineIcon className="size-4" />,
+    icon: <ContactSheetIcon className="size-4" />,
   },
   {
     value: "list",
@@ -29,7 +29,7 @@ const VIEW_OPTIONS: readonly (PickerOption & { value: ShoppingListView })[] = [
   {
     value: "meal",
     label: "By meal",
-    icon: <TreeStructureIcon className="size-4" />,
+    icon: <HierarchyIcon className="size-4" />,
   },
 ];
 

@@ -78,7 +78,7 @@ export const { definition, readSchemas } = defineEntityModel(
           "Start tracking what you have and where it lives. Scan a barcode or add it by hand.",
         actionLabel: "Add to Inventory",
       },
-      icons: { phosphor: "Package", sfSymbol: "cube.box", emoji: "🗃️" },
+      icons: { emoji: "🗃️" },
       detail: {
         summary: [
           {
@@ -347,13 +347,13 @@ export const { definition, readSchemas } = defineEntityModel(
               {
                 value: "stock",
                 label: "Stock",
-                glyph: { phosphor: "Package", sfSymbol: "shippingbox" },
+                glyph: "inventory",
               },
               {
                 value: "installed",
                 label: "Installed",
                 color: "domain-house",
-                glyph: { phosphor: "House", sfSymbol: "house" },
+                glyph: "house",
               },
             ],
           },
@@ -392,10 +392,7 @@ export const { definition, readSchemas } = defineEntityModel(
           display: {
             optionRole: "category",
             optionColor: "domain-pantry",
-            optionGlyph: {
-              phosphor: "ArrowBendDownRight",
-              sfSymbol: "arrow.turn.down.right",
-            },
+            optionGlyph: "inherited",
             valueOptions: [
               { value: "inherit", label: "Inherit" },
               { value: "explicit", label: "Explicit" },

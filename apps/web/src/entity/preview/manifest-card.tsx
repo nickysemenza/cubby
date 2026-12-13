@@ -1,6 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUpRight";
 import { Link } from "@tanstack/react-router";
 import pluralize from "pluralize";
 import { type ReactNode, useMemo } from "react";
@@ -13,6 +12,7 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { Image } from "~/ui/domain/image";
+import { OpenIcon } from "~/ui/icons/open.gen";
 import { Description } from "~/ui/primitives/description";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { DetailSpecPlateLoading } from "~/ui/primitives/loading-skeletons";
@@ -131,7 +131,7 @@ export function ManifestCard({
                     aria-label="Open"
                     className={openIcon}
                   >
-                    <ArrowUpRightIcon className="size-3.5" />
+                    <OpenIcon className="size-3.5" />
                   </Link>
                 ) : null}
                 <span className="rounded-sm bg-muted px-2 py-px text-xs font-medium text-muted-foreground">

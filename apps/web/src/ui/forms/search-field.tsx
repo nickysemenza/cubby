@@ -1,7 +1,7 @@
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { cn } from "cn";
 import { type RefObject, useEffect, useRef } from "react";
 
+import { SearchIcon } from "~/ui/icons/search.gen";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
 
@@ -76,7 +76,7 @@ export function SearchField({
         className,
       )}
     >
-      <MagnifyingGlassIcon
+      <SearchIcon
         aria-hidden
         className="pointer-events-none absolute start-2 size-3.5 text-muted-foreground"
       />

@@ -1,7 +1,6 @@
 import type { AiUsageSummaryRow } from "@cubby/schemas/ai";
 import { AI_USAGE_TRANSPORT_LABELS as transportLabels } from "@cubby/schemas/telemetry";
 import { recordKeys } from "@cubby/shared";
-import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
 import { cn } from "cn";
 import { useMemo } from "react";
 
@@ -13,6 +12,7 @@ import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
 import { ResponsiveBar } from "~/ui/data-ink/nivo-responsive";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { Picker } from "~/ui/forms/picker";
+import { BreakdownIcon } from "~/ui/icons/breakdown.gen";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
 
@@ -250,7 +250,7 @@ export function AiUsageChart({
         <Visualization
           state={{ status: "empty" }}
           height={CHART_HEIGHT + LEGEND_GAP + LEGEND_HEIGHT}
-          icon={ChartBarIcon}
+          icon={BreakdownIcon}
           message={
             measure === "charged"
               ? "No charged cost in this window."

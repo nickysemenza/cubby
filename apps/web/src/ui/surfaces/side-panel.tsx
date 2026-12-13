@@ -1,4 +1,3 @@
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import {
   type ReactNode,
@@ -9,6 +8,7 @@ import {
 
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { IconTile } from "~/ui/domain/icon-tile";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import {
@@ -175,7 +175,7 @@ function SidePanelFrame({
                   aria-keyshortcuts="Escape"
                   onClick={close}
                 >
-                  <XIcon />
+                  <CloseIcon />
                 </Button>
               ) : null}
             </div>

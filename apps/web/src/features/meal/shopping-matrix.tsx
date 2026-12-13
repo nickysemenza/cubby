@@ -1,6 +1,5 @@
 import type { UnexpandedSubRecipe } from "@cubby/schemas/meal";
 import { countLabel } from "@cubby/shared/pluralize";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { cn } from "cn";
 import { useMemo } from "react";
 
@@ -15,6 +14,7 @@ import {
   PackageBuyDisplay,
   QuantityDisplay,
 } from "~/ui/data-ink/quantity-display";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Row } from "~/ui/surfaces/row";
 

@@ -24,16 +24,6 @@ import {
 } from "@cubby/shared";
 
 import "./table.css";
-import { ArrowLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowLeft";
-import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank";
-import { FunnelIcon } from "@phosphor-icons/react/dist/csr/Funnel";
-import { HashIcon } from "@phosphor-icons/react/dist/csr/Hash";
-import { LinkSimpleIcon } from "@phosphor-icons/react/dist/csr/LinkSimple";
-import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { TextTIcon } from "@phosphor-icons/react/dist/csr/TextT";
-import { ToggleLeftIcon } from "@phosphor-icons/react/dist/csr/ToggleLeft";
 import { cn } from "cn";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -48,6 +38,16 @@ import { pickerOptionItem } from "~/ui/forms/picker-option";
 import { PickerVisual } from "~/ui/forms/picker-visual";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { SearchField } from "~/ui/forms/search-field";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { BackIcon } from "~/ui/icons/back.gen";
+import { BooleanIcon } from "~/ui/icons/boolean.gen";
+import { CalendarIcon } from "~/ui/icons/calendar.gen";
+import { FilterIcon } from "~/ui/icons/filter.gen";
+import { LinkIcon } from "~/ui/icons/link.gen";
+import { NumberIcon } from "~/ui/icons/number.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
+import { TaskIcon } from "~/ui/icons/task.gen";
+import { TextIcon } from "~/ui/icons/text.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EnumPill } from "~/ui/primitives/enum-pill";
@@ -170,13 +170,13 @@ function FilterTypeGlyph({ field }: { field: FilterBarField }) {
       </span>
     );
   const Glyph = {
-    text: TextTIcon,
-    enum: ListChecksIcon,
-    entity: LinkSimpleIcon,
-    date: CalendarBlankIcon,
-    number: HashIcon,
-    boolean: ToggleLeftIcon,
-    presence: ToggleLeftIcon,
+    text: TextIcon,
+    enum: TaskIcon,
+    entity: LinkIcon,
+    date: CalendarIcon,
+    number: NumberIcon,
+    boolean: BooleanIcon,
+    presence: BooleanIcon,
   }[type];
   return <Glyph aria-hidden className="size-3.5" />;
 }
@@ -1131,7 +1131,7 @@ export function FiltersPanel({
       <div className="flex shrink-0 items-center gap-2 border-b border-hairline-soft px-3 pt-2.5 pb-2">
         <h2 className="shrink-0 text-sm font-semibold">Filters</h2>
         <div className="relative flex min-w-0 flex-1 items-center">
-          <MagnifyingGlassIcon
+          <SearchIcon
             aria-hidden
             className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground"
           />
@@ -1168,7 +1168,7 @@ export function FiltersPanel({
               className="mb-2 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => setOpenKey(null)}
             >
-              <ArrowLeftIcon aria-hidden className="size-3" />
+              <BackIcon aria-hidden className="size-3" />
               All filters
             </button>
             <div className="mb-3 flex items-center justify-between gap-2">
@@ -1407,7 +1407,7 @@ function ActiveFilterChips({
               />
             }
           >
-            <PlusIcon className="size-3" />
+            <AddIcon className="size-3" />
             Filter
           </PopoverTrigger>
           <PopoverContent align="start" className="w-[28rem] p-0">
@@ -1530,7 +1530,7 @@ export function FilterBar({
               />
             }
           >
-            <FunnelIcon className="size-3.5" />
+            <FilterIcon className="size-3.5" />
             Filter
             {activeCount > 0 && (
               <span className="flex size-4 items-center justify-center rounded-full bg-foreground font-mono text-2xs font-medium text-background tabular-nums">

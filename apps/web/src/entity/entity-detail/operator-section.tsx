@@ -5,14 +5,14 @@ import {
   type OperatorSummary,
   type ReportBlock,
 } from "@cubby/schemas/entity-report";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { ClipboardIcon } from "@phosphor-icons/react/dist/csr/Clipboard";
 import { useInfiniteQuery } from "@tanstack/react-query";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EnumPill } from "~/ui/primitives/enum-pill";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -81,7 +81,7 @@ function OperatorLinks({ operator }: { operator: OperatorSummary }) {
           rel="noreferrer"
           className={buttonVariants({ variant: "outline", size: "sm" })}
         >
-          <ArrowSquareOutIcon />
+          <ExternalLinkIcon />
           Sentry
         </a>
       ) : null}
@@ -92,7 +92,7 @@ function OperatorLinks({ operator }: { operator: OperatorSummary }) {
           rel="noreferrer"
           className={buttonVariants({ variant: "outline", size: "sm" })}
         >
-          <ArrowSquareOutIcon />
+          <ExternalLinkIcon />
           Worker logs
         </a>
       ) : null}
@@ -171,7 +171,7 @@ export function OperatorSection({
                 )
               }
             >
-              <ClipboardIcon />
+              <CopyIcon />
               Copy diagnostics
             </Button>
           </Row>

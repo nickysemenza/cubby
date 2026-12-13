@@ -62,22 +62,19 @@ const SHIPMENT_DELIVERY_STATUS_OPTIONS = [
 const SHIPMENT_PURPOSE_PRESENTATION = {
   incoming: {
     color: "category-1",
-    glyph: { phosphor: "TrayArrowDown", sfSymbol: "tray.and.arrow.down" },
+    glyph: "inbox",
   },
   outgoing: {
     color: "category-4",
-    glyph: { phosphor: "TrayArrowUp", sfSymbol: "tray.and.arrow.up" },
+    glyph: "outbox",
   },
   return: {
     color: "category-6",
-    glyph: {
-      phosphor: "ArrowUUpLeft",
-      sfSymbol: "arrow.uturn.left",
-    },
+    glyph: "refund",
   },
   unknown: {
     color: "neutral-status",
-    glyph: { phosphor: "Question", sfSymbol: "questionmark.circle" },
+    glyph: "unknown",
   },
 } satisfies Record<ShipmentPurpose, { color: ColorToken; glyph: EnumIcon }>;
 
@@ -211,7 +208,7 @@ const { definition, readSchemas } = defineEntityModel({
       title: "No shipments yet",
       description: "Record packages through the shipping evidence workflow.",
     },
-    icons: { phosphor: "Package", sfSymbol: "shippingbox", emoji: "📦" },
+    icons: { emoji: "📦" },
     list: {
       rail: [{ field: "lastEventDate" }],
       savedViews: [

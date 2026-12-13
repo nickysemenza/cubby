@@ -4,7 +4,6 @@ import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { fieldDecisionOf } from "@cubby/schemas/field-envelope";
 import { FIELD_STALE_LABEL } from "@cubby/schemas/field-envelope-presentation";
 import { countLabel } from "@cubby/shared/pluralize";
-import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
 import {
   useQuery,
   useQueryClient,
@@ -32,6 +31,7 @@ import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
+import { EditIcon } from "~/ui/icons/edit.gen";
 import { Button } from "~/ui/primitives/button";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -188,7 +188,7 @@ function RowEditor<E extends GenericDetailEntity>({
         onClick={() => setOpen(true)}
         className="shrink-0 opacity-0 group-hover/row-editor:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100"
       >
-        <PencilIcon />
+        <EditIcon />
       </Button>
       {open ? (
         <EntityEditDialog<EditableEntity>

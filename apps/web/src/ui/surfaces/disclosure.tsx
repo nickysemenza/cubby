@@ -1,7 +1,8 @@
 import { Collapsible } from "@base-ui/react/collapsible";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { cn } from "cn";
 import { createContext, useContext, type ReactNode } from "react";
+
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 
 /**
  * Open state for a disclosure. Children mount only while open; `keepMounted`
@@ -74,7 +75,7 @@ export function DisclosureTrigger({
         className,
       )}
     >
-      <CaretRightIcon
+      <ChevronRightIcon
         aria-hidden
         className="size-3 shrink-0 text-muted-foreground transition-transform duration-(--brand-motion-fast) ease-cozy group-data-[panel-open]/disclosure:rotate-90"
       />

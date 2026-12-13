@@ -302,16 +302,13 @@ export const { definition, readSchemas } = defineEntityModel({
             {
               value: "vendor",
               label: "Vendor charge",
-              glyph: { phosphor: "Storefront", sfSymbol: "storefront" },
+              glyph: "vendor",
             },
             {
               value: "reimbursement",
               label: "Reimbursement",
               color: "category-2",
-              glyph: {
-                phosphor: "HandCoins",
-                sfSymbol: "dollarsign.arrow.circlepath",
-              },
+              glyph: "reimbursement",
             },
           ],
         },

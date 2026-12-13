@@ -3,8 +3,6 @@ import type {
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { cn } from "cn";
 import { type ReactNode, useMemo, useState } from "react";
 
@@ -18,6 +16,8 @@ import {
   type RecipeLineDecisionPatch,
   type ResolvedLineChoice,
 } from "~/lib/recipe-decisions";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { MoreIcon } from "~/ui/icons/more.gen";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -269,7 +269,7 @@ function LineDefaultActionsMenu({
             : "text-muted-foreground opacity-70 hover:text-foreground",
         )}
       >
-        <DotsThreeIcon className="size-3.5" weight="bold" />
+        <MoreIcon className="size-3.5" weight="bold" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
         {canToggleScope && onToggleSingleOnly && (

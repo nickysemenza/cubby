@@ -1,10 +1,10 @@
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { cn } from "cn";
 import pluralize from "pluralize";
 import { type ReactNode, useEffect, useRef } from "react";
 import { type Control, type FieldValues, useFieldArray } from "react-hook-form";
 
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 import { Section } from "~/ui/surfaces/section";
 
@@ -75,7 +75,7 @@ function AddRowButton({
       onClick={onClick}
       disabled={disabled}
     >
-      <PlusIcon aria-hidden className="size-3.5" />
+      <AddIcon aria-hidden className="size-3.5" />
       {addButtonText}
     </Button>
   );

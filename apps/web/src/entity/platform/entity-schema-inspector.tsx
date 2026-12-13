@@ -1,5 +1,4 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -13,6 +12,7 @@ import {
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Facts as SharedFacts } from "~/ui/domain/facts";
 import { Picker } from "~/ui/forms/picker";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -515,7 +515,7 @@ function SchemaPanel({
               className={buttonVariants({ variant: "ghost", size: "sm" })}
             >
               Records
-              <ArrowSquareOutIcon />
+              <ExternalLinkIcon />
             </Link>
           )}
         </div>

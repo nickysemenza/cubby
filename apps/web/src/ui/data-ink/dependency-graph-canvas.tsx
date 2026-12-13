@@ -1,21 +1,4 @@
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowsClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowsClockwise";
-import { ArrowsOutSimpleIcon } from "@phosphor-icons/react/dist/csr/ArrowsOutSimple";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { CirclesThreeIcon } from "@phosphor-icons/react/dist/csr/CirclesThree";
-import { CursorIcon } from "@phosphor-icons/react/dist/csr/Cursor";
-import { FlowArrowIcon } from "@phosphor-icons/react/dist/csr/FlowArrow";
-import { HandIcon } from "@phosphor-icons/react/dist/csr/Hand";
-import { LockIcon } from "@phosphor-icons/react/dist/csr/Lock";
-import { LockOpenIcon } from "@phosphor-icons/react/dist/csr/LockOpen";
-import { MapTrifoldIcon } from "@phosphor-icons/react/dist/csr/MapTrifold";
-import { MinusIcon } from "@phosphor-icons/react/dist/csr/Minus";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import {
   Background,
   BackgroundVariant,
@@ -52,6 +35,23 @@ import {
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { Image } from "~/ui/domain/image";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { ClusterIcon } from "~/ui/icons/cluster.gen";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { FlowIcon } from "~/ui/icons/flow.gen";
+import { HierarchyIcon } from "~/ui/icons/hierarchy.gen";
+import { LockIcon } from "~/ui/icons/lock.gen";
+import { MaximizeIcon } from "~/ui/icons/maximize.gen";
+import { MinimapIcon } from "~/ui/icons/minimap.gen";
+import { PanToolIcon } from "~/ui/icons/pan-tool.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
+import { SelectToolIcon } from "~/ui/icons/select-tool.gen";
+import { UnlockIcon } from "~/ui/icons/unlock.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
+import { ZoomInIcon } from "~/ui/icons/zoom-in.gen";
+import { ZoomOutIcon } from "~/ui/icons/zoom-out.gen";
 import { Button } from "~/ui/primitives/button";
 import { Separator } from "~/ui/primitives/separator";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
@@ -259,7 +259,7 @@ function RecordStatusBadges({
       ) : null}
       {inCycle ? (
         <span className="inline-flex items-center gap-0.5 rounded-full bg-destructive/15 px-1.5 py-0.5 text-2xs font-semibold text-destructive">
-          <WarningCircleIcon className="size-3 shrink-0" aria-hidden />
+          <ErrorIcon className="size-3 shrink-0" aria-hidden />
           <span>Cycle</span>
         </span>
       ) : null}
@@ -298,7 +298,7 @@ function DependencyMacroCard({
         {node.name}
       </span>
       {hasAlert ? (
-        <WarningCircleIcon
+        <ErrorIcon
           className="size-4 shrink-0 text-destructive"
           aria-label={inCycle ? "Cycle" : "Overdue"}
         />
@@ -420,7 +420,7 @@ const DependencyRecordNode = memo(function DependencyRecordNode({
                   onClick={(event) => event.stopPropagation()}
                 >
                   <span className="line-clamp-2">{node.name}</span>
-                  <ArrowSquareOutIcon
+                  <ExternalLinkIcon
                     className="mt-0.5 size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-70"
                     aria-hidden
                   />
@@ -490,9 +490,9 @@ const DependencyGroupNode = memo(function DependencyGroupNode({
             className="nodrag nopan inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             {data.collapsed ? (
-              <CaretRightIcon className="size-3.5" aria-hidden />
+              <ChevronRightIcon className="size-3.5" aria-hidden />
             ) : (
-              <CaretDownIcon className="size-3.5" aria-hidden />
+              <ChevronDownIcon className="size-3.5" aria-hidden />
             )}
           </button>
           <span
@@ -633,7 +633,7 @@ const DependencyEdgeComponent = memo(function DependencyEdgeComponent({
               )}
             >
               {isCycle ? (
-                <WarningCircleIcon className="size-3 shrink-0" aria-hidden />
+                <ErrorIcon className="size-3 shrink-0" aria-hidden />
               ) : null}
               <span className="truncate">{labelText}</span>
             </button>
@@ -668,12 +668,12 @@ const LAYOUT_MODES: ReadonlyArray<{
 
 function LayoutModeIcon({ mode }: { mode: LayoutMode }) {
   if (mode === "radial") {
-    return <TreeStructureIcon className="size-3.5 shrink-0" aria-hidden />;
+    return <HierarchyIcon className="size-3.5 shrink-0" aria-hidden />;
   }
   if (mode === "cluster") {
-    return <CirclesThreeIcon className="size-3.5 shrink-0" aria-hidden />;
+    return <ClusterIcon className="size-3.5 shrink-0" aria-hidden />;
   }
-  return <FlowArrowIcon className="size-3.5 shrink-0" aria-hidden />;
+  return <FlowIcon className="size-3.5 shrink-0" aria-hidden />;
 }
 
 function ZoomPercentButton({ onResetZoom }: { onResetZoom: () => void }) {
@@ -741,14 +741,14 @@ function DependencyGraphDock({
             pressed={toolMode === "select"}
             onClick={() => onToolModeChange("select")}
           >
-            <CursorIcon aria-hidden />
+            <SelectToolIcon aria-hidden />
           </GraphDockButton>
           <GraphDockButton
             label="Pan tool"
             pressed={toolMode === "pan"}
             onClick={() => onToolModeChange("pan")}
           >
-            <HandIcon aria-hidden />
+            <PanToolIcon aria-hidden />
           </GraphDockButton>
         </fieldset>
 
@@ -781,11 +781,11 @@ function DependencyGraphDock({
           aria-label="Zoom controls"
         >
           <GraphDockButton label="Zoom out" onClick={onZoomOut}>
-            <MinusIcon aria-hidden />
+            <ZoomOutIcon aria-hidden />
           </GraphDockButton>
           <ZoomPercentButton onResetZoom={onResetZoom} />
           <GraphDockButton label="Zoom in" onClick={onZoomIn}>
-            <PlusIcon aria-hidden />
+            <ZoomInIcon aria-hidden />
           </GraphDockButton>
           <LazyTooltip content="Fit all">
             <Button
@@ -796,7 +796,7 @@ function DependencyGraphDock({
               className="gap-1 px-2 text-xs"
               onClick={onFitAll}
             >
-              <ArrowsOutSimpleIcon className="size-3.5" aria-hidden />
+              <MaximizeIcon className="size-3.5" aria-hidden />
               <span className="hidden sm:inline">Fit all</span>
             </Button>
           </LazyTooltip>
@@ -809,7 +809,7 @@ function DependencyGraphDock({
             label="Reset dragged positions"
             onClick={onReorganize}
           >
-            <ArrowsClockwiseIcon aria-hidden />
+            <RefreshIcon aria-hidden />
           </GraphDockButton>
         ) : null}
 
@@ -818,7 +818,7 @@ function DependencyGraphDock({
           pressed={locked}
           onClick={onToggleLock}
         >
-          {locked ? <LockIcon aria-hidden /> : <LockOpenIcon aria-hidden />}
+          {locked ? <LockIcon aria-hidden /> : <UnlockIcon aria-hidden />}
         </GraphDockButton>
 
         <GraphDockButton
@@ -826,7 +826,7 @@ function DependencyGraphDock({
           pressed={showMiniMap}
           onClick={onToggleMiniMap}
         >
-          <MapTrifoldIcon aria-hidden />
+          <MinimapIcon aria-hidden />
         </GraphDockButton>
       </div>
     </Panel>

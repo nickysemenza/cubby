@@ -3,19 +3,19 @@ import type {
   ProjectAttentionType,
 } from "@cubby/schemas/project";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CalendarCheckIcon } from "@phosphor-icons/react/dist/csr/CalendarCheck";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
-import { CurrencyDollarIcon } from "@phosphor-icons/react/dist/csr/CurrencyDollar";
-import { ProhibitIcon } from "@phosphor-icons/react/dist/csr/Prohibit";
-import { RulerIcon } from "@phosphor-icons/react/dist/csr/Ruler";
-import { TagIcon } from "@phosphor-icons/react/dist/csr/Tag";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import type { Icon } from "@phosphor-icons/react/lib";
 import { Link } from "@tanstack/react-router";
 
 import { AttentionInputStatus } from "~/features/project/attention-input-status";
 import { formatCurrency } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
+import type { Icon } from "~/ui/icon";
+import { BlockedIcon } from "~/ui/icons/blocked.gen";
+import { LengthIcon } from "~/ui/icons/length.gen";
+import { MoneyIcon } from "~/ui/icons/money.gen";
+import { PendingIcon } from "~/ui/icons/pending.gen";
+import { ProductCategoryIcon } from "~/ui/icons/product-category.gen";
+import { ScheduledIcon } from "~/ui/icons/scheduled.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
@@ -38,13 +38,13 @@ const ATTENTION_GROUPS: Array<{
 }> = [
   {
     type: "overdue_task",
-    icon: CalendarCheckIcon,
+    icon: ScheduledIcon,
     iconClassName: "size-3.5 text-destructive",
     title: (n) => countLabel(n, "overdue task"),
   },
   {
     type: "blocked_work",
-    icon: ProhibitIcon,
+    icon: BlockedIcon,
     iconClassName: "size-3.5 text-warning",
     title: (n) => `${countLabel(n, "project")} blocked with no next action`,
   },
@@ -57,32 +57,32 @@ const ATTENTION_GROUPS: Array<{
   },
   {
     type: "past_due_planned_expense",
-    icon: ClockIcon,
+    icon: PendingIcon,
     iconClassName: "size-3.5 text-warning",
     title: (n) => `${countLabel(n, "planned expense")} past due`,
   },
   {
     type: "missing_budget",
-    icon: CurrencyDollarIcon,
+    icon: MoneyIcon,
     iconClassName: "size-3.5 text-warning",
     title: (n) => `${countLabel(n, "project")} missing a cost estimate`,
   },
   {
     type: "spend_below_estimate",
-    icon: CurrencyDollarIcon,
+    icon: MoneyIcon,
     iconClassName: "size-3.5 text-muted-foreground",
     title: (n) =>
       `${countLabel(n, "done project")} with spend under 10% of estimate`,
   },
   {
     type: "unclassified_expense",
-    icon: TagIcon,
+    icon: ProductCategoryIcon,
     iconClassName: "size-3.5 text-muted-foreground",
     title: (n) => countLabel(n, "unclassified expense"),
   },
   {
     type: "date_window_drift",
-    icon: RulerIcon,
+    icon: LengthIcon,
     iconClassName: "size-3.5 text-muted-foreground",
     title: (n) => `${countLabel(n, "project date window")} hiding work`,
   },

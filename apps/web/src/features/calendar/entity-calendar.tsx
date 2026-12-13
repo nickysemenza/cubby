@@ -3,7 +3,6 @@ import type {
   CalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import { calendarSourceEntity } from "@cubby/schemas/calendar";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
@@ -16,6 +15,7 @@ import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-r
 import { useEntityMetadata } from "~/entity/metadata";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 import { useCopyLastWeek } from "~/features/meal/copy-meals";
+import { CopyIcon } from "~/ui/icons/copy.gen";
 
 import { calendarEntityFilterSpecs } from "./calendar-filter-specs";
 import { DEFAULT_CALENDAR_PERIOD } from "./calendar-period";

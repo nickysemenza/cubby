@@ -1,12 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { BookBookmarkIcon } from "@phosphor-icons/react/dist/csr/BookBookmark";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
-import { GitForkIcon } from "@phosphor-icons/react/dist/csr/GitFork";
-import { TimerIcon } from "@phosphor-icons/react/dist/csr/Timer";
-import { UsersIcon } from "@phosphor-icons/react/dist/csr/Users";
-import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
 import { sumBy } from "es-toolkit";
 
 import {
@@ -17,6 +10,12 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { Image } from "~/ui/domain/image";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { CookbookIcon } from "~/ui/icons/cookbook.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { PeopleIcon } from "~/ui/icons/people.gen";
+import { TimeIcon } from "~/ui/icons/time.gen";
+import { ToolsIcon } from "~/ui/icons/tools.gen";
+import { VariantIcon } from "~/ui/icons/variant.gen";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 
@@ -69,7 +68,7 @@ function RecipeSourceBadges({ recipe }: { recipe: RecipeOut }) {
       )}
       {recipe.forkedFromRecipeId && (
         <Row align="center" gap="sm">
-          <GitForkIcon size={12} />
+          <VariantIcon size={12} />
           <span>Forked from</span>
           <RecordPillHost host="prose">
             <EntityRefLink
@@ -136,16 +135,16 @@ export function RecipeHero({ recipe }: RecipeHeroProps) {
       className="text-xs text-muted-foreground md:gap-4"
     >
       <Row align="center" gap="sm">
-        <UsersIcon size={12} />
+        <PeopleIcon size={12} />
         <span>{totalIngredients} ingredients</span>
       </Row>
       <Row align="center" gap="sm">
-        <ClockIcon size={12} />
+        <TimeIcon size={12} />
         <span>{totalSteps} steps</span>
       </Row>
       {times.map((t) => (
         <Row key={t.label} align="center" gap="sm">
-          <TimerIcon size={12} />
+          <TimeIcon size={12} />
           <span>
             {t.label} {t.value}
           </span>
@@ -153,13 +152,13 @@ export function RecipeHero({ recipe }: RecipeHeroProps) {
       ))}
       {equipment.length > 0 && (
         <Row align="center" gap="sm">
-          <WrenchIcon size={12} />
+          <ToolsIcon size={12} />
           <span>{equipment.join(", ")}</span>
         </Row>
       )}
       {page && (
         <Row align="center" gap="sm">
-          <BookBookmarkIcon size={12} />
+          <CookbookIcon size={12} />
           <span>p. {page}</span>
         </Row>
       )}
@@ -170,7 +169,7 @@ export function RecipeHero({ recipe }: RecipeHeroProps) {
           rel="noopener noreferrer"
           className="flex items-center gap-2 hover:underline"
         >
-          <ArrowSquareOutIcon size={12} />
+          <ExternalLinkIcon size={12} />
           <span>Source</span>
         </a>
       )}

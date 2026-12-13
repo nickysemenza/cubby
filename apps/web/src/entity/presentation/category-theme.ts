@@ -1,33 +1,34 @@
 import { getFeatureColor } from "@cubby/shared";
-import { ArchiveIcon } from "@phosphor-icons/react/dist/csr/Archive";
-import { BookOpenIcon } from "@phosphor-icons/react/dist/csr/BookOpen";
-import { CouchIcon } from "@phosphor-icons/react/dist/csr/Couch";
-import { CpuIcon } from "@phosphor-icons/react/dist/csr/Cpu";
-import { DiscIcon } from "@phosphor-icons/react/dist/csr/Disc";
-import { ForkKnifeIcon } from "@phosphor-icons/react/dist/csr/ForkKnife";
-import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
-import { LightningIcon } from "@phosphor-icons/react/dist/csr/Lightning";
-import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
-import { ToolboxIcon } from "@phosphor-icons/react/dist/csr/Toolbox";
-import { TShirtIcon } from "@phosphor-icons/react/dist/csr/TShirt";
-import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
-import type { Icon } from "@phosphor-icons/react/lib";
+
+import type { Icon } from "~/ui/icon";
+import { ApparelIcon } from "~/ui/icons/apparel.gen";
+import { BooksIcon } from "~/ui/icons/books.gen";
+import { ElectronicsIcon } from "~/ui/icons/electronics.gen";
+import { FoodIcon } from "~/ui/icons/food.gen";
+import { HardwareIcon } from "~/ui/icons/hardware.gen";
+import { HouseholdIcon } from "~/ui/icons/household.gen";
+import { SoftwareIcon } from "~/ui/icons/software.gen";
+import { StorageIcon } from "~/ui/icons/storage.gen";
+import { SuppliesIcon } from "~/ui/icons/supplies.gen";
+import { ToolAccessoriesIcon } from "~/ui/icons/tool-accessories.gen";
+import { ToolConsumablesIcon } from "~/ui/icons/tool-consumables.gen";
+import { ToolsIcon } from "~/ui/icons/tools.gen";
 
 export { getFeatureColor };
 
 const featureIcons = {
-  food: ForkKnifeIcon,
-  tools: WrenchIcon,
-  "tool-consumables": DiscIcon,
-  "tool-accessories": GearIcon,
-  storage: ArchiveIcon,
-  hardware: LightningIcon,
-  electronics: CpuIcon,
-  software: PackageIcon,
-  books: BookOpenIcon,
-  household: CouchIcon,
-  supplies: ToolboxIcon,
-  apparel: TShirtIcon,
+  food: FoodIcon,
+  tools: ToolsIcon,
+  "tool-consumables": ToolConsumablesIcon,
+  "tool-accessories": ToolAccessoriesIcon,
+  storage: StorageIcon,
+  hardware: HardwareIcon,
+  electronics: ElectronicsIcon,
+  software: SoftwareIcon,
+  books: BooksIcon,
+  household: HouseholdIcon,
+  supplies: SuppliesIcon,
+  apparel: ApparelIcon,
 } satisfies Record<string, Icon>;
 
 /**
@@ -35,4 +36,4 @@ const featureIcons = {
  */
 export const getCategoryIcon = (feature: string | null | undefined): Icon =>
   Object.entries(featureIcons).find(([key]) => key === feature)?.[1] ??
-  PackageIcon;
+  SoftwareIcon;

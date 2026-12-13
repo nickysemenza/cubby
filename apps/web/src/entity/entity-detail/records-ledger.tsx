@@ -4,7 +4,6 @@ import type {
   ReportRecordRow,
   ReportTime,
 } from "@cubby/schemas/entity-report";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 
@@ -24,6 +23,7 @@ import {
   RecordRow,
 } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { CloudflareIcon } from "~/ui/primitives/cloudflare";
@@ -139,7 +139,7 @@ export function ReportRowText({ row }: { row: ReportRecordRow }) {
           ) : line.url ? (
             <a href={line.url} target="_blank" rel="noreferrer">
               {line.text}
-              <ArrowSquareOutIcon aria-hidden className="inline size-3" />
+              <ExternalLinkIcon aria-hidden className="inline size-3" />
             </a>
           ) : isCode(line.text) ? (
             <code className="font-mono text-2xs">{line.text}</code>
@@ -288,7 +288,7 @@ export function RowLinks({
           <CloudflareIcon />
         ) : null}
         {row.externalLink.label}
-        <ArrowSquareOutIcon aria-hidden data-icon="inline-end" />
+        <ExternalLinkIcon aria-hidden data-icon="inline-end" />
       </a>,
     );
   return items.length > 0 ? <>{items}</> : null;

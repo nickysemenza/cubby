@@ -1,8 +1,8 @@
 import { getErrorMessage } from "@cubby/shared";
-import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
-import { SignInIcon } from "@phosphor-icons/react/dist/csr/SignIn";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
-import { WifiSlashIcon } from "@phosphor-icons/react/dist/csr/WifiSlash";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { OfflineIcon } from "~/ui/icons/offline.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
+import { SignInIcon } from "~/ui/icons/sign-in.gen";
 import * as Sentry from "@sentry/tanstackstart-react";
 import {
   type ErrorComponentProps,
@@ -89,11 +89,11 @@ const categorizeError = (
 const getIcon = (category: ErrorCategory) => {
   switch (category) {
     case "network":
-      return <WifiSlashIcon className="size-12 text-muted-foreground" />;
+      return <OfflineIcon className="size-12 text-muted-foreground" />;
     case "notFound":
-      return <WarningCircleIcon className="size-12 text-muted-foreground" />;
+      return <ErrorIcon className="size-12 text-muted-foreground" />;
     default:
-      return <WarningCircleIcon className="size-12 text-destructive" />;
+      return <ErrorIcon className="size-12 text-destructive" />;
   }
 };
 
@@ -186,7 +186,7 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
               }
             }}
           >
-            <ArrowClockwiseIcon className="mr-2 size-4" />
+            <RefreshIcon className="mr-2 size-4" />
             {category === "staleBuild" || category === "navigation"
               ? "Reload app"
               : "Try again"}

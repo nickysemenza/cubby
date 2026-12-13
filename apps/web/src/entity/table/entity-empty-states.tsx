@@ -1,6 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { Link } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";
 
@@ -8,6 +7,7 @@ import { createActionFor } from "~/entity/actions/action-items";
 import { entities, isBrowserRoutedEntity } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
 import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
+import { SearchIcon } from "~/ui/icons/search.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 
@@ -53,7 +53,7 @@ export function EntityEmptyState({
   return (
     <EmptyState
       size="page"
-      icon={entityDef.phosphorIcon}
+      icon={entityDef.icon}
       description={config.description}
       action={
         actionLabel && createTarget ? (
@@ -87,7 +87,7 @@ function FilteredEmptyState({
           ? "Try a different search, or clear the filters to see everything."
           : "There's nothing to show yet."
       }
-      icon={MagnifyingGlassIcon}
+      icon={SearchIcon}
       action={
         isFiltered && onClearFilters ? (
           <Button size="sm" variant="outline" onClick={onClearFilters}>

@@ -1,9 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { CookbookShortcode } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 
@@ -15,6 +12,9 @@ import { IngredientUsagePanel } from "~/features/ingredient/ingredient-usage-pan
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { recipeStreams } from "~/integrations/tanstack-query/generated/domains/recipeStreams.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
@@ -134,7 +134,7 @@ export const CookbookActions: DetailSlotComponent<"cookbook"> = ({
               }
               title="Selectively import recipes from this cookbook's source (no AI)"
             >
-              <PlusIcon />
+              <AddIcon />
               Add from source ({notImported})
             </Button>
           )}
@@ -145,7 +145,7 @@ export const CookbookActions: DetailSlotComponent<"cookbook"> = ({
             disabled={reprocess.running}
             title="Re-derive recipes from the stored extraction (no AI)"
           >
-            {reprocess.running ? <Spinner /> : <ArrowClockwiseIcon />}
+            {reprocess.running ? <Spinner /> : <RefreshIcon />}
             Reprocess
           </Button>
         </Row>

@@ -1,5 +1,4 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -15,6 +14,7 @@ import {
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { Facts } from "~/ui/domain/facts";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Button } from "~/ui/primitives/button";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { Panel } from "~/ui/surfaces/panel";

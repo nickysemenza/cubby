@@ -7,8 +7,6 @@ import type {
   SearchInventoryPlacement,
   SearchResultGroup,
 } from "@cubby/schemas/search";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { MapPinIcon } from "@phosphor-icons/react/dist/csr/MapPin";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { type ReactNode, useCallback, useState } from "react";
@@ -17,6 +15,8 @@ import { enumFieldLabel } from "~/entity/display/enum-field-display";
 import { entities } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { LocationIcon } from "~/ui/icons/location.gen";
 import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { NoneValue } from "~/ui/primitives/none-value";
@@ -285,7 +285,7 @@ export function ProductFamilyChildContent({
         <SearchResultMedia item={child.media} />
       ) : (
         <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-sm bg-muted text-muted-foreground">
-          <MapPinIcon className="size-4 shrink-0" />
+          <LocationIcon className="size-4 shrink-0" />
         </span>
       )}
       <span className="min-w-0 flex-1">
@@ -380,7 +380,7 @@ export function ProductFamilyToggle({
         className,
       )}
     >
-      <CaretRightIcon
+      <ChevronRightIcon
         className={cn(
           "size-4 transition-transform duration-150 motion-reduce:transition-none",
           expanded && "rotate-90",

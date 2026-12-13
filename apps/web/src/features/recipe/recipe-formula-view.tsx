@@ -6,7 +6,6 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
 import type { MeasureEstimate } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { cn } from "cn";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 
@@ -26,6 +25,7 @@ import {
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
 import { Image } from "~/ui/domain/image";
 import { Picker } from "~/ui/forms/picker";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { LoadingLine } from "~/ui/primitives/loading-line";
@@ -645,7 +645,7 @@ function FormulaTable({
                           }
                           className="-ml-1 inline-flex size-5 shrink-0 items-center justify-center rounded-control text-muted-foreground hover:bg-well hover:text-foreground"
                         >
-                          <CaretRightIcon
+                          <ChevronRightIcon
                             className={cn(
                               "size-3 transition-transform duration-(--brand-motion-fast) ease-cozy",
                               isOpen && "rotate-90",

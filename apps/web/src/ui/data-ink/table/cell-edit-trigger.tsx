@@ -1,11 +1,11 @@
 "use client";
 
-import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
 import { cva } from "class-variance-authority";
 import { cn } from "cn";
 import * as React from "react";
 
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { EditIcon } from "~/ui/icons/edit.gen";
 
 import {
   cellEditGroup,
@@ -104,10 +104,10 @@ const triggerClasses = {
 };
 
 export const cellEditPencilIcon = (
-  <PencilIcon className="size-3 text-muted-foreground" />
+  <EditIcon className="size-3 text-muted-foreground" />
 );
 const coarsePencilIcon = (
-  <PencilIcon className="size-3 text-muted-foreground pointer-coarse:text-hairline" />
+  <EditIcon className="size-3 text-muted-foreground pointer-coarse:text-hairline" />
 );
 
 export function useCellEditTriggerPresentation() {

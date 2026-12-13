@@ -8,10 +8,6 @@ import type {
   ExpenseAnalyzeRowDimension,
   ExpenseFilters,
 } from "@cubby/schemas/project";
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { ArrowsLeftRightIcon } from "@phosphor-icons/react/dist/csr/ArrowsLeftRight";
-import { ClipboardIcon } from "@phosphor-icons/react/dist/csr/Clipboard";
-import { DownloadIcon } from "@phosphor-icons/react/dist/csr/Download";
 import { useQuery } from "@tanstack/react-query";
 import type { CellData, SortingState } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -37,6 +33,10 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { DownloadIcon } from "~/ui/icons/download.gen";
+import { ResetIcon } from "~/ui/icons/reset.gen";
+import { TransferIcon } from "~/ui/icons/transfer.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -1159,7 +1159,7 @@ export function ExpenseAggregateExplorer({
             onConfigChange(swapExpenseAnalyzeAxes(config, filters))
           }
         >
-          <ArrowsLeftRightIcon />
+          <TransferIcon />
           Swap
         </Button>
         <Button
@@ -1168,11 +1168,11 @@ export function ExpenseAggregateExplorer({
           disabled={isReset}
           onClick={() => onConfigChange(resetConfig)}
         >
-          <ArrowCounterClockwiseIcon />
+          <ResetIcon />
           Reset
         </Button>
         <Button variant="outline" size="sm" onClick={handleCopyLink}>
-          <ClipboardIcon />
+          <CopyIcon />
           Copy link
         </Button>
         <Button

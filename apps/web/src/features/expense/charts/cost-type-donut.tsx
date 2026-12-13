@@ -1,12 +1,12 @@
 import type { ExpenseCostTypeAggregate } from "@cubby/schemas/project";
 import { capitalize } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ShoppingBagIcon } from "@phosphor-icons/react/dist/csr/ShoppingBag";
 import { sumBy } from "es-toolkit";
 import { useMemo } from "react";
 
 import { CategoryDonut } from "~/ui/data-ink/kit";
 import { getCostTypeColor } from "~/ui/data-ink/status-tone";
+import { PurchasesIcon } from "~/ui/icons/purchases.gen";
 
 /**
  * Cost-type breakdown donut sourced from `expense.analytics`'s `byCostType`
@@ -59,7 +59,7 @@ export function CostTypeDonut({
           </div>
         );
       }}
-      emptyIcon={ShoppingBagIcon}
+      emptyIcon={PurchasesIcon}
       emptyTitle="No expense data."
     />
   );

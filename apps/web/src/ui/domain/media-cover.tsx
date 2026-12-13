@@ -4,12 +4,12 @@ import {
   shouldContainImageFit,
   type ImageUrlSummary,
 } from "@cubby/schemas/image-summary";
-import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { Image, type ImagePreviewMeta } from "~/ui/domain/image";
 import { TileOverlay } from "~/ui/domain/tile-overlay";
+import { ImageIcon } from "~/ui/icons/image.gen";
 
 const MIN_COUNT_SIZE = 48;
 

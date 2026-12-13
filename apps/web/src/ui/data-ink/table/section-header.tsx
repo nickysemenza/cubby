@@ -1,11 +1,11 @@
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { EyeSlashIcon } from "@phosphor-icons/react/dist/csr/EyeSlash";
-import { FunnelIcon } from "@phosphor-icons/react/dist/csr/Funnel";
-import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { formatCount } from "~/lib/number-format";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { FilterIcon } from "~/ui/icons/filter.gen";
+import { HideIcon } from "~/ui/icons/hide.gen";
+import { InfoIcon } from "~/ui/icons/info.gen";
 import { LazyPopover } from "~/ui/primitives/popover";
 
 /** A phase section's square mark: Needs you, Active, Recently finished. */
@@ -154,7 +154,7 @@ export function SectionHeader({
                 fixed && "h-full min-h-0 md:min-h-0",
               )}
             >
-              <CaretRightIcon
+              <ChevronRightIcon
                 aria-hidden
                 className={cn(
                   "size-3 shrink-0 text-muted-foreground transition-transform duration-(--brand-motion-fast) ease-cozy",
@@ -192,7 +192,7 @@ export function SectionHeader({
         >
           {onFilter ? (
             <button type="button" onClick={onFilter} className={actionClass}>
-              <FunnelIcon aria-hidden className="size-3.5" />
+              <FilterIcon aria-hidden className="size-3.5" />
               Filter to this
               <span className="sr-only">: {title}</span>
             </button>
@@ -204,7 +204,7 @@ export function SectionHeader({
               className={actionClass}
               title="Removes matching records from every group. Collapse this section to keep the records and totals unchanged."
             >
-              <EyeSlashIcon aria-hidden className="size-3.5" />
+              <HideIcon aria-hidden className="size-3.5" />
               Exclude matching records
               <span className="sr-only">: {title}</span>
             </button>

@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { assertManifestWire, renderManifestWire } from "./manifest-wire.ts";
+import { assertCrossPlatformIcon, entityIconName } from "../../icons.ts";
+import type { CrossPlatformIconName } from "@cubby/shared/icons";
 import {
   fieldDisplayWire,
   manifestWire,
@@ -235,7 +237,7 @@ const options = (
         role?: "status" | "category";
         quiet?: true;
         closed?: true;
-        glyph?: { phosphor: string; sfSymbol: string };
+        glyph?: CrossPlatformIconName;
         phase?: "needs" | "active" | "finished";
         stage?: KernelStage;
         explanation?: ManifestWire<"OptionExplanation">;
@@ -880,17 +882,16 @@ const entityJSON = (
       buckets: [...choice.buckets],
     })),
     domain: entity.inspector.domain,
-    sfSymbol: entity.inspector.icons.sfSymbol,
+    icon: assertCrossPlatformIcon(
+      entityIconName(entity.key),
+      `entity ${entity.key}`,
+    ),
     emoji: entity.inspector.icons.emoji,
     recordEmojiField: entity.inspector.recordEmojiField,
     recordIconEntityField: entity.inspector.recordIconEntityField,
     recordGlyph: entity.inspector.recordGlyph && {
       field: entity.inspector.recordGlyph.field,
-      symbols: Object.fromEntries(
-        Object.entries(entity.inspector.recordGlyph.glyphs).map(
-          ([value, glyph]) => [value, glyph.sfSymbol],
-        ),
-      ),
+      symbols: { ...entity.inspector.recordGlyph.glyphs },
     },
     recordQualifierField: entity.inspector.recordQualifierField,
     recordFact: recordFact(entity),

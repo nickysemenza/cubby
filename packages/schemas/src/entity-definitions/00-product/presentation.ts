@@ -15,7 +15,7 @@ export const productPresentation = defineEntityPresentation({
       "Add the things you own to track what you have and what it's worth. Scan a barcode or add one by hand.",
     actionLabel: "Add Product",
   },
-  icons: { phosphor: "Barcode", sfSymbol: "shippingbox", emoji: "📦" },
+  icons: { emoji: "📦" },
   detail: {
     quickActions: ["addToInventory"],
     summary: [

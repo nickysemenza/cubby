@@ -1,7 +1,3 @@
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { CaretUpIcon } from "@phosphor-icons/react/dist/csr/CaretUp";
-import { GridNineIcon } from "@phosphor-icons/react/dist/csr/GridNine";
 import { cn } from "cn";
 import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 
@@ -26,6 +22,10 @@ import {
 } from "~/ui/data-ink/matrix-chrome";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { Picker } from "~/ui/forms/picker";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { ChevronUpIcon } from "~/ui/icons/chevron-up.gen";
+import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
 
 import {
   buildPivot,
@@ -215,7 +215,8 @@ export function EntityPivot({
   const sortMark = (column: string) => {
     const sorted =
       sort?.column === column || (sort === null && column === TOTAL_COLUMN);
-    const Mark = sorted && sort?.desc === false ? CaretUpIcon : CaretDownIcon;
+    const Mark =
+      sorted && sort?.desc === false ? ChevronUpIcon : ChevronDownIcon;
     return (
       <Mark
         aria-hidden
@@ -414,7 +415,7 @@ export function EntityPivot({
       )}
       <Visualization
         state={state}
-        icon={GridNineIcon}
+        icon={ContactSheetIcon}
         message={
           needsDimensions
             ? "Group by two fields to pivot: the first makes rows, the second columns."
@@ -490,9 +491,9 @@ export function EntityPivot({
                     }
                   >
                     {open.has(row.key) ? (
-                      <CaretDownIcon aria-hidden className="size-3" />
+                      <ChevronDownIcon aria-hidden className="size-3" />
                     ) : (
-                      <CaretRightIcon aria-hidden className="size-3" />
+                      <ChevronRightIcon aria-hidden className="size-3" />
                     )}
                     <GroupValueLabel
                       depth={0}

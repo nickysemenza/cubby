@@ -1,5 +1,3 @@
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { cn } from "cn";
 import {
   type CSSProperties,
@@ -14,6 +12,8 @@ import {
 import { formatInstant } from "~/lib/date-format";
 import { householdLocalDate } from "~/lib/household-date";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Description } from "~/ui/primitives/description";
 
 import { SchedulePackedLanes } from "./schedule-packed-lanes";
@@ -381,9 +381,9 @@ export function ScheduleGrid({
                         className="-m-2 inline-flex size-11 shrink-0 items-center justify-center"
                       >
                         {row.expanded ? (
-                          <CaretDownIcon className="size-4" />
+                          <ChevronDownIcon className="size-4" />
                         ) : (
-                          <CaretRightIcon className="size-4" />
+                          <ChevronRightIcon className="size-4" />
                         )}
                       </button>
                     )}
@@ -553,9 +553,9 @@ export function ScheduleGrid({
                       className="inline-flex size-7 shrink-0 items-center justify-center rounded-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     >
                       {row.expanded ? (
-                        <CaretDownIcon className="size-3.5" />
+                        <ChevronDownIcon className="size-3.5" />
                       ) : (
-                        <CaretRightIcon className="size-3.5" />
+                        <ChevronRightIcon className="size-3.5" />
                       )}
                     </button>
                   ) : (

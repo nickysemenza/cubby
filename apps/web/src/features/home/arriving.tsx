@@ -1,7 +1,4 @@
 import { expenseShortcode, productShortcode } from "@cubby/schemas/identifiers";
-import { CreditCardIcon } from "@phosphor-icons/react/dist/csr/CreditCard";
-import { EnvelopeIcon } from "@phosphor-icons/react/dist/csr/Envelope";
-import { ShoppingBagIcon } from "@phosphor-icons/react/dist/csr/ShoppingBag";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useState } from "react";
@@ -13,6 +10,9 @@ import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { EmailIcon } from "~/ui/icons/email.gen";
+import { FinanceIcon } from "~/ui/icons/finance.gen";
+import { PurchasesIcon } from "~/ui/icons/purchases.gen";
 import { Button } from "~/ui/primitives/button";
 import { Section } from "~/ui/surfaces/section";
 
@@ -23,9 +23,9 @@ type Arrival = PulseData["arriving"][number];
 type Receivable = Arrival["receivable"][number];
 
 const EVIDENCE_CHIPS = [
-  { key: "hasEmail", label: "Email", Icon: EnvelopeIcon },
-  { key: "hasShop", label: "Shop", Icon: ShoppingBagIcon },
-  { key: "hasCharge", label: "Charge", Icon: CreditCardIcon },
+  { key: "hasEmail", label: "Email", Icon: EmailIcon },
+  { key: "hasShop", label: "Shop", Icon: PurchasesIcon },
+  { key: "hasCharge", label: "Charge", Icon: FinanceIcon },
 ] as const;
 
 const STATUS_LABELS: Record<string, string> = {

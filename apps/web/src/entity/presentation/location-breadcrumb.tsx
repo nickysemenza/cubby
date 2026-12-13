@@ -1,11 +1,11 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { LocationTreeNode, LocationType } from "@cubby/schemas/location";
-import { SquaresFourIcon } from "@phosphor-icons/react/dist/csr/SquaresFour";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import * as React from "react";
 
 import { getDefaultLocationType } from "~/entity/presentation/location-path";
+import { AreaIcon } from "~/ui/icons/area.gen";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -108,7 +108,7 @@ export function LocationBreadcrumb({
                   />
                 }
               >
-                <SquaresFourIcon size={14} />
+                <AreaIcon size={14} />
                 <span>Dashboard</span>
               </BreadcrumbLink>
             </BreadcrumbItem>

@@ -1,4 +1,3 @@
-import { ArrowsOutIcon } from "@phosphor-icons/react/dist/csr/ArrowsOut";
 import { Link } from "@tanstack/react-router";
 import { useId, useMemo, useState } from "react";
 
@@ -10,6 +9,7 @@ import { NumberInput } from "~/ui/forms/number-input";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { MaximizeIcon } from "~/ui/icons/maximize.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Label } from "~/ui/primitives/label";
@@ -167,7 +167,7 @@ export function RecipeScaleControl({
               className="max-sm:min-h-11"
               disabled={!hydrated}
             >
-              <ArrowsOutIcon className="mr-1 size-3" />
+              <MaximizeIcon className="mr-1 size-3" />
               {scaled ? `${roundTo(factor, 2)}×` : "Custom"}
             </Button>
           }

@@ -1,9 +1,9 @@
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { CornersInIcon } from "@phosphor-icons/react/dist/csr/CornersIn";
-import { CornersOutIcon } from "@phosphor-icons/react/dist/csr/CornersOut";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { CollapseAllIcon } from "~/ui/icons/collapse-all.gen";
+import { ExpandAllIcon } from "~/ui/icons/expand-all.gen";
 import { Button } from "~/ui/primitives/button";
 
 export interface TreeNodeCellProps {
@@ -81,7 +81,7 @@ export function TreeNodeCell({
             onToggle();
           }}
         >
-          <CaretRightIcon
+          <ChevronRightIcon
             aria-hidden="true"
             className={cn(
               "size-3.5 text-muted-foreground transition-transform duration-(--brand-motion-fast) ease-cozy",
@@ -126,7 +126,7 @@ export function TreeExpandAllButton({
   className?: string;
 }) {
   if (!hasExpandable) return null;
-  const Icon = allExpanded ? CornersInIcon : CornersOutIcon;
+  const Icon = allExpanded ? CollapseAllIcon : ExpandAllIcon;
   return (
     <Button
       type="button"

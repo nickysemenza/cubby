@@ -1,7 +1,6 @@
-import { GraphIcon } from "@phosphor-icons/react/dist/csr/Graph";
-
 import type { BuildMetadata } from "~/lib/build-metadata";
 import { formatBuildDate } from "~/lib/date-format";
+import { GraphIcon } from "~/ui/icons/graph.gen";
 import { Row } from "~/ui/surfaces/row";
 
 export function AppFooter({ metadata }: { metadata: BuildMetadata }) {

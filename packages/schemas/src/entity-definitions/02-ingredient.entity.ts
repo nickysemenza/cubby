@@ -241,7 +241,7 @@ export const { definition, readSchemas } = defineEntityModel(
           "Build a list of ingredients to connect your recipes with what's in stock.",
         actionLabel: "Add Ingredient",
       },
-      icons: { phosphor: "Carrot", sfSymbol: "leaf", emoji: "🥕" },
+      icons: { emoji: "🥕" },
       detail: {
         quickFields: ["usuallyOnHand"],
         summary: [
@@ -497,13 +497,13 @@ export const { definition, readSchemas } = defineEntityModel(
                 value: "conserved",
                 label: "Conserved from source",
                 color: "info",
-                glyph: { phosphor: "Scales", sfSymbol: "scalemass" },
+                glyph: "weight",
               },
               {
                 value: "override",
                 label: "Override with own food",
                 color: "warning",
-                glyph: { phosphor: "ForkKnife", sfSymbol: "fork.knife" },
+                glyph: "food",
               },
             ],
           },
@@ -535,7 +535,7 @@ export const { definition, readSchemas } = defineEntityModel(
             list: false,
             optionRole: "category",
             optionColor: "neutral-status",
-            optionGlyph: { phosphor: "ChartPieSlice", sfSymbol: "chart.pie" },
+            optionGlyph: "breakdown",
           },
           validation: {
             read: derivedPart.nullable(),

@@ -1,12 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { CoffeeIcon } from "@phosphor-icons/react/dist/csr/Coffee";
-import { MinusIcon } from "@phosphor-icons/react/dist/csr/Minus";
-import { PauseIcon } from "@phosphor-icons/react/dist/csr/Pause";
-import { PlayIcon } from "@phosphor-icons/react/dist/csr/Play";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { TimerIcon } from "@phosphor-icons/react/dist/csr/Timer";
 import { cn } from "cn";
 import { useEffect, useMemo, useState } from "react";
 
@@ -30,6 +24,12 @@ import { toggleInSet } from "~/lib/toggle-in-set";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
 import { Image } from "~/ui/domain/image";
 import { Picker } from "~/ui/forms/picker";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { DecrementIcon } from "~/ui/icons/decrement.gen";
+import { DrinkIcon } from "~/ui/icons/drink.gen";
+import { PauseIcon } from "~/ui/icons/pause.gen";
+import { PlayIcon } from "~/ui/icons/play.gen";
+import { TimeIcon } from "~/ui/icons/time.gen";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
@@ -143,7 +143,7 @@ function TimerChip({ label, seconds }: { label: string; seconds: number }) {
       {running ? (
         <PauseIcon className="size-3" />
       ) : done ? (
-        <TimerIcon className="size-3" />
+        <TimeIcon className="size-3" />
       ) : (
         <PlayIcon className="size-3" />
       )}
@@ -547,7 +547,7 @@ function ServingsStepper({
           disabled={factor <= 0.25}
           onClick={() => onFactorChange(Math.max(0.25, factor / 2))}
         >
-          <MinusIcon />
+          <DecrementIcon />
         </Button>
         <span className="min-w-12 text-center font-mono text-sm tabular-nums">
           {formatCount(factor, 2)}×
@@ -559,7 +559,7 @@ function ServingsStepper({
           aria-label="Double the recipe"
           onClick={() => onFactorChange(factor * 2)}
         >
-          <PlusIcon />
+          <AddIcon />
         </Button>
       </Row>
     );
@@ -579,7 +579,7 @@ function ServingsStepper({
         disabled={servings <= 1}
         onClick={() => step(-1)}
       >
-        <MinusIcon />
+        <DecrementIcon />
       </Button>
       <span className="min-w-20 text-center text-sm">
         <span className="font-mono tabular-nums">
@@ -594,7 +594,7 @@ function ServingsStepper({
         aria-label="One more serving"
         onClick={() => step(1)}
       >
-        <PlusIcon />
+        <AddIcon />
       </Button>
     </Row>
   );
@@ -788,7 +788,7 @@ export function RecipeCookSpread({
                   : "Kitchen mode enlarges the type (this browser can't keep the screen awake)"
               }
             >
-              <CoffeeIcon />
+              <DrinkIcon />
               {kitchen
                 ? wakeLock.supported && wakeLock.active
                   ? "Kitchen · awake"

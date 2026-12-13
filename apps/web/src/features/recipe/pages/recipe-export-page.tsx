@@ -1,6 +1,3 @@
-import { GridNineIcon } from "@phosphor-icons/react/dist/csr/GridNine";
-import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
-import { PrinterIcon } from "@phosphor-icons/react/dist/csr/Printer";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useMemo } from "react";
@@ -23,6 +20,9 @@ import { useRecipeTree } from "~/features/recipe/use-recipe-tree";
 import { useDetailTitle } from "~/lib/hooks/use-document-title";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
+import { PrintIcon } from "~/ui/icons/print.gen";
+import { TaskIcon } from "~/ui/icons/task.gen";
 import { Button } from "~/ui/primitives/button";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
@@ -35,12 +35,12 @@ const FORMAT_OPTIONS: readonly (PickerOption & { value: ExportFormat })[] = [
   {
     value: "prep",
     label: "Prep sheet",
-    icon: <ListChecksIcon className="size-4" />,
+    icon: <TaskIcon className="size-4" />,
   },
   {
     value: "matrix",
     label: "Matrix",
-    icon: <GridNineIcon className="size-4" />,
+    icon: <ContactSheetIcon className="size-4" />,
   },
 ];
 
@@ -142,7 +142,7 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
               size="sm"
               onClick={() => window.print()}
             >
-              <PrinterIcon className="mr-2 size-4" />
+              <PrintIcon className="mr-2 size-4" />
               Print
             </Button>
           </Row>

@@ -7,9 +7,6 @@ import type {
   ReferentialLivenessViolation,
   RelationshipProvenance,
 } from "@cubby/schemas/entity-integrity";
-import { DatabaseIcon } from "@phosphor-icons/react/dist/csr/Database";
-import { HeartbeatIcon } from "@phosphor-icons/react/dist/csr/Heartbeat";
-import { PathIcon } from "@phosphor-icons/react/dist/csr/Path";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -23,6 +20,9 @@ import { problems } from "~/integrations/tanstack-query/generated/domains/proble
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { HealthIcon } from "~/ui/icons/health.gen";
+import { PathIcon } from "~/ui/icons/path.gen";
+import { RecordsIcon } from "~/ui/icons/records.gen";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -49,12 +49,12 @@ const LENS_OPTIONS: readonly (PickerOption & { value: IntegrityLens })[] = [
   {
     value: "physical",
     label: "Physical",
-    icon: <DatabaseIcon className="size-4" />,
+    icon: <RecordsIcon className="size-4" />,
   },
   {
     value: "health",
     label: "Health",
-    icon: <HeartbeatIcon className="size-4" />,
+    icon: <HealthIcon className="size-4" />,
   },
 ];
 
@@ -312,7 +312,7 @@ function EntityChip({
   onClick: () => void;
 }) {
   const def = isBrowserRoutedEntity(entity) ? entities[entity] : null;
-  const Icon = def?.phosphorIcon ?? PathIcon;
+  const Icon = def?.icon ?? PathIcon;
   const label = entityLabel(entity);
   return (
     <Badge

@@ -5,13 +5,6 @@ import type {
   SearchResultGroup,
   SearchType,
 } from "@cubby/schemas/search";
-import { FilePdfIcon } from "@phosphor-icons/react/dist/csr/FilePdf";
-import { GaugeIcon } from "@phosphor-icons/react/dist/csr/Gauge";
-import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
-import { SpinnerGapIcon } from "@phosphor-icons/react/dist/csr/SpinnerGap";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { keepPreviousData } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -35,6 +28,13 @@ import {
 import { OrderReadback } from "~/features/activity/order-readback";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { ImageIcon } from "~/ui/icons/image.gen";
+import { LoadingIcon } from "~/ui/icons/loading.gen";
+import { PdfIcon } from "~/ui/icons/pdf.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
+import { SystemIcon } from "~/ui/icons/system.gen";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { splitHighlightTerms } from "~/ui/primitives/highlight-match";
@@ -424,7 +424,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     <Stack gap="md" className="mx-auto w-full max-w-7xl px-2 py-2 sm:px-4">
       <div className="sticky top-[var(--app-chrome-top)] z-20 -mx-2 space-y-1.5 border-b border-border bg-background/95 px-2 pb-2 backdrop-blur-xs sm:-mx-4 sm:px-4">
         <div className="relative">
-          <MagnifyingGlassIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             type="search"
             aria-label="Search Cubby"
@@ -447,7 +447,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
           />
           <div className="absolute top-1/2 right-2.5 flex -translate-y-1/2 items-center gap-1.5">
             {isRefreshing ? (
-              <SpinnerGapIcon
+              <LoadingIcon
                 aria-hidden="true"
                 className="size-4 animate-spin text-muted-foreground motion-reduce:animate-none"
               />
@@ -462,7 +462,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
                 }}
                 className="rounded-sm p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
-                <XIcon className="size-3.5" />
+                <CloseIcon className="size-3.5" />
               </button>
             ) : (
               <Kbd className="hidden border border-border bg-muted/60 font-mono sm:inline-flex">
@@ -521,7 +521,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
               aria-pressed={timingsOn}
               onClick={() => setTimingsOn((value) => !value)}
             >
-              <GaugeIcon className="size-3.5" />
+              <SystemIcon className="size-3.5" />
               Timings
             </Button>
           </div>
@@ -715,7 +715,7 @@ function SearchPageMainContent({
       <Stack gap="sm" className="min-w-0">
         <Row align="baseline" justify="between" className="px-1">
           <h2 className="inline-flex items-center gap-1.5 font-heading text-sm font-semibold text-foreground">
-            <SparkleIcon className="size-3.5 text-primary" />
+            <AiIcon className="size-3.5 text-primary" />
             Related by meaning
           </h2>
           <span className="text-xs text-muted-foreground">
@@ -885,7 +885,7 @@ function SearchPageMainContent({
               id={relatedHeadingId}
               className="inline-flex items-center gap-1.5 font-heading text-sm font-semibold text-foreground"
             >
-              <SparkleIcon className="size-3.5 text-primary" />
+              <AiIcon className="size-3.5 text-primary" />
               Related by meaning ({relatedResults.length})
             </h2>
             <span className="text-xs text-muted-foreground">
@@ -921,7 +921,7 @@ function SearchPageMainContent({
               id={documentsHeadingId}
               className="inline-flex items-center gap-1.5 font-heading text-sm font-semibold text-foreground"
             >
-              <FilePdfIcon className="size-3.5 text-muted-foreground" />
+              <PdfIcon className="size-3.5 text-muted-foreground" />
               Documents ({media.documents.length})
             </h2>
             <span className="text-xs text-muted-foreground">
@@ -971,7 +971,7 @@ function SearchModeTabs({
     label: string;
     count: number;
     loading?: boolean;
-    icon?: typeof SparkleIcon;
+    icon?: typeof AiIcon;
   }[] = [
     { id: "all", label: "All", count: directCount },
     {
@@ -979,7 +979,7 @@ function SearchModeTabs({
       label: "Related",
       count: relatedCount,
       loading: relatedLoading,
-      icon: SparkleIcon,
+      icon: AiIcon,
     },
     {
       id: "photos",
@@ -993,7 +993,7 @@ function SearchModeTabs({
       label: "Docs",
       count: documentCount,
       loading: documentsLoading,
-      icon: FilePdfIcon,
+      icon: PdfIcon,
     },
   ];
   return (
@@ -1020,7 +1020,7 @@ function SearchModeTabs({
             {Icon ? <Icon className="size-3 shrink-0" /> : null}
             <span>{tab.label}</span>
             {tab.loading && tab.count === 0 ? (
-              <SpinnerGapIcon className="size-3 animate-spin text-muted-foreground motion-reduce:animate-none" />
+              <LoadingIcon className="size-3 animate-spin text-muted-foreground motion-reduce:animate-none" />
             ) : tab.count > 0 ? (
               <span className="font-mono text-2xs text-muted-foreground tabular-nums">
                 {tab.count}
@@ -1653,7 +1653,7 @@ function SearchLanding({
                 onClick={() => onSelect(term)}
                 className="w-full border-b border-border px-3 py-2 text-left text-sm last:border-b-0 hover:bg-muted/50"
               >
-                <MagnifyingGlassIcon className="size-4 shrink-0 text-muted-foreground" />
+                <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
                 <span className="truncate">{term}</span>
               </Row>
             ))}
@@ -1661,7 +1661,7 @@ function SearchLanding({
         </Stack>
       ) : (
         <div className="flex h-48 flex-col items-center justify-center gap-2 rounded-md border border-dashed border-border text-muted-foreground">
-          <MagnifyingGlassIcon className="size-8 opacity-40" />
+          <SearchIcon className="size-8 opacity-40" />
           <span className="text-sm">Start typing to search across Cubby</span>
           <span className="text-xs">
             Direct text matches, meaning-based AI matches, photos, and PDFs

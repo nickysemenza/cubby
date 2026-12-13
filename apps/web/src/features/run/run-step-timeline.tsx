@@ -1,5 +1,3 @@
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { LockSimpleIcon } from "@phosphor-icons/react/dist/csr/LockSimple";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 
@@ -16,6 +14,8 @@ import {
   RecordList,
   RecordRow,
 } from "~/ui/domain/record-list";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { LockIcon } from "~/ui/icons/lock.gen";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -206,7 +206,7 @@ function InputBlock({ step }: { step: RunStepView }) {
         paused={step.phase !== "running"}
       />
       <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-        <LockSimpleIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
+        <LockIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
         <span>
           Frozen at step start
           {step.countedAt ? ` (${clock(step.countedAt)})` : ""}:{" "}
@@ -396,7 +396,7 @@ export function RunStepTimeline({
                     onClick={() => toggle(step.key)}
                     className="inline-flex min-w-0 items-center gap-1.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
                   >
-                    <CaretRightIcon
+                    <ChevronRightIcon
                       aria-hidden
                       className={cn(
                         "size-3.5 text-muted-foreground transition-transform duration-150",

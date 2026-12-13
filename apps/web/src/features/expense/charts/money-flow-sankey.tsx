@@ -9,7 +9,6 @@ import type {
   SankeyLinkDatum,
   SankeyNodeDatum,
 } from "@nivo/sankey";
-import { FlowArrowIcon } from "@phosphor-icons/react/dist/csr/FlowArrow";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -21,6 +20,7 @@ import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
 import { NivoChartCard } from "~/ui/data-ink/nivo-chart-card";
 import { ResponsiveSankey } from "~/ui/data-ink/nivo-responsive";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { FlowIcon } from "~/ui/icons/flow.gen";
 
 const COLUMN_COLOR = {
   funder: "var(--chart-6)",
@@ -119,7 +119,7 @@ export function MoneyFlowSankey({
     <div className="space-y-3">
       <Visualization
         state={visualization}
-        icon={FlowArrowIcon}
+        icon={FlowIcon}
         message="No positive money flow to chart."
         height={420}
       >

@@ -1,10 +1,11 @@
 import type { RecipeSource } from "@cubby/schemas/recipe-shared";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { BookOpenIcon } from "@phosphor-icons/react/dist/csr/BookOpen";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import type { MouseEvent } from "react";
 import { match } from "ts-pattern";
+
+import { CookbookIcon } from "~/ui/icons/cookbook.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 
 // One place owns how a recipe's source is presented — the book/website
 // dispatch, the URL-host parsing, and the icon+link scaffold — so the recipe
@@ -53,7 +54,7 @@ export function RecipeSourceLink({
     .with({ type: "book" }, (s) => {
       const body = (
         <>
-          <BookOpenIcon size={iconSize} className="shrink-0" />
+          <CookbookIcon size={iconSize} className="shrink-0" />
           <span className="truncate">{s.book}</span>
         </>
       );
@@ -79,7 +80,7 @@ export function RecipeSourceLink({
         className={cn(rowCn, "hover:underline")}
         onClick={onClick}
       >
-        <ArrowSquareOutIcon size={iconSize} className="shrink-0" />
+        <ExternalLinkIcon size={iconSize} className="shrink-0" />
         <span className="truncate">
           {text === "url" ? s.url : sourceHost(s.url)}
         </span>

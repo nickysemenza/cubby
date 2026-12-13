@@ -10,8 +10,6 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import { fieldEnvelope, fieldValueOf } from "@cubby/schemas/field-envelope";
 import { isDisplayableImageFile } from "@cubby/schemas/image";
 import { locationType } from "@cubby/schemas/location";
-import { EyeIcon } from "@phosphor-icons/react/dist/csr/Eye";
-import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";
@@ -69,6 +67,8 @@ import {
 } from "~/ui/data-ink/table/table-meta";
 import { TreeNodeCell } from "~/ui/data-ink/table/tree-node-cell";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { ImageIcon } from "~/ui/icons/image.gen";
+import { ShowIcon } from "~/ui/icons/show.gen";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { NoneValue } from "~/ui/primitives/none-value";
@@ -895,7 +895,7 @@ export function createActionsColumnBase<T extends RowData>(
           <DropdownMenuItem
             render={<Link to={linkProps.to} params={linkProps.params} />}
           >
-            <EyeIcon />
+            <ShowIcon />
             View details
           </DropdownMenuItem>
         )}

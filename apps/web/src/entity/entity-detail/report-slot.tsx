@@ -4,7 +4,6 @@ import type {
   ReportBlock,
   ReportRowState,
 } from "@cubby/schemas/entity-report";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import {
   type QueryClient,
   useInfiniteQuery,
@@ -29,6 +28,7 @@ import {
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -692,7 +692,7 @@ export function RunSentryAction({
       rel="noreferrer"
       className={buttonVariants({ variant: "outline" })}
     >
-      <ArrowSquareOutIcon />
+      <ExternalLinkIcon />
       View in Sentry
     </a>
   ) : null;

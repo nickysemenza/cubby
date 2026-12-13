@@ -1,20 +1,36 @@
-import type { Icon, IconWeight } from "@phosphor-icons/react/lib";
 import { cn } from "cn";
 import { useEffect, useState } from "react";
 
-import { EAGER, LAZY } from "./option-glyphs.gen";
+import type { Icon, IconWeight } from "~/ui/icon";
 
-/** Every Phosphor name a declaration's option `glyph` may use. */
-export const OPTION_GLYPH_NAMES: ReadonlySet<string> = new Set([
-  ...EAGER.keys(),
-  ...LAZY.keys(),
-]);
+import {
+  EAGER,
+  LAZY,
+  OPTION_GLYPH_NAMES,
+  type OptionGlyphName,
+} from "./option-glyphs.gen";
 
-const loaded = new Map<string, Icon>(EAGER);
-const pending = new Map<string, Promise<Icon | null>>();
+export type { OptionGlyphName };
+
+const DRAWABLE: ReadonlySet<string> = new Set(OPTION_GLYPH_NAMES);
+
+/**
+ * The option glyph a declared icon name draws, or null for a name no option
+ * declares (a stale cached roster).
+ */
+export const optionGlyphName = (
+  name: string | null | undefined,
+): OptionGlyphName | null =>
+  name != null && DRAWABLE.has(name)
+    ? // SAFETY: membership in the generated name list checked above.
+      (name as OptionGlyphName)
+    : null;
+
+const loaded = new Map<OptionGlyphName, Icon>(EAGER);
+const pending = new Map<OptionGlyphName, Promise<Icon | null>>();
 
 /** Resolves a glyph once; later renders read the cache synchronously. */
-function loadOptionGlyph(name: string): Promise<Icon | null> {
+function loadOptionGlyph(name: OptionGlyphName): Promise<Icon | null> {
   const ready = loaded.get(name);
   if (ready) return Promise.resolve(ready);
   const inFlight = pending.get(name);
@@ -30,12 +46,13 @@ function loadOptionGlyph(name: string): Promise<Icon | null> {
   return promise;
 }
 
-function useOptionGlyph(name: string): Icon | null {
+function useOptionGlyph(name: OptionGlyphName): Icon | null {
   // Keyed by name: a changed `name` never shows the previous glyph while the
   // new one loads.
-  const [state, setState] = useState<{ name: string; icon: Icon | null }>(
-    () => ({ name, icon: loaded.get(name) ?? null }),
-  );
+  const [state, setState] = useState<{
+    name: OptionGlyphName;
+    icon: Icon | null;
+  }>(() => ({ name, icon: loaded.get(name) ?? null }));
   const current = loaded.get(name) ?? (state.name === name ? state.icon : null);
   useEffect(() => {
     if (loaded.has(name)) return;
@@ -51,9 +68,8 @@ function useOptionGlyph(name: string): Icon | null {
 }
 
 /**
- * A declared option glyph by Phosphor name. Until a lazy glyph arrives its
- * box is held empty so the chip never reflows; an unknown name renders
- * nothing.
+ * A declared option glyph by icon name. Until a lazy glyph arrives its box is
+ * held empty so the chip never reflows.
  */
 export function OptionGlyph({
   name,
@@ -62,7 +78,7 @@ export function OptionGlyph({
   className,
   label,
 }: {
-  name: string;
+  name: OptionGlyphName;
   /** Tint; omitted, the glyph inherits the surrounding ink. */
   color?: string;
   weight?: IconWeight;
@@ -73,9 +89,7 @@ export function OptionGlyph({
   const Glyph = useOptionGlyph(name);
   const box = cn("inline-block size-3 shrink-0", className);
   if (!Glyph)
-    return OPTION_GLYPH_NAMES.has(name) ? (
-      <span aria-hidden data-option-glyph={name} className={box} />
-    ) : null;
+    return <span aria-hidden data-option-glyph={name} className={box} />;
   return (
     <Glyph
       data-option-glyph={name}

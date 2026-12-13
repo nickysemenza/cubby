@@ -10,7 +10,6 @@ import {
   type MealType,
 } from "@cubby/schemas/meal-classification";
 import { getErrorMessage } from "@cubby/shared";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { addDays, format, parseISO } from "date-fns";
@@ -21,6 +20,7 @@ import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { Picker } from "~/ui/forms/picker";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
@@ -75,7 +75,7 @@ export function DailyNutrition({
           {selectedDate > today && <Badge variant="outline">Planned</Badge>}
         </Row>
         <Button className="min-h-11" onClick={() => setAdding(true)}>
-          <PlusIcon className="size-4" />
+          <AddIcon className="size-4" />
           Add food
         </Button>
       </Row>
@@ -166,7 +166,7 @@ function DailyAddFood({
             variant="outline"
             onClick={() => setNewMeal(true)}
           >
-            <PlusIcon className="size-4" />
+            <AddIcon className="size-4" />
             New meal or snack
           </Button>
         ) : (

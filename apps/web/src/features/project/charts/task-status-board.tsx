@@ -5,7 +5,6 @@ import type {
 } from "@cubby/schemas/project";
 import { taskStatusValues } from "@cubby/schemas/project";
 import { TASK_STATUS_LABELS } from "@cubby/schemas/task-fields";
-import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
 import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 
@@ -18,6 +17,7 @@ import {
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { Visualization } from "~/ui/data-ink/visualization";
+import { TaskIcon } from "~/ui/icons/task.gen";
 import { NoneValue } from "~/ui/primitives/none-value";
 
 /** `breakdown` -> per-status count lookup, in column order. */
@@ -93,7 +93,7 @@ export function TaskStatusBoard({
     return (
       <Visualization
         state={{ status: "empty" }}
-        icon={ListChecksIcon}
+        icon={TaskIcon}
         message={
           breakdown.length === 0
             ? "No task data."

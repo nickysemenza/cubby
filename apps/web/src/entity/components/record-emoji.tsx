@@ -12,7 +12,7 @@ import {
 } from "~/entity/entities";
 import { readRecordField } from "~/entity/entity-references";
 import { readPathValue } from "~/entity/read-path";
-import { OptionGlyph } from "~/ui/domain/option-glyph";
+import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 
 const markValue = z.string().nullish();
 const markedRecord = z.looseObject({});
@@ -40,7 +40,7 @@ export const recordGlyphOf = (entity: Entity, record: unknown) => {
   const glyph: EntityRosterData[Entity]["recordGlyph"] =
     entityRoster[entity]?.recordGlyph ?? null;
   const value = glyph && row.success ? readMark(row.data, glyph.field) : null;
-  return (value && glyph?.glyphs[value]?.phosphor) ?? null;
+  return optionGlyphName(value ? glyph?.glyphs[value] : null);
 };
 
 /**

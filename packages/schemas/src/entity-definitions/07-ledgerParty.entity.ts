@@ -600,7 +600,7 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "Household members, guests, and the household itself as a whole show up here once a contribution or transfer names them.",
     },
-    icons: { phosphor: "Users", sfSymbol: "person.2", emoji: "👤" },
+    icons: { emoji: "👤" },
     detail: {
       summary: [
         {

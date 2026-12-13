@@ -1,10 +1,10 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
-import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
 import type { QueryClient } from "@tanstack/react-query";
 import type React from "react";
 
 import { entityMetadata } from "~/entity/metadata";
+import { LinkIcon } from "~/ui/icons/link.gen";
 
 import { EntityIcon, entityLabel, entityPluralLabel } from "../entities";
 

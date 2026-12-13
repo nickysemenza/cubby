@@ -4,8 +4,6 @@ import type {
 } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -16,6 +14,8 @@ import { formatDateSpan } from "~/lib/date-span";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -418,7 +418,7 @@ function YieldFields({
                         }
                         className="inline-flex items-center rounded-sm hover:text-foreground disabled:opacity-50"
                       >
-                        <XIcon className="size-3" />
+                        <CloseIcon className="size-3" />
                       </button>
                     ) : null}
                   </Badge>
@@ -494,7 +494,7 @@ function PeopleFields({
           </Description>
         </Stack>
         <Button type="button" variant="outline" size="sm" onClick={onAdd}>
-          <PlusIcon className="size-4" />
+          <AddIcon className="size-4" />
           Add person
         </Button>
       </Row>

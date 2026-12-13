@@ -3,7 +3,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
-import { OptionGlyph } from "~/ui/domain/option-glyph";
+import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import type { PickerOption } from "~/ui/forms/picker-option";
 
 /** Trade glyphs and choices share the canonical declaration's scoped roster. */
@@ -29,7 +29,7 @@ export function TradeIcon({
   );
   return (
     <OptionGlyph
-      name={option?.glyph?.phosphor ?? "Shapes"}
+      name={optionGlyphName(option?.glyph) ?? "shapes"}
       weight="regular"
       className={className}
       label={TRADE_LABELS[trade]}
@@ -43,7 +43,7 @@ export function tradeOptions(queryClient: QueryClient): PickerOption[] {
     label: option.label,
     icon: (
       <OptionGlyph
-        name={option.glyph?.phosphor ?? "Shapes"}
+        name={optionGlyphName(option.glyph) ?? "shapes"}
         weight="regular"
         className="size-3.5"
       />

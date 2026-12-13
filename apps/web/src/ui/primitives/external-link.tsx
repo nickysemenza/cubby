@@ -1,4 +1,4 @@
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
+import { ExternalLinkIcon as ExternalLinkGlyph } from "~/ui/icons/external-link.gen";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
@@ -43,7 +43,7 @@ export function ExternalLinkIcon({
         className,
       )}
     >
-      <ArrowSquareOutIcon className="size-3.5" />
+      <ExternalLinkGlyph className="size-3.5" />
       <span className="sr-only">{label}</span>
     </a>
   );
@@ -73,7 +73,7 @@ export function ExternalLinkText({
       <span className={truncate ? "truncate" : undefined}>
         {children ?? href}
       </span>
-      <ArrowSquareOutIcon className="size-3 shrink-0 text-muted-foreground" />
+      <ExternalLinkGlyph className="size-3 shrink-0 text-muted-foreground" />
     </a>
   );
 }

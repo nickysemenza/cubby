@@ -7,8 +7,6 @@ import {
   type CalendarDateRange,
 } from "@cubby/schemas/date-range";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import { useId } from "react";
 import type React from "react";
@@ -41,6 +39,8 @@ import { InlineEditActions } from "~/ui/forms/inline-edit-actions";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   showAmountAndPrice,
@@ -556,7 +556,7 @@ function EditableInputEditor<T>({
               />
             }
           >
-            <ArrowCounterClockwiseIcon className="size-3.5" />
+            <ResetIcon className="size-3.5" />
           </TooltipTrigger>
           <TooltipContent side="top">{clearLabel}</TooltipContent>
         </Tooltip>
@@ -623,7 +623,7 @@ function EditableSelectEditor({
           disabled={isPending}
           aria-label="Cancel editing"
         >
-          <XIcon className="size-3.5" />
+          <CloseIcon className="size-3.5" />
         </Button>
       </div>
     </div>

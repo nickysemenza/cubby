@@ -1,12 +1,13 @@
 import type { MealType } from "@cubby/schemas/meal-classification";
-import { BreadIcon } from "@phosphor-icons/react/dist/csr/Bread";
-import { CookieIcon } from "@phosphor-icons/react/dist/csr/Cookie";
-import { CookingPotIcon } from "@phosphor-icons/react/dist/csr/CookingPot";
-import { IceCreamIcon } from "@phosphor-icons/react/dist/csr/IceCream";
-import { MoonIcon } from "@phosphor-icons/react/dist/csr/Moon";
-import { SunIcon } from "@phosphor-icons/react/dist/csr/Sun";
-import { SunHorizonIcon } from "@phosphor-icons/react/dist/csr/SunHorizon";
-import type { Icon } from "@phosphor-icons/react/lib";
+
+import type { Icon } from "~/ui/icon";
+import { BreakfastIcon } from "~/ui/icons/breakfast.gen";
+import { BrunchIcon } from "~/ui/icons/brunch.gen";
+import { CookIcon } from "~/ui/icons/cook.gen";
+import { DessertIcon } from "~/ui/icons/dessert.gen";
+import { DinnerIcon } from "~/ui/icons/dinner.gen";
+import { LunchIcon } from "~/ui/icons/lunch.gen";
+import { SnackIcon } from "~/ui/icons/snack.gen";
 
 /**
  * Presentation for the two meal classification enums.
@@ -26,16 +27,16 @@ import type { Icon } from "@phosphor-icons/react/lib";
  * (same rule as `TRADE_ICONS`).
  */
 const MEAL_TYPE_ICONS = {
-  breakfast: SunHorizonIcon,
-  brunch: BreadIcon,
-  lunch: SunIcon,
-  dinner: MoonIcon,
-  snack: CookieIcon,
-  dessert: IceCreamIcon,
+  breakfast: BreakfastIcon,
+  brunch: BrunchIcon,
+  lunch: LunchIcon,
+  dinner: DinnerIcon,
+  snack: SnackIcon,
+  dessert: DessertIcon,
 } satisfies Record<MealType, Icon>;
 
 /** What an unslotted meal shows — the generic glyph the calendar used for all meals. */
-const UNSLOTTED_MEAL_ICON: Icon = CookingPotIcon;
+const UNSLOTTED_MEAL_ICON: Icon = CookIcon;
 
 /** The slot glyph, or the generic pot when unslotted. */
 export const mealTypeIcon = (mealType: MealType | null): Icon =>

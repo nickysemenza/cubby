@@ -1,8 +1,3 @@
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
-import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
@@ -35,6 +30,11 @@ import {
   useAppViewportBounds,
   useVirtualKeyboard,
 } from "~/lib/hooks/use-virtual-keyboard";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
+import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
@@ -201,7 +201,7 @@ function MobileRouteBar({
         size="icon"
         className="size-11"
       >
-        <CaretLeftIcon className="size-5" />
+        <ChevronLeftIcon className="size-5" />
       </Button>
       <div className="min-w-0">
         <p className="truncate font-heading text-sm font-semibold tracking-tight">
@@ -292,7 +292,7 @@ function WorkspaceSidebar({
           aria-keyshortcuts="Meta+K Control+K"
           title="Search Cubby (⌘K)"
         >
-          <MagnifyingGlassIcon className="size-3.5" />
+          <SearchIcon className="size-3.5" />
           {expanded && (
             <span className="hidden lg:contents">
               Search
@@ -406,9 +406,9 @@ function SidebarToggle({
       title={`${label} (⌘\\)`}
     >
       {expanded ? (
-        <SidebarSimpleIcon className="size-3.5" />
+        <SidebarIcon className="size-3.5" />
       ) : (
-        <CaretRightIcon className="size-3.5" />
+        <ChevronRightIcon className="size-3.5" />
       )}
     </Button>
   );
@@ -521,7 +521,7 @@ function SidebarExpandedDomainGroup({
           <span aria-hidden="true" className="size-1.5 shrink-0" />
         )}
         <span className="min-w-0 truncate">{group.label}</span>
-        <CaretDownIcon
+        <ChevronDownIcon
           className={cn(
             // Visible at rest so foldability is discoverable; full on hover.
             "ml-auto size-2.5 opacity-40 transition-opacity group-hover/fold:opacity-100 group-focus-visible/fold:opacity-100",

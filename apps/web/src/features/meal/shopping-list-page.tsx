@@ -2,8 +2,6 @@ import type { MealRecipeId } from "@cubby/schemas/identifiers";
 import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { hashKey, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -23,6 +21,8 @@ import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { DualCostSummaryInline } from "~/ui/data-ink/dual-cost-display";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
 import { Picker } from "~/ui/forms/picker";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -250,7 +250,7 @@ function ShoppingListActions({
         disabled={hydrated && remaining === buyCount}
         onClick={onClearChecked}
       >
-        <ArrowCounterClockwiseIcon />
+        <ResetIcon />
         Clear ticks
       </Button>
     </Row>

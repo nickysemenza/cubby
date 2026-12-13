@@ -1,9 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { MinusCircleIcon } from "@phosphor-icons/react/dist/csr/MinusCircle";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useState } from "react";
@@ -18,6 +15,9 @@ import { formatCount } from "~/lib/number-format";
 import { useSectionCount } from "~/ui/data-ink/table/detail-section-state";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { ExcludedIcon } from "~/ui/icons/excluded.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
 import { Button } from "~/ui/primitives/button";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Section } from "~/ui/surfaces/section";
@@ -64,14 +64,14 @@ function OutcomeGlyph({ outcome }: { outcome: Outcome }) {
   const className = "size-3.5 shrink-0";
   if (outcome.state === "failed")
     return (
-      <WarningCircleIcon
+      <ErrorIcon
         aria-label="Failed"
         className={cn(className, "text-destructive")}
       />
     );
   if (outcome.state === "completed")
     return (
-      <CheckCircleIcon
+      <SuccessIcon
         aria-label="Done"
         className={cn(
           className,
@@ -80,7 +80,7 @@ function OutcomeGlyph({ outcome }: { outcome: Outcome }) {
       />
     );
   return (
-    <MinusCircleIcon
+    <ExcludedIcon
       aria-label="Skipped"
       className={cn(className, "text-muted-foreground")}
     />

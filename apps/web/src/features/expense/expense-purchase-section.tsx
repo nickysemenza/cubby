@@ -1,6 +1,5 @@
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { FunnelIcon } from "@phosphor-icons/react/dist/csr/Funnel";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, type FC } from "react";
@@ -23,6 +22,7 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import { SourceMoneySubtext } from "~/ui/data-ink/source-money-subtext";
 import { RecordList, RecordRow, RecordTotal } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { FilterIcon } from "~/ui/icons/filter.gen";
 import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -211,7 +211,7 @@ export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
               className="shrink-0 text-muted-foreground hover:text-foreground"
               aria-label={`Show every Expense from ${data.purchase.vendorName ?? "this vendor"}`}
             >
-              <FunnelIcon className="size-3.5" />
+              <FilterIcon className="size-3.5" />
             </Link>
           ) : (
             <NoneValue />

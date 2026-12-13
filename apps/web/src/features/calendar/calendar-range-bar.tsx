@@ -3,7 +3,6 @@ import {
   sumCalendarDays,
 } from "@cubby/schemas/calendar";
 import { countLabel } from "@cubby/shared/pluralize";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useRef } from "react";
 import { createPortal } from "react-dom";
 
@@ -11,6 +10,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 
 import type { CalendarDayRange } from "./calendar-day-interaction";
@@ -150,7 +150,7 @@ export function CalendarRangeBar({
           title="Clear selection (Esc)"
           onClick={onClear}
         >
-          <XIcon />
+          <CloseIcon />
         </Button>
       </span>
     </section>,

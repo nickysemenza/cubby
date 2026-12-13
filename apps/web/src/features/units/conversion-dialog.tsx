@@ -2,7 +2,6 @@ import type { AmountKind, WAmount, WConversionStep } from "@cubby/recipebridge";
 import { type Amount, amount } from "@cubby/schemas/codec";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CalculatorIcon } from "@phosphor-icons/react/dist/csr/Calculator";
 import { err, ok } from "neverthrow";
 import * as React from "react";
 import { useId, useState } from "react";
@@ -14,6 +13,7 @@ import type { BaseKind } from "~/lib/conversion-coverage";
 import type { Result } from "~/lib/result-types";
 import { wasm } from "~/lib/wasm";
 import { FormWrapper } from "~/ui/forms/form-utils";
+import { ConvertIcon } from "~/ui/icons/convert.gen";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
@@ -312,7 +312,7 @@ export function ConversionDialog({
               />
             }
           >
-            <CalculatorIcon className="size-3" />
+            <ConvertIcon className="size-3" />
             {!compact && <span>Convert</span>}
           </DialogTrigger>
           <TooltipContent sideOffset={6}>Open unit converter</TooltipContent>

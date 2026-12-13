@@ -1,7 +1,7 @@
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -36,7 +36,7 @@ export const NavDropdown = ({ group }: { group: NavGroup }) => {
           weight={isGroupActive ? "bold" : "regular"}
         />
         <span className="hidden xl:inline">{label}</span>
-        <CaretDownIcon className="-ml-0.5 size-2.5 opacity-70" />
+        <ChevronDownIcon className="-ml-0.5 size-2.5 opacity-70" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-44">
         {children.map((item) => {
