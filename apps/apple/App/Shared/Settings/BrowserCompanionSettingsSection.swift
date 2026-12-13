@@ -135,8 +135,10 @@ struct BrowserCompanionSettingsSection: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                Button("Copy code", systemImage: CubbyIcon.copy.systemName) { Self.copy(issued.connectionCode) }
-                    .accessibilityIdentifier("settings.browser.copyCode")
+                Button("Copy code", systemImage: CubbyIcon.copy.systemName) {
+                    Self.copy(issued.connectionCode)
+                }
+                .accessibilityIdentifier("settings.browser.copyCode")
                 Text(
                     """
                     1. Install Cubby Browser Companion from the Chrome Web Store (trusted testers) or load it unpacked.
@@ -154,9 +156,11 @@ struct BrowserCompanionSettingsSection: View {
                 if issuing {
                     LoadingIndicator(label: "Creating code")
                 } else {
-                    Button("Create connection code", systemImage: CubbyIcon.key.systemName) { Task { await issueCode() } }
-                        .disabled(deviceLabel.trimmingCharacters(in: .whitespaces).isEmpty)
-                        .accessibilityIdentifier("settings.browser.createCode")
+                    Button("Create connection code", systemImage: CubbyIcon.key.systemName) {
+                        Task { await issueCode() }
+                    }
+                    .disabled(deviceLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .accessibilityIdentifier("settings.browser.createCode")
                 }
             }
         } header: {

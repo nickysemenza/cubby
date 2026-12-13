@@ -4,10 +4,10 @@ import {
   normalizeBrowserDomain,
   type BrowserCompanionSettings,
 } from "@cubby/schemas/browser-companion";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useId, useState } from "react";
 
 import { NumberInput } from "~/ui/forms/number-input";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
@@ -175,7 +175,7 @@ function DomainList({
                   onChange(domains.filter((entry) => entry !== domain))
                 }
               >
-                <XIcon aria-hidden />
+                <CloseIcon aria-hidden />
               </Button>
             </li>
           ))}
