@@ -7,7 +7,6 @@ import {
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
 import { cn } from "cn";
-import { addDays, format, parseISO } from "date-fns";
 import { Fragment, type ReactNode } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";
@@ -52,13 +51,12 @@ export const groupItemsByDay = (
 ): AgendaGroup[] => {
   const days = new Set<string>();
   if (range && includeEmptyDays) {
-    const end = parseISO(range.endDateExclusive);
     for (
-      let cursor = parseISO(range.startDate);
-      cursor < end;
-      cursor = addDays(cursor, 1)
+      let day = range.startDate;
+      day < range.endDateExclusive;
+      day = shiftPlainDate(day, 1)
     ) {
-      days.add(format(cursor, "yyyy-MM-dd"));
+      days.add(day);
     }
   }
   for (const item of items) {

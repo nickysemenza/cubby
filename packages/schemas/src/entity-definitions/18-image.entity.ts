@@ -397,7 +397,6 @@ export const { definition, readSchemas } = defineEntityModel(
         description:
           "Add photos to attach them to recipes, products, and places.",
       },
-      icons: { emoji: "🖼️" },
       detail: {
         omitRelations: {
           "sighting-devices":

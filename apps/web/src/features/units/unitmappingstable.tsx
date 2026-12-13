@@ -12,7 +12,8 @@ import {
   conversionCoverage,
 } from "~/lib/conversion-coverage";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { unitKindOrNull, wasm } from "~/lib/wasm";
+import { tryFormatAmount } from "~/lib/quantity-presentation-core";
+import { unitKindOrNull } from "~/lib/wasm";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Row } from "~/ui/surfaces/row";
 
@@ -149,7 +150,7 @@ export const UnitMappingsTable: React.FC<{
           id: "from",
           header: "From",
           cellClassName: "pr-4 tabular-nums",
-          cell: (m) => wasm.format_amount(m.a),
+          cell: (m) => tryFormatAmount(m.a),
         },
         {
           id: "to",
@@ -158,7 +159,7 @@ export const UnitMappingsTable: React.FC<{
           cell: (m) => (
             <Row as="span" align="center" gap="xs">
               <KindAccent unit={m.b.unit} covered={covered} />
-              <span className="tabular-nums">{wasm.format_amount(m.b)}</span>
+              <span className="tabular-nums">{tryFormatAmount(m.b)}</span>
             </Row>
           ),
         },

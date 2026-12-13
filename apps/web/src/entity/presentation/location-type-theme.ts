@@ -6,18 +6,9 @@ import {
 import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { getLocationTypeColor, type LocationType } from "@cubby/shared";
 
+import { LOCATION_ICONS } from "~/entity/generated/location-icons.gen";
 import type { Icon } from "~/ui/icon";
-import { AreaIcon } from "~/ui/icons/area.gen";
-import { BagIcon } from "~/ui/icons/bag.gen";
-import { BedIcon } from "~/ui/icons/bed.gen";
-import { CabinetIcon } from "~/ui/icons/cabinet.gen";
-import { DrawerIcon } from "~/ui/icons/drawer.gen";
 import { FurnitureIcon } from "~/ui/icons/furniture.gen";
-import { HouseIcon } from "~/ui/icons/house.gen";
-import { PlanterIcon } from "~/ui/icons/planter.gen";
-import { PurchaseIcon } from "~/ui/icons/purchase.gen";
-import { ShelfIcon } from "~/ui/icons/shelf.gen";
-import { TableIcon } from "~/ui/icons/table.gen";
 
 import { getCategoryIcon } from "./category-theme";
 
@@ -67,42 +58,24 @@ const typeToGroup = {
   planter: "containers",
 } satisfies Record<LocationType, LocationTypeGroup>;
 
-// Exhaustive at construction: a new LocationType without a key here is a compile
-// error (replaces the old assertNever default-case guarantee).
-const locationIcons = {
-  house: HouseIcon,
-  room: HouseIcon,
-  area: AreaIcon,
-  bag: BagIcon,
-  shelf: ShelfIcon,
-  table: TableIcon,
-  drawer: DrawerIcon,
-  cart: PurchaseIcon,
-  cabinet: CabinetIcon,
-  box: CabinetIcon,
-  bed: BedIcon,
-  planter: PlanterIcon,
-  furniture: FurnitureIcon,
-} satisfies Record<LocationType, Icon>;
-
 /**
  * Get the icon component for a location type
  */
 export const getLocationIcon = (type: LocationType | null): Icon =>
-  // safe: complete Record keyed by the enum. `furniture` is an instance of a
-  // Product; callers holding that Product should prefer `getLocationGlyph`,
-  // which resolves the SKU's category icon instead. Null is a type-less hint
-  // (a search hit that carries no type).
-  type ? locationIcons[type] : FurnitureIcon;
+  // `LOCATION_ICONS` is generated from the schema's location type option
+  // glyphs and covers every type. `furniture` is an instance of a Product;
+  // callers holding that Product should prefer `getLocationGlyph`, which
+  // resolves the SKU's category icon instead. Null is a type-less hint (a
+  // search hit that carries no type).
+  type ? LOCATION_ICONS[type] : FurnitureIcon;
 
 /**
  * The glyph for a location, resolving identity before form factor.
  *
  * A `furniture` location has no form factor of its own, so its shape comes from the SKU. The
  * product's *category* icon is the right fallback rather than a new column:
- * nine of the sixteen location types already render the same `Box`, so a
- * per-type glyph was never carrying much, while `storage` / `tools` /
- * `household` distinguish the cases that matter.
+ * `storage` / `tools` / `household` distinguish the cases that matter, where
+ * one generic furniture glyph would not.
  */
 export const getLocationGlyph = (location: {
   type: LocationType | null;
@@ -111,7 +84,7 @@ export const getLocationGlyph = (location: {
   } | null;
 }): Icon => {
   if (location.type && location.type !== "furniture")
-    return locationIcons[location.type];
+    return LOCATION_ICONS[location.type];
   const feature = fieldEnvelopeFor(location.product, "categoryFeature");
   return feature
     ? getCategoryIcon(

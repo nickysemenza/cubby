@@ -88,6 +88,22 @@ export function householdLocalDate(date: Date = new Date()): string {
   return householdDayFormat.format(date);
 }
 
+let householdHourFormat: Intl.DateTimeFormat | undefined;
+
+/**
+ * Hour of the day (0–23) at `date` in the household's timezone. Pair it with
+ * `householdLocalDate` on the same instant when a default depends on both the
+ * day and the time of day, so the two can never straddle midnight.
+ */
+export function householdHour(date: Date = new Date()): number {
+  householdHourFormat ??= new Intl.DateTimeFormat("en-US", {
+    timeZone: HOUSEHOLD_TIMEZONE,
+    hour: "numeric",
+    hourCycle: "h23",
+  });
+  return Number(householdHourFormat.format(date));
+}
+
 /** Shift calendar months, clamping month ends in the household's timezone. */
 export function shiftPlainDateMonths(value: string, months: number): string {
   const day = new TZDate(

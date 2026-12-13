@@ -249,6 +249,7 @@ struct CompanionCommand: AsyncParsableCommand {
     }
 
     private func log(_ message: String, toStandardError: Bool = false) {
+        // display-format-ok: CLI log
         let line = "\(Date.now.formatted(.iso8601.time(includingFractionalSeconds: false))) \(message)"
         if toStandardError { CLI.printError(line) } else { print(line) }
         fflush(stdout)

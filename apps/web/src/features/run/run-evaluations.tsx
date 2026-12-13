@@ -35,7 +35,7 @@ function formatMinutesLeft(minutes: number) {
 /** "950/min", "4.5/min", "0.2/min". */
 function formatPace(perMinute: number) {
   return perMinute >= 10
-    ? `${Math.round(perMinute).toLocaleString()}/min`
+    ? `${formatCount(Math.round(perMinute))}/min`
     : `${Math.round(perMinute * 10) / 10}/min`;
 }
 

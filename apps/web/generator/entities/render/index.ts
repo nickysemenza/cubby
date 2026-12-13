@@ -35,7 +35,7 @@ export const renderEntityArtifacts = (
   ...renderFieldEnvelopeArtifacts(entities),
   ...renderEntityReadArtifacts(entities),
   ...renderEntitySchemaArtifacts(entities),
-  renderOptionGlyphs(entities),
+  ...renderOptionGlyphs(entities),
   ...renderSwiftEntityCatalog(entities),
   ...renderStructuredValueSchemas(entities),
   ...renderSwiftSharedConstants(),

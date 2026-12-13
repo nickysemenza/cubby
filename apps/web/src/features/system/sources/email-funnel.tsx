@@ -336,9 +336,9 @@ function lastHourThroughput(queue: MailImportQueue) {
 
 /** Mail import's live queue: what waits, what researches, and recent throughput. */
 function ImportQueue({ queue }: { queue: MailImportQueue }) {
-  const now = useDisplayNow() ?? Date.now();
+  const now = useDisplayNow();
   const readyAge =
-    queue.readyToImport > 0 && queue.newestReadyReceivedAt
+    now !== undefined && queue.readyToImport > 0 && queue.newestReadyReceivedAt
       ? [
           `newest ${formatCompactRelative(queue.newestReadyReceivedAt, now)}`,
           ...(queue.oldestReadyReceivedAt

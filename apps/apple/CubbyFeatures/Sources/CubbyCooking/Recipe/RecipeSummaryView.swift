@@ -109,7 +109,7 @@ package struct RecipeSummaryView: View {
         let grams = latest.actualYieldGrams ?? latest.estimatedYieldGrams
         let containers = latest.yieldDetails?.containers.map(\.label).joined(separator: " + ")
         let summaryParts: [String] = [
-            "\(latest.scale.formatted(.number.precision(.fractionLength(0...2))))×",
+            "\(ValueFormat.count(latest.scale, maxFractionDigits: 2))×",
             grams.map { "Made \($0) g" },
             containers,
         ].compactMap { $0 }
@@ -132,7 +132,7 @@ package struct RecipeSummaryView: View {
                         .foregroundStyle(CubbyTokens.foreground)
                 }
                 if scaleDiffers {
-                    let scaleText = latest.scale.formatted(.number.precision(.fractionLength(0...2)))
+                    let scaleText = ValueFormat.count(latest.scale, maxFractionDigits: 2)
                     Button("Use \(scaleText)× scale") {
                         factor = latest.scale
                     }

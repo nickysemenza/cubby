@@ -2,6 +2,7 @@ import type {
   ExpenseAnalyzeAggregate,
   ExpenseAnalyzeReadyOut,
 } from "@cubby/schemas/project";
+// oxlint-disable-next-line cubby/no-inline-display-format -- machine-readable export names
 import { format } from "date-fns";
 
 type ExportPeriod = "current" | "previous";

@@ -627,6 +627,7 @@ mod tests {
         #[serde(rename = "currencyRange")]
         currency_range: Vec<RangeVector>,
         amount: Vec<AmountVector>,
+        quantity: Vec<AmountVector>,
         #[serde(rename = "sourceMoney")]
         source_money: Vec<SourceMoneyVector>,
         #[serde(rename = "fxRate")]
@@ -738,6 +739,18 @@ mod tests {
                 upper_value: v.upper,
             };
             assert_eq!(crate::format_amount_labeled(amount), v.out, "{label}");
+        }
+    }
+
+    #[test]
+    fn quantity_matches_the_shared_vectors() {
+        for v in vectors().quantity {
+            let label = format!("{:?} {}", v.unit, v.value);
+            assert_eq!(
+                crate::parse::format_display_quantity(v.value, v.unit),
+                v.out,
+                "{label}"
+            );
         }
     }
 

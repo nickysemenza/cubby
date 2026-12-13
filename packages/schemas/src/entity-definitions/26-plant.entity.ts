@@ -141,7 +141,6 @@ const { definition, readSchemas } = defineEntityModel({
         "Plants appear here as cultivars are planted, bought, or judged worth growing.",
       actionLabel: "New Plant",
     },
-    icons: { emoji: "🌿" },
     detail: {
       summary: [
         {

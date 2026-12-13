@@ -23,6 +23,7 @@ import type {
 import type { EntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { EntityDeclarationMetadata } from "@cubby/schemas/entity-definitions/definition";
 import { EntityDeclarationError } from "./declaration-types.ts";
+import { entityEmoji } from "../icons.ts";
 import type {
   CompiledEntity,
   CompiledPresentation,
@@ -1312,6 +1313,7 @@ export const compilePresentation = (
   const shelfSubtitle = list.shelf?.subtitle ?? mobileSubtitle;
   return {
     ...presentation,
+    icons: { emoji: entityEmoji(facts.entityKey) },
     recordGlyph: compileRecordGlyph(presentation, lookup, context),
     edit,
     detail: {

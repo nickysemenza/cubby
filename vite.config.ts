@@ -380,6 +380,18 @@ export default defineConfig({
         },
       },
       {
+        files: ["apps/web/src/**/*.{js,jsx,ts,tsx}"],
+        excludeFiles: [
+          ...TEST_FILES,
+          "apps/web/src/lib/**",
+          "apps/web/src/**/*.gen.*",
+          "apps/web/src/**/*.stories.*",
+        ],
+        rules: {
+          "cubby/no-inline-display-format": "error",
+        },
+      },
+      {
         files: ["apps/web/src/**/*.tsx"],
         excludeFiles: [...TEST_FILES, "apps/web/src/ui/primitives/**"],
         rules: {

@@ -4,7 +4,6 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { format, parseISO } from "date-fns";
 import type { ReactNode } from "react";
 
 import { actionsForSurface } from "~/entity/actions/action-items";
@@ -12,6 +11,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { mealListLabel } from "~/features/meal/meal-format";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { DenseCellContext } from "~/ui/data-ink/stacked-value";
 import { FieldValueMark } from "~/ui/machinery/value-mark";
@@ -146,7 +146,7 @@ function TodayMealsContent({
                     leading={
                       item.date === asOf.meals.from
                         ? "Today"
-                        : format(parseISO(item.date), "EEE")
+                        : formatCalendarDay(item.date, "weekdayShort")
                     }
                   >
                     <EntityRefLink

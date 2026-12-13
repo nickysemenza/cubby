@@ -270,6 +270,7 @@ package struct EntityEditorSheet: View {
             if descriptor.acceptsImages {
                 if let suggestion = photoDaySuggestion(model) {
                     Section {
+                        // display-format-ok: camera time
                         Button("Use photo date: \(suggestion.formatted(date: .abbreviated, time: .omitted))")
                         {
                             model.draft["observedOn"] = .string(PlainDate(suggestion).rawValue)

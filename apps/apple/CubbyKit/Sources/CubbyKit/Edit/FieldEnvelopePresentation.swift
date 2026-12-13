@@ -442,15 +442,8 @@ extension FieldEnvelopePresentation {
         default: "Unsupported column: \(column)"
         }
     }
-    public static func instant(_ date: Date, timeZone: TimeZone = .current) -> String {
-        let locale = Locale(identifier: "en_US")
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = locale
-        calendar.timeZone = timeZone
-        let style = Date.FormatStyle(
-            locale: locale, calendar: calendar, timeZone: timeZone
-        ).month(.abbreviated).day().hour().minute()
-        return date.formatted(style)
+    public static func instant(_ date: Date, timeZone: TimeZone = HouseholdDay.timeZone) -> String {
+        DatePresentation.format(date, as: .monthDayTime, timeZone: timeZone)
     }
     private static func plural(_ n: Int, _ one: String, _ many: String) -> String {
         "\(n) \(n == 1 ? one : many)"

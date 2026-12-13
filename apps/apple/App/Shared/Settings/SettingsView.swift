@@ -598,7 +598,7 @@ private struct PhotoStorageRows: View {
             .settingsRowHeight()
             LabeledContent("Rows") {
                 Text(
-                    "\(summary.hashedCount.formatted()) hashed · \(summary.classifiedCount.formatted()) classified · \(summary.syncedSightingCount.formatted()) synced"
+                    "\(ValueFormat.count(summary.hashedCount)) hashed · \(ValueFormat.count(summary.classifiedCount)) classified · \(ValueFormat.count(summary.syncedSightingCount)) synced"
                 )
             }
             .settingsRowHeight()

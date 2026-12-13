@@ -1,7 +1,6 @@
 import type { CalendarItem, CalendarSourceKind } from "@cubby/schemas/calendar";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
-import { format } from "date-fns";
 import {
   type ComponentProps,
   Suspense,
@@ -384,7 +383,7 @@ function StripDay({
             : "text-muted-foreground",
         )}
       >
-        {format(zoned, "EEE")}
+        {formatCalendarDay(zoned, "weekdayShort")}
       </span>
       <span
         aria-hidden

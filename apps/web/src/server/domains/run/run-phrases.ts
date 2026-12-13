@@ -26,6 +26,8 @@ import {
 import type { RunWorkProgress } from "@cubby/schemas/run-work-progress";
 import { z } from "zod";
 
+import { formatCount } from "~/lib/number-format";
+
 const photoPhraseInput = z.object({
   kind: z.literal("photo_inventory"),
   batches: z.array(z.object({ imageCount: z.number().int() })),
@@ -95,7 +97,7 @@ const ENDED = new Set([
 const FAILED = new Set(["failed", "dispatch_failed"]);
 
 const plural = (count: number, one: string, many = `${one}s`) =>
-  `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
+  `${formatCount(count)} ${count === 1 ? one : many}`;
 
 const purposeOf = (row: RunPhraseRow): RunPurpose | null =>
   runPurpose.safeParse(row.purpose).data ?? null;
@@ -332,14 +334,12 @@ export function runOutcomeLine(
   if (outcomes) {
     counts = joined([
       outcomes.imported > 0 && `${plural(outcomes.imported, "email")} imported`,
-      outcomes.linked > 0 &&
-        `${outcomes.linked.toLocaleString("en-US")} linked`,
-      outcomes.unrelated > 0 &&
-        `${outcomes.unrelated.toLocaleString("en-US")} unrelated`,
+      outcomes.linked > 0 && `${formatCount(outcomes.linked)} linked`,
+      outcomes.unrelated > 0 && `${formatCount(outcomes.unrelated)} unrelated`,
       outcomes.needsMember > 0 &&
-        `${outcomes.needsMember.toLocaleString("en-US")} need you`,
+        `${formatCount(outcomes.needsMember)} need you`,
       outcomes.waiting + outcomes.needsResearch > 0 &&
-        `${(outcomes.waiting + outcomes.needsResearch).toLocaleString("en-US")} waiting`,
+        `${formatCount(outcomes.waiting + outcomes.needsResearch)} waiting`,
     ]);
   } else if (purpose === "mail_discovery") {
     const progress = z
@@ -353,13 +353,13 @@ export function runOutcomeLine(
         progress.data.saved > 0 &&
           `${plural(progress.data.saved, "email")} saved`,
         progress.data.unrelated > 0 &&
-          `${progress.data.unrelated.toLocaleString("en-US")} skipped`,
+          `${formatCount(progress.data.unrelated)} skipped`,
       ]);
   } else if (row.ordersSeen + row.imported + row.updated + row.skipped > 0) {
     counts = joined([
       row.imported > 0 && `${plural(row.imported, "order")} imported`,
-      row.updated > 0 && `${row.updated.toLocaleString("en-US")} updated`,
-      row.skipped > 0 && `${row.skipped.toLocaleString("en-US")} skipped`,
+      row.updated > 0 && `${formatCount(row.updated)} updated`,
+      row.skipped > 0 && `${formatCount(row.skipped)} skipped`,
     ]);
   } else if (work) {
     const phases = [...work.completed, work.current];
@@ -368,7 +368,7 @@ export function runOutcomeLine(
     counts = joined([
       processed > 0 &&
         `${plural(processed, work.current.unit, work.current.unit)} checked`,
-      failures > 0 && `${failures.toLocaleString("en-US")} failed`,
+      failures > 0 && `${formatCount(failures)} failed`,
     ]);
   }
   if (FAILED.has(row.status))

@@ -120,12 +120,12 @@ package struct PhotoAttachment: Identifiable {
     package static func shortDate(from raw: String?) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
         let prefix = String(raw.prefix(10))
-        let formatter = DateFormatter()
+        let formatter = DateFormatter()  // display-format-ok: POSIX day parse
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
         guard let date = formatter.date(from: prefix) else { return prefix }
-        return date.formatted(.dateTime.month(.abbreviated).day())
+        return date.formatted(.dateTime.month(.abbreviated).day())  // display-format-ok: camera day
     }
 }
 

@@ -111,12 +111,27 @@ function spanContext(
   end: string | null,
   today: string,
   distance: "words" | "compact" = "words",
-): string | null {
+): string {
   if (end !== null && start <= today && end >= today) return "ongoing";
-  const days = plainDateDaysBetween(
-    today,
+  return relativeDay(
     end !== null && end < today ? end : start,
+    today,
+    distance,
   );
+}
+
+/**
+ * A plain day's distance from the household today, by civil day: "today",
+ * "yesterday", "in 3 days", "about 2 months ago", or compact "5d ago",
+ * "in 7 mo". Pinned with native `DatePresentation.plainDate` by
+ * `golden-vectors/date-presentation.json`.
+ */
+export function relativeDay(
+  day: string,
+  today: string = householdLocalDate(),
+  distance: "words" | "compact" = "words",
+): string {
+  const days = plainDateDaysBetween(today, day);
   return distance === "words"
     ? calendarDayContext(days)
     : compactCalendarDayContext(days);
@@ -129,20 +144,24 @@ function validCalendarDays(...days: (string | null)[]): boolean {
 }
 
 /** Calendar-day distance avoids elapsed-hour rounding at midnight and DST. */
-function calendarDayContext(days: number): string | null {
-  if (days < 0) {
-    if (days === -1) return "yesterday";
-    const future = calendarDayContext(-days);
-    return future?.replace(/^in /, "").concat(" ago") ?? null;
-  }
+function calendarDayContext(days: number): string {
   if (days === 0) return "today";
   if (days === 1) return "tomorrow";
-  if (days < 30) return `in ${days} days`;
-  const months = Math.max(1, Math.round(days / DAYS_PER_MONTH));
-  if (days < 365)
-    return `in about ${months} ${months === 1 ? "month" : "months"}`;
-  const years = Math.round(days / DAYS_PER_YEAR);
-  return `in about ${years} ${years === 1 ? "year" : "years"}`;
+  if (days === -1) return "yesterday";
+  const magnitude = Math.abs(days);
+  let amount: string;
+  if (magnitude < 30) amount = `${magnitude} days`;
+  else if (magnitude < 365) {
+    const months = Math.min(
+      11,
+      Math.max(1, Math.round(magnitude / DAYS_PER_MONTH)),
+    );
+    amount = `about ${months} ${months === 1 ? "month" : "months"}`;
+  } else {
+    const years = Math.max(1, Math.round(magnitude / DAYS_PER_YEAR));
+    amount = `about ${years} ${years === 1 ? "year" : "years"}`;
+  }
+  return days < 0 ? `${amount} ago` : `in ${amount}`;
 }
 
 /** "today", "5d ago", "in 3w", "in 7 mo", "2y ago" — calendar days, not hours. */

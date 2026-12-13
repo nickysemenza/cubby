@@ -1,5 +1,4 @@
-import { addDays, format, parseISO } from "date-fns";
-
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import {
   projectScheduleRow,
   type ProjectScheduleRow,
@@ -82,12 +81,12 @@ export function projectScheduleWindow(
   );
   const first = dates.length
     ? dates.reduce((a, b) => (a < b ? a : b))
-    : format(today, "yyyy-MM-dd");
+    : householdLocalDate(today);
   const last = dates.length
     ? dates.reduce((a, b) => (a > b ? a : b))
-    : format(today, "yyyy-MM-dd");
+    : householdLocalDate(today);
   return {
-    startDate: format(addDays(parseISO(first), -14), "yyyy-MM-dd"),
-    endDate: format(addDays(parseISO(last), 45), "yyyy-MM-dd"),
+    startDate: shiftPlainDate(first, -14),
+    endDate: shiftPlainDate(last, 45),
   };
 }

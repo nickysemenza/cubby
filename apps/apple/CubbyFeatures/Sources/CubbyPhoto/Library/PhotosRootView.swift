@@ -279,6 +279,7 @@ private struct PhotoLibraryBrowser: View {
                         ToolbarItem(placement: .automatic) {
                             Menu("Jump to month", systemImage: CubbyIcon.calendar.systemName) {
                                 ForEach(library.months) { month in
+                                    // display-format-ok: photo month
                                     Button(month.id.formatted(.dateTime.month(.wide).year())) {
                                         withAnimation(reduceMotion ? nil : .default) {
                                             proxy.scrollTo(month.id, anchor: .top)
@@ -737,6 +738,7 @@ private struct MonthSection: View {
     }
 
     private var header: some View {
+        // display-format-ok: photo month
         Text(month.id == .distantPast ? "Undated" : month.id.formatted(.dateTime.month(.wide).year()))
             .font(.headline)
             .padding(.horizontal, 12)

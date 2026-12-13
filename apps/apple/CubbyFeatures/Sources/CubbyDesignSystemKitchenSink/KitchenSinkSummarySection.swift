@@ -252,7 +252,7 @@ private struct StackedBreakdownSpecimen: View {
             rows: vendors.prefix(config.worstCase ? 7 : 4).enumerated().map { index, vendor in
                 SummaryBreakdownRow(
                     label: vendor.0, value: vendor.1,
-                    valueText: "$" + vendor.1.formatted(.number.precision(.fractionLength(2))),
+                    valueText: ValueFormat.columnCurrency(vendor.1),
                     tone: .category(index), isFloor: index == 2)
             },
             totalText: "$16,539.00"

@@ -290,7 +290,7 @@ struct BrowserCompanionSettingsSection: View {
         var parts: [String] = []
         parts.append(grant.extensionVersion.map { "Extension \($0)" } ?? "Not connected yet")
         if let seen = grant.lastSeenAt {
-            parts.append("Seen \(seen.formatted(.relative(presentation: .named, unitsStyle: .wide)))")
+            parts.append("Seen \(DatePresentation.relativeInstant(seen, now: now))")
         }
         parts.append(grant.captureCount == 1 ? "1 capture" : "\(grant.captureCount) captures")
         let sites = grant.grantedOrigins.count

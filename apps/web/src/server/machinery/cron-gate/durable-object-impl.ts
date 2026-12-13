@@ -67,6 +67,7 @@ function householdWeekStart(day: string): string {
 let householdHourFormat: Intl.DateTimeFormat | undefined;
 
 function householdLocalHour(instant: Date): number {
+  // oxlint-disable-next-line cubby/no-inline-display-format -- extracts the household hour
   householdHourFormat ??= new Intl.DateTimeFormat("en-US", {
     timeZone: HOUSEHOLD_TIMEZONE,
     hour: "2-digit",

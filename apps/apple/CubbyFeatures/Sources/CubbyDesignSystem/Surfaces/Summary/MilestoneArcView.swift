@@ -98,7 +98,7 @@ package struct MilestoneArcView: View {
     }
 
     static func day(_ date: Date) -> String {
-        date.formatted(.dateTime.month(.abbreviated).day())
+        DatePresentation.format(date, as: .monthDay)
     }
 }
 

@@ -9,6 +9,44 @@ public struct DatePresentation: Sendable, Equatable {
     public let exact: String
     public var text: String { "\(absolute) · \(relative)" }
 
+    public enum Preset: String, Sendable {
+        case dateShort, monthDay, weekdayShort, weekdayMonthDay, weekdayLongMonthDay
+        case clock, dateShortTime, monthDayTime
+        case monthShort, monthLong, monthShortYear, monthLongYear
+
+        fileprivate func localized(_ style: Date.FormatStyle) -> Date.FormatStyle {
+            switch self {
+            case .dateShort: style.month(.abbreviated).day().year()
+            case .monthDay: style.month(.abbreviated).day()
+            case .weekdayShort: style.weekday(.abbreviated)
+            case .weekdayMonthDay: style.weekday(.abbreviated).month(.abbreviated).day()
+            case .weekdayLongMonthDay: style.weekday(.wide).month(.wide).day()
+            case .clock: style.hour().minute()
+            case .dateShortTime: style.month(.abbreviated).day().year().hour().minute()
+            case .monthDayTime: style.month(.abbreviated).day().hour().minute()
+            case .monthShort: style.month(.abbreviated)
+            case .monthLong: style.month(.wide)
+            case .monthShortYear: style.month(.abbreviated).year()
+            case .monthLongYear: style.month(.wide).year()
+            }
+        }
+    }
+
+    /// Formats an instant in the household zone.
+    public static func format(
+        _ date: Date, as preset: Preset, locale: Locale = .autoupdatingCurrent,
+        timeZone: TimeZone = HouseholdDay.timeZone
+    ) -> String {
+        date.formatted(preset.localized(style(locale, timeZone: timeZone)))
+    }
+
+    /// Validates and formats a civil day in the household calendar.
+    public static func format(
+        day value: String, as preset: Preset, locale: Locale = .autoupdatingCurrent
+    ) -> String? {
+        HouseholdDay.date(from: value).map { format($0, as: preset, locale: locale) }
+    }
+
     /// Fractional seconds first, then whole seconds, through one shared transcoder: every
     /// rendered timestamp parses here, and allocating a formatter per call dominated it.
     public static func parse(_ value: String) -> Date? {
@@ -22,7 +60,7 @@ public struct DatePresentation: Sendable, Equatable {
     ) -> Self {
         Self(
             absolute: absolute(date, now: now, compact: compact, locale: locale),
-            relative: distance(date.timeIntervalSince(now), compact: compact),
+            relative: relativeInstant(date, now: now, compact: compact),
             exact: date.formatted(
                 style(locale).month(.abbreviated).day().year().hour().minute().second()
                     .timeZone(.specificName(.short))))
@@ -33,7 +71,7 @@ public struct DatePresentation: Sendable, Equatable {
         _ date: Date, now: Date = .now, compact: Bool = false, locale: Locale = .autoupdatingCurrent
     ) -> String {
         guard compact else {
-            return date.formatted(style(locale).month(.abbreviated).day().year().hour().minute())
+            return format(date, as: .dateShortTime, locale: locale)
         }
         return day(date, now: now, compact: true, locale: locale)
     }
@@ -128,8 +166,7 @@ public struct DatePresentation: Sendable, Equatable {
         return value
     }()
 
-    /// The chosen fields in the locale's own order and clock. A fixed POSIX pattern printed
-    /// English month names and a 12-hour clock for everyone; keep POSIX for wire formats only.
+    /// The chosen fields in the locale's own order and clock.
     private static func style(_ locale: Locale, timeZone: TimeZone = HouseholdDay.timeZone)
         -> Date.FormatStyle
     {
@@ -141,11 +178,11 @@ public struct DatePresentation: Sendable, Equatable {
     /// A calendar day; a compact one drops the year when it is this year.
     private static func day(_ date: Date, now: Date, compact: Bool, locale: Locale) -> String {
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        let style = style(locale).month(.abbreviated).day()
-        return date.formatted(compact && sameYear ? style : style.year())
+        return format(date, as: compact && sameYear ? .monthDay : .dateShort, locale: locale)
     }
 
-    private static func distance(_ seconds: Double, compact: Bool) -> String {
+    public static func relativeInstant(_ date: Date, now: Date = .now, compact: Bool = false) -> String {
+        let seconds = date.timeIntervalSince(now)
         let magnitude = abs(seconds).rounded()
         if magnitude < 45 { return "now" }
         let minutes = Int((magnitude / 60).rounded())

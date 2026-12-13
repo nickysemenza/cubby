@@ -210,6 +210,7 @@ function nextTwoHourTick(now: Date): Date {
   let candidate = nextHourlyTick(now);
   for (let i = 0; i < 24; i += 1) {
     const localHour = Number(
+      // oxlint-disable-next-line cubby/no-inline-display-format -- extracts the household hour
       new Intl.DateTimeFormat("en-US", {
         timeZone: HOUSEHOLD_TIMEZONE,
         hour: "2-digit",

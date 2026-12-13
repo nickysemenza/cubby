@@ -211,10 +211,13 @@ private struct LifecycleRowView: View {
     }
 
     private var span: String {
-        guard let first = row.intervals.first?.start.date() else { return "" }
-        let start = first.formatted(date: .abbreviated, time: .omitted)
-        guard let end = row.intervals.last?.end.valueIfPresent??.date() else { return "\(start) →" }
-        return "\(start) – \(end.formatted(date: .abbreviated, time: .omitted))"
+        guard let first = row.intervals.first?.start.rawValue,
+            let start = DatePresentation.format(day: first, as: .dateShort)
+        else { return "" }
+        guard let last = row.intervals.last?.end.valueIfPresent??.rawValue,
+            let end = DatePresentation.format(day: last, as: .dateShort)
+        else { return "\(start) →" }
+        return "\(start) – \(end)"
     }
 
     private var accessibilitySummary: String {

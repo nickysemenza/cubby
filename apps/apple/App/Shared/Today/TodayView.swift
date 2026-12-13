@@ -364,9 +364,7 @@ struct TodayView: View {
     }
 
     private var displayDate: String {
-        HouseholdDay.date(from: householdDay)?.formatted(
-            Date.FormatStyle(date: .omitted, time: .omitted, timeZone: HouseholdDay.timeZone)
-                .weekday(.wide).month(.wide).day()) ?? householdDay
+        DatePresentation.format(day: householdDay, as: .weekdayLongMonthDay) ?? householdDay
     }
 
     /// Keeps the visible day, nutrition query, and breakdown link on one household-day value.

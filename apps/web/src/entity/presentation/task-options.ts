@@ -1,27 +1,31 @@
-import { addDays, endOfWeek, format, startOfWeek } from "date-fns";
+import { endOfWeek, startOfWeek } from "date-fns";
 import { match } from "ts-pattern";
 
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
+
 /**
- * Resolves a due-date preset (as read off the "due" column filter) into
- * inclusive "YYYY-MM-DD" bounds on `dueFrom`/`dueTo`, anchored on today's local
- * date (task `dueDate` is timezone-free, so bounds are computed from local
- * `today`, never UTC). An unknown/undefined preset resolves to `{}`.
+ * Resolves a due-date preset (as read off the "Due deadline" column filter) into
+ * inclusive "YYYY-MM-DD" bounds on `dueFrom`/`dueTo`, anchored on the
+ * household's current day. An unknown/undefined preset resolves to `{}`.
  */
 export function resolveDueRange(preset: string | undefined): {
   dueFrom?: string;
   dueTo?: string;
 } {
-  const today = new Date();
-  const todayStr = format(today, "yyyy-MM-dd");
+  const today = householdLocalDate();
   return match(preset)
-    .with("overdue", () => ({ dueTo: todayStr }))
-    .with("week", () => ({
-      dueFrom: format(startOfWeek(today), "yyyy-MM-dd"),
-      dueTo: format(endOfWeek(today), "yyyy-MM-dd"),
-    }))
+    .with("overdue", () => ({ dueTo: today }))
+    .with("week", () => {
+      const day = parsePlainDate(today);
+      return {
+        dueFrom: formatPlainDate(startOfWeek(day)),
+        dueTo: formatPlainDate(endOfWeek(day)),
+      };
+    })
     .with("30d", () => ({
-      dueFrom: todayStr,
-      dueTo: format(addDays(today, 30), "yyyy-MM-dd"),
+      dueFrom: today,
+      dueTo: shiftPlainDate(today, 30),
     }))
     .otherwise(() => ({}));
 }
