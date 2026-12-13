@@ -19,7 +19,7 @@ package struct RecipeSummaryView: View {
     @State private var factor = 1.0
     /// Sub-recipe lines the cook already has made (weigh from the jar instead of making a batch).
     @State private var alreadyMade: Set<Int> = []
-    @State private var previousCooks: [RecipePreviousCookOut] = []
+    @State private var previousCooks: [RecipePreviousCooksOutItemsItem] = []
 
     enum Mode: String, CaseIterable, Hashable {
         case formula, cook, prep, matrix
@@ -98,15 +98,14 @@ package struct RecipeSummaryView: View {
     }
 
     private func loadPreviousCooks() async {
-        guard let client = appModel.client else { return }
-        if let result = try? await client.native_recipe_previousCooks(
-            body: RecipePreviousCooksInput(id: row.id, limit: 5)
+        if let result = try? await appModel.client.recipePreviousCooks(
+            RecipePreviousCooksInput(id: row.id, limit: 5)
         ) {
             previousCooks = result.items
         }
     }
 
-    private func lastTimeCard(_ latest: RecipePreviousCookOut) -> some View {
+    private func lastTimeCard(_ latest: RecipePreviousCooksOutItemsItem) -> some View {
         let grams = latest.actualYieldGrams ?? latest.estimatedYieldGrams
         let containers = latest.yieldDetails?.containers.map(\.label).joined(separator: " + ")
         let summaryParts: [String] = [

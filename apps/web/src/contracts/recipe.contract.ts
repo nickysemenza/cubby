@@ -305,7 +305,10 @@ export const recipeContract = defineContract(
     }),
     previousCooks: query({
       exposure: "capability",
-      native: true,
+      native: {
+        method: "recipePreviousCooks",
+        doc: "Recent genuine cooks of a recipe (scale, yield, containers, and cook note), newest first.",
+      },
       description:
         "Recent genuine cooks of a recipe (scale, measured yield, container breakdown, and cook note), newest first. Excludes future plans with no cook evidence.",
       input: recipePreviousCooksInput,
