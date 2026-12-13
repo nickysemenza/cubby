@@ -1151,3 +1151,9 @@ export async function loadPiWriteScopeCommitHooks() {
     lineIdentifierRequests,
   };
 }
+
+export async function loadReceiptProductAutoCreateHooks() {
+  const { ensureReceiptLineProducts } =
+    await import("~/server/domains/purchase-import/repo/receipt-product-auto-create");
+  return { ensureReceiptLineProducts };
+}

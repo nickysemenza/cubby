@@ -95,7 +95,6 @@ import {
   loadSellerVendor,
   resolveProvenOrderLineProducts,
 } from "~/server/domains/purchase-import/repo/order-line-proof";
-import { ensureReceiptLineProducts } from "~/server/domains/purchase-import/repo/receipt-product-auto-create";
 import {
   planLineMatch,
   restatesRecordedLines,
@@ -154,6 +153,7 @@ import {
 } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { loadVendorAccountOwners } from "~/server/domains/vendor-account/repo/vendor-account-owners";
 import { vendorNameResolution } from "~/server/domains/vendor/policy/vendor-identity";
+import { loadReceiptProductAutoCreateHooks } from "~/server/entity-kernel/plugins";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
   computeChanges,
@@ -2863,6 +2863,8 @@ async function insertItemizedOrderExpenses(
   // Callers have passed every conflict and conservation check: a verified
   // structured receipt line that no Product is proven to be gets an observed
   // Product now, so it books linked. Enrichment is requested after settling.
+  const { ensureReceiptLineProducts } =
+    await loadReceiptProductAutoCreateHooks();
   const created = await ensureReceiptLineProducts(tx, {
     purchaseId,
     vendorId: parseEntityId(
