@@ -25,7 +25,9 @@ import {
   formatEstimate,
   formatKcal,
 } from "~/lib/nutrition-format";
+import { formatDisplayQuantity } from "~/lib/quantity-presentation-core";
 import { wasm as workerWasm, wasmServerFormat } from "~/server/wasm";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
 
 const estimateMeasure = z.enum(["cost", "kcal", "macro", "share"]);
 
@@ -105,6 +107,21 @@ describe("display-format golden vectors", () => {
     "currencyRange $lower..$upper -> $out",
     ({ lower, upper, out }) => {
       expect(formatCurrencyRange(lower, upper ?? undefined)).toBe(out);
+    },
+  );
+
+  it.each(vectors.amount)(
+    "amount $value $unit -> $out",
+    ({ unit, value, out, ...rest }) => {
+      const upper = "upper" in rest ? rest.upper : undefined;
+      expect(tryFormatAmount({ unit, value, upperValue: upper })).toBe(out);
+    },
+  );
+
+  it.each(vectors.quantity)(
+    "quantity $value $unit -> $out",
+    ({ unit, value, out }) => {
+      expect(formatDisplayQuantity(value, unit)).toBe(out);
     },
   );
 

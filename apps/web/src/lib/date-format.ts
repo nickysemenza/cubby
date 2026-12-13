@@ -1,5 +1,5 @@
 import { TZDate } from "@date-fns/tz";
-import { format, formatDistance } from "date-fns";
+import { format } from "date-fns";
 
 import { HOUSEHOLD_TIMEZONE } from "~/lib/household-date";
 import { parsePlainDate } from "~/lib/plain-date";
@@ -45,6 +45,8 @@ const DATE_PRESETS = {
   monthYearCompact: "MMM yy",
   /** January 2026 */
   monthYearLong: "MMMM yyyy",
+  /** Mon */
+  weekdayShort: "EEE",
   /** Mon, Jan 5 */
   weekdayMonthDay: "EEE, MMM d",
   /** Mon 1/5 */
@@ -148,15 +150,64 @@ export function formatCalendarDay(
   return format(day, DATE_PRESETS[preset]);
 }
 
-/** Elapsed time from now, independent of the display zone. */
+/**
+ * Elapsed time between two instants as words ("50 minutes ago", "in about 2
+ * hours") or compact ("50 min ago", "in 2h"). Elapsed seconds only, so the
+ * host zone and DST never change the answer. Seconds round half away from
+ * zero, below 45 is "now"; minutes, hours and days each round from the
+ * previous unit and switch at 60 minutes and 24 hours. Words keep days
+ * through 29, compact switches to weeks at 7; months clamp to 1–11 through
+ * 364 days, then years. Pinned with native `DatePresentation` by
+ * `golden-vectors/date-presentation.json`.
+ */
+function elapsedDistance(seconds: number, compact: boolean): string {
+  const magnitude = Math.round(Math.abs(seconds));
+  if (magnitude < 45) return "now";
+  const minutes = Math.round(magnitude / 60);
+  const hours = Math.round(minutes / 60);
+  const days = Math.round(hours / 24);
+  const [count, unit, approximate] =
+    minutes < 60
+      ? [minutes, compact ? "min" : "minute", false]
+      : hours < 24
+        ? [hours, compact ? "h" : "hour", true]
+        : days < 7 || (!compact && days < 30)
+          ? [days, compact ? "d" : "day", false]
+          : days < 30
+            ? [Math.round(days / 7), "w", false]
+            : days < 365
+              ? [
+                  Math.min(11, Math.max(1, Math.round(days / DAYS_PER_MONTH))),
+                  compact ? "mo" : "month",
+                  true,
+                ]
+              : [
+                  Math.round(days / DAYS_PER_YEAR),
+                  compact ? "y" : "year",
+                  true,
+                ];
+  const label = !compact && count !== 1 ? `${unit}s` : unit;
+  const space = !compact || unit === "min" || unit === "mo" ? " " : "";
+  const amount = `${!compact && approximate ? "about " : ""}${count}${space}${label}`;
+  return seconds > 0 ? `in ${amount}` : `${amount} ago`;
+}
+
+function relativeTo(
+  value: Date | string | number,
+  now: number,
+  compact: boolean,
+): string {
+  const instant = new Date(value).getTime();
+  if (Number.isNaN(instant)) return "Invalid Date";
+  return elapsedDistance((instant - now) / 1000, compact);
+}
+
+/** Elapsed time from now in words, independent of the display zone. */
 export function formatRelative(
   value: Date | string | number,
   now: number = Date.now(),
 ): string {
-  const instant = new Date(value);
-  if (Number.isNaN(instant.getTime())) return "Invalid Date";
-  if (Math.abs(now - instant.getTime()) < 45_000) return "now";
-  return formatDistance(instant, now, { addSuffix: true });
+  return relativeTo(value, now, false);
 }
 
 /** Compact table distance; minutes and months have unambiguous units. */
@@ -164,26 +215,7 @@ export function formatCompactRelative(
   value: Date | string | number,
   now: number = Date.now(),
 ): string {
-  const instant = new Date(value).getTime();
-  if (Number.isNaN(instant)) return "Invalid Date";
-  const seconds = Math.round(Math.abs(now - instant) / 1000);
-  if (seconds < 45) return "now";
-  const minutes = Math.round(seconds / 60);
-  const hours = Math.round(minutes / 60);
-  const days = Math.round(hours / 24);
-  const amount =
-    minutes < 60
-      ? `${minutes} min`
-      : hours < 24
-        ? `${hours}h`
-        : days < 7
-          ? `${days}d`
-          : days < 30
-            ? `${Math.round(days / 7)}w`
-            : days < 365
-              ? `${Math.min(11, Math.round(days / DAYS_PER_MONTH))} mo`
-              : `${Math.round(days / DAYS_PER_YEAR)}y`;
-  return instant > now ? `in ${amount}` : `${amount} ago`;
+  return relativeTo(value, now, true);
 }
 
 /** String-only captions share DateDisplay's full timestamp presentation. */

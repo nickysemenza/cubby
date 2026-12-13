@@ -1,11 +1,106 @@
+import dateVectors from "@cubby/shared/golden-vectors/date-presentation.json";
 import { TZDate } from "@date-fns/tz";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import {
   formatCalendarDay,
+  formatCompactRelative,
   formatInstant,
   formatPlainDate,
+  formatRelative,
 } from "./date-format";
+import { relativeDay } from "./date-span";
+import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "./household-date";
+
+const dateVector = z
+  .object({
+    style: z.string(),
+    in: z.string(),
+    now: z.string(),
+    out: z.string(),
+    compact: z.string().optional(),
+    note: z.string().optional(),
+  })
+  .strict();
+
+const dayVectors = z.array(dateVector).parse(dateVectors.day);
+const instantVectors = z.array(dateVector).parse(dateVectors.instant);
+
+const absoluteDayStyles = [
+  "dateShort",
+  "monthDay",
+  "weekdayShort",
+  "weekdayMonthDay",
+  "weekdayLongMonthDay",
+] as const;
+const absoluteInstantStyles = [
+  "dateShort",
+  "monthDay",
+  "clock",
+  "dateShortTime",
+  "monthDayTime",
+] as const;
+
+const isOneOf = <T extends string>(
+  values: readonly T[],
+  value: string,
+): value is T => (values as readonly string[]).includes(value);
+
+type DateVector = z.infer<typeof dateVector>;
+type Rendered = { out: string; compact?: string };
+
+function renderDay(row: DateVector): Rendered {
+  if (row.style === "relativeDay") {
+    const today = householdLocalDate(new Date(row.now));
+    return {
+      out: relativeDay(row.in, today, "words"),
+      compact: relativeDay(row.in, today, "compact"),
+    };
+  }
+  if (!isOneOf(absoluteDayStyles, row.style))
+    throw new Error(`Unknown day style ${row.style}`);
+  return { out: formatCalendarDay(row.in, row.style) };
+}
+
+function renderInstant(row: DateVector): Rendered {
+  if (row.style === "relativeInstant") {
+    const now = Date.parse(row.now);
+    return {
+      out: formatRelative(row.in, now),
+      compact: formatCompactRelative(row.in, now),
+    };
+  }
+  if (!isOneOf(absoluteInstantStyles, row.style))
+    throw new Error(`Unknown instant style ${row.style}`);
+  return { out: formatInstant(row.in, row.style) };
+}
+
+const expected = ({ out, compact }: DateVector): Rendered =>
+  compact === undefined ? { out } : { out, compact };
+
+// Shared with native DatePresentationTests: canonical English, household zone,
+// a fixed `now` per row. Every row must dispatch; an unknown style fails.
+describe("date-presentation golden vectors", () => {
+  it("formats in the household zone", () => {
+    expect(dateVectors.timeZone).toBe(HOUSEHOLD_TIMEZONE);
+  });
+
+  it.each(dayVectors)("day $style $in at $now -> $out", (row) => {
+    expect(renderDay(row)).toEqual(expected(row));
+  });
+
+  it.each(instantVectors)("instant $style $in at $now -> $out", (row) => {
+    expect(renderInstant(row)).toEqual(expected(row));
+  });
+});
+
+describe("relative time adapters", () => {
+  it("renders Invalid Date for an unparseable instant", () => {
+    expect(formatRelative("not-a-date", 0)).toBe("Invalid Date");
+    expect(formatCompactRelative(Number.NaN, 0)).toBe("Invalid Date");
+  });
+});
 
 // Household zone is America/Los_Angeles: PDT (UTC-7) until 2026-11-01 02:00
 // local, PST (UTC-8) after; PST until 2026-03-08 02:00 local, PDT after.
