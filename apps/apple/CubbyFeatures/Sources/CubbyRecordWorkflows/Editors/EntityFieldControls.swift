@@ -14,6 +14,7 @@ package struct EntityFieldControl: View {
     @Bindable package var model: GenericEntityEditModel
     /// Titles of picked references, so a row shows a name rather than a shortcode.
     @Binding package var pickedTitles: [String: String]
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var picking = false
     @State private var newToken = ""
     @State private var explaining = false
@@ -40,33 +41,69 @@ package struct EntityFieldControl: View {
     /// footer follows as sibling rows rather than wrapping the field in one tall cell.
     @ViewBuilder
     package var body: some View {
+        let current = model.resolutionForEditor(field)
+        let envelope = current ?? model.original.flatMap { FieldEnvelope.of($0, field: field) }
+        let stale = current == nil
         if field.controlKind == .specialized, field.valueSchema != nil {
             control
-            footer
+            resolution(envelope, stale: stale, inline: false)
+            validation
         } else {
+            let inline = usesInlineMenu(envelope, stale: stale)
+            // Preserve the control's focus and picker state when a draft changes its caption.
+            let layout =
+                inline
+                ? AnyLayout(HStackLayout(spacing: 0))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                control
-                footer
+                layout {
+                    control
+                    resolution(envelope, stale: stale, inline: inline)
+                }
+                validation
             }
         }
     }
 
+    private func usesInlineMenu(_ envelope: FieldEnvelope?, stale: Bool) -> Bool {
+        #if os(iOS)
+            guard !textSize.isAccessibilitySize else { return false }
+            guard let envelope else { return model.isCreate && field.resolution?.none != nil }
+            // Editing a sibling invalidates every saved resolution. Keep ordinary rows stable,
+            // but always show a staged assignment or a changed field's pending state.
+            if stale {
+                guard value == (model.original?[key] ?? .null),
+                    !envelope.actions(field: field).contains(where: isStaged)
+                else { return false }
+            }
+            switch envelope.state(field: field).tone {
+            case .set: return true
+            case .none: return envelope.visibleEmptyLabel(field: field) == nil
+            default: return false
+            }
+        #else
+            return false
+        #endif
+    }
+
     @ViewBuilder
-    private var footer: some View {
-        if let envelope = model.resolutionForEditor(field) {
-            resolutionLine(envelope)
-        } else if let original = model.original, let saved = FieldEnvelope.of(original, field: field) {
-            resolutionLine(saved, stale: true)
+    private func resolution(_ envelope: FieldEnvelope?, stale: Bool, inline: Bool) -> some View {
+        if let envelope {
+            resolutionLine(envelope, stale: stale, inline: inline)
         } else if model.isCreate, let policy = field.resolution, policy.none != nil {
             // A new record inherits by default; an explicit None must stay reachable before save.
             HStack {
-                Spacer()
+                if !inline { Spacer() }
                 resolutionMenu {
                     Button(FieldAssignmentAction.setNoneLabel(policy)) { model.stageResolutionNone(key) }
                         .accessibilityIdentifier("editor.\(model.descriptor.key.rawValue).\(key).none")
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var validation: some View {
         if let error = model.dateRangeErrors[key] ?? model.fieldErrors[key] {
             Text(error)
                 .font(.caption)
@@ -79,8 +116,11 @@ package struct EntityFieldControl: View {
 
     // MARK: - Resolution
 
-    /// One secondary line under the control: the state marker, the effective value and where it
-    /// comes from, and a menu holding the actions the saved envelope's current controls allow.
+    private func isStaged(_ action: FieldAssignmentAction) -> Bool {
+        action.kind != .keepValue && action.payload.allSatisfy { (model.draft[$0.key] ?? .null) == $0.value }
+    }
+
+    /// An inline menu for ordinary choices, or a secondary line when the source matters.
     /// A staged action is an ordinary draft edit, so Save needs no separate notice.
     ///
     /// `stale`: the draft differs from the saved record, so the saved result may no longer hold
@@ -88,30 +128,28 @@ package struct EntityFieldControl: View {
     /// controls, staged as their plain patches; Keep this value is withheld because it pins the
     /// saved effective value.
     @ViewBuilder
-    private func resolutionLine(_ envelope: FieldEnvelope, stale: Bool = false) -> some View {
+    private func resolutionLine(_ envelope: FieldEnvelope, stale: Bool, inline: Bool) -> some View {
         let state = envelope.state(field: field)
         let offered = envelope.actions(field: field).filter { !stale || $0.kind != .keepValue }
-        let staged =
-            stale
-            ? offered.first { action in
-                action.payload.allSatisfy { (model.draft[$0.key] ?? .null) == $0.value }
-            }
-            : nil
+        let staged = stale ? offered.first(where: isStaged) : nil
         let actions = offered.filter { $0 != staged }
         let caption =
             stale
             ? staged.map(stagedCaption) ?? "Inheritance updates when saved"
             : resolutionCaption(envelope, hasActions: !actions.isEmpty)
         let explains = field.explanation != nil && model.recordID != nil
-        if caption != nil || !actions.isEmpty || explains {
+        if (!inline && caption != nil) || !actions.isEmpty || explains {
             HStack(spacing: CubbyTokens.Space.xs) {
-                Image(systemName: state.systemImage).imageScale(.small).accessibilityHidden(true)
-                if let caption {
-                    Text(caption).fixedSize(horizontal: false, vertical: true)
+                if !inline {
+                    Image(systemName: state.systemImage).imageScale(.small).accessibilityHidden(true)
+                    if let caption {
+                        Text(caption).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: CubbyTokens.Space.sm)
                 }
-                Spacer(minLength: CubbyTokens.Space.sm)
                 if !actions.isEmpty || explains {
                     resolutionMenu {
+                        if inline { Text(caption ?? state.label) }
                         ForEach(actions) { action in
                             Button(actionLabel(action, envelope: envelope)) {
                                 if stale {
@@ -450,7 +488,7 @@ package struct EntityFieldControl: View {
 
     private func singleReference(_ reference: FieldReference) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            HStack {
+            HStack(spacing: 0) {
                 Button {
                     picking = true
                 } label: {
@@ -462,7 +500,7 @@ package struct EntityFieldControl: View {
                             Text("None").foregroundStyle(.secondary)
                         }
                     }
-                    .frame(minHeight: CubbyTokens.touchTarget)
+                    .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

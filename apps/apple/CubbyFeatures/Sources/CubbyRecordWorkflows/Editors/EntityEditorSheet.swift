@@ -283,6 +283,10 @@ package struct EntityEditorSheet: View {
             }
         }
         .formStyle(.grouped)
+        #if os(iOS)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .listSectionSpacing(.compact)
+        #endif
         .keyboardDismissBar()
         .disabled(isSaving || model.isLoading)
         .accessibilityIdentifier("editor.\(key.rawValue)")
@@ -309,6 +313,9 @@ package struct EntityEditorSheet: View {
             .accessibilityIdentifier("editor.\(key.rawValue).\(field.key).openOnWeb")
         } else {
             EntityFieldControl(field: field, model: model, pickedTitles: $pickedTitles)
+                #if os(iOS)
+                    .listRowInsets(.vertical, 3)
+                #endif
         }
     }
 
