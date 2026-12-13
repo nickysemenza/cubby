@@ -175,14 +175,14 @@ package enum RecordRowMetrics {
 
     #if os(iOS)
         package static let thumbnail: CGFloat = 36
-        package static let minHeight: CGFloat = 44
+        package static let minHeight: CGFloat = CubbyTokens.rowHeight
         package static let verticalPadding: CGFloat = 4
         package static let titleFont = Font.subheadline.weight(.semibold)
         package static let contextFont = Font.caption
         package static let titleLineLimit = 2
     #else
         package static let thumbnail: CGFloat = 24
-        package static let minHeight: CGFloat = 34
+        package static let minHeight: CGFloat = CubbyTokens.rowHeight
         package static let verticalPadding: CGFloat = 4
         package static let titleFont = Font.subheadline.weight(.medium)
         package static let contextFont = Font.caption

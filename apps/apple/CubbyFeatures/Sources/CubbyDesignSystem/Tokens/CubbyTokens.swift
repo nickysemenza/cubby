@@ -45,14 +45,14 @@ package enum CubbyTokens {
 
     // MARK: Interaction and attention.
 
-    /// Links, selection and inline interaction: the shared link blue.
+    /// Links, selection and inline interaction: the shared Orchard green.
     package static let interaction = Color("Interaction")
     package static let linkSurface = Color("LinkSurface")
-    /// Primary calls to action: Botanica forest in Light, Warm Bone in Warm Dark.
+    /// Primary calls to action: forest green in Light, mint in Warm Dark.
     package static let cta = Color("AccentColor")
-    /// Text and glyphs on a `cta` fill: white on forest, near-black on Warm Bone.
+    /// Text and glyphs on a `cta` fill: white on forest, near-black on mint.
     package static let onAccent = Color("OnAccent")
-    /// Text and glyphs on an `interaction` fill. The Warm Dark link is a light blue, so dark mode
+    /// Text and glyphs on an `interaction` fill. The Warm Dark link is a light green, so dark mode
     /// flips to black for contrast; light mode stays white.
     ///
     /// UIKit and AppKit resolve a dynamic colour on whatever thread draws, so the provider must
@@ -151,6 +151,18 @@ package enum CubbyTokens {
     #else
         package static let hitTarget: CGFloat = 44
     #endif
+    /// Ink density, web's desktop metrics on Mac and the touch target on iOS. A control or text
+    /// input is at least `controlHeight` tall (30pt Mac, 44pt iOS); a list, table or checklist row
+    /// at least `rowHeight` (34pt Mac, 44pt iOS). Rows and controls grow with Dynamic Type.
+    #if os(macOS)
+        package static let controlHeight: CGFloat = 30
+        package static let rowHeight: CGFloat = 34
+    #else
+        package static let controlHeight: CGFloat = touchTarget
+        package static let rowHeight: CGFloat = touchTarget
+    #endif
+    /// The accent ring drawn inside a focused input's edge (web's 2px focus ring).
+    package static let focusRingWidth: CGFloat = 2
     /// Detail column reading width on Mac.
     package static let readingWidth: CGFloat = 720
 

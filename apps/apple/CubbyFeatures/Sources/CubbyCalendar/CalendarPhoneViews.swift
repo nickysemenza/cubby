@@ -60,12 +60,12 @@ package struct CalendarWeekStrip: View {
                         .font(.body.weight(day == today ? .bold : .regular).monospacedDigit())
                         .fixedSize(horizontal: true, vertical: true)
                         .foregroundStyle(
-                            day == today ? CubbyTokens.onInteraction : CubbyTokens.foreground
+                            day == today ? CubbyTokens.onAccent : CubbyTokens.foreground
                         )
                         .frame(minWidth: 32, minHeight: 32)
                         .background {
                             if day == today {
-                                Circle().fill(CubbyTokens.foreground)
+                                Circle().fill(CubbyTokens.cta)
                             }
                         }
                         .overlay {
@@ -517,7 +517,7 @@ struct CalendarDayHeading: View {
             Spacer()
             if let trailing {
                 Text(trailing).font(.footnote.monospacedDigit()).foregroundStyle(
-                    CubbyTokens.graphiteSecondary)
+                    CubbyTokens.foregroundSecondary)
             }
         }
         .frame(minHeight: CubbyTokens.touchTarget)
@@ -558,6 +558,8 @@ struct CalendarMonthDots: View {
             .id(day)
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(CubbyTokens.canvas)
     }
 
     /// The selected day while it sits in this month, else today in it, else the month's first.
@@ -579,7 +581,7 @@ struct CalendarMonthDots: View {
                 ForEach(Array(CalendarStyle.weekdaySymbols(short: true).enumerated()), id: \.offset) {
                     _, name in
                     Text(name).font(.caption2.weight(.semibold)).foregroundStyle(
-                        CubbyTokens.graphiteSecondary
+                        CubbyTokens.foregroundSecondary
                     )
                     .frame(maxWidth: .infinity)
                 }
@@ -592,7 +594,9 @@ struct CalendarMonthDots: View {
                         dayCell(cell.day ?? 0)
                     }
                 }
-                .overlay(alignment: .top) { Rectangle().fill(CubbyTokens.hairline).frame(height: 1) }
+                .overlay(alignment: .top) {
+                    Rectangle().fill(CubbyTokens.hairline).frame(height: CubbyTokens.hairlineWidth)
+                }
             }
         }
     }
@@ -610,16 +614,18 @@ struct CalendarMonthDots: View {
                     .font(.title3.weight(isToday ? .semibold : .regular).monospacedDigit())
                     .foregroundStyle(
                         isToday
-                            ? CubbyTokens.onInteraction
-                            : inMonth ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
+                            ? CubbyTokens.onAccent
+                            : inMonth ? CubbyTokens.foreground : CubbyTokens.foregroundSecondary
                     )
                     .frame(width: 36, height: 36)
                     .background {
                         if isToday {
-                            Circle().fill(CubbyTokens.foreground)
+                            Circle().fill(CubbyTokens.cta)
+                        } else if selected {
+                            Circle().fill(CubbyTokens.well)
                         }
                         if selected {
-                            Circle().strokeBorder(CubbyTokens.interaction, lineWidth: 2).padding(-3)
+                            Circle().strokeBorder(CubbyTokens.cta, lineWidth: 2).padding(-3)
                         }
                     }
                 CalendarMarks(marks: window.marks(on: day, model: model))
