@@ -21,6 +21,7 @@ import { sourceOrderObservation } from "~/server/db/schema";
 import { siblingRetailerDomains } from "~/server/domains/purchase-money/policy/sibling-retailers";
 
 import {
+  allowedVendorDomains,
   approveDomain,
   isBuiltInDeniedDomain,
   originCoversDomain,
@@ -192,7 +193,9 @@ export async function readVendorPolicies(
         ? { vendorAccountIds: filter.vendorAccountIds }
         : undefined,
     )
-  ).filter((row) => vendorDomainsOf(row).length > 0);
+  ).filter(
+    (row) => allowedVendorDomains(vendorDomainsOf(row), settings).length > 0,
+  );
   if (!accounts.length) return [];
   const q = repositoryQueries(db);
   const [captures, holds] = await Promise.all([
@@ -234,7 +237,7 @@ export async function readVendorPolicies(
     holds.map((row) => [row.vendorAccountId as string | null, row.count]),
   );
   return accounts.map((row) => {
-    const vendorDomains = vendorDomainsOf(row);
+    const vendorDomains = allowedVendorDomains(vendorDomainsOf(row), settings);
     return {
       vendorAccountId: parseShortcodeFor(
         "vendorAccount",
@@ -245,7 +248,7 @@ export async function readVendorPolicies(
       accountLabel: accountLabelOf(row),
       vendorDomains,
       siblingDomains: siblingRetailerDomains(row),
-      ...resolveAccountPolicy(row, settings),
+      ...resolveAccountPolicy(row, settings, vendorDomains),
       health: {
         lastCaptureAt: lastCapture.get(row.vendorId)?.toISOString() ?? null,
         needsHumanCount: holdCount.get(row.vendorAccountId) ?? 0,

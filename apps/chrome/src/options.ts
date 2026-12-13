@@ -263,6 +263,7 @@ async function loadPage(state: ExtensionState) {
   if (!tab?.url || tab.id === undefined || !connection || connection.refusedAt)
     return;
   const url = tab.url;
+  if (URL.canParse(url) && new URL(url).origin === connection.origin) return;
   const denied = isDenied(url, state);
   const info: PageInfo = {
     tab,
@@ -543,6 +544,9 @@ function renderDownload(state: ExtensionState) {
   });
 }
 
+const MAX_ACCESS_ROWS = 5;
+let showAllAccess = false;
+
 async function renderAccess(state: ExtensionState) {
   const config = state.config?.config;
   const section = byId("access");
@@ -551,8 +555,17 @@ async function renderAccess(state: ExtensionState) {
     section.hidden = true;
     return;
   }
-  const rows: HTMLLIElement[] = [];
-  for (const vendor of config.vendorAccounts) {
+  const activeVendorId =
+    page && !page.denied
+      ? vendorAccountForUrl(config, page.url)?.vendorAccountId
+      : undefined;
+  const vendorRows: HTMLLIElement[] = [];
+  const ordered = [...config.vendorAccounts].sort(
+    (a, b) =>
+      Number(b.vendorAccountId === activeVendorId) -
+      Number(a.vendorAccountId === activeVendorId),
+  );
+  for (const vendor of ordered) {
     if (!vendor.passiveCapture.value && !vendor.backgroundFetch.value) continue;
     const origins = originPatternsFor(vendor);
     if (!origins.length || (await chrome.permissions.contains({ origins })))
@@ -580,7 +593,25 @@ async function renderAccess(state: ExtensionState) {
         });
     });
     item.append(grant);
-    rows.push(item);
+    vendorRows.push(item);
+  }
+  const rows: HTMLLIElement[] = showAllAccess
+    ? vendorRows
+    : vendorRows.slice(0, MAX_ACCESS_ROWS);
+  if (!showAllAccess && vendorRows.length > MAX_ACCESS_ROWS) {
+    const moreItem = element("li", { className: "card access-row" });
+    const remaining = vendorRows.length - MAX_ACCESS_ROWS;
+    const showMore = element("button", {
+      className: "secondary",
+      text: `Show ${remaining} more ${remaining === 1 ? "store" : "stores"}`,
+    });
+    showMore.type = "button";
+    showMore.addEventListener("click", () => {
+      showAllAccess = true;
+      void render();
+    });
+    moreItem.append(showMore);
+    rows.push(moreItem);
   }
   if (config.settings.checkoutBadgeDetection && !(await hasBroadAccess())) {
     const item = element("li", { className: "card access-row" });

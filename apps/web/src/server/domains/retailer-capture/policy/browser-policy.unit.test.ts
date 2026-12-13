@@ -67,6 +67,34 @@ describe("VendorAccount browser overrides", () => {
       value: false,
     });
   });
+
+  it("gates inherited capture on approved domains and blocks denied domains", () => {
+    const empty = {
+      browserPassiveCaptureOverride: null,
+      browserQuietBackfillOverride: null,
+      browserBackgroundFetchOverride: null,
+    };
+    expect(
+      resolveAccountPolicy(empty, settings, ["amazon.com"]).passiveCapture,
+    ).toMatchObject({ mode: "inherit", value: true, fallbackValue: true });
+    expect(
+      resolveAccountPolicy(empty, settings, ["shop.example"]).passiveCapture,
+    ).toMatchObject({ mode: "inherit", value: false, fallbackValue: false });
+    expect(
+      resolveAccountPolicy(
+        { ...empty, browserPassiveCaptureOverride: true },
+        settings,
+        ["shop.example"],
+      ).passiveCapture,
+    ).toMatchObject({ mode: "explicit", value: true, fallbackValue: false });
+    expect(
+      resolveAccountPolicy(
+        { ...empty, browserPassiveCaptureOverride: true },
+        settings,
+        ["chase.com"],
+      ).passiveCapture,
+    ).toMatchObject({ mode: "inherit", value: false, fallbackValue: false });
+  });
 });
 
 describe("domains", () => {

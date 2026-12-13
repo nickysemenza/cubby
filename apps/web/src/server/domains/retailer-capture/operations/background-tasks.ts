@@ -52,7 +52,7 @@ async function orderDetailCandidates(
   const accounts = (await memberAccounts(db, member)).filter((row) => {
     const domains = vendorDomainsOf(row);
     return (
-      resolveAccountPolicy(row, settings).backgroundFetch.value &&
+      resolveAccountPolicy(row, settings, domains).backgroundFetch.value &&
       domains.some((domain) => isApprovedHost(domain, settings)) &&
       orderDetailUrl(domains, "000-0000000-0000000") !== null
     );
@@ -207,7 +207,9 @@ export async function orderFetchEnabled(
   settings: BrowserCompanionSettings,
 ): Promise<boolean> {
   return (await memberAccounts(db, member)).some(
-    (row) => resolveAccountPolicy(row, settings).backgroundFetch.value,
+    (row) =>
+      resolveAccountPolicy(row, settings, vendorDomainsOf(row)).backgroundFetch
+        .value,
   );
 }
 

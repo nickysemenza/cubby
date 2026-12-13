@@ -73,8 +73,10 @@ A retailer is captured only when all of these hold:
 - Chrome grants host access.
 - This browser isn't paused.
 
-The popup lists any Cubby-enabled retailer that is missing Chrome access,
-with **Grant Chrome access**.
+The extension requests `https://*/*` host permission up front so approved stores
+work without per-site prompts. If a profile restricts site access in Chrome, the
+popup lists any Cubby-enabled retailer that is missing Chrome access, with
+**Grant Chrome access**.
 
 Locally the extension keeps only:
 

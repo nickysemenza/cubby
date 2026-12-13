@@ -48,12 +48,9 @@ test("the manifest asks for the companion's permissions and the registry matches
     "alarms",
     "downloads",
   ]);
-  expect(manifest["host_permissions"]).toBeUndefined();
+  expect(manifest["host_permissions"]).toEqual(["https://*/*"]);
   expect(manifest["content_scripts"]).toBeUndefined();
-  expect(manifest["optional_host_permissions"]).toEqual([
-    ...RETAILERS.flatMap((retailer) => retailer.originPatterns),
-    "https://*/*",
-  ]);
+  expect(manifest["optional_host_permissions"]).toBeUndefined();
   expect(manifest["content_security_policy"]).toEqual({
     extension_pages: "script-src 'self'; object-src 'none'; base-uri 'none'",
   });
@@ -69,7 +66,7 @@ test("the manifest asks for the companion's permissions and the registry matches
 });
 
 test("without Chrome host access, a connected extension reads no retailer page and offers the grant", async () => {
-  const harness = await launch("store");
+  const harness = await launch("restricted");
   try {
     const options = await connect(harness);
     await expect(options.locator("#access-list")).toContainText(
@@ -368,7 +365,7 @@ test("with quiet backfill off, an order list or supporting page is never read, a
 });
 
 test("a connection code for a Cubby this build was not configured for is refused", async () => {
-  const harness = await launch("store");
+  const harness = await launch("consented");
   try {
     const options = await openOptions(harness);
     const elsewhere = Buffer.from("https://cubby.example").toString(
