@@ -1,0 +1,374 @@
+import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
+import { cn } from "cn";
+import { type CSSProperties, type ReactNode, useId } from "react";
+
+import { PRECEDENCE_LAYERS, type PrecedenceLayer } from "./precedence-layers";
+
+/**
+ * One check's share of a record's score. `pass` earns its points, `gap`
+ * holds them back (a `defect` gap is the urgent kind), `exempt` is outside
+ * the denominator, and `diagnostic` never counted.
+ */
+export type ContributionState =
+  | "pass"
+  | "gap"
+  | "defect"
+  | "exempt"
+  | "diagnostic";
+
+export type ScoreSegment = {
+  key: string;
+  state: Exclude<ContributionState, "diagnostic">;
+  label: string;
+  /** Relative width; every counted check weighs the same by default. */
+  weight?: number;
+};
+
+const SEGMENT_FILL: Record<ScoreSegment["state"], string> = {
+  pass: "bg-positive",
+  gap: "bg-warning",
+  defect: "bg-destructive",
+  exempt: "bg-muted",
+};
+
+const SEGMENT_STATE_LABEL: Record<ScoreSegment["state"], string> = {
+  pass: "Passed",
+  gap: "Missing",
+  defect: "Defect",
+  exempt: "Exempt",
+};
+
+/** Exempt checks read as hatched so the state never rests on color alone. */
+const HATCH: CSSProperties = {
+  backgroundImage:
+    "repeating-linear-gradient(135deg, color-mix(in srgb, var(--muted-foreground) 55%, transparent) 0 1.5px, transparent 1.5px 4px)",
+};
+
+/** Each counted check is worth an equal share of 100. */
+export const pointsPerCheck = (counted: number): number =>
+  counted > 0 ? 100 / counted : 0;
+
+export const formatPoints = (points: number): string =>
+  points >= 10 || Number.isInteger(points)
+    ? String(Math.round(points))
+    : points.toFixed(1);
+
+/**
+ * The proportional strip of a record's checks: one segment per check (or per
+ * grouped run), in the order given. With `onSegmentClick` each segment is a
+ * button that names its check; without it the bar is one labelled image.
+ */
+export function SegmentedScoreBar({
+  segments,
+  variant = "full",
+  label,
+  activeKey,
+  onSegmentClick,
+  className,
+}: {
+  segments: readonly ScoreSegment[];
+  variant?: "full" | "mini";
+  label: string;
+  activeKey?: string | null;
+  onSegmentClick?: (key: string) => void;
+  className?: string;
+}) {
+  const interactive = onSegmentClick !== undefined;
+  const mini = variant === "mini";
+  if (segments.length === 0)
+    return (
+      <span
+        data-score-bar={variant}
+        className={cn(
+          "block w-full rounded-full bg-muted",
+          mini ? "h-1" : "h-2",
+          className,
+        )}
+      >
+        <span className="sr-only">{label}: no counted checks</span>
+      </span>
+    );
+  const frame = cn(
+    "m-0 flex w-full min-w-0 items-stretch overflow-hidden border-0 p-0",
+    mini ? "h-1.5 gap-px rounded-full" : "h-2.5 gap-0.5 rounded-sm",
+    className,
+  );
+  const drawn = segments.map((segment) => {
+    const title = `${segment.label} · ${SEGMENT_STATE_LABEL[segment.state]}`;
+    const style: CSSProperties = {
+      flexGrow: segment.weight ?? 1,
+      flexBasis: 0,
+      ...(segment.state === "exempt" ? HATCH : null),
+    };
+    const fill = cn(
+      "min-w-0.5 transition-opacity duration-150",
+      SEGMENT_FILL[segment.state],
+      activeKey && activeKey !== segment.key && "opacity-35",
+    );
+    return interactive ? (
+      <button
+        key={segment.key}
+        type="button"
+        data-score-segment={segment.key}
+        data-segment-state={segment.state}
+        aria-label={title}
+        aria-pressed={activeKey === segment.key}
+        title={title}
+        style={style}
+        className={cn(
+          fill,
+          "cursor-pointer outline-offset-1 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
+        )}
+        onClick={() => onSegmentClick(segment.key)}
+      />
+    ) : (
+      <span
+        key={segment.key}
+        aria-hidden
+        data-score-segment={segment.key}
+        data-segment-state={segment.state}
+        title={title}
+        style={style}
+        className={fill}
+      />
+    );
+  });
+  // Clickable segments are a labelled set of buttons; a static bar is read
+  // once by its label.
+  return interactive ? (
+    <fieldset data-score-bar={variant} aria-label={label} className={frame}>
+      {drawn}
+    </fieldset>
+  ) : (
+    <span data-score-bar={variant} className={frame}>
+      {drawn}
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
+
+/** `+pts` earned, `0/pts` held back, `exempt`, or a dash outside the score. */
+export function ContributionPoints({
+  state,
+  points,
+  className,
+}: {
+  state: ContributionState;
+  points: number;
+  className?: string;
+}) {
+  const text =
+    state === "pass"
+      ? `+${formatPoints(points)}`
+      : state === "gap" || state === "defect"
+        ? `0/${formatPoints(points)}`
+        : state === "exempt"
+          ? "exempt"
+          : "—";
+  const spoken =
+    state === "pass"
+      ? `earns ${formatPoints(points)} points`
+      : state === "gap" || state === "defect"
+        ? `holds back ${formatPoints(points)} points`
+        : state === "exempt"
+          ? "exempt from the score"
+          : "outside the score";
+  return (
+    <span
+      data-contribution={state}
+      className={cn(
+        "font-mono text-xs font-semibold whitespace-nowrap tabular-nums",
+        state === "pass"
+          ? "text-positive"
+          : state === "gap"
+            ? "text-warning-ink"
+            : state === "defect"
+              ? "text-destructive"
+              : "text-muted-foreground",
+        className,
+      )}
+    >
+      <span aria-hidden>{text}</span>
+      <span className="sr-only">{spoken}</span>
+    </span>
+  );
+}
+
+/** A compact `L1 Override` tag: the layer's ink on its own tinted surface. */
+export function LayerTag({
+  layer,
+  peeled = false,
+  full = false,
+  className,
+}: {
+  layer: PrecedenceLayer;
+  peeled?: boolean;
+  full?: boolean;
+  className?: string;
+}) {
+  const visual = PRECEDENCE_LAYERS[layer];
+  return (
+    <span
+      data-layer-tag={layer}
+      title={`${visual.tag} · ${visual.name}`}
+      style={{ color: visual.ink, backgroundColor: visual.surface }}
+      className={cn(
+        "inline-flex shrink-0 items-baseline gap-1 rounded-sm px-1 text-2xs leading-4 font-medium whitespace-nowrap",
+        peeled && "line-through opacity-50",
+        className,
+      )}
+    >
+      <span className="font-mono tabular-nums">{visual.tag}</span>
+      <span>{full ? visual.name : visual.short}</span>
+    </span>
+  );
+}
+
+const LEDGER_GRID =
+  "grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 @xl/ledger:grid-cols-[minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.3fr)_4.5rem]";
+
+/**
+ * The shared four-column hairline grammar: what (field or check), its
+ * effective value or status, the precedence chain that decided it, and its
+ * score contribution. On a narrow screen the value and chain wrap under the
+ * label, and the points stay at the row's end.
+ */
+export function ContributionLedger({
+  children,
+  label,
+  headings = ["Field / check", "Effective value", "Precedence", "Score"],
+  className,
+}: {
+  children: ReactNode;
+  label: string;
+  headings?: readonly [string, string, string, string];
+  className?: string;
+}) {
+  return (
+    <section
+      data-contribution-ledger
+      aria-label={label}
+      className={cn(
+        "@container/ledger min-w-0 overflow-hidden rounded-md border border-border bg-card",
+        className,
+      )}
+    >
+      <div aria-hidden className="hidden @xl/ledger:block">
+        <div
+          className={cn(
+            LEDGER_GRID,
+            "border-b border-border bg-muted/50 px-3 py-1.5 text-2xs font-semibold tracking-wide text-muted-foreground uppercase",
+          )}
+        >
+          {headings.map((heading, index) => (
+            <span
+              key={heading}
+              className={index === 3 ? "text-right" : undefined}
+            >
+              {heading}
+            </span>
+          ))}
+        </div>
+      </div>
+      <ul className="m-0 list-none divide-y divide-border p-0">{children}</ul>
+    </section>
+  );
+}
+
+export function ContributionRow({
+  rowKey,
+  label,
+  sublabel,
+  value,
+  chain,
+  contribution,
+  expanded = false,
+  onToggle,
+  highlighted = false,
+  dimmed = false,
+  children,
+}: {
+  rowKey: string;
+  label: ReactNode;
+  sublabel?: ReactNode;
+  value: ReactNode;
+  chain?: ReactNode;
+  contribution: { state: ContributionState; points: number } | null;
+  expanded?: boolean;
+  onToggle?: () => void;
+  highlighted?: boolean;
+  dimmed?: boolean;
+  /** The inline waterfall and controls, shown while expanded. */
+  children?: ReactNode;
+}) {
+  const expandable = onToggle !== undefined && children !== undefined;
+  // Unique per row instance: two open ledgers may share a row key.
+  const bodyId = useId();
+  return (
+    <li
+      data-contribution-row={rowKey}
+      data-highlighted={highlighted || undefined}
+      className={cn(
+        "transition-opacity duration-150",
+        highlighted && "bg-row-current",
+        dimmed && "opacity-45",
+      )}
+    >
+      <div className={cn(LEDGER_GRID, "items-baseline px-3 py-2 text-xs")}>
+        <span className="min-w-0">
+          {expandable ? (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-controls={bodyId}
+              onClick={onToggle}
+              className="group inline-flex max-w-full items-baseline gap-1 text-left font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <CaretRightIcon
+                aria-hidden
+                weight="bold"
+                className={cn(
+                  "size-3 shrink-0 translate-y-0.5 text-muted-foreground transition-transform duration-150",
+                  expanded && "rotate-90",
+                )}
+              />
+              <span className="min-w-0 break-words">{label}</span>
+            </button>
+          ) : (
+            <span className="font-medium text-foreground">{label}</span>
+          )}
+          {sublabel ? (
+            <span className="block truncate text-2xs text-muted-foreground">
+              {sublabel}
+            </span>
+          ) : null}
+        </span>
+        <span className="col-start-2 row-start-1 text-right @xl/ledger:col-start-4">
+          {contribution ? (
+            <ContributionPoints
+              state={contribution.state}
+              points={contribution.points}
+            />
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
+        </span>
+        <span className="col-span-2 min-w-0 break-words text-foreground tabular-nums @xl/ledger:col-span-1 @xl/ledger:col-start-2 @xl/ledger:row-start-1">
+          {value}
+        </span>
+        <span className="col-span-2 flex min-w-0 flex-wrap items-center gap-1 @xl/ledger:col-span-1 @xl/ledger:col-start-3 @xl/ledger:row-start-1">
+          {chain}
+        </span>
+      </div>
+      {expandable && expanded ? (
+        <div
+          id={bodyId}
+          data-contribution-detail={rowKey}
+          className="grid gap-2 border-t border-dashed border-border bg-muted/40 px-3 py-2 ps-7 text-xs"
+        >
+          {children}
+        </div>
+      ) : null}
+    </li>
+  );
+}

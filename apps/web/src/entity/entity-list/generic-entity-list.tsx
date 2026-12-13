@@ -1,3 +1,4 @@
+import { scoredEntities } from "@cubby/schemas/data-quality";
 import { isSlotListView } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
@@ -24,6 +25,11 @@ import {
   createEntityDisplayColumns,
   entityListHiddenColumns,
 } from "~/entity/display/entity-display";
+import {
+  QualityDrawerProvider,
+  QualityRowDrawer,
+  useQualityDrawers,
+} from "~/entity/display/quality-drawer";
 import { entities, entityLabel } from "~/entity/entities";
 import type { StandardEntity } from "~/entity/entity-contracts";
 import { useRememberRecordSequence } from "~/entity/entity-detail/record-sequence";
@@ -276,7 +282,15 @@ export interface GenericEntityListProps {
   readProjection?: ListReadProjection;
 }
 
-const STANDARD_OPTIONAL_COLUMNS = ["machineryStage", "dataQuality"] as const;
+const scoredEntitySet = new Set<string>(scoredEntities);
+const isScoredEntity = (entity: string) => scoredEntitySet.has(entity);
+
+/**
+ * Standard columns a named-column embed shows only when it names them. A
+ * scored entity's Quality column is on by default instead (unless its
+ * declaration hides it): the score is the record's health at a glance.
+ */
+const STANDARD_OPTIONAL_COLUMNS = ["machineryStage"] as const;
 
 /** A scoped roster uses the same columns, reads, selection and workbench as a page. */
 export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
@@ -326,6 +340,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
   const parts = NO_OVERRIDE.use(EMBEDDED_CONTEXT);
   const { columns: declared } = useListColumns(entity, parts, false);
   const [openIds, setOpenIds] = useState<ReadonlySet<string>>(new Set());
+  const qualityDrawers = useQualityDrawers();
   const helper = useMemo(() => createCubbyColumnHelper<BaseListRow>(), []);
   const columns = useMemo(
     () =>
@@ -370,6 +385,13 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
       }),
     [declared, detail, helper, openIds, visibleColumns],
   );
+  const qualityByDefault =
+    isScoredEntity(entity) &&
+    !entityMetadata(queryClient, entity).fields.fields.some(
+      (field) =>
+        (field.display.columnId ?? field.key) === "dataQuality" &&
+        field.display.listHidden,
+    );
   // Named columns also govern the standard stage and quality columns, which
   // the list adds after the entity's own; image and identity always show.
   const namedColumnVisibility = useMemo(
@@ -382,6 +404,8 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
                 visibleColumns.includes(id),
               ]),
             ),
+            dataQuality:
+              visibleColumns.includes("dataQuality") || qualityByDefault,
             ...(readProjection
               ? Object.fromEntries(
                   declared.visit(({ id }) => [
@@ -393,7 +417,13 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
             ...initialColumnVisibility,
           }
         : initialColumnVisibility,
-    [visibleColumns, initialColumnVisibility, readProjection, declared],
+    [
+      visibleColumns,
+      initialColumnVisibility,
+      readProjection,
+      declared,
+      qualityByDefault,
+    ],
   );
   const tableStateOptions = useMemo(
     () => ({
@@ -451,36 +481,53 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
           : undefined;
   });
   return (
-    <Stack gap="sm">
-      {actions?.(list)}
-      <ListWorkbench
-        model={{ ...list.workbench, infiniteScroll: undefined }}
-        mode="embedded"
-        ariaLabel={`${entities[entity].pluralLabel} table`}
-        rowDetail={
-          detail
-            ? { openIds, render: (row) => detail.render(row.original) }
-            : undefined
-        }
-        onRowClick={list.inspection.onRowClick}
-        emptyState={
-          <TableEmptyState entity={entity} table={list.workbench.table} />
-        }
-      />
-      {allLink && list.totalCount !== undefined ? (
-        <Link
-          to={`/${entities[entity].basePath}`}
-          search={{
-            ...search,
-            sort: sortToParam(list.workbench.table.state.sorting),
-          }}
-          className="text-xs text-link hover:underline"
-        >
-          All {formatCount(list.totalCount)}
-        </Link>
-      ) : null}
-      <list.inspection.PreviewSheet />
-    </Stack>
+    <QualityDrawerProvider value={qualityDrawers}>
+      <Stack gap="sm">
+        {actions?.(list)}
+        <ListWorkbench
+          model={{ ...list.workbench, infiniteScroll: undefined }}
+          mode="embedded"
+          ariaLabel={`${entities[entity].pluralLabel} table`}
+          rowDetail={
+            detail || isScoredEntity(entity)
+              ? {
+                  openIds: new Set([...openIds, ...qualityDrawers.openIds]),
+                  render: (row) => (
+                    <>
+                      {detail && openIds.has(row.id)
+                        ? detail.render(row.original)
+                        : null}
+                      {qualityDrawers.openIds.has(row.id) ? (
+                        <QualityRowDrawer
+                          entity={entity}
+                          id={row.original.id}
+                        />
+                      ) : null}
+                    </>
+                  ),
+                }
+              : undefined
+          }
+          onRowClick={list.inspection.onRowClick}
+          emptyState={
+            <TableEmptyState entity={entity} table={list.workbench.table} />
+          }
+        />
+        {allLink && list.totalCount !== undefined ? (
+          <Link
+            to={`/${entities[entity].basePath}`}
+            search={{
+              ...search,
+              sort: sortToParam(list.workbench.table.state.sorting),
+            }}
+            className="text-xs text-link hover:underline"
+          >
+            All {formatCount(list.totalCount)}
+          </Link>
+        ) : null}
+        <list.inspection.PreviewSheet />
+      </Stack>
+    </QualityDrawerProvider>
   );
 }
 
@@ -676,6 +723,20 @@ function ServerListBody({
   // The module's hook or a no-op: one call per render either way.
   const useWorkbenchProps = parts.useWorkbench ?? useNoWorkbenchProps;
   const workbenchProps = useWorkbenchProps(list);
+  // A scored list opens a row's Quality breakdown inline from its cell.
+  const qualityDrawers = useQualityDrawers();
+  const qualityRowDetail = useMemo(
+    () =>
+      isScoredEntity(entity)
+        ? {
+            openIds: qualityDrawers.openIds,
+            render: (row: { original: BaseListRow }) => (
+              <QualityRowDrawer entity={entity} id={row.original.id} />
+            ),
+          }
+        : undefined,
+    [entity, qualityDrawers.openIds],
+  );
   const {
     onRowClick,
     onRowOpen,
@@ -784,27 +845,30 @@ function ServerListBody({
             />
           )}
           {renderedView === "table" && (
-            <ListWorkbench
-              model={workbench}
-              ariaLabel={`${entities[entity].pluralLabel} table`}
-              onRowClick={onRowClick}
-              onRowOpen={onRowOpen}
-              onRowHover={onRowHover}
-              onRowHoverEnd={onRowHoverEnd}
-              currentRowId={preview?.rowKey ?? preview?.id}
-              inspector={{
-                content: floatingInspector,
-                title: inspectorTitle,
-                onClose: closePreview,
-              }}
-              rowOverlay={rowOverlay}
-              inspectorToggle={inspectorToggle}
-              {...workbenchProps}
-              contextualStatus={null}
-              footerContent={
-                isMobile ? undefined : footerContent(setStatusTarget)
-              }
-            />
+            <QualityDrawerProvider value={qualityDrawers}>
+              <ListWorkbench
+                model={workbench}
+                ariaLabel={`${entities[entity].pluralLabel} table`}
+                rowDetail={qualityRowDetail}
+                onRowClick={onRowClick}
+                onRowOpen={onRowOpen}
+                onRowHover={onRowHover}
+                onRowHoverEnd={onRowHoverEnd}
+                currentRowId={preview?.rowKey ?? preview?.id}
+                inspector={{
+                  content: floatingInspector,
+                  title: inspectorTitle,
+                  onClose: closePreview,
+                }}
+                rowOverlay={rowOverlay}
+                inspectorToggle={inspectorToggle}
+                {...workbenchProps}
+                contextualStatus={null}
+                footerContent={
+                  isMobile ? undefined : footerContent(setStatusTarget)
+                }
+              />
+            </QualityDrawerProvider>
           )}
           {(renderedView === "shelf" || renderedView === "contact-sheet") && (
             <>

@@ -655,7 +655,8 @@ function buildProductPriceFact(
     id: "unit-price",
     label: "Unit price & spend",
     effectiveValue: candidates.find((c) => c.status === "won")?.value ?? null,
-    whyField: "unitPrice",
+    // The valuation `price` field: its check (`product_price`) is placed there.
+    whyField: "price",
     candidates:
       candidates.length > 0
         ? candidates

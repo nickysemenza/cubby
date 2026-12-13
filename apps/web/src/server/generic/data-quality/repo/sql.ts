@@ -6,6 +6,9 @@ import {
   dataChecksByEntity,
   dataCheckAssessed,
   dataQualityExceptionEntities,
+  dataQualityScoreBand,
+  dataQualityScoreBandFloor,
+  type DataQualityScoreBand,
   dataQualityStatus,
   isDefectDataCheck,
   type QualityTerm,
@@ -33,7 +36,11 @@ import { storedEntryFor } from "./entry";
 import {
   heldHistoryChecks,
   storedCheckStateSql,
+  storedDefectRankSql,
   storedGapCountSql,
+  storedQualitySortKeySql,
+  storedScoreBandSql,
+  storedScoreSql,
   checklistStatesSql,
 } from "./stored-sql";
 
@@ -284,6 +291,39 @@ export const gapCountSql = (
   t: ScoredTable = storedEntryFor(entity).table,
 ): SQL => storedGapCountSql(entity, t);
 
+/** The exact `dataQuality.score` a row displays; null when unassessed. */
+export const scoreSql = (
+  entity: ScoredEntity,
+  t: ScoredTable = storedEntryFor(entity).table,
+): SQL => group(storedScoreSql(entity, t));
+
+/** 0 for a record with an unresolved defect, else 1. */
+export const defectRankSql = (
+  entity: ScoredEntity,
+  t: ScoredTable = storedEntryFor(entity).table,
+): SQL => group(storedDefectRankSql(entity, t));
+
+/** `qualityScoreBand` in SQL, one snapshot read per row; null unscored. */
+export const scoreBandSql = (
+  entity: ScoredEntity,
+  t: ScoredTable = storedEntryFor(entity).table,
+): SQL => group(storedScoreBandSql(entity, t, dataQualityScoreBandFloor));
+
+/**
+ * The row is in any of `bands` (a defect outranks the score's band). Many
+ * bands still read the snapshot once: `band = ANY(...)`.
+ */
+export const scoreBandCondition = (
+  entity: ScoredEntity,
+  bands: DataQualityScoreBand | readonly DataQualityScoreBand[],
+  t: ScoredTable = storedEntryFor(entity).table,
+): SQL => {
+  const picked = typeof bands === "string" ? [bands] : bands;
+  return group(
+    sql`${scoreBandSql(entity, t)} = ANY(${textArrayParam(picked)})`,
+  );
+};
+
 /**
  * Authoritative pill tone; a defect cannot be inferred from a gap count.
  * Reads `QualitySnapshot` once per row via a single correlated PK lookup
@@ -361,6 +401,8 @@ const dataQualityFilterValues = z
     dataGap: oneOrManyList(z.string()),
     dataQualityExclude: oneOrManyList(dataQualityStatus),
     dataGapsExclude: oneOrManyList(z.string()),
+    dataScoreBand: oneOrManyList(dataQualityScoreBand),
+    dataScoreExclude: oneOrManyList(dataQualityScoreBand),
   })
   .passthrough();
 
@@ -403,6 +445,8 @@ export const dataQualityFilterPredicates = <Filters extends object>(
     });
     return conditions.length > 0 ? [orGroup(conditions)] : [];
   };
+  const bands = (picked: readonly DataQualityScoreBand[]) =>
+    picked.length === 0 ? [] : [scoreBandCondition(entity, picked, t)];
   // Exclude negates the include predicate; an unassessed row stays.
   const excluded = (include: SQL[]) =>
     include.length === 0 ? [] : [sql`NOT COALESCE((${include[0]}), false)`];
@@ -411,18 +455,33 @@ export const dataQualityFilterPredicates = <Filters extends object>(
     ...gaps(values.dataGap),
     ...excluded(statuses(values.dataQualityExclude)),
     ...excluded(gaps(values.dataGapsExclude)),
+    ...bands(values.dataScoreBand),
+    ...excluded(bands(values.dataScoreExclude)),
   ];
 };
 
 const DATA_QUALITY_SORT = "dataQuality";
 
-/** `resolve` for `buildOrderBy`: asc = most missing first, ordered by gap count. */
+/**
+ * `resolve` for `buildOrderBy`. asc is the worklist: unresolved defects
+ * first, then the lowest numeric score (50/100 before 85/100). desc is the
+ * best records first, 100 down to 0. A not-assessed record (null score)
+ * sorts after every assessed one either way.
+ */
 export const dataQualitySortResolver =
   (entity: ScoredEntity, t: ScoredTable) =>
-  (sort: { orderBy: string; direction: string }): SQL[] | null =>
-    sort.orderBy === DATA_QUALITY_SORT
-      ? [
-          // A not-assessed record (null) sorts after every assessed one either way.
-          sql`${gapCountSql(entity, t)} ${sql.raw(sort.direction === "asc" ? "desc" : "asc")} NULLS LAST`,
-        ]
-      : null;
+  (sort: { orderBy: string; direction: string }): SQL[] | null => {
+    if (sort.orderBy !== DATA_QUALITY_SORT) return null;
+    const direction = sort.direction === "asc" ? "asc" : "desc";
+    // One snapshot read per row folds defect rank and score into one key.
+    return [
+      sql`${qualitySortKeySql(entity, t, direction)} ${sql.raw(direction)} NULLS LAST`,
+    ];
+  };
+
+/** The single `ORDER BY dataQuality` key; see `storedQualitySortKeySql`. */
+export const qualitySortKeySql = (
+  entity: ScoredEntity,
+  t: ScoredTable,
+  direction: "asc" | "desc",
+): SQL => group(storedQualitySortKeySql(entity, t, direction));

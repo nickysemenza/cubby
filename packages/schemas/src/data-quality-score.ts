@@ -1,4 +1,8 @@
-import type { DataQualityStatus } from "./data-quality-shape";
+import {
+  dataQualityScoreBandFloor,
+  type DataQualityScoreBand,
+  type DataQualityStatus,
+} from "./data-quality-shape";
 
 /** One applicable-or-not check of one record, as TS and SQL both read it. */
 export type QualityTerm = {
@@ -50,4 +54,16 @@ export function completenessScore(
     : missing === 0
       ? 100
       : Math.min(99, Math.round((100 * passed) / counted));
+}
+
+/** The one band rule; `scoreBandCondition` in the web repo spells it in SQL. */
+export function qualityScoreBand(
+  status: DataQualityStatus,
+  score: number | null,
+): DataQualityScoreBand | null {
+  if (status === "defect") return "defect";
+  if (score === null) return null;
+  if (score >= dataQualityScoreBandFloor.complete) return "complete";
+  if (score >= dataQualityScoreBandFloor.partial) return "partial";
+  return "low";
 }

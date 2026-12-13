@@ -1,5 +1,7 @@
 import {
+  dataQualityScoreBand,
   dataQualityStatus,
+  qualityScoreBand,
   relatedDataQualityEntities,
   scoredEntities,
 } from "@cubby/schemas/data-quality";
@@ -15,9 +17,14 @@ import {
   dataQualityFilterPredicates,
   dataQualitySortResolver,
   filterableChecks,
+  defectRankSql,
   gapCondition,
   relatedGapCondition,
   gapCountSql,
+  qualitySortKeySql,
+  scoreBandCondition,
+  scoreBandSql,
+  scoreSql,
   statusCondition,
   statusSql,
 } from "./sql";
@@ -67,6 +74,24 @@ describe("data-quality predicate grouping", () => {
         ] as const,
     ),
     [`gapCountSql(${entity})`, () => gapCountSql(entity)] as const,
+    [`scoreSql(${entity})`, () => scoreSql(entity)] as const,
+    [`defectRankSql(${entity})`, () => defectRankSql(entity)] as const,
+    [`scoreBandSql(${entity})`, () => scoreBandSql(entity)] as const,
+    ...(["asc", "desc"] as const).map(
+      (direction) =>
+        [
+          `qualitySortKeySql(${entity}, ${direction})`,
+          () =>
+            qualitySortKeySql(entity, storedEntryFor(entity).table, direction),
+        ] as const,
+    ),
+    ...dataQualityScoreBand.options.map(
+      (band) =>
+        [
+          `scoreBandCondition(${entity}, ${band})`,
+          () => scoreBandCondition(entity, band),
+        ] as const,
+    ),
     [`statusSql(${entity})`, () => statusSql(entity)] as const,
     ...checksOf(entity).map(
       (check) =>
@@ -102,6 +127,9 @@ describe("gaps and status use published quality and waiver reasons", () => {
   it.each([
     ["gapCountSql", gapCountSql],
     ["statusSql", statusSql],
+    ["scoreSql", scoreSql],
+    ["defectRankSql", defectRankSql],
+    ["scoreBandSql", scoreBandSql],
     [
       "statusCondition",
       (entity: "vendor") => statusCondition(entity, "complete"),
@@ -116,16 +144,57 @@ describe("gaps and status use published quality and waiver reasons", () => {
     expect(render(build("vendor"))).toContain('w."entityId" = dq."entityId"');
   });
 
+  it("sorts by one key read from one snapshot lookup per direction", () => {
+    const resolve = dataQualitySortResolver("product", product);
+    const asc = resolve({ orderBy: "dataQuality", direction: "asc" })!;
+    const desc = resolve({ orderBy: "dataQuality", direction: "desc" })!;
+    expect(asc.map(render)).toEqual([
+      `${render(qualitySortKeySql("product", product, "asc"))} asc NULLS LAST`,
+    ]);
+    expect(desc.map(render)).toEqual([
+      `${render(qualitySortKeySql("product", product, "desc"))} desc NULLS LAST`,
+    ]);
+    for (const order of [...asc, ...desc])
+      expect(render(order).match(/FROM "QualitySnapshot"/gu)).toHaveLength(1);
+    // asc: defects first by score; desc: score first, a defect after its equal.
+    expect(render(asc[0]!)).toMatch(/coalesce\(\(CASE[\s\S]*, 101\)/u);
+    expect(render(asc[0]!)).toMatch(/ELSE 200 \+ \(CASE/u);
+    expect(render(desc[0]!)).toMatch(/\* 2 \+ \(CASE WHEN s\.defects > 0/u);
+    expect(resolve({ orderBy: "name", direction: "asc" })).toBeNull();
+  });
+
+  it("spells completenessScore: null denominator, 100 only when closed, capped at 99", () => {
+    const rendered = render(scoreSql("product", product));
+    expect(rendered).toMatch(/WHEN s\.passed \+ s\.missing = 0 THEN NULL/);
+    expect(rendered).toMatch(/WHEN s\.missing = 0 THEN 100/);
+    expect(rendered).toContain(
+      "least(99, round(100.0 * s.passed / (s.passed + s.missing)))::int",
+    );
+    // Diagnostics never count toward the score's denominator, but an open
+    // diagnostic defect still ranks the record as a defect.
+    const arrays = dialect
+      .sqlToQuery(scoreSql("product", product))
+      .params.filter(
+        (param): param is string =>
+          typeof param === "string" && param.startsWith("{"),
+      );
+    const [assessed, , defects] = arrays;
+    expect(assessed).toContain("product_name");
+    expect(assessed).not.toContain("product_orphaned");
+    expect(defects).toContain("product_orphaned");
+  });
+
   it("sorts unassessed records after every assessed record", () => {
     for (const direction of ["asc", "desc"]) {
-      const [order] = dataQualitySortResolver(
+      const orders = dataQualitySortResolver(
         "product",
         product,
       )({
         orderBy: "dataQuality",
         direction,
       })!;
-      expect(render(order!)).toMatch(/ NULLS LAST$/);
+      expect(orders).toHaveLength(1);
+      expect(render(orders[0]!)).toMatch(/ NULLS LAST$/);
     }
   });
 });
@@ -170,6 +239,33 @@ describe("dataQualityFilterPredicates", () => {
     expect(gaps).not.toContain('"Purchase"."orderId" IS NULL');
     expect(gaps).toContain('JOIN "Product" p');
     expect(gaps).not.toContain("not_a_check");
+  });
+
+  it("routes score bands any-of and excludes keep unassessed rows", () => {
+    const table = storedEntryFor("product").table;
+    const [bands, excluded] = dataQualityFilterPredicates("product", table, {
+      dataScoreBand: ["low", "partial"],
+      dataScoreExclude: "defect",
+    });
+    // Two bands, one snapshot read: `band = ANY(...)`.
+    expect(render(bands!).match(/FROM "QualitySnapshot"/gu)).toHaveLength(1);
+    expect(render(bands!)).toMatch(/\) = ANY\(\$\d+::text\[\]\)\)$/u);
+    expect(render(excluded!)).toMatch(/^NOT COALESCE\(/);
+    const band = render(scoreBandSql("product"));
+    expect(band).toMatch(/WHEN s\.defects > 0 THEN 'defect'/u);
+    expect(band).toContain(">= 100 THEN 'complete'");
+    expect(band).toContain(">= 60 THEN 'partial'");
+    expect(band).toContain("ELSE 'low' END");
+  });
+
+  it("bands records the way the SQL predicate does", () => {
+    expect(qualityScoreBand("defect", 100)).toBe("defect");
+    expect(qualityScoreBand("needs_data", 50)).toBe("low");
+    expect(qualityScoreBand("needs_data", 59)).toBe("low");
+    expect(qualityScoreBand("needs_data", 60)).toBe("partial");
+    expect(qualityScoreBand("needs_data", 99)).toBe("partial");
+    expect(qualityScoreBand("complete", 100)).toBe("complete");
+    expect(qualityScoreBand("not_assessed", null)).toBeNull();
   });
 
   it("emits nothing for filters that name no data-quality field", () => {

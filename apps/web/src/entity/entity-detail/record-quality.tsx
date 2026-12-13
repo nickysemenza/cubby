@@ -18,9 +18,11 @@ import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { createContext, useContext, useId, type ReactNode } from "react";
 
+import { segmentsFromQuality } from "~/entity/display/quality-segments";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/domain/ledger";
+import { SegmentedScoreBar } from "~/ui/machinery/score-contribution";
 
 type Breakdown = NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
 export type RecordQualityCheck = Pick<
@@ -360,6 +362,16 @@ export function QualityTally() {
               : tally.label}
         </span>
       )}
+      {tally.quality && tally.quality.score !== null ? (
+        // The trigger already reads the score; the bar is a glance.
+        <span aria-hidden className="inline-flex w-16 self-center">
+          <SegmentedScoreBar
+            variant="mini"
+            segments={segmentsFromQuality(tally.quality)}
+            label={`Score ${tally.quality.score} of 100 by check`}
+          />
+        </span>
+      ) : null}
     </span>
   );
   return (

@@ -19,6 +19,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
+import {
+  contributionOf,
+  segmentsFromBreakdown,
+} from "~/entity/display/quality-segments";
 import { ExceptionControls } from "~/entity/fields/field-explanation-exception";
 import { useEntityMetadata } from "~/entity/metadata";
 import { useListQuery } from "~/entity/table/list-query-context";
@@ -34,6 +38,13 @@ import {
   ProvenanceGlyph,
   provenanceKindOf,
 } from "~/ui/machinery/provenance-glyph";
+import {
+  ContributionLedger,
+  ContributionRow,
+  formatPoints,
+  pointsPerCheck,
+  SegmentedScoreBar,
+} from "~/ui/machinery/score-contribution";
 import { SourceStack } from "~/ui/machinery/source-stack";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -46,7 +57,6 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
-import { ProgressMeter } from "~/ui/primitives/progress-meter";
 import {
   Disclosure,
   DisclosureBody,
@@ -414,22 +424,69 @@ function QualityCalculation({
       </span>
     );
   };
-  const row = (check: ExplainedCheck) => (
-    <QualityCheckRow
-      key={check.check}
-      evidence={evidence(check)}
-      check={check}
-      entityId={entityId}
-      controls={
-        currentControls === undefined ||
-        currentControls.some((current) => current.check === check.check)
-      }
-      controlCheck={currentControls?.find(
-        (current) => current.check === check.check,
-      )}
-      counts={breakdown}
-    />
+  const [picked, setPicked] = useState<string | null>(focusCheck ?? null);
+  const [open, setOpen] = useState<ReadonlySet<string>>(
+    () => new Set(focusCheck ? [focusCheck] : []),
   );
+  const toggle = (key: string) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  const pick = (key: string) => {
+    setPicked((current) => (current === key ? null : key));
+    setFilter("all");
+    setOpen((current) => new Set([...current, key]));
+  };
+  const row = (check: ExplainedCheck) => {
+    const controls =
+      currentControls === undefined ||
+      currentControls.some((current) => current.check === check.check);
+    return (
+      <ContributionRow
+        key={check.check}
+        rowKey={check.check}
+        label={<span data-quality-check={check.check}>{check.label}</span>}
+        sublabel={check.weight > 0 ? undefined : check.weightLabel}
+        value={
+          <Badge
+            variant={
+              check.state === "gap"
+                ? check.kind === "defect"
+                  ? "destructive"
+                  : "warning"
+                : check.state === "excepted"
+                  ? "secondary"
+                  : "positive"
+            }
+          >
+            {check.stateLabel}
+          </Badge>
+        }
+        chain={evidence(check)}
+        contribution={contributionOf(check, breakdown)}
+        highlighted={picked === check.check}
+        expanded={open.has(check.check)}
+        onToggle={() => toggle(check.check)}
+      >
+        {check.state === "gap" ? (
+          <p className="leading-5 text-muted-foreground">{check.description}</p>
+        ) : null}
+        {controls ? (
+          <ExceptionControls
+            entityId={entityId}
+            check={
+              currentControls?.find(
+                (current) => current.check === check.check,
+              ) ?? check
+            }
+            counts={breakdown}
+          />
+        ) : null}
+      </ContributionRow>
+    );
+  };
   return (
     <section className="grid gap-2 border-t border-border pt-2">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -464,22 +521,20 @@ function QualityCalculation({
             {passed} of {counted} passed
           </span>
         )}
+        {counted > 0 && (
+          <span className="text-xs text-muted-foreground">
+            {formatPoints(pointsPerCheck(counted))} pts each
+          </span>
+        )}
       </div>
-      {counted > 0 && (
-        <ProgressMeter
-          variant="row"
-          label={null}
-          value={{
-            done: passed,
-            failed: 0,
-            active: 0,
-            queued: 0,
-            stalled: missing,
-            total: counted,
-            unit: "checks",
-          }}
+      {counted > 0 || exempt > 0 ? (
+        <SegmentedScoreBar
+          segments={segmentsFromBreakdown(breakdown)}
+          label="Score by check"
+          activeKey={picked}
+          onSegmentClick={pick}
         />
-      )}
+      ) : null}
       <p className="text-xs text-muted-foreground">
         {exempt > 0 && `${exempt} exempt · excluded from both counts. `}
         {missing > 0
@@ -500,7 +555,9 @@ function QualityCalculation({
         ))}
       </fieldset>
       {visible.length > 0 ? (
-        <Ledger>{visible.map(row)}</Ledger>
+        <ContributionLedger label="Score contributions">
+          {visible.map(row)}
+        </ContributionLedger>
       ) : (
         <p className="text-xs text-muted-foreground">No checks in this view.</p>
       )}
@@ -509,7 +566,9 @@ function QualityCalculation({
           <h3 className={sectionLabelClassName}>
             Outside the score · {diagnostics.length} diagnostic checks
           </h3>
-          <Ledger>{diagnostics.map(row)}</Ledger>
+          <ContributionLedger label="Diagnostic checks">
+            {diagnostics.map(row)}
+          </ContributionLedger>
         </div>
       )}
     </section>

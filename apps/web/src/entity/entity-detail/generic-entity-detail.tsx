@@ -740,15 +740,27 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
         : [],
     ),
   });
-  const provenanceSection: IndexedSection | null = isProvenanceSupportedEntity(
-    entity,
-  )
-    ? {
-        id: "provenance",
-        title: "Fact provenance",
-        content: <EntityProvenanceInspector entity={entity} id={bag.id} />,
-      }
-    : null;
+  const recordQuality = readRecordField(
+    record,
+    "dataQuality",
+    dataQuality.nullish(),
+  );
+  // Record composition & quality: the score strip draws from the record at
+  // once; the lenses load provenance and the explanation only when opened.
+  const provenanceSection: IndexedSection | null =
+    isProvenanceSupportedEntity(entity) || recordQuality
+      ? {
+          id: "provenance",
+          title: "Composition & quality",
+          content: (
+            <EntityProvenanceInspector
+              entity={entity}
+              id={bag.id}
+              quality={recordQuality ?? null}
+            />
+          ),
+        }
+      : null;
   // On its own page the record's timeline is the dossier's Activity tab.
   const timeline =
     page &&
@@ -790,7 +802,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
       <RecordQualityProvider
         entity={entity}
         id={record.id}
-        quality={readRecordField(record, "dataQuality", dataQuality.nullish())}
+        quality={recordQuality}
         resolution={fieldEnvelopeFor(record, "dataQuality")}
         renderedSections={renderedSections}
         visibleFields={renderedFields}

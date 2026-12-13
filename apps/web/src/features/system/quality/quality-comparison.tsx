@@ -1,6 +1,7 @@
 import {
   dataChecksByEntity,
   dataCheckAssessed,
+  dataCheckKind,
   dataCheckLabel,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
@@ -14,6 +15,10 @@ import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import {
+  type ScoreSegment,
+  SegmentedScoreBar,
+} from "~/ui/machinery/score-contribution";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
@@ -26,6 +31,30 @@ const states = {
   waived: "Exempt",
   not_applicable: "Not applicable",
 };
+
+/** One published record's checks as the shared per-check bar. */
+function comparisonSegments(entity: ScoredEntity, row: Row): ScoreSegment[] {
+  return dataChecksByEntity[entity].options.flatMap((key): ScoreSegment[] => {
+    const state = row.checks[key];
+    const defect = dataCheckKind[key] === "defect";
+    if (!state || state === "not_applicable") return [];
+    if (!dataCheckAssessed[key] && !(defect && state === "gap")) return [];
+    return [
+      {
+        key,
+        label: dataCheckLabel[key],
+        state:
+          state === "pass"
+            ? "pass"
+            : state === "waived"
+              ? "exempt"
+              : defect
+                ? "defect"
+                : "gap",
+      },
+    ];
+  });
+}
 
 export function QualityComparison({
   entity,
@@ -89,20 +118,27 @@ export function QualityComparison({
                 id: "score",
                 header: "Completeness",
                 cell: (row) => (
-                  <WhyValue
-                    entity={entity}
-                    id={row.shortcode}
-                    label="Completeness"
-                    field="dataQuality"
-                    surface="list"
-                    trigger={
-                      row.score === null
-                        ? row.exempt
-                          ? "All exempt"
-                          : "Not assessed"
-                        : `${row.score}/100 · ${row.passed} of ${row.passed + row.missing}`
-                    }
-                  />
+                  <div className="grid min-w-32 gap-1">
+                    <WhyValue
+                      entity={entity}
+                      id={row.shortcode}
+                      label="Completeness"
+                      field="dataQuality"
+                      surface="list"
+                      trigger={
+                        row.score === null
+                          ? row.exempt
+                            ? "All exempt"
+                            : "Not assessed"
+                          : `${row.score}/100 · ${row.passed} of ${row.passed + row.missing}`
+                      }
+                    />
+                    <SegmentedScoreBar
+                      variant="mini"
+                      segments={comparisonSegments(entity, row)}
+                      label={`${row.shortcode} checks`}
+                    />
+                  </div>
                 ),
               },
               ...dataChecksByEntity[entity].options.map((key) => ({

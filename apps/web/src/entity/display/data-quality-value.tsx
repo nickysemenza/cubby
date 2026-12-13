@@ -18,8 +18,15 @@ import { z } from "zod";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
+import {
+  formatPoints,
+  pointsPerCheck,
+  SegmentedScoreBar,
+} from "~/ui/machinery/score-contribution";
 import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
+
+import { segmentsFromQuality } from "./quality-segments";
 
 /**
  * Quality reads as a compact icon in dense cells and cards (with a gap count
@@ -32,7 +39,9 @@ export function DataQualityValue({
   compact,
 }: {
   quality?: Pick<DataQuality, "status" | "missing"> &
-    Partial<Pick<DataQuality, "score" | "passed" | "exempt">>;
+    Partial<
+      Pick<DataQuality, "score" | "passed" | "exempt" | "gaps" | "exceptions">
+    >;
   scored?: boolean;
   /** Force compact icon-only presentation outside a table cell (e.g. shelf cards). */
   compact?: boolean;
@@ -66,6 +75,18 @@ export function DataQualityValue({
       .join(" · ");
     const defect = quality.status === "defect";
     const warning = quality.status === "needs_data";
+    const counted = quality.passed + quality.missing;
+    // Points the open checks hold back from 100.
+    const held =
+      quality.missing > 0 ? quality.missing * pointsPerCheck(counted) : 0;
+    const segments =
+      quality.gaps && quality.exceptions
+        ? segmentsFromQuality({
+            passed: quality.passed,
+            gaps: quality.gaps,
+            exceptions: quality.exceptions,
+          })
+        : null;
     const Icon = defect
       ? XCircleIcon
       : warning
@@ -78,7 +99,7 @@ export function DataQualityValue({
         <span
           data-quality-status={quality.status}
           className={cn(
-            "inline-flex items-center gap-1 text-xs tabular-nums",
+            "inline-flex min-w-0 items-center gap-1.5 text-xs tabular-nums",
             defect
               ? "text-destructive"
               : warning
@@ -86,10 +107,32 @@ export function DataQualityValue({
                 : "text-muted-foreground",
           )}
         >
-          <Icon aria-hidden className="size-3.5 shrink-0" />
-          <span aria-hidden>
-            {dense && quality.score != null ? `${quality.score}/100` : summary}
+          {defect || !segments ? (
+            <Icon aria-hidden className="size-3.5 shrink-0" />
+          ) : null}
+          <span
+            aria-hidden
+            data-quality-score-cell
+            className="font-mono text-foreground"
+          >
+            {quality.score != null ? quality.score : "—"}
           </span>
+          {segments ? (
+            <span aria-hidden className="inline-flex w-12 shrink-0">
+              <SegmentedScoreBar
+                variant="mini"
+                segments={segments}
+                label={description}
+              />
+            </span>
+          ) : null}
+          {!dense && held > 0 ? (
+            <span aria-hidden className="font-mono">
+              −{formatPoints(held)}
+            </span>
+          ) : !dense && !segments ? (
+            <span aria-hidden>{summary}</span>
+          ) : null}
           <span className="sr-only">{description}</span>
         </span>
       </LazyTooltip>

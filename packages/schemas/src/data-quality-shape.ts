@@ -34,6 +34,33 @@ export const dataQualityStatus = z.enum([
 ]);
 export type DataQualityStatus = z.infer<typeof dataQualityStatus>;
 
+/**
+ * The list's score-band filter: an unresolved defect outranks any score, then
+ * the numeric completeness score buckets `low` (<60), `partial` (60–99) and
+ * `complete` (100). An unassessed record (null score) is in no band.
+ */
+export const dataQualityScoreBand = z.enum([
+  "defect",
+  "low",
+  "partial",
+  "complete",
+]);
+export type DataQualityScoreBand = z.infer<typeof dataQualityScoreBand>;
+
+export const dataQualityScoreBandLabel = {
+  defect: "Defect",
+  low: "Low (<60)",
+  partial: "Partial (60–99)",
+  complete: "Complete (100)",
+} as const satisfies Record<DataQualityScoreBand, string>;
+
+/** Lowest score in each non-defect band; `storedScoreBandCondition` spells it in SQL. */
+export const dataQualityScoreBandFloor = {
+  low: 0,
+  partial: 60,
+  complete: 100,
+} as const;
+
 export const dataExceptionReason = z.enum([
   "not_issued",
   "unavailable",
