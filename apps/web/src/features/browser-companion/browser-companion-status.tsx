@@ -59,78 +59,80 @@ export function BrowserCompanionStatus({
       Browser Companion settings
     </Link>
   );
-  if (overview.isError)
-    return (
-      <InlineLoadFailure
-        error={overview.error}
-        onRetry={() => void overview.refetch()}
-      />
-    );
-  if (!overview.data)
-    return <StatusText>Loading Browser Companion…</StatusText>;
-  const { grants, handoffs, vendorAccounts } = overview.data;
-  const live = liveGrants(grants);
+  const data = overview.data;
+  const live = data ? liveGrants(data.grants) : [];
   const lastSeen = live
     .map((grant) => grant.lastSeenAt)
     .filter((value): value is string => value !== null)
     .sort()
     .at(-1);
   const missing = new Set(
-    live.flatMap((grant) =>
-      missingPermissions(grant, vendorAccounts).map(
-        (policy) => policy.vendorAccountId,
-      ),
-    ),
+    data
+      ? live.flatMap((grant) =>
+          missingPermissions(grant, data.vendorAccounts).map(
+            (policy) => policy.vendorAccountId,
+          ),
+        )
+      : [],
   );
   return (
     <Section
       headingAs="h2"
       title="Browser Companion"
-      count={handoffs.length || undefined}
+      count={data?.handoffs.length || undefined}
       actions={settingsLink}
     >
-      <Stack gap="md">
-        <Row align="center" gap="sm" wrap className="text-sm">
-          {live.length === 0 ? (
-            <Badge variant="slate" size="sm">
-              Not connected
-            </Badge>
-          ) : (
-            <Badge variant="positive" size="sm">
-              {live.length} {live.length === 1 ? "browser" : "browsers"}{" "}
-              connected
-            </Badge>
-          )}
-          {lastSeen ? (
-            <span className="text-xs text-muted-foreground">
-              Last synced{" "}
-              {now === undefined
-                ? formatInstant(lastSeen, "monthDayTime")
-                : formatRelative(lastSeen, now)}
-            </span>
-          ) : null}
-          {missing.size > 0 ? (
-            <Badge variant="warning" size="sm">
-              {missing.size} {missing.size === 1 ? "store" : "stores"} missing
-              Chrome access
-            </Badge>
-          ) : null}
-          {reviewCount > 0 ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={!onReviewExtractions}
-              onClick={onReviewExtractions}
-            >
-              {reviewCount} {reviewCount === 1 ? "store has" : "stores have"}{" "}
-              captures to review
-            </Button>
-          ) : null}
-        </Row>
-        {live.length === 0 ? <ConnectBrowserForm compact /> : null}
-        <SignInHandoffList handoffs={handoffs} />
-      </Stack>
+      {overview.isError ? (
+        <InlineLoadFailure
+          error={overview.error}
+          onRetry={() => void overview.refetch()}
+        />
+      ) : !data ? (
+        <StatusText>Loading Browser Companion…</StatusText>
+      ) : (
+        <Stack gap="md">
+          <Row align="center" gap="sm" wrap className="text-sm">
+            {live.length === 0 ? (
+              <Badge variant="slate" size="sm">
+                Not connected
+              </Badge>
+            ) : (
+              <Badge variant="positive" size="sm">
+                {live.length} {live.length === 1 ? "browser" : "browsers"}{" "}
+                connected
+              </Badge>
+            )}
+            {lastSeen ? (
+              <span className="text-xs text-muted-foreground">
+                Last synced{" "}
+                {now === undefined
+                  ? formatInstant(lastSeen, "monthDayTime")
+                  : formatRelative(lastSeen, now)}
+              </span>
+            ) : null}
+            {missing.size > 0 ? (
+              <Badge variant="warning" size="sm">
+                {missing.size} {missing.size === 1 ? "store" : "stores"} missing
+                Chrome access
+              </Badge>
+            ) : null}
+            {reviewCount > 0 ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={!onReviewExtractions}
+                onClick={onReviewExtractions}
+              >
+                {reviewCount} {reviewCount === 1 ? "store has" : "stores have"}{" "}
+                captures to review
+              </Button>
+            ) : null}
+          </Row>
+          {live.length === 0 ? <ConnectBrowserForm compact /> : null}
+          <SignInHandoffList handoffs={data.handoffs} />
+        </Stack>
+      )}
     </Section>
   );
 }
