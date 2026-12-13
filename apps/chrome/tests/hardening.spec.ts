@@ -7,6 +7,7 @@ import {
   connect,
   fireAlarm,
   FIRST_ORDER,
+  historyCard,
   HISTORY_URL,
   launch,
   PNG,
@@ -348,6 +349,7 @@ test("a missing-orders sync counts failures, survives a worker restart, and keep
         await chrome.storage.session.set({
           backfill: {
             tabId: find(listUrl),
+            listUrl,
             workerTabId: find(orphanUrl),
             total: 2,
             done: 1,
@@ -485,7 +487,6 @@ test("tables, JSON-LD and OpenGraph leave out hidden cells, contact fields and t
         "@context": "https://schema.org",
         "@type": "Order",
         orderNumber: "SYN-1001",
-        customer: { "@type": "Person", name: "Example Member" },
         seller: { "@type": "Organization", name: "Example Shop" },
         acceptedOffer: {
           "@type": "Offer",
@@ -599,6 +600,371 @@ test("a cover pick never crops a tab the member left, and never sends a URL-only
     await expect(options.locator("#cover")).toBeHidden();
     expect(harness.mock.callsTo("media-upload")).toHaveLength(0);
     expect(harness.mock.callsTo("clip")).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a task page that navigates to another ASIN while it is read sends nothing", async () => {
+  test.setTimeout(120_000);
+  const harness = await launch("consented");
+  try {
+    const asin = (n: number) => `B00000000${n}`;
+    const imageFetches: string[] = [];
+    for (const n of [2, 3, 4])
+      await harness.serve(
+        `${AMAZON}/dp/${asin(n)}`,
+        productPage(
+          `<meta property="og:image" content="${SHOP}/img/item-${n}.png" />`,
+        ),
+      );
+    await harness.context.route(/^https:\/\/shop\.example\/img\//u, (route) => {
+      if (route.request().serviceWorker())
+        imageFetches.push(route.request().url());
+      return route.fulfill({ contentType: "image/png", body: PNG });
+    });
+    harness.mock.setConfig((config) => {
+      config.settings.backgroundProductEnrichment = true;
+    });
+    await connect(harness);
+    // The page moves to another ASIN in the same document (as a storefront
+    // script would): item 2 right after it is read, item 3 just before.
+    await harness.worker.evaluate(() => {
+      const scripting = chrome.scripting;
+      const original = scripting.executeScript.bind(scripting);
+      const moveTo = async (tabId: number, path: string) => {
+        await original({
+          target: { tabId },
+          func: (to: string) => history.pushState(null, "", to),
+          args: [path],
+        });
+        for (let waited = 0; waited < 2_000; waited += 50) {
+          if ((await chrome.tabs.get(tabId)).url?.endsWith(path)) return;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      };
+      scripting.executeScript = (async (
+        injection: Parameters<typeof original>[0],
+      ) => {
+        const tabId = injection.target.tabId;
+        const reading =
+          (injection as { func?: { name?: string } }).func?.name ===
+          "compactPageBundle";
+        const url = reading ? (await chrome.tabs.get(tabId)).url : "";
+        if (url?.includes("B000000003")) await moveTo(tabId, "/dp/B000000993");
+        const result = await original(injection);
+        if (url?.includes("B000000002")) await moveTo(tabId, "/dp/B000000992");
+        return result;
+      }) as typeof scripting.executeScript;
+    });
+    harness.mock.tasks.push(
+      ...[2, 3, 4].map((n) => ({
+        id: taskId(40 + n),
+        kind: "product_enrichment" as const,
+        url: `${AMAZON}/dp/${asin(n)}`,
+        targetShortcode: "PRD-SYN27",
+        vendorAccountId: amazonAccount.vendorAccountId,
+        claimExpiresAt: claim(),
+      })),
+    );
+    await fireAlarm(harness, "cubby-tasks");
+    await expect
+      .poll(() => harness.mock.reports.length, { timeout: 45_000 })
+      .toBe(3);
+    expect(harness.mock.reports).toEqual([
+      {
+        id: taskId(42),
+        body: { outcome: "failed", reason: "not_found", detail: "navigated" },
+      },
+      {
+        id: taskId(43),
+        body: { outcome: "failed", reason: "not_found", detail: "navigated" },
+      },
+      { id: taskId(44), body: { outcome: "completed" } },
+    ]);
+    // Only the page that stayed put staged its picture and was clipped.
+    expect(imageFetches).toEqual([`${SHOP}/img/item-4.png`]);
+    expect(harness.mock.callsTo("media-upload")).toHaveLength(1);
+    expect(harness.mock.callsTo("clip")).toHaveLength(1);
+    expect(clipBody(harness)).toMatchObject({
+      pageUrl: `${AMAZON}/dp/${asin(4)}`,
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a card receipt keeps its payment method and total while loyalty, private objects, query strings and hidden link text stay out", async () => {
+  const harness = await launch("consented");
+  try {
+    const orderPage = `${SHOP}/orders/SYN-2002`;
+    const workerImages: string[] = [];
+    await harness.context.route(/^https:\/\/shop\.example\/img\//u, (route) => {
+      if (route.request().serviceWorker())
+        workerImages.push(route.request().url());
+      return route.fulfill({ contentType: "image/png", body: PNG });
+    });
+    await harness.serve(
+      orderPage,
+      `<!doctype html><html><head><title>Order SYN-2002</title>
+<meta property="og:url" content="${orderPage}?id=SECRET-og-id&session=SECRET-session#SECRET-frag" />
+<meta property="og:image" content="${SHOP}/img/og.png?id=SIGNED-og&sig=SIGNED-og-sig" />
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Order",
+ "orderNumber":"SYN-2002","orderDate":"2026-01-15","orderStatus":"https://schema.org/OrderDelivered",
+ "price":"26.47","priceCurrency":"USD","discount":"2.00","discountCurrency":"USD",
+ "paymentMethod":"http://purl.org/goodrelations/v1#VISA",
+ "totalPaymentDue":{"@type":"PriceSpecification","price":"26.47","priceCurrency":"USD"},
+ "paymentMethodId":"SECRET-pm","accountId":"SECRET-acct",
+ "customer":{"@type":"Person","name":"SECRET-customer"},
+ "billingAddress":{"@type":"PostalAddress","streetAddress":"SECRET-street"},
+ "programMembershipUsed":{"@type":"ProgramMembership","membershipNumber":"SECRET-loyalty"},
+ "loyaltyNumber":"SECRET-loyalty-number",
+ "privateNotes":{"note":"SECRET-untyped"},
+ "seller":{"name":"Example Shop","email":"SECRET@example.com","extra":{"code":"SECRET-nested"}},
+ "merchant":{"@type":"Organization","name":"Example Shop","url":"${SHOP}/?ref=SECRET-ref","logo":"img/logo.png?sig=SIGNED-logo"},
+ "orderedItem":[{"@type":"OrderItem","orderQuantity":1,"giftMessage":{"text":"SECRET-gift"},
+   "orderedItem":{"@type":"Product","name":"Synthetic Kettle","sku":"SYN-KTL-1",
+     "image":"${SHOP}/img/kettle.png?X-Amz-Signature=SIGNED-ld#SECRET-frag"}}],
+ "partOfInvoice":{"@type":"Invoice","totalPaymentDue":{"@type":"MonetaryAmount","value":26.47,"currency":"USD"},
+   "accountId":"SECRET-invoice","customer":{"@type":"Person","name":"SECRET-invoice-customer"}},
+ "url":"${orderPage}?session=SECRET-session#SECRET-frag"}</script>
+</head><body>
+<h1>Order SYN-2002</h1>
+<p>Total $26.47</p>
+<a href="/products/synthetic-kettle">Synthetic Kettle<span hidden> SECRET-hidden-link</span><span aria-hidden="true"> SECRET-aria-link</span><input value="SECRET-input-link" /></a>
+</body></html>`,
+    );
+    const options = await connect(harness);
+    await visit(harness, orderPage);
+    expect(await clipFrom(options, orderPage, "order")).toMatchObject({
+      ok: true,
+    });
+    const body = clipBody(harness);
+    expect(body["jsonLd"]).toEqual([
+      {
+        "@context": "https://schema.org",
+        "@type": "Order",
+        orderNumber: "SYN-2002",
+        orderDate: "2026-01-15",
+        orderStatus: "https://schema.org/OrderDelivered",
+        price: "26.47",
+        priceCurrency: "USD",
+        discount: "2.00",
+        discountCurrency: "USD",
+        paymentMethod: "http://purl.org/goodrelations/v1#VISA",
+        totalPaymentDue: {
+          "@type": "PriceSpecification",
+          price: "26.47",
+          priceCurrency: "USD",
+        },
+        seller: { name: "Example Shop" },
+        merchant: {
+          "@type": "Organization",
+          name: "Example Shop",
+          url: `${SHOP}/`,
+          logo: `${SHOP}/orders/img/logo.png`,
+        },
+        orderedItem: [
+          {
+            "@type": "OrderItem",
+            orderQuantity: 1,
+            orderedItem: {
+              "@type": "Product",
+              name: "Synthetic Kettle",
+              sku: "SYN-KTL-1",
+              image: `${SHOP}/img/kettle.png`,
+            },
+          },
+        ],
+        partOfInvoice: {
+          "@type": "Invoice",
+          totalPaymentDue: {
+            "@type": "MonetaryAmount",
+            value: 26.47,
+            currency: "USD",
+          },
+        },
+        url: orderPage,
+      },
+    ]);
+    expect(body["openGraph"]).toMatchObject({
+      "og:url": orderPage,
+      "og:image": `${SHOP}/img/og.png`,
+    });
+    expect(body["links"]).toEqual([
+      { href: `${SHOP}/products/synthetic-kettle`, text: "Synthetic Kettle" },
+    ]);
+    expect(body["candidateImageUrls"]).toEqual([`${SHOP}/img/og.png`]);
+    const sent = JSON.stringify(body);
+    expect(sent).not.toContain("SECRET");
+    expect(sent).not.toContain("SIGNED");
+    // The worker still fetched the signed picture to stage its bytes.
+    expect(workerImages).toEqual([
+      `${SHOP}/img/og.png?id=SIGNED-og&sig=SIGNED-og-sig`,
+    ]);
+    expect(body["stagedMediaKeys"]).toHaveLength(1);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a signed PDF link is looked up, clipped and sent from downloads without its query", async () => {
+  const harness = await launch("consented");
+  try {
+    const query = "?X-Amz-Signature=SIGNED-sig&id=SIGNED-id&token=SIGNED-token";
+    const signedPdf = `${PDF_URL}${query}#page=2`;
+    const workerFetches: string[] = [];
+    await harness.context.route(
+      /^https:\/\/shop\.example\/files\/synthetic-manual\.pdf/u,
+      (route) => {
+        if (route.request().serviceWorker())
+          workerFetches.push(route.request().url());
+        return route.fulfill({
+          contentType: "application/pdf",
+          body: Buffer.from("%PDF-1.4\n%synthetic\n"),
+        });
+      },
+    );
+    harness.mock.contexts.set(PDF_URL, {
+      recentProducts: [{ shortcode: "PRD-SYN27", name: "Synthetic Kettle" }],
+    });
+    const options = await connect(harness);
+    const pdf = await visit(harness, signedPdf);
+    await popupFor(options, pdf);
+    await expect(options.locator("#clip-kind")).toHaveText("PDF");
+    await expect
+      .poll(() => harness.mock.callsTo("context").map((call) => call.body))
+      .toContainEqual({ url: PDF_URL, title: "synthetic-manual.pdf" });
+    await options
+      .locator("#clip-picker")
+      .getByLabel("Synthetic Kettle")
+      .check();
+    await options.getByRole("button", { name: "Attach PDF" }).click();
+    await expect(options.locator("#clip-result")).toContainText(
+      "Saved document",
+    );
+    expect(clipBody(harness)).toMatchObject({
+      destination: "document",
+      targetProductId: "PRD-SYN27",
+      pageUrl: PDF_URL,
+      title: "synthetic-manual.pdf",
+    });
+    expect(clipBody(harness)["stagedMediaKeys"]).toHaveLength(1);
+
+    // A downloaded PDF from a signed link.
+    await harness.worker.evaluate(async (url) => {
+      await chrome.storage.local.set({
+        pendingDownload: {
+          id: 9,
+          filename: "synthetic-manual.pdf",
+          url,
+          at: new Date().toISOString(),
+        },
+      });
+    }, `${PDF_URL}${query}`);
+    await options.reload();
+    await options.getByRole("button", { name: "Send to Cubby" }).click();
+    await expect.poll(() => harness.mock.callsTo("clip").length).toBe(2);
+    expect(clipBody(harness, 1)).toMatchObject({
+      destination: "document",
+      pageUrl: PDF_URL,
+      stagedMediaKeys: [expect.any(String)],
+    });
+    // The bytes came from the signed links; Cubby never saw their queries.
+    expect(workerFetches).toEqual([`${PDF_URL}${query}`, `${PDF_URL}${query}`]);
+    expect(JSON.stringify(harness.mock.calls)).not.toContain("SIGNED");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("quiet backfill stops at the rolling daily cap and counts each page it opens", async () => {
+  const harness = await launch("consented");
+  try {
+    harness.mock.setConfig((config) => {
+      config.vendorAccounts[0]!.quietBackfill = policy(true);
+      config.settings.backgroundDailyCap = 2;
+    });
+    await connect(harness);
+    // One background tab already opened in the last day.
+    await harness.worker.evaluate(() =>
+      chrome.storage.local.set({ runnerClaims: [Date.now() - 3_600_000] }),
+    );
+    await visit(harness, HISTORY_URL);
+    await expect
+      .poll(
+        () =>
+          harness.worker.evaluate(
+            async () =>
+              (await chrome.storage.session.get("backfill"))["backfill"],
+          ),
+        { timeout: 30_000 },
+      )
+      .toMatchObject({
+        running: false,
+        stopped: "daily_cap",
+        total: 2,
+        done: 1,
+        succeeded: 1,
+      });
+    await quiet();
+    expect(harness.mock.requests.map((order) => order.orderId)).toEqual([
+      FIRST_ORDER,
+    ]);
+    const claims = await harness.worker.evaluate(
+      async () =>
+        (await chrome.storage.local.get("runnerClaims"))[
+          "runnerClaims"
+        ] as number[],
+    );
+    expect(claims).toHaveLength(2);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a finished sync stays with its own Your Orders page, so the next page offers Sync", async () => {
+  const harness = await launch("consented");
+  try {
+    const THIRD = "111-0000000-0000003";
+    const FOURTH = "111-0000000-0000004";
+    const nextPage = `${HISTORY_URL}?startIndex=10`;
+    await harness.serve(
+      /\/gp\/css\/order-history\?startIndex=10$/u,
+      historyCard(THIRD) + historyCard(FOURTH),
+    );
+    const options = await connect(harness);
+    const list = await visit(harness, HISTORY_URL);
+    await popupFor(options, list);
+    await options
+      .getByRole("button", { name: "Sync 2 missing orders" })
+      .click();
+    await expect(options.locator("#backfill-status")).toHaveText(
+      "Synced 2 of 2 orders.",
+      { timeout: 30_000 },
+    );
+    expect(
+      await harness.worker.evaluate(
+        async () => (await chrome.storage.session.get("backfill"))["backfill"],
+      ),
+    ).toMatchObject({ listUrl: HISTORY_URL, running: false });
+
+    // The same tab moves on to the next page of the list.
+    await list.goto(nextPage);
+    await popupFor(options, list);
+    await expect(options.locator("#backfill-status")).toHaveText(
+      "2 of 2 orders on this page aren’t in Cubby yet.",
+    );
+    await expect(
+      options.getByRole("button", { name: "Sync 2 missing orders" }),
+    ).toBeVisible();
+
+    // Back on the first page, its finished sync still shows.
+    await list.goto(HISTORY_URL);
+    await popupFor(options, list);
+    await expect(options.locator("#backfill-status")).toHaveText(
+      "Synced 2 of 2 orders.",
+    );
   } finally {
     await harness.cleanup();
   }

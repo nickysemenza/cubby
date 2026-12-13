@@ -8,10 +8,13 @@
  * `compactPageBundle` never reads form fields, inline scripts, cookies, CSRF
  * or other token meta tags, hidden or editable regions, or iframes. Text is
  * visible text only, with long token-like strings, email addresses and card
- * numbers redacted, and every part is bounded in size. JSON-LD keeps only
- * schema.org types that describe a product, order or recipe, never contact,
- * address, tax or payment fields, and every string in it and in the
- * OpenGraph tags is redacted the same way as the text.
+ * numbers redacted, and every part is bounded in size. Link labels are
+ * visible text the same way. JSON-LD is a strict allowlist: only schema.org
+ * types that describe a product, order, invoice or recipe, each with only
+ * the fields named for it, so contact, address, account, customer and
+ * loyalty fields and untyped objects never pass. Every URL in JSON-LD and
+ * OpenGraph keeps only its origin and path, and every other string is
+ * redacted the same way as the text.
  */
 export type PageKind = "order" | "product" | "recipe" | "pdf" | "page";
 
@@ -69,32 +72,264 @@ export function compactPageBundle(limits: {
   const PRIVATE =
     "script,style,noscript,template,input,textarea,select,option,button,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[aria-hidden=true],[hidden],[type=password],[autocomplete*=cc-],[data-private],[data-sensitive]";
 
-  // JSON-LD keeps these schema.org types; any other typed object is dropped.
-  const LD_TYPES = new Set([
-    "order",
-    "orderitem",
-    "product",
-    "productgroup",
-    "recipe",
-    "offer",
-    "aggregateoffer",
-    "pricespecification",
-    "unitpricespecification",
+  /**
+   * `raw` as origin and path only, resolved against the page; null when it
+   * is not a web URL. JSON-LD and OpenGraph never carry a query string or a
+   * fragment, so a signed link's token stays in the browser.
+   */
+  const bareUrl = (raw: string, schemes = ["https:"]) => {
+    try {
+      const url = new URL(raw, location.href);
+      if (!schemes.includes(url.protocol) || url.username || url.password)
+        return null;
+      return url.origin + url.pathname;
+    } catch {
+      return null;
+    }
+  };
+  /** Stripped JSON-LD image URLs and the full URL each came from. */
+  const ldImageSources = new Map<string, string>();
+
+  // JSON-LD is an allowlist: each schema.org type keeps only the fields
+  // named for it, and any other type, field or object is dropped. Fields a
+  // receipt needs (`paymentMethod`, `totalPaymentDue`) are kept by name;
+  // contact, address, account, customer and loyalty fields are never named.
+  const NAMED = ["@type", "@id", "name"];
+  const DESCRIBED = [...NAMED, "description", "url", "image"];
+  const ORGANIZATION = [...NAMED, "url", "logo"];
+  const PRICED = [
+    "price",
+    "priceCurrency",
+    "minPrice",
+    "maxPrice",
+    "valueAddedTaxIncluded",
+    "unitCode",
+    "unitText",
+    "referenceQuantity",
+    "priceType",
+    "eligibleQuantity",
+  ];
+  const IDENTIFIED = [
+    "sku",
+    "gtin",
+    "gtin8",
+    "gtin12",
+    "gtin13",
+    "gtin14",
+    "mpn",
+    "asin",
+    "isbn",
+    "productID",
+  ];
+  const PRODUCT = [
+    ...DESCRIBED,
+    ...IDENTIFIED,
     "brand",
-    "monetaryamount",
-    "quantitativevalue",
-    "aggregaterating",
-    "rating",
-    "nutritioninformation",
-    "howtostep",
-    "howtosection",
-    "imageobject",
-    "organization",
-    "person",
-  ]);
-  // Fields that name a person, a place, a tax record, an account or a secret.
-  const LD_PRIVATE_FIELD =
-    /e-?mail|phone|fax|address|postal|postofficebox|street|taxid|vatid|account.?id|payment|card|password|token|secret|session|csrf|nonce|customerid|birth|gender/iu;
+    "manufacturer",
+    "model",
+    "category",
+    "color",
+    "size",
+    "material",
+    "pattern",
+    "weight",
+    "height",
+    "width",
+    "depth",
+    "itemCondition",
+    "offers",
+    "aggregateRating",
+    "hasVariant",
+    "isVariantOf",
+    "variesBy",
+    "productGroupID",
+    "releaseDate",
+    "nutrition",
+  ];
+  const ORDER = [
+    "@type",
+    "@id",
+    "orderNumber",
+    "orderDate",
+    "orderStatus",
+    "price",
+    "priceCurrency",
+    "totalPaymentDue",
+    "paymentMethod",
+    "discount",
+    "discountCurrency",
+    "merchant",
+    "seller",
+    "broker",
+    "orderedItem",
+    "acceptedOffer",
+    "partOfInvoice",
+    "orderDelivery",
+    "url",
+  ];
+  const LD_FIELDS: Record<string, readonly string[]> = {
+    order: ORDER,
+    invoice: [
+      ...ORDER,
+      "referencesOrder",
+      "paymentDueDate",
+      "paymentStatus",
+      "provider",
+    ],
+    orderitem: [
+      "@type",
+      "@id",
+      "orderItemNumber",
+      "orderItemStatus",
+      "orderQuantity",
+      "orderedItem",
+      "orderDelivery",
+    ],
+    offer: [
+      ...DESCRIBED,
+      ...PRICED,
+      ...IDENTIFIED,
+      "lowPrice",
+      "highPrice",
+      "offerCount",
+      "priceSpecification",
+      "priceValidUntil",
+      "availability",
+      "itemCondition",
+      "itemOffered",
+      "seller",
+    ],
+    product: PRODUCT,
+    productgroup: PRODUCT,
+    productmodel: PRODUCT,
+    brand: [...NAMED, "url", "logo"],
+    organization: ORGANIZATION,
+    person: ["@type", "name"],
+    monetaryamount: ["@type", "value", "currency", "minValue", "maxValue"],
+    pricespecification: ["@type", ...PRICED],
+    quantitativevalue: [
+      "@type",
+      "value",
+      "unitCode",
+      "unitText",
+      "minValue",
+      "maxValue",
+    ],
+    aggregaterating: [
+      "@type",
+      "ratingValue",
+      "ratingCount",
+      "reviewCount",
+      "bestRating",
+      "worstRating",
+    ],
+    recipe: [
+      ...DESCRIBED,
+      "author",
+      "publisher",
+      "datePublished",
+      "keywords",
+      "recipeCategory",
+      "recipeCuisine",
+      "recipeYield",
+      "recipeIngredient",
+      "recipeInstructions",
+      "prepTime",
+      "cookTime",
+      "totalTime",
+      "suitableForDiet",
+      "nutrition",
+      "aggregateRating",
+    ],
+    howtostep: ["@type", "name", "text", "url", "image", "itemListElement"],
+    howtosection: ["@type", "name", "text", "itemListElement"],
+    nutritioninformation: [
+      "@type",
+      "calories",
+      "servingSize",
+      "carbohydrateContent",
+      "cholesterolContent",
+      "fatContent",
+      "fiberContent",
+      "proteinContent",
+      "saturatedFatContent",
+      "sodiumContent",
+      "sugarContent",
+      "transFatContent",
+      "unsaturatedFatContent",
+    ],
+    imageobject: [
+      "@type",
+      "url",
+      "contentUrl",
+      "thumbnailUrl",
+      "width",
+      "height",
+      "caption",
+    ],
+    parceldelivery: [
+      "@type",
+      "deliveryStatus",
+      "expectedArrivalFrom",
+      "expectedArrivalUntil",
+      "hasDeliveryMethod",
+      "carrier",
+      "provider",
+      "itemShipped",
+    ],
+  };
+  // Schema.org subtypes that read exactly like an allowed type.
+  const LD_ALIASES: Record<string, string> = {
+    aggregateoffer: "offer",
+    unitpricespecification: "pricespecification",
+  };
+  /**
+   * What an object without `@type` is read as, by the field holding it. An
+   * untyped object under any other field is dropped.
+   */
+  const LD_IMPLIED: Record<string, readonly string[]> = {
+    offers: ["offer"],
+    acceptedOffer: ["offer"],
+    itemOffered: ["product"],
+    orderedItem: ["orderitem", "product"],
+    itemShipped: ["product"],
+    hasVariant: ["product"],
+    isVariantOf: ["productgroup"],
+    brand: ["brand"],
+    manufacturer: ["organization"],
+    seller: ["organization"],
+    merchant: ["organization"],
+    broker: ["organization"],
+    provider: ["organization"],
+    carrier: ["organization"],
+    publisher: ["organization"],
+    author: ["person"],
+    image: ["imageobject"],
+    logo: ["imageobject"],
+    nutrition: ["nutritioninformation"],
+    aggregateRating: ["aggregaterating"],
+    priceSpecification: ["pricespecification"],
+    totalPaymentDue: ["monetaryamount", "pricespecification"],
+    weight: ["quantitativevalue"],
+    height: ["quantitativevalue"],
+    width: ["quantitativevalue"],
+    depth: ["quantitativevalue"],
+    eligibleQuantity: ["quantitativevalue"],
+    referenceQuantity: ["quantitativevalue"],
+    orderQuantity: ["quantitativevalue"],
+    recipeInstructions: ["howtostep", "howtosection"],
+    itemListElement: ["howtostep", "howtosection"],
+    partOfInvoice: ["invoice"],
+    referencesOrder: ["order"],
+    orderDelivery: ["parceldelivery"],
+  };
+  // Enumeration values, whose vocabulary URL may name its member in a
+  // fragment (GoodRelations' `#VISA`); kept whole on vocabulary hosts.
+  const LD_ENUM_FIELD =
+    /^(?:availability|itemCondition|orderStatus|orderItemStatus|paymentMethod|paymentStatus|deliveryStatus|hasDeliveryMethod)$/u;
+  const LD_VOCABULARY = /^https?:\/\/(?:www\.)?(?:schema\.org|purl\.org)\//iu;
+  const LD_URL_FIELD =
+    /^(?:@id|url|image|logo|contentUrl|thumbnailUrl|sameAs|item)$/u;
   // Identifiers whose long digit runs are product or order numbers, not cards.
   const LD_IDENTIFIER_FIELD =
     /^(?:gtin(?:8|12|13|14)?|sku|mpn|asin|isbn|productid|ordernumber)$/iu;
@@ -105,45 +340,94 @@ export function compactPageBundle(limits: {
           .replace(/\b[A-Za-z0-9_\-+/=]{32,}\b/gu, "[token]")
       : redact(value)
     ).slice(0, 5_000);
+  /**
+   * A JSON-LD string: a web URL loses its query and fragment, anything in a
+   * URL field that is not a web URL is dropped, and any other string is
+   * redacted. Undefined drops it.
+   */
+  const scrubLdString = (value: string, field: string) => {
+    const trimmed = value.trim();
+    // A URL field's value is always a URL, relative ones included.
+    const urlField = LD_URL_FIELD.test(field);
+    if (!urlField && !/^(?:https?:)?\/\//iu.test(trimmed))
+      return redactValue(value, field);
+    if (LD_ENUM_FIELD.test(field) && LD_VOCABULARY.test(trimmed))
+      return trimmed.replace(/\?[^#]*/u, "").slice(0, 500);
+    const bare = bareUrl(trimmed, ["https:", "http:"]);
+    if (!bare) return undefined;
+    if (urlField && bare !== trimmed) ldImageSources.set(bare, trimmed);
+    return bare.slice(0, 2_000);
+  };
   const ldTypes = (record: Record<string, unknown>) => {
     const type = record["@type"];
     return (Array.isArray(type) ? type : [type])
       .filter((value): value is string => typeof value === "string")
-      .map((value) => value.replace(/^.*[/:]/u, "").toLowerCase());
+      .map((value) => value.replace(/^.*[/:#]/u, "").toLowerCase());
   };
-  /** A JSON-LD value with private objects and fields dropped; undefined drops it. */
+  /**
+   * A JSON-LD value with only allowlisted types and fields kept; undefined
+   * drops it.
+   */
   const scrubLd = (node: unknown, field = "", depth = 0): unknown => {
+    // `field` is "" at the top of a script and for the entries of a
+    // top-level array.
     if (depth > 10) return undefined;
-    if (typeof node === "string") return redactValue(node, field);
+    if (typeof node === "string") return scrubLdString(node, field);
     if (typeof node === "number" || typeof node === "boolean" || node === null)
       return node;
-    if (Array.isArray(node))
-      return node
+    if (Array.isArray(node)) {
+      const items = node
         .slice(0, 200)
         .map((item) => scrubLd(item, field, depth + 1))
         .filter((item) => item !== undefined);
+      return items.length ? items : undefined;
+    }
     if (typeof node !== "object") return undefined;
     const record = node as Record<string, unknown>;
-    const typed = ldTypes(record);
-    if (typed.length && !typed.some((type) => LD_TYPES.has(type)))
-      return undefined;
-    const typeOnly = typed.every(
-      (type) => type === "person" || type === "organization",
-    );
+    const declared = ldTypes(record).map((type) => LD_ALIASES[type] ?? type);
+    // A typed object is read as its allowed types; an untyped one only as
+    // what the field holding it implies.
+    const readAs = declared.length
+      ? declared.filter((type) => LD_FIELDS[type])
+      : (LD_IMPLIED[field] ?? []);
     const out: Record<string, unknown> = {};
+    // Only a script's own top level names its vocabulary.
+    const context = record["@context"];
+    if (
+      field === "" &&
+      typeof context === "string" &&
+      LD_VOCABULARY.test(context + "/")
+    )
+      out["@context"] = context;
+    if (!readAs.length) {
+      // An untyped top level is a container for its `@graph`, nothing else.
+      if (declared.length || field !== "") return undefined;
+      const graph = scrubLd(record["@graph"], "@graph", depth + 1);
+      if (graph === undefined) return undefined;
+      out["@graph"] = graph;
+      return out;
+    }
+    const fields = new Set(readAs.flatMap((type) => LD_FIELDS[type] ?? []));
     for (const [key, value] of Object.entries(record)) {
-      if (LD_PRIVATE_FIELD.test(key)) continue;
-      // A person is a name; an organization is a name, site and logo.
-      if (typed.length && typeOnly) {
-        const kept = typed.includes("organization")
-          ? ["@type", "@id", "name", "url", "logo"]
-          : ["@type", "name"];
-        if (!kept.includes(key)) continue;
+      if (!fields.has(key)) continue;
+      if (key === "@type") {
+        // Type names only: never an object passed off as a type.
+        const names = (Array.isArray(value) ? value : [value])
+          .filter((name): name is string => typeof name === "string")
+          .map((name) => name.slice(0, 200));
+        if (names.length)
+          out[key] = Array.isArray(value) ? names.slice(0, 10) : names[0];
+        continue;
       }
       const clean = scrubLd(value, key, depth + 1);
       if (clean !== undefined) out[key] = clean;
     }
-    return Object.keys(out).length ? out : undefined;
+    // An object left with nothing but its type and id says nothing.
+    return Object.keys(out).some(
+      (key) => key !== "@type" && key !== "@id" && key !== "@context",
+    )
+      ? out
+      : undefined;
   };
 
   // JSON-LD first: the only scripts read, and parsed rather than kept as text.
@@ -227,9 +511,9 @@ export function compactPageBundle(limits: {
       if (!raw) continue;
       if (key === "og:image" || key === "og:image:secure_url")
         openGraphImages.push(raw);
-      // URLs lose their query and fragment; everything else is redacted.
+      // URLs keep only origin and path; everything else is redacted.
       const value = /^https?:\/\//iu.test(raw)
-        ? safeUrl(raw)
+        ? bareUrl(raw)
         : redact(raw).slice(0, 500);
       if (value && Object.keys(openGraph).length < 40) openGraph[key] = value;
     }
@@ -280,10 +564,13 @@ export function compactPageBundle(limits: {
     return lines.join("\n");
   };
 
-  /** A cell's visible text, without hidden, form or editable descendants. */
-  const cellText = (cell: Element) => {
+  /**
+   * An element's visible text, without hidden, form, script or editable
+   * descendants: what table cells, captions and link labels send.
+   */
+  const visibleText = (root: Element) => {
     let text = "";
-    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
       if (parent && visible(parent)) text += " " + (node.textContent ?? "");
@@ -303,12 +590,12 @@ export function compactPageBundle(limits: {
           .map((cell) =>
             cell.closest(PRIVATE)
               ? ""
-              : redact(clean(cellText(cell))).slice(0, 200),
+              : redact(clean(visibleText(cell))).slice(0, 200),
           );
         if (cells.some(Boolean)) rows.push(cells);
       }
       const caption = table.caption
-        ? redact(clean(cellText(table.caption))).slice(0, 300)
+        ? redact(clean(visibleText(table.caption))).slice(0, 300)
         : "";
       if (rows.length) tables.push({ ...(caption ? { caption } : {}), rows });
     }
@@ -332,7 +619,7 @@ export function compactPageBundle(limits: {
         ) &&
         !links.some((link) => link.href === href)
       ) {
-        const text = redact(clean(anchor.textContent)).slice(0, 300);
+        const text = redact(clean(visibleText(anchor))).slice(0, 300);
         links.push({ href, ...(text ? { text } : {}) });
       }
     }
@@ -352,16 +639,21 @@ export function compactPageBundle(limits: {
       if (Array.isArray(node))
         return node.forEach((item) => ldImages(item, depth + 1));
       const record = node as Record<string, unknown>;
+      // The worker fetches the full URL the page gave; Cubby gets the bare one.
+      const addLdImage = (raw: unknown) =>
+        addImage(
+          typeof raw === "string" ? (ldImageSources.get(raw) ?? raw) : raw,
+        );
       const image = record["image"];
-      if (typeof image === "string") addImage(image);
+      if (typeof image === "string") addLdImage(image);
       else if (Array.isArray(image))
         image.forEach((item) =>
           typeof item === "string"
-            ? addImage(item)
-            : addImage((item as { url?: unknown })?.url),
+            ? addLdImage(item)
+            : addLdImage((item as { url?: unknown })?.url),
         );
       else if (image && typeof image === "object")
-        addImage((image as { url?: unknown }).url);
+        addLdImage((image as { url?: unknown }).url);
       ldImages(record["@graph"], depth + 1);
     };
     ldImages(jsonLd);

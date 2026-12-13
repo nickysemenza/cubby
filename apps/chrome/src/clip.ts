@@ -8,7 +8,9 @@
  * the deny list is checked first, every time.
  */
 import {
+  bareUrl,
   clipSummary,
+  pdfTitle,
   cubby,
   isHttpsUrl,
   type ClipDestination,
@@ -73,8 +75,18 @@ export async function readBundle(tabId: number): Promise<PageBundle | null> {
     args: [BUNDLE_LIMITS],
   });
   const bundle = injected?.result ?? null;
-  // The page may have navigated to a denied URL while it was read.
+  // The page may have navigated to a denied URL while it was read, or
+  // after: both what it reported and where the tab is now must be readable.
   if (!bundle || isDenied(bundle.pageUrl, state)) return null;
+  const after = await chrome.tabs.get(tabId).catch(() => null);
+  const latest = await readState();
+  if (
+    !after?.url ||
+    isDenied(after.url, latest) ||
+    (after.pendingUrl && isDenied(after.pendingUrl, latest)) ||
+    isDenied(bundle.pageUrl, latest)
+  )
+    return null;
   return bundle;
 }
 
@@ -113,11 +125,6 @@ const isPdfBundle = (bundle: PageBundle) =>
   bundle.kind === "pdf" ||
   (URL.canParse(bundle.pageUrl) &&
     /\.pdf$/iu.test(new URL(bundle.pageUrl).pathname));
-
-/** The file name a PDF page's URL ends with. */
-const pdfFilename = (rawUrl: string) =>
-  decodeURIComponent(new URL(rawUrl).pathname.split("/").pop() || "") ||
-  "document.pdf";
 
 /** Only the targets a clip names, each at most once. */
 function targetFields(targets: ClipTargets) {
@@ -158,13 +165,24 @@ export async function clipPayload(
   const compactText = (
     (note ? `Member note: ${note}\n` : "") + bundle.compactText
   ).slice(0, 60_000);
+  // A PDF link is often signed in its query: Cubby gets only where it lives.
+  const pdf = isPdfBundle(bundle);
+  const pageUrl = pdf
+    ? (bareUrl(bundle.pageUrl) ?? bundle.pageUrl)
+    : bundle.pageUrl;
+  const canonicalUrl = pdf
+    ? bareUrl(bundle.canonicalUrl)
+    : isHttpsUrl(bundle.canonicalUrl)
+      ? bundle.canonicalUrl
+      : null;
   return {
     destination,
-    pageUrl: bundle.pageUrl,
-    ...(isHttpsUrl(bundle.canonicalUrl)
-      ? { canonicalUrl: bundle.canonicalUrl }
-      : {}),
-    title: clipTitle(bundle.title, bundle.pageUrl),
+    pageUrl,
+    ...(canonicalUrl ? { canonicalUrl } : {}),
+    title: clipTitle(
+      pdf ? pdfTitle(bundle.title, pageUrl) : bundle.title,
+      pageUrl,
+    ),
     ...(compactText ? { compactText } : {}),
     ...(bundle.tables.length ? { tables: bundle.tables.slice(0, 20) } : {}),
     // Parsed with JSON.parse in the page, so every entry is plain JSON.
@@ -249,11 +267,12 @@ export async function clipTab(
   if (destination === "document" && isPdfBundle(bundle)) {
     // The document is the PDF itself, never the pictures around it. The
     // worker fetches it with the tab's full URL, which may carry a signed
-    // query the bundle's `pageUrl` drops.
+    // query; that URL is used for this fetch only, and Cubby is sent the
+    // PDF's origin and path alone.
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     const file =
       tab?.url && isHttpsUrl(tab.url)
-        ? await fetchPdf(tab.url, pdfFilename(tab.url))
+        ? await fetchPdf(tab.url, pdfTitle(null, tab.url))
         : null;
     const staged = file ? await stageFiles(connection, [file]) : [];
     if (!staged.length)
@@ -383,14 +402,17 @@ export async function sendDownload(targets: ClipTargets): Promise<ClipResult> {
   const { pendingDownload } = await readState();
   if (!connection) return { ok: false, message: "Connect Cubby first." };
   if (!pendingDownload) return { ok: false, message: "No PDF waiting." };
-  if (!isHttpsUrl(pendingDownload.url))
+  // The full, possibly signed, URL is only fetched here; Cubby is told the
+  // PDF's origin and path.
+  const pageUrl = bareUrl(pendingDownload.url);
+  if (!pageUrl)
     return { ok: false, message: "Cubby only takes PDFs from https pages." };
   const file = await fetchPdf(pendingDownload.url, pendingDownload.filename);
   const stagedMediaKeys = file ? await stageFiles(connection, [file]) : [];
   const result = await sendClip(connection, {
     destination: "document",
-    pageUrl: pendingDownload.url,
-    title: clipTitle(pendingDownload.filename, pendingDownload.url),
+    pageUrl,
+    title: clipTitle(pendingDownload.filename, pageUrl),
     ...(stagedMediaKeys.length ? { stagedMediaKeys } : {}),
     ...targetFields(targets),
   });
