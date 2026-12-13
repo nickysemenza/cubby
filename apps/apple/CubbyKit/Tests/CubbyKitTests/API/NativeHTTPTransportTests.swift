@@ -504,6 +504,51 @@ struct NativeHTTPTransportTests {
         #expect(await credentials.current() == .bearer("new-login"))
     }
 
+    @Test func restRequestsCarryAuthWithoutAnOperationEnvelope() async throws {
+        let (credentials, _) = try provider(with: .bearer("synthetic-token"))
+        NativeTransportStub.handler.withLock {
+            $0 = { request in
+                #expect(request.url?.path == "/api/capture/settings")
+                #expect(request.httpMethod == "PUT")
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-token")
+                let body = try #require(
+                    JSONSerialization.jsonObject(with: try StubNetworking.requestBody(request))
+                        as? [String: Any])
+                #expect(body["operation"] == nil)
+                #expect(body["macSignInNotifications"] as? Bool == true)
+                return (200, Data(#"{"ok":true}"#.utf8), [:])
+            }
+        }
+        let data = try await transport(credentials).sendREST(
+            method: "PUT", path: "api/capture/settings", body: Data(#"{"macSignInNotifications":true}"#.utf8),
+            operationName: "capture.settings.update")
+        #expect(String(decoding: data, as: UTF8.self) == #"{"ok":true}"#)
+    }
+
+    @Test func restRefusalsDecodeAsAPIErrorsAndOperationPathsAreRefused() async throws {
+        let (credentials, _) = try provider(with: .bearer("synthetic-token"))
+        NativeTransportStub.handler.withLock {
+            $0 = { request in
+                #expect(request.httpMethod == "DELETE")
+                #expect(request.httpBody == nil)
+                return (404, Data(#"{"code":"NOT_FOUND","message":"synthetic"}"#.utf8), [:])
+            }
+        }
+        do {
+            _ = try await transport(credentials).sendREST(
+                method: "DELETE", path: "api/capture/grants/g1", body: nil,
+                operationName: "capture.grants.revoke")
+            Issue.record("Expected a refusal")
+        } catch let error as CubbyAPIError {
+            #expect(error.status == 404)
+            #expect(error.operationID == "capture.grants.revoke")
+        }
+        await #expect(throws: URLError.self) {
+            _ = try await transport(credentials).sendREST(
+                method: "POST", path: "api/operations/entity.list", body: nil, operationName: "x")
+        }
+    }
+
 }
 
 private struct HeaderObserver: RequestObserver {
