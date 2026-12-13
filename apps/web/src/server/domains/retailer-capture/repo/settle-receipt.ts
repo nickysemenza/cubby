@@ -368,10 +368,23 @@ export async function settleCapturedReceipt(
       .where(eq(vendor.id, books.vendorId));
     const candidate = observation.extraction.candidate!;
     const orderDate = candidate.orderedAt?.slice(0, 10) ?? books.date;
+    const siblingIds = await loadSiblingVendorIds(tx, books.vendorId);
+    const siblingOrderKeys = [
+      ...new Set([
+        observation.orderKey,
+        sourceOrderKey({ vendorId: books.vendorId, orderId: input.orderId }),
+        ...siblingIds.map((vendorId) =>
+          sourceOrderKey({ vendorId, orderId: input.orderId }),
+        ),
+      ]),
+    ];
     const keyInput = {
       ledgerPartyId: input.ledgerPartyId,
       orderKey: observation.orderKey,
     };
+    const alternateOrderKeys = siblingOrderKeys.filter(
+      (orderKey) => orderKey !== observation.orderKey,
+    );
     const movementBase = {
       account: account.account,
       purchase: { id: books.id, shortcode: books.shortcode },
@@ -386,6 +399,9 @@ export async function settleCapturedReceipt(
         giftMinor,
         orderDate,
         key: giftCardDebitKey(keyInput),
+        alternateKeys: alternateOrderKeys.map((orderKey) =>
+          giftCardDebitKey({ ledgerPartyId: input.ledgerPartyId, orderKey }),
+        ),
         movementBase,
         orderId: input.orderId,
       });
@@ -438,6 +454,13 @@ export async function settleCapturedReceipt(
           books,
           grossMinor,
           key: giftCardRefundKey({ ...keyInput, reference: refund.reference }),
+          alternateKeys: alternateOrderKeys.map((orderKey) =>
+            giftCardRefundKey({
+              ledgerPartyId: input.ledgerPartyId,
+              orderKey,
+              reference: refund.reference,
+            }),
+          ),
           movementBase,
           orderId: input.orderId,
         })),
@@ -453,25 +476,24 @@ export async function settleCapturedReceipt(
 }
 
 /**
- * The member's one stored-value account at the Purchase's Vendor or, when it
- * has none there, at its sibling retailer: an Amazon gift card balance pays a
- * Whole Foods Market order. Several across the siblings stay ambiguous.
+ * The member's one stored-value account across the Purchase's Vendor and its
+ * sibling retailers: an Amazon gift card balance pays a Whole Foods Market
+ * order. Several across the siblings stay ambiguous rather than picking one.
  */
 async function siblingStoredValueAccount(
   db: Database,
   input: { vendorId: VendorId; ledgerPartyId: LedgerPartyId },
 ): ReturnType<typeof soleStoredValueAccount> {
-  const own = await soleStoredValueAccount(db, input);
-  if (own.kind !== "none") return own;
   const siblings = await loadSiblingVendorIds(db, input.vendorId);
+  const vendorIds = [...new Set([input.vendorId, ...siblings])];
   const found = [];
-  for (const vendorId of siblings) {
-    const sibling = await soleStoredValueAccount(db, { ...input, vendorId });
-    if (sibling.kind === "many") return sibling;
-    if (sibling.kind === "one") found.push(sibling);
+  for (const vendorId of vendorIds) {
+    const account = await soleStoredValueAccount(db, { ...input, vendorId });
+    if (account.kind === "many") return account;
+    if (account.kind === "one") found.push(account);
   }
   if (found.length > 1) return { kind: "many", count: found.length };
-  return found[0] ?? own;
+  return found[0] ?? { kind: "none" };
 }
 
 type PurchaseBooks = NonNullable<Awaited<ReturnType<typeof readPurchaseBooks>>>;
@@ -490,6 +512,7 @@ async function settleGiftCardDebit(
     giftMinor: bigint;
     orderDate: string | null;
     key: string;
+    alternateKeys?: readonly string[];
     movementBase: MovementBase;
     orderId: string;
   },
@@ -524,7 +547,10 @@ async function settleGiftCardDebit(
     );
 
   // A keyed debit already settled to this Purchase needs no further proof.
-  const [keyed] = await receiptMovementsByKey(db, { exact: [input.key] });
+  const allDebitKeys = [
+    ...new Set([input.key, ...(input.alternateKeys ?? [])]),
+  ];
+  const [keyed] = await receiptMovementsByKey(db, { exact: allDebitKeys });
   const keyedOnPurchase =
     keyed !== undefined &&
     books.allocations.some((row) => row.transactionId === keyed.id);
@@ -551,6 +577,7 @@ async function settleGiftCardDebit(
     allowNewAllocation: positiveMinor + giftMinor <= grossMinor,
     ...input.movementBase,
     key: input.key,
+    alternateKeys: input.alternateKeys,
     kind: "purchase",
     amountMinor: giftMinor,
     date: input.orderDate,
@@ -566,6 +593,7 @@ async function settleGiftCardRefund(
     books: PurchaseBooks;
     grossMinor: bigint | null;
     key: string;
+    alternateKeys?: readonly string[];
     movementBase: MovementBase;
     orderId: string;
   },
@@ -597,6 +625,7 @@ async function settleGiftCardRefund(
     allowNewAllocation: refundedMinor + amountMinor <= input.grossMinor,
     ...input.movementBase,
     key: input.key,
+    alternateKeys: input.alternateKeys,
     kind: "refund",
     amountMinor: -amountMinor,
     date: creditedOn,

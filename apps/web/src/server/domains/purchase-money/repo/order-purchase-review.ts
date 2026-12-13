@@ -703,15 +703,17 @@ async function siblingOrderOwner(
           .limit(1)
       : [];
   const party = target.purchaserOverrideId ?? account?.party ?? null;
-  if (party && party !== input.partyId) return review("other_party", [target]);
+  if (party === null) return null;
+  if (party !== input.partyId) return review("other_party", [target]);
   return { kind: "existing" as const, purchase: target };
 }
 
 /**
  * The order's owning Purchase at this Vendor or, when this Vendor holds none,
  * at its known sibling retailer by the exact order id (Amazon mail of a Whole
- * Foods Market order), which is where reconcile converges it. A requested
- * target that is that sibling Purchase is the same answer.
+ * Foods Market order), which is where reconcile converges it. Same-vendor
+ * ownership and conflicts are always checked first so sibling lookup never
+ * bypasses same-vendor guards.
  */
 async function resolveOrderOwner(
   db: Database,
@@ -726,16 +728,6 @@ async function resolveOrderOwner(
   },
 ) {
   const { orderId, requestedId, aliasOwner } = input;
-  const sibling =
-    orderId && !aliasOwner
-      ? await siblingOrderOwner(db, { ...input, orderId })
-      : null;
-  if (
-    requestedId !== null &&
-    sibling?.kind === "existing" &&
-    sibling.purchase.id === requestedId
-  )
-    return sibling;
   const own = await purchaseOwnerFor(db, {
     vendorId: input.vendorId,
     orderId,
@@ -744,7 +736,18 @@ async function resolveOrderOwner(
     receiptTargetId: input.receiptTargetId,
     date: input.date,
   });
-  return own.kind === "new" && !requestedId && sibling ? sibling : own;
+  if (own.kind === "existing" || own.kind === "review") return own;
+  if (!orderId || aliasOwner) return own;
+  const sibling = await siblingOrderOwner(db, { ...input, orderId });
+  if (!sibling) return own;
+  if (own.kind === "new" && !requestedId) return sibling;
+  if (
+    requestedId !== null &&
+    sibling.kind === "existing" &&
+    sibling.purchase.id === requestedId
+  )
+    return sibling;
+  return own;
 }
 
 /**

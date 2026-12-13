@@ -35,6 +35,7 @@ import { z } from "zod";
 
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -778,7 +779,10 @@ export function matchOrderToExistingPurchases(
   const normKey = orderInput.canonicalOrderId
     ? normalizeOrderKey(orderInput.canonicalOrderId)
     : null;
-  const exactOrder = (c: OrderPurchaseMatchCandidate) =>
+  const exactOrder = (
+    c: OrderPurchaseMatchCandidate,
+    requireExplicitSameMember = false,
+  ) =>
     normKey !== null &&
     c.orderId !== null &&
     normalizeOrderKey(c.orderId) === normKey &&
@@ -786,24 +790,31 @@ export function matchOrderToExistingPurchases(
       !orderInput.date ||
       Math.abs(plainDateDaysBetween(c.date, orderInput.date)) <=
         ORDER_ID_REUSE_DAYS) &&
-    arePurchasersCompatible(orderInput.purchaserId, c.purchaserId);
+    (requireExplicitSameMember
+      ? orderInput.purchaserId !== null &&
+        c.purchaserId !== null &&
+        orderInput.purchaserId === c.purchaserId
+      : arePurchasersCompatible(orderInput.purchaserId, c.purchaserId));
   // A sibling retailer's Purchase is reachable only through the exact order
-  // id; never through a date/amount bank lump or an orderless itemization.
+  // id with explicit matching member ownership; never via null wildcard,
+  // date/amount bank lumps, or orderless itemizations.
   const siblingVendorIds = new Set(orderInput.siblingVendorIds ?? []);
   const siblingOrders = candidates.filter(
     (c) =>
       siblingVendorIds.has(c.vendorId) &&
       !orderInput.distinctPurchaseIds.has(c.id) &&
-      exactOrder(c),
+      exactOrder(c, true),
   );
 
+  const sameVendorOrderIdMatches = live.filter((c) => exactOrder(c, false));
   const linked = orderInput.linkedPurchaseId
     ? (live.find((c) => c.id === orderInput.linkedPurchaseId) ??
-      siblingOrders.find((c) => c.id === orderInput.linkedPurchaseId) ??
+      (sameVendorOrderIdMatches.length === 0
+        ? siblingOrders.find((c) => c.id === orderInput.linkedPurchaseId)
+        : undefined) ??
       null)
     : null;
 
-  const sameVendorOrderIdMatches = live.filter(exactOrder);
   const orderIdMatches =
     sameVendorOrderIdMatches.length > 0
       ? sameVendorOrderIdMatches
@@ -6364,11 +6375,21 @@ async function convergeSiblingOrderVendor(
     (existingParty === null || incomingAccount.ledgerPartyId === existingParty)
       ? incomingAccount.id
       : null;
+  // Clearing an account whose inferred member owned the Purchase must keep
+  // that owner pinned via purchaserOverrideId rather than dropping ownership.
+  const purchaserOverrideId =
+    existingRow.purchaserOverrideId ??
+    (vendorAccountId === null &&
+    existingRow.vendorAccountId !== null &&
+    existingParty !== null
+      ? existingParty
+      : null);
   await q
     .update(purchase)
     .set({
       vendorId: incomingVendor.id,
       vendorAccountId,
+      purchaserOverrideId,
       updatedAt: new Date(),
     })
     .where(eq(purchase.id, existingRow.id));
@@ -6376,9 +6397,10 @@ async function convergeSiblingOrderVendor(
     {
       vendorId: existingRow.vendorId,
       vendorAccountId: existingRow.vendorAccountId,
+      purchaserOverrideId: existingRow.purchaserOverrideId,
     },
-    { vendorId: incomingVendor.id, vendorAccountId },
-    ["vendorId", "vendorAccountId"],
+    { vendorId: incomingVendor.id, vendorAccountId, purchaserOverrideId },
+    ["vendorId", "vendorAccountId", "purchaserOverrideId"],
   );
   if (changes)
     await withKernelApply(input.provenance, () =>
@@ -6389,7 +6411,12 @@ async function convergeSiblingOrderVendor(
         changes,
       }),
     );
-  return { ...existingRow, vendorId: incomingVendor.id, vendorAccountId };
+  return {
+    ...existingRow,
+    vendorId: incomingVendor.id,
+    vendorAccountId,
+    purchaserOverrideId,
+  };
 }
 
 /**
@@ -7446,12 +7473,26 @@ export function matchOrderObservation(
   if (hasExplicitReceiptTarget) {
     // An explicitly attached receipt can describe this Purchase and its
     // payments. It supplies neither new ownership nor a second Purchase.
+    // A sibling-vendor explicit target still requires exact order identity,
+    // reuse-window, and explicit matching member ownership.
+    const normKey = input.canonicalOrderId
+      ? normalizeOrderKey(input.canonicalOrderId)
+      : null;
     const target = candidates.find(
       (row) =>
         row.id === input.linkedPurchaseId &&
         (row.vendorId === input.vendorId ||
           ((input.siblingVendorIds ?? []).includes(row.vendorId) &&
-            arePurchasersCompatible(input.purchaserId, row.purchaserId))) &&
+            normKey !== null &&
+            row.orderId !== null &&
+            normalizeOrderKey(row.orderId) === normKey &&
+            (!row.date ||
+              !input.date ||
+              Math.abs(plainDateDaysBetween(row.date, input.date)) <=
+                ORDER_ID_REUSE_DAYS) &&
+            input.purchaserId !== null &&
+            row.purchaserId !== null &&
+            input.purchaserId === row.purchaserId)) &&
         !input.distinctPurchaseIds.has(row.id),
     );
     if (!target) return null;
@@ -7818,43 +7859,68 @@ async function reconcileOrderObservationTarget(
     }
 
     case "existing_order": {
-      const { existingRow, enrichment: existingEnrichment } =
-        await siblingOrderTarget(tx, {
-          matchedRow: graph.purchaseRowById.get(match.purchase.id)!,
-          incomingVendor: vendorRow,
-          incomingVendorAccountId: vendorAccountId,
-          enrichment,
+      const matchedRow = graph.purchaseRowById.get(match.purchase.id)!;
+      const runExistingOrder = async (targetTx: Database) => {
+        const { existingRow, enrichment: existingEnrichment } =
+          await siblingOrderTarget(targetTx, {
+            matchedRow,
+            incomingVendor: vendorRow,
+            incomingVendorAccountId: vendorAccountId,
+            enrichment,
+            actor,
+            provenance: buildOrderProvenance(eventKey, observation.id),
+          });
+        const priorAcceptedObs = collectPriorAcceptedObservations(
+          existingRow.id,
+          observation,
+          graph.observationsByPurchase.get(existingRow.id) ?? [],
+          priorScopeObservations,
+          scopeDecisions.reimportPurchases,
+        );
+        return handleExistingOrderPurchase(targetTx, {
+          observation,
+          effectiveVendorId,
+          vendorRow,
+          eventKey,
+          scopeDecisions,
+          hasExplicitTarget,
+          existingRow,
+          existingExpenses: graph.expensesByPurchase.get(existingRow.id) ?? [],
+          existingAllocs: graph.allocsByPurchase.get(existingRow.id) ?? [],
+          priorAcceptedObs,
+          memberEditedExpenseIds: graph.memberEditedExpenseIds,
+          isReplaceableLump: match.purchase.isReplaceableLump,
+          booking,
+          candidate,
+          enrichment: existingEnrichment,
+          orderDate,
+          orderTotalMinor,
+          purchaserId,
           actor,
-          provenance: buildOrderProvenance(eventKey, observation.id),
         });
-      const priorAcceptedObs = collectPriorAcceptedObservations(
-        existingRow.id,
-        observation,
-        graph.observationsByPurchase.get(existingRow.id) ?? [],
-        priorScopeObservations,
-        scopeDecisions.reimportPurchases,
-      );
-      return handleExistingOrderPurchase(tx, {
-        observation,
-        effectiveVendorId,
-        vendorRow,
-        eventKey,
-        scopeDecisions,
-        hasExplicitTarget,
-        existingRow,
-        existingExpenses: graph.expensesByPurchase.get(existingRow.id) ?? [],
-        existingAllocs: graph.allocsByPurchase.get(existingRow.id) ?? [],
-        priorAcceptedObs,
-        memberEditedExpenseIds: graph.memberEditedExpenseIds,
-        isReplaceableLump: match.purchase.isReplaceableLump,
-        booking,
-        candidate,
-        enrichment: existingEnrichment,
-        orderDate,
-        orderTotalMinor,
-        purchaserId,
-        actor,
-      });
+      };
+      if (matchedRow.vendorId === effectiveVendorId)
+        return runExistingOrder(tx);
+      // Roll back any sibling vendor/account move if settlement refuses with a
+      // conflict so refused writes never mutate the existing Purchase.
+      class SiblingConflictRollback extends Error {
+        readonly outcome: ReconcilePurchaseOrderResult;
+        constructor(outcome: ReconcilePurchaseOrderResult) {
+          super("sibling_conflict_rollback");
+          this.outcome = outcome;
+        }
+      }
+      try {
+        return await withTransactionDatabase(tx, async (savepoint) => {
+          const outcome = await runExistingOrder(savepoint);
+          if (outcome.kind === "conflict")
+            throw new SiblingConflictRollback(outcome);
+          return outcome;
+        });
+      } catch (error) {
+        if (error instanceof SiblingConflictRollback) return error.outcome;
+        throw error;
+      }
     }
 
     case "create_new":

@@ -709,7 +709,7 @@ class PurchaseImportRunAgentHost
                   "content-type": "application/json",
                   "x-cubby-operation": key.slice(PROMPT_PREFIX.length),
                 },
-                body: JSON.stringify({ body }),
+                body: JSON.stringify({ kind: "user", body }),
               }),
             );
             if (!response.ok)

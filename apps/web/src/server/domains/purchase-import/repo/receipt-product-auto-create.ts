@@ -55,11 +55,17 @@ type BookingLine = Booking["lines"][number];
 /** Structured retailer sources whose lines name one stocked item each. */
 const AUTO_CREATE_SOURCE_KINDS: ReadonlySet<string> = new Set<
   z.infer<typeof importSourceKind>
->(["vendor_export", "shop_order"]);
+>(["vendor_export"]);
 
-const GIFT_CARD_TITLE = /\b(?:e-?gift|gift)\s*cards?\b/iu;
-/** A weighed item's printed weight, kept on the Expense but not the Product. */
-const WEIGHED_SUFFIX = /\s*\(\d+(?:\.\d+)?\s*lb\)$/iu;
+const GIFT_CARD_TITLE = /\b(?:e-?gift|gift)[\s-]*cards?\b/iu;
+const SERVICE_TITLE =
+  /\b(?:membership|subscription|protection\s+plan|extended\s+warranty|installation\s+service|delivery\s+fee|service\s+fee)\b/iu;
+/**
+ * A weighed produce item's fractional printed weight (e.g. `(0.53 lb)`), kept
+ * on the Expense but stripped from the Product name. Whole-integer package
+ * sizes like `(5 lb)` are preserved.
+ */
+const WEIGHED_SUFFIX = /\s*\(\d+\.\d+\s*lb\)$/iu;
 
 /** The Product name a receipt line proposes: its title without a weight. */
 const receiptLineProductName = (title: string) =>
@@ -151,6 +157,9 @@ export async function ensureReceiptLineProducts(
       line.amountMinor !== null &&
       line.amountMinor >= 0n &&
       line.costType !== "services" &&
+      (line.costType === "materials" ||
+        line.costType === "tools" ||
+        !SERVICE_TITLE.test(title)) &&
       !line.productId &&
       !line.binding?.createProduct &&
       !input.lineChoices?.has(stableLineOf(line)) &&
@@ -219,10 +228,48 @@ export async function ensureReceiptLineProducts(
   };
 
   // Every identifier of a Product created here, so a later line of the same
-  // order that shares one reuses it instead of creating a second.
-  const createdByIdentity = new Map<string, ProductId>();
+  // order that proves the same Product (without bridging two Products or
+  // conflicting on variants) reuses it instead of creating a second.
+  type CreatedProductRecord = {
+    id: ProductId;
+    nameLower: string;
+    strongKeys: ReadonlySet<string>;
+    variants: {
+      size: string | null;
+      sizeSystem: string | null;
+      color: string | null;
+      fit: string | null;
+      model: string | null;
+    };
+  };
+  const createdByIdentity = new Map<string, CreatedProductRecord>();
   const createdNames = new Set<string>();
+  const variantsCompatible = (
+    a: CreatedProductRecord["variants"],
+    b: CreatedProductRecord["variants"],
+  ) =>
+    (a.size === null || b.size === null || a.size === b.size) &&
+    (a.sizeSystem === null ||
+      b.sizeSystem === null ||
+      a.sizeSystem === b.sizeSystem) &&
+    (a.color === null || b.color === null || a.color === b.color) &&
+    (a.fit === null || b.fit === null || a.fit === b.fit) &&
+    (a.model === null || b.model === null || a.model === b.model);
+  const isStrongKind = (kind: string) => kind === "asin" || kind === GTIN_KIND;
+
   for (const { line, source, name, entry } of prepared) {
+    const guard = facts.get(entry);
+    if (
+      !guard ||
+      guard.exact.length > 0 ||
+      guard.review.length > 0 ||
+      entry.identifiers.some(
+        (request) =>
+          (guard.owners.get(externalIdKey(request))?.length ?? 0) > 0,
+      )
+    )
+      continue;
+
     const identifiers = [
       ...lineIdentifiers(line).map(({ kind, externalId }) => ({
         source,
@@ -240,32 +287,46 @@ export async function ensureReceiptLineProducts(
         : []),
     ];
     const keys = identifiers.map(externalIdKey);
-    const earlier = keys
-      .map((key) => createdByIdentity.get(key))
-      .find((id) => id !== undefined);
-    if (earlier) {
-      created.set(line.lineIndex, earlier);
-      continue;
-    }
-    // Two distinct items of one order never take one name.
-    if (createdNames.has(name.toLowerCase())) continue;
-    const guard = facts.get(entry);
-    if (
-      !guard ||
-      guard.exact.length > 0 ||
-      guard.review.length > 0 ||
-      entry.identifiers.some(
-        (request) =>
-          (guard.owners.get(externalIdKey(request))?.length ?? 0) > 0,
-      )
-    )
-      continue;
-
+    const strongKeys = new Set(
+      identifiers
+        .filter((identifier) => isStrongKind(identifier.kind))
+        .map(externalIdKey),
+    );
     const seller = await sellerFor(source);
     const { brandId: lineBrandId, ...identityFields } = orderLineProductFields(
       line,
       await extractOrderLineStructuredIdentity(tx, line, seller),
     );
+    const lineVariants: CreatedProductRecord["variants"] = {
+      size: identityFields.size ?? null,
+      sizeSystem: identityFields.sizeSystem ?? null,
+      color: identityFields.color ?? null,
+      fit: identityFields.fit ?? null,
+      model: identityFields.model ?? null,
+    };
+
+    const matchedRecords = new Map<ProductId, CreatedProductRecord>();
+    for (const key of keys) {
+      const record = createdByIdentity.get(key);
+      if (record) matchedRecords.set(record.id, record);
+    }
+    if (matchedRecords.size > 1) continue;
+    if (matchedRecords.size === 1) {
+      const [earlier] = matchedRecords.values();
+      const sharesStrongKey = [...strongKeys].some((key) =>
+        earlier!.strongKeys.has(key),
+      );
+      if (
+        variantsCompatible(earlier!.variants, lineVariants) &&
+        (sharesStrongKey || earlier!.nameLower === name.toLowerCase())
+      ) {
+        created.set(line.lineIndex, earlier!.id);
+      }
+      continue;
+    }
+    // Two distinct items of one order never take one name.
+    if (createdNames.has(name.toLowerCase())) continue;
+
     const seenSlots = new Set<string>();
     const externalIds = identifiers.map((identifier) => {
       const slot = `${identifier.source}/${identifier.kind}`;
@@ -314,8 +375,14 @@ export async function ensureReceiptLineProducts(
       if (!productId) continue;
     }
     created.set(line.lineIndex, productId);
-    createdNames.add(name.toLowerCase());
-    for (const key of keys) createdByIdentity.set(key, productId);
+    const record: CreatedProductRecord = {
+      id: productId,
+      nameLower: name.toLowerCase(),
+      strongKeys,
+      variants: lineVariants,
+    };
+    createdNames.add(record.nameLower);
+    for (const key of keys) createdByIdentity.set(key, record);
   }
   return created;
 }

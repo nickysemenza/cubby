@@ -146,7 +146,12 @@ export function isIsolateMemoryLimitError(error: unknown): boolean {
         : typeof current === "string"
           ? current
           : undefined;
-    if (message && /exceeded (?:its )?memory limit/iu.test(message))
+    if (
+      message &&
+      /(?:durable object(?:'s)? isolate|worker) exceeded (?:its )?memory limit/iu.test(
+        message,
+      )
+    )
       return true;
     current = current instanceof Error ? current.cause : undefined;
   }

@@ -1,5 +1,4 @@
 import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
-import { vendorHasDomain } from "@cubby/schemas/retailer-intake";
 import { and, inArray, ne, or, sql } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -8,7 +7,10 @@ import {
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import { vendor } from "~/server/db/schema";
-import { siblingRetailerDomains } from "~/server/domains/purchase-money/policy/sibling-retailers";
+import {
+  areSiblingRetailerVendors,
+  siblingRetailerDomains,
+} from "~/server/domains/purchase-money/policy/sibling-retailers";
 
 type VendorDomainsRow = {
   id: string;
@@ -71,9 +73,7 @@ export async function loadSiblingVendorIds(
       ),
     );
   return rows
-    .filter((candidate) =>
-      domains.some((domain) => vendorHasDomain(candidate, domain)),
-    )
+    .filter((candidate) => areSiblingRetailerVendors(row, candidate))
     .map((candidate) => parseEntityId("vendor", candidate.id))
     .toSorted();
 }

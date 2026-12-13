@@ -293,7 +293,7 @@ function expenseSpendingCategoryChoiceSql(
       SELECT f.*,
         f.principal AND COALESCE(mapping_mode<>${blockedMode},TRUE) AND food AND COALESCE(profile IN (${restaurantProfile},${coffeeShopProfile}),FALSE) AS context_eligible,
         f.principal AND (COALESCE(mapping_mode=${blockedMode},FALSE) OR NOT food OR COALESCE(profile IN (${mixedRetail},${foodRetail}),FALSE)) AS mapping_eligible,
-        f.principal AND COALESCE(mapping_mode<>${blockedMode},TRUE) AND COALESCE(profile=${sqlEnumConstant(vendorSpendingProfile, vendorSpendingProfile.enum.single_category)} OR ((f.product_id IS NULL OR (f.live_product_id IS NOT NULL AND f.product_category_id IS NULL)) AND profile IN (${foodRetail},${restaurantProfile},${coffeeShopProfile})),FALSE) AS merchant_eligible
+        f.principal AND COALESCE(mapping_mode<>${blockedMode},TRUE) AND COALESCE(profile=${sqlEnumConstant(vendorSpendingProfile, vendorSpendingProfile.enum.single_category)} OR (f.product_id IS NULL AND profile IN (${foodRetail},${restaurantProfile},${coffeeShopProfile})) OR (f.live_product_id IS NOT NULL AND f.product_category_id IS NULL AND profile=${foodRetail}),FALSE) AS merchant_eligible
       FROM facts f
     ), candidates AS (
       SELECT f.*,

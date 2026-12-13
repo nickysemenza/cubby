@@ -46,9 +46,13 @@ type PreviewPurchaseRow = {
   orderId: string | null;
   date: string | null;
   lifecycleDisposition: string | null;
+  purchaserId: string | null;
   itemized: boolean;
   amountMinor: string;
 };
+
+/** Same reuse window as `reconcile-purchase-order.ts` (`ORDER_ID_REUSE_DAYS`). */
+const PREVIEW_ORDER_ID_REUSE_DAYS = 90;
 
 const dayDiff = (a: string, b: string): number =>
   Math.abs(
@@ -61,7 +65,10 @@ const dayDiff = (a: string, b: string): number =>
 type PreviewOrderContext = {
   dateWindowDays: number;
   vendorsByCode: ReadonlyMap<string, { id: string; name: string }>;
-  accountsByCode: ReadonlyMap<string, { id: string; vendorId: string }>;
+  accountsByCode: ReadonlyMap<
+    string,
+    { id: string; vendorId: string; ledgerPartyId: string | null }
+  >;
   targetPurchaseByCode: ReadonlyMap<string, string>;
   obsByExternalKey: ReadonlyMap<
     string,
@@ -140,13 +147,26 @@ function collectOrderPurchaseCandidates(
         (row) => row.orderId?.trim().toLowerCase() === normalizedOrderId,
       );
     const own = sameOrder(vendorPurchases);
+    const orderParty = order.vendorAccountId
+      ? (ctx.accountsByCode.get(order.vendorAccountId)?.ledgerPartyId ?? null)
+      : null;
     // Reconcile converges a sibling retailer's Purchase of this exact order
-    // (Amazon mail of a Whole Foods Market order) when this Vendor has none.
+    // (Amazon mail of a Whole Foods Market order) when this Vendor has none,
+    // only within the reuse window and for the same explicit member.
     const matches = own.length
       ? own
-      : (ctx.siblingVendorIds.get(vendorId) ?? []).flatMap((siblingId) =>
-          sameOrder(ctx.purchasesByVendor.get(siblingId) ?? []),
-        );
+      : orderParty === null
+        ? []
+        : (ctx.siblingVendorIds.get(vendorId) ?? []).flatMap((siblingId) =>
+            sameOrder(ctx.purchasesByVendor.get(siblingId) ?? []).filter(
+              (row) =>
+                row.purchaserId === orderParty &&
+                (!row.date ||
+                  !order.orderedAt ||
+                  dayDiff(row.date, order.orderedAt) <=
+                    PREVIEW_ORDER_ID_REUSE_DAYS),
+            ),
+          );
     for (const row of matches) push(row, "order_id");
   }
   if (order.orderedAt && targetMinor !== null) {
@@ -459,6 +479,7 @@ export async function readRetailerPreview(
           p."orderId" AS "orderId",
           p.date::text AS date,
           p."lifecycleDisposition" AS "lifecycleDisposition",
+          coalesce(p."purchaserOverrideId", pva."ledgerPartyId")::text AS "purchaserId",
           ${purchaseListsItemsSql("p")} AS itemized,
           coalesce(
             (SELECT sum(e."costMinor")::bigint FROM "Expense" e
@@ -470,6 +491,8 @@ export async function readRetailerPreview(
             0::bigint
           )::text AS "amountMinor"
         FROM "Purchase" p
+        LEFT JOIN "VendorAccount" pva
+          ON pva.id = p."vendorAccountId" AND ${notDeleted("pva")}
         WHERE ${notDeleted("p")}
           AND (
             p."vendorId" = ANY(${uuidArrayParam(canonicalUuids(resolvedVendorIds))})

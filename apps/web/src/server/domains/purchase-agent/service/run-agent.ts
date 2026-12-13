@@ -118,6 +118,7 @@ import {
   handoffWork,
   hydrateAttachmentImages,
   persistentInputs,
+  recordPersistentInput,
   rememberPersistentInputs,
   withPersistentInputs,
 } from "./work-item-context";
@@ -296,6 +297,17 @@ export class PurchaseImportRunAgent
    * own. A work-item handoff starts a new context without them
    * (`withPersistentInputs`).
    */
+  private recordAdmittedInput(content: string) {
+    const raw = this.readState(STATE_KEYS.persistentInputs);
+    const stored = raw ? persistentInputs.parse(JSON.parse(raw)) : [];
+    const next = recordPersistentInput(stored, {
+      timestamp: Date.now(),
+      content,
+    });
+    if (next !== stored)
+      this.writeState(STATE_KEYS.persistentInputs, JSON.stringify(next));
+  }
+
   private persistentInputs(messages: readonly Message[]) {
     const raw = this.readState(STATE_KEYS.persistentInputs);
     const stored = raw ? persistentInputs.parse(JSON.parse(raw)) : [];
@@ -1150,7 +1162,9 @@ export class PurchaseImportRunAgent
       );
       this.writeState(STATE_KEYS.latestSubmission, input.operationId);
     }
-    const receipt = await this.harness.submit(renderSignal(signal), {
+    const rendered = renderSignal(signal);
+    this.recordAdmittedInput(rendered);
+    const receipt = await this.harness.submit(rendered, {
       operationId: input.operationId,
       whenBusy: "steer",
     });
@@ -1326,7 +1340,17 @@ export class PurchaseImportRunAgent
     const operationId =
       request.headers.get("x-cubby-operation") ??
       `prompt:${crypto.randomUUID()}`;
+    const currentSubmission = this.readState(STATE_KEYS.latestSubmission);
+    const currentGeneration = currentSubmission
+      ? this.readState(`submission-generation:${currentSubmission}`)
+      : undefined;
+    if (currentGeneration)
+      this.writeState(
+        `submission-generation:${operationId}`,
+        currentGeneration,
+      );
     this.writeState(STATE_KEYS.latestSubmission, operationId);
+    this.recordAdmittedInput(parsed.data.body);
     const receipt = await this.harness.submit(parsed.data.body, {
       operationId,
       whenBusy: "steer",

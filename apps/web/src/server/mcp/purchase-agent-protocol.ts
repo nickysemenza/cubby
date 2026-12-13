@@ -116,6 +116,8 @@ export async function executePurchaseAgentMutation<T>(input: {
   toolName: string;
   args: unknown;
   execution: z.infer<typeof purchaseImportRunExecution>;
+  /** Scope check run before any unlocked preparation (rechecked inside tx). */
+  authorizeBeforePrepare?: () => Promise<void>;
   run: (principal: Principal) => Promise<T>;
 }): Promise<T> {
   const actor = input.principal.context.actorContext;
@@ -251,13 +253,27 @@ export async function executePurchaseAgentMutation<T>(input: {
       return { refusal: error.message };
     }
   };
-  if (input.toolName === "shipments.record") {
-    // Its R2 read and upload must not run under the transaction's money lock.
-    await prepareShipmentEvidenceCapture(
-      input.principal.context.db,
-      input.args,
-      actor,
-    );
+  if (input.toolName === "shipments.record" && run.status === "running") {
+    // Verify delegated Run write scope before unlocked R2/key preparation so a
+    // refused or superseded operation leaves no side effects. A PiEvidenceHold
+    // skips preparation and lets the transactional recheck commit the hold.
+    let prepareAuthorized = true;
+    if (input.authorizeBeforePrepare) {
+      try {
+        await input.authorizeBeforePrepare();
+      } catch (error) {
+        if (error instanceof PiEvidenceHold) prepareAuthorized = false;
+        else throw error;
+      }
+    }
+    if (prepareAuthorized) {
+      // Its R2 read and upload must not run under the transaction's money lock.
+      await prepareShipmentEvidenceCapture(
+        input.principal.context.db,
+        input.args,
+        actor,
+      );
+    }
   }
   const outcome = await inPurchaseAgentTransaction(input.principal, apply);
   if ("refusal" in outcome)

@@ -106,28 +106,10 @@ const userText = (message: Message): string | undefined => {
 const inputKey = (input: PersistentInput) =>
   `${input.timestamp}\n${input.content}`;
 
-/**
- * `stored` plus this request's own user inputs, oldest first and bounded:
- * the first (kickoff) always stays, later ones keep the newest. Returns the
- * same array when nothing changed so callers can skip the write.
- */
-export function rememberPersistentInputs(
-  stored: readonly PersistentInput[],
-  messages: readonly Message[],
+function boundedPersistentInputs(
+  all: readonly PersistentInput[],
 ): readonly PersistentInput[] {
-  const known = new Set(stored.map(inputKey));
-  const added = messages.flatMap((message): PersistentInput[] => {
-    if (message.role !== "user" || isHandoff(message)) return [];
-    const content = userText(message);
-    if (content === undefined || content.startsWith(MAIL_YIELD_CONTINUATION))
-      return [];
-    const input = { timestamp: message.timestamp, content };
-    if (known.has(inputKey(input))) return [];
-    known.add(inputKey(input));
-    return [input];
-  });
-  if (!added.length) return stored;
-  const all = [...stored, ...added];
+  if (!all.length) return all;
   const [first, ...rest] = all;
   const kept: PersistentInput[] = [];
   let chars = first!.content.length;
@@ -138,6 +120,56 @@ export function rememberPersistentInputs(
     kept.unshift(input);
   }
   return [first!, ...kept];
+}
+
+/**
+ * Append one explicitly admitted Run input (kickoff, resume, or member
+ * steering message) by provenance, ignoring automatic yield nudges.
+ */
+export function recordPersistentInput(
+  stored: readonly PersistentInput[],
+  input: PersistentInput,
+): readonly PersistentInput[] {
+  if (
+    !input.content ||
+    input.content.startsWith(MAIL_YIELD_CONTINUATION) ||
+    input.content.startsWith(`${HANDOFF_MARKER}\n`)
+  )
+    return stored;
+  if (stored.some((item) => item.content === input.content)) return stored;
+  return boundedPersistentInputs([...stored, input]);
+}
+
+/**
+ * `stored` plus any legacy string-content user inputs already in the request
+ * (excluding handoffs, yield nudges, and pi-durable compaction summaries,
+ * which are emitted as user-role text arrays).
+ */
+export function rememberPersistentInputs(
+  stored: readonly PersistentInput[],
+  messages: readonly Message[],
+): readonly PersistentInput[] {
+  const knownKeys = new Set(stored.map(inputKey));
+  const knownContents = new Set(stored.map((item) => item.content));
+  const added = messages.flatMap((message): PersistentInput[] => {
+    // pi-durable compaction summaries are emitted as user-role text arrays,
+    // whereas admitted harness.submit(...) prompts are string-content messages.
+    if (
+      message.role !== "user" ||
+      typeof message.content !== "string" ||
+      isHandoff(message)
+    )
+      return [];
+    const content = message.content;
+    if (content.startsWith(MAIL_YIELD_CONTINUATION)) return [];
+    const input = { timestamp: message.timestamp, content };
+    if (knownKeys.has(inputKey(input)) || knownContents.has(content)) return [];
+    knownKeys.add(inputKey(input));
+    knownContents.add(content);
+    return [input];
+  });
+  if (!added.length) return stored;
+  return boundedPersistentInputs([...stored, ...added]);
 }
 
 /**

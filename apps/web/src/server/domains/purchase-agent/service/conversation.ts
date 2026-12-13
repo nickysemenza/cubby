@@ -213,22 +213,41 @@ export function projectConversation({
       message.role === "user" &&
       typeof message.content === "string" &&
       handoffWork(message.content) !== undefined
-    )
+    ) {
+      const work = handoffWork(message.content);
+      const record =
+        work && typeof work === "object" && !Array.isArray(work)
+          ? (work as Record<string, unknown>)
+          : null;
+      const emailObj =
+        record?.["email"] &&
+        typeof record["email"] === "object" &&
+        !Array.isArray(record["email"])
+          ? (record["email"] as Record<string, unknown>)
+          : null;
+      const attributes: Record<string, string> = {};
+      if (typeof record?.["kind"] === "string")
+        attributes["kind"] = record["kind"];
+      if (typeof emailObj?.["id"] === "string")
+        attributes["email"] = emailObj["id"];
       messages.push({
         id: String(entry.id),
         role: "signal",
         purpose: "signal",
         createdAt: timeOf(message.timestamp),
         display: timeOf(message.timestamp),
-        signal: { type: "handoff" },
+        signal: {
+          type: "handoff",
+          ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
+        },
         parts: [
           {
             type: "text",
-            text: JSON.stringify(handoffWork(message.content), null, 2),
+            text: JSON.stringify(work, null, 2),
           },
         ],
       });
-    else if (AssistantEntry.is(entry) && message.role === "assistant")
+    } else if (AssistantEntry.is(entry) && message.role === "assistant")
       messages.push(
         assistantMessage(String(entry.id), message, results, contextCalls),
       );

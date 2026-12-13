@@ -428,6 +428,12 @@ export async function convergeShipmentsPage(
     )
     .orderBy(shipment.id)
     .limit(size);
+  // Two-phase chunking: finish every unlinked Shipment on this page before
+  // resolving delivered order mail, so two packages of one Purchase in
+  // different chunks are both linked before delivery checks run.
+  const deliveryPurchaseIds = new Set<PurchaseId>(
+    page.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
+  );
   for (let start = 0; start < page.length; start += CONVERGE_CHUNK) {
     const chunk = page.slice(start, start + CONVERGE_CHUNK);
     await withMoneyLock(db, async (tx) => {
@@ -435,14 +441,14 @@ export async function convergeShipmentsPage(
         tx,
         chunk.map(({ id }) => id),
       );
-      await convergeDeliveredOrderMail(tx, {
-        purchaseIds: [
-          ...new Set([
-            ...linked,
-            ...chunk.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
-          ]),
-        ],
-      });
+      for (const purchaseId of linked) deliveryPurchaseIds.add(purchaseId);
+    });
+  }
+  const purchaseIds = [...deliveryPurchaseIds];
+  for (let start = 0; start < purchaseIds.length; start += CONVERGE_CHUNK) {
+    const chunk = purchaseIds.slice(start, start + CONVERGE_CHUNK);
+    await withMoneyLock(db, async (tx) => {
+      await convergeDeliveredOrderMail(tx, { purchaseIds: chunk });
     });
   }
   return page.length === size ? page.at(-1)!.id : null;
