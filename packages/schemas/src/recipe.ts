@@ -18,12 +18,16 @@ import {
   generatedCookbookFieldSchemas,
   generatedCookbookFilterFields,
 } from "./generated/entity-field-schemas.cookbook.gen";
-import { amount } from "./codec";
+import { amount, dateTime } from "./codec";
 import {
   cookbookShortcode,
   ingredientShortcode,
+  mealRecipeId,
+  mealShortcode,
   recipeShortcode,
 } from "./identifiers";
+import { mealRecipeYieldDetails } from "./meal-fields";
+import { mealDate, mealScale, mealYieldGrams } from "./meal-shared";
 import { presenceFilter } from "./pagination";
 import { rawRecipeTopLevel, recipeRefOut } from "./recipe-shared";
 import { recipeIngredientInput } from "./recipe-fields";
@@ -202,3 +206,27 @@ export const recipesUsingIngredientOut = z.object({
   count: z.number().int().nonnegative(),
   recipes: z.array(recipeWithUsagesMcpOut),
 });
+
+const recipePreviousCookOut = z.object({
+  mealRecipeId,
+  mealId: mealShortcode,
+  mealName: z.string().nullable(),
+  date: mealDate,
+  scale: mealScale,
+  actualYieldGrams: mealYieldGrams.nullable(),
+  estimatedYieldGrams: mealYieldGrams.nullable(),
+  yieldDetails: mealRecipeYieldDetails.nullable(),
+  cookNote: z.string().nullable(),
+  sharedGrams: z.number().int().nonnegative(),
+  closedAt: dateTime.nullable(),
+});
+
+export const recipePreviousCooksInput = z.object({
+  id: recipeShortcode,
+  limit: z.number().int().min(1).max(20).default(5),
+});
+export const recipePreviousCooksOut = z.object({
+  recipeId: recipeShortcode,
+  items: z.array(recipePreviousCookOut),
+});
+export type RecipePreviousCooksOut = z.infer<typeof recipePreviousCooksOut>;

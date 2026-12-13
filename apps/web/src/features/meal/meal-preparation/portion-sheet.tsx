@@ -1,25 +1,38 @@
+import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import type {
   MealFoodAmount,
   MealPreparationYieldBasis,
+  MealRecipeYieldContainer,
+  MealRecipeYieldDetails,
 } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
+import { ScalesIcon } from "@phosphor-icons/react/dist/csr/Scales";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useEntityMetadata } from "~/entity/metadata";
 import { buildRecordComboboxItem } from "~/entity/picker/combobox-builders";
 import { Picker } from "~/entity/picker/picker";
+import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { formatDateSpan } from "~/lib/date-span";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
+import { formatCount } from "~/lib/number-format";
+import {
+  proposeAdditionalSharedGrams,
+  totalNetGramsForYieldDetails,
+} from "~/lib/preparation-yield";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
+import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
+import { Textarea } from "~/ui/primitives/textarea";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Panel } from "~/ui/surfaces/panel";
@@ -97,6 +110,82 @@ function setCommand(
   };
 }
 
+type ContainerDraft = {
+  id: string;
+  productIds: ProductShortcode[];
+  label: string;
+  grossGrams: string;
+  tareGrams: string;
+};
+
+type TareProductOption = {
+  id: ProductShortcode;
+  name: string;
+  tareGrams: number;
+};
+
+function toContainerDrafts(
+  yieldDetails: MealRecipeYieldDetails | null | undefined,
+): ContainerDraft[] {
+  if (!yieldDetails?.containers.length) {
+    return [
+      {
+        id: "container-0",
+        productIds: [],
+        label: "",
+        grossGrams: "",
+        tareGrams: "",
+      },
+    ];
+  }
+  return yieldDetails.containers.map((container, index) => ({
+    id: `container-${index}`,
+    productIds: [...(container.productIds ?? [])],
+    label: container.label,
+    grossGrams: String(container.grossGrams),
+    tareGrams: String(container.tareGrams),
+  }));
+}
+
+function buildYieldDetailsFromDrafts(
+  drafts: readonly ContainerDraft[],
+  approxVolumeMl: string,
+): { value: MealRecipeYieldDetails | null; valid: boolean } {
+  const containers: MealRecipeYieldContainer[] = [];
+  for (const draft of drafts) {
+    const gross = Number(draft.grossGrams);
+    const tare = draft.tareGrams === "" ? 0 : Number(draft.tareGrams);
+    const label = draft.label.trim() || "Container";
+    if (
+      draft.grossGrams === "" ||
+      !Number.isFinite(gross) ||
+      !Number.isFinite(tare) ||
+      tare < 0 ||
+      gross <= tare
+    ) {
+      return { value: null, valid: false };
+    }
+    containers.push({
+      ...(draft.productIds.length > 0 ? { productIds: draft.productIds } : {}),
+      label,
+      grossGrams: gross,
+      tareGrams: tare,
+    });
+  }
+  if (containers.length === 0) return { value: null, valid: false };
+  const volNum = Number(approxVolumeMl);
+  if (approxVolumeMl !== "" && (!Number.isFinite(volNum) || volNum <= 0)) {
+    return { value: null, valid: false };
+  }
+  return {
+    valid: true,
+    value: {
+      containers,
+      ...(approxVolumeMl !== "" ? { approximateVolumeMl: volNum } : {}),
+    },
+  };
+}
+
 export function PortionSheet({
   source,
   currentMealId,
@@ -142,6 +231,35 @@ export function PortionSheet({
   const [actualYield, setActualYield] = useState(
     source.actualYieldGrams == null ? "" : String(source.actualYieldGrams),
   );
+  const [useContainers, setUseContainers] = useState(
+    () => (source.yieldDetails?.containers.length ?? 0) > 0,
+  );
+  const [containers, setContainers] = useState<ContainerDraft[]>(() =>
+    toContainerDrafts(source.yieldDetails),
+  );
+  const [approxVolumeMl, setApproxVolumeMl] = useState(
+    source.yieldDetails?.approximateVolumeMl == null
+      ? ""
+      : String(source.yieldDetails.approximateVolumeMl),
+  );
+  const [cookNote, setCookNote] = useState(source.cookNote ?? "");
+  const [sharedGrams, setSharedGrams] = useState(
+    source.sharedGrams > 0 ? String(source.sharedGrams) : "",
+  );
+  const [closed, setClosed] = useState(source.closedAt != null);
+  const kitchenEquipmentQuery = useQuery({
+    ...productOperations.kitchenEquipment.queryOptions(undefined),
+    enabled: open && useContainers,
+  });
+  const tareProducts: TareProductOption[] = useMemo(
+    () =>
+      (kitchenEquipmentQuery.data ?? []).flatMap((item) =>
+        item.tareGrams != null && item.tareGrams > 0
+          ? [{ id: item.id, name: item.name, tareGrams: item.tareGrams }]
+          : [],
+      ),
+    [kitchenEquipmentQuery.data],
+  );
   const [rows, setRows] = useState<PortionDraft[]>(() =>
     source.portions.length
       ? source.portions.map((portion) => ({
@@ -163,18 +281,35 @@ export function PortionSheet({
     );
   }, [firstEater, firstTarget]);
 
-  const yieldNumber = Number(actualYield);
-  const yieldIsValid =
-    actualYield === "" || (yieldNumber > 0 && Number.isInteger(yieldNumber));
+  const containerYieldResult = useMemo(
+    () =>
+      useContainers
+        ? buildYieldDetailsFromDrafts(containers, approxVolumeMl)
+        : null,
+    [approxVolumeMl, containers, useContainers],
+  );
+  const containerNetTotal = containerYieldResult?.value
+    ? totalNetGramsForYieldDetails(containerYieldResult.value)
+    : null;
+  const yieldNumber = useContainers
+    ? (containerNetTotal ?? Number.NaN)
+    : Number(actualYield);
+  const yieldIsValid = useContainers
+    ? Boolean(containerYieldResult?.valid && containerNetTotal != null)
+    : actualYield === "" || (yieldNumber > 0 && Number.isInteger(yieldNumber));
   const expectedNumber = Number(expectedYield);
   const expectedIsValid =
     expectedYield === "" ||
     (expectedNumber > 0 && Number.isInteger(expectedNumber));
+  const sharedNumber = sharedGrams === "" ? 0 : Number(sharedGrams);
+  const sharedIsValid =
+    sharedGrams === "" || (Number.isInteger(sharedNumber) && sharedNumber >= 0);
   const hasInvalidPortion = rows.some((row) => !draftIsValid(row));
   const hasDuplicatePortion = hasDuplicateDraft(rows);
   const canSave =
     yieldIsValid &&
     expectedIsValid &&
+    sharedIsValid &&
     !hasInvalidPortion &&
     !hasDuplicatePortion &&
     !isSaving;
@@ -216,10 +351,31 @@ export function PortionSheet({
         : [setCommand(row)];
     });
 
+    const trimmedNote = cookNote.trim();
+    const initialNote = source.cookNote?.trim() ?? "";
+    const noteChanged = trimmedNote !== initialNote;
+    const sharedChanged = sharedNumber !== source.sharedGrams;
+    const closedChanged = closed !== (source.closedAt != null);
+    const hadYieldDetails = (source.yieldDetails?.containers.length ?? 0) > 0;
+
     return onSave({
       mealRecipeId: source.mealRecipeId,
       estimatedYieldGrams: expectedYield === "" ? null : expectedNumber,
-      actualYieldGrams: actualYield === "" ? null : yieldNumber,
+      actualYieldGrams: useContainers
+        ? containerNetTotal
+        : actualYield === ""
+          ? null
+          : yieldNumber,
+      ...(useContainers && containerYieldResult?.value
+        ? { yieldDetails: containerYieldResult.value }
+        : hadYieldDetails
+          ? { yieldDetails: null }
+          : {}),
+      ...(noteChanged
+        ? { cookNote: trimmedNote.length > 0 ? trimmedNote : null }
+        : {}),
+      ...(sharedChanged ? { sharedGrams: sharedNumber } : {}),
+      ...(closedChanged ? { closed } : {}),
       changes: [...removed, ...changed],
     });
   };
@@ -250,6 +406,23 @@ export function PortionSheet({
           actualIsValid={yieldIsValid}
           onExpectedChange={setExpectedYield}
           onActualChange={setActualYield}
+          useContainers={useContainers}
+          onToggleContainers={() => {
+            setUseContainers((prev) => !prev);
+          }}
+          containers={containers}
+          onContainersChange={setContainers}
+          approxVolumeMl={approxVolumeMl}
+          onApproxVolumeChange={setApproxVolumeMl}
+          containerNetTotal={containerNetTotal}
+          tareProducts={tareProducts}
+          cookNote={cookNote}
+          onCookNoteChange={setCookNote}
+          sharedGrams={sharedGrams}
+          sharedIsValid={sharedIsValid}
+          onSharedGramsChange={setSharedGrams}
+          closed={closed}
+          onClosedChange={setClosed}
           onUpdateDecisions={onUpdateDecisions}
           isUpdatingDecisions={isUpdatingDecisions}
         />
@@ -282,6 +455,21 @@ function YieldFields({
   actualIsValid,
   onExpectedChange,
   onActualChange,
+  useContainers,
+  onToggleContainers,
+  containers,
+  onContainersChange,
+  approxVolumeMl,
+  onApproxVolumeChange,
+  containerNetTotal,
+  tareProducts,
+  cookNote,
+  onCookNoteChange,
+  sharedGrams,
+  sharedIsValid,
+  onSharedGramsChange,
+  closed,
+  onClosedChange,
   onUpdateDecisions,
   isUpdatingDecisions = false,
 }: {
@@ -294,13 +482,106 @@ function YieldFields({
   actualIsValid: boolean;
   onExpectedChange: (value: string) => void;
   onActualChange: (value: string) => void;
+  useContainers: boolean;
+  onToggleContainers: () => void;
+  containers: ContainerDraft[];
+  onContainersChange: (next: ContainerDraft[]) => void;
+  approxVolumeMl: string;
+  onApproxVolumeChange: (value: string) => void;
+  containerNetTotal: number | null;
+  tareProducts: TareProductOption[];
+  cookNote: string;
+  onCookNoteChange: (value: string) => void;
+  sharedGrams: string;
+  sharedIsValid: boolean;
+  onSharedGramsChange: (value: string) => void;
+  closed: boolean;
+  onClosedChange: (value: boolean) => void;
   onUpdateDecisions?: (decisions: RecipeDecisions) => void | Promise<void>;
   isUpdatingDecisions?: boolean;
 }) {
+  const [reweighOpen, setReweighOpen] = useState(false);
+  const [reweighGross, setReweighGross] = useState("");
   const decisionSummary = useMemo(
     () => summarizeRecipeDecisions(source.decisions),
     [source.decisions],
   );
+  const primaryContainer =
+    containers[0] && Number(containers[0].tareGrams) > 0
+      ? {
+          label: containers[0].label || "Container",
+          tareGrams: Number(containers[0].tareGrams),
+        }
+      : source.yieldDetails?.containers[0]
+        ? {
+            label: source.yieldDetails.containers[0].label,
+            tareGrams: source.yieldDetails.containers[0].tareGrams,
+          }
+        : null;
+  const producedGramsForReweigh =
+    useContainers && containerNetTotal != null
+      ? containerNetTotal
+      : actualYield !== "" && actualIsValid
+        ? actualNumber
+        : source.yieldBasis.upperGrams == null
+          ? source.yieldBasis.lowerGrams
+          : null;
+  const reweighNet = useMemo(() => {
+    if (reweighGross === "") return null;
+    const gross = Number(reweighGross);
+    if (!Number.isFinite(gross)) return null;
+    return gross - (primaryContainer?.tareGrams ?? 0);
+  }, [primaryContainer?.tareGrams, reweighGross]);
+  const proposedSharedAddition = useMemo(() => {
+    if (reweighNet == null || reweighNet < 0) return null;
+    const currentShared = sharedGrams === "" ? 0 : Number(sharedGrams) || 0;
+    const consumed =
+      source.sourceSummary?.consumedGrams ??
+      source.sourceSummary?.assignedGrams ??
+      0;
+    return proposeAdditionalSharedGrams({
+      producedGrams: producedGramsForReweigh,
+      consumedGrams: consumed,
+      currentSharedGrams: currentShared,
+      reweighedRemainingGrams: reweighNet,
+    });
+  }, [
+    producedGramsForReweigh,
+    reweighNet,
+    sharedGrams,
+    source.sourceSummary?.assignedGrams,
+    source.sourceSummary?.consumedGrams,
+  ]);
+
+  const updateContainer = (index: number, patch: Partial<ContainerDraft>) => {
+    onContainersChange(
+      containers.map((row, rowIndex) =>
+        rowIndex === index ? { ...row, ...patch } : row,
+      ),
+    );
+  };
+
+  const toggleProductOnContainer = (
+    index: number,
+    productOption: TareProductOption,
+  ) => {
+    const current = containers[index];
+    if (!current) return;
+    const exists = current.productIds.includes(productOption.id);
+    const nextIds = exists
+      ? current.productIds.filter((id) => id !== productOption.id)
+      : [...current.productIds, productOption.id];
+    const selected = nextIds
+      .map((id) => tareProducts.find((item) => item.id === id))
+      .filter((item): item is TareProductOption => item != null);
+    const summedTare = selected.reduce((sum, item) => sum + item.tareGrams, 0);
+    updateContainer(index, {
+      productIds: nextIds,
+      label: selected.map((item) => item.name).join(" + "),
+      tareGrams: selected.length > 0 ? String(Math.round(summedTare)) : "",
+    });
+  };
+
   return (
     <Stack gap="sm">
       <Row align="center" justify="between" gap="sm">
@@ -311,34 +592,352 @@ function YieldFields({
             recipe occurrence.
           </Description>
         </Stack>
+        <Button
+          type="button"
+          variant={useContainers ? "secondary" : "outline"}
+          size="sm"
+          onClick={onToggleContainers}
+        >
+          <ScalesIcon className="size-3.5" />
+          {useContainers ? "Enter net directly" : "Use containers"}
+        </Button>
       </Row>
-      <div className="grid grid-cols-2 gap-3">
+      {useContainers ? (
+        <Panel tone="muted" className="py-3">
+          <Stack gap="sm">
+            {containers.map((row, index) => {
+              const gross = Number(row.grossGrams);
+              const tare = row.tareGrams === "" ? 0 : Number(row.tareGrams);
+              const net =
+                row.grossGrams !== "" &&
+                Number.isFinite(gross) &&
+                Number.isFinite(tare)
+                  ? gross - tare
+                  : null;
+              return (
+                <Stack
+                  key={row.id}
+                  gap="xs"
+                  className={
+                    index > 0 ? "border-t border-border pt-2" : undefined
+                  }
+                >
+                  <Row align="center" justify="between" gap="xs">
+                    <span className="text-xs font-medium text-foreground">
+                      Container {index + 1}
+                    </span>
+                    {containers.length > 1 ? (
+                      <RemoveButton
+                        aria-label={`Remove container ${index + 1}`}
+                        onClick={() =>
+                          onContainersChange(
+                            containers.filter((_, i) => i !== index),
+                          )
+                        }
+                      />
+                    ) : null}
+                  </Row>
+                  {tareProducts.length > 0 ? (
+                    <Row gap="xs" wrap align="center">
+                      {tareProducts.map((item) => {
+                        const active = row.productIds.includes(item.id);
+                        return (
+                          <Button
+                            key={item.id}
+                            type="button"
+                            size="sm"
+                            variant={active ? "default" : "outline"}
+                            className="h-7 px-2 text-xs"
+                            onClick={() =>
+                              toggleProductOnContainer(index, item)
+                            }
+                          >
+                            {item.name} ({formatCount(item.tareGrams, 0)} g)
+                          </Button>
+                        );
+                      })}
+                    </Row>
+                  ) : null}
+                  <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] gap-2">
+                    <Stack gap="xs">
+                      <Label
+                        htmlFor={`${source.mealRecipeId}-c-label-${index}`}
+                      >
+                        Container
+                      </Label>
+                      <Input
+                        id={`${source.mealRecipeId}-c-label-${index}`}
+                        placeholder="e.g. 4 qt + lid"
+                        value={row.label}
+                        onChange={(e) =>
+                          updateContainer(index, { label: e.target.value })
+                        }
+                      />
+                    </Stack>
+                    <Stack gap="xs">
+                      <Label htmlFor={`${source.mealRecipeId}-c-tare-${index}`}>
+                        Empty (g)
+                      </Label>
+                      <NumberInput
+                        id={`${source.mealRecipeId}-c-tare-${index}`}
+                        min={0}
+                        className="tabular-nums"
+                        placeholder="0"
+                        value={draftNumber(row.tareGrams)}
+                        onValueChange={(value) =>
+                          updateContainer(index, {
+                            tareGrams: numberDraft(value),
+                          })
+                        }
+                      />
+                    </Stack>
+                    <Stack gap="xs">
+                      <Label
+                        htmlFor={`${source.mealRecipeId}-c-gross-${index}`}
+                      >
+                        Scale reads (g)
+                      </Label>
+                      <NumberInput
+                        id={`${source.mealRecipeId}-c-gross-${index}`}
+                        min={1}
+                        className="tabular-nums"
+                        placeholder="Gross"
+                        value={draftNumber(row.grossGrams)}
+                        onValueChange={(value) =>
+                          updateContainer(index, {
+                            grossGrams: numberDraft(value),
+                          })
+                        }
+                        aria-invalid={net != null && net <= 0}
+                      />
+                    </Stack>
+                  </div>
+                  {net != null ? (
+                    <Description
+                      size="xs"
+                      className={
+                        net <= 0 ? "text-destructive" : "font-mono tabular-nums"
+                      }
+                    >
+                      {net <= 0
+                        ? "Scale reading must be greater than empty container weight."
+                        : `${formatCount(gross, 0)} g − ${formatCount(tare, 0)} g = ${formatCount(net, 0)} g food`}
+                    </Description>
+                  ) : null}
+                </Stack>
+              );
+            })}
+            <Row align="center" justify="between" gap="sm" wrap>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  onContainersChange([
+                    ...containers,
+                    {
+                      id: `container-${Date.now()}`,
+                      productIds: [],
+                      label: "",
+                      grossGrams: "",
+                      tareGrams: "",
+                    },
+                  ])
+                }
+              >
+                <PlusIcon className="size-3.5" />
+                Add container
+              </Button>
+              {containerNetTotal != null ? (
+                <span className="font-mono text-sm font-medium text-foreground tabular-nums">
+                  Total food: {formatCount(containerNetTotal, 0)} g
+                </span>
+              ) : null}
+            </Row>
+            <Row
+              align="center"
+              gap="sm"
+              className="border-t border-border pt-2"
+            >
+              <Label
+                htmlFor={`${source.mealRecipeId}-approx-vol`}
+                className="text-xs text-muted-foreground"
+              >
+                Approx. volume (mL, optional)
+              </Label>
+              <NumberInput
+                id={`${source.mealRecipeId}-approx-vol`}
+                min={1}
+                className="w-28 tabular-nums"
+                placeholder="e.g. 4500"
+                value={draftNumber(approxVolumeMl)}
+                onValueChange={(value) =>
+                  onApproxVolumeChange(numberDraft(value))
+                }
+              />
+            </Row>
+          </Stack>
+        </Panel>
+      ) : (
+        <div className="grid grid-cols-2 gap-3">
+          <Stack gap="xs">
+            <Label htmlFor={`${source.mealRecipeId}-expected`}>
+              Expected (g)
+            </Label>
+            <NumberInput
+              id={`${source.mealRecipeId}-expected`}
+              min={1}
+              className="h-11 tabular-nums"
+              value={draftNumber(expectedYield)}
+              onValueChange={(value) => onExpectedChange(numberDraft(value))}
+              aria-invalid={!expectedIsValid}
+            />
+          </Stack>
+          <Stack gap="xs">
+            <Label htmlFor={`${source.mealRecipeId}-actual`}>Made (g)</Label>
+            <NumberInput
+              id={`${source.mealRecipeId}-actual`}
+              min={1}
+              className="h-11 tabular-nums"
+              placeholder="After cooking"
+              value={draftNumber(actualYield)}
+              onValueChange={(value) => onActualChange(numberDraft(value))}
+              aria-invalid={!actualIsValid}
+            />
+          </Stack>
+        </div>
+      )}
+      {source.preparedHere ? (
         <Stack gap="xs">
-          <Label htmlFor={`${source.mealRecipeId}-expected`}>
-            Expected (g)
+          <Label htmlFor={`${source.mealRecipeId}-cook-note`}>
+            Cook note (optional)
           </Label>
-          <NumberInput
-            id={`${source.mealRecipeId}-expected`}
-            min={1}
-            className="h-11 tabular-nums"
-            value={draftNumber(expectedYield)}
-            onValueChange={(value) => onExpectedChange(numberDraft(value))}
-            aria-invalid={!expectedIsValid}
+          <Textarea
+            id={`${source.mealRecipeId}-cook-note`}
+            rows={2}
+            placeholder="Pot used, timing tweak, or held-back garnish..."
+            value={cookNote}
+            onChange={(e) => onCookNoteChange(e.target.value)}
           />
         </Stack>
-        <Stack gap="xs">
-          <Label htmlFor={`${source.mealRecipeId}-actual`}>Made (g)</Label>
-          <NumberInput
-            id={`${source.mealRecipeId}-actual`}
-            min={1}
-            className="h-11 tabular-nums"
-            placeholder="After cooking"
-            value={draftNumber(actualYield)}
-            onValueChange={(value) => onActualChange(numberDraft(value))}
-            aria-invalid={!actualIsValid}
-          />
-        </Stack>
-      </div>
+      ) : null}
+      {source.preparedHere ? (
+        <Disclosure
+          summary="Shared with guests & leftovers"
+          meta={
+            [
+              sharedGrams !== "" && Number(sharedGrams) > 0
+                ? `${sharedGrams} g shared`
+                : null,
+              closed ? "Finished" : null,
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          }
+          defaultOpen={source.sharedGrams > 0 || source.closedAt != null}
+          className="text-xs"
+        >
+          <Stack gap="sm" className="border-t border-border pt-2">
+            <Row align="end" gap="sm" wrap>
+              <Stack gap="xs" className="w-40">
+                <Label htmlFor={`${source.mealRecipeId}-shared`}>
+                  Shared / guests (g)
+                </Label>
+                <NumberInput
+                  id={`${source.mealRecipeId}-shared`}
+                  min={0}
+                  className="tabular-nums"
+                  placeholder="0"
+                  value={draftNumber(sharedGrams)}
+                  onValueChange={(value) =>
+                    onSharedGramsChange(numberDraft(value))
+                  }
+                  aria-invalid={!sharedIsValid}
+                />
+              </Stack>
+              {producedGramsForReweigh != null ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setReweighOpen((prev) => !prev)}
+                >
+                  <ScalesIcon className="size-3.5" />
+                  {reweighOpen ? "Hide reweigh" : "Reweigh what's left"}
+                </Button>
+              ) : null}
+            </Row>
+            {reweighOpen ? (
+              <Panel tone="muted" className="py-2">
+                <Stack gap="xs">
+                  <Description size="xs">
+                    {primaryContainer
+                      ? `Weigh remaining food in ${primaryContainer.label} (−${formatCount(primaryContainer.tareGrams, 0)} g tare).`
+                      : "Enter remaining food weight on the scale."}
+                  </Description>
+                  <Row align="center" gap="sm" wrap>
+                    <NumberInput
+                      min={0}
+                      className="w-32 tabular-nums"
+                      placeholder="Scale reads (g)"
+                      value={draftNumber(reweighGross)}
+                      onValueChange={(value) =>
+                        setReweighGross(numberDraft(value))
+                      }
+                    />
+                    {reweighNet != null ? (
+                      <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                        {reweighNet < 0
+                          ? "Less than empty container"
+                          : `${formatCount(reweighNet, 0)} g left over`}
+                      </span>
+                    ) : null}
+                  </Row>
+                  {proposedSharedAddition != null ? (
+                    <Row align="center" justify="between" gap="sm" wrap>
+                      <span className="text-xs text-foreground">
+                        Leaves{" "}
+                        <strong className="font-mono tabular-nums">
+                          {formatCount(proposedSharedAddition, 0)} g
+                        </strong>{" "}
+                        unaccounted (personal intake stays unchanged).
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          const currentShared =
+                            sharedGrams === "" ? 0 : Number(sharedGrams) || 0;
+                          onSharedGramsChange(
+                            String(currentShared + proposedSharedAddition),
+                          );
+                          setReweighOpen(false);
+                          setReweighGross("");
+                        }}
+                      >
+                        Add {formatCount(proposedSharedAddition, 0)} g to shared
+                      </Button>
+                    </Row>
+                  ) : null}
+                </Stack>
+              </Panel>
+            ) : null}
+            <Row align="center" gap="xs">
+              <Checkbox
+                id={`${source.mealRecipeId}-closed`}
+                checked={closed}
+                onCheckedChange={onClosedChange}
+              />
+              <Label
+                htmlFor={`${source.mealRecipeId}-closed`}
+                className="cursor-pointer text-xs font-normal"
+              >
+                Mark batch finished (hide from Add leftovers)
+              </Label>
+            </Row>
+          </Stack>
+        </Disclosure>
+      ) : null}
       {expectedYield !== "" &&
       actualYield !== "" &&
       actualIsValid &&

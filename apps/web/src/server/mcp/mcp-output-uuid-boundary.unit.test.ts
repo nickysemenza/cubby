@@ -46,6 +46,7 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "nutrition.foodEntries[].id",
   "nutrition.mealRecipeId",
   "nutrition_read.preparations[].mealRecipeId",
+  "nutrition_read.items[].mealRecipeId",
   "nutrition_read.items[].perMeal[].mealRecipeId",
   "nutrition_read.decisionNodes[].mealRecipeId",
   // A Needs you question has no shortcode; machinery.decide takes this row id.

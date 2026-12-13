@@ -39,6 +39,7 @@ import { verifyProductImages } from "~/server/domains/image/service/image-verifi
 import { previewProductAddToInventory } from "~/server/domains/product/repo/add-to-inventory-preview";
 import {
   getCategoryDistribution,
+  getKitchenEquipmentProducts,
   getProductExternalIdSourceOptions,
 } from "~/server/domains/product/repo/analytics";
 import { lookupBulkProductCandidates } from "~/server/domains/product/repo/bulk-candidates";
@@ -445,6 +446,7 @@ export const productHandlers = implementOperationDomain(productContract, {
       return { ...row, category };
     });
   },
+  kitchenEquipment: (context) => getKitchenEquipmentProducts(context.db),
   externalIdSourceOptions: (context) =>
     getProductExternalIdSourceOptions(context.db),
   getByShortcodes: async (context, input) =>
