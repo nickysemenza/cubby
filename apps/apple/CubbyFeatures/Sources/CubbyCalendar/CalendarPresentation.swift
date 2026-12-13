@@ -43,38 +43,32 @@ enum CalendarStyle {
         }
     }
 
-    /// Whole dollars for a cell or a total (`$2,480`, `-$5`).
-    static func money(_ value: Double) -> String { ValueFormat.currency(value.rounded()) }
+    /// Money for a cell or a total, retaining cents when present.
+    static func money(_ value: Double) -> String { ValueFormat.currency(value) }
 
     static func lateLabel(_ days: Int) -> String { "\(days)d late" }
 
-    private static func style(_ base: Date.FormatStyle) -> Date.FormatStyle {
-        var style = base
-        style.timeZone = HouseholdDay.timeZone
-        return style
-    }
-
     /// "Thu, Dec 10"
     static func shortDay(_ day: EpochDay) -> String {
-        CalendarDays.date(day).formatted(style(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
+        DatePresentation.format(CalendarDays.date(day), as: .weekdayMonthDay)
     }
 
     /// "Thursday, December 10"
     static func longDay(_ day: EpochDay) -> String {
-        CalendarDays.date(day).formatted(style(.dateTime.weekday(.wide).month(.wide).day()))
+        DatePresentation.format(CalendarDays.date(day), as: .weekdayLongMonthDay)
     }
 
     /// "Dec 10"
     static func monthDay(_ day: EpochDay) -> String {
-        CalendarDays.date(day).formatted(style(.dateTime.month(.abbreviated).day()))
+        DatePresentation.format(CalendarDays.date(day), as: .monthDay)
     }
 
     static func monthName(_ day: EpochDay, wide: Bool = true) -> String {
-        CalendarDays.date(day).formatted(style(.dateTime.month(wide ? .wide : .abbreviated)))
+        DatePresentation.format(CalendarDays.date(day), as: wide ? .monthLong : .monthShort)
     }
 
     static func monthYear(_ day: EpochDay) -> String {
-        CalendarDays.date(day).formatted(style(.dateTime.month(.wide).year()))
+        DatePresentation.format(CalendarDays.date(day), as: .monthLongYear)
     }
 
     /// One-letter or short weekday headers, Sunday first.
@@ -86,13 +80,20 @@ enum CalendarStyle {
 
     /// The title over a period: "December 2026", "Dec 6 – 12", "2026".
     static func title(_ range: CalendarPeriodRange, period: CalendarViewPeriod) -> String {
+        let first = range.activeStart
+        let last = range.activeEnd - 1
+        let crossesYear = CalendarDays.civil(first).year != CalendarDays.civil(last).year
         switch period {
-        case .year: return String(CalendarDays.civil(range.activeStart).year)
-        case .month, .schedule: return monthYear(range.activeStart)
+        case .year: return String(CalendarDays.civil(first).year)
+        case .month, .schedule: return monthYear(first)
         case .quarter, .halfYear:
-            return "\(monthName(range.activeStart, wide: false)) – \(monthYear(range.activeEnd - 1))"
+            let start = DatePresentation.format(
+                CalendarDays.date(first), as: crossesYear ? .monthShortYear : .monthShort)
+            return "\(start) – \(monthYear(last))"
         case .week, .fortnight, .fourWeeks:
-            return "\(monthDay(range.activeStart)) – \(monthDay(range.activeEnd - 1))"
+            let preset: DatePresentation.Preset = crossesYear ? .dateShort : .monthDay
+            return
+                "\(DatePresentation.format(CalendarDays.date(first), as: preset)) – \(DatePresentation.format(CalendarDays.date(last), as: preset))"
         }
     }
 

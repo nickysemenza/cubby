@@ -298,6 +298,7 @@ struct CalendarWeekGrid: View {
                                     ? CubbyTokens.warningInk : CubbyTokens.graphiteSecondary
                             )
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                 }
                 .frame(height: header)

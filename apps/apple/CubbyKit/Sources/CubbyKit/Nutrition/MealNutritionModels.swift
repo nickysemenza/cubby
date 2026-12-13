@@ -22,3 +22,18 @@ public enum HouseholdDay {
         return candidate > today
     }
 }
+
+/// Reads a meal's effective civil day and supplies the default summary mode before an override.
+public struct MealSummaryDay: Sendable {
+    public let value: String?
+
+    public init(raw: JSONValue) {
+        let day = raw.recordValue("date")?.stringValue
+        value = day.flatMap { HouseholdDay.date(from: $0) == nil ? nil : $0 }
+    }
+
+    public func isAhead(now: Date = .now) -> Bool {
+        guard let value else { return true }
+        return value >= HouseholdDay.string(for: now)
+    }
+}
