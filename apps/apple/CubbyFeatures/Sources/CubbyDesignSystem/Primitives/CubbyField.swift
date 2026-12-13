@@ -31,7 +31,9 @@ private struct CubbyFieldChrome: ViewModifier {
             .background(CubbyTokens.surface, in: shape)
             .overlay {
                 shape
-                    .strokeBorder(edge, lineWidth: ringed ? CubbyTokens.focusRingWidth : CubbyTokens.hairlineWidth)
+                    .strokeBorder(
+                        edge, lineWidth: ringed ? CubbyTokens.focusRingWidth : CubbyTokens.hairlineWidth
+                    )
                     .allowsHitTesting(false)
             }
             #if os(macOS)

@@ -245,7 +245,7 @@ struct CalendarYearGrid: View {
                     .font(.caption2.weight(civil.day == 1 ? .bold : .regular).monospacedDigit())
                     .foregroundStyle(
                         civil.day == 1
-                            ? CubbyTokens.urgency
+                            ? CubbyTokens.cta
                             : cell.out
                                 ? CubbyTokens.graphiteSecondary.opacity(0.5) : CubbyTokens.graphiteSecondary
                     )
@@ -262,14 +262,14 @@ struct CalendarYearGrid: View {
                 }
             }
             .overlay(alignment: .leading) {
-                if civil.day == 1 { Rectangle().fill(CubbyTokens.urgency).frame(width: 2) }
+                if civil.day == 1 { Rectangle().fill(CubbyTokens.cta).frame(width: 2) }
             }
             .overlay {
                 if inSelection {
                     Rectangle().fill(CubbyTokens.interaction.opacity(0.18))
                 } else if isSelectedDay || isToday {
                     Rectangle().strokeBorder(
-                        isToday ? CubbyTokens.urgency : CubbyTokens.interaction, lineWidth: 2)
+                        isToday ? CubbyTokens.cta : CubbyTokens.interaction, lineWidth: 2)
                 }
             }
             .overlay(alignment: .trailing) { Rectangle().fill(CubbyTokens.hairline).frame(width: 0.5) }
@@ -362,7 +362,7 @@ struct CalendarMiniYear: View {
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(CalendarStyle.monthName(month, wide: false))
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(isCurrent ? CubbyTokens.urgency : CubbyTokens.foreground)
+                .foregroundStyle(isCurrent ? CubbyTokens.cta : CubbyTokens.foreground)
             Grid(horizontalSpacing: 2, verticalSpacing: 2) {
                 ForEach(0..<placement.rows, id: \.self) { row in
                     GridRow {
@@ -392,7 +392,7 @@ struct CalendarMiniYear: View {
             .fill(fill)
             .overlay {
                 if isToday {
-                    RoundedRectangle(cornerRadius: 2).strokeBorder(CubbyTokens.urgency, lineWidth: 1.5)
+                    RoundedRectangle(cornerRadius: 2).strokeBorder(CubbyTokens.cta, lineWidth: 1.5)
                 }
             }
             // Cells share the column's width (at least `cell`), so two mini-months fill an iPhone row.

@@ -284,14 +284,13 @@ private struct CalendarContent: View {
 
     private func card(_ subject: CalendarDetailSubject, window: CalendarWindow) -> some View {
         let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-        let orchard = CubbyOrchardStyle(colorScheme: colorScheme)
         return detailStack(subject, window: window)
             .frame(width: Self.cardWidth)
             .frame(maxHeight: .infinity)
-            .background(orchard.sheet)
+            .background(CubbyTokens.surface)
             .clipShape(shape)
             .overlay {
-                shape.strokeBorder(orchard.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                shape.strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                     .allowsHitTesting(false)
             }
             .shadow(color: .black.opacity(colorScheme == .dark ? 0.32 : 0.10), radius: 14, y: 5)

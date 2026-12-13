@@ -88,7 +88,9 @@ private struct KitchenSinkOrchardStyleSpecimen: View {
         }
         .padding(CubbyTokens.Space.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(style.canvas, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous))
+        .background(
+            style.canvas, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
                 .strokeBorder(style.hairline, lineWidth: CubbyTokens.hairlineWidth)

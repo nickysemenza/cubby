@@ -63,8 +63,6 @@ package struct CubbyOrchardStyle: Equatable {
     package var controlHeight: CGFloat { CubbyTokens.controlHeight }
     /// Minimum list or checklist row height: 34pt on Mac, 44pt on iOS.
     package var rowHeight: CGFloat { CubbyTokens.rowHeight }
-    /// The Kitchen Sink task preview's row height, the same shared row height.
-    package var taskRowHeight: CGFloat { rowHeight }
 
     /// Resolves a dynamic asset for this scheme. The generated assets carry Light and Warm Dark
     /// variants only (no increased-contrast variant), so the scheme alone selects the value.

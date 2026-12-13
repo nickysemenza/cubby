@@ -11,8 +11,6 @@ struct CalendarDayContent: View {
     let window: CalendarWindow
     let model: CalendarModel
 
-    @Environment(\.colorScheme) private var colorScheme
-
     private struct Group: Identifiable {
         let id: String
         let title: String
@@ -24,17 +22,16 @@ struct CalendarDayContent: View {
         let today = model.today
         let summary = window.day(day)
         let entries = window.entries(on: day, where: model.isVisible)
-        let orchard = CubbyOrchardStyle(colorScheme: colorScheme)
         List {
             Section {
-                header(summary: summary, today: today, orchard: orchard)
+                header(summary: summary, today: today)
                     .listRowSeparator(.hidden)
-                    .calendarDetailRow(orchard)
+                    .calendarDetailRow()
             }
             if entries.isEmpty {
                 Text(day < today ? "Nothing recorded" : "Nothing planned")
-                    .foregroundStyle(orchard.secondaryInk)
-                    .calendarDetailRow(orchard)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    .calendarDetailRow()
             }
             ForEach(groups(entries, summary: summary, today: today)) { group in
                 Section {
@@ -43,15 +40,16 @@ struct CalendarDayContent: View {
                             CalendarEntryRow(entry: entry, today: today)
                         }
                         .navigationLinkIndicatorVisibility(.hidden)
-                        .calendarDetailRow(orchard)
+                        .calendarDetailRow()
                     }
                 } header: {
                     HStack {
                         Text(group.title)
-                            .foregroundStyle(group.id == "late" ? CubbyTokens.urgency : orchard.secondaryInk)
+                            .foregroundStyle(
+                                group.id == "late" ? CubbyTokens.urgency : CubbyTokens.foregroundSecondary)
                         Spacer()
                         if let trailing = group.trailing {
-                            Text(trailing).font(.cubbyData).foregroundStyle(orchard.secondaryInk)
+                            Text(trailing).font(.cubbyData).foregroundStyle(CubbyTokens.foregroundSecondary)
                         }
                     }
                     .textCase(nil)
@@ -61,13 +59,13 @@ struct CalendarDayContent: View {
             if day == window.rolledDay, window.rolledOverflow > 0 {
                 Text("\(window.rolledOverflow) more late items are older than this read")
                     .font(.footnote)
-                    .foregroundStyle(orchard.secondaryInk)
-                    .calendarDetailRow(orchard)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    .calendarDetailRow()
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(orchard.sheet)
+        .background(CubbyTokens.surface)
         .navigationTitle(CalendarStyle.shortDay(day))
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -76,12 +74,12 @@ struct CalendarDayContent: View {
 
     /// The bar already names the day, so the header is its facts: "Today · 310 kcal · 7 open tasks".
     @ViewBuilder
-    private func header(summary: CalendarDay, today: EpochDay, orchard: CubbyOrchardStyle) -> some View {
+    private func header(summary: CalendarDay, today: EpochDay) -> some View {
         let facts = (day == today ? ["Today"] : []) + dayFacts(summary)
         if !facts.isEmpty {
             Text(facts.joined(separator: " · "))
                 .font(.subheadline.monospacedDigit())
-                .foregroundStyle(orchard.secondaryInk)
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
         }
     }
 
@@ -136,10 +134,7 @@ struct CalendarRangeSummary: View {
     let model: CalendarModel
     let onOpenWeeks: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        let orchard = CubbyOrchardStyle(colorScheme: colorScheme)
         let totals = window.totals(range)
         // A planned meal is not yet cooked: count only days up to today, as the web range bar does.
         let cookedEnd = min(range.end, model.today + 1)
@@ -154,10 +149,10 @@ struct CalendarRangeSummary: View {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("\(CalendarStyle.monthDay(range.start)) → \(CalendarStyle.monthDay(range.end - 1))")
                         .font(.cubbyHeadline)
-                        .foregroundStyle(orchard.ink)
+                        .foregroundStyle(CubbyTokens.foreground)
                         .accessibilityAddTraits(.isHeader)
                     Text("\(range.count) days · looking back")
-                        .font(.subheadline).foregroundStyle(orchard.secondaryInk)
+                        .font(.subheadline).foregroundStyle(CubbyTokens.foregroundSecondary)
                     Text(
                         [
                             "\(CalendarStyle.money(totals.actualSpend)) spent",
@@ -166,14 +161,14 @@ struct CalendarRangeSummary: View {
                         ].joined(separator: " · ")
                     )
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(orchard.secondaryInk)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
                 }
                 .accessibilityElement(children: .combine)
                 .listRowSeparator(.hidden)
-                .calendarDetailRow(orchard)
+                .calendarDetailRow()
                 Button("Show as weeks", systemImage: CubbyIcon.calendar.systemName, action: onOpenWeeks)
-                    .tint(orchard.accent)
-                    .calendarDetailRow(orchard)
+                    .tint(CubbyTokens.cta)
+                    .calendarDetailRow()
             }
             if !projects.isEmpty {
                 Section("Inside the range") {
@@ -182,14 +177,14 @@ struct CalendarRangeSummary: View {
                             CalendarEntryRow(entry: entry, today: model.today)
                         }
                         .navigationLinkIndicatorVisibility(.hidden)
-                        .calendarDetailRow(orchard)
+                        .calendarDetailRow()
                     }
                 }
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(orchard.sheet)
+        .background(CubbyTokens.surface)
         .navigationTitle("Range")
     }
 }
@@ -198,14 +193,14 @@ extension View {
     /// A day-detail row in Orchard: hairline separators everywhere, and tighter insets on Mac where
     /// a pointer picks the row. iOS keeps the system's touch-sized insets.
     @ViewBuilder
-    fileprivate func calendarDetailRow(_ orchard: CubbyOrchardStyle) -> some View {
+    fileprivate func calendarDetailRow() -> some View {
         #if os(macOS)
             listRowInsets(
                 EdgeInsets(top: 3, leading: CubbyTokens.Space.sm, bottom: 3, trailing: CubbyTokens.Space.sm)
             )
-            .listRowSeparatorTint(orchard.hairline)
+            .listRowSeparatorTint(CubbyTokens.hairline)
         #else
-            listRowSeparatorTint(orchard.hairline)
+            listRowSeparatorTint(CubbyTokens.hairline)
         #endif
     }
 }

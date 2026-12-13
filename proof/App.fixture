@@ -27,8 +27,8 @@ import UIKit
         NSApp.finishLaunching()
         for (key,view) in specimens() {
             for dark in [false,true] {
-                let wide = ["month","floating"].contains(key)
-                let w:CGFloat = wide ? 1150 : ["day","range"].contains(key) ? 390:640
+                let wide = ["year","week","2-weeks","4-weeks","half-year","quarter","month","floating"].contains(key)
+                let w:CGFloat = key == "year" ? 1450 : wide ? 1150 : ["day","range"].contains(key) ? 390:640
                 let h:CGFloat = wide ? 704:600
                 let rect = NSRect(x:0,y:0,width:w,height:h)
                 let win = NSWindow(contentRect:rect,styleMask:[.borderless],backing:.buffered,defer:false)

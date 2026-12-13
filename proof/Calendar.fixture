@@ -5,7 +5,7 @@ extension CalendarContent {
         card(.day(day), window: window)
     }
 }
-package func exampleScreens() -> [String: AnyView] {
+@MainActor package func exampleScreens() -> [String: AnyView] {
     let today = CalendarDays.epochDay("2026-12-10")!
     let client = CubbyClient(baseURL: URL(string:"https://example.invalid")!,credentials: CredentialProvider(host:"example.invalid",store:InMemorySessionTokenStore()),session: .shared)
     let model = CalendarModel(client:client,period:.month,anchor:today,today:today)
@@ -28,14 +28,23 @@ package func exampleScreens() -> [String: AnyView] {
     let w = CalendarWindow(range:model.range.visible,entries:items,days:days)
     let grid = CalendarWeekGrid(model:model,window:w,onSelect:{_ in})
     var out = [String:AnyView]()
+    let year = CalendarModel(client:client, period:.year,anchor:today,today:today)
+    let week = CalendarModel(client:client, period:.week,anchor:today,today:today)
     #if os(macOS)
+    out["year"]=AnyView(CalendarYearGrid(model:year,window:w,shade:.events,selection:.constant(nil),onSelectDay:{_ in},onSelectRange:{_ in}))
+    for period in [CalendarViewPeriod.week,.fortnight,.fourWeeks,.quarter,.halfYear] {
+        let m = CalendarModel(client:client,period:period,anchor:today,today:today)
+        out[period.rawValue] = AnyView(CalendarWeekGrid(model:m,window:w,onSelect:{_ in}))
+    }
     out["month"] = AnyView(grid)
     let host = CalendarContent(model:model,host:.section,isRegular:true)
     out["floating"] = AnyView(grid.overlay(alignment:.trailing) {host.floatingExample(today,w)})
     #else
+    out["year"]=AnyView(ScrollViewReader { proxy in ScrollView {CalendarMiniYear(model:year,window:w,shade:.events).padding(12)}.onAppear {proxy.scrollTo(CalendarDays.startOfMonth(today),anchor:.center)} })
     out["month"] = AnyView(CalendarMonthDots(model:model,window:w,onOpen:{_,_ in}))
-    out["agenda"] = AnyView(CalendarAgenda(model:model,window:w,onSelectDay:{_ in},onOpen:{_,_ in}))
+    out["agenda"] = AnyView(CalendarAgenda(model:week,window:w,onSelectDay:{_ in},onOpen:{_,_ in}))
     #endif
+    out["largeType"]=AnyView(CalendarDayList(model:week,window:w,onSelectDay:{_ in},onOpen:{_,_ in}).environment(\.dynamicTypeSize,.accessibility2))
     out["day"] = AnyView(NavigationStack {CalendarDayContent(day:today,window:w,model:model)})
     out["range"] = AnyView(NavigationStack {CalendarRangeSummary(range:model.range.active,window:w,model:model,onOpenWeeks:{})})
     return out
