@@ -12,15 +12,21 @@ const line = (id: string, cost: bigint | null): Line =>
   fromPartial<Line>({
     id,
     shortcode: `EXP-${id}`,
+    name: `Item ${id}`,
     cost,
+    costType: "materials",
     lineKind: "principal",
     lineBasis: "item_line",
     economicRole: "vendor",
     future: false,
     productId: null,
+    productQuantity: null,
     projectId: null,
     trade: null,
     spendingCategoryId: null,
+    bookingTransactionCode: null,
+    notes: null,
+    url: null,
     fallback: { projectId: null, trade: null, spendingCategoryId: null },
     shares: [],
     decisions: [],
@@ -157,5 +163,85 @@ describe("planFold across an FX spread", () => {
       }),
     );
     expect(fold.rule).toBe("c");
+  });
+});
+
+describe("planFold lump and default carry", () => {
+  it("folds a lump with project/trade defaults into itemized lines without double-counting", () => {
+    const itemized = booking({
+      id: "purchase-itemized",
+      shortcode: "PUR-ITEM",
+      statedTotal: 30_000n,
+      defaultProjectId: null,
+      defaultTrade: "millwork",
+      lines: [
+        line("i1", 20_000n),
+        line("i2", 5_000n),
+        { ...line("ship", 5_000n), lineKind: "shipping" },
+      ],
+    });
+    const lump = booking({
+      id: "purchase-lump",
+      shortcode: "PUR-LUMP",
+      statedTotal: 30_000n,
+      defaultProjectId: "project-1" as Booking["defaultProjectId"],
+      defaultTrade: "millwork",
+      allocations: [{ transactionId: "FTX-0001", amountMinor: 30_000n }],
+      lines: [
+        {
+          ...line("l1", 30_000n),
+          projectId: "project-1" as Line["projectId"],
+          trade: "millwork",
+          fallback: {
+            projectId: "project-1" as Line["projectId"],
+            trade: "millwork",
+            spendingCategoryId: null,
+          },
+        },
+      ],
+    });
+
+    const fold = planFold(itemized, lump);
+    if (fold.rule === "c") throw new Error(fold.reasons.join("\n"));
+    expect(fold.rule).toBe("b");
+    expect(fold.carriedDefaults).toEqual({
+      defaultProjectId: "project-1",
+    });
+    expect(fold.after.defaultProjectId).toBe("project-1");
+    expect(fold.after.lines).toHaveLength(3);
+    expect(
+      fold.carries.map((carry) => ({
+        to: carry.to.shortcode,
+        projectId: carry.values.projectId ?? null,
+      })),
+    ).toEqual([
+      { to: "EXP-i1", projectId: "project-1" },
+      { to: "EXP-i2", projectId: "project-1" },
+      { to: "EXP-ship", projectId: null },
+    ]);
+  });
+
+  it("prefers an unallocated 1-line item_line over a settled 1-line allocation lump", () => {
+    const itemizedOne = booking({
+      id: "purchase-one",
+      shortcode: "PUR-ONE1",
+      statedTotal: 12_000n,
+      lines: [line("item1", 12_000n)],
+    });
+    const bankLump = booking({
+      id: "purchase-bank",
+      shortcode: "PUR-BNK1",
+      statedTotal: 12_000n,
+      allocations: [{ transactionId: "FTX-0002", amountMinor: 12_000n }],
+      lines: [{ ...line("alloc1", 12_000n), lineBasis: "allocation" }],
+    });
+
+    const fold = planFold(itemizedOne, bankLump);
+    if (fold.rule === "c") throw new Error(fold.reasons.join("\n"));
+    expect(fold.rule).toBe("b");
+    expect(fold.after.lines.map((row) => row.shortcode)).toEqual(["EXP-item1"]);
+    expect(fold.carries.map((carry) => carry.from.shortcode)).toEqual([
+      "EXP-alloc1",
+    ]);
   });
 });

@@ -164,6 +164,7 @@ import {
   resolveMemberAssignee,
   resolveMemberAssignees,
 } from "~/server/domains/ledger-party/repo/ledger-party-reference";
+import { dismissNeedsYouForRecord } from "~/server/domains/needs-you/repo/needs-you";
 import { syncChangedEffectivePrices } from "~/server/domains/product/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pricing";
 import { checkPurchaseMergeSet } from "~/server/domains/purchase-money/policy/order-identity";
@@ -181,6 +182,7 @@ import {
   fxFoldSettledSide,
   planBookingFolds,
   readPurchaseBookings,
+  type BookingFoldCarriedDefaults,
 } from "~/server/domains/purchase/repo/booking-fold";
 import type { BookingLineCarry } from "~/server/domains/purchase/repo/booking-fold-lines";
 import {
@@ -2095,10 +2097,15 @@ const carryChargeMetadata = async (
   tx: DrizzleTransaction,
   deadId: PurchaseId,
   survivorId: PurchaseId,
-  options: { notes?: string | null },
+  options: {
+    notes?: string | null;
+    carriedDefaults?: BookingFoldCarriedDefaults;
+  },
 ) => {
   const selection = {
     purchaserOverrideId: purchase.purchaserOverrideId,
+    defaultProjectId: purchase.defaultProjectId,
+    defaultTrade: purchase.defaultTrade,
     spendingCategoryId: purchase.spendingCategoryId,
     spendingCategoryOrigin: purchase.spendingCategoryOrigin,
     itemizationExpectation: purchase.itemizationExpectation,
@@ -2182,6 +2189,14 @@ const carryChargeMetadata = async (
     purchaserOverrideId: carryMissing(
       survivor.purchaserOverrideId,
       dead.purchaserOverrideId,
+    ),
+    defaultProjectId: carryMissing(
+      survivor.defaultProjectId,
+      options.carriedDefaults?.defaultProjectId ?? null,
+    ),
+    defaultTrade: carryMissing(
+      survivor.defaultTrade,
+      options.carriedDefaults?.defaultTrade ?? null,
     ),
     spendingCategoryId: carryMissing(
       survivor.spendingCategoryId,
@@ -2349,6 +2364,7 @@ const moveChargeImages = async (
 type PurchaseFoldOptions = {
   notes?: string | null;
   lineCarries?: BookingLineCarry[];
+  carriedDefaults?: BookingFoldCarriedDefaults;
 };
 
 /**
@@ -2632,23 +2648,26 @@ export const mergePurchases = async (
       );
     }
 
-    const orderIdBearers = [
+    const orderedTargets = [
       keeper,
       ...losers.flatMap((id) => rows.filter((row) => row.id === id)),
-    ].filter((row) => row.orderId !== null);
-    const [orderKeeper, ...orderDonors] = orderIdBearers;
-    // Consolidate proven duplicates before combining id-less bookings. An
-    // id-less line never participates in the arithmetic of an order fold.
+    ];
+    const orderIdBearers = orderedTargets.filter((row) => row.orderId !== null);
+    const foldTargets = input.sameOrder ? orderedTargets : orderIdBearers;
+    const [foldKeeper, ...foldDonors] = foldTargets;
+    // Consolidate proven duplicates before combining id-less bookings. When
+    // `sameOrder` is asserted (duplicate convergence), fold every loser through
+    // booking-fold conservation even if one side carries no order id.
     const folds =
-      orderKeeper && orderDonors.length
+      foldKeeper && foldDonors.length
         ? planBookingFolds(
             await readPurchaseBookings(
               tx,
-              orderIdBearers.map(({ id }) => id),
+              foldTargets.map(({ id }) => id),
             ),
-            orderDonors.map(({ id }) => ({
+            foldDonors.map(({ id }) => ({
               deadId: id,
-              survivorId: orderKeeper.id,
+              survivorId: foldKeeper.id,
             })),
           )
         : [];
@@ -2671,6 +2690,7 @@ export const mergePurchases = async (
       await foldChargeInto(tx, fold.absorbed.id, fold.survivor.id, actor, {
         notes,
         lineCarries: fold.carries,
+        carriedDefaults: fold.carriedDefaults,
       });
     }
     const folded = new Set(folds.map((fold) => fold.absorbed.id));
@@ -2685,6 +2705,16 @@ export const mergePurchases = async (
         await foldChargeInto(tx, loser, keepId, actor, { notes });
       }
     }
+    await Promise.all(
+      losers.map((loser) =>
+        dismissNeedsYouForRecord(
+          databaseForTransaction(tx),
+          "purchase",
+          loser,
+          { includeAlerts: true, includeMissingFacts: true },
+        ),
+      ),
+    );
     // Carried metadata (a category) can reclassify the keeper's own lines.
     await validateProductPolicy(tx, { purchaseId: keepId });
     mergedCount = losers.length;

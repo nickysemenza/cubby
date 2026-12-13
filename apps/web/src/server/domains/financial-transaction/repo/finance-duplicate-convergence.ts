@@ -3,6 +3,7 @@ import {
   financialTransactionKind,
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction-fields";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import {
   and,
@@ -27,12 +28,14 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
   financialTransaction,
+  needsYouQuestion,
   purchase,
   sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
+import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import {
   DUPLICATE_PURCHASE_FLOOR_MINOR,
   identitySubjectPairKey,
@@ -40,6 +43,10 @@ import {
   type TwinTransactionCandidate,
 } from "~/server/domains/financial-transaction/policy/finance-duplicate-convergence";
 import type { ProofTier } from "~/server/domains/financial-transaction/policy/fungible-dedup";
+import {
+  isReplaceableBankLumpPurchase,
+  loadMemberEditedExpenseIds,
+} from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 
 /** Candidate rows one sweep reads per pass, ordered so a cut splits one group. */
 const CANDIDATE_ROW_LIMIT = 2_000;
@@ -293,7 +300,7 @@ export async function loadDuplicatePurchaseCandidates(
   if (rows.length === 0) return [];
   const ids = rows.map((row) => row.id);
 
-  const [allocationCounts, expenseCounts] = await Promise.all([
+  const [allocationCounts, expenseRows] = await Promise.all([
     q
       .select({
         purchaseId: financialTransactionAllocation.purchaseId,
@@ -318,29 +325,112 @@ export async function loadDuplicatePurchaseCandidates(
       )
       .groupBy(financialTransactionAllocation.purchaseId),
     q
-      .select({ purchaseId: expense.purchaseId, count: count() })
+      .select({
+        id: expense.id,
+        purchaseId: expense.purchaseId,
+        lineBasis: expense.lineBasis,
+        lineKind: expense.lineKind,
+        economicRole: expense.economicRole,
+        cost: expense.cost,
+        bookingTransactionCode: expense.bookingTransactionCode,
+        productId: expense.productId,
+        projectId: expense.projectId,
+      })
       .from(expense)
-      .where(and(inArray(expense.purchaseId, ids), notDeleted(expense)))
-      .groupBy(expense.purchaseId),
+      .where(and(inArray(expense.purchaseId, ids), notDeleted(expense))),
   ]);
+  const memberEditedExpenseIds = await loadMemberEditedExpenseIds(
+    db,
+    expenseRows
+      .filter((row) => row.lineBasis === "allocation")
+      .map((row) => row.id),
+  );
   const allocationsBy = new Map(
     allocationCounts.map((row) => [row.purchaseId, row.count]),
   );
-  const expensesBy = new Map(
-    expenseCounts.map((row) => [row.purchaseId, row.count]),
-  );
+  const expensesBy = new Map<string, (typeof expenseRows)[number][]>();
+  for (const row of expenseRows) {
+    if (!row.purchaseId) continue;
+    const list = expensesBy.get(row.purchaseId) ?? [];
+    list.push(row);
+    expensesBy.set(row.purchaseId, list);
+  }
 
-  return rows.flatMap((row) =>
-    row.statedTotalMinor === null || row.date === null
-      ? []
-      : [
-          {
-            ...row,
-            statedTotalMinor: row.statedTotalMinor,
-            date: row.date,
-            allocationCount: allocationsBy.get(row.id) ?? 0,
-            expenseCount: expensesBy.get(row.id) ?? 0,
-          },
-        ],
-  );
+  return rows.flatMap((row) => {
+    if (row.statedTotalMinor === null || row.date === null) return [];
+    const lines = expensesBy.get(row.id) ?? [];
+    return [
+      {
+        ...row,
+        statedTotalMinor: row.statedTotalMinor,
+        date: row.date,
+        allocationCount: allocationsBy.get(row.id) ?? 0,
+        expenseCount: lines.length,
+        isReplaceableBankLump: isReplaceableBankLumpPurchase(
+          lines,
+          memberEditedExpenseIds,
+        ),
+        hasItemizedLines: lines.some((line) => line.lineBasis === "item_line"),
+      },
+    ];
+  });
+}
+
+/**
+ * Closes open `purchaseDuplicate` NeedsYou cards whose primary or secondary
+ * Purchase has already been merged or soft-deleted outside the card.
+ */
+export async function dismissStaleDuplicatePurchaseQuestions(
+  db: Database,
+): Promise<number> {
+  const q = repositoryQueries(db);
+  const openRows = await q
+    .select({
+      id: needsYouQuestion.id,
+      primaryEntityId: needsYouQuestion.primaryEntityId,
+      secondaryEntityId: needsYouQuestion.secondaryEntityId,
+    })
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.clusterKey, "purchaseDuplicate"),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+      ),
+    );
+  if (openRows.length === 0) return 0;
+  const referencedIds = [
+    ...new Set(
+      openRows.flatMap((row) => [
+        row.primaryEntityId,
+        ...(row.secondaryEntityId ? [row.secondaryEntityId] : []),
+      ]),
+    ),
+  ].map((id) => parseEntityId("purchase", id));
+  const live = await q
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(and(inArray(purchase.id, referencedIds), notDeleted(purchase)));
+  const liveIds = new Set<string>(live.map((row) => row.id));
+  const staleIds = openRows
+    .filter(
+      (row) =>
+        !liveIds.has(row.primaryEntityId) ||
+        (row.secondaryEntityId !== null && !liveIds.has(row.secondaryEntityId)),
+    )
+    .map((row) => row.id);
+  if (staleIds.length === 0) return 0;
+  const dismissed = await q
+    .update(needsYouQuestion)
+    .set({
+      status: needsYouQuestionStatus.enum.dismissed,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        inArray(needsYouQuestion.id, staleIds),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+      ),
+    )
+    .returning({ id: needsYouQuestion.id });
+  return dismissed.length;
 }

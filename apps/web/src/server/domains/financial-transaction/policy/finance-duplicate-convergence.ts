@@ -280,6 +280,10 @@ export type PurchaseDuplicateCandidate = {
   vendorName: string | null;
   allocationCount: number;
   expenseCount: number;
+  /** True when the Purchase is a single un-edited, un-projected `allocation` bank lump. */
+  isReplaceableBankLump: boolean;
+  /** True when the Purchase has at least one `item_line` Expense. */
+  hasItemizedLines: boolean;
 };
 
 export type PurchaseDuplicateQuestion = {
@@ -288,6 +292,16 @@ export type PurchaseDuplicateQuestion = {
   settled: PurchaseDuplicateCandidate;
   urgency: DuplicateUrgency;
 };
+
+export type PurchaseConvergenceAction =
+  | {
+      kind: "auto_merge";
+      unallocated: PurchaseDuplicateCandidate;
+      settled: PurchaseDuplicateCandidate;
+      reason: "same_order_id" | "unique_bank_lump";
+      urgency: DuplicateUrgency;
+    }
+  | PurchaseDuplicateQuestion;
 
 const GENERIC_VENDOR_WORDS =
   /\b(?:inc|llc|co|corp|corporation|home improvement|market|america)\b/gu;
@@ -335,20 +349,33 @@ function purchaseMatchStrength(
  * An unallocated Purchase that repeats a settled one: the same stated total
  * within two days, from the same order, vendor, or a strongly matching vendor
  * name. Two different order ids are two orders. Each unallocated Purchase
- * pairs with its strongest, closest settled match; Purchases are never merged
- * automatically, so every pair asks the member.
+ * pairs with its strongest, closest settled match.
+ *
+ * A strictly 1:1 unique same-vendor pair auto-merges when identity is
+ * provable — either both carry the same normalized order id, or the settled
+ * side is an id-less un-edited bank lump and the unallocated side is an
+ * itemized order. Every other pair asks the member.
  */
 export function findDuplicatePurchaseCandidates(input: {
   purchases: readonly PurchaseDuplicateCandidate[];
   distinctPairs: ReadonlySet<string>;
-}): PurchaseDuplicateQuestion[] {
+}): PurchaseConvergenceAction[] {
   const eligible = input.purchases.filter(
     (candidate) =>
       candidate.date !== null &&
       candidate.statedTotalMinor >= DUPLICATE_PURCHASE_FLOOR_MINOR,
   );
   const settled = eligible.filter((candidate) => candidate.allocationCount > 0);
-  const questions: PurchaseDuplicateQuestion[] = [];
+  const candidatesByUnallocated: {
+    unallocated: PurchaseDuplicateCandidate;
+    matches: {
+      candidate: PurchaseDuplicateCandidate;
+      strength: number;
+      distance: number;
+    }[];
+  }[] = [];
+  const settledMatchCount = new Map<string, number>();
+
   for (const unallocated of eligible) {
     if (unallocated.allocationCount > 0) continue;
     const matches = settled
@@ -376,14 +403,60 @@ export function findDuplicatePurchaseCandidates(input: {
           left.distance - right.distance ||
           byId(left.candidate.id, right.candidate.id),
       );
-    const best = matches[0];
-    if (!best) continue;
-    questions.push({
+    if (matches.length === 0) continue;
+    for (const match of matches) {
+      settledMatchCount.set(
+        match.candidate.id,
+        (settledMatchCount.get(match.candidate.id) ?? 0) + 1,
+      );
+    }
+    candidatesByUnallocated.push({ unallocated, matches });
+  }
+
+  const actions: PurchaseConvergenceAction[] = [];
+  for (const { unallocated, matches } of candidatesByUnallocated) {
+    const best = matches[0]!;
+    const sameVendor =
+      best.candidate.vendorId !== null &&
+      best.candidate.vendorId === unallocated.vendorId;
+    const uniquePair =
+      matches.length === 1 && settledMatchCount.get(best.candidate.id) === 1;
+    const urgency = urgencyFor(unallocated.statedTotalMinor);
+
+    if (sameVendor && uniquePair) {
+      if (best.strength === 3) {
+        actions.push({
+          kind: "auto_merge",
+          unallocated,
+          settled: best.candidate,
+          reason: "same_order_id",
+          urgency,
+        });
+        continue;
+      }
+      if (
+        best.candidate.isReplaceableBankLump &&
+        !normalizeOrderId(best.candidate.orderId) &&
+        unallocated.hasItemizedLines &&
+        !unallocated.isReplaceableBankLump
+      ) {
+        actions.push({
+          kind: "auto_merge",
+          unallocated,
+          settled: best.candidate,
+          reason: "unique_bank_lump",
+          urgency,
+        });
+        continue;
+      }
+    }
+
+    actions.push({
       kind: "open_question",
       unallocated,
       settled: best.candidate,
-      urgency: urgencyFor(unallocated.statedTotalMinor),
+      urgency,
     });
   }
-  return questions;
+  return actions;
 }
