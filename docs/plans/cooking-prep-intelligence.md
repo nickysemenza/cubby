@@ -60,7 +60,7 @@ Status: **Proposal / Design** (branch `t3/cooking-prep-intelligence`; no schema 
 
 ### C. Engine, MCP & Correctness Fixes
 
-- **`crates/recipebridge`**: Pure Rust helpers for gross−tare validation/summation, `usableCapacityMl` fit checks, and verified `InstructionQuantityMention` scaling (advancing `#2164`).
+- **`crates/recipebridge`**: Pure Rust helpers for gross−tare validation/summation, `usableCapacityMl` fit checks, and verified `InstructionQuantityMention` scaling.
 - **Additive MCP contracts** (`apps/web/src/contracts/*.contract.ts`):
   - `nutrition_read`: extend `meal.preparationsDetail` (`yieldDetails`, `cookNote`, `sharedGrams`, `closedAt`, `physicalRemainingGrams`), add `recipe.previousCooks`.
   - `nutrition`: extend `meal.savePreparation` with optional `yieldDetails`, `cookNote`, `sharedGrams`, `closedAt` (omitted fields never clear existing values).
