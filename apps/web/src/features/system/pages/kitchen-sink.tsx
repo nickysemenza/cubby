@@ -433,32 +433,12 @@ function Controls({ scheme }: { scheme: Scheme }) {
   );
 }
 
-export function KitchenSink() {
-  const appScheme = useColorScheme();
-  const [override, setOverride] = useState<Scheme>();
-  const scheme = override ?? appScheme;
+export function KitchenSinkExamples() {
+  const scheme = useColorScheme();
   const [revision, reset] = useState(0);
   return (
     <div className="grid min-w-0 gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span
-          aria-hidden="true"
-          className="mr-2 text-base font-semibold max-sm:w-full"
-        >
-          Kitchen Sink
-        </span>
-        <Picker
-          label="Appearance"
-          mode="segmented"
-          options={[
-            { value: "light", label: "Light" },
-            { value: "dark", label: "Dark" },
-          ]}
-          value={scheme}
-          onValueChange={(value) =>
-            setOverride(value === "dark" ? "dark" : "light")
-          }
-        />
         <span className="ml-auto text-xs text-muted-foreground">
           Sample data only
         </span>
