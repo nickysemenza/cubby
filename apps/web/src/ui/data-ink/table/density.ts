@@ -32,6 +32,9 @@ export const TABLE_GEOMETRY = {
   dense: { row: 28, header: 28 },
 } as const satisfies Record<TableDensity, { row: number; header: number }>;
 
+/** A page may tighten two-line desktop rows without changing touch or Compact. */
+export const InkTableContext = createContext(false);
+
 const DESKTOP_QUERY =
   "(min-width: 48rem) and (hover: hover) and (pointer: fine)";
 
@@ -113,16 +116,19 @@ export const rowLineClasses = (lines: RowLines) =>
  * keep one line at the same height); dense rows draw one. `row` is the
  * virtualizer's estimate and `header` the column-head height in px.
  */
-export function rowDensity(
+function rowDensity(
   { embedded = false }: { embedded?: boolean } = {},
   profile = densityProfile(),
   chosen: TableDensity = readChosenDensity(),
+  ink = false,
 ) {
   const density: TableDensity = profile === "desktop" ? chosen : "comfortable";
-  const geometry = TABLE_GEOMETRY[density];
+  const tight = ink && profile === "desktop" && density === "comfortable";
+  const geometry = tight ? { row: 34, header: 28 } : TABLE_GEOMETRY[density];
   const double = density === "comfortable" && !embedded;
   return {
     density,
+    tight,
     lines: double ? ("double" as const) : ("single" as const),
     row: geometry.row,
     header: geometry.header,
@@ -172,7 +178,8 @@ export function useRowDensity(options: { embedded?: boolean }): RowDensity {
     readChosenDensity,
     (): TableDensity => "comfortable",
   );
-  return rowDensity(options, profile, override?.density ?? chosen);
+  const ink = useContext(InkTableContext);
+  return rowDensity(options, profile, override?.density ?? chosen, ink);
 }
 
 /**

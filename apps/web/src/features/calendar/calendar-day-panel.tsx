@@ -1,25 +1,10 @@
 import {
-  calendarItemKey,
   type CalendarDaySummary,
   type CalendarItem,
 } from "@cubby/schemas/calendar";
-import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { cn } from "cn";
-import {
-  type CSSProperties,
-  type ReactNode,
-  type RefObject,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 
-import { EntityCover } from "~/entity/components/entity-cover";
-import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
-import { MemberAvatar } from "~/entity/components/member-avatar";
-import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
-import { InheritedMarker } from "~/entity/fields/field-resolution";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { shiftPlainDate } from "~/lib/household-date";
@@ -29,13 +14,14 @@ import { Button } from "~/ui/primitives/button";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { SidePanel, SidePanelSection } from "~/ui/surfaces/side-panel";
 
+import {
+  CalendarDayEntryList,
+  type CalendarEntryExpansion,
+  useCalendarEntryExpansion,
+} from "./calendar-day-entry";
+import { useCalendarPeekClose } from "./calendar-day-interaction";
 import { isOngoingItem } from "./calendar-day-list";
 import { KIND_ICONS } from "./calendar-icons";
-import { CalendarItemPresentation } from "./calendar-item-row";
-import {
-  type CalendarMoneyTone,
-  calendarItemPresentation,
-} from "./calendar-kind-registry";
 import { householdCalendarDate } from "./calendar-period";
 
 const CREATE_KINDS = ["meal", "task", "expense", "project"] as const;
@@ -46,15 +32,6 @@ const CREATE_LABELS: Record<CalendarCreatableKind, string> = {
   task: "Task",
   expense: "Expense",
   project: "Project",
-};
-
-const MONEY_TONE: Record<CalendarMoneyTone, string> = {
-  default: "text-foreground",
-  muted: "text-muted-foreground",
-  accent: "text-domain-purchases",
-  warning: "text-warning-ink",
-  destructive: "text-destructive",
-  positive: "text-positive",
 };
 
 /** Urgency order for deliveries in the day drawer: active trucks first, delivered last. */
@@ -204,247 +181,6 @@ function daySummaryLine(
   return parts.join(" · ");
 }
 
-function CalendarDayCardSecondaryLine({
-  item,
-  detail,
-  context,
-  cardImageUrl,
-}: {
-  item: CalendarItem;
-  detail: string | null;
-  context: string | null;
-  cardImageUrl: string | undefined;
-}) {
-  if (item.kind !== "shipment") {
-    // Line 3 already draws category chips and "Planned"/"Refund" badges for
-    // spending items; keep Line 2 to due/detail text plus project names.
-    const secondary =
-      item.kind === "expense" || item.kind === "purchase"
-        ? [detail, ...(item.spendingContext?.projectNames ?? [])]
-            .filter(Boolean)
-            .join(" · ") || null
-        : [detail, context].filter(Boolean).join(" · ") || null;
-    if (!secondary) return null;
-    return (
-      <span className="line-clamp-1 pl-7 text-xs leading-4 text-muted-foreground">
-        {secondary}
-      </span>
-    );
-  }
-  const showLogo = Boolean(
-    item.carrierImage && item.carrierImage.url !== cardImageUrl,
-  );
-  const showCarrierText = Boolean(
-    !item.carrierImage &&
-    item.carrierName &&
-    !item.title.toLowerCase().includes(item.carrierName.toLowerCase()),
-  );
-  if (!detail && !item.trackingNumber && !showLogo && !showCarrierText)
-    return null;
-  return (
-    <span className="flex min-w-0 items-center gap-1.5 pl-7 text-xs leading-4 text-muted-foreground">
-      {detail ? (
-        <span className="shrink-0 font-medium text-foreground">{detail}</span>
-      ) : null}
-      {detail && (showLogo || showCarrierText || item.trackingNumber) ? (
-        <span aria-hidden>·</span>
-      ) : null}
-      {showLogo && item.carrierImage && (
-        <span
-          className="inline-flex shrink-0 items-center"
-          title={item.carrierName ?? undefined}
-          aria-label={item.carrierName ?? undefined}
-        >
-          <EntityCover
-            images={[item.carrierImage]}
-            entity="vendor"
-            size={14}
-            placeholder="none"
-            alt={item.carrierName ?? ""}
-          />
-        </span>
-      )}
-      {showCarrierText && <span className="shrink-0">{item.carrierName}</span>}
-      {item.trackingNumber && (
-        <span className="line-clamp-1 min-w-0 flex-1 font-mono tabular-nums">
-          {item.trackingNumber}
-        </span>
-      )}
-    </span>
-  );
-}
-
-const DAY_CARD_TENTATIVE_CLASS = {
-  late: "border-dashed border-warning/70 bg-warning-surface/35",
-  today: "border-dashed bg-transparent",
-  future: "border-dashed bg-transparent",
-} as const;
-
-/** Rich 3-line card for the day inspector: identity+amount, substance/detail, attribution/status. */
-function CalendarDayCard({
-  item,
-  today,
-  onInspect,
-}: {
-  item: CalendarItem;
-  today: string;
-  onInspect: (item: CalendarItem) => void;
-}) {
-  const resolvedImage = useEntityDisplayImage({
-    entityKind: item.kind,
-    entityId: item.id,
-  });
-  const presentation = calendarItemPresentation(item, today);
-  const { card, event } = presentation;
-  const image = card.image
-    ? (resolvedImage ??
-      fieldValueOf(item.source.fields.displayImages)?.[0] ??
-      null)
-    : null;
-  const Mark = card.mark;
-
-  const MoneyIcon = card.money?.icon;
-
-  // Line 3: attribution chips (purchaser / beneficiaries), quality gaps, or item metadata.
-  const purchaser =
-    item.kind === "purchase" || item.kind === "shipment"
-      ? item.purchaser
-      : null;
-  const parties =
-    item.kind === "expense" || item.kind === "purchase"
-      ? (item.spendingContext?.parties ?? [])
-      : [];
-  const categories =
-    item.kind === "expense" || item.kind === "purchase"
-      ? (item.spendingContext?.spendingCategories ?? [])
-      : [];
-  const trailingBadges: string[] = [];
-  if (item.kind === "purchase" && item.occurrence === "refund")
-    trailingBadges.push("Refund");
-  if (item.kind === "purchase" && item.basis === "settlement")
-    trailingBadges.push("Card only");
-  if (item.kind === "expense" && item.future) trailingBadges.push("Planned");
-
-  const hasLine3 =
-    Boolean(purchaser) ||
-    parties.length > 0 ||
-    Boolean(card.gap) ||
-    categories.length > 0 ||
-    trailingBadges.length > 0;
-
-  return (
-    <button
-      type="button"
-      onClick={() => onInspect(item)}
-      // SAFETY: custom CSS property; the kind's colour tints the record's glyph tile.
-      style={{ "--cal-rail": event.color } as CSSProperties}
-      className={cn(
-        "group flex w-full min-w-0 flex-col gap-1 rounded-sm border border-border/80 bg-card px-2.5 py-2 text-left transition-colors outline-none hover:bg-well/65 focus-visible:ring-2 focus-visible:ring-primary",
-        card.tentative && DAY_CARD_TENTATIVE_CLASS[card.tentative],
-      )}
-    >
-      {/* Line 1: Identity mark + Title + Hero figure/status */}
-      <span className="flex min-w-0 items-center gap-2">
-        {image ? (
-          <EntityIdentityMark
-            entity={presentation.entity}
-            id={item.id}
-            name={item.title}
-            displayImage={image}
-            pixels={20}
-          />
-        ) : (
-          <span className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-well text-(--cal-rail)">
-            <Mark className="size-3.5 shrink-0" aria-hidden />
-          </span>
-        )}
-        <span className="min-w-0 flex-1 truncate text-[13px] leading-4 font-medium text-foreground-strong">
-          {item.title}
-        </span>
-        {card.money ? (
-          <span
-            className={cn(
-              "inline-flex shrink-0 items-center gap-0.5 font-mono text-xs font-semibold tabular-nums",
-              MONEY_TONE[card.money.tone],
-            )}
-          >
-            {MoneyIcon && <MoneyIcon className="size-3 shrink-0" aria-hidden />}
-            {card.money.text}
-          </span>
-        ) : null}
-      </span>
-
-      {/* Line 2: Substance / receipt line / carrier / meal context */}
-      <CalendarDayCardSecondaryLine
-        item={item}
-        detail={card.detail}
-        context={card.context}
-        cardImageUrl={image?.url}
-      />
-
-      {/* Line 3: Attribution, categories, status pills, or quality gap */}
-      {hasLine3 ? (
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-7 text-[11px] leading-4 text-muted-foreground">
-          {purchaser ? (
-            <span className="inline-flex items-center gap-1 text-foreground">
-              <MemberAvatar
-                name={purchaser.name}
-                ledgerPartyId={purchaser.id}
-                size="pill"
-              />
-              <span className="truncate">{purchaser.name}</span>
-            </span>
-          ) : null}
-          {parties.map((party) => (
-            <span
-              key={party.id}
-              className="inline-flex items-center gap-1 rounded-chip border border-border/70 bg-background px-1.5 py-px text-2xs text-foreground"
-            >
-              <MemberAvatar
-                name={party.name}
-                ledgerPartyId={party.id}
-                size="pill"
-              />
-              <span>{party.name}</span>
-              {party.inherited ? (
-                <InheritedMarker title={`${party.name} (inherited)`} />
-              ) : null}
-            </span>
-          ))}
-          {categories.slice(0, 2).map((category) => (
-            <span
-              key={category.id}
-              className="inline-flex items-center gap-1 rounded-chip bg-well px-1.5 py-px text-2xs text-muted-foreground"
-            >
-              {category.emoji ? (
-                <span aria-hidden>{category.emoji}</span>
-              ) : null}
-              <span className="truncate">{category.name}</span>
-            </span>
-          ))}
-          {trailingBadges.map((badge) => (
-            <span
-              key={badge}
-              className="rounded-chip border border-border/70 bg-well px-1.5 py-px text-2xs font-medium text-muted-foreground"
-            >
-              {badge}
-            </span>
-          ))}
-          {card.gap ? (
-            <span
-              className="inline-flex min-w-0 items-center gap-1 text-warning-ink"
-              title={card.gap}
-            >
-              <CircleDashedIcon className="size-3 shrink-0" aria-hidden />
-              <span className="truncate">{card.gap}</span>
-            </span>
-          ) : null}
-        </span>
-      ) : null}
-    </button>
-  );
-}
-
 /** ←/→ step the day while focus is in the day's panel (J/K work anywhere). */
 function useStepKeys(
   scope: RefObject<HTMLElement | null>,
@@ -469,6 +205,18 @@ function useStepKeys(
   );
 }
 
+/** A group's heading: a small-caps label and its count, money to the right. */
+function GroupTitle({ label, count }: { label: string; count: number }) {
+  return (
+    <span className="flex items-baseline gap-1.5 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase">
+      <span>{label}</span>
+      <span className="font-mono font-normal tracking-normal tabular-nums">
+        {count}
+      </span>
+    </span>
+  );
+}
+
 function DayGroups({
   items,
   today,
@@ -479,38 +227,30 @@ function DayGroups({
   onInspect: (item: CalendarItem) => void;
 }) {
   const [ongoingOpen, setOngoingOpen] = useState(false);
+  const expansion = useCalendarEntryExpansion();
   const { groups, ongoing } = groupDayItems(items);
   return (
-    <div>
+    <div data-calendar-entry-scope="" data-slot="calendar-day-groups">
       {groups.map((group) => (
         <SidePanelSection
           key={group.id}
-          title={
-            <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              <span>{group.label}</span>
-              <span className="font-mono font-normal tabular-nums">
-                {group.items.length}
-              </span>
-            </span>
-          }
+          title={<GroupTitle label={group.label} count={group.items.length} />}
           action={
             group.trailing ? (
-              <span className="font-mono text-xs font-medium text-foreground tabular-nums">
+              <span className="font-mono text-xs font-medium text-foreground-strong tabular-nums">
                 {group.trailing}
               </span>
             ) : undefined
           }
         >
-          <div className="flex flex-col gap-1.5 px-3 pb-3">
-            {group.items.map((item) => (
-              <CalendarDayCard
-                key={calendarItemKey(item)}
-                item={item}
-                today={today}
-                onInspect={onInspect}
-              />
-            ))}
-          </div>
+          <CalendarDayEntryList
+            items={group.items}
+            today={today}
+            expansion={expansion}
+            onOpen={onInspect}
+            label={group.label}
+            className="pb-1.5"
+          />
         </SidePanelSection>
       ))}
       {ongoing.length > 0 ? (
@@ -523,16 +263,14 @@ function DayGroups({
           open={ongoingOpen}
           onOpenChange={setOngoingOpen}
         >
-          <div className="flex flex-col gap-1.5 px-3 pb-3">
-            {ongoing.map((item) => (
-              <CalendarDayCard
-                key={calendarItemKey(item)}
-                item={item}
-                today={today}
-                onInspect={onInspect}
-              />
-            ))}
-          </div>
+          <CalendarDayEntryList
+            items={ongoing}
+            today={today}
+            expansion={expansion}
+            onOpen={onInspect}
+            label="Ongoing"
+            className="pb-1.5"
+          />
         </SidePanelSection>
       ) : null}
     </div>
@@ -637,7 +375,14 @@ export function CalendarDayPanel({
           />
         }
         headerRow={
-          <div className="mt-2 flex flex-wrap items-center gap-1">
+          <fieldset
+            aria-label="Add to this day"
+            className="mt-1.5 flex flex-wrap items-center gap-0.5"
+          >
+            <PlusIcon
+              className="me-0.5 size-3 text-muted-foreground"
+              aria-hidden
+            />
             {CREATE_KINDS.map((kind) => {
               const Icon = KIND_ICONS[kind];
               return (
@@ -645,17 +390,17 @@ export function CalendarDayPanel({
                   key={kind}
                   type="button"
                   size="xs"
-                  variant="outline"
-                  className="h-6 gap-1 px-2 text-xs"
+                  variant="ghost"
+                  aria-label={`Add ${CREATE_LABELS[kind]}`}
+                  className="h-6 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground-strong"
                   onClick={() => onCreate(kind)}
                 >
-                  <PlusIcon className="size-3" />
-                  <Icon className="size-3" />
+                  <Icon className="size-3" aria-hidden />
                   {CREATE_LABELS[kind]}
                 </Button>
               );
             })}
-          </div>
+          </fieldset>
         }
         onPrev={() => stepDay(-1)}
         onNext={() => stepDay(1)}
@@ -700,6 +445,7 @@ export function CalendarRangePanel({
   onInspect: (item: CalendarItem) => void;
 }) {
   const filled = days.filter((entry) => entry.items.length > 0);
+  const expansion = useCalendarEntryExpansion();
   return (
     <SidePanel
       label={`${title} list`}
@@ -715,66 +461,82 @@ export function CalendarRangePanel({
           empty="Nothing planned or recorded on these days."
         />
       ) : (
-        filled.map(({ day, items }) => (
-          <SidePanelSection
-            key={day}
-            title={
-              <span className="text-xs font-semibold text-foreground-strong">
-                {formatCalendarDay(
-                  householdCalendarDate(day),
-                  "weekdayMonthDay",
-                )}
-              </span>
-            }
-          >
-            <div className="flex flex-col gap-1.5 px-3 pb-3">
-              {items.map((item) => (
-                <CalendarDayCard
-                  key={calendarItemKey(item)}
-                  item={item}
-                  today={today}
-                  onInspect={onInspect}
-                />
-              ))}
-            </div>
-          </SidePanelSection>
-        ))
+        <div data-calendar-entry-scope="">
+          {filled.map(({ day, items }) => (
+            <SidePanelSection
+              key={day}
+              title={
+                <span className="text-xs font-semibold text-foreground-strong">
+                  {formatCalendarDay(
+                    householdCalendarDate(day),
+                    "weekdayMonthDay",
+                  )}
+                </span>
+              }
+            >
+              <CalendarDayEntryList
+                items={items}
+                today={today}
+                expansion={expansion}
+                onOpen={onInspect}
+                className="pb-1.5"
+              />
+            </SidePanelSection>
+          ))}
+        </div>
       )}
     </SidePanel>
   );
 }
 
 /**
- * A day's Space peek: its summary line and every record on one line each,
- * read-only. Enter in the peek opens the day itself.
+ * A day's floating preview (Space on a day, or a date elsewhere): its summary
+ * line, then every record as a line that expands in place. Open closes the
+ * preview and shows the full record; Enter on the day itself opens the day.
  */
 export function CalendarDayPeekBody({
   items,
   summary,
+  today,
+  onOpen,
+  expansion: hostExpansion,
 }: {
   items: readonly CalendarItem[];
   summary: CalendarDaySummary;
+  today: string;
+  /** Opens the full record; absent, entries only expand. */
+  onOpen?: (item: CalendarItem) => void;
+  /** Kept by a host that re-renders the body (a popover); else its own. */
+  expansion?: CalendarEntryExpansion;
 }) {
+  const ownExpansion = useCalendarEntryExpansion();
+  const expansion = hostExpansion ?? ownExpansion;
+  const closePeek = useCalendarPeekClose();
   return (
-    <div className="flex min-w-0 flex-col gap-2">
+    <div
+      data-calendar-entry-scope=""
+      data-slot="calendar-day-preview"
+      className="flex min-w-0 flex-col gap-1.5"
+    >
       <p className="text-xs text-muted-foreground">
         {daySummaryLine(items, summary)}
       </p>
       {items.length > 0 ? (
-        <ul className="flex min-w-0 flex-col" aria-label="On this day">
-          {items.map((item) => (
-            <li
-              key={calendarItemKey(item)}
-              className="flex min-h-7 min-w-0 items-center border-t border-border/60 text-xs first:border-t-0"
-            >
-              <CalendarItemPresentation
-                item={item}
-                variant="row"
-                edge={false}
-              />
-            </li>
-          ))}
-        </ul>
+        <CalendarDayEntryList
+          items={items}
+          today={today}
+          expansion={expansion}
+          label="On this day"
+          className="-mx-3.5 border-y border-hairline-soft [--calendar-entry-inset:0.875rem]"
+          onOpen={
+            onOpen
+              ? (item) => {
+                  closePeek?.();
+                  onOpen(item);
+                }
+              : undefined
+          }
+        />
       ) : null}
     </div>
   );
