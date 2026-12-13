@@ -43,7 +43,6 @@ package struct EntityDetailView: View {
     @State private var fullRecordTarget: String?
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var widthClass
-        @Environment(\.dynamicTypeSize) private var toolbarTextSize
         @State private var showingConnections = false
     #endif
 
@@ -202,6 +201,10 @@ package struct EntityDetailView: View {
         #endif
     }
 
+    /// A compact iPhone task reads as one checklist whatever lens the member last chose; iPad
+    /// and Mac keep Summary and Full Record.
+    private var showsChecklist: Bool { key == .task && lensBelowToolbar }
+
     @ToolbarContentBuilder
     private var detailToolbar: some ToolbarContent {
         if developerOverlays, let row = model?.row {
@@ -229,8 +232,18 @@ package struct EntityDetailView: View {
                 }
             }
             #if os(iOS)
-                // Leave room for the section navigator and larger text. Share remains in More.
-                if !lensBelowToolbar || (lens == .summary && !toolbarTextSize.isAccessibilitySize) {
+                // A compact screen has no floating Capture button: the camera is one tap here and
+                // Share stays in More. Regular widths keep Share beside More.
+                if lensBelowToolbar {
+                    ToolbarItem {
+                        Button {
+                            appModel.navigator.openCamera(mode: nil)
+                        } label: {
+                            Label("Camera", systemImage: "camera")
+                        }
+                        .accessibilityIdentifier("detail.\(key.rawValue).camera")
+                    }
+                } else {
                     ToolbarItem {
                         ShareLink(item: appModel.webHandoff.url(.record(key: key, id: row.id))) {
                             Label("Share", systemImage: "square.and.arrow.up")
@@ -389,7 +402,7 @@ package struct EntityDetailView: View {
     private var content: some View {
         if let model, let row = model.row {
             VStack(spacing: 0) {
-                if lensBelowToolbar {
+                if lensBelowToolbar && !showsChecklist {
                     lensPicker.padding(.horizontal, CubbyTokens.Space.md)
                 }
                 if let error = model.refreshError {
@@ -397,7 +410,7 @@ package struct EntityDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(CubbyTokens.Space.md)
                 }
-                if lens == .summary {
+                if lens == .summary && !showsChecklist {
                     EntitySummaryView(
                         descriptor: descriptor, row: row, relationSections: relationSections,
                         onAction: perform, actionsBusy: actions?.isBusy ?? false,
@@ -411,7 +424,8 @@ package struct EntityDetailView: View {
                         onChanged: { Task { await refresh() } },
                         onAction: perform,
                         actionsBusy: actions?.isBusy ?? false,
-                        initialSectionID: fullRecordTarget
+                        initialSectionID: fullRecordTarget,
+                        checklist: showsChecklist
                     )
                 }
             }
@@ -575,6 +589,8 @@ struct EntityDetailContent: View {
     var actionsBusy = false
     /// The band a Summary bridge chip opened the Full Record at.
     var initialSectionID: String? = nil
+    /// The compact task checklist leads in place of the hero, action bar, glance and Properties.
+    var checklist = false
 
     /// The narrowest detail that seats Properties beside the record.
     nonisolated static let inspectorMinimumWidth: CGFloat = 700
@@ -595,6 +611,7 @@ struct EntityDetailContent: View {
     @State private var loadingOlderActivity = false
     @State private var rawExpanded = false
     @State private var openEvidence: Set<String> = []
+    @State private var moreDetailsExpanded = false
     @State private var reportBatches = ReportBatchStore()
 
     private var presentation: EntityPresentation { descriptor.presentation }
@@ -745,6 +762,10 @@ struct EntityDetailContent: View {
         if actionsFollowGlance {
             Section { actionBar }
         }
+        needsSection
+    }
+
+    @ViewBuilder private var needsSection: some View {
         if DetailNeedsRow.waits(descriptor: descriptor, row: row, quality: quality) {
             Section {
                 DetailNeedsRow(descriptor: descriptor, row: row, quality: quality)
@@ -755,8 +776,14 @@ struct EntityDetailContent: View {
 
     private var record: some View {
         List {
-            heroSections
-            glanceSections
+            if checklist {
+                TaskChecklistSections(
+                    descriptor: descriptor, row: row, onAction: onAction, actionsBusy: actionsBusy)
+                needsSection
+            } else {
+                heroSections
+                glanceSections
+            }
             bandSections.sunroomRowOnPhone()
         }
         #if os(iOS)
@@ -767,7 +794,6 @@ struct EntityDetailContent: View {
             .listStyle(.inset)
         #endif
         .cubbyDetailDensity()
-        .captureButtonClearance()
         .sunroomListCanvas()
         .frame(maxWidth: 900)
         .frame(maxWidth: .infinity, alignment: .top)
@@ -784,7 +810,10 @@ struct EntityDetailContent: View {
             if let lead = bands.lead {
                 leadSection(lead).detailContentsAnchor(lead.id)
             }
-            if !usesInspector {
+            if checklist {
+                moreDetails
+                propertiesFoot
+            } else if !usesInspector {
                 propertySections(anchored: true)
                 propertiesFoot
             }
@@ -894,6 +923,33 @@ struct EntityDetailContent: View {
             }
         }
     }
+
+    /// The checklist's remaining fields, closed: every declared `fields` key the checklist does
+    /// not already draw, in declared order.
+    @ViewBuilder private var moreDetails: some View {
+        let fields = moreDetailsFields
+        if fields.hasVisibleRows {
+            Section {
+                DisclosureGroup(isExpanded: $moreDetailsExpanded) {
+                    fields
+                } label: {
+                    Text("More details").detailContentsHeader()
+                }
+                .accessibilityIdentifier("detail.\(descriptor.key.rawValue).moreDetails")
+            }
+            .detailContentsAnchor(Self.moreDetailsID)
+        }
+    }
+
+    private var moreDetailsFields: FieldsSectionView {
+        let keys = bands.properties.flatMap { section -> [String] in
+            if case .fields(let keys) = section.kind { return keys }
+            return []
+        }.filter { !TaskChecklistSections.ownedKeys.contains($0) }
+        return FieldsSectionView(descriptor: descriptor, row: row, keys: keys)
+    }
+
+    static let moreDetailsID = "properties"
 
     /// Closes Properties: the quality score opening its checks, then the closed System group.
     private var propertiesFoot: some View {
@@ -1034,8 +1090,17 @@ struct EntityDetailContent: View {
                 ? nil : DetailContentsEntry(id: section.id, title: section.title ?? section.id, group: group)
         }
         var entries: [DetailContentsEntry] = []
+        if checklist, onAction != nil || !(row.raw["blockedByIds"]?.arrayValue ?? []).isEmpty {
+            entries.append(.init(id: "dependencies", title: "Blocked by", group: "Record"))
+        }
         if let lead = bands.lead, let item = entry(lead, "Record") { entries.append(item) }
-        if !usesInspector { entries += bands.properties.compactMap { entry($0, "Properties") } }
+        if checklist {
+            if moreDetailsFields.hasVisibleRows {
+                entries.append(.init(id: Self.moreDetailsID, title: "More details", group: "Properties"))
+            }
+        } else if !usesInspector {
+            entries += bands.properties.compactMap { entry($0, "Properties") }
+        }
         entries += (bands.prose + bands.standalone).compactMap { entry($0, "Record") }
         if hasRelations(bands) {
             entries.append(.init(id: DetailBandID.relations, title: "Relations", group: "Record"))
@@ -1147,7 +1212,7 @@ extension View {
     /// A hero or action-bar row drawn straight on the canvas. iPhone and iPad drop the row's
     /// horizontal inset so the title, status strip and tiles share the edge of the sheets below
     /// instead of floating a second gutter inside the grouped List's own margin.
-    fileprivate func detailCanvasRow() -> some View {
+    func detailCanvasRow() -> some View {
         self
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
