@@ -11,6 +11,8 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
+  isBrowserReviewHeld,
+  withoutBrowserReviewHold,
   type ImportExtractionOutcome,
 } from "@cubby/schemas/purchase-import";
 import type {
@@ -29,6 +31,11 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation, vendorAccount } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import {
+  heldDecisionSubject,
+  insertCaptureDecisions,
+  type CaptureDecisionInput,
+} from "~/server/domains/purchase-import/repo/capture-decisions";
 import { requestOrderLineEnrichment } from "~/server/domains/purchase-import/repo/order-line-enrichment";
 import {
   appendOrderEvidence,
@@ -65,45 +72,6 @@ async function readRunAccount(
     accountPartyId: account?.ledgerPartyId ?? null,
     accountVendorId: account?.vendorId ?? null,
   };
-}
-
-type CaptureDecisionInput = {
-  channel: "assignment";
-  kind: "set";
-  subject: string;
-  field: string;
-  value: typeof decision.$inferInsert.value;
-  scopes: Array<{ kind: string; key: string }>;
-};
-
-async function insertCaptureDecisions(
-  tx: Database,
-  actor: ActorContext,
-  entries: readonly CaptureDecisionInput[],
-) {
-  if (entries.length === 0) return;
-  const actorKind =
-    actor.channel === "system"
-      ? ("system" as const)
-      : actor.agentId
-        ? ("agent" as const)
-        : ("member" as const);
-  const actorId = actor.agentId ?? actor.userId;
-  await repositoryQueries(tx)
-    .insert(decision)
-    .values(
-      entries.map((entry) => ({
-        channel: entry.channel,
-        kind: entry.kind,
-        subject: entry.subject,
-        slot: entry.field,
-        field: entry.field,
-        other: null,
-        value: entry.value,
-        actorKind,
-        actorId,
-      })),
-    );
 }
 
 function buildExtractionOutcome(
@@ -416,6 +384,9 @@ export async function ingestRetailerCapture(
       orderId: order.orderId,
       orderLocator: order.orderLocator ?? order.source.externalKey,
     });
+    // The hold is no part of the receipt's identity: the same receipt
+    // clipped again, held or not, is the same observation (see
+    // `withoutBrowserReviewHold`).
     const checksum =
       order.source.checksum ??
       (await sha256CanonicalJson(
@@ -423,7 +394,7 @@ export async function ingestRetailerCapture(
           vendorId: resolvedVendorId,
           externalKey: order.source.externalKey,
           orderKey,
-          extraction,
+          extraction: withoutBrowserReviewHold(extraction),
           primaryDocumentImageId,
           screenshotImageId,
         }),
@@ -506,6 +477,7 @@ export async function ingestRetailerCapture(
       const event = orderEventKey(observation);
       decisionSubjects.add(event);
       decisionSubjects.add(`purchaseEvent:${event}`);
+      decisionSubjects.add(heldDecisionSubject(observation.id));
       for (const owner of item.targetPurchaseId
         ? (targetOwnersByPurchase.get(item.targetPurchaseId) ?? [])
         : [])
@@ -583,13 +555,22 @@ export async function ingestRetailerCapture(
         key,
       }));
 
+      // A held capture decides nothing for the order until its member
+      // releases it: every assignment parks under the observation alone.
+      const parkedSubject = isBrowserReviewHeld(observation.extraction)
+        ? heldDecisionSubject(observation.id)
+        : null;
       const itemDecisions: CaptureDecisionInput[] = [];
       const maybeAssign = (
-        subject: string,
-        checkSubjects: readonly string[],
+        orderSubject: string,
+        orderCheckSubjects: readonly string[],
         field: string,
         value: CaptureDecisionInput["value"],
       ) => {
+        const subject = parkedSubject ?? orderSubject;
+        const checkSubjects = parkedSubject
+          ? [parkedSubject]
+          : orderCheckSubjects;
         const current = latestDecision(checkSubjects, field);
         if (
           current?.kind === "set" &&

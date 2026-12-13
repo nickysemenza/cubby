@@ -1,41 +1,60 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   importExtractionOutcome,
+  importExtractionReviewReason,
   isBrowserReviewHeld,
-  type ImportExtractionOutcome,
+  withoutBrowserReviewHold,
 } from "@cubby/schemas/purchase-import";
-import { and, eq } from "drizzle-orm";
+import { and, eq, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
+import { releaseHeldCaptureDecisions } from "~/server/domains/purchase-import/repo/capture-decisions";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 
 import type { CaptureMember } from "./grants";
 
 /**
- * The extraction a member's release leaves: the Browser Companion hold is
- * dropped, and an order held only by it reads as ready again. Any arithmetic
- * reason (unpriced lines, a foreign currency) stays and books as it would
- * for any other capture.
+ * The member's unreleased held observation of this receipt at this Vendor,
+ * by its clip key or its order key, or null. A re-clip of a held receipt
+ * waits for the member's release however its gates read now: only
+ * {@link releaseHeldReceipt} lifts a hold.
  */
-function releasedExtraction(
-  extraction: ImportExtractionOutcome,
-): ImportExtractionOutcome {
-  const { browserReviewHold: _released, ...rest } = extraction;
-  return importExtractionOutcome.parse(
-    rest.status === "needs_review" && rest.reason === "browser_review_hold"
-      ? { status: "ready", candidate: rest.candidate }
-      : rest,
-  );
+export async function findUnreleasedHold(
+  db: Database,
+  member: CaptureMember,
+  receipt: { vendorId: string; externalKey: string; orderKey: string },
+): Promise<string | null> {
+  const extraction = sourceOrderObservation.extraction;
+  const [row] = await repositoryQueries(db)
+    .select({ id: sourceOrderObservation.id })
+    .from(sourceOrderObservation)
+    .where(
+      and(
+        eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
+        eq(sourceOrderObservation.vendorId, receipt.vendorId as never),
+        or(
+          eq(sourceOrderObservation.sourceExternalKey, receipt.externalKey),
+          eq(sourceOrderObservation.orderKey, receipt.orderKey),
+        ),
+        sql`((${extraction} ? 'browserReviewHold')
+          OR coalesce(${extraction}->>'reason', '') = ${importExtractionReviewReason.enum.browser_review_hold})`,
+      ),
+    )
+    .limit(1);
+  return row?.id ?? null;
 }
 
 /**
  * Release one of the member's held Browser Companion receipts, then settle it
  * like any other capture. The only path by which a held receipt books money:
- * reconcile, bank convergence and enrichment all skip it until then. False
- * when the observation is not the member's or is not held.
+ * reconcile, bank convergence and enrichment all skip it until then. The
+ * release drops the hold (an order held only by it reads as ready again; any
+ * arithmetic reason stays) and records the decisions, its VendorAccount
+ * among them, the capture parked while held. False when the observation is
+ * not the member's or is not held.
  */
 export async function releaseHeldReceipt(
   db: Database,
@@ -58,12 +77,15 @@ export async function releaseHeldReceipt(
       )
       .for("update");
     if (!row || !isBrowserReviewHeld(row.extraction)) return null;
-    const extraction = releasedExtraction(row.extraction);
+    const extraction = importExtractionOutcome.parse(
+      withoutBrowserReviewHold(row.extraction),
+    );
     const [updated] = await q
       .update(sourceOrderObservation)
       .set({ extraction })
       .where(eq(sourceOrderObservation.id, row.id))
       .returning();
+    await releaseHeldCaptureDecisions(tx, actor, updated!);
     return updated!;
   });
   if (!released) return { released: false };

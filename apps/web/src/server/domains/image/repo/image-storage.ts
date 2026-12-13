@@ -35,6 +35,7 @@ import {
 } from "@cubby/shared/external-fetch";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
+import { eq } from "drizzle-orm";
 
 import {
   extractKeyFromUrl,
@@ -53,7 +54,9 @@ import {
   uploadToS3,
 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
+import { browserMediaReservation } from "~/server/db/browser-companion-schema";
 import { boundTransaction } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { scheduleAutomaticSubjectLiftIfEligible } from "~/server/domains/image-processing/repo/image-processing-submission";
 import {
   type AttachableImageRef,
@@ -80,6 +83,42 @@ import {
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const log = createLogger("image-storage");
+
+/**
+ * The member and browser key a Browser Companion upload was presigned for.
+ * Such an upload is attached only through that key's atomic reservation
+ * consumption (`attachStagedMedia`), never by a generic attach or promotion.
+ */
+type BrowserUploadKey = {
+  userId: string;
+  ledgerPartyId: string;
+  grantId: string;
+};
+
+/** The Browser Companion reservation on a staged upload, if it has one. */
+async function readUploadReservation(
+  db: Database,
+  imageId: ImageId,
+): Promise<(BrowserUploadKey & { consumed: boolean }) | null> {
+  const [row] = await repositoryQueries(db)
+    .select({
+      userId: browserMediaReservation.userId,
+      ledgerPartyId: browserMediaReservation.ledgerPartyId,
+      grantId: browserMediaReservation.grantId,
+      consumedAt: browserMediaReservation.consumedAt,
+    })
+    .from(browserMediaReservation)
+    .where(eq(browserMediaReservation.imageId, imageId))
+    .limit(1);
+  return row
+    ? {
+        userId: row.userId,
+        ledgerPartyId: row.ledgerPartyId,
+        grantId: row.grantId,
+        consumed: row.consumedAt !== null,
+      }
+    : null;
+}
 
 type WithoutDatabase<TFunction> = TFunction extends (
   database: Database,
@@ -146,6 +185,10 @@ export interface ImageStoragePorts<TDatabase> {
       database: TDatabase,
       ...args: WithoutDatabase<typeof getImageByKey>
     ) => Promise<{ shortcode: string; key: string; url: string } | null>;
+    readUploadReservation: (
+      database: TDatabase,
+      ...args: WithoutDatabase<typeof readUploadReservation>
+    ) => ReturnType<typeof readUploadReservation>;
   };
   objectStorage: {
     contentTypeToExtension: typeof contentTypeToExtension;
@@ -191,6 +234,7 @@ export const productionImageStoragePorts = {
     findAttachmentByIdempotencyKey,
     readImageById,
     getImageByKey,
+    readUploadReservation,
   },
   objectStorage: {
     contentTypeToExtension,
@@ -359,6 +403,49 @@ const initiateDocumentUploadWithPorts = async <TDatabase>(
   );
   return initiatePendingUpload(ports, db, input, key, shouldCullPending);
 };
+
+/**
+ * A PENDING row for a Browser Companion upload, under the caller's
+ * transaction (the grant fence that also reserves it). Every upload gets its
+ * own object key, a fresh UUID in it, so a presigned PUT never targets a key
+ * an earlier upload used, even after that upload's row is gone. Presign with
+ * {@link presignStagedUploadWithPorts} only once the transaction committed.
+ */
+const stageBrowserUploadWithPorts = async <TDatabase>(
+  ports: ImageStoragePorts<TDatabase>,
+  db: TDatabase,
+  input: { filename: string; contentType: string; size: number },
+): Promise<{ id: ImageId; imageId: ImageShortcode; key: string }> => {
+  const key =
+    input.contentType === PDF_CONTENT_TYPE
+      ? await allocateAttachmentDocumentKey(
+          ports,
+          db,
+          input.filename,
+          "browser-companion",
+        )
+      : ports.objectStorage.generateImageKey(input.filename);
+  const created = await ports.repository.createPendingImageRecord(db, {
+    filename: input.filename,
+    contentType: input.contentType,
+    size: input.size,
+    key,
+  });
+  return {
+    id: parseEntityId("image", created.id),
+    imageId: parseShortcodeFor("image", created.shortcode),
+    key,
+  };
+};
+
+const presignStagedUploadWithPorts = <TDatabase>(
+  ports: ImageStoragePorts<TDatabase>,
+  staged: { key: string; contentType: string },
+): Promise<string> =>
+  ports.objectStorage.generatePresignedUploadUrl({
+    key: staged.key,
+    contentType: staged.contentType,
+  });
 
 const importImageFromUrlWithPorts = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
@@ -580,6 +667,8 @@ const readStagedUpload = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
   uploadId: string,
+  /** Set only by the Browser Companion's reservation-consuming attach. */
+  browserKey?: BrowserUploadKey,
 ): Promise<{
   bytes: Buffer;
   contentType: string;
@@ -620,6 +709,27 @@ const readStagedUpload = async <TDatabase>(
         "Pass the uploadId returned by image.create_file_upload, not an imageId from a previous image.attach_file.",
     );
   }
+  // A Browser Companion upload belongs to the member and key it was
+  // presigned for, under that companion's own size cap: a generic attach or
+  // promotion never takes it, and the companion only through the same key
+  // while its reservation is unconsumed.
+  const reservation = await ports.repository.readUploadReservation(
+    db,
+    stagedImageUuid,
+  );
+  if (
+    reservation &&
+    (!browserKey ||
+      reservation.consumed ||
+      reservation.userId !== browserKey.userId ||
+      reservation.ledgerPartyId !== browserKey.ledgerPartyId ||
+      reservation.grantId !== browserKey.grantId)
+  )
+    throw createAppError(
+      "IMAGE_UPLOAD_RESERVED",
+      `Upload ${uploadId} is reserved for a Browser Companion clip; only that browser attaches it.`,
+    );
+  if (browserKey && !reservation) throw notFound();
   const response = await ports.objectStorage.getObject(staged.key);
   if (!response.ok) {
     throw createAppError(
@@ -1292,9 +1402,18 @@ const bindStagedImageUploadWithPorts = async <TDatabase>(
     McpAttachFileInput,
     "expectedBytes" | "expectedSha256" | "contentType"
   > &
-    Partial<Pick<McpAttachFileInput, "entityKind">> & { folder: string },
+    Partial<Pick<McpAttachFileInput, "entityKind">> & {
+      folder: string;
+      /** The reserving browser key, for a Browser Companion upload only. */
+      browserKey?: BrowserUploadKey;
+    },
 ): Promise<BoundImageUpload> => {
-  const source = await readStagedUpload(ports, db, uploadId);
+  const source = await readStagedUpload(
+    ports,
+    db,
+    uploadId,
+    expected.browserKey,
+  );
   const record = await reserveAttachmentFile(
     ports,
     db,
@@ -1446,6 +1565,12 @@ export function createImageStorageService<TDatabase>(
         input,
         shouldCullPending,
       ),
+    stageBrowserUpload: (
+      database: TDatabase,
+      input: Parameters<typeof stageBrowserUploadWithPorts>[2],
+    ) => stageBrowserUploadWithPorts(ports, database, input),
+    presignStagedUpload: (staged: { key: string; contentType: string }) =>
+      presignStagedUploadWithPorts(ports, staged),
   };
 }
 
@@ -1494,3 +1619,5 @@ export const initiateDocumentUpload =
   productionImageStorage.initiateDocumentUpload;
 export const initiateImageUploadWithoutEntity =
   productionImageStorage.initiateImageUploadWithoutEntity;
+export const stageBrowserUpload = productionImageStorage.stageBrowserUpload;
+export const presignStagedUpload = productionImageStorage.presignStagedUpload;

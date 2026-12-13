@@ -20,6 +20,7 @@ import {
   autoSettleDecision,
   conservationRefusal,
   orderFromJsonLd,
+  previewOnlyReasons,
   productFromJsonLd,
   tenderClean,
 } from "../policy/ai-receipt-extraction";
@@ -224,11 +225,17 @@ async function clipOrder(
     reviewReasons: reasons,
   });
   if (!extracted) return held(["unreadable"]);
-  // Nothing to ingest: an order with no lines, or no stated currency, is a
+  // Nothing to ingest: an order with no lines or no stated currency is a
   // preview for the member, never an observation (the intake needs both).
+  // Checked directly, not through the first conservation refusal, so a page
+  // missing its total too is still only a preview.
+  const previewOnly = previewOnlyReasons(extracted);
+  if (
+    previewOnly.includes("no_lines") ||
+    previewOnly.includes("missing_currency")
+  )
+    return held(previewOnly);
   const conservation = conservationRefusal(extracted);
-  if (conservation === "no_lines" || conservation === "missing_currency")
-    return held([conservation]);
 
   const vendor = await ports.resolveVendor(host);
   if (vendor.kind !== "resolved") return held([`vendor_${vendor.kind}`]);

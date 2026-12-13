@@ -1,6 +1,7 @@
 import type { CookbookRecipe } from "@cubby/schemas/cookbook";
 import {
   type CookbookId,
+  parseEntityId,
   parseShortcodeFor,
   type RecipeId,
 } from "@cubby/schemas/identifiers";
@@ -43,6 +44,7 @@ import { topoLevels } from "~/lib/cookbook-graph";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   cookbookRecipesById,
   deleteCookbook,
@@ -57,6 +59,7 @@ import {
   upsertCookbook,
 } from "~/server/domains/cookbook/repo/cookbook";
 import {
+  deleteImages,
   recipeHasImages,
   recipeIdsWithImages,
 } from "~/server/domains/image/repo/image";
@@ -64,6 +67,7 @@ import {
   type ImageUrlImportPort,
   importRecipeImageFromUrl,
   productionRecipeImageImportPort,
+  type RecipeImageImportPort,
 } from "~/server/domains/image/repo/image-import";
 import { publishImageMetadataExtraction } from "~/server/domains/image/repo/image-metadata-tasks";
 import {
@@ -104,7 +108,10 @@ import {
 } from "~/server/domains/run/repo/ensure-run";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { readPublicEntityRow } from "~/server/generic/derived/service/public-read";
-import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  bindShortcodeResolver,
+  resolveLiveShortcode,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { streamBulk } from "~/server/lib/bulk-stream";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
@@ -185,16 +192,67 @@ const productionRecipeImportWorkflowPorts: RecipeImportWorkflowPorts = {
   importImageFromUrl: importStoredImageFromUrl,
 };
 
+/**
+ * The recipe image import behind a caller's write fence: checked before any
+ * bytes are fetched, and again in the transaction that attaches the image.
+ * An image the fence refuses to attach is deleted again, so a refused caller
+ * leaves no recipe image behind.
+ */
+export function fencedRecipeImagePort(
+  port: RecipeImageImportPort,
+  beforeWrite: (tx: Database) => Promise<void>,
+): RecipeImageImportPort {
+  let created: { imageId: string } | null = null;
+  return {
+    ...port,
+    importFromUrl: async (db, params) => {
+      await withTransactionDatabase(db, beforeWrite);
+      const imported = await port.importFromUrl(db, params);
+      created = imported?.created ? imported : null;
+      return imported;
+    },
+    associate: async (db, recipeId, imageIds) => {
+      try {
+        await withTransactionDatabase(db, async (tx) => {
+          await beforeWrite(tx);
+          await port.associate(tx, recipeId, imageIds);
+        });
+      } catch (error) {
+        if (created) {
+          const id = await resolveLiveShortcode(db, created.imageId, "image");
+          if (id) {
+            const deleted = await deleteImages(db, [
+              parseEntityId("image", id),
+            ]);
+            // SILENT: the refusal is rethrown; an object this leaves is
+            // unreferenced bytes only.
+            await deleteStoredObjects(deleted.deletedKeys).catch(
+              () => undefined,
+            );
+          }
+        }
+        throw error;
+      }
+    },
+  };
+}
+
 type ImportRecipeInput = z.output<typeof importRecipeSchema>;
 export async function insertImportWorkflow(
   operation: AuthenticatedOperationContext,
   input: ImportRecipeInput,
   ports: RecipeImportWorkflowPorts = productionRecipeImportWorkflowPorts,
   options: {
-    /** Runs inside the recipe write's transaction, before it. */
+    /**
+     * A caller's authorization fence (a revocable browser key). It runs in
+     * the same transaction as, and before, every write the import makes:
+     * each new Ingredient or alias, the recipe itself, and the recipe image
+     * (also before its bytes are fetched).
+     */
     beforeWrite?: (tx: Database) => Promise<void>;
   } = {},
 ) {
+  const { beforeWrite } = options;
   const imported = await upsertImportRecipe(
     input,
     operation.db,
@@ -211,14 +269,21 @@ export async function insertImportWorkflow(
           owner: aiCallOwner(operation.actorContext),
           cookbookContext: opts.cookbookContext,
           sharedIngredientCache: opts.sharedIngredientCache,
+          ...(beforeWrite ? { beforeWrite } : {}),
         }),
     },
   );
   if (input.image?.kind === "url") {
-    await importRecipeImageFromUrl(operation.db, imported.id, input.image.url, {
+    const imagePort: RecipeImageImportPort = {
       ...productionRecipeImageImportPort,
       importFromUrl: ports.importImageFromUrl,
-    });
+    };
+    await importRecipeImageFromUrl(
+      operation.db,
+      imported.id,
+      input.image.url,
+      beforeWrite ? fencedRecipeImagePort(imagePort, beforeWrite) : imagePort,
+    );
   }
   await operation.services.recipeCosting.dispatchRecompute([imported.id], {
     source: "recipe.import",

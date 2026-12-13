@@ -81,6 +81,55 @@ const isoDay = (value: unknown): string | null => {
   return day && /^\d{4}-\d{2}-\d{2}$/u.test(day) ? day : null;
 };
 
+/**
+ * The plain single tenders a page's `paymentMethod` may name, normalized
+ * (vocabulary prefix dropped, lowercased, letters only): a card network or
+ * card, a wallet over a card, a bank transfer or cash. Stored value (gift
+ * cards, vouchers, store credit, rewards, points, balances) and anything
+ * unrecognized are never clean.
+ */
+const CLEAN_PAYMENT_METHODS = new Set([
+  "visa",
+  "mastercard",
+  "amex",
+  "americanexpress",
+  "discover",
+  "creditcard",
+  "debitcard",
+  "paymentcard",
+  "applepay",
+  "googlepay",
+  "shoppay",
+  "ach",
+  "banktransfer",
+  "checking",
+  "cash",
+]);
+
+const PAYMENT_METHOD_VOCABULARY =
+  /^(?:https?:\/\/schema\.org\/|https?:\/\/purl\.org\/goodrelations\/v1#)/iu;
+
+/** One `paymentMethod` value's normalized name, or null when it names none. */
+const paymentMethodName = (method: unknown): string | null => {
+  const raw = isObject(method)
+    ? text(method["@id"] ?? method.name ?? method["@value"])
+    : text(method);
+  if (!raw) return null;
+  return raw
+    .replace(PAYMENT_METHOD_VOCABULARY, "")
+    .toLowerCase()
+    .replace(/[^a-z]/gu, "");
+};
+
+/**
+ * Whether one `paymentMethod` names a clean single tender, on an exact match
+ * of the allowlist: "Visa gift card" or "GiftCard" never passes as Visa.
+ */
+export const isCleanPaymentMethod = (method: unknown): boolean => {
+  const name = paymentMethodName(method);
+  return name !== null && CLEAN_PAYMENT_METHODS.has(name);
+};
+
 /** Tier 1: a schema.org `Order` the page itself publishes. */
 export function orderFromJsonLd(
   documents: readonly unknown[],
@@ -120,10 +169,13 @@ export function orderFromJsonLd(
   const orderId = text(order.orderNumber ?? order.confirmationNumber);
   const orderedAt = isoDay(order.orderDate);
   // The page's own markup names its tender only through `paymentMethod`:
-  // one method is one payment, several are a split; none says nothing.
+  // one allowlisted method is one plain payment; several are a split; one
+  // stored-value or unrecognized method is never clean; none says nothing.
   const paymentMethods = asArray(order.paymentMethod).filter(
-    (method) => text(method) !== null,
+    (method) => paymentMethodName(method) !== null,
   );
+  const singleClean =
+    paymentMethods.length === 1 && isCleanPaymentMethod(paymentMethods[0]);
   const complete =
     !!orderId &&
     !!orderedAt &&
@@ -139,13 +191,14 @@ export function orderFromJsonLd(
     total,
     lines,
     charges: [],
-    tenderNotes: [],
-    tender:
-      paymentMethods.length === 1
-        ? "single_payment"
-        : paymentMethods.length > 1
-          ? "split_or_stored_value"
-          : "not_printed",
+    tenderNotes: singleClean
+      ? []
+      : paymentMethods.flatMap((method) => text(method) ?? []).slice(0, 5),
+    tender: singleClean
+      ? "single_payment"
+      : paymentMethods.length > 0
+        ? "split_or_stored_value"
+        : "not_printed",
     confidence: complete ? "high" : "medium",
     warnings: [],
   };
@@ -228,7 +281,23 @@ export function conservationRefusal(
 }
 
 const TENDER_PATTERN =
-  /\b(gift ?cards?|e-?gift|reward|points?|store credit|balance applied|promo(?:tional)? credit|refund|pending|split payment)\b/iu;
+  /\b(gift ?cards?|e-?gift|vouchers?|rewards?|points?|store ?credit|(?:account |gift )?balance (?:applied|used)|promo(?:tional)? credit|refund|pending|split (?:payment|tender)|partial(?:ly)? paid|partial payment)\b/iu;
+
+/**
+ * Why an extracted order is only a preview, never an observation: no lines,
+ * no printed total or no stated currency (the intake needs all three to
+ * record an order). Every reason that applies, so a page missing both its
+ * total and its currency is held for both.
+ */
+export function previewOnlyReasons(
+  order: BrowserExtractedOrder,
+): ConservationRefusal[] {
+  return [
+    ...(order.lines.length ? [] : (["no_lines"] as const)),
+    ...(order.total === null ? (["missing_total"] as const) : []),
+    ...(statedCurrency(order) ? [] : (["missing_currency"] as const)),
+  ];
+}
 
 /**
  * Single plain tender, on positive evidence: the page shows exactly one card
@@ -239,6 +308,7 @@ export function tenderClean(order: BrowserExtractedOrder): boolean {
   return (
     order.tender === "single_payment" &&
     order.tenderNotes.length === 0 &&
+    !order.warnings.some((warning) => TENDER_PATTERN.test(warning)) &&
     !order.charges.some((charge) => TENDER_PATTERN.test(charge.label)) &&
     !order.lines.some((line) => TENDER_PATTERN.test(line.title))
   );

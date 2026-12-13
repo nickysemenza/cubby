@@ -282,7 +282,11 @@ export async function settleClaim(
             cooldownUntil: null,
           })
           .where(where);
-        await clearScopeHolds(db, member, row.pauseScopeKey);
+        // Only this target closes. Another browser's sign-in or CAPTCHA
+        // hold on the same account or domain stays until the member resumes
+        // that scope or captures the held target by hand: a completion
+        // racing in from a page loaded before the hold proves nothing about
+        // the login now.
         return { accepted: true, stillEligible: false, status: "closed" };
       }
       await q
@@ -346,7 +350,7 @@ export async function settleClaim(
   }
 }
 
-/** A successful capture or an explicit resume lifts a scope's holds. */
+/** A member's capture or explicit resume lifts a scope's holds. */
 async function clearScopeHolds(
   db: Database,
   member: CaptureMember,

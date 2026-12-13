@@ -388,6 +388,22 @@ export const isBrowserReviewHeld = (
     extraction.reason === "browser_review_hold");
 
 /**
+ * The extraction with any Browser Companion hold dropped: an order held only
+ * by it reads as ready again, and any arithmetic reason stays. A hold is a
+ * gate on booking, never part of what the receipt says, so content identity
+ * (checksums, fingerprints) is computed from this form: re-clipping the same
+ * receipt without the hold finds the held observation instead of a new one.
+ */
+export function withoutBrowserReviewHold(
+  extraction: ImportExtractionOutcome,
+): ImportExtractionOutcome {
+  const { browserReviewHold: _held, ...rest } = extraction;
+  if (rest.status === "needs_review" && rest.reason === "browser_review_hold")
+    return { status: "ready", candidate: rest.candidate };
+  return rest;
+}
+
+/**
  * The agent-facing spelling of `importExtractionOutcome`: one candidate beside
  * status, reason and detail, so the candidate schema is advertised once instead
  * of once per union branch. It parses into the union, so stored shapes and the

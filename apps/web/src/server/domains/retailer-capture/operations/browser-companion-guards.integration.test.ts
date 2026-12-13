@@ -7,13 +7,15 @@ import {
   parseShortcodeFor,
   type UserId,
 } from "@cubby/schemas/identifiers";
+import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { testUserId } from "@cubby/schemas/testing";
 import { moneyToMinor } from "@cubby/shared";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { wasm } from "~/lib/wasm";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
@@ -30,15 +32,27 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import {
+  createUploadedImageRecord,
+  recipeHasImages,
+} from "~/server/domains/image/repo/image";
+import { importRecipeImageFromUrl } from "~/server/domains/image/repo/image-import";
+import { attachFileToEntity } from "~/server/domains/image/repo/image-storage";
+import { resolveIngredientLinesBatch } from "~/server/domains/ingredient/service/ingredient-resolver.service";
+import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
 import { convergeFinancialEvidence } from "~/server/domains/purchase-money/repo/financial-convergence";
 import {
   BROWSER_REVIEW_HOLD,
   reconcilePurchaseOrder,
 } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
+import { fencedRecipeImagePort } from "~/server/domains/recipe/operations/recipe-import.server";
 import { image } from "~/server/generated/entity-table-definitions.gen";
+import { ingredient } from "~/server/generated/identity-storage-tables.gen";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
@@ -52,6 +66,7 @@ import {
   type TaskCandidate,
 } from "../repo/coordination";
 import {
+  fenceGrant,
   GrantFenceError,
   insertMemberGrant,
   revokeMemberGrant,
@@ -65,7 +80,7 @@ import {
   updateMemberSettings,
 } from "../repo/settings";
 import { orderFetchEnabled } from "./background-tasks";
-import { captureForDatabase } from "./capture-routes";
+import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
 import { findMissingOrders } from "./missing-orders";
@@ -83,6 +98,41 @@ const ONE_PIXEL_PNG = Buffer.from(
 type Handler<P> = {
   POST: (ctx: { request: Request; params: P }) => Response | Promise<Response>;
 };
+
+/** An in-memory R2 bucket: the extension's PUT is the test writing bytes. */
+function memoryBucket() {
+  const objects = new Map<string, Uint8Array<ArrayBuffer>>();
+  setCfEnv(
+    fromPartial<Env>({
+      BETTER_AUTH_SECRET: "synthetic-signing-secret-for-browser-guards",
+      MEDIA_BUCKET: {
+        get: async (key: string) => {
+          const bytes = objects.get(key);
+          return bytes
+            ? {
+                body: new Blob([bytes]).stream(),
+                size: bytes.byteLength,
+                httpEtag: '"synthetic"',
+                httpMetadata: {},
+              }
+            : null;
+        },
+        put: async (key: string, bytes: Uint8Array) => {
+          objects.set(key, new Uint8Array(bytes));
+        },
+        delete: async (keys: string | string[]) => {
+          for (const key of Array.isArray(keys) ? keys : [keys])
+            objects.delete(key);
+        },
+      },
+      BACKGROUND_QUEUE: {
+        send: async () => undefined,
+        sendBatch: async () => undefined,
+      },
+    }),
+  );
+  return objects;
+}
 
 // Every member, Vendor, order number, item, card and amount here is synthetic.
 describe("Browser Companion guards", () => {
@@ -465,37 +515,7 @@ describe("Browser Companion guards", () => {
   it("binds staged media to its member and key, checks the bytes and consumes it once", async () => {
     const t = await setup();
     const { db, first: a, second: b } = t;
-    // An in-memory R2 bucket: the extension's PUT is the test writing bytes.
-    const objects = new Map<string, Uint8Array<ArrayBuffer>>();
-    setCfEnv(
-      fromPartial<Env>({
-        BETTER_AUTH_SECRET: "synthetic-signing-secret-for-browser-guards",
-        MEDIA_BUCKET: {
-          get: async (key: string) => {
-            const bytes = objects.get(key);
-            return bytes
-              ? {
-                  body: new Blob([bytes]).stream(),
-                  size: bytes.byteLength,
-                  httpEtag: '"synthetic"',
-                  httpMetadata: {},
-                }
-              : null;
-          },
-          put: async (key: string, bytes: Uint8Array) => {
-            objects.set(key, new Uint8Array(bytes));
-          },
-          delete: async (keys: string | string[]) => {
-            for (const key of Array.isArray(keys) ? keys : [keys])
-              objects.delete(key);
-          },
-        },
-        BACKGROUND_QUEUE: {
-          send: async () => undefined,
-          sendBatch: async () => undefined,
-        },
-      }),
-    );
+    const objects = memoryBucket();
     const stagedKey = async (shortcode: string) => {
       const [row] = await repositoryQueries(db)
         .select({ key: image.key })
@@ -861,5 +881,436 @@ describe("Browser Companion guards", () => {
     );
     expect(heartbeat.status).toBe(401);
     expect(heartbeat.body).toMatchObject({ error: "grant_revoked" });
+  });
+
+  const observationsFor = (
+    db: Awaited<ReturnType<typeof setup>>["db"],
+    orderId: string,
+  ) =>
+    repositoryQueries(db)
+      .select()
+      .from(sourceOrderObservation)
+      .where(
+        eq(
+          sourceOrderObservation.sourceExternalKey,
+          `clip:${SHOP_HOST}:${orderId}`,
+        ),
+      );
+
+  const accountDecisions = async (
+    db: Awaited<ReturnType<typeof setup>>["db"],
+    accountId: string,
+  ) =>
+    (
+      await repositoryQueries(db)
+        .select({ subject: decision.subject, value: decision.value })
+        .from(decision)
+        .where(eq(decision.field, "vendorAccountId"))
+    )
+      .filter((row) => row.value === accountId)
+      .map((row) => row.subject);
+
+  it("keeps a re-clipped held receipt held until its member releases it", async () => {
+    const t = await setup();
+    const { db, actor, shop, first: a } = t;
+    const order = { orderId: "SYN-1201", total: "21.00" };
+
+    await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false });
+    expect(await clipOrder(t.endpoint, a, order)).toMatchObject({
+      stage: "needs_review",
+      reviewReasons: expect.arrayContaining(["auto_settle_disabled"]),
+    });
+
+    // Every gate passes now: auto-settle is on and a bank charge vouches.
+    await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: true });
+    await a.charge(21, "2026-02-01", "Synthetic shop");
+    expect(await clipOrder(t.endpoint, a, order)).toMatchObject({
+      stage: "needs_review",
+      entity: null,
+      reviewReasons: ["existing_browser_hold"],
+    });
+    const held = await observationsFor(db, order.orderId);
+    expect(held).toHaveLength(1);
+    expect(held[0]!.extraction).toHaveProperty("browserReviewHold");
+    expect(await purchasesFor(db, [order.orderId])).toEqual([]);
+    expect(
+      await repositoryQueries(db)
+        .select({ id: expense.id })
+        .from(expense)
+        .where(eq(expense.name, `Synthetic gadget ${order.orderId}`)),
+    ).toEqual([]);
+
+    // The hold is no part of the receipt's identity: the same receipt
+    // ingested without it is the held observation, never a second one.
+    const same = ingestRetailerCaptureInput.parse({
+      orders: [
+        {
+          vendorId: shop.shortcode,
+          vendorAccountId: a.account.shortcode,
+          source: { externalKey: `clip:${SHOP_HOST}:${order.orderId}` },
+          orderId: order.orderId,
+          orderedAt: "2026-02-01",
+          merchant: "Synthetic shop",
+          currency: "USD",
+          printedGrandTotal: 21,
+          lines: [
+            {
+              title: `Synthetic gadget ${order.orderId}`,
+              amount: 21,
+              lineKind: "principal",
+              quantity: 1,
+            },
+          ],
+          payments: [],
+        },
+      ],
+    });
+    const replay = await ingestRetailerCapture(db, actor, a.party.id, same);
+    expect(replay.items[0]).toMatchObject({
+      status: "replayed",
+      checksum: held[0]!.checksum,
+      extractionStatus: "needs_review",
+    });
+    expect(await observationsFor(db, order.orderId)).toHaveLength(1);
+    expect(await purchasesFor(db, [order.orderId])).toEqual([]);
+
+    // Only the explicit release books it, and only then does its account
+    // decide the order's ownership.
+    expect(
+      (await accountDecisions(db, a.account.id)).filter((subject) =>
+        subject.startsWith("purchaseEvent:"),
+      ),
+    ).toEqual([]);
+    expect(
+      await releaseHeldReceipt(db, actor, a.key, held[0]!.id),
+    ).toMatchObject({ released: true });
+    expect(await purchasesFor(db, [order.orderId])).toHaveLength(1);
+    expect(
+      (await accountDecisions(db, a.account.id)).filter((subject) =>
+        subject.startsWith("purchaseEvent:"),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("never lets a held clip decide ownership for independent evidence of the order", async () => {
+    const t = await setup();
+    const { db, actor, shop, first: a, second: b } = t;
+    const orderId = "SYN-1301";
+
+    await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false });
+    await clipOrder(t.endpoint, a, { orderId, total: "31.00" });
+    const [held] = await observationsFor(db, orderId);
+    expect(held?.extraction).toHaveProperty("browserReviewHold");
+    // The held clip's account waits under the observation alone.
+    expect(await accountDecisions(db, a.account.id)).toEqual([
+      `browserReviewHold:${held!.id}`,
+    ]);
+
+    // An independent capture of the same order (another member's order
+    // mail), naming no account, books under its own member.
+    await b.charge(31, "2026-02-01", "Synthetic shop");
+    await ingestRetailerCapture(
+      db,
+      actor,
+      b.party.id,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            vendorId: shop.shortcode,
+            source: { externalKey: `mail:synthetic:${orderId}` },
+            orderId,
+            orderedAt: "2026-02-01",
+            merchant: "Synthetic shop",
+            currency: "USD",
+            printedGrandTotal: 31,
+            lines: [
+              {
+                title: `Synthetic gadget ${orderId}`,
+                amount: 31,
+                lineKind: "principal",
+                quantity: 1,
+              },
+            ],
+            payments: [],
+          },
+        ],
+      }),
+    );
+    const [independent] = await repositoryQueries(db)
+      .select()
+      .from(sourceOrderObservation)
+      .where(
+        eq(
+          sourceOrderObservation.sourceExternalKey,
+          `mail:synthetic:${orderId}`,
+        ),
+      );
+    await settleOrderEvidence(db, [independent!], { actor });
+    const booked = await repositoryQueries(db)
+      .select({
+        vendorAccountId: purchase.vendorAccountId,
+        purchaserOverrideId: purchase.purchaserOverrideId,
+      })
+      .from(purchase)
+      .where(and(eq(purchase.orderId, orderId), isNull(purchase.deletedAt)));
+    expect(booked).toHaveLength(1);
+    expect(booked[0]!.vendorAccountId).not.toBe(a.account.id);
+    expect(booked[0]!.purchaserOverrideId).not.toBe(a.party.id);
+    expect(
+      (await accountDecisions(db, a.account.id)).filter((subject) =>
+        subject.startsWith("purchaseEvent:"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("never lets one browser's completion lift another browser's CAPTCHA hold", async () => {
+    const t = await setup();
+    const { db, first: a } = t;
+    const laptop = a.grant.grantId;
+    const tablet = (
+      await insertMemberGrant(
+        db,
+        a.key,
+        "Synthetic tablet",
+        await captureTokenHash(mintCaptureToken()),
+      )
+    ).id;
+    const product = (n: number): TaskCandidate => ({
+      kind: "product_enrichment",
+      targetEntityId: `00000000-0000-4000-8000-00000000070${n}`,
+      targetKey: `00000000-0000-4000-8000-00000000070${n}`,
+      targetShortcode: `PRD-SYN${n}`,
+      url: `https://www.example-retailer.test/item/${n}`,
+      vendorAccountId: null,
+      pauseScopeKey: domainPauseScope("example-retailer.test"),
+    });
+    const now = new Date("2026-07-01T08:00:00Z");
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+    const claim = async (grantId: string, n: number, when: Date) => {
+      const claimed = await withTransactionDatabase(db, (tx) =>
+        claimNextTask(tx, a.key, grantId, [product(n)], 50, when),
+      );
+      if (claimed.kind !== "claimed") throw new Error("expected a claim");
+      return claimed.row.id;
+    };
+    const report = (
+      grantId: string,
+      taskId: string,
+      outcome: Parameters<typeof settleClaim>[3],
+      when: Date,
+    ) =>
+      withTransactionDatabase(db, async (tx) => {
+        const row = await readHeldClaim(tx, a.key, grantId, taskId, when);
+        return settleClaim(tx, a.key, row!, outcome, false, when);
+      });
+
+    // Both browsers hold a product page on the domain; the laptop hits a
+    // CAPTCHA while the tablet's page is still loading.
+    const laptopTask = await claim(laptop, 1, at(0));
+    const tabletTask = await claim(tablet, 2, at(0));
+    await report(
+      laptop,
+      laptopTask,
+      { outcome: "needs_human", reason: "captcha" },
+      at(1),
+    );
+    expect(
+      await report(tablet, tabletTask, { outcome: "completed" }, at(2)),
+    ).toMatchObject({ accepted: true, status: "closed" });
+
+    // The hold stands: the domain stays paused until the member resumes it.
+    const handoffs = await listHandoffs(db, a.key);
+    expect(handoffs).toHaveLength(1);
+    expect(
+      (
+        await withTransactionDatabase(db, (tx) =>
+          claimNextTask(tx, a.key, tablet, [product(3)], 50, at(3)),
+        )
+      ).kind,
+    ).toBe("paused");
+    expect(await resumeHandoff(db, a.key, handoffs[0]!.id)).toBe(true);
+    expect(await claim(tablet, 3, at(4))).toEqual(expect.any(String));
+  });
+
+  it("keeps browser uploads out of generic attaches and stages each at its own key", async () => {
+    const t = await setup();
+    const { db, actor, first: a } = t;
+    const objects = memoryBucket();
+    const mine = await a.ownPurchase("SYN-3101");
+    const stage = async () => {
+      const out = await a.post(
+        t.endpoint.mediaUpload,
+        "/api/capture/media-upload",
+        {
+          files: [
+            {
+              contentType: "application/pdf",
+              byteLength: 64,
+              filename: "receipt.pdf",
+            },
+          ],
+        },
+      );
+      expect(out.status).toBe(200);
+      return (out.body as BrowserMediaUploadOut).uploads[0]!.stagedMediaKey;
+    };
+    const keyOf = async (shortcode: string) =>
+      (
+        await repositoryQueries(db)
+          .select({ key: image.key })
+          .from(image)
+          .where(eq(image.shortcode, shortcode))
+      )[0]!.key;
+
+    // Two same-named PDFs never share an object key.
+    const first = await stage();
+    const second = await stage();
+    const [firstKey, secondKey] = [await keyOf(first), await keyOf(second)];
+    expect(firstKey).not.toBe(secondKey);
+    expect(firstKey).toMatch(/\/documents\/browser-companion\/receipt-/u);
+
+    // A generic attach (`image.attach_file`) never promotes a reserved upload,
+    // whoever asks.
+    objects.set(firstKey, new Uint8Array(Buffer.from("%PDF-1.7\n%%EOF")));
+    await expect(
+      attachFileToEntity(
+        db,
+        { entityKind: "purchase", entityId: mine.shortcode, uploadId: first },
+        actor,
+      ),
+    ).rejects.toMatchObject({ reason: "IMAGE_UPLOAD_RESERVED" });
+    expect(
+      await repositoryQueries(db)
+        .select({ id: entityAttachment.id })
+        .from(entityAttachment)
+        .where(eq(entityAttachment.entityId, mine.id)),
+    ).toEqual([]);
+    expect(
+      await repositoryQueries(db)
+        .select({ consumedAt: browserMediaReservation.consumedAt })
+        .from(browserMediaReservation),
+    ).toEqual([{ consumedAt: null }, { consumedAt: null }]);
+  });
+
+  it("writes nothing for a revoked key: no pending upload, Ingredient or recipe image", async () => {
+    const t = await setup();
+    const { db, first: a } = t;
+    const deps = captureDepsForDatabase(db);
+    const grant = {
+      ...a.grant,
+      deviceLabel: "Synthetic member laptop",
+      memberName: "Synthetic member",
+    };
+    const pending = () =>
+      repositoryQueries(db)
+        .select({ id: image.id })
+        .from(image)
+        .where(eq(image.status, "PENDING"));
+    const before = (await pending()).length;
+    const recipe = await insertWithShortcode(db, "recipe", {
+      name: "Synthetic zorbleberry tart",
+    });
+    expect(await revokeMemberGrant(db, a.key.userId, a.grant.grantId)).toBe(
+      true,
+    );
+    const fence = (tx: typeof db) => fenceGrant(tx, a.grant);
+
+    // Media: the staged row and its reservation are fenced together.
+    await expect(
+      deps.mediaUpload(grant, {
+        files: [{ contentType: "image/png", byteLength: ONE_PIXEL_PNG.length }],
+      }),
+    ).rejects.toBeInstanceOf(GrantFenceError);
+    expect(await pending()).toHaveLength(before);
+    expect(
+      await repositoryQueries(db)
+        .select({ id: browserMediaReservation.id })
+        .from(browserMediaReservation),
+    ).toEqual([]);
+
+    // Ingredients: a new name is never created behind a revoked key.
+    const raw = "1 cup synthetic zorbleberries";
+    await expect(
+      resolveIngredientLinesBatch(
+        [{ raw, parsed: wasm.parse_ingredient(raw) }],
+        { db, enableAi: false, beforeWrite: fence },
+      ),
+    ).rejects.toBeInstanceOf(GrantFenceError);
+    expect(
+      (
+        await repositoryQueries(db)
+          .select({ name: ingredient.name })
+          .from(ingredient)
+      ).filter((row) => row.name.toLowerCase().includes("zorbleberr")),
+    ).toEqual([]);
+
+    // Recipe image: nothing is fetched behind a revoked key.
+    const fetchImage = vi.fn(async () => null);
+    expect(
+      await importRecipeImageFromUrl(
+        db,
+        parseEntityId("recipe", recipe.id),
+        "https://images.example.test/tart.jpg",
+        fencedRecipeImagePort(
+          {
+            hasImages: recipeHasImages,
+            importFromUrl: fetchImage,
+            associate: vi.fn(async () => undefined),
+          },
+          fence,
+        ),
+      ),
+    ).toBeNull();
+    expect(fetchImage).not.toHaveBeenCalled();
+
+    // A key revoked while the image was fetched: the fetched image is never
+    // attached, and is deleted again.
+    const live = await insertMemberGrant(
+      db,
+      a.key,
+      "Synthetic member desktop",
+      await captureTokenHash(mintCaptureToken()),
+    );
+    const liveKey = { member: a.key, grantId: live.id };
+    let fetched: { id: string; shortcode: string } | null = null;
+    expect(
+      await importRecipeImageFromUrl(
+        db,
+        parseEntityId("recipe", recipe.id),
+        "https://images.example.test/tart.jpg",
+        fencedRecipeImagePort(
+          {
+            hasImages: recipeHasImages,
+            importFromUrl: async (database) => {
+              fetched = await createUploadedImageRecord(database, {
+                key: "synthetic/recipe-tart.jpg",
+                filename: "recipe-tart.jpg",
+                contentType: "image/jpeg",
+                size: 10,
+              });
+              await revokeMemberGrant(db, a.key.userId, live.id);
+              return {
+                imageId: parseShortcodeFor("image", fetched.shortcode),
+                key: "synthetic/recipe-tart.jpg",
+                url: "https://images.example.test/synthetic/recipe-tart.jpg",
+                created: true,
+              };
+            },
+            associate: vi.fn(async () => undefined),
+          },
+          (tx) => fenceGrant(tx, liveKey),
+        ),
+      ),
+    ).toBeNull();
+    expect(fetched).not.toBeNull();
+    expect(await recipeHasImages(db, parseEntityId("recipe", recipe.id))).toBe(
+      false,
+    );
+    expect(
+      await repositoryQueries(db)
+        .select({ id: image.id })
+        .from(image)
+        .where(eq(image.id, fetched!.id as never)),
+    ).toEqual([]);
   });
 });

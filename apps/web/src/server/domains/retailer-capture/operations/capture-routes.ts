@@ -32,10 +32,10 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   bindStagedImageUpload,
-  initiateDocumentUpload,
-  initiateImageUploadWithoutEntity,
   linkBoundImageUpload,
+  presignStagedUpload,
   releaseBoundImageUpload,
+  stageBrowserUpload,
 } from "~/server/domains/image/repo/image-storage";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
@@ -101,7 +101,7 @@ import {
   type CaptureBinding,
   type CaptureMember,
 } from "../repo/grants";
-import { releaseHeldReceipt } from "../repo/held-receipts";
+import { findUnreleasedHold, releaseHeldReceipt } from "../repo/held-receipts";
 import {
   consumeMediaReservation,
   readMediaReservation,
@@ -394,12 +394,14 @@ const isBrowserMediaType = (contentType: string) =>
 
 /**
  * Attach one staged Browser Companion upload. The upload must be reserved by
- * this member through this browser key and still unconsumed; its stored bytes
- * must match the declared size (at most `BROWSER_MEDIA_MAX_BYTES`) and an
- * allowed type before they are copied to a server-owned key. The reservation
- * is consumed, the target re-authorized and the attachment promoted in one
+ * this member through this browser key and still unconsumed, checked under
+ * the live key's fence before any bytes are copied; its stored bytes must
+ * match the declared size (at most `BROWSER_MEDIA_MAX_BYTES`) and an allowed
+ * type before they are copied to a server-owned key. The reservation is
+ * consumed, the target re-authorized and the attachment promoted in one
  * grant-fenced transaction, so a staged key is never attached twice, by
- * another member, or after its key was revoked.
+ * another member, or after its key was revoked; a refusal there rolls the
+ * attachment back and releases the copy.
  */
 async function attachStagedMedia(
   db: Database,
@@ -421,13 +423,20 @@ async function attachStagedMedia(
   const stagedId = await resolveLiveShortcode(db, input.uploadId, "image");
   if (!stagedId) throw notYours();
   const stagedImageId = parseEntityId("image", stagedId);
-  const reservation = await readMediaReservation(db, grant, stagedImageId);
+  const reservation = await withGrantFence(db, grant, (tx) =>
+    readMediaReservation(tx, grant, stagedImageId),
+  );
   if (!reservation) throw notYours();
   const bound = await bindStagedImageUpload(db, input.uploadId, {
     entityKind: input.entityKind,
     folder: "browser-companion",
     contentType: reservation.contentType,
     expectedBytes: reservation.byteLength,
+    browserKey: {
+      userId: grant.member.userId,
+      ledgerPartyId: grant.member.ledgerPartyId,
+      grantId: grant.grantId,
+    },
   });
   let linked: Awaited<ReturnType<typeof linkBoundImageUpload>>;
   try {
@@ -558,6 +567,23 @@ function clipPorts(
             kind: "refused" as const,
             reason: "account_conflict" as const,
           };
+        // A receipt already held for review stays held, whatever the gates
+        // say now (auto-settle turned on, a bank charge since): only the
+        // member's explicit release books it.
+        if (
+          await findUnreleasedHold(tx, member, {
+            vendorId: binding.vendorId,
+            externalKey,
+            orderKey: key,
+          })
+        )
+          return {
+            kind: "ingested" as const,
+            purchaseId: null,
+            purchaseShortcode: null,
+            stage: "needs_review" as const,
+            reviewReasons: ["existing_browser_hold"],
+          };
         // Auto-settle is read again under the settings row lock: a member who
         // just turned it off is never settled by a clip already in flight.
         const current = await lockMemberSettings(tx, member, "share");
@@ -677,8 +703,11 @@ function clipPorts(
   };
 }
 
-export function captureForDatabase(db: Database) {
-  return createCaptureHandlers({
+type CaptureDeps = Parameters<typeof createCaptureHandlers>[0];
+
+/** The capture endpoint's database-bound handlers, before HTTP wiring. */
+export function captureDepsForDatabase(db: Database): CaptureDeps {
+  return {
     lookupGrant: (tokenHash) => lookupGrant(db, tokenHash),
     revokeGrantByToken: (tokenHash) => revokeGrantByToken(db, tokenHash),
     sessionMember: memberFrom,
@@ -729,49 +758,41 @@ export function captureForDatabase(db: Database) {
       withGrantFence(db, grant, (tx) =>
         recordHeartbeat(tx, grant.grantId, input),
       ),
-    mediaUpload: async (grant, input) => ({
-      uploads: await Promise.all(
-        input.files.map(async (file, index) => {
+    mediaUpload: async (grant, input) => {
+      // Every staged row is created and reserved under the live key's fence,
+      // so a revoked key leaves no pending upload behind; the staged row is
+      // this key's alone (a clip attaches it only through the same member
+      // and browser, once). URLs are presigned only after that commits.
+      const staged = await withGrantFence(db, grant, async (tx) => {
+        const rows = [];
+        for (const [index, file] of input.files.entries()) {
           const filename =
             file.filename ??
             `browser-clip-${index + 1}.${file.contentType === "application/pdf" ? "pdf" : file.contentType.split("/")[1]}`;
-          const staged =
-            file.contentType === "application/pdf"
-              ? await initiateDocumentUpload(db, {
-                  filename,
-                  size: file.byteLength,
-                  contentType: "application/pdf",
-                  folder: "browser-companion",
-                })
-              : await initiateImageUploadWithoutEntity(db, {
-                  filename,
-                  size: file.byteLength,
-                  contentType: file.contentType,
-                });
-          // The staged row is this key's alone: a clip attaches it only
-          // through the same member and browser, once.
-          await withGrantFence(db, grant, async (tx) => {
-            const imageId = await resolveLiveShortcode(
-              tx,
-              staged.imageId,
-              "image",
-            );
-            if (!imageId)
-              throw new Error(`Staged upload ${staged.imageId} vanished.`);
-            await reserveBrowserMedia(tx, grant, {
-              imageId: parseEntityId("image", imageId),
-              contentType: file.contentType,
-              byteLength: file.byteLength,
-            });
-          });
-          return {
-            stagedMediaKey: staged.imageId,
-            uploadUrl: staged.uploadUrl,
+          const row = await stageBrowserUpload(tx, {
+            filename,
+            size: file.byteLength,
             contentType: file.contentType,
-          };
-        }),
-      ),
-    }),
+          });
+          await reserveBrowserMedia(tx, grant, {
+            imageId: row.id,
+            contentType: file.contentType,
+            byteLength: file.byteLength,
+          });
+          rows.push({ ...row, contentType: file.contentType });
+        }
+        return rows;
+      });
+      return {
+        uploads: await Promise.all(
+          staged.map(async (row) => ({
+            stagedMediaKey: row.imageId,
+            uploadUrl: await presignStagedUpload(row),
+            contentType: row.contentType,
+          })),
+        ),
+      };
+    },
     clip: async (grant, input) => {
       const settings = await readMemberSettings(db, grant.member);
       const actor = actorFor(grant.member);
@@ -897,7 +918,11 @@ export function captureForDatabase(db: Database) {
           : null,
       };
     },
-  });
+  };
+}
+
+export function captureForDatabase(db: Database) {
+  return createCaptureHandlers(captureDepsForDatabase(db));
 }
 
 async function vendorAccountShortcode(db: Database, id: string) {

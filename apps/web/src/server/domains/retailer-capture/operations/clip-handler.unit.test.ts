@@ -155,6 +155,25 @@ describe("order clips", () => {
     expect(unstated.ingestOrder).not.toHaveBeenCalled();
   });
 
+  it("returns a held preview for an order missing both its total and currency", async () => {
+    const p = ports({
+      extractOrder: vi.fn(async () => ({
+        ...extracted,
+        total: null,
+        currency: null,
+      })),
+    });
+    const out = await run(input(), p);
+    expect(out).toMatchObject({
+      stage: "needs_review",
+      entity: null,
+      reviewReasons: ["missing_total", "missing_currency"],
+      preview: { total: null },
+    });
+    expect(p.resolveVendor).not.toHaveBeenCalled();
+    expect(p.ingestOrder).not.toHaveBeenCalled();
+  });
+
   it("returns a held preview without ingesting an order with no lines", async () => {
     const p = ports({
       extractOrder: vi.fn(async () => ({ ...extracted, lines: [] })),
