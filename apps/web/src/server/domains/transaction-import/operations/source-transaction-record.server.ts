@@ -1,19 +1,33 @@
 import { sourceTransactionRecordContract } from "~/contracts/source-transaction-record.contract";
-import { previewFinanceDrainAiCost } from "~/server/ai/triage-funnel";
+import { DEFAULT_TRIAGE_MAX_COST_MICROS } from "~/server/ai/policy/triage-features";
+import {
+  createBankTriageJudge,
+  previewFinanceDrainAiCost,
+  resolveBankTriagePrompts,
+} from "~/server/ai/triage-funnel";
+import { loadActiveStandingRules } from "~/server/domains/standing-rules/repo/standing-rules";
 import {
   findSourceTransactionRecordDrift,
   getSourceTransactionRecordSummary,
   recordSourceTransactionRecords,
 } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
-import { acceptStatementHistory } from "~/server/domains/transaction-import/repo/statement-history";
+import {
+  acceptStatementHistory,
+  planStatementHistoryAiPrompts,
+} from "~/server/domains/transaction-import/repo/statement-history";
 import { startStatementHistoryDrain } from "~/server/domains/transaction-import/service/drain-statement-history";
 import { createAppError } from "~/server/errors/app-error";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 import {
   lookupEntityReferences,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+
+/** Candidate heads per synchronous AI-triaged history apply page. */
+const APPLY_HISTORY_AI_PAGE_SIZE = 25;
+
 export const sourceTransactionRecordHandlers = implementOperationDomain(
   sourceTransactionRecordContract,
   {
@@ -24,12 +38,62 @@ export const sourceTransactionRecordHandlers = implementOperationDomain(
             "HOUSEHOLD_MEMBER_REQUIRED",
             "Accepting bank history requires a Member session.",
           );
-        // A real apply books every row (book-always); a preview writes nothing.
+        if (input.history.preview)
+          return acceptStatementHistory(
+            context.db,
+            context.actorContext,
+            input.history,
+          );
+        // Same two-phase fast-tier triage as drainHistory: resolve any held
+        // statement-kind, P2P counterparty, or duplicate questions outside the
+        // money lock so book-always uses the classifier instead of falling back
+        // straight to `assumed`.
+        const standingRules = await loadActiveStandingRules(
+          context.db,
+          "finance",
+        );
+        const prompts = await planStatementHistoryAiPrompts(
+          context.db,
+          input.history,
+          { pageSize: APPLY_HISTORY_AI_PAGE_SIZE, standingRules },
+        );
+        const hasPrompts =
+          prompts.kindSubjects.length > 0 ||
+          prompts.p2pSubjects.length > 0 ||
+          prompts.duplicateSubjects.length > 0;
+        const budget = {
+          maxCostMicros: DEFAULT_TRIAGE_MAX_COST_MICROS,
+          spentCostMicros: { value: 0 },
+        };
+        let preloaded: Map<string, unknown> | null = null;
+        if (hasPrompts) {
+          try {
+            preloaded = await resolveBankTriagePrompts(
+              context.db,
+              prompts,
+              budget,
+            );
+          } catch (error) {
+            if (!(error instanceof WorkDeferredError)) throw error;
+          }
+        }
         return acceptStatementHistory(
           context.db,
           context.actorContext,
           input.history,
-          input.history.preview ? {} : { bookAlways: true },
+          {
+            bookAlways: true,
+            pageSize: APPLY_HISTORY_AI_PAGE_SIZE,
+            standingRules,
+            ...(preloaded
+              ? {
+                  aiTriage: {
+                    judge: createBankTriageJudge(context.db, { preloaded }),
+                    budget,
+                  },
+                }
+              : {}),
+          },
         );
       }
       return decideStatement(context.db, context.actorContext, input);

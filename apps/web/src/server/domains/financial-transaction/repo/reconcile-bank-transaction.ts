@@ -3495,6 +3495,64 @@ const formatDollars = (minor: bigint) => {
 };
 
 /**
+ * Descriptor shown in an assumed-booking card: prefers `rawDescription` when
+ * it carries a richer memo beyond `merchant` (for example `Alex Rivera "Dinner"`
+ * over `Alex Rivera`), otherwise `merchant`, then `rawDescription`.
+ */
+export function assumedSignalDescriptor(
+  merchant: string | null,
+  rawDescription: string | null,
+): string {
+  const merch = merchant?.trim() ?? "";
+  const raw = rawDescription?.trim() ?? "";
+  if (
+    raw &&
+    (!merch ||
+      (raw.length > merch.length &&
+        raw.toLowerCase().includes(merch.toLowerCase())))
+  ) {
+    return raw;
+  }
+  return merch || raw;
+}
+
+/**
+ * Whether a payment-app statement row already names both a non-app counterparty
+ * and a memo/note, so exporting the payment-app statement would add nothing new.
+ */
+export function p2pRowHasCounterpartyAndMemo(input: {
+  merchant: string | null;
+  rawDescription: string | null;
+  p2pApp: PaymentAppVendorName;
+}): boolean {
+  const raw = input.rawDescription?.trim() ?? "";
+  const merch = input.merchant?.trim() ?? "";
+  const isAppName = (value: string) =>
+    value.toLowerCase() === input.p2pApp.toLowerCase() ||
+    paymentAppVendorName([value]) === input.p2pApp;
+
+  const quoted = /^(.+?)\s+"([^"]+)"\s*$/u.exec(raw);
+  if (quoted) {
+    const counterparty = quoted[1]?.trim() ?? "";
+    const memo = quoted[2]?.trim() ?? "";
+    if (counterparty && memo && !isAppName(counterparty)) return true;
+  }
+
+  if (merch && !isAppName(merch) && raw.length > merch.length) {
+    const lowerRaw = raw.toLowerCase();
+    const lowerMerch = merch.toLowerCase();
+    if (lowerRaw.startsWith(lowerMerch)) {
+      const remainder = raw
+        .slice(merch.length)
+        .replace(/^[\s\-—–:"]+/u, "")
+        .replace(/["\s]+$/u, "");
+      if (remainder.length > 0 && !isAppName(remainder)) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * The one card a best-guess (`assumed`) booking raises, read from the row
  * alone with no extra query: a `large_assumed_charge` alert from `$500`, else
  * a quiet `missing_fact` from `$250`, else none. Never both on one
@@ -3509,6 +3567,8 @@ export function assumedBookingSignal(input: {
   descriptor: string;
   accountName: string;
   p2pApp: PaymentAppVendorName | null;
+  /** True when the row already has both counterparty and memo on the statement. */
+  hasP2pDetails?: boolean;
   memberPartyId: string | null;
 }): UpsertNeedsYouQuestionInput | null {
   const amount = absBig(input.effectiveAmount);
@@ -3587,9 +3647,10 @@ export function assumedBookingSignal(input: {
         supplier: "member",
         unblocksCount: 1,
         materialityMinor: Number(amount),
-        suggestedDrop: input.p2pApp
-          ? `Export your ${input.p2pApp} statement to show who this was with and what it was for.`
-          : null,
+        suggestedDrop:
+          input.p2pApp && !input.hasP2pDetails
+            ? `Export your ${input.p2pApp} statement to show who this was with and what it was for.`
+            : null,
       },
     },
   };
@@ -4590,9 +4651,19 @@ async function attachOrCreateBankTransaction(
         },
         transactionKind: created.transactionKind,
         effectiveAmount: input.effectiveAmount,
-        descriptor: record.merchant ?? input.observationDescription,
+        descriptor: assumedSignalDescriptor(
+          record.merchant,
+          input.observationDescription,
+        ),
         accountName: resolvedAccount.name,
         p2pApp: context.p2pApp,
+        hasP2pDetails: context.p2pApp
+          ? p2pRowHasCounterpartyAndMemo({
+              merchant: record.merchant,
+              rawDescription: input.observationDescription,
+              p2pApp: context.p2pApp,
+            })
+          : false,
         memberPartyId: resolvedAccount.ledgerPartyId ?? null,
       })
     : null;
