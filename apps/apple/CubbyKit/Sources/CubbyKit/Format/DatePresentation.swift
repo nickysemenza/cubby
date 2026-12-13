@@ -9,30 +9,10 @@ public struct DatePresentation: Sendable, Equatable {
     public let exact: String
     public var text: String { "\(absolute) · \(relative)" }
 
-    public enum Preset: String, CaseIterable, Sendable {
+    public enum Preset: String, Sendable {
         case dateShort, monthDay, weekdayShort, weekdayMonthDay, weekdayLongMonthDay
         case clock, dateShortTime, monthDayTime
         case monthShort, monthLong, monthShortYear, monthLongYear
-
-        fileprivate var pattern: Date.FormatString {
-            switch self {
-            case .dateShort: "\(month: .abbreviated) \(day: .defaultDigits), \(year: .defaultDigits)"
-            case .monthDay: "\(month: .abbreviated) \(day: .defaultDigits)"
-            case .weekdayShort: "\(weekday: .abbreviated)"
-            case .weekdayMonthDay: "\(weekday: .abbreviated), \(month: .abbreviated) \(day: .defaultDigits)"
-            case .weekdayLongMonthDay: "\(weekday: .wide), \(month: .wide) \(day: .defaultDigits)"
-            case .clock:
-                "\(hour: .defaultDigits(clock: .twelveHour, hourCycle: .oneBased)):\(minute: .twoDigits) \(dayPeriod: .standard(.abbreviated))"
-            case .dateShortTime:
-                "\(month: .abbreviated) \(day: .defaultDigits), \(year: .defaultDigits), \(hour: .defaultDigits(clock: .twelveHour, hourCycle: .oneBased)):\(minute: .twoDigits) \(dayPeriod: .standard(.abbreviated))"
-            case .monthDayTime:
-                "\(month: .abbreviated) \(day: .defaultDigits), \(hour: .defaultDigits(clock: .twelveHour, hourCycle: .oneBased)):\(minute: .twoDigits) \(dayPeriod: .standard(.abbreviated))"
-            case .monthShort: "\(month: .abbreviated)"
-            case .monthLong: "\(month: .wide)"
-            case .monthShortYear: "\(month: .abbreviated) \(year: .defaultDigits)"
-            case .monthLongYear: "\(month: .wide) \(year: .defaultDigits)"
-            }
-        }
 
         fileprivate func localized(_ style: Date.FormatStyle) -> Date.FormatStyle {
             switch self {
@@ -52,32 +32,19 @@ public struct DatePresentation: Sendable, Equatable {
         }
     }
 
-    private static let posix = Locale(identifier: "en_US_POSIX")
-    private static let canonicalStyles = Dictionary(
-        uniqueKeysWithValues: Preset.allCases.map {
-            (
-                $0,
-                Date.VerbatimFormatStyle(
-                    format: $0.pattern, locale: posix,
-                    timeZone: HouseholdDay.timeZone, calendar: calendar)
-            )
-        })
-
-    /// Formats an instant in the household zone. Use canonical English for fixed reference text.
+    /// Formats an instant in the household zone.
     public static func format(
-        _ date: Date, as preset: Preset, canonical: Bool = false,
-        locale: Locale = .autoupdatingCurrent, timeZone: TimeZone = HouseholdDay.timeZone
+        _ date: Date, as preset: Preset, locale: Locale = .autoupdatingCurrent,
+        timeZone: TimeZone = HouseholdDay.timeZone
     ) -> String {
-        if canonical, let style = canonicalStyles[preset] { return date.formatted(style) }
-        return date.formatted(preset.localized(style(locale, timeZone: timeZone)))
+        date.formatted(preset.localized(style(locale, timeZone: timeZone)))
     }
 
     /// Validates and formats a civil day in the household calendar.
     public static func format(
-        day value: String, as preset: Preset, canonical: Bool = false,
-        locale: Locale = .autoupdatingCurrent
+        day value: String, as preset: Preset, locale: Locale = .autoupdatingCurrent
     ) -> String? {
-        HouseholdDay.date(from: value).map { format($0, as: preset, canonical: canonical, locale: locale) }
+        HouseholdDay.date(from: value).map { format($0, as: preset, locale: locale) }
     }
 
     /// Fractional seconds first, then whole seconds, through one shared transcoder: every

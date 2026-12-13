@@ -217,7 +217,7 @@ extension EntityDescriptor {
         var calendar = Calendar(identifier: .gregorian)
         guard let utc = TimeZone(identifier: "UTC") else { return nil }
         calendar.timeZone = utc
-        let formatter = DateFormatter()
+        let formatter = DateFormatter()  // display-format-ok: POSIX day parse
         formatter.calendar = calendar
         formatter.timeZone = utc
         formatter.locale = Locale(identifier: "en_US_POSIX")

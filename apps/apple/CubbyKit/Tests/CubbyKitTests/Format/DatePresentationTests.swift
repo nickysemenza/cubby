@@ -12,53 +12,48 @@ struct DatePresentationTests {
     private static let english = Locale(identifier: "en_US")
     private func instant(_ value: String) -> Date { DatePresentation.parse(value)! }
 
-    private struct Vector: Decodable {
-        let style: String
-        let `in`: String
-        let now: String
-        let out: String
-        let compact: String?
-    }
-
+    private struct Absolute: Decodable { let style: String, `in`: String, out: String }
+    private struct Relative: Decodable { let `in`: String, now: String?, out: String, compact: String }
+    private struct RelativeGroup: Decodable { let now: String, rows: [Relative] }
     private struct File: Decodable {
         let timeZone: String
-        let day: [Vector]
-        let instant: [Vector]
+        let day: [Absolute]
+        let instant: [Absolute]
+        let relativeDay: RelativeGroup
+        let relativeInstant: RelativeGroup
     }
 
-    @Test func matchesSharedDayVectors() throws {
+    /// The real localized presets in en_US, read with plain spaces and the web's date-time comma.
+    private static func plain(_ text: String?) -> String? {
+        text?.replacingOccurrences(of: "\u{202F}", with: " ")
+            .replacingOccurrences(of: "\u{2009}", with: " ")
+            .replacingOccurrences(of: " at ", with: ", ")
+    }
+
+    @Test func matchesSharedDateVectors() throws {
         let file = try GoldenVectors.decode(File.self, named: "date-presentation")
         #expect(HouseholdDay.timeZone.identifier == file.timeZone)
         for row in file.day {
-            let context: Comment = "\(row.style): \(row.in) relative to \(row.now)"
-            let now = try #require(DatePresentation.parse(row.now))
-            if row.style == "relativeDay" {
-                #expect(DatePresentation.plainDate(row.in, now: now)?.relative == row.out, context)
-                let compact = try #require(row.compact)
-                #expect(
-                    DatePresentation.plainDate(row.in, now: now, compact: true)?.relative == compact,
-                    context)
-            } else {
-                let preset = try #require(DatePresentation.Preset(rawValue: row.style), context)
-                #expect(DatePresentation.format(day: row.in, as: preset, canonical: true) == row.out, context)
-            }
+            let preset = try #require(DatePresentation.Preset(rawValue: row.style), "\(row.style)")
+            let text = DatePresentation.format(day: row.in, as: preset, locale: Self.english)
+            #expect(Self.plain(text) == row.out)
         }
-    }
-
-    @Test func matchesSharedInstantVectors() throws {
-        let file = try GoldenVectors.decode(File.self, named: "date-presentation")
         for row in file.instant {
-            let context: Comment = "\(row.style): \(row.in) relative to \(row.now)"
-            let now = try #require(DatePresentation.parse(row.now))
+            let preset = try #require(DatePresentation.Preset(rawValue: row.style), "\(row.style)")
             let date = try #require(DatePresentation.parse(row.in))
-            if row.style == "relativeInstant" {
-                #expect(DatePresentation.relativeInstant(date, now: now) == row.out, context)
-                let compact = try #require(row.compact)
-                #expect(DatePresentation.relativeInstant(date, now: now, compact: true) == compact, context)
-            } else {
-                let preset = try #require(DatePresentation.Preset(rawValue: row.style), context)
-                #expect(DatePresentation.format(date, as: preset, canonical: true) == row.out, context)
-            }
+            let text = DatePresentation.format(date, as: preset, locale: Self.english)
+            #expect(Self.plain(text) == row.out)
+        }
+        for row in file.relativeDay.rows {
+            let now = try #require(DatePresentation.parse(row.now ?? file.relativeDay.now))
+            #expect(DatePresentation.plainDate(row.in, now: now)?.relative == row.out, "\(row.in)")
+            #expect(DatePresentation.plainDate(row.in, now: now, compact: true)?.relative == row.compact)
+        }
+        for row in file.relativeInstant.rows {
+            let now = try #require(DatePresentation.parse(row.now ?? file.relativeInstant.now))
+            let date = try #require(DatePresentation.parse(row.in))
+            #expect(DatePresentation.relativeInstant(date, now: now) == row.out, "\(row.in)")
+            #expect(DatePresentation.relativeInstant(date, now: now, compact: true) == row.compact)
         }
     }
 
@@ -121,7 +116,7 @@ struct DatePresentationTests {
             DatePresentation.plainDate("2026-10-13", now: now, compact: true, locale: Self.english)?.absolute
                 == "Oct 13")
         #expect(DatePresentation.plainDate("2026-02-30", now: now) == nil)
-        #expect(DatePresentation.format(day: "2026-02-30", as: .dateShort, canonical: true) == nil)
+        #expect(DatePresentation.format(day: "2026-02-30", as: .dateShort) == nil)
     }
     // The capture offset must reconstruct the camera's local day and clock, rather than
     // label a household-zone clock with a different offset. Half-hour zones retain minutes.

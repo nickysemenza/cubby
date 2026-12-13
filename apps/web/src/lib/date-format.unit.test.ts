@@ -1,9 +1,9 @@
-import dateVectors from "@cubby/shared/golden-vectors/date-presentation.json";
+import vectors from "@cubby/shared/golden-vectors/date-presentation.json";
 import { TZDate } from "@date-fns/tz";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
 
 import {
+  type DatePreset,
   formatCalendarDay,
   formatCompactRelative,
   formatInstant,
@@ -13,85 +13,45 @@ import {
 import { relativeDay } from "./date-span";
 import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "./household-date";
 
-const dateVector = z
-  .object({
-    style: z.string(),
-    in: z.string(),
-    now: z.string(),
-    out: z.string(),
-    compact: z.string().optional(),
-    note: z.string().optional(),
-  })
-  .strict();
-
-const dayVectors = z.array(dateVector).parse(dateVectors.day);
-const instantVectors = z.array(dateVector).parse(dateVectors.instant);
-
-const absoluteDayStyles = [
-  "dateShort",
-  "monthDay",
-  "weekdayShort",
-  "weekdayMonthDay",
-  "weekdayLongMonthDay",
-] as const;
-const absoluteInstantStyles = [
-  "dateShort",
-  "monthDay",
-  "clock",
-  "dateShortTime",
-  "monthDayTime",
-] as const;
-
-const isOneOf = <T extends string>(
-  values: readonly T[],
-  value: string,
-): value is T => (values as readonly string[]).includes(value);
-
-type DateVector = z.infer<typeof dateVector>;
-type Rendered = { out: string; compact?: string };
-
-function renderDay(row: DateVector): Rendered {
-  if (row.style === "relativeDay") {
-    const today = householdLocalDate(new Date(row.now));
-    return {
-      out: relativeDay(row.in, today, "words"),
-      compact: relativeDay(row.in, today, "compact"),
-    };
-  }
-  if (!isOneOf(absoluteDayStyles, row.style))
-    throw new Error(`Unknown day style ${row.style}`);
-  return { out: formatCalendarDay(row.in, row.style) };
-}
-
-function renderInstant(row: DateVector): Rendered {
-  if (row.style === "relativeInstant") {
-    const now = Date.parse(row.now);
-    return {
-      out: formatRelative(row.in, now),
-      compact: formatCompactRelative(row.in, now),
-    };
-  }
-  if (!isOneOf(absoluteInstantStyles, row.style))
-    throw new Error(`Unknown instant style ${row.style}`);
-  return { out: formatInstant(row.in, row.style) };
-}
-
-const expected = ({ out, compact }: DateVector): Rendered =>
-  compact === undefined ? { out } : { out, compact };
-
-// Shared with native DatePresentationTests: canonical English, household zone,
-// a fixed `now` per row. Every row must dispatch; an unknown style fails.
+// Shared with native DatePresentationTests. A style with no preset has no
+// date-fns pattern, so its row throws rather than passing silently.
 describe("date-presentation golden vectors", () => {
   it("formats in the household zone", () => {
-    expect(dateVectors.timeZone).toBe(HOUSEHOLD_TIMEZONE);
+    expect(vectors.timeZone).toBe(HOUSEHOLD_TIMEZONE);
   });
 
-  it.each(dayVectors)("day $style $in at $now -> $out", (row) => {
-    expect(renderDay(row)).toEqual(expected(row));
+  it.each(vectors.day)("day $style $in -> $out", ({ style, in: day, out }) => {
+    expect(formatCalendarDay(day, style as DatePreset)).toBe(out);
   });
 
-  it.each(instantVectors)("instant $style $in at $now -> $out", (row) => {
-    expect(renderInstant(row)).toEqual(expected(row));
+  it.each(vectors.instant)("instant $style $in -> $out", (row) => {
+    expect(formatInstant(row.in, row.style as DatePreset)).toBe(row.out);
+  });
+
+  it.each(vectors.relativeDay.rows)("relative day $in -> $out", (row) => {
+    const today = householdLocalDate(
+      new Date("now" in row ? row.now : vectors.relativeDay.now),
+    );
+    expect(relativeDay(row.in, today, "words")).toBe(row.out);
+    expect(relativeDay(row.in, today, "compact")).toBe(row.compact);
+  });
+
+  it.each(vectors.relativeInstant.rows)(
+    "relative instant $in -> $out",
+    (row) => {
+      const now = Date.parse(
+        "now" in row ? row.now : vectors.relativeInstant.now,
+      );
+      expect(formatRelative(row.in, now)).toBe(row.out);
+      expect(formatCompactRelative(row.in, now)).toBe(row.compact);
+    },
+  );
+
+  it("rejects an unknown preset", () => {
+    expect(() => formatInstant(0, "nope" as DatePreset)).toThrow();
+    expect(() =>
+      formatCalendarDay("2026-01-05", "nope" as DatePreset),
+    ).toThrow();
   });
 });
 

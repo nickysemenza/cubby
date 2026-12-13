@@ -311,13 +311,13 @@ public struct PhotoFile: Sendable, Hashable {
                 offset.contains(":")
                 ? offset
                 : String(offset.prefix(3)) + ":" + String(offset.suffix(2))
-            let formatter = DateFormatter()
+            let formatter = DateFormatter()  // display-format-ok: EXIF parse
             formatter.calendar = Calendar(identifier: .gregorian)
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = "yyyy:MM:dd HH:mm:ssXXXXX"
             if let date = formatter.date(from: value + colonOffset) { return date }
         }
-        let formatter = DateFormatter()
+        let formatter = DateFormatter()  // display-format-ok: EXIF parse
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = .current

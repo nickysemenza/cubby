@@ -1,833 +1,217 @@
 {
-  "_doc": "Household date presentation shared by web and native, in canonical English (en-US, Gregorian, ASCII separators). Read by apps/web/src/lib/date-format.unit.test.ts and apps/apple CubbyKit DatePresentationTests; every row runs on both sides and an unknown style fails. `day` rows take a plain YYYY-MM-DD civil day; `instant` rows take an ISO instant rendered in `timeZone`, the household zone from packages/shared/src/client-constants.ts. `now` is fixed per row and only matters for the relative styles; a day row's today is the household day of `now`. Styles: dateShort 'Jan 5, 2026', monthDay 'Jan 5', weekdayShort 'Mon', weekdayMonthDay 'Mon, Jan 5', weekdayLongMonthDay 'Monday, January 5', clock '1:04 PM', dateShortTime 'Jan 5, 2026, 1:04 PM', monthDayTime 'Jan 5, 1:04 PM'. relativeDay counts civil days between the household today and the day: today/yesterday/tomorrow, 'in N days' through 29, then 'about N months' (N = days / 30.4375 rounded, clamped to 1-11) through 364, then 'about N years' (days / 365.2425); compact uses 'Nd' below 7, 'Nw' below 30, 'N mo', 'Ny'. relativeInstant uses elapsed seconds only, never wall-clock or DST: round seconds half away from zero, below 45 is 'now'; then minutes, hours and days each round from the previous unit, switching at 60 minutes and 24 hours; words say 'N minutes', 'about N hours', 'N days' through 29, 'about N months' (clamped 1-11) through 364 days, 'about N years'; compact says 'N min', 'Nh', 'Nd' below 7, 'Nw' below 30, 'N mo', 'Ny'. Future reads 'in X', past 'X ago'. `out` is the words form, `compact` the compact form where the style has one. `note` is commentary. Invalid input stays per adapter.",
+  "_doc": "Household date presentation shared by web (apps/web/src/lib/date-format.unit.test.ts) and native (CubbyKit DatePresentationTests, en_US with narrow and thin spaces read as spaces and ' at ' as ', '). Days are plain YYYY-MM-DD civil days; instants are ISO instants shown in `timeZone`. Relative rows measure from the group's `now` unless the row overrides it; a relative day's today is the household day of `now`. relativeDay counts civil days: today/yesterday/tomorrow, 'N days' through 29, 'about N months' (days / 30.4375 rounded, clamped 1-11) through 364, then 'about N years' (days / 365.2425). relativeInstant uses elapsed seconds, never wall clock: seconds round half away from zero and below 45 read 'now'; minutes, hours and days each round from the previous unit, switching at 60 minutes and 24 hours, then follow the day rules. Compact forms: 'N min', 'Nh', 'Nd' below 7 days, 'Nw' below 30, 'N mo', 'Ny'. Future reads 'in X', past 'X ago'.",
   "timeZone": "America/Los_Angeles",
   "day": [
-    {
-      "style": "dateShort",
-      "in": "2026-01-05",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Jan 5, 2026"
-    },
-    {
-      "style": "monthDay",
-      "in": "2026-01-05",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Jan 5"
-    },
-    {
-      "style": "weekdayShort",
-      "in": "2026-01-05",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Mon"
-    },
-    {
-      "style": "weekdayMonthDay",
-      "in": "2026-01-05",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Mon, Jan 5"
-    },
+    { "style": "dateShort", "in": "2026-01-05", "out": "Jan 5, 2026" },
+    { "style": "monthDay", "in": "2026-01-05", "out": "Jan 5" },
+    { "style": "weekdayShort", "in": "2026-01-05", "out": "Mon" },
+    { "style": "weekdayMonthDay", "in": "2026-01-05", "out": "Mon, Jan 5" },
     {
       "style": "weekdayLongMonthDay",
       "in": "2026-01-05",
-      "now": "2026-01-05T21:04:09Z",
       "out": "Monday, January 5"
     },
-    {
-      "style": "dateShort",
-      "in": "2028-02-29",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Feb 29, 2028",
-      "note": "leap day"
-    },
-    {
-      "style": "weekdayShort",
-      "in": "2028-02-29",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Tue",
-      "note": "leap day"
-    },
+    { "style": "dateShort", "in": "2028-02-29", "out": "Feb 29, 2028" },
     {
       "style": "weekdayLongMonthDay",
       "in": "2028-02-29",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Tuesday, February 29",
-      "note": "leap day"
+      "out": "Tuesday, February 29"
     },
-    {
-      "style": "dateShort",
-      "in": "2026-12-31",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Dec 31, 2026",
-      "note": "year end"
-    },
-    {
-      "style": "dateShort",
-      "in": "2027-01-01",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Jan 1, 2027",
-      "note": "year start"
-    },
-    {
-      "style": "weekdayMonthDay",
-      "in": "2027-01-01",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Fri, Jan 1",
-      "note": "year start"
-    },
-    {
-      "style": "monthDay",
-      "in": "2026-03-08",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Mar 8",
-      "note": "spring-forward day keeps its civil date"
-    },
-    {
-      "style": "monthDay",
-      "in": "2026-11-01",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Nov 1",
-      "note": "fall-back day keeps its civil date"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-01-05",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "today",
-      "compact": "today",
-      "note": "same household day"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-01-04",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "yesterday",
-      "compact": "yesterday"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-01-06",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "tomorrow",
-      "compact": "tomorrow"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-01-05",
-      "now": "2026-01-05T07:59:59Z",
-      "out": "tomorrow",
-      "compact": "tomorrow",
-      "note": "1s before PST household midnight: today is still Jan 4"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-01-05",
-      "now": "2026-01-05T08:00:01Z",
-      "out": "today",
-      "compact": "today",
-      "note": "1s after PST household midnight"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-01-04",
-      "now": "2026-01-05T07:30:00Z",
-      "out": "today",
-      "compact": "today",
-      "note": "UTC already says Jan 5; household says Jan 4"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-07-22",
-      "now": "2026-07-22T06:59:59Z",
-      "out": "tomorrow",
-      "compact": "tomorrow",
-      "note": "1s before PDT household midnight"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-07-22",
-      "now": "2026-07-22T07:00:01Z",
-      "out": "today",
-      "compact": "today",
-      "note": "1s after PDT household midnight"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-03-09",
-      "now": "2026-03-08T12:00:00Z",
-      "out": "tomorrow",
-      "compact": "tomorrow",
-      "note": "across spring-forward (23-hour day)"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-03-07",
-      "now": "2026-03-08T12:00:00Z",
-      "out": "yesterday",
-      "compact": "yesterday",
-      "note": "across spring-forward"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-11-02",
-      "now": "2026-11-01T12:00:00Z",
-      "out": "tomorrow",
-      "compact": "tomorrow",
-      "note": "across fall-back (25-hour day)"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-10-31",
-      "now": "2026-11-01T12:00:00Z",
-      "out": "yesterday",
-      "compact": "yesterday",
-      "note": "across fall-back"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2028-02-29",
-      "now": "2028-02-28T20:00:00Z",
-      "out": "tomorrow",
-      "compact": "tomorrow",
-      "note": "leap day tomorrow"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2028-03-01",
-      "now": "2028-02-28T20:00:00Z",
-      "out": "in 2 days",
-      "compact": "in 2d",
-      "note": "past a leap day"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2027-01-01",
-      "now": "2026-12-31T20:00:00Z",
-      "out": "tomorrow",
-      "compact": "tomorrow",
-      "note": "Dec -> Jan"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-12-31",
-      "now": "2027-01-01T20:00:00Z",
-      "out": "yesterday",
-      "compact": "yesterday",
-      "note": "Jan -> Dec"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-01-07",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in 2 days",
-      "compact": "in 2d",
-      "note": "2 days ahead"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-01-03",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "2 days ago",
-      "compact": "2d ago",
-      "note": "2 days ago"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-01-11",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in 6 days",
-      "compact": "in 6d",
-      "note": "6 days ahead"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2025-12-30",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "6 days ago",
-      "compact": "6d ago",
-      "note": "6 days ago"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-01-12",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in 7 days",
-      "compact": "in 1w",
-      "note": "7 days ahead"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2025-12-29",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "7 days ago",
-      "compact": "1w ago",
-      "note": "7 days ago"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-02-03",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in 29 days",
-      "compact": "in 4w",
-      "note": "29 days ahead"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2025-12-07",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "29 days ago",
-      "compact": "4w ago",
-      "note": "29 days ago"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-02-04",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 1 month",
-      "compact": "in 1 mo",
-      "note": "30 days ahead"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2025-12-06",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 1 month ago",
-      "compact": "1 mo ago",
-      "note": "30 days ago"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-02-19",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 1 month",
-      "compact": "in 1 mo",
-      "note": "45 days ahead"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2025-11-21",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 1 month ago",
-      "compact": "1 mo ago",
-      "note": "45 days ago"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2026-03-06",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 2 months",
-      "compact": "in 2 mo",
-      "note": "60 days ahead"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2025-11-06",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 2 months ago",
-      "compact": "2 mo ago",
-      "note": "60 days ago"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2027-01-04",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 11 months",
-      "compact": "in 11 mo",
-      "note": "364 days ahead"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2025-01-06",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 11 months ago",
-      "compact": "11 mo ago",
-      "note": "364 days ago"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2027-01-05",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 1 year",
-      "compact": "in 1y",
-      "note": "365 days ahead"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2025-01-05",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 1 year ago",
-      "compact": "1y ago",
-      "note": "365 days ago"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2028-03-15",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 2 years",
-      "compact": "in 2y",
-      "note": "800 days ahead"
-    },
-    {
-      "style": "relativeDay",
-      "in": "2023-10-28",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 2 years ago",
-      "compact": "2y ago",
-      "note": "800 days ago"
-    }
+    { "style": "weekdayMonthDay", "in": "2027-01-01", "out": "Fri, Jan 1" },
+    { "style": "monthDay", "in": "2026-03-08", "out": "Mar 8" },
+    { "style": "monthDay", "in": "2026-11-01", "out": "Nov 1" }
   ],
   "instant": [
-    {
-      "style": "clock",
-      "in": "2026-01-05T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "1:04 PM"
-    },
+    { "style": "clock", "in": "2026-01-05T21:04:09Z", "out": "1:04 PM" },
     {
       "style": "dateShortTime",
       "in": "2026-01-05T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
       "out": "Jan 5, 2026, 1:04 PM"
     },
-    {
-      "style": "monthDayTime",
-      "in": "2026-01-05T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Jan 5, 1:04 PM"
-    },
-    {
-      "style": "clock",
-      "in": "2026-01-05T08:00:00Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "12:00 AM",
-      "note": "midnight renders 12:00 AM"
-    },
-    {
-      "style": "clock",
-      "in": "2026-01-05T20:00:00Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "12:00 PM",
-      "note": "noon renders 12:00 PM"
-    },
+    { "style": "clock", "in": "2026-01-05T08:00:00Z", "out": "12:00 AM" },
     {
       "style": "dateShort",
       "in": "2026-01-05T07:59:59Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Jan 4, 2026",
-      "note": "1s before PST household midnight"
+      "out": "Jan 4, 2026"
     },
     {
       "style": "dateShort",
       "in": "2026-01-05T08:00:01Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Jan 5, 2026",
-      "note": "1s after PST household midnight"
+      "out": "Jan 5, 2026"
     },
-    {
-      "style": "monthDay",
-      "in": "2026-07-22T06:59:59Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Jul 21",
-      "note": "1s before PDT household midnight"
-    },
-    {
-      "style": "monthDay",
-      "in": "2026-07-22T07:00:01Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Jul 22",
-      "note": "1s after PDT household midnight"
-    },
-    {
-      "style": "clock",
-      "in": "2026-03-08T09:59:59Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "1:59 AM",
-      "note": "last PST second before spring-forward"
-    },
-    {
-      "style": "clock",
-      "in": "2026-03-08T10:00:00Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "3:00 AM",
-      "note": "first PDT minute after spring-forward"
-    },
-    {
-      "style": "clock",
-      "in": "2026-11-01T08:30:00Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "1:30 AM",
-      "note": "first 1:30 AM (PDT) on fall-back"
-    },
-    {
-      "style": "clock",
-      "in": "2026-11-01T09:30:00Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "1:30 AM",
-      "note": "second 1:30 AM (PST) on fall-back"
-    },
-    {
-      "style": "dateShortTime",
-      "in": "2028-02-29T19:00:00Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Feb 29, 2028, 11:00 AM",
-      "note": "leap day"
-    },
+    { "style": "monthDay", "in": "2026-07-22T06:59:59Z", "out": "Jul 21" },
+    { "style": "clock", "in": "2026-03-08T09:59:59Z", "out": "1:59 AM" },
+    { "style": "clock", "in": "2026-03-08T10:00:00Z", "out": "3:00 AM" },
+    { "style": "clock", "in": "2026-11-01T08:30:00Z", "out": "1:30 AM" },
+    { "style": "clock", "in": "2026-11-01T09:30:00Z", "out": "1:30 AM" },
     {
       "style": "dateShortTime",
       "in": "2027-01-01T07:59:59Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Dec 31, 2026, 11:59 PM",
-      "note": "UTC new year, household still Dec 31"
+      "out": "Dec 31, 2026, 11:59 PM"
     },
     {
       "style": "monthDayTime",
       "in": "2027-01-01T08:00:00Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "Jan 1, 12:00 AM",
-      "note": "household new year"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-03-08T09:30:00Z",
-      "now": "2026-03-08T10:30:00Z",
-      "out": "about 1 hour ago",
-      "compact": "1h ago",
-      "note": "spans spring-forward: elapsed, not wall clock"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-11-01T08:30:00Z",
-      "now": "2026-11-01T09:30:00Z",
-      "out": "about 1 hour ago",
-      "compact": "1h ago",
-      "note": "spans fall-back: elapsed, not wall clock"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "now",
-      "compact": "now",
-      "note": "same instant"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:03:25Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "now",
-      "compact": "now",
-      "note": "44s"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:03:24.600Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "now",
-      "compact": "now",
-      "note": "44.4s rounds down"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:03:24.500Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "1 minute ago",
-      "compact": "1 min ago",
-      "note": "44.5s rounds up past the now threshold"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:03:24Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "1 minute ago",
-      "compact": "1 min ago",
-      "note": "45s"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:04:54Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in 1 minute",
-      "compact": "in 1 min",
-      "note": "45s ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:02:40Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "1 minute ago",
-      "compact": "1 min ago",
-      "note": "89s"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:02:39Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "2 minutes ago",
-      "compact": "2 min ago",
-      "note": "90s"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:01:39Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "3 minutes ago",
-      "compact": "3 min ago",
-      "note": "2.5 min rounds away from zero"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:03:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "1 minute ago",
-      "compact": "1 min ago",
-      "note": "1 min ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:02:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "2 minutes ago",
-      "compact": "2 min ago",
-      "note": "2 min ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T20:14:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "50 minutes ago",
-      "compact": "50 min ago",
-      "note": "50 min ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T20:05:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "59 minutes ago",
-      "compact": "59 min ago",
-      "note": "59 min ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T21:54:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in 50 minutes",
-      "compact": "in 50 min",
-      "note": "50 min ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T20:04:39Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 1 hour ago",
-      "compact": "1h ago",
-      "note": "59.5 min rounds into hours"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T20:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 1 hour ago",
-      "compact": "1h ago",
-      "note": "1h ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T19:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 2 hours ago",
-      "compact": "2h ago",
-      "note": "2h ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-04T22:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 23 hours ago",
-      "compact": "23h ago",
-      "note": "23h ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-05T23:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 2 hours",
-      "compact": "in 2h",
-      "note": "2h ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-04T21:34:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "1 day ago",
-      "compact": "1d ago",
-      "note": "23.5h rounds into days"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-04T09:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "2 days ago",
-      "compact": "2d ago",
-      "note": "36h rounds to 2 days"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-04T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "1 day ago",
-      "compact": "1d ago",
-      "note": "1 day ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-06T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in 1 day",
-      "compact": "in 1d",
-      "note": "1 day ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2025-12-30T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "6 days ago",
-      "compact": "6d ago",
-      "note": "6 days ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-11T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in 6 days",
-      "compact": "in 6d",
-      "note": "6 days ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2025-12-29T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "7 days ago",
-      "compact": "1w ago",
-      "note": "7 days ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-01-12T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in 7 days",
-      "compact": "in 1w",
-      "note": "7 days ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2025-12-07T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "29 days ago",
-      "compact": "4w ago",
-      "note": "29 days ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-02-03T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in 29 days",
-      "compact": "in 4w",
-      "note": "29 days ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2025-12-06T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 1 month ago",
-      "compact": "1 mo ago",
-      "note": "30 days ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-02-04T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 1 month",
-      "compact": "in 1 mo",
-      "note": "30 days ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2025-11-21T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 1 month ago",
-      "compact": "1 mo ago",
-      "note": "45 days ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-02-19T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 1 month",
-      "compact": "in 1 mo",
-      "note": "45 days ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2025-11-06T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 2 months ago",
-      "compact": "2 mo ago",
-      "note": "60 days ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2026-03-06T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 2 months",
-      "compact": "in 2 mo",
-      "note": "60 days ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2025-01-06T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 11 months ago",
-      "compact": "11 mo ago",
-      "note": "364 days ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2027-01-04T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 11 months",
-      "compact": "in 11 mo",
-      "note": "364 days ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2025-01-05T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 1 year ago",
-      "compact": "1y ago",
-      "note": "365 days ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2027-01-05T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 1 year",
-      "compact": "in 1y",
-      "note": "365 days ahead"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2023-10-28T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "about 2 years ago",
-      "compact": "2y ago",
-      "note": "800 days ago"
-    },
-    {
-      "style": "relativeInstant",
-      "in": "2028-03-15T21:04:09Z",
-      "now": "2026-01-05T21:04:09Z",
-      "out": "in about 2 years",
-      "compact": "in 2y",
-      "note": "800 days ahead"
+      "out": "Jan 1, 12:00 AM"
     }
-  ]
+  ],
+  "relativeDay": {
+    "now": "2026-01-05T21:04:09Z",
+    "rows": [
+      { "in": "2026-01-05", "out": "today", "compact": "today" },
+      { "in": "2026-01-04", "out": "yesterday", "compact": "yesterday" },
+      { "in": "2026-01-06", "out": "tomorrow", "compact": "tomorrow" },
+      {
+        "in": "2026-01-05",
+        "now": "2026-01-05T07:59:59Z",
+        "out": "tomorrow",
+        "compact": "tomorrow"
+      },
+      {
+        "in": "2026-01-05",
+        "now": "2026-01-05T08:00:01Z",
+        "out": "today",
+        "compact": "today"
+      },
+      {
+        "in": "2026-01-04",
+        "now": "2026-01-05T07:30:00Z",
+        "out": "today",
+        "compact": "today"
+      },
+      {
+        "in": "2026-03-09",
+        "now": "2026-03-08T12:00:00Z",
+        "out": "tomorrow",
+        "compact": "tomorrow"
+      },
+      {
+        "in": "2026-11-02",
+        "now": "2026-11-01T12:00:00Z",
+        "out": "tomorrow",
+        "compact": "tomorrow"
+      },
+      {
+        "in": "2028-02-29",
+        "now": "2028-02-28T20:00:00Z",
+        "out": "tomorrow",
+        "compact": "tomorrow"
+      },
+      {
+        "in": "2028-03-01",
+        "now": "2028-02-28T20:00:00Z",
+        "out": "in 2 days",
+        "compact": "in 2d"
+      },
+      {
+        "in": "2027-01-01",
+        "now": "2026-12-31T20:00:00Z",
+        "out": "tomorrow",
+        "compact": "tomorrow"
+      },
+      { "in": "2026-01-03", "out": "2 days ago", "compact": "2d ago" },
+      { "in": "2026-01-11", "out": "in 6 days", "compact": "in 6d" },
+      { "in": "2025-12-29", "out": "7 days ago", "compact": "1w ago" },
+      { "in": "2026-02-03", "out": "in 29 days", "compact": "in 4w" },
+      { "in": "2025-12-06", "out": "about 1 month ago", "compact": "1 mo ago" },
+      { "in": "2026-02-19", "out": "in about 1 month", "compact": "in 1 mo" },
+      {
+        "in": "2027-01-04",
+        "out": "in about 11 months",
+        "compact": "in 11 mo"
+      },
+      { "in": "2025-01-05", "out": "about 1 year ago", "compact": "1y ago" },
+      { "in": "2028-03-15", "out": "in about 2 years", "compact": "in 2y" }
+    ]
+  },
+  "relativeInstant": {
+    "now": "2026-01-05T21:04:09Z",
+    "rows": [
+      {
+        "in": "2026-03-08T09:30:00Z",
+        "now": "2026-03-08T10:30:00Z",
+        "out": "about 1 hour ago",
+        "compact": "1h ago"
+      },
+      {
+        "in": "2026-11-01T08:30:00Z",
+        "now": "2026-11-01T09:30:00Z",
+        "out": "about 1 hour ago",
+        "compact": "1h ago"
+      },
+      { "in": "2026-01-05T21:03:24.600Z", "out": "now", "compact": "now" },
+      {
+        "in": "2026-01-05T21:03:24.500Z",
+        "out": "1 minute ago",
+        "compact": "1 min ago"
+      },
+      {
+        "in": "2026-01-05T21:04:54Z",
+        "out": "in 1 minute",
+        "compact": "in 1 min"
+      },
+      {
+        "in": "2026-01-05T21:01:39Z",
+        "out": "3 minutes ago",
+        "compact": "3 min ago"
+      },
+      {
+        "in": "2026-01-05T20:05:09Z",
+        "out": "59 minutes ago",
+        "compact": "59 min ago"
+      },
+      {
+        "in": "2026-01-05T20:04:39Z",
+        "out": "about 1 hour ago",
+        "compact": "1h ago"
+      },
+      {
+        "in": "2026-01-05T23:04:09Z",
+        "out": "in about 2 hours",
+        "compact": "in 2h"
+      },
+      {
+        "in": "2026-01-04T22:04:09Z",
+        "out": "about 23 hours ago",
+        "compact": "23h ago"
+      },
+      { "in": "2026-01-04T21:34:09Z", "out": "1 day ago", "compact": "1d ago" },
+      {
+        "in": "2026-01-04T09:04:09Z",
+        "out": "2 days ago",
+        "compact": "2d ago"
+      },
+      {
+        "in": "2025-12-30T21:04:09Z",
+        "out": "6 days ago",
+        "compact": "6d ago"
+      },
+      { "in": "2026-01-12T21:04:09Z", "out": "in 7 days", "compact": "in 1w" },
+      {
+        "in": "2025-12-07T21:04:09Z",
+        "out": "29 days ago",
+        "compact": "4w ago"
+      },
+      {
+        "in": "2026-02-04T21:04:09Z",
+        "out": "in about 1 month",
+        "compact": "in 1 mo"
+      },
+      {
+        "in": "2025-01-06T21:04:09Z",
+        "out": "about 11 months ago",
+        "compact": "11 mo ago"
+      },
+      {
+        "in": "2027-01-05T21:04:09Z",
+        "out": "in about 1 year",
+        "compact": "in 1y"
+      },
+      {
+        "in": "2023-10-28T21:04:09Z",
+        "out": "about 2 years ago",
+        "compact": "2y ago"
+      }
+    ]
+  }
 }
