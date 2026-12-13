@@ -2,7 +2,7 @@
  * The one precedence vocabulary every composition surface draws: rank, name
  * and ink. Higher layers shadow lower ones; peeling a layer falls through to
  * the next. Inks are Cubby's domain tokens, which hold AAA text contrast on
- * the card surface in both the light and the warm dark theme.
+ * the card surface in both light and dark themes.
  */
 export const PRECEDENCE_LAYERS = {
   member: {

@@ -500,11 +500,11 @@
       [data-slot="field"] [data-slot="field"]
     ):not([data-slot="side-by-side-fields"] [data-slot="field"]) {
     display: grid;
-    grid-template-columns: minmax(
-        6.5rem,
-        var(--ledger-label-width, 9rem)
-      ) minmax(0, 1fr);
-    column-gap: var(--ledger-column-gap, 0.75rem);
+    grid-template-columns: minmax(6.5rem, var(--ledger-label-width)) minmax(
+        0,
+        1fr
+      );
+    column-gap: var(--ledger-column-gap);
     row-gap: 0.25rem;
     align-items: center;
   }
@@ -523,7 +523,7 @@
     grid-column: 1;
     grid-row: 1;
     align-self: start;
-    min-height: var(--ledger-label-height, 2rem);
+    min-height: var(--ledger-label-height);
     align-items: center;
     color: var(--muted-foreground);
     font-weight: 400;

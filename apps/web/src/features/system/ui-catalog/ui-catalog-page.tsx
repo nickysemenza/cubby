@@ -354,7 +354,7 @@ function SpecimenCard({
                 className="min-w-0 overflow-x-auto rounded-sheet border border-border bg-background p-4 text-foreground"
               >
                 <p className="mb-3 text-2xs font-medium text-muted-foreground">
-                  {pane === "light" ? "Light" : "Warm Dark"}
+                  {pane === "light" ? "Light" : "Dark"}
                 </p>
                 <ColorSchemeOverrideProvider value={pane}>
                   <PaneProvider value={pane}>{body}</PaneProvider>

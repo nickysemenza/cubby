@@ -1,4 +1,4 @@
-.sink-summary > :is(header, [data-slot="overlay-actions"]) {
+.sink-summary > header {
   padding-block: 8px;
 }
 @container (min-width: 56rem) {
@@ -9,21 +9,6 @@
 [data-sink] .sink-fields {
   gap: 9px;
   padding: 12px;
-}
-[data-sink] [data-slot="field"] {
-  gap: 3px;
-}
-[data-sink] [data-slot="badge"] {
-  border-color: transparent;
-  border-radius: 5px;
-}
-@media (min-width: 40rem) and (pointer: fine) {
-  [data-sink] {
-    --input-height: 30px;
-    --control-height: 30px;
-    --table-row-height: 34px;
-    --table-header-height: 28px;
-  }
 }
 @media (pointer: coarse), (width < 40rem) {
   [data-sink] {

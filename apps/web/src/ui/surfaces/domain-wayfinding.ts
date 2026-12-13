@@ -9,7 +9,7 @@ import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
 import { mapRecord } from "@cubby/shared";
 import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
 
-/** Shared identity hues also tint sidebar current rows. */
+/** Inactive navigation icons use their domain color. */
 const DOMAIN_ICON_CLASSES = {
   cook: "text-(--brand-domain-cook)",
   pantry: "text-(--brand-domain-pantry)",
@@ -31,22 +31,6 @@ const DOMAIN_CHIP_CLASSES = {
   finance: "bg-(--brand-domain-finance)",
 } satisfies Record<WayfindingDomain, string>;
 
-/** Current-route surfaces; unclassified sections keep the neutral accent. */
-const DOMAIN_SURFACE_CLASSES = {
-  cook: "bg-(--brand-domain-cook-surface) hover:bg-(--brand-domain-cook-surface)",
-  pantry:
-    "bg-(--brand-domain-pantry-surface) hover:bg-(--brand-domain-pantry-surface)",
-  plan: "bg-(--brand-domain-plan-surface) hover:bg-(--brand-domain-plan-surface)",
-  garden:
-    "bg-(--brand-domain-garden-surface) hover:bg-(--brand-domain-garden-surface)",
-  house:
-    "bg-(--brand-domain-house-surface) hover:bg-(--brand-domain-house-surface)",
-  purchases:
-    "bg-(--brand-domain-purchases-surface) hover:bg-(--brand-domain-purchases-surface)",
-  finance:
-    "bg-(--brand-domain-finance-surface) hover:bg-(--brand-domain-finance-surface)",
-} satisfies Record<WayfindingDomain, string>;
-
 export function domainIconClass(
   domain: WayfindingDomain | null | undefined,
 ): string {
@@ -55,14 +39,6 @@ export function domainIconClass(
 
 export function domainChipClass(domain: WayfindingDomain): string {
   return DOMAIN_CHIP_CLASSES[domain];
-}
-
-export function domainSurfaceClass(
-  domain: WayfindingDomain | null | undefined,
-): string {
-  return domain
-    ? DOMAIN_SURFACE_CLASSES[domain]
-    : "bg-sidebar-accent hover:bg-sidebar-accent";
 }
 
 /** The stable wayfinding families used by the Field Guide shell. */

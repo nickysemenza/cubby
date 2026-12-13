@@ -1,3 +1,4 @@
+import tokens from "@cubby/design-tokens/tokens.json";
 import {
   createContext,
   useContext,
@@ -22,7 +23,7 @@ export const ColorSchemeOverrideProvider = ColorSchemeOverrideContext.Provider;
 const darkQuery = "(prefers-color-scheme: dark)";
 
 /** Browser chrome tint per scheme: the web canvas (`--brand-canvas`). */
-const themeColors = { light: "#f6f4ee", dark: "#131210" } as const;
+const themeColors = tokens.colors.canvas;
 
 // The browser chrome tint follows the resolved scheme. Route `head` meta
 // cannot carry it: TanStack keeps one meta per name, so a light/dark media

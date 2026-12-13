@@ -2,19 +2,21 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 
 // One fixed row height per table, chosen by the person's table density:
 //
-//   comfortable — Sunroom's default "Compact Two-Line + Data-Ink" row: 38px
-//                 rows (title over a mono/secondary subline) under a 30px head.
-//   dense       — the one-click "28px Ultra-Dense" row for bulk editing: 28px
+//   comfortable — the Ink two-line row: 34px rows (title over a secondary
+//                 subline) under a 28px head on a desktop pointer.
+//   dense       — the one-click "Compact" row for bulk editing: 28px
 //                 single-line rows under a 28px head.
 //
-// styles.css owns the same numbers as `--table-row-height` (38px),
-// `--table-row-height-dense` (28px) and `--table-header-height` (30px), and
-// `[data-table-density="dense"]` swaps them for the dense pair. `row` MUST
-// equal the painted row: the virtualizer's spacer math and the fast-scroll
-// ghost-row guides key off it, and a mismatch makes them drift from the rows.
+// styles.css owns the same numbers: `--table-row-height` and
+// `--table-header-height` default to the touch pair (38px/30px), its desktop
+// media block (the same query as `DESKTOP_QUERY`, outside hosted workspaces)
+// swaps in 34px/28px, and `[data-table-density="dense"]` swaps in 28px/28px.
+// `row` MUST equal the painted row: the virtualizer's spacer math and the
+// fast-scroll ghost-row guides key off it, and a mismatch makes them drift
+// from the rows.
 //
-// Phones, coarse pointers and hosted native workspaces always draw the
-// comfortable row: 28px is below a touch target.
+// Phones, coarse pointers and hosted native workspaces always draw the 38px
+// touch row: 28px and 34px are below a touch target.
 //
 // A table cell grows to fit its content, so the class height is only a
 // minimum. `cellContentClass` holds every cell's content to the row height
@@ -26,14 +28,14 @@ export type RowLines = "single" | "double";
 /** The person's table density; comfortable is the default. */
 export type TableDensity = "comfortable" | "dense";
 
-/** Row and head heights in px, mirrored by styles.css. */
+/** Desktop row and head heights in px, mirrored by styles.css. */
 export const TABLE_GEOMETRY = {
-  comfortable: { row: 38, header: 30 },
+  comfortable: { row: 34, header: 28 },
   dense: { row: 28, header: 28 },
 } as const satisfies Record<TableDensity, { row: number; header: number }>;
 
-/** A page may tighten two-line desktop rows without changing touch or Compact. */
-export const InkTableContext = createContext(false);
+/** Phones, coarse pointers and hosted workspaces: styles.css's `:root` pair. */
+const TOUCH_GEOMETRY = { row: 38, header: 30 } as const;
 
 const DESKTOP_QUERY =
   "(min-width: 48rem) and (hover: hover) and (pointer: fine)";
@@ -120,15 +122,13 @@ function rowDensity(
   { embedded = false }: { embedded?: boolean } = {},
   profile = densityProfile(),
   chosen: TableDensity = readChosenDensity(),
-  ink = false,
 ) {
   const density: TableDensity = profile === "desktop" ? chosen : "comfortable";
-  const tight = ink && profile === "desktop" && density === "comfortable";
-  const geometry = tight ? { row: 34, header: 28 } : TABLE_GEOMETRY[density];
+  const geometry =
+    profile === "desktop" ? TABLE_GEOMETRY[density] : TOUCH_GEOMETRY;
   const double = density === "comfortable" && !embedded;
   return {
     density,
-    tight,
     lines: double ? ("double" as const) : ("single" as const),
     row: geometry.row,
     header: geometry.header,
@@ -178,8 +178,7 @@ export function useRowDensity(options: { embedded?: boolean }): RowDensity {
     readChosenDensity,
     (): TableDensity => "comfortable",
   );
-  const ink = useContext(InkTableContext);
-  return rowDensity(options, profile, override?.density ?? chosen, ink);
+  return rowDensity(options, profile, override?.density ?? chosen);
 }
 
 /**
