@@ -16,7 +16,7 @@ import {
   settingsNavItem,
   type NavItem,
   navIconClass,
-  navActiveClass,
+  navCurrentClass,
 } from "./nav-items";
 import {
   NavigationBadgeLink,
@@ -78,23 +78,26 @@ function NavigatorLink({
           to={item.to}
           onClick={onNavigate}
           className={cn(
-            "flex h-9 items-center gap-2 rounded-lg px-2 text-sm transition-colors hover:bg-muted hover:text-foreground-strong",
-            !active && "text-muted-foreground",
-            active && [
-              "font-medium text-foreground-strong",
-              navActiveClass(item),
-            ],
+            "flex h-9 items-center gap-2 rounded-lg px-2 text-sm transition-colors",
+            active
+              ? navCurrentClass
+              : "text-muted-foreground hover:bg-muted hover:text-foreground-strong",
           )}
           aria-current={active ? "page" : undefined}
         >
           <Icon
-            className={cn("size-3.5 shrink-0", navIconClass(item))}
+            className={cn("size-3.5 shrink-0", !active && navIconClass(item))}
             aria-hidden
           />
           <span className="min-w-0 flex-1 truncate">{item.label}</span>
           {badge}
           {section && (
-            <span className="shrink-0 text-xs text-muted-foreground">
+            <span
+              className={cn(
+                "shrink-0 text-xs",
+                !active && "text-muted-foreground",
+              )}
+            >
               {section}
             </span>
           )}

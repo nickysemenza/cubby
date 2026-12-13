@@ -23,12 +23,12 @@ type Patch = (patch: Partial<UiCatalogSearch>) => void;
 const THEMES = [
   { value: "app", label: "App" },
   { value: "light", label: "Light" },
-  { value: "dark", label: "Warm Dark" },
+  { value: "dark", label: "Dark" },
   { value: "split", label: "Side-by-side" },
 ] as const;
 
 const DENSITIES = [
-  { value: "comfortable", label: "38px" },
+  { value: "comfortable", label: "34px" },
   { value: "dense", label: "28px" },
 ] as const;
 

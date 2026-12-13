@@ -47,9 +47,8 @@ import {
 } from "../../entity/navigation/authenticated-shell-controls";
 import { resolveMobileRoute } from "../../entity/navigation/mobile-route-descriptor";
 import {
-  findActiveTo,
   navIconClass,
-  navActiveClass,
+  navCurrentClass,
   topNavItems,
   type NavGroup,
   type NavItem,
@@ -111,7 +110,6 @@ export function AuthenticatedAppShell({
   );
   const expanded = !collapsed;
   const pathname = useLocation({ select: (location) => location.pathname });
-  const taskWorkspace = findActiveTo(pathname) === "/tasks";
   const onHubTab = hubTabForPath(pathname) !== undefined;
   const keyboardOpen = useVirtualKeyboard();
   const hydrated = useHydrated();
@@ -129,7 +127,6 @@ export function AuthenticatedAppShell({
   return (
     <div
       data-app-shell="authenticated"
-      data-task-workspace={taskWorkspace || undefined}
       data-hydrated={hydrated ? "true" : "false"}
       data-mobile-keyboard={keyboardOpen ? "open" : "closed"}
       className={cn(
@@ -582,15 +579,14 @@ const SidebarFullLeaf = memo(function SidebarFullLeaf({
         <Link
           {...navItemLinkProps(item, active)}
           className={cn(
-            "flex h-(--nav-row-height) min-w-0 items-center gap-1.5 rounded-well px-1.5 text-[12.5px] text-foreground-secondary hover:bg-sidebar-accent hover:text-foreground-strong",
-            active && [
-              "bg-card font-medium text-foreground-strong",
-              navActiveClass(item),
-            ],
+            "flex h-(--nav-row-height) min-w-0 items-center gap-1.5 rounded-well px-1.5 text-[12.5px]",
+            active
+              ? navCurrentClass
+              : "text-foreground-secondary hover:bg-sidebar-accent hover:text-foreground-strong",
           )}
         >
           <Icon
-            className={cn("size-3.5 shrink-0", navIconClass(item))}
+            className={cn("size-3.5 shrink-0", !active && navIconClass(item))}
             weight={active ? "bold" : "regular"}
           />
           <span className="min-w-0 truncate">{item.label}</span>

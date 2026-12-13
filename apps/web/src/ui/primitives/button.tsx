@@ -2,9 +2,7 @@ import { Button as ButtonPrimitive } from "@base-ui/react/button";
 import { cn } from "cn";
 import { cva, type VariantProps } from "class-variance-authority";
 
-// Sunroom controls sit on the concentric radius ladder (`rounded-control`,
-// 6px), wear warm hairlines, and carry one filled CTA: Botanica forest in
-// light, Warm Bone in Warm Dark. Coarse-pointer targets keep the 44px floor.
+// Coarse-pointer targets keep the 44px floor.
 const ruled = "border-border active:opacity-90";
 
 const buttonVariants = cva(

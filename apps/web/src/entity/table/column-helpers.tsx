@@ -168,7 +168,7 @@ const RECORD_CODE = /^[A-Z]{2,5}-[A-Z0-9]{2,}$/u;
 /**
  * The title with its declared kind tag and second line. Dense rows put the
  * tag after the title, which truncates first so the tag stays. Comfortable
- * (46px) rows draw the Sunroom two-line identity: the title over a subline of
+ * rows draw the Sunroom two-line identity: the title over a subline of
  * the tag and the second line's values, joined by " · ", or the record's own
  * mono key when the entity declares no second line.
  */
@@ -208,13 +208,13 @@ function IdentityLines({
     return (
       <span
         data-slot="table-identity"
-        className="flex min-w-0 flex-col gap-0.5"
+        className="flex min-w-0 flex-col gap-(--table-identity-gap)"
       >
         <span className="min-w-0 truncate font-medium text-foreground-strong">
           {children}
         </span>
         {parts.length > 0 ? (
-          <span className="flex min-w-0 items-center gap-1 overflow-hidden text-xs whitespace-nowrap text-muted-foreground">
+          <span className="flex min-w-0 items-center gap-1 overflow-hidden text-xs leading-(--table-subline-leading) whitespace-nowrap text-muted-foreground">
             {parts.map((part, index) => (
               <Fragment key={part.key}>
                 {index > 0 ? (

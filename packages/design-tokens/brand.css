@@ -1,25 +1,25 @@
 /* Generated from tokens.json. Edit the source and run pnpm generate. */
 /* A nested data-theme subtree re-scopes either palette, so a Light pane
-   renders inside Warm Dark and back. */
+   renders inside Dark and back. */
 :root,
 [data-theme="light"] {
-  --brand-foreground: #1a1916;
-  --brand-foreground-secondary: #4d4a43;
-  --brand-graphite-secondary: #645f56;
-  --brand-canvas: #f6f4ee;
-  --brand-tray: #ece8df;
+  --brand-foreground: #1c241e;
+  --brand-foreground-secondary: #4d5b50;
+  --brand-graphite-secondary: #61695f;
+  --brand-canvas: #fbfcf8;
+  --brand-tray: #f4f6ee;
   --brand-surface: #ffffff;
-  --brand-inset: #f3f0e8;
-  --brand-hairline: #e1ddd3;
-  --brand-hairline-strong: #cfcac0;
-  --brand-input-border: #7c766b;
-  --brand-input-border-hover: #57534a;
-  --brand-menu-focus: #e6e2d8;
-  --brand-interaction: #1b4332;
-  --brand-interaction-hover: #143326;
+  --brand-inset: #f4f6ee;
+  --brand-hairline: #e2e6de;
+  --brand-hairline-strong: #cdd6ca;
+  --brand-input-border: #798775;
+  --brand-input-border-hover: #61695f;
+  --brand-menu-focus: #e7f3e7;
+  --brand-interaction: #22633d;
+  --brand-interaction-hover: #184d2e;
   --brand-on-accent: #ffffff;
-  --brand-link: #2952cc;
-  --brand-link-surface: #ebf0fd;
+  --brand-link: #22633d;
+  --brand-link-surface: #e7f3e7;
   --brand-proposal-border: #8aa899;
   --brand-proposal-surface: #f1f6f3;
   --brand-signal: #ddf065;
@@ -41,11 +41,11 @@
   --brand-work-failed: #ba2639;
   --brand-work-stalled: #866200;
   --brand-work-stalled-mark: #b07f08;
-  --brand-work-queued: #676158;
-  --brand-work-paused: #645f56;
+  --brand-work-queued: #61695f;
+  --brand-work-paused: #61695f;
   --brand-work-progress-done: #186e4a;
-  --brand-neutral-status: #676158;
-  --brand-slate: #645f56;
+  --brand-neutral-status: #61695f;
+  --brand-slate: #61695f;
   --brand-action-create: #186e4a;
   --brand-action-create-surface: #e6f4ed;
   --brand-action-change: #866200;
@@ -113,23 +113,23 @@
 
 :root[data-theme="dark"],
 [data-theme="dark"] {
-  --brand-foreground: #f2efe8;
-  --brand-foreground-secondary: #b9b4aa;
-  --brand-graphite-secondary: #a69f93;
-  --brand-canvas: #131210;
-  --brand-tray: #1b1a17;
-  --brand-surface: #23211e;
-  --brand-inset: #171613;
-  --brand-hairline: #2f2d28;
-  --brand-hairline-strong: #423f38;
-  --brand-input-border: #7c766c;
-  --brand-input-border-hover: #aaa397;
-  --brand-menu-focus: #33302b;
-  --brand-interaction: #efece4;
-  --brand-interaction-hover: #ddd8cc;
-  --brand-on-accent: #131210;
-  --brand-link: #7da0ff;
-  --brand-link-surface: #1e263d;
+  --brand-foreground: #edf3eb;
+  --brand-foreground-secondary: #cbd7ca;
+  --brand-graphite-secondary: #b4bfb2;
+  --brand-canvas: #151a16;
+  --brand-tray: #29372b;
+  --brand-surface: #202721;
+  --brand-inset: #29372b;
+  --brand-hairline: #39443a;
+  --brand-hairline-strong: #526153;
+  --brand-input-border: #839781;
+  --brand-input-border-hover: #b4bfb2;
+  --brand-menu-focus: #354a39;
+  --brand-interaction: #a4d9ab;
+  --brand-interaction-hover: #bdebc0;
+  --brand-on-accent: #151a16;
+  --brand-link: #a4d9ab;
+  --brand-link-surface: #29372b;
   --brand-proposal-border: #4a6658;
   --brand-proposal-surface: #1a231f;
   --brand-signal: #d9f05e;
@@ -151,11 +151,11 @@
   --brand-work-failed: #f57386;
   --brand-work-stalled: #ebc84b;
   --brand-work-stalled-mark: #ebc84b;
-  --brand-work-queued: #a39c90;
-  --brand-work-paused: #9d968a;
+  --brand-work-queued: #abb7a9;
+  --brand-work-paused: #b4bfb2;
   --brand-work-progress-done: #4fd19a;
-  --brand-neutral-status: #a09a8e;
-  --brand-slate: #ada79d;
+  --brand-neutral-status: #abb7a9;
+  --brand-slate: #b4bfb2;
   --brand-action-create: #4fd19a;
   --brand-action-create-surface: #1a3328;
   --brand-action-change: #ebc84b;

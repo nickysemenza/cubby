@@ -35,7 +35,12 @@ export function BadgeWarning({
 }) {
   return (
     <>
-      <WarningIcon aria-hidden className="size-3.5 shrink-0 text-warning-ink" />
+      {/* On the current row's primary fill the warning hue loses contrast,
+          so the glyph takes the row's ink; the label still says why. */}
+      <WarningIcon
+        aria-hidden
+        className="size-3.5 shrink-0 text-warning-ink in-[[aria-current=page]]:text-primary-foreground"
+      />
       <span className="sr-only">{label}</span>
     </>
   );

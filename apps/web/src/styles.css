@@ -1,10 +1,8 @@
 @import "tailwindcss";
 @import "@daveyplate/better-auth-ui/css";
 @import "tw-animate-css";
-/* Sunroom Hybrid (Botanica) tokens — generated from packages/design-tokens/tokens.json.
-   Unified Light + Warm Dark palette shared 1:1 between Web and Apple OS 27. */
+/* Shared Orchard palette generated from packages/design-tokens/tokens.json. */
 @import "@cubby/design-tokens/brand.css";
-@import "./orchard.css";
 
 /* `data-theme` on <html> (or a scoped preview pane) holds the resolved scheme.
    Exclude light panes nested inside a dark root so `dark:` utilities don't leak. */
@@ -229,7 +227,7 @@
 /*
   Sunroom Hybrid (Botanica) — Semantic Runtime Variables
   All palette values flow from @cubby/design-tokens/brand.css. Roles resolve on
-  every [data-theme] subtree as well as :root, so a nested Light or Warm Dark
+  every [data-theme] subtree as well as :root, so a nested Light or Dark
   pane renders its own scheme authentically.
 */
 :root,
@@ -267,7 +265,7 @@
   --proposal-surface: var(--brand-proposal-surface);
   --hairline-soft: color-mix(in srgb, var(--brand-hairline) 60%, transparent);
   --hairline-strong: var(--brand-hairline-strong);
-  --checkbox-border: var(--brand-input-border);
+  --checkbox-border: var(--brand-graphite-secondary);
   --thumbnail-ring-color: rgb(0 0 0 / 0.1);
 
   /* CTA, Links, Selection, Attention, Urgency */
@@ -292,7 +290,7 @@
     var(--brand-interaction) 7%,
     var(--brand-surface)
   );
-  --row-selected: color-mix(in oklab, var(--link) 9%, var(--brand-surface));
+  --row-selected: var(--brand-link-surface);
   --row-selected-hover: color-mix(in srgb, var(--link) 12%, var(--card));
   --row-current-selected: var(--row-selected-hover);
   --row-current-selected-hover: color-mix(
@@ -380,12 +378,14 @@
   --border-spine: 1px;
   --border-spine-card: 1px;
 
-  /* Geometry: Higher-density 38px default / 28px compact table mode */
+  /* Touch and narrow geometry. Keep desktop in sync with density.ts. */
   --table-row-height: 38px;
   --table-row-height-dense: 28px;
   --table-row-height-two-line: 38px;
   --table-header-height: 30px;
   --table-cell-leading: 1.2rem;
+  --table-identity-gap: 0.125rem;
+  --table-subline-leading: 1rem;
   --table-checkbox-size: 1rem;
   --table-checkbox-glyph: 0.875rem;
   --nav-row-height: 26px;
@@ -398,7 +398,10 @@
   --control-height-sm: 28px;
   --control-height-xs: 24px;
   --input-height: 32px;
-  --section-gap: 1rem;
+  --section-gap: 0.75rem;
+  --ledger-label-width: 9rem;
+  --ledger-column-gap: 0.75rem;
+  --ledger-label-height: var(--input-height);
   --section-heading-pad: 0.375rem;
   --section-body-gap: 0.5rem;
   --app-sidebar-expanded-width: 10.5rem;
@@ -409,6 +412,18 @@
 
 @media (min-width: 48rem) and (hover: hover) and (pointer: fine) {
   :root:not([data-hosted-workspace]) {
+    --table-row-height: 34px;
+    --table-row-height-two-line: 34px;
+    --table-header-height: 28px;
+    --table-cell-leading: 15px;
+    --table-identity-gap: 0px;
+    --table-subline-leading: 14px;
+    --input-height: 30px;
+    --control-height: 30px;
+    --control-height-sm: 26px;
+    --fact-row-height: 1.625rem;
+    --ledger-label-width: 8rem;
+    --ledger-column-gap: 0.625rem;
     --section-heading-pad: 0.25rem;
     --section-body-gap: 0.25rem;
     --compact-fact-pad: 0.125rem;
@@ -442,7 +457,7 @@
   --thumbnail-ring-color: rgb(255 255 255 / 0.1);
 }
 
-/* Explicit 30px Ultra-Dense table mode scope */
+/* Explicit 28px Compact table mode scope */
 [data-table-density="dense"] {
   --table-row-height: var(--table-row-height-dense);
   --table-row-height-two-line: var(--table-row-height-dense);

@@ -5,9 +5,9 @@ import tokens from "../packages/design-tokens/tokens.json" with { type: "json" }
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-// Unified Sunroom Hybrid (Botanica) asset roles emitted to Apple Assets.xcassets.
+// Orchard asset roles emitted to Apple Assets.xcassets.
 // AccentColor is the primary CTA fill (`interaction`); Interaction is the shared
-// selection/link cobalt (`link`); Signal is citron attention (`signal`).
+// selection/link color (`link`); Signal is citron attention (`signal`).
 const assetRoles = {
   AccentColor: "interaction",
   Interaction: "link",
@@ -335,7 +335,7 @@ export function renderBrandCss(
   const lines = [
     "/* Generated from tokens.json. Edit the source and run pnpm generate. */",
     "/* A nested data-theme subtree re-scopes either palette, so a Light pane",
-    "   renders inside Warm Dark and back. */",
+    "   renders inside Dark and back. */",
     ":root,",
     '[data-theme="light"] {',
     ...Object.entries(roles).map(
@@ -751,7 +751,7 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
     colors.interaction?.dark.toLowerCase() === colors.signal?.dark.toLowerCase()
   ) {
     throw new Error(
-      "Warm Dark interaction CTA must stay distinct from Citron attention signal.",
+      "Dark interaction CTA must stay distinct from Citron attention signal.",
     );
   }
   if (
@@ -759,7 +759,7 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
     colors.positive?.dark.toLowerCase()
   ) {
     throw new Error(
-      "Warm Dark interaction CTA must stay distinct from Positive state.",
+      "Dark interaction CTA must stay distinct from Positive state.",
     );
   }
 }

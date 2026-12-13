@@ -137,7 +137,7 @@ export function ChipCluster({
       }
     }
     // The painted budget (`CLUSTER_MAX_HEIGHT`): one row height, so one chip
-    // line in 28px dense rows and two in 38px rows.
+    // line in Compact and up to two in Comfortable.
     const height = element.clientHeight;
     const allowed = chipLinesThatFit(chipHeight, lines, height);
     const available = element.clientWidth;

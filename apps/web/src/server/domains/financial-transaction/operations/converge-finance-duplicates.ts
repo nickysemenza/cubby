@@ -25,6 +25,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
 import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
 import {
+  DUPLICATE_PURCHASE_FLOOR_MINOR,
   findDuplicatePurchaseCandidates,
   findTwinTransactionConvergenceActions,
   identityPairKey,
@@ -356,6 +357,16 @@ export async function convergeFinanceDuplicatesPage(
     ),
   ];
 
+  const purchaseMergeDedupeKey = (action: PurchaseAutoMerge) =>
+    `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
+  const previouslyBlockedPurchases = await existingNeedsYouDedupeKeys(
+    db,
+    purchaseMerges.map(purchaseMergeDedupeKey),
+  );
+  const runnablePurchaseMerges = purchaseMerges.filter(
+    (action) => !previouslyBlockedPurchases.has(purchaseMergeDedupeKey(action)),
+  );
+
   let merged = 0;
   let skipped = 0;
   let attempted = 0;
@@ -373,7 +384,7 @@ export async function convergeFinanceDuplicatesPage(
     }
   }
 
-  for (const action of purchaseMerges) {
+  for (const action of runnablePurchaseMerges) {
     if (attempted >= maxMerges) break;
     if (attempted > 0 && stopAtMs !== null && Date.now() >= stopAtMs) break;
     attempted += 1;
@@ -381,9 +392,13 @@ export async function convergeFinanceDuplicatesPage(
       await autoMergeDuplicatePurchasePair(db, action, actor);
       merged += 1;
     } catch {
-      // SILENT: re-validation or planBookingFolds found a real conflict; leave the data untouched and surface the pair to NeedsYou for member review.
+      // SILENT: re-validation or planBookingFolds found a real conflict; leave the data untouched and surface >=$50 pairs to NeedsYou for member review.
       skipped += 1;
-      questions.push(purchaseQuestion(action));
+      if (
+        action.unallocated.statedTotalMinor >= DUPLICATE_PURCHASE_FLOOR_MINOR
+      ) {
+        questions.push(purchaseQuestion(action));
+      }
     }
   }
 
@@ -398,7 +413,7 @@ export async function convergeFinanceDuplicatesPage(
     if (await upsertNeedsYouQuestion(db, question)) questionsOpened += 1;
   }
 
-  const totalMerges = twinMerges.length + purchaseMerges.length;
+  const totalMerges = twinMerges.length + runnablePurchaseMerges.length;
   return {
     merged,
     questionsOpened,
