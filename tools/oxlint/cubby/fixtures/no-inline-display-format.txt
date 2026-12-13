@@ -1,0 +1,29 @@
+import { format } from "date-fns";
+import { formatDistance as distance } from "date-fns";
+import formatDay from "date-fns/format";
+import formatAge from "date-fns/formatDistance";
+import * as dates from "date-fns";
+import { addDays, parseISO, type Locale } from "date-fns";
+import { TZDate } from "@date-fns/tz";
+
+const day = new Date();
+dates.format(day, "MMM d");
+dates["formatDistance"](day, new Date());
+Intl.DateTimeFormat("en-US").format(day);
+new Intl.DateTimeFormat("en-US").format(day);
+new globalThis.Intl["DateTimeFormat"]().format(day);
+day.toLocaleString();
+day.toLocaleDateString();
+day.toLocaleTimeString();
+(42)["toLocaleString"]("en-US");
+
+const zone = new TZDate();
+new Intl.NumberFormat("en-US").format(42);
+type DateFormatter = Intl.DateTimeFormat;
+const parsed = dates.parseISO("2026-01-05");
+addDays(parseISO("2026-01-05"), 2);
+const formatter = { format: String };
+formatter.format(42);
+function useLocalFormat(dates: typeof formatter) {
+  return dates.format(42);
+}

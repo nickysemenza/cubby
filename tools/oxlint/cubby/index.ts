@@ -27,6 +27,7 @@ import { noArbitraryDynamicImportRule } from "./rules/no-arbitrary-dynamic-impor
 import { noDirectIconImportRule } from "./rules/no-direct-icon-import.ts";
 import { noDomainBarrelRule } from "./rules/no-domain-barrel.ts";
 import { noEntityRosterRule } from "./rules/no-entity-roster.ts";
+import { noInlineDisplayFormatRule } from "./rules/no-inline-display-format.ts";
 import { noModuleMockingRule } from "./rules/no-module-mocking.ts";
 import { noOrdinaryDialogBypassRule } from "./rules/no-ordinary-dialog-bypass.ts";
 import { noRawDeletedAtPredicateRule } from "./rules/no-raw-deleted-at-predicate.ts";
@@ -66,6 +67,7 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-flat-rqb-query": noFlatRqbQueryRule,
     "no-hardcoded-color-class": noHardcodedColorClassRule,
     "no-hardcoded-sentry-dsn": noHardcodedSentryDsnRule,
+    "no-inline-display-format": noInlineDisplayFormatRule,
     "no-inline-rgba-shadow": noInlineRgbaShadowRule,
     "no-module-mocking": noModuleMockingRule,
     "no-native-number-date-input": noNativeNumberDateInputRule,

@@ -88,7 +88,8 @@ beforeAll(() => {
         file.endsWith(".txt") &&
         (scope === "global" ||
           file.startsWith("require-soft-delete-filter-") ||
-          file === "no-ordinary-dialog-relative.txt"),
+          file === "no-ordinary-dialog-relative.txt" ||
+          file === "no-inline-display-format.txt"),
     );
     const paths = files.map((file) => {
       const path = join(directory, fixtureFilename(file));
@@ -137,6 +138,18 @@ function lintScopedFixture(
     .get(`scoped:${fixtureName}`)!
     .filter((diagnostic) => diagnostic.code === `${plugin}(${ruleName})`);
 }
+
+test("inline display formats are rejected in handwritten app code", () => {
+  const fixture = "no-inline-display-format.txt";
+  const rule = "no-inline-display-format";
+  assert.deepEqual(
+    lintScopedFixture(rule, fixture)
+      .map((diagnostic) => diagnostic.labels[0]?.span.line)
+      .sort((left, right) => (left ?? 0) - (right ?? 0)),
+    [1, 2, 3, 4, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+  );
+  assert.deepEqual(lintFixture(rule, fixture), []);
+});
 
 test("raw enum values in Drizzle SQL are rejected", () => {
   // The rule is global, so an OS-tmpdir fixture runs it; a fixture under
