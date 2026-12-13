@@ -29,7 +29,7 @@ function ProductCategoryInspector({
 
 function MappingSource({ row }: { row: CategoryRow }) {
   const mapping = row.spendingCategoryMapping;
-  if (mapping?.state === "direct") return <>Set here</>;
+  if (mapping?.state === "direct") return <>Direct</>;
   if (mapping?.source)
     return (
       <span>

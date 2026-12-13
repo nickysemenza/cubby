@@ -210,8 +210,8 @@ struct TodayBriefingPresentation {
                 records.title = nil
                 records.rows = records.rows.map { row in
                     var row = row
-                    if let due = row.trailing, let date = DatePresentation.plainDate(due) {
-                        row.trailing = date.text
+                    if let due = row.trailing, let date = DatePresentation.plainDate(due, compact: true) {
+                        row.trailing = date.absolute
                     }
                     return row
                 }

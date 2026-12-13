@@ -383,9 +383,6 @@ package struct EntityListView: View {
                     .accessibilityIdentifier("browse.\(key.rawValue).create")
                 }
             }
-            if key.nativeActions.contains(.create), hasControls {
-                ToolbarSpacer(.fixed, placement: .topBarTrailing)
-            }
             if hasControls {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -395,6 +392,13 @@ package struct EntityListView: View {
                     }
                     .accessibilityLabel("List controls")
                 }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Capture", systemImage: "camera") {
+                    appModel.navigator.openCamera(mode: nil)
+                }
+                .accessibilityHint("Opens the camera to scan, count, or photograph")
+                .accessibilityIdentifier("capture.toolbar")
             }
         }
     #endif

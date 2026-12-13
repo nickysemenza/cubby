@@ -8,7 +8,7 @@ import CubbyRecordWorkflows
 import SwiftUI
 
 /// The Summary lens: one curated sheet on the canvas that answers the human question a record
-/// exists for, then hands back to the Full Record through counted bridge chips. It dispatches on
+/// exists for, then hands back to the Full Record through the section menu. It dispatches on
 /// the manifest's `detailSummaryLayout`: Recipe, Project and Meal have their own native views;
 /// every other entity composes the shared Summary block kit from its declared fields, photos,
 /// notes, dates, summary reports and relation counts. It never owns data the Full Record lacks.
@@ -38,7 +38,7 @@ struct EntitySummaryView: View {
                         busy: actionsBusy, perform: onAction)
                 }
                 layoutBody(facts)
-                FullRecordBridgeFooterView(links: bridgeLinks) { openFullRecord($0?.id) }
+                FullRecordBridgeFooterView(links: bridgeLinks) { openFullRecord($0.id) }
             }
             .padding(CubbyTokens.sheetInset)
             .sunroomSurface(.sheet)
@@ -48,7 +48,6 @@ struct EntitySummaryView: View {
             .frame(maxWidth: .infinity)
         }
         .background(CubbyTokens.canvas)
-        .captureButtonClearance()
         .accessibilityIdentifier("detail.\(descriptor.key.rawValue).summary")
         .task(id: row.id) {
             for section in relationSections { await section.list.loadInitial() }
@@ -229,7 +228,7 @@ private struct GenericSummaryLayout: View {
         case .facts(let title):
             if !facts.factLines.isEmpty {
                 #if os(iOS)
-                    SummaryFactsGrid(title: title, descriptor: descriptor, row: row, lines: facts.factLines)
+                    SummaryFactsList(title: title, descriptor: descriptor, row: row, lines: facts.factLines)
                 #else
                     ReceiptLedgerView(title: title, lines: facts.factLines)
                 #endif
@@ -279,87 +278,59 @@ private struct GenericSummaryLayout: View {
 }
 
 #if os(iOS)
-    private struct SummaryFactsGrid: View {
+    private struct SummaryFactsList: View {
         let title: String
         let descriptor: EntityDescriptor
         let row: EntityRow
         let lines: [ReceiptLine]
-        @Environment(\.dynamicTypeSize) private var textSize
+        @State private var expanded = false
 
         var body: some View {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 SummaryBlockHeader(title)
-                FactColumns(singleColumn: textSize.isAccessibilitySize, gap: CubbyTokens.Space.sm) {
-                    ForEach(lines) { line in
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(line.label).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
-                            value(line)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
+                ForEach(lines.prefix(expanded ? lines.count : 6)) { line in
+                    LabeledContent {
+                        value(line)
+                    } label: {
+                        Text(line.label).foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(CubbyTokens.Space.sm)
-                .background(CubbyTokens.well, in: .rect(cornerRadius: CubbyTokens.Radius.well))
+                if lines.count > 6 {
+                    Button(expanded ? "Show less" : "Show all \(lines.count) fields") { expanded.toggle() }
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                }
             }
         }
 
         @ViewBuilder private func value(_ line: ReceiptLine) -> some View {
             let field = descriptor.field(line.id)
-            if let field, let reference = EntityFieldValue.reference(in: row.raw, field: field) {
-                RecordReferenceLink(ref: RecordReference(reference), style: .field)
-                    .font(.subheadline)
+            if let field, let target = field.reference, target.multiple,
+                let items = field.surfaceValue(in: row.raw, surface: "detail")?.arrayValue
+            {
+                let links = items.compactMap { item -> RecordReference? in
+                    guard let id = item["id"]?.stringValue ?? item.stringValue else { return nil }
+                    return RecordReference(
+                        entity: target.entity, id: id, title: item["name"]?.stringValue,
+                        emoji: item["emoji"]?.stringValue)
+                }
+                VStack(alignment: .trailing, spacing: 0) {
+                    ForEach(links, id: \.id) { link in
+                        RecordReferenceLink(ref: link, alignment: .trailing)
+                            .frame(minHeight: CubbyTokens.touchTarget)
+                    }
+                }
+            } else if let field, let reference = EntityFieldValue.reference(in: row.raw, field: field) {
+                RecordReferenceLink(ref: RecordReference(reference), alignment: .trailing)
+                    .frame(minHeight: CubbyTokens.touchTarget)
             } else if let field,
                 let option = EntityFieldValue.option(in: row.raw, field: field, surface: "detail"),
                 let pill = StatusPill(text: line.amount, option: option)
             {
                 pill
             } else {
-                Text(line.amount).font(.subheadline.weight(.medium)).monospacedDigit().textSelection(.enabled)
-            }
-        }
-    }
-
-    /// Pair adjacent facts only when both labels and values fit at their natural widths.
-    private struct FactColumns: Layout {
-        let singleColumn: Bool
-        let gap: CGFloat
-
-        private func frames(width: CGFloat, views: Subviews) -> [CGRect] {
-            let column = max(0, (width - gap) / 2)
-            var result: [CGRect] = []
-            var y: CGFloat = 0
-            while result.count < views.count {
-                let i = result.count
-                let pair =
-                    !singleColumn && i + 1 < views.count
-                    && views[i].sizeThatFits(.unspecified).width <= column
-                    && views[i + 1].sizeThatFits(.unspecified).width <= column
-                let w = pair ? column : width
-                var height: CGFloat = 0
-                for j in 0..<(pair ? 2 : 1) {
-                    let h = views[i + j].sizeThatFits(.init(width: w, height: nil)).height
-                    height = max(height, h)
-                    result.append(CGRect(x: CGFloat(j) * (w + gap), y: y, width: w, height: h))
-                }
-                y += height + gap
-            }
-            return result
-        }
-
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            let width =
-                proposal.width.flatMap { $0.isFinite ? $0 : nil }
-                ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
-            let height = frames(width: width, views: subviews).map(\.maxY).max() ?? 0
-            return CGSize(width: width, height: height)
-        }
-
-        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ())
-        {
-            for (view, frame) in zip(subviews, frames(width: bounds.width, views: subviews)) {
-                view.place(
-                    at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-                    anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+                Text(line.amount).multilineTextAlignment(.trailing).textSelection(.enabled)
             }
         }
     }

@@ -12,10 +12,21 @@ struct PhotoAnalysisDisclosure: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let outcome {
+                Text(outcome)
+                    .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            logDisclosure
+        }
+    }
+
+    private var logDisclosure: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
             VStack(alignment: .leading, spacing: 10) {
                 if manifest.analysisLog.isEmpty {
-                    Text("Decision events will appear here as each photo is analyzed.")
+                    Text("Sorting details will appear here as Cubby checks the photos.")
                         .foregroundStyle(.secondary)
                 } else {
                     ScrollViewReader { proxy in
@@ -39,35 +50,44 @@ struct PhotoAnalysisDisclosure: View {
 
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("Vision image classification", systemImage: "eye")
-                    Label("Vision text recognition", systemImage: "text.viewfinder")
-                    Label("Cubby record lookup", systemImage: "magnifyingglass")
-                    Label(
-                        "Vision feature print",
-                        systemImage: "point.3.connected.trianglepath.dotted")
-                    Label("Capture metadata and date", systemImage: "calendar")
+                    Label("What’s in the photo", systemImage: "eye")
+                    Label("Text in the photo", systemImage: "text.viewfinder")
+                    Label("Matching Cubby records", systemImage: "magnifyingglass")
+                    Label("Similar photos", systemImage: "point.3.connected.trianglepath.dotted")
+                    Label("Capture date and details", systemImage: "calendar")
                     if let foundationModelSummary = manifest.foundationModelSummary {
                         Label(foundationModelSummary, systemImage: "apple.intelligence")
                     }
                     Text(
-                        "Vision and Foundation Models stay on-device. Cubby lookup finds existing records; no cloud AI is used."
+                        "Photo analysis runs on this device. Cubby searches your existing records for matches."
                     )
                     .foregroundStyle(.secondary)
                 }
             }
             .padding(.top, 8)
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Photo routing decision log")
-                if let latest = manifest.analysisLog.last {
-                    Text(latest.title)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
+            Text(manifest.items.count == 1 ? "How this photo was sorted" : "How these photos were sorted")
         }
         .font(.caption)
+    }
+
+    private var outcome: String? {
+        switch manifest.analysisState {
+        case .idle:
+            nil
+        case .running:
+            "Checking photos…"
+        case .complete:
+            if manifest.items.count == 1, let source = manifest.suggestedSourceTypes.values.first {
+                "Suggested type: \(EntityCatalog[source].plural)"
+            } else if manifest.suggestedSourceTypes.isEmpty {
+                "No photo types suggested. You can choose a destination."
+            } else {
+                "Suggested types for \(manifest.suggestedSourceTypes.count) of \(manifest.items.count) photos."
+            }
+        case .failed(let message):
+            message
+        }
     }
 
     private func scrollToLatest(_ proxy: ScrollViewProxy) {
@@ -86,13 +106,10 @@ private struct PhotoAnalysisLogRow: View {
                 .frame(width: 16)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(entry.title).fontWeight(.medium)
-                    Spacer(minLength: 8)
-                    Text(DatePresentation.timestamp(entry.timestamp).exact)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
+                Text(entry.title).fontWeight(.medium)
+                Text(DatePresentation.timestamp(entry.timestamp).exact)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 if let detail = entry.detail {
                     Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
                 }

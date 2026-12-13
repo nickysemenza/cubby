@@ -26,28 +26,13 @@ package extension View {
         modifier(IconSlot(width: width, textStyle: textStyle))
     }
 
-    /// Room at the foot of a compact iPhone scroll so the floating Capture button never sits on
-    /// the last row's trailing value. Regular widths (Capture in the toolbar) and Mac add nothing.
-    func captureButtonClearance() -> some View {
-        modifier(CaptureButtonClearance())
-    }
-}
-
-private struct CaptureButtonClearance: ViewModifier {
-    /// The 56pt Capture button plus its 8pt lift and a hairline of air.
-    static let height: CGFloat = 72
-
+    /// Compact single-line rows can grow for wrapping and Dynamic Type.
     #if os(iOS)
-        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+        func compactRecordRows() -> some View {
+            font(.subheadline)
+                .environment(\.defaultMinListRowHeight, CubbyTokens.touchTarget)
+        }
     #endif
-
-    func body(content: Content) -> some View {
-        #if os(iOS)
-            content.safeAreaPadding(.bottom, horizontalSizeClass == .compact ? Self.height : 0)
-        #else
-            content
-        #endif
-    }
 }
 
 private struct IconSlot: ViewModifier {

@@ -255,9 +255,11 @@ struct TodayView: View {
                 Menu {
                     Button("New task", systemImage: "checklist") { creation = .task }
                     Button("Log meal", systemImage: "fork.knife") { creation = .meal }
-                    Button("Camera", systemImage: "camera") {
-                        model.navigator.section = .capture
-                    }
+                    #if os(macOS)
+                        Button("Camera", systemImage: "camera") {
+                            model.navigator.section = .capture
+                        }
+                    #endif
                     let more = TodayCreation.additionalCreatable
                     if !more.isEmpty {
                         Divider()
@@ -456,7 +458,11 @@ struct TodayContent: View {
                 #endif
             }
         }
-        .navigationSubtitle(dateText)
+        #if os(iOS)
+            .navigationSubtitle(dynamicTypeSize.isAccessibilitySize ? "" : dateText)
+        #else
+            .navigationSubtitle(dateText)
+        #endif
     }
 
     #if os(iOS)
@@ -466,9 +472,16 @@ struct TodayContent: View {
         private var iOSList: some View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Text(dateText).font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     CalendarWeekGlance()
-                    if let needsYou { needsYouGroup(needsYou) }
+                    if let needsYou, needsYou.showsAlertsOrStatus { needsYouGroup(needsYou) }
                     TodayGroup(section: .tasks) { taskContent }
+                    if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
+                        TodayNeedsYouRows(model: needsYou, style: .cards)
+                    }
                     TodayGroup(section: .meals) { mealContent }
                     TodayGroup(section: .nutrition) { nutritionContent }
                     if !browseEntities.isEmpty {
@@ -486,7 +499,6 @@ struct TodayContent: View {
                 .frame(maxWidth: horizontalSizeClass == .regular ? 760 : .infinity)
                 .frame(maxWidth: .infinity)
             }
-            .captureButtonClearance()
             .background(CubbyTokens.canvas)
             .refreshControl(onRefresh)
             .accessibilityIdentifier("today.sections")
@@ -697,12 +709,15 @@ struct TodayContent: View {
 
         private var macLeftColumn: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
-                if let needsYou {
+                if let needsYou, needsYou.showsAlertsOrStatus {
                     MacTodayGroup(title: TodaySection.needsYou.rawValue) {
                         TodayNeedsYouRows(model: needsYou)
                     }
                 }
                 MacTodayGroup(title: TodaySection.tasks.rawValue, detail: taskStats) { taskContent }
+                if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
+                    TodayNeedsYouRows(model: needsYou)
+                }
                 if !browseEntities.isEmpty {
                     MacTodayGroup(title: TodaySection.browse.rawValue) { browseRecordsContent }
                 }

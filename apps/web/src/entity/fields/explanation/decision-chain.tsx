@@ -256,7 +256,7 @@ export function FieldChain({
         ? fieldDecidingLine({ kind: "set", by })
         : assignment?.kind === "inherit"
           ? FIELD_RELEASED_LABEL
-          : "Set here";
+          : "This record";
   const result = envelope?.result;
   const rows: Parameters<typeof DecisionLevels>[0]["rows"][number][] = [
     {

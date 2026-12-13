@@ -41,9 +41,9 @@ import {
   SummaryMasthead,
   type SummaryMetaItem,
   type SummaryPhoto,
-  SummarySection,
 } from "~/ui/domain/summary-blocks";
 import { LifecycleStepper } from "~/ui/machinery/lifecycle-stepper";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { SummarySlotBody } from "./detail-summary";
@@ -457,14 +457,14 @@ function SummaryReports({
       }
     >
       {model.reports.map((slot) => (
-        <SummarySection key={slot.id} title={slot.title}>
-          <SummarySlotBody
-            entity={entity}
-            id={id}
-            slot={slot}
-            reportSlots={model.reportSlots}
-          />
-        </SummarySection>
+        <SummarySlotBody
+          key={slot.id}
+          section
+          entity={entity}
+          id={id}
+          slot={slot}
+          reportSlots={model.reportSlots}
+        />
       ))}
     </div>
   );
@@ -520,9 +520,29 @@ function KeyFacts({
   title?: string;
   limit?: number;
 }) {
-  const facts = [...model.facts, ...model.figures.slice(4)].slice(0, limit);
+  const facts = [...model.facts, ...model.figures.slice(4)];
   if (facts.length === 0) return null;
-  return <ReceiptLedger variant="spec" title={title} lines={toLines(facts)} />;
+  return (
+    <>
+      <ReceiptLedger
+        variant="spec"
+        title={title}
+        lines={toLines(facts.slice(0, limit))}
+      />
+      {facts.length > limit ? (
+        <Disclosure
+          keepFolded
+          summary={`${facts.length - limit} more ${facts.length - limit === 1 ? "field" : "fields"}`}
+        >
+          <ReceiptLedger
+            variant="spec"
+            title="More fields"
+            lines={toLines(facts.slice(limit))}
+          />
+        </Disclosure>
+      ) : null}
+    </>
+  );
 }
 
 /**
@@ -733,7 +753,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
     <article
       aria-label={`${model.singular} summary`}
       data-summary-layout={layout}
-      className="flex min-w-0 flex-col gap-6 px-4 py-5 sm:px-6"
+      className="flex min-w-0 flex-col gap-4 px-4 py-5 sm:gap-6 sm:px-6 [&>div:empty]:hidden"
     >
       {body}
       {footer}

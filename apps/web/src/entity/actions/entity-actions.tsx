@@ -323,6 +323,7 @@ function splitRecordActions(visible: readonly VisibleAction[]) {
   const primaryIndex = visible.findIndex(
     ({ action, availability }) =>
       action.group !== "destructive" &&
+      action.verb !== "bulkEdit" &&
       action.placement === "primary" &&
       availability.status === "available",
   );

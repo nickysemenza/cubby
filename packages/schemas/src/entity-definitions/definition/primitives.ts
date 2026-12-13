@@ -236,7 +236,7 @@ export const PHASE_GROUPING_KEY = "phase";
  */
 export const INHERITANCE_SOURCE_LABELS = {
   inherited: "Inherited",
-  set: "Set here",
+  set: "Direct",
 } as const;
 export const INHERITANCE_SOURCES = [
   "inherited",

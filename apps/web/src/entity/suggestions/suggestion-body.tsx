@@ -189,7 +189,7 @@ export function SuggestionBody({
     <DecisionLevels
       deciding={current !== null ? "own" : undefined}
       rows={[
-        { level: "own", title: "Set here", children: current },
+        { level: "own", title: "Current value", children: current },
         {
           level: "pending",
           title: "Cubby's suggestion",

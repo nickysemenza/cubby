@@ -19,6 +19,9 @@ final class TodayNeedsYouModel {
     /// Missing facts stay quiet and never raise it.
     var badgeCount: Int? { digest?.badgeCount }
 
+    var showsAlertsOrStatus: Bool { digest == nil || error != nil || (badgeCount ?? 0) > 0 }
+    var hasMissingFacts: Bool { digest?.missingFactGroups.isEmpty == false }
+
     func refresh() async {
         guard !loading else { return }
         loading = true

@@ -960,7 +960,7 @@ export const { definition, readSchemas } = defineEntityModel(
           deriveSchema: true,
           options: [
             { value: "inherit", label: "Inherited" },
-            { value: "explicit", label: "Set here" },
+            { value: "explicit", label: "Direct" },
           ],
         },
         // Matches the effective acquisition purchase (explicitly linked, else

@@ -1074,7 +1074,7 @@ async function productOwnersEvidence(
           : "Household"),
       state: inherited
         ? { kind: "not_reached", label: "Inherited" }
-        : { kind: "done", label: "Set here" },
+        : { kind: "done", label: "Direct" },
     };
     contributors.push({
       chain: {

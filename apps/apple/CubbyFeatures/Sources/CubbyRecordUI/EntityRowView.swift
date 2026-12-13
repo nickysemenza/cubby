@@ -300,11 +300,13 @@ package struct EntityRowView: View {
     }
 }
 
-private struct RelativeDateDisplay: View {
+package struct RelativeDateDisplay: View {
+    package init(value: String) { self.value = value }
+
     let value: String
     @Environment(\.locale) private var locale
 
-    var body: some View {
+    package var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             if let display = DatePresentation.value(value, now: context.date, compact: true, locale: locale) {
                 Text(display.relative)

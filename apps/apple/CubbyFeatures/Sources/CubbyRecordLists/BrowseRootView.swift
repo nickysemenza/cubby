@@ -27,8 +27,8 @@ import SwiftUI
             }
             .accessibilityIdentifier("browse.catalog")
             .listStyle(.insetGrouped)
+            .compactRecordRows()
             .listSectionSpacing(.compact)
-            .captureButtonClearance()
             .sunroomListCanvas()
             .cubbyScreen()
             .navigationTitle(title)
@@ -84,7 +84,7 @@ import SwiftUI
                                         .cubbyIconSlot()
                                 }
                                 Text("Open \(destination.label) on web")
-                                    .font(.cubbyBody)
+
                                 Spacer(minLength: CubbyTokens.Space.sm)
                                 Image(systemName: "arrow.up.right")
                                     .foregroundStyle(.secondary)
@@ -101,8 +101,6 @@ import SwiftUI
                 }
             }
             Section {
-                // Work and its audit history stay one tap away on iPhone, which has no
-                // Work tab; Today's Work section shows only what needs attention.
                 NavigationLink(value: Route.activityList) {
                     Label("Work", systemImage: AppSection.activity.symbol)
                         .frame(minHeight: CubbyTokens.touchTarget)
@@ -154,7 +152,7 @@ import SwiftUI
                 Image(systemName: destination.sfSymbol ?? AppSection.calendar.symbol)
                     .foregroundStyle(AppDomain.plan.color)
                     .cubbyIconSlot()
-                Text(destination.label).font(.cubbyBody)
+                Text(destination.label)
                 Spacer(minLength: CubbyTokens.Space.sm)
             }
             .frame(minHeight: CubbyTokens.touchTarget)
@@ -214,7 +212,7 @@ import SwiftUI
                 DomainMark(descriptor.key, style: .symbol, size: 15, hued: true)
                     .cubbyIconSlot()
                 Text(descriptor.plural)
-                    .font(.cubbyBody)
+
                 Spacer(minLength: CubbyTokens.Space.sm)
                 if let count { NativeCountBadge(count: count) }
             }

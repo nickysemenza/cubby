@@ -6,9 +6,7 @@ import CubbyRecordUI
 import CubbyRecords
 import SwiftUI
 
-/// Work shows Needs you (alerts first, quiet missing facts folded away), this device's work, Runs
-/// in progress and Runs needing attention, then All changes (the audit history). The household's actionable work across every
-/// source is web's `/work`.
+/// Work shows alerts and runs, device activity, and a handoff to the household queue.
 struct ActivityView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
@@ -17,6 +15,7 @@ struct ActivityView: View {
     @State private var attention: GenericEntityListModel?
     @State private var needsYou: TodayNeedsYouModel?
     @State private var showingStandingRules = false
+    @State private var showingHouseholdWork = false
 
     private var hasLocalWork: Bool {
         appModel.companionImageActivity.phase == .processing
@@ -33,11 +32,25 @@ struct ActivityView: View {
     var body: some View {
         List {
             Group {
-                needsYouSection
+                if let needsYou, needsYou.showsAlertsOrStatus { needsYouSection(needsYou) }
+                if isQuietRunList(attention), isQuietRunList(inProgress) {
+                    Section {
+                        Text("No runs in progress or needing attention.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    if !isQuietRunList(attention) {
+                        runSection("Runs needing attention", phase: "needs", model: attention)
+                    }
+                    if !isQuietRunList(inProgress) {
+                        runSection("In progress", phase: "active", model: inProgress)
+                    }
+                }
+                if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
+                    needsYouSection(needsYou)
+                }
                 localExecution()
-                runSection("In progress", phase: "active", model: inProgress)
-                runSection("Runs needing attention", phase: "needs", model: attention)
-                // Audit history lives here on every platform; household work continues on web.
                 Section {
                     activityDestination(.auditHistory) {
                         Label("All changes", systemImage: "clock")
@@ -54,18 +67,30 @@ struct ActivityView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("activity.standingRules")
-                    OpenOnWebButton(target: .route(path: "/work"), label: "Open Work on web")
+                    Button {
+                        showingHouseholdWork = true
+                    } label: {
+                        Label("Review household work", systemImage: "tray.full")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the household work queue")
                 }
             }
             // Rows are sheets on the Sunroom canvas, as on Today and record detail.
             .sunroomRowOnPhone()
         }
         .cubbySectionStyle()
-        .captureButtonClearance()
         .sunroomListCanvas()
         .navigationTitle("Work")
         .sheet(isPresented: $showingStandingRules) {
             StandingRulesView(client: appModel.client)
+        }
+        .sheet(isPresented: $showingHouseholdWork, onDismiss: { Task { await load() } }) {
+            NavigationStack {
+                HostedWorkspaceView(surface: .work(cluster: nil), title: "Household work")
+            }
         }
         .refreshControl { await load() }
         .task(id: "\(appModel.host)-\(scenePhase == .active)-\(hasLocalWork)") {
@@ -117,11 +142,11 @@ struct ActivityView: View {
     #endif
 
     /// Alerts lead with the warning badge; missing facts stay folded and never count toward it.
-    @ViewBuilder private var needsYouSection: some View {
-        if let needsYou {
-            Section {
-                TodayNeedsYouRows(model: needsYou)
-            } header: {
+    private func needsYouSection(_ needsYou: TodayNeedsYouModel) -> some View {
+        Section {
+            TodayNeedsYouRows(model: needsYou)
+        } header: {
+            if needsYou.showsAlertsOrStatus {
                 HStack {
                     Text("Needs you")
                     Spacer()
@@ -130,8 +155,8 @@ struct ActivityView: View {
                     }
                 }
             }
-            .accessibilityIdentifier("activity.needsYou")
         }
+        .accessibilityIdentifier("activity.needsYou")
     }
 
     private func load() async {
@@ -162,6 +187,11 @@ struct ActivityView: View {
             groupDimensions: [], nested: false)
     }
 
+    private func isQuietRunList(_ model: GenericEntityListModel?) -> Bool {
+        guard let model, model.phase == .loaded else { return false }
+        return model.rows.isEmpty && model.refreshError == nil && (model.meta?.totalCount ?? 0) == 0
+    }
+
     @ViewBuilder private func runSection(
         _ title: String, phase: String, model: GenericEntityListModel?
     ) -> some View {
@@ -169,7 +199,11 @@ struct ActivityView: View {
             if let model {
                 ForEach(model.rows) { row in
                     activityDestination(.entityDetail(.run, id: row.id)) {
-                        EntityRowView(key: .run, row: row)
+                        #if os(iOS)
+                            WorkRunRow(row: row)
+                        #else
+                            EntityRowView(key: .run, row: row)
+                        #endif
                     }
                     .navigationLinkIndicatorVisibility(.hidden)
                     .recordListRowInsets()
@@ -225,7 +259,6 @@ struct ActivityView: View {
             Label(message, systemImage: "exclamationmark.triangle")
                 .font(.callout).foregroundStyle(CubbyTokens.warning)
         case .loaded:
-            if model.rows.isEmpty { Text("None right now").font(.callout).foregroundStyle(.secondary) }
             if let error = model.refreshError {
                 InlineLoadFailure(message: error) { await model.refresh() }
             }
@@ -234,10 +267,11 @@ struct ActivityView: View {
 
     @ViewBuilder private func localExecution() -> some View {
         let activities = appModel.backgroundActivity.visibleActivities
+        let worker = appModel.companionImageActivity
         Section {
-            // A control is a row, never a footer: footers explain.
-            Toggle("Automatic work on this device", isOn: automaticWorkBinding)
-            CompanionWorkerStatusRow(activity: appModel.companionImageActivity)
+            if worker.showsStatusInWork {
+                CompanionWorkerStatusRow(activity: worker)
+            }
             if !activities.isEmpty {
                 ForEach(activities) { activity in
                     let row = LocalActivityRow(activity: activity) {
@@ -258,6 +292,7 @@ struct ActivityView: View {
                     }
                 }
             }
+            Toggle("Automatic work on this device", isOn: automaticWorkBinding)
         } header: {
             Text("This device")
         }
@@ -372,3 +407,38 @@ struct LocalActivityDetailView: View {
         #endif
     }
 }
+
+#if os(iOS)
+    /// The queue needs the run title and outcome. Cost, traces and individual steps live in detail.
+    private struct WorkRunRow: View {
+        let row: EntityRow
+        @Environment(\.dynamicTypeSize) private var textSize
+
+        var body: some View {
+            let descriptor = EntityCatalog[.run]
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(row.title)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+                WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                    if let state = descriptor.recordState(in: row.raw) {
+                        Text(state.label).fontWeight(.semibold).foregroundStyle(CubbyTokens.foreground)
+                    }
+                    if let progress = descriptor.recordProgress(in: row.raw) {
+                        Text(progress.label)
+                    }
+                    if let start = row.raw["startedAt"]?.stringValue {
+                        RelativeDateDisplay(value: start)
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+        }
+    }
+#endif

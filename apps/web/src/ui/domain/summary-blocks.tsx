@@ -1,4 +1,3 @@
-import { ArrowRightIcon } from "@phosphor-icons/react/dist/csr/ArrowRight";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 
@@ -6,6 +5,7 @@ import { formatCount, formatPercent } from "~/lib/number-format";
 import { Image } from "~/ui/domain/image";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 /**
  * The Summary lens's shared Paper & Hairline blocks. Every block draws only
@@ -937,60 +937,38 @@ export interface FullRecordBridgeLink {
   count?: number;
 }
 
-/**
- * The Summary's way out: a quiet hairline footer naming the Full Record bands
- * this Summary left out, each a counted link that opens that band.
- */
+/** The header switches lenses. These links jump straight to individual sections. */
 export function FullRecordBridgeFooter({
   items,
   onOpenFullRecord,
-  label = "In Full Record",
   className,
 }: {
   items: readonly FullRecordBridgeLink[];
   onOpenFullRecord: (sectionId?: string) => void;
-  label?: string;
   className?: string;
 }) {
+  if (items.length === 0) return null;
   return (
-    <footer
-      aria-label={label}
-      className={cn(
-        "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2 border-t border-border pt-3 text-sm",
-        className,
-      )}
-    >
-      <span className="mr-1 text-muted-foreground">{label}</span>
-      {items.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          onClick={() => onOpenFullRecord(item.id)}
-          className="relative inline-flex h-7 items-center gap-1.5 rounded-chip border border-border bg-sheet px-2 text-foreground outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring max-md:after:absolute max-md:after:-inset-y-2"
-        >
-          {item.label}
-          {item.count !== undefined ? (
-            <span
-              className={cn(
-                "font-mono text-xs tabular-nums",
-                item.count === 0
-                  ? "text-muted-foreground/60"
-                  : "text-muted-foreground",
-              )}
+    <footer className={cn("border-t border-border pt-2 text-sm", className)}>
+      <Disclosure keepFolded summary="Jump to section">
+        <div className="flex flex-wrap gap-x-3">
+          {items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onOpenFullRecord(item.id)}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-sm px-1 text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring md:min-h-8"
             >
-              {formatCount(item.count)}
-            </span>
-          ) : null}
-        </button>
-      ))}
-      <button
-        type="button"
-        onClick={() => onOpenFullRecord()}
-        className="ml-auto inline-flex h-7 items-center gap-1 rounded-sm px-1 text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        Open Full Record
-        <ArrowRightIcon aria-hidden="true" className="size-3.5" />
-      </button>
+              {item.label}
+              {item.count !== undefined ? (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {formatCount(item.count)}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      </Disclosure>
     </footer>
   );
 }
