@@ -311,8 +311,8 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
             data-slot="dialog-form-body"
             data-field-layout={fieldLayout}
             className={cn(
-              "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-4",
-              fieldLayout === "ledger" ? "space-y-2" : "space-y-3",
+              "min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain px-3 pt-1 pb-3",
+              "[&_[data-slot=section-heading]_h4]:text-(length:--text-2xs) [&_[data-slot=section-heading]_h4]:font-semibold [&_[data-slot=section-heading]_h4]:tracking-[0.06em] [&_[data-slot=section-heading]_h4]:text-muted-foreground [&_[data-slot=section-heading]_h4]:uppercase",
             )}
           >
             {children}

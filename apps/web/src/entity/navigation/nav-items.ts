@@ -39,7 +39,6 @@ import {
   domainForEntity,
   domainForRoute,
   domainIconClass,
-  domainSurfaceClass,
 } from "~/ui/surfaces/domain-wayfinding";
 
 export type NavItem = {
@@ -207,10 +206,15 @@ export function navIconClass(node: NavItem | NavGroup): string {
           : domainForRoute(node.to ?? "/");
   return domainIconClass(domain) || "text-muted-foreground";
 }
-/** Current rows use the section hue, including entity destinations filed outside their identity domain. */
-export function navActiveClass(node: NavItem | NavGroup): string {
-  return domainSurfaceClass(node.domain);
-}
+/**
+ * The current destination in the rail, its flyouts and the More navigator: a
+ * solid primary row. Drop `navIconClass` on that row so the icon, label and
+ * count all take `primary-foreground`; a domain hue on the fill falls below
+ * contrast. Hover keeps the fill, so the you-are-here cue never flickers.
+ * Inactive rows keep their domain-hued icon as the wayfinding cue.
+ */
+export const navCurrentClass =
+  "bg-primary font-semibold text-primary-foreground hover:bg-primary hover:text-primary-foreground";
 export function navItemLinkProps(item: NavItem, active: boolean) {
   return {
     to: item.to,

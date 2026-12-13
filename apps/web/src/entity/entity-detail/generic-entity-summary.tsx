@@ -753,7 +753,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
     <article
       aria-label={`${model.singular} summary`}
       data-summary-layout={layout}
-      className="flex min-w-0 flex-col gap-4 px-4 py-5 sm:gap-6 sm:px-6 [&>div:empty]:hidden"
+      className="flex min-w-0 flex-col gap-3.5 px-4 pt-3.5 pb-4 sm:gap-4.5 sm:px-5 sm:pt-4 sm:pb-5 [&_.text-hero]:text-xl [&>div:empty]:hidden"
     >
       {body}
       {footer}

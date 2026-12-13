@@ -20,7 +20,7 @@ import {
   type NavItem,
   navItemLinkProps,
   navIconClass,
-  navActiveClass,
+  navCurrentClass,
 } from "./nav-items";
 import {
   NavigationBadgeLink,
@@ -53,11 +53,13 @@ export function SidebarRailGroup({
                 <button
                   type="button"
                   className={cn(
-                    "mb-0.5 flex h-7 items-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus:outline-none",
+                    "mb-0.5 flex h-7 items-center rounded-md transition-colors focus:outline-none",
                     expanded
                       ? "w-full justify-start gap-2 px-2"
                       : "w-7 justify-center",
-                    active && ["text-foreground", navActiveClass(group)],
+                    active
+                      ? navCurrentClass
+                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                   )}
                   aria-label={group.label}
                   aria-current={active ? "page" : undefined}
@@ -67,7 +69,7 @@ export function SidebarRailGroup({
           }
         >
           <Icon
-            className={cn("size-3.5", navIconClass(group))}
+            className={cn("size-3.5", !active && navIconClass(group))}
             weight={active ? "bold" : "regular"}
             aria-hidden="true"
           />
@@ -112,12 +114,14 @@ export function SidebarRailLeaf({
         <Link
           {...navItemLinkProps(item, active)}
           className={cn(
-            "relative mb-0.5 flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground",
-            active && ["text-foreground", navActiveClass(item)],
+            "relative mb-0.5 flex size-7 items-center justify-center rounded-md transition-colors",
+            active
+              ? navCurrentClass
+              : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
           )}
         >
           <Icon
-            className={cn("size-3.5", navIconClass(item))}
+            className={cn("size-3.5", !active && navIconClass(item))}
             weight={active ? "bold" : "regular"}
           />
           {badge}
@@ -146,16 +150,12 @@ function SidebarFlyoutItem({
       render={(badge) => (
         <DropdownMenuItem
           render={<Link {...navItemLinkProps(item, active)} />}
-          className={cn(
-            "gap-2",
-            active && [
-              "font-medium text-foreground-strong",
-              navActiveClass(item),
-            ],
-          )}
+          // Highlight (pointer or keyboard) still swaps to the menu's focus
+          // row and ink, so the current item reads the same as its siblings.
+          className={cn("gap-2", active && navCurrentClass)}
         >
           <Icon
-            className={navIconClass(item)}
+            className={active ? undefined : navIconClass(item)}
             weight={active ? "bold" : "regular"}
           />
           {item.label}

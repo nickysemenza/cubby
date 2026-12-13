@@ -14,8 +14,8 @@ const DENSITY_OPTIONS = [
 ] as const;
 
 /**
- * The toolbar's one-click density switch: 46px two-line Data-Ink rows or
- * 30px single-line dense rows. Desktop pointers only — touch keeps the
+ * The toolbar's one-click density switch: 34px two-line Ink rows or 28px
+ * single-line Compact rows. Desktop pointers only — touch keeps the
  * comfortable row, so the switch is not drawn there.
  */
 export function TableDensityToggle() {

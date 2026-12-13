@@ -214,7 +214,7 @@ export function Overlay({
           <div
             data-slot="overlay-actions"
             className={cn(
-              "flex shrink-0 items-center justify-end gap-2 border-t bg-muted/30 px-4 py-3",
+              "flex shrink-0 items-center justify-end gap-2 border-t bg-muted/30 px-4 py-2",
               isDesktopDialog && !footer && "rounded-b-sheet",
             )}
           >

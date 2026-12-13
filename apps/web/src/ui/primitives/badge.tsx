@@ -1,4 +1,5 @@
-// Sunroom Hybrid badge: compact chip geometry from `pillVariants`.
+// Orchard badge: compact chip geometry from `pillVariants`; tone fills carry
+// no border (the transparent border keeps chip sizes stable).
 import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
 import { cva, type VariantProps } from "class-variance-authority"
@@ -16,21 +17,21 @@ const badgeVariants = cva(
   {
     variants: {
       variant: {
-        // Sunroom grammar: tone fills sit on their own `*-surface` token with
-        // the matching ink, so light and Warm Dark resolve without `dark:`.
-        default: "border-primary/25 bg-action-create-surface text-primary [a]:hover:border-primary/45",
+        // Orchard: tone fills sit on their own `*-surface` token with
+        // the matching ink, so light and dark resolve without `dark:`.
+        default: "bg-action-create-surface text-primary [a]:hover:underline",
         outline: "border-border bg-sheet text-foreground [a]:hover:bg-well",
-        secondary: "border-border bg-well text-foreground-secondary [a]:hover:bg-tray",
-        info: "border-info/25 bg-info-surface text-info [a]:hover:border-info/45",
-        warning: "border-warning/25 bg-warning-surface text-warning-ink [a]:hover:border-warning/45",
-        destructive: "border-destructive/25 bg-destructive-surface text-destructive [a]:hover:border-destructive/45 focus-visible:ring-destructive/25",
-        positive: "border-positive/25 bg-positive-surface text-positive [a]:hover:border-positive/45",
-        plum: "border-plum/25 bg-domain-plan-surface text-plum [a]:hover:border-plum/45",
-        slate: "border-border bg-well text-slate [a]:hover:bg-tray",
+        secondary: "bg-well text-foreground-secondary [a]:hover:bg-tray",
+        info: "bg-info-surface text-info [a]:hover:underline",
+        warning: "bg-warning-surface text-warning-ink [a]:hover:underline",
+        destructive: "bg-destructive-surface text-destructive [a]:hover:underline focus-visible:ring-destructive/25",
+        positive: "bg-positive-surface text-positive [a]:hover:underline",
+        plum: "bg-domain-plan-surface text-plum [a]:hover:underline",
+        slate: "bg-well text-slate [a]:hover:bg-tray",
         /** Attention = Citron: Needs You badges and live counts only. */
-        signal: "border-transparent bg-signal text-signal-ink font-semibold",
+        signal: "bg-signal text-signal-ink font-semibold",
         /** Urgency = Terracotta: overdue, low-stock countdowns, "now". */
-        urgency: "border-urgency/25 bg-urgency-surface text-urgency [a]:hover:border-urgency/45",
+        urgency: "bg-urgency-surface text-urgency [a]:hover:underline",
       },
       size: {
         xs: "px-1 py-0.25 text-2xs leading-none h-4 min-w-4 gap-1 [&_svg:not([class*=size-])]:size-2.5",

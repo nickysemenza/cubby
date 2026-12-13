@@ -922,7 +922,7 @@ function DesktopTableView<TItem extends RowData>({
     tableContainerWidth,
   } = controller;
   const declaresTotals = useListQuery(entity)?.declaresTotals ?? false;
-  const { density, row, header, tight } = controller.dConfig;
+  const { density } = controller.dConfig;
   // A floating inspector covers the pane's end edge: the toolbar and the
   // columns get that much trailing room, so the last ones scroll clear of it.
   const trailingRoom = useInFloatingInspectorHost();
@@ -964,7 +964,7 @@ function DesktopTableView<TItem extends RowData>({
       <div
         ref={paneWrapperRef}
         data-slot="table-pane"
-        // The virtualizer and the painted rows share one geometry.
+        // Swaps styles.css's comfortable row/head pair for the 28px/28px pair.
         data-table-density={density === "dense" ? "dense" : undefined}
         className={cn(
           // Inline-size containment: however wide its columns, the table
@@ -972,17 +972,7 @@ function DesktopTableView<TItem extends RowData>({
           "relative flex flex-col [contain:inline-size]",
           !embedded && "border-r border-b border-[var(--border)]",
         )}
-        style={
-          !tight
-            ? paneStyle
-            : ({
-                ...paneStyle,
-                "--table-cell-leading": "15px",
-                "--table-row-height": `${row}px`,
-                "--table-row-height-two-line": `${row}px`,
-                "--table-header-height": `${header}px`,
-              } as React.CSSProperties)
-        }
+        style={paneStyle}
       >
         {desktopToolbar && !externalToolbar ? (
           <div

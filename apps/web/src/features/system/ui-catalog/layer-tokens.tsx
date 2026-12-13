@@ -218,7 +218,7 @@ function RatioCell({ ratio, min }: { ratio: number; min: 4.5 | 3 | null }) {
 function ContrastSpecimen() {
   return (
     <StaticTable
-      aria-label="WCAG contrast ratios for Light and Warm Dark"
+      aria-label="WCAG contrast ratios for Light and Dark"
       rows={CONTRAST_PAIRS}
       rowKey={(pair) => pair.label}
       className="text-xs"
@@ -271,7 +271,7 @@ function ContrastSpecimen() {
         },
         {
           id: "dark",
-          header: "Warm Dark",
+          header: "Dark",
           cell: (pair) => (
             <RatioCell
               ratio={contrastRatio(

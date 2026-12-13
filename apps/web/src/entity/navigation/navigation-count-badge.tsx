@@ -61,8 +61,8 @@ function CountBadgeLink({
         count !== undefined && (
           // Full-strength muted ink: at 80% it fell to 3.2–3.6:1 on the light
           // sidebar. Full strength is ≥4.7:1 on every light surface and both
-          // dark sidebars; the dark domain-tinted current row only reaches
-          // 4.0:1, so the current row's count takes the body ink.
+          // dark sidebars; the current row is a primary fill, so its count
+          // takes the row's `primary-foreground` ink.
           //
           // One `dashboard.counts` read feeds every row, and any member write
           // marks it possibly stale until the post-write refresh lands. A
@@ -71,7 +71,7 @@ function CountBadgeLink({
           // why, and a failed read surfaces once in the sidebar footer.
           <span
             className={cn(
-              "ml-auto flex shrink-0 items-center pl-1 font-mono text-xs text-muted-foreground tabular-nums in-[[aria-current=page]]:text-foreground",
+              "ml-auto flex shrink-0 items-center pl-1 font-mono text-xs text-muted-foreground tabular-nums in-[[aria-current=page]]:text-primary-foreground",
               stale && "opacity-60",
             )}
           >
