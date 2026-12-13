@@ -78,6 +78,12 @@ describe("JSON-LD tender", () => {
       clean: false,
       tender: "split_or_stored_value",
     });
+    expect(
+      tenderOf(["Visa", { "@type": "PaymentMethod", name: ["GiftCard"] }]),
+    ).toEqual({
+      clean: false,
+      tender: "split_or_stored_value",
+    });
     expect(tenderOf()).toEqual({ clean: false, tender: "not_printed" });
   });
 

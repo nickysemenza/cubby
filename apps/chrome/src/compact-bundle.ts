@@ -154,6 +154,7 @@ export function compactPageBundle(limits: {
     "orderStatus",
     "price",
     "priceCurrency",
+    "currency",
     "totalPaymentDue",
     "paymentMethod",
     "discount",
@@ -531,9 +532,14 @@ export function compactPageBundle(limits: {
         }
       }
       // URLs (absolute, protocol-relative, or relative) keep only origin and
-      // path so signed tokens and fragments never leave the browser.
-      const isOgUrlKey = /(?:^|:)(?:url|image|video|audio)(?::|$)/u.test(key);
-      const isUrlLike = /^(?:https?:\/\/|\/\/|\/|\.\.?\/)/iu.test(raw);
+      // path so signed tokens and fragments never leave the browser. Text
+      // fields like `og:image:alt` stay in `redact(...)`.
+      const isOgUrlKey =
+        /^(?:og:url|og:image(?::(?:url|secure_url))?|og:video(?::(?:url|secure_url))?|og:audio(?::(?:url|secure_url))?|twitter:image(?::src)?|twitter:url|product:retailer_item_url)$/u.test(
+          key,
+        );
+      const isUrlLike =
+        !/\s/u.test(raw) && /^(?:https?:\/\/|\/\/|\/|\.\.?\/)/iu.test(raw);
       const value =
         isOgUrlKey || isUrlLike
           ? bareUrl(raw, ["https:", "http:"])

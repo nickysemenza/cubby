@@ -176,10 +176,11 @@ export function orderFromJsonLd(
   const orderId = text(order.orderNumber ?? order.confirmationNumber);
   const orderedAt = isoDay(order.orderDate);
   // The page's own markup names its tender only through `paymentMethod`:
-  // one allowlisted method is one plain payment; several are a split; one
-  // stored-value or unrecognized method is never clean; none says nothing.
+  // one allowlisted method is one plain payment; several (even if one is
+  // unparseable or an array-valued object) are a split; one stored-value or
+  // unrecognized method is never clean; none says nothing.
   const paymentMethods = asArray(order.paymentMethod).filter(
-    (method) => paymentMethodName(method) !== null,
+    (method) => method !== null && method !== undefined && method !== "",
   );
   const singleClean =
     paymentMethods.length === 1 && isCleanPaymentMethod(paymentMethods[0]);

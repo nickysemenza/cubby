@@ -262,17 +262,17 @@ async function clipOrder(
   });
   const urlKeyFor = async (url: string) =>
     `clip:${host}:${(await sha256Hex(url)).slice(0, 32)}`;
-  const canonicalUrlKey = await urlKeyFor(input.canonicalUrl ?? input.pageUrl);
-  const pageUrlKey =
+  const pageUrlKey = await urlKeyFor(input.pageUrl);
+  const canonicalUrlKey =
     input.canonicalUrl && input.canonicalUrl !== input.pageUrl
-      ? await urlKeyFor(input.pageUrl)
+      ? await urlKeyFor(input.canonicalUrl)
       : null;
   const externalKey = extracted.orderId
     ? `clip:${host}:${extracted.orderId}`
-    : canonicalUrlKey;
+    : pageUrlKey;
   const alternateExternalKeys = [
-    canonicalUrlKey,
-    ...(pageUrlKey ? [pageUrlKey] : []),
+    pageUrlKey,
+    ...(canonicalUrlKey ? [canonicalUrlKey] : []),
   ].filter((candidate) => candidate !== externalKey);
   const outcome = await ports.ingestOrder({
     vendor,
