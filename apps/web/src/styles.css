@@ -4,6 +4,7 @@
 /* Sunroom Hybrid (Botanica) tokens — generated from packages/design-tokens/tokens.json.
    Unified Light + Warm Dark palette shared 1:1 between Web and Apple OS 27. */
 @import "@cubby/design-tokens/brand.css";
+@import "./orchard.css";
 
 /* `data-theme` on <html> (or a scoped preview pane) holds the resolved scheme.
    Exclude light panes nested inside a dark root so `dark:` utilities don't leak. */

@@ -9,7 +9,7 @@ import { useHydrated } from "~/lib/hooks/use-hydrated";
 
 import { columnWidthVariables } from "./column-layout";
 import { buildColumnRenderCache } from "./column-render-cache";
-import { rowDensity, useRowDensity } from "./density";
+import { useRowDensity } from "./density";
 import type { CubbyTable as ITable } from "./table-features";
 import { useDesktopGroupedRows } from "./use-desktop-grouped-rows";
 import type { GroupConfig } from "./use-grouped-list";
@@ -26,6 +26,7 @@ import {
 function useScrollEdges(
   pane: React.RefObject<HTMLElement | null>,
   enabled: boolean,
+  rowHeight: number,
 ) {
   useEffect(() => {
     const element = pane.current;
@@ -61,7 +62,7 @@ function useScrollEdges(
       maxScrollLeft = element.scrollWidth - element.clientWidth;
       wrapper?.style.setProperty(
         "--table-fade-top",
-        `${element.offsetTop + rowDensity().row}px`,
+        `${element.offsetTop + rowHeight}px`,
       );
       schedule();
     };
@@ -81,7 +82,7 @@ function useScrollEdges(
       cancelAnimationFrame(frame);
       observer?.disconnect();
     };
-  }, [pane, enabled]);
+  }, [pane, enabled, rowHeight]);
 }
 
 export function useDataTableController<TItem extends RowData>({
@@ -255,7 +256,7 @@ export function useDataTableController<TItem extends RowData>({
       columnSizesKey,
     ],
   );
-  useScrollEdges(tableContainerRef, hydrated);
+  useScrollEdges(tableContainerRef, hydrated, dConfig.row);
   const columnSizeVars = useMemo(
     () =>
       // Columns a person resized (or a saved view sized) keep exactly that

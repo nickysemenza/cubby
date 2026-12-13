@@ -47,6 +47,7 @@ import {
 } from "../../entity/navigation/authenticated-shell-controls";
 import { resolveMobileRoute } from "../../entity/navigation/mobile-route-descriptor";
 import {
+  findActiveTo,
   navIconClass,
   navActiveClass,
   topNavItems,
@@ -110,6 +111,7 @@ export function AuthenticatedAppShell({
   );
   const expanded = !collapsed;
   const pathname = useLocation({ select: (location) => location.pathname });
+  const taskWorkspace = findActiveTo(pathname) === "/tasks";
   const onHubTab = hubTabForPath(pathname) !== undefined;
   const keyboardOpen = useVirtualKeyboard();
   const hydrated = useHydrated();
@@ -127,6 +129,7 @@ export function AuthenticatedAppShell({
   return (
     <div
       data-app-shell="authenticated"
+      data-task-workspace={taskWorkspace || undefined}
       data-hydrated={hydrated ? "true" : "false"}
       data-mobile-keyboard={keyboardOpen ? "open" : "closed"}
       className={cn(

@@ -35,7 +35,6 @@ import {
 } from "~/ui/data-ink/table/column-layout";
 import { ColumnMarkContext } from "~/ui/data-ink/table/column-presentation";
 import { DataTablePagination } from "~/ui/data-ink/table/data-table-pagination";
-import { useRowDensity } from "~/ui/data-ink/table/density";
 import { TableDensityToggle } from "~/ui/data-ink/table/density-toggle";
 import {
   StaticTable,
@@ -923,7 +922,7 @@ function DesktopTableView<TItem extends RowData>({
     tableContainerWidth,
   } = controller;
   const declaresTotals = useListQuery(entity)?.declaresTotals ?? false;
-  const { density } = useRowDensity({ embedded });
+  const { density, row, header, tight } = controller.dConfig;
   // A floating inspector covers the pane's end edge: the toolbar and the
   // columns get that much trailing room, so the last ones scroll clear of it.
   const trailingRoom = useInFloatingInspectorHost();
@@ -965,7 +964,7 @@ function DesktopTableView<TItem extends RowData>({
       <div
         ref={paneWrapperRef}
         data-slot="table-pane"
-        // Swaps styles.css's 46px row/32px head for the 30px/28px pair.
+        // The virtualizer and the painted rows share one geometry.
         data-table-density={density === "dense" ? "dense" : undefined}
         className={cn(
           // Inline-size containment: however wide its columns, the table
@@ -973,7 +972,17 @@ function DesktopTableView<TItem extends RowData>({
           "relative flex flex-col [contain:inline-size]",
           !embedded && "border-r border-b border-[var(--border)]",
         )}
-        style={paneStyle}
+        style={
+          !tight
+            ? paneStyle
+            : ({
+                ...paneStyle,
+                "--table-cell-leading": "15px",
+                "--table-row-height": `${row}px`,
+                "--table-row-height-two-line": `${row}px`,
+                "--table-header-height": `${header}px`,
+              } as React.CSSProperties)
+        }
       >
         {desktopToolbar && !externalToolbar ? (
           <div

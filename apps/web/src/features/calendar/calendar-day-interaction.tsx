@@ -53,6 +53,17 @@ interface CalendarDayInteraction {
 const CalendarDayInteractionContext =
   createContext<CalendarDayInteraction | null>(null);
 
+/** Closes the floating day preview a record was opened from. */
+const CalendarPeekCloseContext = createContext<(() => void) | null>(null);
+
+/**
+ * Inside a day's floating preview, closes it: Open on one of its records
+ * hands off to the inspector and the preview steps aside. Null elsewhere.
+ */
+export function useCalendarPeekClose() {
+  return useContext(CalendarPeekCloseContext);
+}
+
 /** A day cell's own element, found from any element inside the same grid. */
 function dayCell(scope: Element | null, day: string) {
   return (scope ?? document).querySelector<HTMLElement>(
@@ -84,7 +95,8 @@ function peekPlacement(cell: DOMRect): CSSProperties {
  *   inspector open, arrow keys move focus and the inspector follows.
  * - Arrows move focus by a day (←/→) or a row (↑/↓, `columns` days).
  *   Shift+arrow, or a drag across days from empty cell space, selects a range.
- * - Space peeks at the focused day; Enter in the peek opens the day.
+ * - Space opens the focused day's floating preview, whose records expand in
+ *   place; Open on one shows the full record, Enter opens the day.
  * - Esc clears a range before anything else.
  * - Touch holds 350ms before a drag selects days, so a swipe still scrolls.
  *   Records keep their own drag to move (dnd-kit); a drag that starts on a
@@ -110,7 +122,7 @@ export function CalendarDayInteractionProvider({
   onSelectDay: (day: string) => void;
   range: CalendarDayRange | null;
   onRangeChange: (range: CalendarDayRange | null) => void;
-  /** The read-only body of a day's Space peek; absent, Space does nothing. */
+  /** The body of a day's Space preview; absent, Space does nothing. */
   renderPeek?: (day: string) => ReactNode;
   children: ReactNode;
 }) {
@@ -302,6 +314,7 @@ export function CalendarDayInteractionProvider({
   useEffect(() => {
     if (peek && !peekDay) setPeek(null);
   }, [peek, peekDay]);
+  const closePeek = useCallback(() => setPeek(null), []);
   const stepPeek = (delta: -1 | 1) => {
     if (!peekDay) return;
     const next = days[days.indexOf(peekDay) + delta];
@@ -338,7 +351,7 @@ export function CalendarDayInteractionProvider({
           )}
           style={peek.style}
           expandLabel="Open day"
-          onClose={() => setPeek(null)}
+          onClose={closePeek}
           onPrev={() => stepPeek(-1)}
           onNext={() => stepPeek(1)}
           onExpand={() => {
@@ -346,7 +359,9 @@ export function CalendarDayInteractionProvider({
             latest.current.onSelectDay(peekDay);
           }}
         >
-          {renderPeek(peekDay)}
+          <CalendarPeekCloseContext value={closePeek}>
+            {renderPeek(peekDay)}
+          </CalendarPeekCloseContext>
         </PeekPopover>
       ) : null}
     </CalendarDayInteractionContext>

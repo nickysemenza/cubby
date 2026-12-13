@@ -206,7 +206,10 @@ function IdentityLines({
             },
           ];
     return (
-      <span className="flex min-w-0 flex-col gap-0.5">
+      <span
+        data-slot="table-identity"
+        className="flex min-w-0 flex-col gap-0.5"
+      >
         <span className="min-w-0 truncate font-medium text-foreground-strong">
           {children}
         </span>
