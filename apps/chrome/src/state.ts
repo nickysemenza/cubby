@@ -318,6 +318,8 @@ type RunnerTab = {
 type BackfillProgress = {
   /** The Your Orders tab the sync started from. */
   tabId: number;
+  /** That tab's Your Orders page, as `orderListKey` gives it. */
+  listUrl: string;
   /** The sync's own background tab while it runs. */
   workerTabId?: number;
   total: number;
@@ -331,6 +333,16 @@ type BackfillProgress = {
   /** Why the sync stopped early: sign-in, pause or a load timeout. */
   stopped?: string;
 };
+
+/**
+ * A Your Orders page as a sync remembers it: origin, path and query, so
+ * another page or filter of the list in the same tab is a different page.
+ */
+export function orderListKey(rawUrl: string | undefined): string | null {
+  if (!rawUrl || !URL.canParse(rawUrl)) return null;
+  const url = new URL(rawUrl);
+  return url.origin + url.pathname + url.search;
+}
 
 export type SessionState = {
   pendingCover: PendingCover | null;

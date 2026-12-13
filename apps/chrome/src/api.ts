@@ -94,6 +94,37 @@ export function isHttpsUrl(value: string | null | undefined): value is string {
   return url.protocol === "https:" && !url.username && !url.password;
 }
 
+/**
+ * `value` as origin and path only: no query string or fragment, so a signed
+ * link's token never leaves the browser. Null for anything not https.
+ */
+export function bareUrl(value: string | null | undefined): string | null {
+  if (!isHttpsUrl(value)) return null;
+  const url = new URL(value);
+  return url.origin + url.pathname;
+}
+
+/**
+ * A PDF's title for Cubby. Chrome titles a PDF without its own title by its
+ * URL, signed query and all, so a title naming the PDF's host gives way to
+ * the file name its path ends with.
+ */
+export function pdfTitle(title: string | null | undefined, rawUrl: string) {
+  const url = URL.canParse(rawUrl) ? new URL(rawUrl) : null;
+  const name = url?.pathname.split("/").pop() ?? "";
+  let file = "document.pdf";
+  try {
+    file = decodeURIComponent(name) || file;
+  } catch {
+    file = name || file;
+  }
+  const trimmed = (title ?? "").trim();
+  return !trimmed ||
+    (url && (trimmed.includes(url.host) || /[?#]/u.test(trimmed)))
+    ? file
+    : trimmed;
+}
+
 const REQUEST_TIMEOUT = 25_000;
 const TERMINAL_REFUSALS = new Set([
   "unauthorized",

@@ -38,7 +38,13 @@ import {
   syncConfig,
   vendorAccountForUrl,
 } from "./config-sync.ts";
-import { cubby, isHttpsUrl, type ResumeHandoffResponse } from "./api.ts";
+import {
+  bareUrl,
+  cubby,
+  isHttpsUrl,
+  pdfTitle,
+  type ResumeHandoffResponse,
+} from "./api.ts";
 import { hostOf } from "./deny-list.ts";
 import type { WorkerRequest } from "./messages.ts";
 import { orderNumber, retailerForOrderPage } from "./retailers.ts";
@@ -247,8 +253,10 @@ async function detect(tabId: number) {
   if (/\.pdf$/iu.test(new URL(tab.url).pathname))
     return {
       kind: "pdf" as const,
-      title: tab.title ?? "",
-      pageUrl: tab.url,
+      title: pdfTitle(tab.title, tab.url),
+      // A signed PDF link keeps its token in the query; Cubby's context
+      // lookup gets the origin and path alone.
+      pageUrl: bareUrl(tab.url) ?? new URL(tab.url).origin,
       identifiers: {},
       image: null,
       orderId: null,
@@ -333,7 +341,9 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       const orders: MissingOrder[] = found.orders.filter((order) =>
         wanted.has(order.orderId),
       );
-      void syncMissingOrders(request.tabId, orders).catch(() => {});
+      void syncMissingOrders(request.tabId, found.listUrl, orders).catch(
+        () => {},
+      );
       return { ok: true, started: orders.length };
     }
     case "resume-handoff": {

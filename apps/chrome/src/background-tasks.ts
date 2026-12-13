@@ -12,10 +12,13 @@
  * with the missing-orders sync), 3–5 s between tasks, a local cap of
  * `backgroundDailyCap` tabs in any rolling 24 hours (kept in
  * `chrome.storage.local`, so neither a browser restart nor midnight resets
- * it), 15 s to load, read-only, and an immediate close with `needs_human` on
- * a sign-in, CAPTCHA or bot-challenge page. Before any script runs in a task's
- * tab, the URL it landed on must still be readable and still be the order or
- * product the task named; a redirect anywhere else closes the tab unread.
+ * it; a quiet backfill's detail pages count too), 15 s to load, read-only,
+ * and an immediate close with `needs_human` on a sign-in, CAPTCHA or
+ * bot-challenge page. Before any script runs in a task's tab, the URL it
+ * landed on must still be readable and still be the order or product the
+ * task named; a redirect anywhere else closes the tab unread. After each
+ * read, the live tab and the URL the page reported are checked again, so a
+ * late navigation sends nothing.
  *
  * The missing-orders sync reads the order numbers on the Your Orders page the
  * member has open, asks Cubby which it lacks, and reads only those detail
@@ -54,6 +57,7 @@ import {
 } from "./retailers.ts";
 import {
   appendActivity,
+  orderListKey,
   readSession,
   readState,
   writeSession,
@@ -298,7 +302,7 @@ export function recoverInterruptedWork(): Promise<void> {
  * named: the same site, and the same order number, ASIN or product path. A
  * redirect to a home page, a search or a different item fails the check.
  */
-function landedOnTarget(task: CaptureTask, finalUrl: string): boolean {
+function verifyTaskUrl(task: CaptureTask, finalUrl: string): boolean {
   if (!URL.canParse(finalUrl) || !URL.canParse(task.url)) return false;
   const wanted = new URL(task.url);
   const landed = new URL(finalUrl);
@@ -325,6 +329,31 @@ function landedOnTarget(task: CaptureTask, finalUrl: string): boolean {
   const expectedAsin = asin(wanted);
   if (expectedAsin) return asin(landed) === expectedAsin;
   return path(landed) === path(wanted);
+}
+
+/**
+ * Why a task's tab is no longer the task's page once it has been read, or
+ * null when it still is. The page can move on while a script reads it (a
+ * late redirect, a script or a click), so both the live tab and the URL the
+ * page reported for itself must still be the task's own readable page.
+ */
+async function strayedAfterRead(
+  task: CaptureTask,
+  tabId: number,
+  readUrl: string,
+): Promise<TaskResult | null> {
+  const live = await chrome.tabs.get(tabId).catch(() => null);
+  const state = await readState();
+  const urls = [live?.url, live?.pendingUrl, readUrl].filter(
+    (url): url is string => Boolean(url),
+  );
+  if (urls.some((url) => isDenied(url, state)))
+    return { outcome: "skipped", reason: "denied_domain" };
+  if (!live?.url || !urls.every((url) => verifyTaskUrl(task, url)))
+    return task.kind === "order_detail"
+      ? { outcome: "failed", reason: "layout_changed", detail: "navigated" }
+      : { outcome: "failed", reason: "not_found", detail: "navigated" };
+  return null;
 }
 
 /** The task's VendorAccount: Cubby's id first, else the one its URL names. */
@@ -402,12 +431,15 @@ async function runTask(
     if (fromUrl) return { outcome: "needs_human", reason: fromUrl };
     if (isDenied(loaded.url, await readState()))
       return { outcome: "skipped", reason: "denied_domain" };
-    if (!landedOnTarget(task, loaded.url))
+    if (!verifyTaskUrl(task, loaded.url))
       return task.kind === "order_detail"
         ? { outcome: "failed", reason: "layout_changed", detail: "redirected" }
         : { outcome: "failed", reason: "not_found", detail: "redirected" };
     const human = await needsHuman(loaded);
     if (human) return { outcome: "needs_human", reason: human };
+    // The challenge check ran a script; the page may have moved since.
+    const movedEarly = await strayedAfterRead(task, tabId, loaded.url);
+    if (movedEarly) return movedEarly;
     if (task.kind === "order_detail" && retailerForOrderPage(loaded.url)) {
       const record = await captureOnce(tabId, loaded.url, "background");
       if (record?.outcome === "ingested" || record?.outcome === "replayed")
@@ -421,6 +453,10 @@ async function runTask(
     }
     const bundle = await readBundle(tabId);
     if (!bundle) return { outcome: "skipped", reason: "denied_domain" };
+    // Nothing is staged or clipped unless the tab and what was read are
+    // still the task's own page.
+    const moved = await strayedAfterRead(task, tabId, bundle.pageUrl);
+    if (moved) return moved;
     const sent = await sendClip(
       connection,
       await clipPayload(
@@ -519,7 +555,14 @@ export function isOrderListPage(rawUrl: string | undefined) {
 }
 
 export type MissingOrdersResult =
-  | { ok: true; orders: MissingOrder[]; visible: number; quiet: boolean }
+  | {
+      ok: true;
+      orders: MissingOrder[];
+      visible: number;
+      quiet: boolean;
+      /** The Your Orders page read, as `orderListKey` gives it. */
+      listUrl: string;
+    }
   | { ok: false; message: string };
 
 /** Asks Cubby which orders on the open Your Orders page it lacks. */
@@ -529,7 +572,8 @@ export async function findMissingOrders(
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
   const { connection, paused } = state;
-  if (!tab?.url || !isOrderListPage(tab.url))
+  const listUrl = orderListKey(tab?.url);
+  if (!tab?.url || !listUrl || !isOrderListPage(tab.url))
     return { ok: false, message: "Open Your Orders first." };
   if (!connection || connection.refusedAt || paused)
     return { ok: false, message: "Connect Cubby first." };
@@ -554,6 +598,7 @@ export async function findMissingOrders(
       orders: [],
       visible: 0,
       quiet: account.quietBackfill.value,
+      listUrl,
     };
   const request: MissingOrdersRequest = {
     vendorDomain: "amazon.com",
@@ -581,16 +626,21 @@ export async function findMissingOrders(
     orders,
     visible: orderIds.length,
     quiet: account.quietBackfill.value,
+    listUrl,
   };
 }
 
 /**
  * Reads each missing order's detail page in one reusable background tab.
- * Stops at the first sign-in or challenge page.
+ * Stops at the first sign-in or challenge page. A quiet backfill, which the
+ * member did not start, also counts each detail page against the rolling
+ * `dailyCap` the background runner keeps, and stops when it is reached.
  */
 export function syncMissingOrders(
   sourceTabId: number,
+  listUrl: string,
   orders: MissingOrder[],
+  quiet: { dailyCap: number } | null = null,
 ): Promise<{ synced: number; stopped: string | null }> {
   return navigator.locks.request(RUNNER_LOCK, async () => {
     const { connection } = await readState();
@@ -601,6 +651,7 @@ export function syncMissingOrders(
     // here, never as a server task in `runner`.
     const progress = {
       tabId: sourceTabId,
+      listUrl,
       total: orders.length,
       done: 0,
       succeeded: 0,
@@ -620,6 +671,13 @@ export function syncMissingOrders(
         if ((await readState()).paused) {
           stopped = "paused";
           break;
+        }
+        if (quiet) {
+          if ((await recentClaims()).length >= quiet.dailyCap) {
+            stopped = "daily_cap";
+            break;
+          }
+          await recordClaim(Date.now());
         }
         let loading: Promise<chrome.tabs.Tab | null>;
         if (tabId === undefined) {
@@ -691,6 +749,8 @@ export async function quietBackfill(tabId: number, url: string) {
   if (Date.now() - (quietRuns.get(key) ?? 0) < 10 * 60_000) return;
   quietRuns.set(key, Date.now());
   const found = await findMissingOrders(tabId);
-  if (found.ok && found.quiet && found.orders.length)
-    await syncMissingOrders(tabId, found.orders);
+  if (!found.ok || !found.quiet || !found.orders.length) return;
+  const dailyCap =
+    (await readState()).config?.config.settings.backgroundDailyCap ?? 0;
+  await syncMissingOrders(tabId, found.listUrl, found.orders, { dailyCap });
 }

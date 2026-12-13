@@ -17,7 +17,7 @@ import type {
   Stage,
   TaskFailureReason,
 } from "./api.ts";
-import { clipSummary, cubby, isHttpsUrl } from "./api.ts";
+import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { MissingOrdersResult } from "./background-tasks.ts";
 import type { ClipResult, ClipTargets, CoverPick } from "./clip.ts";
 import type { PageKind } from "./compact-bundle.ts";
@@ -34,6 +34,7 @@ import { displayDomain } from "./deny-list.ts";
 import { sendToWorker } from "./messages.ts";
 import { orderNumber, retailerForOrderPage } from "./retailers.ts";
 import {
+  orderListKey,
   parseConnectionCode,
   readSession,
   readState,
@@ -244,7 +245,11 @@ function contextRequest(detected: Detected): ContextRequest {
   const orderId = detected.orderId?.trim();
   const title = detected.title.replace(/\s+/gu, " ").trim().slice(0, 500);
   return {
-    url: detected.pageUrl,
+    // A PDF's link may be signed: only its origin and path are looked up.
+    url:
+      detected.kind === "pdf"
+        ? (bareUrl(detected.pageUrl) ?? detected.pageUrl)
+        : detected.pageUrl,
     ...(orderId && orderId.length <= 64 ? { orderId } : {}),
     ...(identifiers.length ? { identifiers: identifiers.slice(0, 10) } : {}),
     ...(title ? { title } : {}),
@@ -993,8 +998,17 @@ function renderBackfill(
   const status = byId("backfill-status");
   const sync = byId<HTMLButtonElement>("backfill-sync");
   const missing = info.missing;
+  // A finished sync belongs to the very Your Orders page it ran on: another
+  // page or filter in the same tab offers its own Sync.
+  const listUrl = orderListKey(info.url);
+  const backfill = session.backfill;
   const progress =
-    session.backfill?.tabId === info.tab.id ? session.backfill : null;
+    backfill &&
+    backfill.tabId === info.tab.id &&
+    listUrl !== null &&
+    backfill.listUrl === listUrl
+      ? backfill
+      : null;
   if (!missing && !progress) {
     box.hidden = true;
     return;
