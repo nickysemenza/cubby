@@ -1,7 +1,7 @@
 import SwiftUI
 import WidgetKit
 
-private nonisolated let householdTimeZone = TimeZone(
+private let householdTimeZone = TimeZone(
     identifier: SharedConstants.householdTimeZoneIdentifier)!
 
 /// The Home Screen "Household Pulse": Needs you, packages arriving and the caught-up sentence.
@@ -11,7 +11,10 @@ private nonisolated let householdTimeZone = TimeZone(
 /// snapshots, so the widget keeps its last pulse overnight instead of showing an error.
 struct HouseholdPulseWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: HouseholdPulseSnapshot.widgetKind, provider: HouseholdPulseProvider()) {
+        StaticConfiguration(
+            kind: HouseholdPulseSnapshot.widgetKind,
+            provider: HouseholdPulseProvider(timeZone: householdTimeZone)
+        ) {
             entry in
             HouseholdPulseWidgetView(entry: entry)
                 .containerBackground(for: .widget) { Color(uiColor: .systemBackground) }
@@ -29,6 +32,7 @@ nonisolated struct HouseholdPulseEntry: TimelineEntry {
 }
 
 nonisolated struct HouseholdPulseProvider: TimelineProvider {
+    let timeZone: TimeZone
     var store: HouseholdPulseSnapshotStore = .shared
     var thumbnailStore: HouseholdPulseThumbnailStore = .shared
 
@@ -45,7 +49,8 @@ nonisolated struct HouseholdPulseProvider: TimelineProvider {
     }
 
     /// Re-reads the stored snapshot only. The app reloads this timeline whenever it stores a new
-    /// pulse; the widget's own cadence just flips the quiet-hours sentence at its resume time.
+    /// pulse. Scheduled entries roll deliveries forward at household midnight and update the
+    /// quiet-hours sentence at its resume time.
     func getTimeline(
         in context: Context, completion: @escaping @Sendable (Timeline<HouseholdPulseEntry>) -> Void
     ) {
@@ -60,7 +65,7 @@ nonisolated struct HouseholdPulseProvider: TimelineProvider {
         }
         let next = snapshot.nextReload(after: now)
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = householdTimeZone
+        calendar.timeZone = timeZone
         if let midnight = calendar.dateInterval(of: .day, for: now)?.end, midnight < next {
             entries.append(HouseholdPulseEntry(date: midnight, snapshot: snapshot, thumbnails: thumbnails))
         }
