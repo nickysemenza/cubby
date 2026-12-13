@@ -534,11 +534,13 @@ export function dailyIntake(
       params.date > householdLocalDate()
         ? ("planned" as const)
         : ("logged" as const),
+    hasEstimates: person?.hasEstimates ?? false,
     nutrition: person ? compactTotals(person.totals, params.nutrition) : null,
     meals:
-      person?.meals.map(({ meal, totals }) => ({
+      person?.meals.map(({ meal, totals, hasEstimates }) => ({
         mealId: meal.id,
         name: meal.name,
+        hasEstimates,
         nutrition: compactTotals(totals, params.nutrition),
         foods: params.includeFoods
           ? person.foods
@@ -548,6 +550,7 @@ export function dailyIntake(
                 grams: food.grams,
                 amount: food.amount,
                 sourceKind: food.sourceKind,
+                isEstimate: food.isEstimate,
                 nutrition: compactTotals(food.totals, params.nutrition),
               }))
           : undefined,

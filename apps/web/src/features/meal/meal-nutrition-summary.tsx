@@ -49,30 +49,44 @@ const measureOf = (key: (typeof MACROS)[number]["key"]) =>
 function Macros({
   totals,
   prominent = false,
+  estimated = false,
 }: {
   totals: NutritionTotals;
   prominent?: boolean;
+  estimated?: boolean;
 }) {
   return (
     <dl className="grid grid-cols-4 gap-2">
-      {MACROS.map(({ key, label, unit }) => (
-        <div key={key} className="min-w-0">
-          <dt className="text-xs text-muted-foreground">{label}</dt>
-          <dd
-            className={`${prominent ? "text-xl font-semibold" : "text-sm"} tabular-nums`}
-            title={formatEstimate(totals.nutrition[key], measureOf(key), unit)}
-            aria-label={`${label}: ${formatEstimate(totals.nutrition[key], measureOf(key), unit)}. ${estimateStatusText(totals.nutrition[key]) ?? ""}`}
-          >
-            {compactEstimateText(
-              totals.nutrition[key],
-              key === "kcal" ? "kcal" : "macro",
-            )}
-            <span className="ml-1 text-xs font-normal text-muted-foreground">
-              {unit}
-            </span>
-          </dd>
-        </div>
-      ))}
+      {MACROS.map(({ key, label, unit }) => {
+        const compact = compactEstimateText(
+          totals.nutrition[key],
+          key === "kcal" ? "kcal" : "macro",
+        );
+        const prefix = estimated && compact !== "—" ? "~" : "";
+        const long = formatEstimate(
+          totals.nutrition[key],
+          measureOf(key),
+          unit,
+        );
+        const estimateSuffix =
+          estimated && compact !== "—" ? " (rough estimate)" : "";
+        return (
+          <div key={key} className="min-w-0">
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd
+              className={`${prominent ? "text-xl font-semibold" : "text-sm"} tabular-nums`}
+              title={`${long}${estimateSuffix}`}
+              aria-label={`${label}: ${long}${estimateSuffix}. ${estimateStatusText(totals.nutrition[key]) ?? ""}`}
+            >
+              {prefix}
+              {compact}
+              <span className="ml-1 text-xs font-normal text-muted-foreground">
+                {unit}
+              </span>
+            </dd>
+          </div>
+        );
+      })}
     </dl>
   );
 }
@@ -96,13 +110,19 @@ function FoodName({ food }: { food: MealNutritionFood }) {
 function sourceEstimateDescription(food: MealNutritionFood): string {
   switch (food.sourceKind) {
     case "product":
-      return "This entered amount stays fixed; estimates follow the product’s current nutrition and unit mappings.";
+      return food.isEstimate
+        ? "Logged as a rough estimate; totals follow the product’s current nutrition and unit mappings."
+        : "This entered amount stays fixed; estimates follow the product’s current nutrition and unit mappings.";
     case "ingredient":
-      return "This entered amount stays fixed; estimates follow the ingredient’s currently linked products.";
+      return food.isEstimate
+        ? "Logged as a rough estimate; totals follow the ingredient’s currently linked products."
+        : "This entered amount stays fixed; estimates follow the ingredient’s currently linked products.";
     case "recipe":
       return "This entered amount stays fixed; estimates follow the current recipe and preparation yield.";
     case "manual":
-      return "Nutrition was entered directly for this serving.";
+      return food.isEstimate
+        ? "Nutrition was entered directly as a rough estimate for this serving."
+        : "Nutrition was entered directly for this serving.";
   }
 }
 
@@ -144,7 +164,11 @@ function MealHeading({
       {meals
         .filter((m) => m.meal.id === heading.id)
         .map((m) => (
-          <Macros key={m.meal.id} totals={m.totals} />
+          <Macros
+            key={m.meal.id}
+            totals={m.totals}
+            estimated={m.hasEstimates}
+          />
         ))}
     </div>
   );
@@ -168,7 +192,7 @@ function FoodDetail({
 }) {
   return (
     <div className="pb-2">
-      <Macros totals={food.totals} />
+      <Macros totals={food.totals} estimated={food.isEstimate} />
       <Disclosure
         summary="Details and editing"
         keepFolded
@@ -255,6 +279,7 @@ function NutritionPeople({
   const partial = people.some((p) =>
     MACROS.some(({ key }) => p.totals.nutrition[key].status === "partial"),
   );
+  const anyEstimates = people.some((p) => p.hasEstimates);
   return (
     <Stack gap="md">
       <div className={compact ? "grid gap-4" : "grid gap-6 xl:grid-cols-2"}>
@@ -273,7 +298,11 @@ function NutritionPeople({
               />
             </h3>
             <div className="border-y bg-well/30 px-3 py-4">
-              <Macros totals={person.totals} prominent={!compact} />
+              <Macros
+                totals={person.totals}
+                prominent={!compact}
+                estimated={person.hasEstimates}
+              />
             </div>
             {!compact && (
               <>
@@ -307,6 +336,15 @@ function NutritionPeople({
                                   className="ml-1.5 align-middle font-sans tracking-normal normal-case"
                                 >
                                   Custom choices
+                                </Badge>
+                              ) : null}
+                              {food.isEstimate ? (
+                                <Badge
+                                  variant="secondary"
+                                  size="xs"
+                                  className="ml-1.5 align-middle font-sans tracking-normal normal-case"
+                                >
+                                  Est.
                                 </Badge>
                               ) : null}
                             </span>
@@ -359,10 +397,16 @@ function NutritionPeople({
           </section>
         ))}
       </div>
-      {partial && (
+      {(partial || anyEstimates) && (
         <Description size="xs">
-          + means a known subtotal; some food nutrition is missing. — means
-          unavailable.
+          {[
+            partial
+              ? "+ means a known subtotal; some food nutrition is missing. — means unavailable."
+              : null,
+            anyEstimates ? "~ includes a rough estimate." : null,
+          ]
+            .filter(Boolean)
+            .join(" ")}
         </Description>
       )}
     </Stack>

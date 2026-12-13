@@ -12,6 +12,7 @@ import {
   type MealNutritionFood,
   type MealFoodNutrients,
 } from "@cubby/schemas/meal";
+import type { MealKind } from "@cubby/schemas/meal-classification";
 import { getErrorMessage } from "@cubby/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
@@ -29,6 +30,7 @@ import {
 } from "~/lib/unit-mapping-utils";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -55,6 +57,7 @@ const FOOD_SOURCES = [
 export function AddFoodDialog(props: {
   mealId: MealShortcode;
   date: string;
+  mealKind?: MealKind;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onRecipe?: (recipeId: RecipeShortcode) => void;
@@ -68,6 +71,7 @@ export function AddFoodDialog(props: {
 function FoodEntryForm({
   mealId,
   date,
+  mealKind,
   onOpenChange,
   onRecipe,
   editing,
@@ -84,6 +88,7 @@ function FoodEntryForm({
     amount,
     name,
     nutrients,
+    isEstimate,
   } = draft;
   const [error, setError] = useState<string | null>(null);
   const eaters = useEntityOptions("ledgerParty", { include: ["kind"] });
@@ -124,6 +129,7 @@ function FoodEntryForm({
       id: original?.id,
       mealId,
       ledgerPartyId: selectedEater?.id,
+      isEstimate,
     };
     const data =
       kind === "product"
@@ -186,6 +192,7 @@ function FoodEntryForm({
           <FoodSourceTabs
             kind={kind}
             setKind={setKind}
+            mealKind={mealKind}
             draft={draft}
             onRecipe={onRecipe}
             setError={setError}
@@ -209,12 +216,14 @@ function FoodEntryForm({
 function FoodSourceTabs({
   kind,
   setKind,
+  mealKind,
   draft,
   onRecipe,
   setError,
 }: {
   kind: FoodKind;
   setKind: (kind: FoodKind) => void;
+  mealKind?: MealKind;
   draft: ReturnType<typeof useFoodDraft>;
   onRecipe?: (recipeId: RecipeShortcode) => void;
   setError: (error: string | null) => void;
@@ -235,6 +244,12 @@ function FoodSourceTabs({
         draft.setAmountIsValid(
           draft.amount != null || source.value === "manual",
         );
+        if (!draft.estimateTouched) {
+          draft.setIsEstimate(
+            source.value === "manual" &&
+              (mealKind === "eating_out" || mealKind === "takeout"),
+          );
+        }
         setError(null);
       }}
     />
@@ -263,6 +278,7 @@ function FoodSourceFields({
   setEaterId: (id: LedgerPartyShortcode | null) => void;
   onRecipe?: (recipeId: RecipeShortcode) => void;
 }) {
+  const estimateId = useId();
   if (kind === "recipe") {
     return (
       <EntityReferencePicker
@@ -296,6 +312,26 @@ function FoodSourceFields({
       ) : (
         <ManualFields draft={draft} calculation={calculation} />
       )}
+      <label
+        htmlFor={estimateId}
+        className="flex cursor-pointer items-start gap-2.5 text-sm"
+      >
+        <Checkbox
+          id={estimateId}
+          className="mt-0.5"
+          checked={draft.isEstimate}
+          onCheckedChange={(checked) => {
+            draft.setIsEstimate(checked);
+            draft.setEstimateTouched(true);
+          }}
+        />
+        <span className="grid gap-0.5">
+          <span>Rough estimate</span>
+          <span className="text-xs text-muted-foreground">
+            Marks totals with ~ without flagging nutrition as missing.
+          </span>
+        </span>
+      </label>
     </>
   );
 }
@@ -362,6 +398,8 @@ function useFoodDraft(editing: Parameters<typeof AddFoodDialog>[0]["editing"]) {
   );
   const [name, setName] = useState(original?.name ?? "");
   const [nutrients, setNutrients] = useState(initialNutrients(original));
+  const [isEstimate, setIsEstimate] = useState(original?.isEstimate ?? false);
+  const [estimateTouched, setEstimateTouched] = useState(original != null);
 
   return {
     original,
@@ -381,6 +419,10 @@ function useFoodDraft(editing: Parameters<typeof AddFoodDialog>[0]["editing"]) {
     setName,
     nutrients,
     setNutrients,
+    isEstimate,
+    setIsEstimate,
+    estimateTouched,
+    setEstimateTouched,
   };
 }
 function sourceUnits(

@@ -130,6 +130,7 @@ export async function getMealNutrition(
           name: eaterName,
         },
         totals: aggregateTotals([]),
+        hasEstimates: false,
         meals: [],
         foods: [],
       };
@@ -205,6 +206,7 @@ export async function getMealNutrition(
         mealRecipeId: p.mealRecipeId,
         recipeId: p.recipeId,
         sourceMealId: p.sourceMealId,
+        isEstimate: false,
         ...result,
       }),
     );
@@ -212,7 +214,12 @@ export async function getMealNutrition(
   for (const row of rows.foods) {
     const e = row.entry;
     const amount = optionalAmountFromColumns(e);
-    const common = { id: e.id, meal: meals.get(e.mealId), amount };
+    const common = {
+      id: e.id,
+      meal: meals.get(e.mealId),
+      amount,
+      isEstimate: e.isEstimate,
+    };
     if (e.sourceKind === "product" && row.productId && row.productName) {
       const source =
         row.productDeletedAt == null
@@ -305,10 +312,17 @@ export async function getMealNutrition(
         rows.meals.findIndex((m) => meals.get(m.id)?.id === b.meal.id),
     );
     person.totals = aggregateTotals(person.foods.map((food) => food.totals));
+    person.hasEstimates = person.foods.some((food) => food.isEstimate);
     person.meals = [...meals.values()].flatMap((meal) => {
       const foods = person.foods.filter((food) => food.meal.id === meal.id);
       return foods.length
-        ? [{ meal, totals: aggregateTotals(foods.map((food) => food.totals)) }]
+        ? [
+            {
+              meal,
+              totals: aggregateTotals(foods.map((food) => food.totals)),
+              hasEstimates: foods.some((food) => food.isEstimate),
+            },
+          ]
         : [];
     });
   }
