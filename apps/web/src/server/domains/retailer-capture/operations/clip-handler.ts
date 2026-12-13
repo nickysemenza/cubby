@@ -50,6 +50,7 @@ export type ClipPorts = {
     vendor: Extract<VendorResolution, { kind: "resolved" }>;
     order: BrowserExtractedOrder;
     externalKey: string;
+    alternateExternalKeys?: readonly string[];
     gateReasons: string[];
   }): Promise<
     | {
@@ -259,11 +260,25 @@ async function clipOrder(
     confidence: extracted.confidence,
     warnings: extracted.warnings,
   });
-  const externalKey = `clip:${host}:${extracted.orderId ?? (await sha256Hex(input.canonicalUrl ?? input.pageUrl)).slice(0, 32)}`;
+  const urlKeyFor = async (url: string) =>
+    `clip:${host}:${(await sha256Hex(url)).slice(0, 32)}`;
+  const canonicalUrlKey = await urlKeyFor(input.canonicalUrl ?? input.pageUrl);
+  const pageUrlKey =
+    input.canonicalUrl && input.canonicalUrl !== input.pageUrl
+      ? await urlKeyFor(input.pageUrl)
+      : null;
+  const externalKey = extracted.orderId
+    ? `clip:${host}:${extracted.orderId}`
+    : canonicalUrlKey;
+  const alternateExternalKeys = [
+    canonicalUrlKey,
+    ...(pageUrlKey ? [pageUrlKey] : []),
+  ].filter((candidate) => candidate !== externalKey);
   const outcome = await ports.ingestOrder({
     vendor,
     order: extracted,
     externalKey,
+    alternateExternalKeys,
     gateReasons: decision.reasons,
   });
   if (outcome.kind === "refused")

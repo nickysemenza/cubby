@@ -57,6 +57,8 @@ describe("JSON-LD tender", () => {
     "Partial payment",
     "Pending",
     "PayLaterPlus",
+    "Visa 50%",
+    "Visa / Gift",
   ])("never passes stored value or an unrecognized method %j", (method) => {
     expect(isCleanPaymentMethod(method)).toBe(false);
     expect(tenderOf(method)).toEqual({
@@ -70,7 +72,28 @@ describe("JSON-LD tender", () => {
       clean: false,
       tender: "split_or_stored_value",
     });
+    expect(
+      tenderOf(["Visa", { "@type": "PaymentMethod", name: "GiftCard" }]),
+    ).toEqual({
+      clean: false,
+      tender: "split_or_stored_value",
+    });
     expect(tenderOf()).toEqual({ clean: false, tender: "not_printed" });
+  });
+
+  it("reads MonetaryAmount value and currency on totalPaymentDue", () => {
+    const extracted = orderFromJsonLd([
+      {
+        ...order("Visa"),
+        totalPaymentDue: {
+          "@type": "MonetaryAmount",
+          value: "10.00",
+          currency: "USD",
+        },
+      },
+    ]);
+    expect(extracted?.total).toBe(10);
+    expect(extracted?.currency).toBe("USD");
   });
 });
 

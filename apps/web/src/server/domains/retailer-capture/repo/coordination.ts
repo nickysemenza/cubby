@@ -6,7 +6,6 @@ import type {
   BrowserTaskReportOut,
 } from "@cubby/schemas/browser-companion";
 import {
-  parseEntityId,
   parseShortcodeFor,
   type VendorAccountId,
 } from "@cubby/schemas/identifiers";
@@ -373,18 +372,6 @@ async function clearScopeHolds(
       ),
     );
 }
-
-/** A successful capture at an account lifts that account's holds. */
-export const clearAccountHolds = (
-  db: Database,
-  member: CaptureMember,
-  vendorAccountId: string,
-) =>
-  clearScopeHolds(
-    db,
-    member,
-    accountPauseScope(parseEntityId("vendorAccount", vendorAccountId)),
-  );
 
 /** Resume the account or domain behind one handoff. */
 export async function resumeHandoff(

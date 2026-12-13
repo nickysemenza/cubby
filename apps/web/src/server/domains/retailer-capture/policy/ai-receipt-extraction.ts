@@ -115,10 +115,16 @@ const paymentMethodName = (method: unknown): string | null => {
     ? text(method["@id"] ?? method.name ?? method["@value"])
     : text(method);
   if (!raw) return null;
-  return raw
+  const cleaned = raw
     .replace(PAYMENT_METHOD_VOCABULARY, "")
-    .toLowerCase()
-    .replace(/[^a-z]/gu, "");
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return null;
+  // Only plain letters, spaces and hyphens name a clean payment method;
+  // digits or punctuation like "Visa 50%" or "Visa/Gift" never collapse to
+  // "visa", and still count as a named tender so split checks keep them.
+  if (!/^[a-z]+(?:[\s-]+[a-z]+)*$/u.test(cleaned)) return cleaned;
+  return cleaned.replace(/[\s-]+/gu, "");
 };
 
 /**
@@ -161,10 +167,11 @@ export function orderFromJsonLd(
   const currency =
     text(
       isObject(order.totalPaymentDue)
-        ? order.totalPaymentDue.priceCurrency
+        ? (order.totalPaymentDue.priceCurrency ??
+            order.totalPaymentDue.currency)
         : null,
     ) ??
-    text(order.priceCurrency) ??
+    text(order.priceCurrency ?? order.currency) ??
     null;
   const orderId = text(order.orderNumber ?? order.confirmationNumber);
   const orderedAt = isoDay(order.orderDate);

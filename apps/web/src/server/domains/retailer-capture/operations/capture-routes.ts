@@ -73,7 +73,6 @@ import {
 } from "../policy/intake-to-capture";
 import {
   claimNextTask,
-  clearAccountHolds,
   listHandoffs,
   readHeldClaim,
   resumeHandoff,
@@ -324,7 +323,6 @@ async function ingestRetailerOrder(
       giftCardRefunds: order.giftCardRefunds,
     });
     if (item.status === "ingested") await recordGrantCapture(tx, grant.grantId);
-    await clearAccountHolds(tx, member, binding.vendorAccountId);
     return {
       item,
       purchaseId: settled.purchaseId as string | null,
@@ -523,7 +521,13 @@ function clipPorts(
       return account ? { kind: "resolved", account } : { kind: "unknown" };
     },
     ledgerCorroborates: (input) => ledgerCorroborates(db, member, input),
-    ingestOrder: ({ vendor, order, externalKey, gateReasons }) =>
+    ingestOrder: ({
+      vendor,
+      order,
+      externalKey,
+      alternateExternalKeys,
+      gateReasons,
+    }) =>
       withMoneyLock(db, async (tx) => {
         const account = vendor.account;
         // The retailer key only names a default capture key; clips pass theirs.
@@ -542,7 +546,12 @@ function clipPorts(
           tx,
           binding,
           binding,
-          [key, ...siblingKeys, externalKey].toSorted(),
+          [
+            key,
+            ...siblingKeys,
+            externalKey,
+            ...(alternateExternalKeys ?? []),
+          ].toSorted(),
           grant.grantId,
           { anyVendor: true },
         );
@@ -568,12 +577,14 @@ function clipPorts(
             reason: "account_conflict" as const,
           };
         // A receipt already held for review stays held, whatever the gates
-        // say now (auto-settle turned on, a bank charge since): only the
+        // say now (auto-settle turned on, a bank charge since, or an order
+        // number appearing on a page previously held by URL): only the
         // member's explicit release books it.
         if (
           await findUnreleasedHold(tx, member, {
             vendorId: binding.vendorId,
             externalKey,
+            alternateExternalKeys,
             orderKey: key,
           })
         )
@@ -621,7 +632,6 @@ function clipPorts(
             checksum: item.checksum,
           });
           purchaseId = settled.purchaseId;
-          await clearAccountHolds(tx, member, account.vendorAccountId);
         }
         if (item.status === "ingested")
           await recordGrantCapture(tx, grant.grantId);

@@ -277,11 +277,14 @@ export function compactPageBundle(limits: {
       "provider",
       "itemShipped",
     ],
+    paymentmethod: NAMED,
   };
   // Schema.org subtypes that read exactly like an allowed type.
   const LD_ALIASES: Record<string, string> = {
     aggregateoffer: "offer",
     unitpricespecification: "pricespecification",
+    paymentcard: "paymentmethod",
+    creditcard: "paymentmethod",
   };
   /**
    * What an object without `@type` is read as, by the field holding it. An
@@ -322,6 +325,7 @@ export function compactPageBundle(limits: {
     partOfInvoice: ["invoice"],
     referencesOrder: ["order"],
     orderDelivery: ["parceldelivery"],
+    paymentMethod: ["paymentmethod"],
   };
   // Enumeration values, whose vocabulary URL may name its member in a
   // fragment (GoodRelations' `#VISA`); kept whole on vocabulary hosts.
@@ -378,7 +382,14 @@ export function compactPageBundle(limits: {
     if (Array.isArray(node)) {
       const items = node
         .slice(0, 200)
-        .map((item) => scrubLd(item, field, depth + 1))
+        .map((item) => {
+          const clean = scrubLd(item, field, depth + 1);
+          // Never silently shrink a split-tender paymentMethod list into one
+          // clean card when an entry is an unrecognized type or shape.
+          if (clean === undefined && field === "paymentMethod" && item != null)
+            return "unknown";
+          return clean;
+        })
         .filter((item) => item !== undefined);
       return items.length ? items : undefined;
     }
@@ -422,7 +433,10 @@ export function compactPageBundle(limits: {
       const clean = scrubLd(value, key, depth + 1);
       if (clean !== undefined) out[key] = clean;
     }
-    // An object left with nothing but its type and id says nothing.
+    // An object left with nothing but its type and id says nothing,
+    // except a PaymentMethod whose vocabulary `@id` names the tender.
+    if (readAs.includes("paymentmethod") && typeof out["@id"] === "string")
+      return out;
     return Object.keys(out).some(
       (key) => key !== "@type" && key !== "@id" && key !== "@context",
     )
@@ -509,12 +523,21 @@ export function compactPageBundle(limits: {
         continue;
       const raw = clean(meta.content).slice(0, 2_000);
       if (!raw) continue;
-      if (key === "og:image" || key === "og:image:secure_url")
-        openGraphImages.push(raw);
-      // URLs keep only origin and path; everything else is redacted.
-      const value = /^https?:\/\//iu.test(raw)
-        ? bareUrl(raw)
-        : redact(raw).slice(0, 500);
+      if (key === "og:image" || key === "og:image:secure_url") {
+        try {
+          openGraphImages.push(new URL(raw, location.href).href);
+        } catch {
+          // Skip invalid image URL.
+        }
+      }
+      // URLs (absolute, protocol-relative, or relative) keep only origin and
+      // path so signed tokens and fragments never leave the browser.
+      const isOgUrlKey = /(?:^|:)(?:url|image|video|audio)(?::|$)/u.test(key);
+      const isUrlLike = /^(?:https?:\/\/|\/\/|\/|\.\.?\/)/iu.test(raw);
+      const value =
+        isOgUrlKey || isUrlLike
+          ? bareUrl(raw, ["https:", "http:"])
+          : redact(raw).slice(0, 500);
       if (value && Object.keys(openGraph).length < 40) openGraph[key] = value;
     }
     return openGraph;

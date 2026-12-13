@@ -5,7 +5,7 @@ import {
   isBrowserReviewHeld,
   withoutBrowserReviewHold,
 } from "@cubby/schemas/purchase-import";
-import { and, eq, or, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -25,9 +25,17 @@ import type { CaptureMember } from "./grants";
 export async function findUnreleasedHold(
   db: Database,
   member: CaptureMember,
-  receipt: { vendorId: string; externalKey: string; orderKey: string },
+  receipt: {
+    vendorId: string;
+    externalKey: string;
+    alternateExternalKeys?: readonly string[];
+    orderKey: string;
+  },
 ): Promise<string | null> {
   const extraction = sourceOrderObservation.extraction;
+  const externalKeys = [
+    ...new Set([receipt.externalKey, ...(receipt.alternateExternalKeys ?? [])]),
+  ];
   const [row] = await repositoryQueries(db)
     .select({ id: sourceOrderObservation.id })
     .from(sourceOrderObservation)
@@ -36,7 +44,7 @@ export async function findUnreleasedHold(
         eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
         eq(sourceOrderObservation.vendorId, receipt.vendorId as never),
         or(
-          eq(sourceOrderObservation.sourceExternalKey, receipt.externalKey),
+          inArray(sourceOrderObservation.sourceExternalKey, externalKeys),
           eq(sourceOrderObservation.orderKey, receipt.orderKey),
         ),
         sql`((${extraction} ? 'browserReviewHold')
