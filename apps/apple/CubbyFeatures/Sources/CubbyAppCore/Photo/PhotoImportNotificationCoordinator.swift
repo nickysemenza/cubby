@@ -41,7 +41,9 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
                         identifier: "RECEIVE_INTO_INVENTORY", title: "Receive into Inventory",
                         options: [.foreground])
                 ],
-                intentIdentifiers: [])
+                intentIdentifiers: []),
+            // Registered here because the center keeps one category set and one delegate.
+            BrowserCompanionNotificationCoordinator.notificationCategory,
         ])
         observeWork()
         Task {
@@ -176,6 +178,19 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let info = response.notification.request.content.userInfo
+        if response.notification.request.content.categoryIdentifier
+            == BrowserCompanionNotificationCoordinator.categoryIdentifier
+        {
+            let action = response.actionIdentifier
+            let handoffID = info["handoffId"] as? String
+            let targetURL = info["targetUrl"] as? String
+            Task { @MainActor in
+                defer { completionHandler() }
+                BrowserCompanionNotificationCoordinator.shared.handle(
+                    actionIdentifier: action, handoffID: handoffID, targetURL: targetURL)
+            }
+            return
+        }
         let runID = info["runId"] as? String
         let backgroundResults = info["backgroundResults"] as? Bool == true
         let entity = info["entity"] as? String
