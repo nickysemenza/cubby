@@ -145,7 +145,6 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "An app install registers itself the first time it connects.",
     },
-    icons: { emoji: "📲" },
     detail: {
       summary: [
         {

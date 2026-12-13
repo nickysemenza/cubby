@@ -388,7 +388,6 @@ export const { definition, readSchemas } = defineEntityModel({
         "Track household projects from planning to done \u2014 budget, timeline, and every task and expense along the way.",
       actionLabel: "New Project",
     },
-    icons: { emoji: "🛠️" },
     detail: {
       quickFields: ["status", "assigneeId"],
       summary: [

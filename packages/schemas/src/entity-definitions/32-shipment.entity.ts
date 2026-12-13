@@ -208,7 +208,6 @@ const { definition, readSchemas } = defineEntityModel({
       title: "No shipments yet",
       description: "Record packages through the shipping evidence workflow.",
     },
-    icons: { emoji: "📦" },
     list: {
       rail: [{ field: "lastEventDate" }],
       savedViews: [

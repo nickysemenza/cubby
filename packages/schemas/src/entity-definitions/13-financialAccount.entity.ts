@@ -111,7 +111,6 @@ const { definition, readSchemas } = defineEntityModel({
         "Add an account to retain statement and receipt evidence for settlement.",
       actionLabel: "New Account",
     },
-    icons: { emoji: "🏦" },
     detail: {
       summary: [
         {

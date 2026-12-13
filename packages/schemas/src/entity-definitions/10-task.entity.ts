@@ -136,7 +136,6 @@ export const { definition, readSchemas } = defineEntityModel({
         "Break a project down into steps, or jot down a one-off to get to later.",
       actionLabel: "New Task",
     },
-    icons: { emoji: "✅" },
     detail: {
       summary: [
         {

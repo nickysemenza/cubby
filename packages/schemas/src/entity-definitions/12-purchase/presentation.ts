@@ -39,7 +39,6 @@ export const purchasePresentation = defineEntityPresentation({
       "A purchase is created automatically the first time an expense records a vendor. Add one directly to file its invoice ahead of time.",
     actionLabel: "New Purchase",
   },
-  icons: { emoji: "🧾" },
   detail: {
     summary: [
       {

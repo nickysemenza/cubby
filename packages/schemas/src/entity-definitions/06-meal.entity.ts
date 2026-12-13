@@ -142,7 +142,6 @@ export const { definition, readSchemas } = defineEntityModel(
           "Plan recipes onto your calendar to see costs add up and build a shopping list.",
         actionLabel: "Plan a Meal",
       },
-      icons: { emoji: "🍽️" },
       detail: {
         quickFields: ["mealType"],
         summary: [

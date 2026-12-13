@@ -62,7 +62,6 @@ export const { definition, readSchemas } = defineEntityModel({
         "Add a dated observation, harvest, or photo batch to keep a simple garden history.",
       actionLabel: "New log entry",
     },
-    icons: { emoji: "📓" },
     detail: {
       summary: [
         {

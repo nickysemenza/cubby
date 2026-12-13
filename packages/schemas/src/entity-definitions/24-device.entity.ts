@@ -191,7 +191,6 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "A device registers itself the first time its companion app connects.",
     },
-    icons: { emoji: "📱" },
     detail: {
       summary: [
         {

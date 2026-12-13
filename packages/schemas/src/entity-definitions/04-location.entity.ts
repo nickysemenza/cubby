@@ -212,7 +212,6 @@ export const { definition, readSchemas } = defineEntityModel(
           "Create spaces to organize where everything lives \u2014 pantry, fridge, garage, you decide.",
         actionLabel: "Create Location",
       },
-      icons: { emoji: "📍" },
       detail: {
         quickFields: ["type"],
         summary: [

@@ -187,7 +187,6 @@ export const { definition, readSchemas } = defineEntityModel({
         "Create a root category, then add optional groups and types.",
       actionLabel: "Add product category",
     },
-    icons: { emoji: "🏷️" },
     list: {
       primarySearch: {
         key: "name",

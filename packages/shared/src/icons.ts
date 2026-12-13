@@ -13,7 +13,8 @@
  *   `sameGlyphAs`, so a collision is a decision rather than an accident.
  * - Store the base glyph. Selected or emphasised state is a rendering trait:
  *   `weight="fill"` on web, `.symbolVariant(.fill)` in SwiftUI.
- * - Every entity key has an entry here under its camelCase key: the entity's icon.
+ * - Every entity key has an entry here under its camelCase key: the entity's icon,
+ *   with its `emoji` text fallback.
  *
  * A name with only `phosphor` exists on web only; with only `sfSymbol`, on Apple
  * only. Entity and enum option glyphs must have both.
@@ -30,53 +31,81 @@ export type IconSpec = GlyphPair & {
    * this entry joins after an earlier name.
    */
   readonly sameGlyphAs?: string | readonly string[];
+  /**
+   * An entity's text fallback where an icon can't render (CLI output,
+   * notifications, share text): one emoji, required on every entity entry.
+   */
+  readonly emoji?: string;
 };
 
 export const ICONS = {
   // ── Entities (key = entity key in camelCase) ───────────────────────────
-  cookbook: { phosphor: "BookOpen", sfSymbol: "book.closed" },
-  device: { phosphor: "DeviceMobile", sfSymbol: "iphone" },
-  deviceInstall: { phosphor: "AppWindow", sfSymbol: "app.badge" },
-  email: { phosphor: "Envelope", sfSymbol: "envelope" },
-  expense: { phosphor: "Receipt", sfSymbol: "dollarsign.circle" },
-  financialAccount: { phosphor: "Bank", sfSymbol: "building.columns" },
+  cookbook: { phosphor: "BookOpen", sfSymbol: "book.closed", emoji: "📖" },
+  device: { phosphor: "DeviceMobile", sfSymbol: "iphone", emoji: "📱" },
+  deviceInstall: { phosphor: "AppWindow", sfSymbol: "app.badge", emoji: "📲" },
+  email: { phosphor: "Envelope", sfSymbol: "envelope", emoji: "✉️" },
+  expense: { phosphor: "Receipt", sfSymbol: "dollarsign.circle", emoji: "💸" },
+  financialAccount: {
+    phosphor: "Bank",
+    sfSymbol: "building.columns",
+    emoji: "🏦",
+  },
   financialTransaction: {
     phosphor: "CreditCard",
     sfSymbol: "arrow.left.arrow.right",
+    emoji: "💳",
   },
-  gardenEntry: { phosphor: "NotePencil", sfSymbol: "text.badge.plus" },
-  image: { phosphor: "Image", sfSymbol: "photo" },
-  imageJob: { phosphor: "ImageSquare", sfSymbol: "photo.badge.checkmark" },
-  ingredient: { phosphor: "Carrot", sfSymbol: "carrot" },
-  inventory: { phosphor: "Package", sfSymbol: "cube.box" },
-  ledgerParty: { phosphor: "Users", sfSymbol: "person.2" },
+  gardenEntry: {
+    phosphor: "NotePencil",
+    sfSymbol: "text.badge.plus",
+    emoji: "📓",
+  },
+  image: { phosphor: "Image", sfSymbol: "photo", emoji: "🖼️" },
+  imageJob: {
+    phosphor: "ImageSquare",
+    sfSymbol: "photo.badge.checkmark",
+    emoji: "🖼️",
+  },
+  ingredient: { phosphor: "Carrot", sfSymbol: "carrot", emoji: "🥕" },
+  inventory: { phosphor: "Package", sfSymbol: "cube.box", emoji: "🗃️" },
+  ledgerParty: { phosphor: "Users", sfSymbol: "person.2", emoji: "👤" },
   ledgerTransfer: {
     phosphor: "ArrowsLeftRight",
     sfSymbol: "arrow.left.arrow.right.circle",
+    emoji: "🔁",
   },
-  location: { phosphor: "MapPin", sfSymbol: "mappin.and.ellipse" },
-  meal: { phosphor: "CookingPot", sfSymbol: "fork.knife.circle" },
-  plant: { phosphor: "Leaf", sfSymbol: "leaf.circle" },
-  planting: { phosphor: "Plant", sfSymbol: "leaf" },
-  product: { phosphor: "Barcode", sfSymbol: "barcode" },
-  productCategory: { phosphor: "Tag", sfSymbol: "tag" },
-  project: { phosphor: "Hammer", sfSymbol: "hammer" },
-  purchase: { phosphor: "ShoppingCart", sfSymbol: "cart" },
-  recipe: { phosphor: "ChefHat", sfSymbol: "frying.pan" },
-  run: { phosphor: "Robot", sfSymbol: "gearshape.2" },
-  shipment: { phosphor: "Truck", sfSymbol: "shippingbox" },
+  location: { phosphor: "MapPin", sfSymbol: "mappin.and.ellipse", emoji: "📍" },
+  meal: { phosphor: "CookingPot", sfSymbol: "fork.knife.circle", emoji: "🍽️" },
+  plant: { phosphor: "Leaf", sfSymbol: "leaf.circle", emoji: "🌿" },
+  planting: { phosphor: "Plant", sfSymbol: "leaf", emoji: "🌱" },
+  product: { phosphor: "Barcode", sfSymbol: "barcode", emoji: "📦" },
+  productCategory: { phosphor: "Tag", sfSymbol: "tag", emoji: "🏷️" },
+  project: { phosphor: "Hammer", sfSymbol: "hammer", emoji: "🛠️" },
+  purchase: { phosphor: "ShoppingCart", sfSymbol: "cart", emoji: "🧾" },
+  recipe: { phosphor: "ChefHat", sfSymbol: "frying.pan", emoji: "🍳" },
+  run: { phosphor: "Robot", sfSymbol: "gearshape.2", emoji: "🤖" },
+  shipment: { phosphor: "Truck", sfSymbol: "shippingbox", emoji: "📦" },
   shopOrder: {
     phosphor: "Receipt",
     sfSymbol: "receipt",
     sameGlyphAs: "expense",
+    emoji: "🧾",
   },
-  sourceTransactionRecord: { phosphor: "FileText", sfSymbol: "doc.text" },
-  spendingCategory: { phosphor: "ChartPieSlice", sfSymbol: "chart.pie" },
-  task: { phosphor: "ListChecks", sfSymbol: "checklist" },
-  transactionImport: { phosphor: "Files", sfSymbol: "tray.full" },
-  usdaFood: { phosphor: "BowlFood", sfSymbol: "leaf.fill" },
-  vendor: { phosphor: "Storefront", sfSymbol: "storefront" },
-  vendorAccount: { phosphor: "Key", sfSymbol: "person.badge.key" },
+  sourceTransactionRecord: {
+    phosphor: "FileText",
+    sfSymbol: "doc.text",
+    emoji: "🧾",
+  },
+  spendingCategory: {
+    phosphor: "ChartPieSlice",
+    sfSymbol: "chart.pie",
+    emoji: "🏷️",
+  },
+  task: { phosphor: "ListChecks", sfSymbol: "checklist", emoji: "✅" },
+  transactionImport: { phosphor: "Files", sfSymbol: "tray.full", emoji: "📥" },
+  usdaFood: { phosphor: "BowlFood", sfSymbol: "leaf.fill", emoji: "🍎" },
+  vendor: { phosphor: "Storefront", sfSymbol: "storefront", emoji: "🏪" },
+  vendorAccount: { phosphor: "Key", sfSymbol: "person.badge.key", emoji: "🔑" },
 
   // ── Wayfinding domains and app sections ────────────────────────────────
   today: { phosphor: "SunHorizon", sfSymbol: "sun.horizon" },

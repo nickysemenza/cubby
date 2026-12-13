@@ -8,6 +8,7 @@ import {
   type IconName,
   type IconSpec,
 } from "@cubby/shared/icons";
+import { recordEmojiInput } from "@cubby/schemas/emoji";
 import { generatedHeader } from "./artifacts.ts";
 import type { EntityArtifacts } from "./entities/declarations.ts";
 
@@ -37,6 +38,25 @@ export const entityIconName = (entityKey: string): string =>
   entityKey.replaceAll(/-([a-z])/gu, (_, letter: string) =>
     letter.toUpperCase(),
   );
+
+/**
+ * An entity's emoji text fallback from its registry entry. Throws unless it
+ * is exactly one emoji grapheme (no padding), so compilation and registry
+ * validation reject the same values.
+ */
+export const entityEmoji = (entityKey: string): string => {
+  const name = entityIconName(entityKey);
+  const emoji = (ICONS as Record<string, IconSpec>)[name]?.emoji;
+  if (
+    emoji === undefined ||
+    emoji.trim() !== emoji ||
+    !recordEmojiInput.unwrap().safeParse(emoji).success
+  )
+    throw new Error(
+      `packages/shared/src/icons.ts: entity ${entityKey} needs one emoji on ${name} (found ${JSON.stringify(emoji)})`,
+    );
+  return emoji;
+};
 
 /** The Phosphor module path a web-capable name draws. */
 export const phosphorModule = (glyph: string): string =>
@@ -113,6 +133,16 @@ const validateIconRegistry = (): void => {
       problems.push(
         `entity ${key}: add a cross-platform icon named ${name} (phosphor and sfSymbol)`,
       );
+    try {
+      entityEmoji(key);
+    } catch (error) {
+      problems.push(
+        String(error instanceof Error ? error.message : error).replace(
+          /^packages\/shared\/src\/icons\.ts: /u,
+          "",
+        ),
+      );
+    }
   }
   if (problems.length > 0)
     throw new Error(
