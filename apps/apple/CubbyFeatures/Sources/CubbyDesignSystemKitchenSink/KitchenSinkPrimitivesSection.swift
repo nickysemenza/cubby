@@ -3,7 +3,7 @@ import CubbyKitCore
 import SwiftUI
 
 /// Layer 2 — Primitives specimens (`CubbyButton`, `StatusPill`, `ActionChip`, `ChipCluster`,
-/// `ChoiceStrip`, `NativeCountBadge`).
+/// `ChoiceStrip`, `NativeCountBadge`, `cubbyField`).
 enum KitchenSinkPrimitivesSection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -12,7 +12,7 @@ enum KitchenSinkPrimitivesSection {
             title: "CubbyButton & CubbyButtonStyle",
             files: ["Primitives/CubbyButton.swift"],
             summary:
-                "Primary, secondary, quiet, and destructive pill buttons with platform hit targets and full-width option."
+                "Primary, secondary, quiet, and destructive buttons: native capsules on iOS, 30pt rounded controls on Mac, with platform hit targets and a full-width option."
         ) { CubbyButtonSpecimen(config: $0) },
         .rendered(
             "statusPill",
@@ -45,6 +45,14 @@ enum KitchenSinkPrimitivesSection {
             summary: "Segmented picker on iOS and plain button strip on macOS for one-of-N row switchers."
         ) { ChoiceStripSpecimen(config: $0) },
         .rendered(
+            "cubbyField",
+            layer: .primitives,
+            title: "cubbyField input chrome",
+            files: ["Primitives/CubbyField.swift"],
+            summary:
+                "Free-standing text and search fields: sheet fill, input edge with Mac hover, a 2pt Orchard focus ring and a destructive invalid ring at the shared control height."
+        ) { CubbyFieldSpecimen(config: $0) },
+        .rendered(
             "nativeCountBadge",
             layer: .primitives,
             title: "NativeCountBadge",
@@ -59,6 +67,34 @@ enum KitchenSinkPrimitivesSection {
             reason: "Image(_ icon:) and Label(_:icon:) draw a registry icon; every specimen uses them."
         ),
     ]
+}
+
+private struct CubbyFieldSpecimen: View {
+    let config: KitchenSinkConfig
+    @FocusState private var isFocused: Bool
+    @State private var text = ""
+    @State private var search = "seed"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            TextField(config.pick("Task name", "Task name for the seasonal planting schedule"), text: $text)
+                .focused($isFocused)
+                .cubbyField(isFocused: isFocused)
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Image(.search)
+                    .font(.footnote)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .accessibilityHidden(true)
+                TextField("Search", text: $search)
+            }
+            .cubbyField(isFocused: true)
+            TextField("Quantity", text: .constant(config.pick("abc", "not-a-number-quantity-value")))
+                .cubbyField(isInvalid: true)
+            Text("Interactive · focused · invalid")
+                .font(.caption2)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
 }
 
 private struct CubbyButtonSpecimen: View {

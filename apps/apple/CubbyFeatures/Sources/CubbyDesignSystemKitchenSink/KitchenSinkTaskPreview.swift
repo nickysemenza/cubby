@@ -3,7 +3,9 @@ import CubbyKitCore
 import Foundation
 import SwiftUI
 
-/// A working task form and list using local sample data.
+/// A working task form and list using local sample data, built only from shared surfaces: a
+/// `sunroomSurface(.sheet)` card, a `cubbyField` input, a `.cubbyPrimary` button, and
+/// `CubbyTokens.rowHeight` checklist rows with `StatusPill` states on a well.
 struct KitchenSinkTaskPreview: View {
     private struct Task: Identifiable {
         let id = UUID()
@@ -13,7 +15,7 @@ struct KitchenSinkTaskPreview: View {
 
     let config: KitchenSinkConfig
 
-    @Environment(\.kitchenSinkStyle) private var style
+    @Environment(\.cubbyOrchardStyle) private var style
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var titleIsFocused: Bool
     @State private var title = "Order seed trays"
@@ -23,7 +25,7 @@ struct KitchenSinkTaskPreview: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
+        VStack(alignment: .leading, spacing: CubbyOrchardStyle.cardGap) {
             Text("Task preview")
                 .font(.cubbyLabel)
                 .foregroundStyle(style.secondaryInk)
@@ -34,30 +36,24 @@ struct KitchenSinkTaskPreview: View {
             taskForm
             VStack(alignment: .leading, spacing: 0) {
                 ForEach($tasks) { $task in
+                    if task.id != tasks.first?.id {
+                        SheetCardDivider(inset: 0)
+                    }
                     taskRow(task) { task.isDone.toggle() }
-                        .overlay(alignment: .top) {
-                            if task.id != tasks.first?.id {
-                                Rectangle()
-                                    .fill(style.hairline)
-                                    .frame(height: CubbyTokens.hairlineWidth)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
-                            }
-                        }
                 }
             }
-            .background(style.canvas, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control))
+            .sunroomSurface(.well)
         }
         .padding(CubbyTokens.Space.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .kitchenSinkSheet(style)
+        .sunroomSurface(.sheet)
     }
 
     private var taskForm: some View {
         let layout =
             dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: KitchenSinkStyle.cardGap))
-            : AnyLayout(HStackLayout(alignment: .bottom, spacing: KitchenSinkStyle.cardGap))
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyOrchardStyle.cardGap))
+            : AnyLayout(HStackLayout(alignment: .bottom, spacing: CubbyOrchardStyle.cardGap))
 
         return layout {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -66,33 +62,14 @@ struct KitchenSinkTaskPreview: View {
                     .foregroundStyle(style.secondaryInk)
                     .accessibilityHidden(true)
                 TextField("Task name", text: $title)
-                    .textFieldStyle(.plain)
-                    .font(.subheadline)
-                    .foregroundStyle(style.ink)
-                    .padding(.horizontal, CubbyTokens.Space.sm)
-                    .frame(minHeight: style.controlHeight)
-                    .contentShape(Rectangle())
-                    .background(style.sheet, in: fieldShape)
-                    .overlay {
-                        fieldShape.strokeBorder(
-                            titleIsFocused ? style.accent : style.inputBorder,
-                            lineWidth: titleIsFocused ? 2 : CubbyTokens.hairlineWidth
-                        )
-                        .allowsHitTesting(false)
-                    }
                     .focused($titleIsFocused)
                     .onSubmit(addTask)
+                    .cubbyField(isFocused: titleIsFocused)
             }
-            Button(action: addTask) {
-                Text("Add task")
-            }
-            .buttonStyle(TaskAddButtonStyle())
-            .disabled(trimmedTitle.isEmpty)
+            Button("Add task", action: addTask)
+                .buttonStyle(.cubbyPrimary)
+                .disabled(trimmedTitle.isEmpty)
         }
-    }
-
-    private var fieldShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: CubbyTokens.Radius.control)
     }
 
     private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -107,7 +84,7 @@ struct KitchenSinkTaskPreview: View {
         let layout =
             dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
-            : AnyLayout(HStackLayout(spacing: KitchenSinkStyle.cardGap))
+            : AnyLayout(HStackLayout(spacing: CubbyOrchardStyle.cardGap))
 
         return Button(action: toggle) {
             layout {
@@ -119,42 +96,17 @@ struct KitchenSinkTaskPreview: View {
                         )
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(task.isDone ? "Done" : "To do")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(task.isDone ? style.accent : style.secondaryInk)
-                    .padding(.horizontal, CubbyTokens.Space.sm)
-                    .padding(.vertical, CubbyTokens.Space.xs)
-                    .background(task.isDone ? style.well : style.tray, in: Capsule())
+                StatusPill(text: task.isDone ? "Done" : "To do", tone: task.isDone ? .positive : .neutral)
             }
             .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, CubbyTokens.Space.xs)
-            .frame(minHeight: style.taskRowHeight)
+            .frame(minHeight: style.rowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(task.title)
         .accessibilityValue(task.isDone ? "Done" : "To do")
         .accessibilityHint(task.isDone ? "Marks task as to do" : "Marks task as done")
-    }
-}
-
-private struct TaskAddButtonStyle: ButtonStyle {
-    @Environment(\.kitchenSinkStyle) private var style
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(style.onAccent)
-            .padding(.horizontal, CubbyTokens.Space.md)
-            .padding(.vertical, CubbyTokens.Space.xs)
-            .frame(minWidth: CubbyTokens.hitTarget, minHeight: style.controlHeight)
-            .background(
-                style.accent,
-                in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control)
-            )
-            .contentShape(Rectangle())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.5)
     }
 }
 

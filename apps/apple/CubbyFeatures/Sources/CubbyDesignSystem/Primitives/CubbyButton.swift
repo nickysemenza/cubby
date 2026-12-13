@@ -1,9 +1,10 @@
 import CubbyKitCore
 import SwiftUI
 
-/// Sunroom button roles. Primary is the Botanica forest (Warm Dark Warm Bone) call to action with `onAccent`
-/// ink; secondary is a sheet-filled outline; quiet is a well-filled inline action. Each keeps the
-/// platform hit target: 44pt on iPhone, 24pt on Mac.
+/// Orchard button roles. Primary is the Orchard green call to action with `onAccent` ink; secondary
+/// is a sheet-filled outline; quiet is a well-filled inline action. iOS draws a native capsule
+/// inside the 44pt touch target; Mac draws web's desktop control, a 6pt rounded rectangle at least
+/// `CubbyTokens.controlHeight` (30pt) tall.
 package struct CubbyButtonStyle: ButtonStyle {
     package enum Role { case primary, secondary, quiet, destructive }
 
@@ -32,12 +33,12 @@ package struct CubbyButtonStyle: ButtonStyle {
                 .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 32)
             #else
                 .padding(.horizontal, CubbyTokens.Space.md)
-                .padding(.vertical, CubbyTokens.Space.xs + 2)
-                .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: CubbyTokens.hitTarget)
+                .padding(.vertical, CubbyTokens.Space.xs)
+                .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: CubbyTokens.controlHeight)
             #endif
-            .background(fill, in: Capsule())
+            .background(fill, in: shape)
             .overlay(
-                Capsule().strokeBorder(
+                shape.strokeBorder(
                     role == .secondary ? CubbyTokens.hairlineStrong : .clear,
                     lineWidth: CubbyTokens.hairlineWidth)
             )
@@ -45,12 +46,20 @@ package struct CubbyButtonStyle: ButtonStyle {
                 .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
                 .contentShape(Rectangle())
             #else
-                .contentShape(Capsule())
+                .contentShape(shape)
             #endif
             .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.snappy(duration: 0.12), value: configuration.isPressed)
     }
+
+    #if os(iOS)
+        private var shape: Capsule { Capsule() }
+    #else
+        private var shape: RoundedRectangle {
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
+        }
+    #endif
 
     private var fill: Color {
         switch role {

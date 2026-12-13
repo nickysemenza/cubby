@@ -26,10 +26,12 @@ struct CalendarDayContent: View {
             Section {
                 header(summary: summary, today: today)
                     .listRowSeparator(.hidden)
+                    .calendarDetailRow()
             }
             if entries.isEmpty {
                 Text(day < today ? "Nothing recorded" : "Nothing planned")
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    .calendarDetailRow()
             }
             ForEach(groups(entries, summary: summary, today: today)) { group in
                 Section {
@@ -38,26 +40,32 @@ struct CalendarDayContent: View {
                             CalendarEntryRow(entry: entry, today: today)
                         }
                         .navigationLinkIndicatorVisibility(.hidden)
+                        .calendarDetailRow()
                     }
                 } header: {
                     HStack {
                         Text(group.title)
+                            .foregroundStyle(
+                                group.id == "late" ? CubbyTokens.urgency : CubbyTokens.foregroundSecondary)
                         Spacer()
                         if let trailing = group.trailing {
-                            Text(trailing).font(.cubbyData).foregroundStyle(CubbyTokens.graphiteSecondary)
+                            Text(trailing).font(.cubbyData).foregroundStyle(CubbyTokens.foregroundSecondary)
                         }
                     }
                     .textCase(nil)
+                    .accessibilityAddTraits(.isHeader)
                 }
             }
             if day == window.rolledDay, window.rolledOverflow > 0 {
                 Text("\(window.rolledOverflow) more late items are older than this read")
                     .font(.footnote)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    .calendarDetailRow()
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .background(CubbyTokens.surface)
         .navigationTitle(CalendarStyle.shortDay(day))
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -71,7 +79,7 @@ struct CalendarDayContent: View {
         if !facts.isEmpty {
             Text(facts.joined(separator: " · "))
                 .font(.subheadline.monospacedDigit())
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
         }
     }
 
@@ -141,9 +149,10 @@ struct CalendarRangeSummary: View {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("\(CalendarStyle.monthDay(range.start)) → \(CalendarStyle.monthDay(range.end - 1))")
                         .font(.cubbyHeadline)
+                        .foregroundStyle(CubbyTokens.foreground)
                         .accessibilityAddTraits(.isHeader)
                     Text("\(range.count) days · looking back")
-                        .font(.subheadline).foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .font(.subheadline).foregroundStyle(CubbyTokens.foregroundSecondary)
                     Text(
                         [
                             "\(CalendarStyle.money(totals.actualSpend)) spent",
@@ -152,11 +161,14 @@ struct CalendarRangeSummary: View {
                         ].joined(separator: " · ")
                     )
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
                 }
                 .accessibilityElement(children: .combine)
                 .listRowSeparator(.hidden)
+                .calendarDetailRow()
                 Button("Show as weeks", systemImage: CubbyIcon.calendar.systemName, action: onOpenWeeks)
+                    .tint(CubbyTokens.cta)
+                    .calendarDetailRow()
             }
             if !projects.isEmpty {
                 Section("Inside the range") {
@@ -165,13 +177,31 @@ struct CalendarRangeSummary: View {
                             CalendarEntryRow(entry: entry, today: model.today)
                         }
                         .navigationLinkIndicatorVisibility(.hidden)
+                        .calendarDetailRow()
                     }
                 }
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .background(CubbyTokens.surface)
         .navigationTitle("Range")
+    }
+}
+
+extension View {
+    /// A day-detail row in Orchard: hairline separators everywhere, and tighter insets on Mac where
+    /// a pointer picks the row. iOS keeps the system's touch-sized insets.
+    @ViewBuilder
+    fileprivate func calendarDetailRow() -> some View {
+        #if os(macOS)
+            listRowInsets(
+                EdgeInsets(top: 3, leading: CubbyTokens.Space.sm, bottom: 3, trailing: CubbyTokens.Space.sm)
+            )
+            .listRowSeparatorTint(CubbyTokens.hairline)
+        #else
+            listRowSeparatorTint(CubbyTokens.hairline)
+        #endif
     }
 }
 
