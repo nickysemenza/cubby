@@ -16,7 +16,6 @@ import {
 } from "react";
 import { z } from "zod";
 
-import { useRouteEntity } from "~/entity/hooks/use-route-entity";
 import { HubRow } from "~/entity/navigation/hub-row";
 import { hubTabForPath } from "~/entity/navigation/hubs";
 import {
@@ -48,6 +47,7 @@ import {
 } from "../../entity/navigation/authenticated-shell-controls";
 import { resolveMobileRoute } from "../../entity/navigation/mobile-route-descriptor";
 import {
+  findActiveTo,
   navIconClass,
   navActiveClass,
   topNavItems,
@@ -111,7 +111,7 @@ export function AuthenticatedAppShell({
   );
   const expanded = !collapsed;
   const pathname = useLocation({ select: (location) => location.pathname });
-  const taskWorkspace = useRouteEntity() === "task";
+  const taskWorkspace = findActiveTo(pathname) === "/tasks";
   const onHubTab = hubTabForPath(pathname) !== undefined;
   const keyboardOpen = useVirtualKeyboard();
   const hydrated = useHydrated();
