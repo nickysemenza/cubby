@@ -14,15 +14,16 @@ export function InventoryInsights() {
     <Grid cols="pair" gap="md">
       <Section
         headingAs="h2"
+        className="rounded-sheet border border-border bg-sheet px-3 pt-3"
         title="Products by category"
-        caption="Products in each category, counting every subcategory."
+        caption="Includes products in subcategories."
       >
         {/* The category tree reads entity metadata; its own boundary keeps
             that read from holding back the page's headings. */}
         <QuerySection
           title="product categories"
           fallback={
-            <Visualization state={{ status: "loading" }} height={360} />
+            <Visualization state={{ status: "loading" }} height={240} />
           }
         >
           <HierarchySunburst entity="productCategory" />
@@ -30,8 +31,9 @@ export function InventoryInsights() {
       </Section>
       <Section
         headingAs="h2"
+        className="rounded-sheet border border-border bg-sheet px-3 pt-3"
         title="Inventory by location"
-        caption="Owned items in each location, counting everything stored inside it."
+        caption="Includes items stored in nested locations."
       >
         <HierarchySunburst entity="location" />
       </Section>

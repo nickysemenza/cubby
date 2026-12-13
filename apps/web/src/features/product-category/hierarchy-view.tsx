@@ -329,7 +329,7 @@ function TidyTree({
 
 export function HierarchySunburst({ entity }: { entity: HierarchyEntity }) {
   return (
-    <HierarchyState entity={entity} height={360}>
+    <HierarchyState entity={entity} height={240}>
       {(data) => <Sunburst data={data} entity={entity} />}
     </HierarchyState>
   );
@@ -343,56 +343,71 @@ function Sunburst({
   entity: HierarchyEntity;
 }) {
   const { data, branches } = useMemo(() => withBranchHues(raw), [raw]);
+  const populated = branches.filter((branch) => branch.total > 0);
   return (
-    <div>
-      <div style={{ height: 360 }}>
-        <ResponsiveSunburst
-          data={data}
-          id="id"
-          value="own"
-          colors={(node) => hierarchyColor(node.data)}
-          inheritColorFromParent={false}
-          borderWidth={1}
-          borderColor="var(--background)"
-          enableArcLabels={false}
-          theme={nivoChartTheme}
-          {...nivoMotion}
-          tooltip={(node) => (
-            <ChartTooltip>
-              {node.data.name}: {node.value} {UNIT[entity]}
-            </ChartTooltip>
-          )}
-        />
+    <div className="@container">
+      <div className="grid items-center gap-3 py-2 @md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+        <div className="h-52 min-w-0 @lg:h-60">
+          <ResponsiveSunburst
+            data={data}
+            id="id"
+            value="own"
+            colors={(node) => hierarchyColor(node.data)}
+            inheritColorFromParent={false}
+            borderWidth={1}
+            borderColor="var(--background)"
+            enableArcLabels={false}
+            theme={nivoChartTheme}
+            {...nivoMotion}
+            tooltip={(node) => (
+              <ChartTooltip>
+                {node.data.name}: {node.value} {UNIT[entity]}
+              </ChartTooltip>
+            )}
+          />
+        </div>
+        <div className="min-w-0">
+          <p className="flex items-baseline gap-1.5 pb-2 text-sm text-muted-foreground">
+            <span className="text-xl font-semibold text-foreground-strong tabular-nums">
+              {formatCount(data.total)}
+            </span>
+            {data.total === 1
+              ? entity === "location"
+                ? "item"
+                : "product"
+              : UNIT[entity]}
+          </p>
+          <p className="sr-only">
+            Each ring shows a deeper level. Expand counts and record links for a
+            text alternative.
+          </p>
+          {populated.length > 0 ? (
+            <ul
+              data-slot="sunburst-legend"
+              aria-label={`${data.name} by top level`}
+              className="divide-y divide-hairline-soft border-t border-border text-sm"
+            >
+              {populated.map((branch) => (
+                <li
+                  key={branch.id}
+                  className="flex min-h-7 min-w-0 items-center gap-2 py-1"
+                >
+                  <ChartSwatch color={hierarchyColor(branch)} />
+                  <span className="min-w-0 flex-1 wrap-anywhere">
+                    {branch.name}
+                  </span>
+                  <span className="text-xs font-medium tabular-nums">
+                    {formatCount(branch.total)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
       </div>
-      <p className="sr-only">
-        {data.name}: {data.total} {UNIT[entity]}. Each ring shows a deeper
-        level. Expand counts and record links for a text alternative.
-      </p>
-      {branches.filter((branch) => branch.total > 0).length > 1 ? (
-        <ul
-          data-slot="sunburst-legend"
-          aria-label={`${data.name} by top level`}
-          className="grid grid-cols-1 gap-x-4 gap-y-0.5 px-2 pb-2 text-sm sm:grid-cols-2"
-        >
-          {branches
-            .filter((branch) => branch.total > 0)
-            .map((branch) => (
-              <li
-                key={branch.id}
-                className="flex min-h-7 min-w-0 items-center gap-2"
-              >
-                <ChartSwatch color={hierarchyColor(branch)} />
-                <span className="min-w-0 flex-1 truncate">{branch.name}</span>
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {formatCount(branch.total)}
-                </span>
-              </li>
-            ))}
-        </ul>
-      ) : null}
       <Disclosure
         summary="Counts and record links"
-        className="border-t border-border p-2"
+        className="border-t border-border py-2"
       >
         <ul className="max-h-64 overflow-auto py-2 text-xs">
           <HierarchyLinks data={data} entity={entity} />

@@ -6,6 +6,7 @@ import {
   CASH_FLOW_MAX_SCENARIOS,
   cashFlowScenarioSchema,
 } from "@cubby/schemas/cash-flow";
+import { countLabel } from "@cubby/shared/pluralize";
 import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useId, useState } from "react";
@@ -73,6 +74,13 @@ function Choice<T extends string>({
 
 const money = (value: number) => formatCurrency(value);
 const numeric = "text-right tabular-nums";
+
+/** The view's frame: the Insights page's gutter, wide enough for the chart. */
+const FRAME = "mx-auto w-full max-w-6xl px-4 py-4 md:px-6";
+
+/** A scenario field's caption: quiet, so the inputs carry the row. */
+const FIELD = "flex flex-col gap-1 text-xs";
+const FIELD_LABEL = "text-muted-foreground";
 
 function chartSummary(data: CashFlowProjectionOut): string {
   const first = data.months[0];
@@ -191,7 +199,7 @@ function ScenarioEditor({
         </Description>
       )}
       <form
-        className="flex flex-wrap items-end gap-2"
+        className="flex flex-wrap items-end gap-2 border-t border-border pt-3"
         onSubmit={(event) => {
           event.preventDefault();
           if (!parsed.success || full) return;
@@ -199,11 +207,8 @@ function ScenarioEditor({
           setDraft(emptyDraft);
         }}
       >
-        <label
-          htmlFor={`${fieldId}-label`}
-          className="flex flex-col gap-1 text-xs"
-        >
-          Label
+        <label htmlFor={`${fieldId}-label`} className={FIELD}>
+          <span className={FIELD_LABEL}>Label</span>
           <Input
             id={`${fieldId}-label`}
             className="w-44"
@@ -214,11 +219,8 @@ function ScenarioEditor({
             }
           />
         </label>
-        <label
-          htmlFor={`${fieldId}-date`}
-          className="flex flex-col gap-1 text-xs"
-        >
-          Date
+        <label htmlFor={`${fieldId}-date`} className={FIELD}>
+          <span className={FIELD_LABEL}>Date</span>
           <DatePickerInput
             id={`${fieldId}-date`}
             className="w-36"
@@ -226,11 +228,8 @@ function ScenarioEditor({
             onChange={(date) => setDraft({ ...draft, date: date ?? "" })}
           />
         </label>
-        <label
-          htmlFor={`${fieldId}-amount`}
-          className="flex flex-col gap-1 text-xs"
-        >
-          Amount
+        <label htmlFor={`${fieldId}-amount`} className={FIELD}>
+          <span className={FIELD_LABEL}>Amount</span>
           <NumberInput
             id={`${fieldId}-amount`}
             min={0.01}
@@ -261,11 +260,8 @@ function ScenarioEditor({
           onChange={(recurrence) => setDraft({ ...draft, recurrence })}
         />
         {draft.recurrence === "monthly" ? (
-          <label
-            htmlFor={`${fieldId}-until`}
-            className="flex flex-col gap-1 text-xs"
-          >
-            Until (optional)
+          <label htmlFor={`${fieldId}-until`} className={FIELD}>
+            <span className={FIELD_LABEL}>Until (optional)</span>
             <DatePickerInput
               id={`${fieldId}-until`}
               className="w-36"
@@ -330,7 +326,12 @@ function Legend({ data }: { data: CashFlowProjectionOut }) {
         </li>
       ))}
       <li className="flex items-center gap-1.5">
-        <span className="h-0.5 w-3 bg-chart-5" aria-hidden="true" />
+        <span
+          className="relative flex h-0.5 w-3 items-center justify-center bg-chart-5"
+          aria-hidden="true"
+        >
+          <span className="size-1.5 rounded-full border border-chart-5 bg-card" />
+        </span>
         Net
       </li>
     </ul>
@@ -418,8 +419,12 @@ export function CashFlowView({
   );
 
   return (
-    <Stack gap="lg">
-      <Row align="center" gap="md" className="flex-wrap">
+    <Stack gap="lg" className={FRAME}>
+      <Row
+        align="center"
+        gap="md"
+        className="flex-wrap border-b border-border pb-3"
+      >
         <Choice
           label="Horizon"
           value={String(input.horizonMonths ?? 12)}
@@ -471,7 +476,11 @@ export function CashFlowView({
           <CashFlowPlaceholder scenarios={scenarios} error={display} />
         )}
       >
-        <CashFlowProjection options={options} scenarios={scenarios} />
+        <CashFlowProjection
+          options={options}
+          scenarios={scenarios}
+          scenarioCount={search.scenarios?.length ?? 0}
+        />
       </QuerySection>
     </Stack>
   );
@@ -520,9 +529,11 @@ function CashFlowPlaceholder({
 function CashFlowProjection({
   options,
   scenarios,
+  scenarioCount,
 }: {
   options: ReturnType<typeof cashFlow.projection.queryOptions>;
   scenarios: ReactNode;
+  scenarioCount: number;
 }) {
   const navigate = useNavigate();
   const { data, error, refetch } = useSuspenseQuery(options);
@@ -576,6 +587,13 @@ function CashFlowProjection({
     },
   } satisfies Record<BreakdownBand, Pick<IndexedSection, "count" | "content">>;
 
+  const firstMonth = data.months[0];
+  const lastMonth = data.months.at(-1);
+  const horizonRange =
+    firstMonth && lastMonth
+      ? `${monthLabel(firstMonth.month)} – ${monthLabel(lastMonth.month)}`
+      : undefined;
+
   return (
     <Stack gap="lg">
       <KeyNumbers
@@ -586,21 +604,35 @@ function CashFlowProjection({
             label: `Outflow, next ${data.months.length} months`,
             value: money(data.totals.horizonOutflow),
             money: true,
+            context: horizonRange,
           },
           {
             label: "Baseline per month",
             value: money(data.totals.baselineMonthly),
             money: true,
+            context: "Trailing 12 months",
           },
           {
             label: "Net after scenarios",
             value: money(data.totals.netAfterScenarios),
             money: true,
+            // A deficit reads crimson, a surplus green; zero stays plain.
+            tone:
+              data.totals.netAfterScenarios < 0
+                ? "destructive"
+                : data.totals.netAfterScenarios > 0
+                  ? "positive"
+                  : undefined,
+            context:
+              scenarioCount === 0
+                ? "No scenarios"
+                : countLabel(scenarioCount, "scenario"),
           },
           {
             label: "Unscheduled remaining",
             value: money(data.totals.unscheduledTotal),
             money: true,
+            context: countLabel(data.unscheduled.length, "project"),
           },
           {
             label: "Beyond horizon",
@@ -608,6 +640,9 @@ function CashFlowProjection({
               data.totals.beyondHorizon + data.totals.committedBeyondHorizon,
             ),
             money: true,
+            context: lastMonth
+              ? `After ${monthLabel(lastMonth.month)}`
+              : "Envelopes and committed",
           },
         ]}
       />
@@ -631,8 +666,11 @@ function CashFlowProjection({
                   <figcaption className="sr-only">
                     {chartSummary(data)}
                   </figcaption>
-                  <CashFlowChart data={data} onOpen={open} />
-                  <Legend data={data} />
+                  <CashFlowChart
+                    data={data}
+                    onOpen={open}
+                    legend={<Legend data={data} />}
+                  />
                 </figure>
               </Visualization>
             ),
@@ -677,7 +715,7 @@ function BaselineTable({ rows }: { rows: CashFlowProjectionOut["baseline"] }) {
                 )}
               </RecordBucketLabel>
               {row.irregular ? (
-                <span className="ml-2 text-xs text-muted-foreground">
+                <span className="ml-2 text-2xs text-muted-foreground">
                   {row.key === "irregular"
                     ? "Categories with spend in fewer than 3 months"
                     : "Irregular"}

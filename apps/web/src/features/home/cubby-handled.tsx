@@ -124,10 +124,18 @@ export function CubbyHandled() {
                 item.sinceLastSeenCount > 0 ? (
                   <span
                     data-testid="since-last-seen"
-                    className="rounded-sm bg-info-surface px-1 font-mono text-xs text-info tabular-nums"
+                    className="inline-flex items-center gap-1 font-mono text-xs text-info tabular-nums"
                     title="Since you last looked"
                   >
-                    {formatCount(item.sinceLastSeenCount)} since you last looked
+                    <span
+                      aria-hidden
+                      className="size-1.5 shrink-0 rounded-full bg-info"
+                    />
+                    {formatCount(item.sinceLastSeenCount)}
+                    <span className="font-sans text-muted-foreground">
+                      {" "}
+                      since you last looked
+                    </span>
                   </span>
                 ) : undefined
               }

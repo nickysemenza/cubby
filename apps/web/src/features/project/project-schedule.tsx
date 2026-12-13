@@ -22,6 +22,7 @@ import type { FilterPatch } from "~/entity/filters";
 import { flattenUniquePageItems } from "~/entity/hooks/infinite-page-utils";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
 import { useEntityMetadata } from "~/entity/metadata";
+import { ScheduleCounts } from "~/features/schedule/schedule-counts";
 import {
   ScheduleGrid,
   type ScheduleRow,
@@ -32,6 +33,7 @@ import { toggleInSet } from "~/lib/toggle-in-set";
 import { ForwardIcon } from "~/ui/icons/forward.gen";
 import { GraphIcon } from "~/ui/icons/graph.gen";
 import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Panel } from "~/ui/surfaces/panel";
 
@@ -121,12 +123,14 @@ function ProjectScheduleSurface({
   onToggle,
   ariaLabel,
   seededImages,
+  emptyMessage,
 }: {
   allRows: ProjectScheduleEntry[];
   rows: ProjectScheduleEntry[];
   onToggle: (id: string) => void;
   ariaLabel: string;
   seededImages: EntityDisplayImageMap;
+  emptyMessage: string;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const byId = useMemo(
@@ -144,6 +148,32 @@ function ProjectScheduleSurface({
     [allRows],
   );
   const images = useEntityDisplayImages(refs, seededImages);
+  const stats = useMemo(
+    () =>
+      [
+        {
+          one: "project",
+          many: "projects",
+          value: allRows.filter((row) => row.entity === "project").length,
+        },
+        {
+          one: "task",
+          many: "tasks",
+          value: allRows.filter((row) => row.entity === "task").length,
+        },
+        {
+          many: "without dates",
+          value: allRows.filter((row) => row.segments.length === 0).length,
+        },
+        {
+          many: "with dependencies",
+          value: allRows.filter(
+            (row) => row.blockedByIds.length + row.blockingIds.length > 0,
+          ).length,
+        },
+      ].filter(({ value }) => value > 0),
+    [allRows],
+  );
   const renderLabel = useCallback(
     (row: ScheduleRow) => {
       const entry = byId.get(row.id);
@@ -187,15 +217,14 @@ function ProjectScheduleSurface({
     [byId, images, selectedId],
   );
 
+  if (allRows.length === 0)
+    return <EmptyState size="inline">{emptyMessage}</EmptyState>;
+
   return (
-    <div className="min-w-0 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span>
-          {allRows.length} activities ·{" "}
-          {allRows.filter((row) => row.segments.length === 0).length} without
-          dates
-        </span>
-        <span className="inline-flex items-center gap-1">
+    <div className="min-w-0 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <ScheduleCounts label={`${allRows.length} activities`} items={stats} />
+        <span className="inline-flex items-center gap-1 max-sm:hidden">
           Open a name for its record{" "}
           <ForwardIcon className="size-3" aria-hidden="true" />
         </span>
@@ -302,6 +331,7 @@ export function ProjectScheduleListSlot({ search }: ListSlotProps) {
       onToggle={toggle}
       ariaLabel="Project schedule"
       seededImages={seededImages}
+      emptyMessage="No projects match these filters."
     />
   );
 }
@@ -356,6 +386,7 @@ export function ProjectScheduleDetail({
       onToggle={toggle}
       ariaLabel={`${name} schedule`}
       seededImages={NO_SEEDED_IMAGES}
+      emptyMessage={`${name} has no tasks or sub-projects to schedule yet.`}
     />
   );
 }

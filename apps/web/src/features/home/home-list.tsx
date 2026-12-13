@@ -8,7 +8,9 @@ import "~/ui/data-ink/table/record-workspace.css";
 
 /**
  * One Today section on the canvas: a plain title with an optional quiet link
- * beside it, then hairline sheets. No tray wraps the sheets.
+ * beside it, then hairline sheets. No tray wraps the sheets. The section
+ * title is the page's second level, so it reads a step above the 14px
+ * headings inside the sheets below it.
  */
 export function TodaySection({
   id,
@@ -32,11 +34,11 @@ export function TodaySection({
       aria-labelledby={id}
       className={cn("flex min-w-0 flex-col gap-1.5", className)}
     >
-      <div className="flex min-h-7 min-w-0 items-center justify-between gap-2 px-0.5">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-h-7 min-w-0 items-baseline justify-between gap-2 px-0.5">
+        <div className="flex min-w-0 items-baseline gap-2">
           <h2
             id={id}
-            className="truncate text-sm font-semibold tracking-[-0.01em] text-foreground-strong"
+            className="truncate text-[0.9375rem]/5 font-[650] tracking-[-0.015em] text-foreground-strong"
           >
             {title}
           </h2>
@@ -53,7 +55,11 @@ export function TodaySection({
   );
 }
 
-/** One hairline Today sheet: a section with its heading and link. */
+/**
+ * One hairline Today sheet. Section headings inside it (Coming up, Arriving,
+ * What changed, Cubby handled, nutrition, Your views) read at 14px over a
+ * soft hairline, so every sheet title sits one step under its section.
+ */
 export function HomeCard({
   className,
   children,
@@ -62,7 +68,12 @@ export function HomeCard({
   children: ReactNode;
 }) {
   return (
-    <SunroomSheet className={cn("px-3 py-2", className)}>
+    <SunroomSheet
+      className={cn(
+        "px-3 py-2 [&_[data-slot=section-heading]]:border-hairline-soft [&_[data-slot=section-heading]_h2]:text-sm/4.5 [&_[data-slot=section-heading]_h2]:tracking-[-0.01em] [&_[data-slot=section-heading]_h2]:text-foreground-strong",
+        className,
+      )}
+    >
       {children}
     </SunroomSheet>
   );
@@ -160,7 +171,7 @@ export function HomeRowsLoading({
       {Array.from({ length: rows }, (_, index) => (
         <span
           key={index}
-          className="flex min-h-8 items-center border-b border-border max-md:min-h-11"
+          className="flex min-h-8 items-center border-b border-hairline-soft last:border-b-0 max-md:min-h-11"
         >
           <Skeleton className="h-4 w-3/5" />
         </span>

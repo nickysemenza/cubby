@@ -50,7 +50,11 @@ function vitalsOf(
     items.push({
       key: "maintenance",
       node: (
-        <Link to="/tasks" search={{ view: "maintenance" }} className={link}>
+        <Link
+          to="/tasks"
+          search={{ view: "maintenance" }}
+          className={`${link} text-urgency`}
+        >
           {countLabel(vitals.overdueMaintenanceTasksCount, "maintenance task", {
             formatted: true,
           })}{" "}
@@ -74,7 +78,8 @@ function vitalsOf(
 /**
  * One flat hairline row of household upkeep: how long since the pantry was
  * recounted and the garden logged, recipes missing nutrition, maintenance
- * due and how far money is imported. Ages, never accuracy scores.
+ * due and how far money is imported. Ages, never accuracy scores. Overdue
+ * maintenance is the one vital in urgency ink.
  */
 export function HouseholdVitals() {
   const pulse = useHouseholdPulse();
@@ -84,11 +89,15 @@ export function HouseholdVitals() {
   return (
     <nav
       aria-label="Household vitals"
-      className="flex flex-wrap items-center gap-y-1 border-y border-hairline py-1.5 text-xs text-muted-foreground"
+      className="flex flex-wrap items-center gap-y-1 border-y border-hairline-soft py-1.5 text-xs text-muted-foreground"
     >
       {items.map((item, index) => (
         <Fragment key={item.key}>
-          {index > 0 ? <span className="whitespace-pre"> · </span> : null}
+          {index > 0 ? (
+            <span aria-hidden className="px-1.5 text-hairline-strong">
+              ·
+            </span>
+          ) : null}
           {item.node}
         </Fragment>
       ))}
