@@ -7,9 +7,7 @@ import CubbyRecords
 import SwiftUI
 
 /// The iPhone shell: four Liquid Glass tabs (Today · Library · Search · Work) with a live citron
-/// Needs You badge on Work, and a floating Capture button that opens the full-screen camera.
-/// Capture is not a tab, so the tab behind it stays selected while the camera is up. In a regular
-/// width (the iPad sidebar) Capture moves to each tab's toolbar instead of floating.
+/// Needs You badge on Work. Capture opens from the toolbar and returns to the selected tab.
 struct RootTabsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -44,9 +42,16 @@ struct RootTabsView: View {
                 ) {
                     NavigationStack(path: navigator.path(for: tab)) {
                         PhoneTabRootView(tab: tab)
-                            .modifier(CaptureToolbarEntry { navigator.openCamera(mode: nil) })
+                            .toolbar {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button("Capture", systemImage: "camera") {
+                                        navigator.openCamera(mode: nil)
+                                    }
+                                    .accessibilityHint("Opens the camera to scan, count, or photograph")
+                                    .accessibilityIdentifier("capture.toolbar")
+                                }
+                            }
                     }
-                    .modifier(CaptureFloatingEntry { navigator.openCamera(mode: nil) })
                 }
                 .badge(
                     tab == .work && model.needsYouCount > 0 ? Text(model.needsYouCount, format: .number) : nil
@@ -110,65 +115,6 @@ struct RootTabsView: View {
         .environment(
             \.sectionSelection,
             Binding(get: { navigator.section }, set: { navigator.section = $0 }))
-    }
-}
-
-/// The floating Capture button in a compact width. It rides in each tab's bottom safe-area inset,
-/// so it sits above the tab bar and the background-activity accessory and follows the bar as it
-/// minimizes on scroll, instead of guessing the bar's height.
-private struct CaptureFloatingEntry: ViewModifier {
-    let action: () -> Void
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-
-    func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
-            if horizontalSizeClass == .compact {
-                CaptureFAB(action: action)
-                    .padding(.trailing, CubbyTokens.Space.lg)
-                    .padding(.bottom, CubbyTokens.Space.sm)
-            }
-        }
-    }
-}
-
-/// Capture as a toolbar button on each tab's root in a regular width, where the sidebar leaves
-/// no bottom corner for a floating button.
-private struct CaptureToolbarEntry: ViewModifier {
-    let action: () -> Void
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-
-    func body(content: Content) -> some View {
-        content.toolbar {
-            if horizontalSizeClass == .regular {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Capture", systemImage: "camera", action: action)
-                        .accessibilityHint("Opens the camera to scan, count, or photograph")
-                        .accessibilityIdentifier("capture.toolbar")
-                }
-            }
-        }
-    }
-}
-
-/// The floating Capture button: a 56pt prominent Liquid Glass circle tinted with the call-to-action
-/// colour. The glass style draws its own fill, depth and press response.
-private struct CaptureFAB: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "camera.fill")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(CubbyTokens.onAccent)
-                .frame(width: 44, height: 44)
-        }
-        .buttonStyle(.glassProminent)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .tint(CubbyTokens.cta)
-        .accessibilityLabel("Capture")
-        .accessibilityHint("Opens the camera to scan, count, or photograph")
-        .accessibilityIdentifier("capture.fab")
     }
 }
 

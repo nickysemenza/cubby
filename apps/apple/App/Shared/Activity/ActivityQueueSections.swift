@@ -36,6 +36,14 @@ extension CompanionImageWorkerActivity {
         }
     }
 
+    var showsStatusInWork: Bool {
+        if statusNeedsAttention || lastError != nil { return true }
+        switch phase {
+        case .backgrounded, .asleep, .pulling, .processing: return true
+        case .stopped, .automaticWorkOff, .connecting, .idle, .updateRequired: return false
+        }
+    }
+
     /// Phases the member can act on (update, reconnect) read as warnings.
     var statusNeedsAttention: Bool {
         phase == .updateRequired || phase == .connecting || remotePaused || undeliveredResults > 0

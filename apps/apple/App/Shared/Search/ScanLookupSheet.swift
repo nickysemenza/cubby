@@ -11,7 +11,7 @@ import SwiftUI
 #endif
 
 #if os(iOS)
-    /// A single-shot code lookup, presented from Search's toolbar and empty state on iPhone and iPad:
+    /// A single-shot code lookup, presented from Search's toolbar on iPhone and iPad:
     /// scan or type a code, then act on what it resolves to. Mac has no camera here; its search field
     /// resolves codes on submit. Unlike Camera Count's sweep, there is no location and
     /// no tally — this answers "what is this" and hands off, it never writes stock itself.

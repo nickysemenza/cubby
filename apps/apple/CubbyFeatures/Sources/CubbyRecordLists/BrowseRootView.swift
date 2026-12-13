@@ -28,7 +28,6 @@ import SwiftUI
             .accessibilityIdentifier("browse.catalog")
             .listStyle(.insetGrouped)
             .listSectionSpacing(.compact)
-            .captureButtonClearance()
             .sunroomListCanvas()
             .cubbyScreen()
             .navigationTitle(title)
@@ -101,8 +100,6 @@ import SwiftUI
                 }
             }
             Section {
-                // Work and its audit history stay one tap away on iPhone, which has no
-                // Work tab; Today's Work section shows only what needs attention.
                 NavigationLink(value: Route.activityList) {
                     Label("Work", systemImage: AppSection.activity.symbol)
                         .frame(minHeight: CubbyTokens.touchTarget)

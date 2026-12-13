@@ -104,7 +104,6 @@ package struct DesignSystemKitchenSinkView: View {
             .onPreferenceChange(ReviewDeckDraggingKey.self) { deckDragging = $0 }
             .background(CubbyTokens.canvas)
             .cubbyScreen()
-            .captureButtonClearance()
         }
         .background(CubbyTokens.canvas)
         .navigationTitle("Design System")

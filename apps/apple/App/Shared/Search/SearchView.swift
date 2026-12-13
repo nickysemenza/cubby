@@ -51,7 +51,6 @@ struct SearchContent: View {
     @Bindable var search: SearchModel
     @Environment(AppModel.self) private var model
     @Environment(\.dismissSearch) private var dismissSearch
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(iOS)
         @State private var scanning = false
     #endif
@@ -92,57 +91,24 @@ struct SearchContent: View {
             #endif
             .searchFocused($searchFieldFocused)
             .accessibilityIdentifier("search.content")
-            .searchSuggestions {
-                if search.query.isEmpty {
-                    ForEach(search.recents) { recent in
-                        Button {
-                            openEntity(recent.key, id: recent.row.id)
-                        } label: {
-                            Label(recent.row.title, systemImage: entitySymbol(for: recent.key))
-                        }
-                    }
-                }
-            }
             .onSubmit(of: .search) {
                 Task { await handleSubmit() }
             }
             .scrollDismissesKeyboard(.immediately)
             .refreshControl { await search.refreshRecents() }
             .toolbar {
-                // A segmented `.searchScopes` control can't fit 15 intent-exposed kinds on
-                // iPhone without collapsing every label to "…", so the kind picker lives in this
-                // menu instead — filled when a kind is chosen, so the scope reads at a glance.
                 ToolbarItem(placement: .navigation) {
-                    Menu {
-                        Picker("Kind", selection: $search.scope) {
-                            Text("All").tag(EntityKey?.none)
-                            ForEach(EntityCatalog.intentExposed, id: \.key) { descriptor in
-                                Label(descriptor.plural, systemImage: entitySymbol(for: descriptor.key))
-                                    .tag(EntityKey?.some(descriptor.key))
-                            }
-                        }
-                        .pickerStyle(.inline)
-                    } label: {
-                        Label(
-                            "Filter by kind",
-                            systemImage: search.scope == nil
-                                ? "line.3.horizontal.decrease.circle"
-                                : "line.3.horizontal.decrease.circle.fill"
-                        )
-                    }
+                    searchOptions
                 }
                 #if os(iOS)
-                    ToolbarItem {
-                        Button {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Look up a code", systemImage: "barcode.viewfinder") {
                             scanning = true
-                        } label: {
-                            Label("Scan a code", systemImage: "barcode.viewfinder")
                         }
+                        .accessibilityHint("Scan or enter a barcode, ISBN, or label")
+                        .accessibilityIdentifier("search.lookupCode")
                     }
                 #endif
-                ToolbarItem(placement: .primaryAction) {
-                    presentationPicker
-                }
             }
             #if os(iOS)
                 .sheet(isPresented: $scanning) {
@@ -195,42 +161,63 @@ struct SearchContent: View {
         }
     }
 
-    @ViewBuilder
-    private var presentationPicker: some View {
-        // A plain choice, not ViewThatFits: a toolbar item proposes unbounded width, so
-        // ViewThatFits sized its pill to the widest candidate and drew a wide blank capsule.
-        if !dynamicTypeSize.isAccessibilitySize {
-            Picker("View", selection: $presentation) {
-                ForEach(ListPresentationChoice.allCases, id: \.self) { choice in
-                    Text(choice.label).tag(choice)
+    private var searchOptions: some View {
+        Menu {
+            Picker("Kind", selection: $search.scope) {
+                Text("All").tag(EntityKey?.none)
+                ForEach(EntityCatalog.intentExposed, id: \.key) { descriptor in
+                    Label(descriptor.plural, systemImage: entitySymbol(for: descriptor.key))
+                        .tag(EntityKey?.some(descriptor.key))
                 }
             }
-            .pickerStyle(.segmented)
-            .fixedSize()
-            .accessibilityLabel("View")
-        } else {
             Picker("View", selection: $presentation) {
                 ForEach(ListPresentationChoice.allCases, id: \.self) { choice in
                     Label(choice.label, systemImage: choice.symbol).tag(choice)
                 }
             }
-            .pickerStyle(.menu)
-            .fixedSize()
-            .accessibilityLabel("View")
+        } label: {
+            Label(
+                "Search options",
+                systemImage: search.scope == nil
+                    ? "line.3.horizontal.decrease.circle"
+                    : "line.3.horizontal.decrease.circle.fill"
+            )
         }
     }
 
-    /// The un-searched state: recents alone don't need a big empty view (they show as
-    /// suggestions), so on iOS this is mostly an invitation to scan instead of type.
+    @ViewBuilder
     private var emptyState: some View {
-        ContentUnavailableView {
-            Label("Search Cubby", systemImage: "magnifyingglass")
-        } description: {
-            Text("Find a product, location, recipe, or anything else.")
-        } actions: {
-            #if os(iOS)
-                Button("Scan a code") { scanning = true }
-            #endif
+        if search.recents.isEmpty {
+            Text("Find records by name, or enter a barcode, label, or Cubby link.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(CubbyTokens.Space.lg)
+        } else {
+            List {
+                Section("Recent records") {
+                    ForEach(search.recents) { recent in
+                        Button {
+                            openEntity(recent.key, id: recent.row.id)
+                        } label: {
+                            CompactEntityRow(
+                                title: recent.row.title, imageURL: recent.row.imageURL,
+                                symbol: entitySymbol(for: recent.key)
+                            ) {
+                                Text(EntityCatalog[recent.key].singular)
+                            }
+                            .frame(
+                                maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .recordListRowInsets()
+                        .accessibilityIdentifier("search.recent.\(recent.id)")
+                    }
+                }
+            }
+            .recordListStyle()
         }
     }
 
