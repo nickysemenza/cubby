@@ -134,6 +134,7 @@ const copyMealsTx = async (
         amountUnit: food.amountUnit,
         name: food.name,
         nutrients: food.nutrients,
+        isEstimate: food.isEstimate,
       })),
     );
   }

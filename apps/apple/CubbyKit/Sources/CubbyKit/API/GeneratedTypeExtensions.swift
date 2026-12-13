@@ -133,14 +133,15 @@ extension MealNutritionFood: Identifiable {
         (
             meal: NutritionMeal, name: String, amount: MealFoodAmount?, grams: Double?,
             weight: MeasureEstimate,
-            totals: MealTotals
+            totals: MealTotals,
+            isEstimate: Bool
         )?
     {
         switch self {
-        case .ingredient(let f): (f.meal, f.name, f.amount, f.grams, f.weight, f.totals)
-        case .manual(let f): (f.meal, f.name, f.amount, f.grams, f.weight, f.totals)
-        case .product(let f): (f.meal, f.name, f.amount, f.grams, f.weight, f.totals)
-        case .recipe(let f): (f.meal, f.name, f.amount, f.grams, f.weight, f.totals)
+        case .ingredient(let f): (f.meal, f.name, f.amount, f.grams, f.weight, f.totals, f.isEstimate)
+        case .manual(let f): (f.meal, f.name, f.amount, f.grams, f.weight, f.totals, f.isEstimate)
+        case .product(let f): (f.meal, f.name, f.amount, f.grams, f.weight, f.totals, f.isEstimate)
+        case .recipe(let f): (f.meal, f.name, f.amount, f.grams, f.weight, f.totals, f.isEstimate)
         case .unrecognized: nil
         }
     }
@@ -151,6 +152,7 @@ extension MealNutritionFood: Identifiable {
     public var grams: Double? { common?.grams }
     public var weight: MeasureEstimate? { common?.weight }
     public var totals: MealTotals? { common?.totals }
+    public var isEstimate: Bool { common?.isEstimate ?? false }
 
     public var id: JSONValue {
         switch self {

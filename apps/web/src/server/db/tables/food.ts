@@ -423,6 +423,7 @@ export const mealFoodEntry = pgTable(
     amountUnit: text("amountUnit"),
     name: text("name"),
     nutrients: jsonb("nutrients").$type<MealFoodNutrients>(),
+    isEstimate: boolean("isEstimate").notNull().default(false),
     ...baseTimestamps(),
     ...softDeletedAt(),
   },

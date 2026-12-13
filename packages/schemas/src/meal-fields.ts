@@ -41,6 +41,7 @@ export const rawMealFoodEntryOut = z.object({
   name: z.string(),
   amount: mealFoodAmount.nullable(),
   nutrients: mealFoodNutrients.nullable(),
+  isEstimate: z.boolean().default(false),
   ...timestampedFields,
 });
 export type RawMealFoodEntryOut = z.infer<typeof rawMealFoodEntryOut>;

@@ -529,6 +529,7 @@ export const MealActions: DetailSlotComponent<"meal"> = ({ record: meal }) => {
       <AddFoodDialog
         mealId={mealId}
         date={meal.date}
+        mealKind={fieldValueOf(meal.fields.mealKind) ?? undefined}
         open={addFoodOpen}
         onOpenChange={setAddFoodOpen}
         onRecipe={(recipeId) => {

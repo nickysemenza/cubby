@@ -98,6 +98,7 @@ export const saveMealFood = (
       ...optionalAmountToColumns(input.amount ?? null),
       name: input.sourceKind === "manual" ? input.name : null,
       nutrients: input.sourceKind === "manual" ? input.nutrients : null,
+      isEstimate: input.isEstimate ?? false,
     };
     const rows = input.id
       ? await tx
@@ -321,6 +322,7 @@ export function mapMealFoodEntryRow(
     name,
     amount: optionalAmountFromColumns(entry),
     nutrients: entry.sourceKind === "manual" ? (entry.nutrients ?? null) : null,
+    isEstimate: entry.isEstimate,
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
   };
