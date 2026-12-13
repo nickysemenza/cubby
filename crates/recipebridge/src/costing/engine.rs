@@ -2406,6 +2406,63 @@ mod tests {
         assert_eq!(result.price, 0.0);
         assert_eq!(result.missing_by_type.price, vec!["carrots"]);
     }
+
+    #[test]
+    fn single_loose_each_produce_prices_and_weighs_whole_count() {
+        let input: WCostingInput = serde_json::from_value(serde_json::json!({
+            "root_ids": ["root"],
+            "explain": false,
+            "nutrient_targets": [{ "code": "208", "unit": "kcal" }],
+            "ingredients": [{
+                "id": "onion",
+                "products": [{
+                    "id": "loose-onion",
+                    "name": "Synthetic Yellow Onion, 1 Each",
+                    "price": 0.99,
+                    "food": {
+                        "fdc_id": 170000,
+                        "portions": [
+                            { "amount": 1.0, "modifier": "medium", "gram_weight": 110.0 }
+                        ],
+                        "serving": null,
+                        "nutrients_per_100": [
+                            { "unit": "kcal", "amount": 40.0 }
+                        ]
+                    },
+                    "unit_mappings": []
+                }]
+            }],
+            "recipes": [{
+                "id": "root",
+                "rows": [{
+                    "id": "r1",
+                    "kind": "ingredient",
+                    "target_id": "onion",
+                    "name": "yellow onion",
+                    "amounts": [{ "value": 1, "unit": "whole" }]
+                }]
+            }]
+        }))
+        .unwrap();
+        let engine = Engine::new(&input);
+        let result = engine.cost_recipe(engine.recipe("root").unwrap(), false);
+        assert!(
+            (result.price - 0.99).abs() < 1e-6,
+            "1 whole loose onion = $0.99, got {}",
+            result.price
+        );
+        assert!(result.missing_by_type.price.is_empty());
+        let kcal = result
+            .nutrients
+            .iter()
+            .find(|n| n.code == "208")
+            .map(|n| n.value)
+            .unwrap_or(0.0);
+        assert!(
+            (kcal - 44.0).abs() < 1e-3,
+            "110 g @ 40 kcal/100 g = 44 kcal, got {kcal}"
+        );
+    }
     #[test]
     fn mapped_label_inferred_zero_retains_provenance() {
         let products: Vec<WProductInput> = serde_json::from_value(serde_json::json!([{

@@ -14,6 +14,7 @@ const definition = <
 
 const relationshipQueryDefinitions = [
   definition("imageLeaseDevice", "imageJob", "device", "imageLeaseDevice"),
+  definition("mealSourceMeals", "meal", "meal", "mealSourceMeals"),
   definition("purchaseEmails", "purchase", "email", "purchaseEmails"),
   definition("vendorEmails", "vendor", "email", "vendorEmails"),
   definition(
