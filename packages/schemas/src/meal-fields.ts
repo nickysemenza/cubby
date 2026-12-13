@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { timestampedFields } from "./base-entity";
+import { dateTime } from "./codec";
 import { storedProjectionVersionsSchema } from "./field-envelope";
 import {
   ingredientShortcode,
@@ -81,6 +82,27 @@ const rawMealRecipeSummary = rawRecipeTopLevel
     storedProjectionVersions: storedProjectionVersionsSchema,
   });
 
+const mealRecipeYieldContainer = z
+  .object({
+    productIds: z.array(productShortcode).max(8).optional(),
+    label: z.string().trim().min(1).max(160),
+    grossGrams: z.number().finite().positive(),
+    tareGrams: z.number().finite().nonnegative(),
+  })
+  .refine((c) => c.grossGrams > c.tareGrams, {
+    message: "Scale reading must be greater than empty container weight",
+  })
+  .meta({ id: "MealRecipeYieldContainer" });
+export type MealRecipeYieldContainer = z.infer<typeof mealRecipeYieldContainer>;
+
+export const mealRecipeYieldDetails = z
+  .object({
+    containers: z.array(mealRecipeYieldContainer).min(1).max(16),
+    approximateVolumeMl: z.number().finite().positive().nullable().optional(),
+  })
+  .meta({ id: "MealRecipeYieldDetails" });
+export type MealRecipeYieldDetails = z.infer<typeof mealRecipeYieldDetails>;
+
 export const rawMealRecipeOut = z.object({
   id: mealRecipeId,
   mealId: mealShortcode,
@@ -90,6 +112,10 @@ export const rawMealRecipeOut = z.object({
   sortOrder: z.number().int().nullable(),
   estimatedYieldGrams: mealYieldGrams.nullable(),
   actualYieldGrams: mealYieldGrams.nullable(),
+  yieldDetails: mealRecipeYieldDetails.nullable().optional(),
+  cookNote: z.string().nullable().optional(),
+  sharedGrams: z.number().int().nonnegative().default(0),
+  closedAt: dateTime.nullable().optional(),
   decisions: recipeDecisions.optional(),
   /** Current recipe totals scaled to this occurrence. */
   scaledTotals,

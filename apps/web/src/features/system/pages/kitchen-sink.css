@@ -1,0 +1,59 @@
+/* Preview overrides stay on the specimens, including their portalled surfaces. */
+:is([data-sink], .sink-summary)[data-theme="light"] {
+  --brand-canvas: #fbfcf8;
+  --brand-tray: #f4f6ee;
+  --brand-inset: #f4f6ee;
+  --brand-foreground: #1c241e;
+  --brand-graphite-secondary: #61695f;
+  --brand-hairline: #e2e6de;
+  --brand-input-border: #cdd6ca;
+  --brand-interaction: #22633d;
+  --brand-interaction-hover: #184d2e;
+  --row-selected: #e7f3e7;
+}
+:is([data-sink], .sink-summary)[data-theme="dark"] {
+  --brand-canvas: #151a16;
+  --brand-surface: #202721;
+  --brand-tray: #29372b;
+  --brand-inset: #29372b;
+  --brand-foreground: #edf3eb;
+  --brand-graphite-secondary: #b4bfb2;
+  --brand-hairline: #39443a;
+  --brand-input-border: #526153;
+  --brand-interaction: #a4d9ab;
+  --brand-interaction-hover: #bdebc0;
+  --row-selected: #29372b;
+}
+
+.sink-summary > :is(header, [data-slot="overlay-actions"]) {
+  padding-block: 8px;
+}
+@container (min-width: 56rem) {
+  [data-sink] .sink-pair {
+    grid-template-columns: minmax(0, 1.65fr) minmax(21rem, 1fr);
+  }
+}
+[data-sink] .sink-fields {
+  gap: 9px;
+  padding: 12px;
+}
+[data-sink] [data-slot="field"] {
+  gap: 3px;
+}
+[data-sink] [data-slot="badge"] {
+  border-color: transparent;
+  border-radius: 5px;
+}
+@media (min-width: 40rem) and (pointer: fine) {
+  [data-sink] {
+    --input-height: 30px;
+    --control-height: 30px;
+    --table-row-height: 34px;
+    --table-header-height: 28px;
+  }
+}
+@media (pointer: coarse), (width < 40rem) {
+  [data-sink] {
+    --table-row-height: 44px;
+  }
+}

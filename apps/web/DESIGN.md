@@ -56,6 +56,12 @@ Each role has one job and domain hues stay ≥15° OKLCH apart from state hues:
 
 Shared hooks live in `apps/web/src/lib/hooks/`. The month/fortnight/week event grid lives with its only consumer in `apps/web/src/features/calendar/event-calendar/` (it carries a CSS-grid ARIA `grid` with a continuous bar overlay per week row). Files under `ui/` never value-import from `~/features/`, `~/entity/` or `~/integrations/` (`cubby/domain-layers`).
 
+### Kitchen Sink
+
+Open **System → UI** (`/system/ui`) to browse the web component catalog. **Examples** uses synthetic records and local state. Reset restores the samples. Orchard colors and compact spacing stay scoped to those examples and their overlays. Use the layer links or search by component name or file. The URL preserves theme, table density, stress data, reduced motion and capture settings.
+
+When adding a component under `src/ui/`, register its file in `src/features/system/ui-catalog/catalog.ts` and render it in the corresponding `layer-*.tsx`. For a file with nothing to render, add its path and reason to `NON_VISUAL_UI_FILES`. **Completeness** links files to their examples. The completeness unit test rejects missing, stale and duplicate entries. The Chromium preview test renders the whole catalog and exercises both themes, worst-case data and dense rows.
+
 ### Primitive contract
 
 - **Button.** It uses `rounded-control` and a warm hairline. Variants are `default` (Botanica CTA), `outline` (Sheet on hairline, Well on hover), `secondary` (Well), `ghost`, `destructive` (destructive surface + ink) and `link`. On phones, interactive controls keep their drawn size and extend a centred 44px `::after` hit target (`mobileSize="touch"`), so dense rows do not wrap. Only `default`/`lg` sizes get the 0.96 press scale.

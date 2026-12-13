@@ -116,6 +116,12 @@ export const productPresentation = defineEntityPresentation({
       },
       {
         kind: "fields",
+        id: "kitchen",
+        title: "Kitchen & container",
+        fields: ["tareGrams", "usableCapacityMl"],
+      },
+      {
+        kind: "fields",
         id: "notes",
         title: "Notes",
         fields: ["notes"],

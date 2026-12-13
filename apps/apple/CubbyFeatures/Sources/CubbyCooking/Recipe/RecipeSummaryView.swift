@@ -1,3 +1,4 @@
+import CubbyAPI
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
@@ -13,10 +14,12 @@ import SwiftUI
 /// back, as the scale is in `RecipeWorkflowView`; scaling itself is Rust's (`RecipeScaling`).
 package struct RecipeSummaryView: View {
     let row: EntityRow
+    @Environment(AppModel.self) private var appModel
     @State private var mode: Mode
     @State private var factor = 1.0
     /// Sub-recipe lines the cook already has made (weigh from the jar instead of making a batch).
     @State private var alreadyMade: Set<Int> = []
+    @State private var previousCooks: [RecipePreviousCooksOutItemsItem] = []
 
     enum Mode: String, CaseIterable, Hashable {
         case formula, cook, prep, matrix
@@ -55,6 +58,9 @@ package struct RecipeSummaryView: View {
                 ChoiceStrip("Recipe view", selection: $mode, options: Mode.allCases.map { ($0, $0.title) })
                     .accessibilityIdentifier("recipe.summary.mode")
                 scaleStrip(plan)
+                if let latest = previousCooks.first {
+                    lastTimeCard(latest)
+                }
                 switch mode {
                 case .formula:
                     RecipeFormulaView(model: model, factor: factor, alreadyMade: $alreadyMade)
@@ -66,6 +72,9 @@ package struct RecipeSummaryView: View {
                 case .matrix:
                     RecipeMatrixView(model: model, factor: factor)
                 }
+            }
+            .task(id: row.id) {
+                await loadPreviousCooks()
             }
         } else {
             Text("This recipe has no ingredients or method yet.")
@@ -84,6 +93,52 @@ package struct RecipeSummaryView: View {
                     .font(.subheadline)
                     .foregroundStyle(CubbyTokens.foregroundSecondary)
                     .lineLimit(1)
+            }
+        }
+    }
+
+    private func loadPreviousCooks() async {
+        if let result = try? await appModel.client.recipePreviousCooks(
+            RecipePreviousCooksInput(id: row.id, limit: 5)
+        ) {
+            previousCooks = result.items
+        }
+    }
+
+    private func lastTimeCard(_ latest: RecipePreviousCooksOutItemsItem) -> some View {
+        let grams = latest.actualYieldGrams ?? latest.estimatedYieldGrams
+        let containers = latest.yieldDetails?.containers.map(\.label).joined(separator: " + ")
+        let summaryParts: [String] = [
+            "\(latest.scale.formatted(.number.precision(.fractionLength(0...2))))×",
+            grams.map { "Made \($0) g" },
+            containers,
+        ].compactMap { $0 }
+        let scaleDiffers = abs(latest.scale - factor) > 0.005
+
+        return SheetCard {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Last time · \(latest.date.rawValue)")
+                        .cubbyEyebrow()
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    Text(summaryParts.joined(separator: " · "))
+                        .font(.cubbyData)
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .lineLimit(1)
+                }
+                if let note = latest.cookNote, !note.isEmpty {
+                    Text("“\(note)”")
+                        .font(.cubbyEditorialBody)
+                        .foregroundStyle(CubbyTokens.foreground)
+                }
+                if scaleDiffers {
+                    let scaleText = latest.scale.formatted(.number.precision(.fractionLength(0...2)))
+                    Button("Use \(scaleText)× scale") {
+                        factor = latest.scale
+                    }
+                    .buttonStyle(CubbyButtonStyle(role: .secondary))
+                    .padding(.top, CubbyTokens.Space.xs)
+                }
             }
         }
     }

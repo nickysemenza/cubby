@@ -91,6 +91,20 @@ export const productContract = defineContract(
     categoryDistribution: query({
       ...productWorkflowSchemas.categoryDistribution,
     }),
+    kitchenEquipment: query({
+      native: true,
+      note: "Durable kitchen containers and cookware carrying tareGrams or usableCapacityMl",
+      input: z.undefined(),
+      output: z.array(
+        z.object({
+          id: productShortcode,
+          name: z.string(),
+          tareGrams: z.number().positive().nullable(),
+          usableCapacityMl: z.number().positive().nullable(),
+        }),
+      ),
+      cache: { tags: [["product"]] },
+    }),
     externalIdSourceOptions: query({
       ...productWorkflowSchemas.externalIdSourceOptions,
     }),

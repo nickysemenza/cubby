@@ -8,6 +8,7 @@ import SwiftUI
 package struct DesignSystemKitchenSinkView: View {
     private let initialLayer: String?
     private let entityChromeEntries: [DesignSystemCatalogEntry]
+    @Environment(\.colorScheme) private var colorScheme
     @State private var searchText = ""
     @State private var filter: KitchenSinkFilter
     @State private var appearance: KitchenSinkAppearance = .app
@@ -43,6 +44,10 @@ package struct DesignSystemKitchenSinkView: View {
 
     private var effectiveAppearance: KitchenSinkAppearance {
         (appearance == .sideBySide && !supportsSideBySide) ? .app : appearance
+    }
+
+    private var style: KitchenSinkStyle {
+        KitchenSinkStyle(colorScheme: effectiveAppearance.scheme ?? colorScheme)
     }
 
     private var config: KitchenSinkConfig {
@@ -84,16 +89,16 @@ package struct DesignSystemKitchenSinkView: View {
             ScrollView {
                 Group {
                     if effectiveAppearance == .sideBySide {
-                        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+                        HStack(alignment: .top, spacing: KitchenSinkStyle.cardGap) {
                             previewColumn(label: "Light", scheme: .light)
                             previewColumn(label: "Warm Dark", scheme: .dark)
                         }
                         .padding(CubbyTokens.Space.md)
                     } else {
-                        catalogStack
+                        catalogStack(style: style)
                             .padding(CubbyTokens.Space.md)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(CubbyTokens.canvas)
+                            .background(style.canvas)
                             .previewAppearance(effectiveAppearance.scheme)
                     }
                 }
@@ -102,10 +107,10 @@ package struct DesignSystemKitchenSinkView: View {
             }
             .scrollDisabled(deckDragging)
             .onPreferenceChange(ReviewDeckDraggingKey.self) { deckDragging = $0 }
-            .background(CubbyTokens.canvas)
+            .background(style.canvas)
             .cubbyScreen()
         }
-        .background(CubbyTokens.canvas)
+        .background(style.canvas)
         .navigationTitle("Design System")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -118,12 +123,12 @@ package struct DesignSystemKitchenSinkView: View {
     // MARK: Sandbox controls bar
 
     private var sandboxControlsBar: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
             HStack(spacing: CubbyTokens.Space.sm) {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     Image(.search)
                         .font(.footnote)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .foregroundStyle(style.secondaryInk)
                         .accessibilityHidden(true)
                     TextField("Filter by title, layer, or file path", text: $searchText)
                         .textFieldStyle(.plain)
@@ -134,7 +139,7 @@ package struct DesignSystemKitchenSinkView: View {
                             searchText = ""
                         } label: {
                             Image(.clear)
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .foregroundStyle(style.secondaryInk)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Clear search")
@@ -142,13 +147,17 @@ package struct DesignSystemKitchenSinkView: View {
                 }
                 .padding(.horizontal, CubbyTokens.Space.sm)
                 .padding(.vertical, 6)
+                .frame(minHeight: style.controlHeight)
                 .background(
-                    CubbyTokens.well,
+                    style.well,
                     in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
-                        .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                        .strokeBorder(
+                            style.inputBorder,
+                            lineWidth: CubbyTokens.hairlineWidth
+                        )
                 )
             }
 
@@ -161,15 +170,15 @@ package struct DesignSystemKitchenSinkView: View {
                         } label: {
                             Text(option.title)
                                 .font(.caption.weight(selected ? .semibold : .medium))
-                                .foregroundStyle(selected ? CubbyTokens.onAccent : CubbyTokens.foreground)
+                                .foregroundStyle(selected ? style.onAccent : style.ink)
                                 .padding(.horizontal, CubbyTokens.Space.sm + 2)
                                 .padding(.vertical, 5)
                                 .background(
-                                    Capsule().fill(selected ? CubbyTokens.cta : CubbyTokens.surface)
+                                    Capsule().fill(selected ? style.accent : style.sheet)
                                 )
                                 .overlay(
                                     Capsule().strokeBorder(
-                                        selected ? .clear : CubbyTokens.hairline,
+                                        selected ? .clear : style.hairline,
                                         lineWidth: CubbyTokens.hairlineWidth
                                     )
                                 )
@@ -217,7 +226,9 @@ package struct DesignSystemKitchenSinkView: View {
         }
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.vertical, CubbyTokens.Space.sm)
-        .background(CubbyTokens.tray)
+        .foregroundStyle(style.ink)
+        .background(style.tray)
+        .previewAppearance(effectiveAppearance.scheme)
     }
 
     private func controlGroup<Content: View>(
@@ -226,7 +237,7 @@ package struct DesignSystemKitchenSinkView: View {
         HStack(spacing: CubbyTokens.Space.xs) {
             Text(label)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .foregroundStyle(style.secondaryInk)
             content()
         }
     }
@@ -234,11 +245,13 @@ package struct DesignSystemKitchenSinkView: View {
     // MARK: Preview columns
 
     private func previewColumn(label: String, scheme: ColorScheme) -> some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+        let style = KitchenSinkStyle(colorScheme: scheme)
+
+        return VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
             HStack {
                 Text(label)
                     .font(.cubbyTitle)
-                    .foregroundStyle(CubbyTokens.foreground)
+                    .foregroundStyle(style.ink)
                 Spacer()
                 StatusPill(
                     text: scheme == .dark ? "Warm Dark" : "Light",
@@ -248,36 +261,40 @@ package struct DesignSystemKitchenSinkView: View {
             }
             .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, CubbyTokens.Space.xs)
-            .sunroomSurface(.sheet)
+            .kitchenSinkSheet(style)
 
-            catalogStack
+            catalogStack(style: style)
         }
         .padding(CubbyTokens.Space.md)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
-            CubbyTokens.canvas,
+            style.canvas,
             in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.tray, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: CubbyTokens.Radius.tray, style: .continuous)
-                .strokeBorder(CubbyTokens.hairlineStrong, lineWidth: CubbyTokens.hairlineWidth)
+                .strokeBorder(style.hairline, lineWidth: CubbyTokens.hairlineWidth)
         )
         .previewAppearance(scheme)
     }
 
     // MARK: Continuous un-virtualized catalog
 
-    private var catalogStack: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+    private func catalogStack(style: KitchenSinkStyle) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.lg) {
             let matchingRenderedCount = filteredLayers.reduce(0) { total, layer in
                 total + renderedEntries(in: layer).count
             }
             let auditMatches = DesignSystemCatalog.entries.filter { $0.matches(query: trimmedSearch) }
 
+            if filter == .all && trimmedSearch.isEmpty {
+                KitchenSinkTaskPreview(config: config)
+            }
+
             ForEach(filteredLayers) { layer in
                 let entries = renderedEntries(in: layer)
                 if !entries.isEmpty {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                    VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
                         KitchenSinkLayerHeader(
                             title: layer.title,
                             symbol: layer.symbol,
@@ -293,7 +310,7 @@ package struct DesignSystemKitchenSinkView: View {
             }
 
             if !matchingEntityChrome.isEmpty || showsEntityChromePlaceholder {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
                     KitchenSinkLayerHeader(
                         title: "Entity Chrome",
                         symbol: .link,
@@ -331,7 +348,7 @@ package struct DesignSystemKitchenSinkView: View {
             }
 
             if hasVisibleAudit {
-                completenessAuditSection(filteredEntries: auditMatches)
+                completenessAuditSection(filteredEntries: auditMatches, style: style)
             }
         }
     }
@@ -342,12 +359,14 @@ package struct DesignSystemKitchenSinkView: View {
 
     // MARK: Completeness Audit Table
 
-    private func completenessAuditSection(filteredEntries: [DesignSystemCatalogEntry]) -> some View {
+    private func completenessAuditSection(
+        filteredEntries: [DesignSystemCatalogEntry], style: KitchenSinkStyle
+    ) -> some View {
         let totalFiles = DesignSystemCatalog.allRegisteredFiles.count
         let renderedFileCount = DesignSystemCatalog.renderedEntries.flatMap(\.files).count
         let supportFileCount = DesignSystemCatalog.nonVisualEntries.flatMap(\.files).count
 
-        return VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+        return VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
             KitchenSinkLayerHeader(
                 title: "Completeness Audit",
                 symbol: .task,
@@ -356,14 +375,14 @@ package struct DesignSystemKitchenSinkView: View {
                     "\(totalFiles) files · \(renderedFileCount) rendered · \(supportFileCount) internal-support (enforced by DesignSystemCatalogCompletenessTests)"
             )
 
-            SheetCard(padding: 0, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { index, entry in
                     if index > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                             Text(entry.files.joined(separator: ", "))
                                 .font(.cubbyCode)
-                                .foregroundStyle(CubbyTokens.foreground)
+                                .foregroundStyle(style.ink)
                                 .textSelection(.enabled)
                             Spacer(minLength: CubbyTokens.Space.xs)
                             StatusPill(
@@ -375,20 +394,22 @@ package struct DesignSystemKitchenSinkView: View {
                         HStack(spacing: CubbyTokens.Space.xs) {
                             Text(entry.categoryTitle)
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .foregroundStyle(style.secondaryInk)
                             Text("·")
                                 .font(.caption2)
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .foregroundStyle(style.secondaryInk)
                             Text(entry.nonVisualReason ?? entry.title)
                                 .font(.caption)
-                                .foregroundStyle(CubbyTokens.foregroundSecondary)
+                                .foregroundStyle(style.secondaryInk)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(.horizontal, CubbyTokens.Space.md)
-                    .padding(.vertical, CubbyTokens.Space.sm)
+                    .padding(.vertical, CubbyTokens.Space.xs)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .kitchenSinkSheet(style)
         }
     }
 }

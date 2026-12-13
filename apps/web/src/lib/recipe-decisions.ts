@@ -100,9 +100,9 @@ export const joinLinePath = (prefix: string, lineId: string): string => {
 };
 
 /**
- * True when any decision entry affects recipe cost or nutrition totals.
- * Pure `subRecipeMode: "on_hand"` does NOT affect nutrition/cost (a pre-made
- * sauce still contributes its full cost and calories to the dish).
+ * True when any decision entry can affect recipe cost or nutrition totals.
+ * Includes `subRecipeMode: "on_hand"` because `recipebridge::decisions::resolve_line`
+ * keeps the homemade sub-recipe over a store-bought `defaultSubstituteIngredientId`.
  */
 export const hasNutritionAffectingDecisions = (
   decisions: RecipeDecisions | null | undefined,
@@ -112,6 +112,7 @@ export const hasNutritionAffectingDecisions = (
     if (
       d.optionIndex !== undefined ||
       d.excluded !== undefined ||
+      d.subRecipeMode === "on_hand" ||
       d.substituteIngredientId !== undefined ||
       (d.amountsOverride !== undefined && d.amountsOverride.length > 0) ||
       d.retainedFraction !== undefined

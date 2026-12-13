@@ -5,6 +5,7 @@ import { entityIdentity } from "~/entity/entity-identity";
 import type { Icon } from "~/ui/icon";
 import { CashFlowIcon } from "~/ui/icons/cash-flow.gen";
 import { ContributionsIcon } from "~/ui/icons/contributions.gen";
+import { DesignSystemIcon } from "~/ui/icons/design-system.gen";
 import { FileImportIcon } from "~/ui/icons/file-import.gen";
 import { GardenIcon } from "~/ui/icons/garden.gen";
 import { GraphIcon } from "~/ui/icons/graph.gen";
@@ -241,6 +242,13 @@ export const HUBS: readonly Hub[] = [
         label: "Schema",
         name: "Schema",
         icon: SchemaIcon,
+      },
+      {
+        to: "/system/ui",
+        label: "UI",
+        name: "Kitchen Sink",
+        icon: DesignSystemIcon,
+        aliases: ["Design system", "UI kitchen sink", "Components"],
       },
     ],
   },

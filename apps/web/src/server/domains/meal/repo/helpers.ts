@@ -3,7 +3,11 @@ import {
   parseShortcodeFor,
   type RecipeId,
 } from "@cubby/schemas/identifiers";
-import type { MealKind, MealType } from "@cubby/schemas/meal";
+import type {
+  MealKind,
+  MealRecipeYieldDetails,
+  MealType,
+} from "@cubby/schemas/meal";
 import { type RawMealRecipeOut } from "@cubby/schemas/meal-raw-read";
 import {
   type NutritionTotals,
@@ -124,6 +128,10 @@ type MealRow = {
     sortOrder: number | null;
     estimatedYieldGrams: number | null;
     actualYieldGrams: number | null;
+    yieldDetails: MealRecipeYieldDetails | null;
+    cookNote: string | null;
+    sharedGrams: number;
+    closedAt: Date | null;
     decisions: RecipeDecisions | null;
     decisionTotals: StoredRecipeTotals | null;
     decisionTotalsComputedAt: Date | null;
@@ -158,6 +166,10 @@ export const mealRecipeFields = (
       recipeId: parseShortcodeFor("recipe", mr.recipe.shortcode),
       estimatedYieldGrams: mr.estimatedYieldGrams,
       actualYieldGrams: mr.actualYieldGrams,
+      yieldDetails: mr.yieldDetails,
+      cookNote: mr.cookNote,
+      sharedGrams: mr.sharedGrams,
+      closedAt: mr.closedAt,
       ...(mr.decisions ? { decisions: mr.decisions } : {}),
       recipe: {
         id: parseShortcodeFor("recipe", mr.recipe.shortcode),

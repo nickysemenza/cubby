@@ -559,6 +559,7 @@ const updateMealRecipe = async (
     scale?: number;
     sortOrder?: number | null;
     decisions?: RecipeDecisions;
+    cookNote?: string | null;
   },
   actor: ActorContext,
 ): Promise<RawMealOutput> => {
@@ -567,6 +568,12 @@ const updateMealRecipe = async (
     const recipePatch: Partial<typeof mealRecipe.$inferInsert> = {};
     if (data.scale !== undefined) recipePatch.scale = data.scale;
     if (data.sortOrder !== undefined) recipePatch.sortOrder = data.sortOrder;
+    if (data.cookNote !== undefined) {
+      recipePatch.cookNote =
+        data.cookNote === null || data.cookNote.length === 0
+          ? null
+          : data.cookNote;
+    }
     if (data.decisions !== undefined) {
       // Stored totals are unscaled, so only a decisions change invalidates them.
       recipePatch.decisions = data.decisions;
@@ -591,6 +598,7 @@ export const updateMealRecipeWithEntityId = async (
     scale?: number;
     sortOrder?: number | null;
     decisions?: RecipeDecisions;
+    cookNote?: string | null;
   },
   actor: ActorContext,
 ): Promise<MealMutationResult> => {

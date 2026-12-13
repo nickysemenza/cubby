@@ -120,6 +120,7 @@ export const ICONS = {
   whatCanIMake: { phosphor: "Sparkle", sfSymbol: "sparkles" },
   sources: { phosphor: "TrayArrowDown", sfSymbol: "tray.and.arrow.down" },
   quality: { phosphor: "SealCheck", sfSymbol: "checkmark.seal" },
+  designSystem: { phosphor: "Swatches", sfSymbol: "swatchpalette" },
   handled: { phosphor: "Archive", sfSymbol: "archivebox" },
 
   // ── Actions ────────────────────────────────────────────────────────────

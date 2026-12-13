@@ -93,6 +93,13 @@ const STORED_VALUE_MOVE =
 /** A bank descriptor naming a move to or from the member's own account. */
 const BANK_SELF_TRANSFER =
   /\b(requested\s+transfer\s+to|transfer\s+(to|from)\b.*\b(checking|savings|bank))\b/i;
+/** Explicit ATM operator fee on a bank account. */
+const BANK_ATM_FEE = /\batm\s+(?:fee|surcharge)\b/i;
+/** Explicit ATM cash withdrawal on a bank account (move to pocket cash, not spending). */
+const BANK_ATM_WITHDRAWAL = /\batm\s+withdrawal\b|^pai\s+iso\b/i;
+/** Seller payout from a marketplace into checking (eBay managed payments / EDI). */
+const BANK_MARKETPLACE_PAYOUT =
+  /\bebay\s+(?:payout|edi\s+pymnts?|com\w*\s+payments)\b/i;
 const PAYMENT_APP = /\b(venmo|apple\s*cash|cash\s*app|paypal)\b/i;
 /** A merchant that is only the payment app, optionally with a move word. */
 const PAYMENT_APP_ONLY =
@@ -196,6 +203,12 @@ export function statementTransactionKind(input: {
       return ruled("account_transfer");
     if (input.accountKind === "bank_account") {
       if (BANK_SELF_TRANSFER.test(text)) return ruled("account_transfer");
+      if (direction === "outflow") {
+        if (BANK_ATM_FEE.test(text)) return ruled("fee");
+        if (BANK_ATM_WITHDRAWAL.test(text)) return ruled("account_transfer");
+      }
+      if (direction === "inflow" && BANK_MARKETPLACE_PAYOUT.test(text))
+        return ruled("income");
       if (
         direction === "inflow" &&
         (!category || CASHOUT_CATEGORIES.has(category)) &&

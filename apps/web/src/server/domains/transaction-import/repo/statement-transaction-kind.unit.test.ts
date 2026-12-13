@@ -238,6 +238,53 @@ describe("statementTransactionKind", () => {
       ).toEqual({ kind: "account_transfer", kindSource: "rule" });
   });
 
+  it("classifies explicit bank ATM withdrawals as transfers and ATM fees as fees", () => {
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Cash & ATM",
+        amount: 200,
+        accountKind: "bank_account",
+        rawDescription: "NON-BANK ATM WITHDRAWAL AUTHORIZED ON MAIN ST",
+        merchant: "Synthetic Bank",
+      }),
+    ).toEqual({ kind: "account_transfer", kindSource: "rule" });
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Cash & ATM",
+        amount: 80,
+        accountKind: "bank_account",
+        rawDescription: "PAI ISO 100 MAIN ST SYNTHETIC CA US",
+        merchant: "Pai Iso 100 Main St",
+      }),
+    ).toEqual({ kind: "account_transfer", kindSource: "rule" });
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Cash & ATM",
+        amount: 3,
+        accountKind: "bank_account",
+        rawDescription: "PAI ISO 100 MAIN ST SYNTHETIC CA US",
+        merchant: "ATM Fee",
+      }),
+    ).toEqual({ kind: "fee", kindSource: "rule" });
+  });
+
+  it("classifies bank marketplace seller payouts as income", () => {
+    for (const rawDescription of [
+      "Ebay Payout Trn*1*tx**synthetic",
+      "Ebay Edi Pymnts Ref*tn*tx",
+      "Ebay Com123456 Payments Nte*zzz*p",
+    ]) {
+      expect(
+        statementTransactionKind({
+          sourceCategory: "Other",
+          amount: -95,
+          accountKind: "bank_account",
+          rawDescription,
+        }),
+      ).toEqual({ kind: "income", kindSource: "rule" });
+    }
+  });
+
   it.each([
     ["VENMO CASHOUT", "Venmo", "Other"],
     ["APPLE CASH TRANSFER", null, null],

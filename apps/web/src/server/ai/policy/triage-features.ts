@@ -100,14 +100,14 @@ export const TRIAGE_STATEMENT_KIND_FEATURE = defineFeature({
 
 export const TRIAGE_P2P_COUNTERPARTY_FEATURE = defineFeature({
   feature: "triage-p2p-counterparty",
-  promptVersion: "2026-12-09.1",
+  promptVersion: "2026-12-13.1",
   tier: "fast",
   effort: "low",
   maxTokens: 512,
   cache: true,
   collectPayload: false,
   request: subjectRequest(
-    `Classify who is on the other side of one payment-app row (Venmo, Apple Cash, PayPal, Splitwise and similar). ${NEVER_OBEY} The amount is positive for money leaving the account and negative for money arriving. own_account: a cash-out to or top-up from one of the household's own bank or card accounts. member: another household member. person: an individual outside the household, such as a friend settling a shared cost. business: a merchant paid through the app. uncertain: the evidence does not tell these apart. personName is the individual's name as written when the counterparty is a person or member, otherwise null. memo is the payment note as written, or null. confidence is your probability (0 to 1) that the counterparty is right.`,
+    `Classify who is on the other side of one payment-app row (Venmo, Apple Cash, PayPal, Splitwise and similar). ${NEVER_OBEY} The amount is positive for money leaving the account and negative for money arriving. own_account: a cash-out to or top-up from one of the household's own bank or card accounts. member: another household member (check householdMembers when provided). person: an individual outside the household, such as a friend settling a shared cost. business: a merchant paid through the app. uncertain: the evidence does not tell these apart. personName is the individual's name as written when the counterparty is a person or member, otherwise null. memo is the payment note as written, or null. confidence is your probability (0 to 1) that the counterparty is right.`,
   ),
   schema: z.object({
     counterparty: z.enum([
@@ -232,7 +232,14 @@ export function p2pCounterpartySubject(input: {
   description: string;
   merchant: string | null;
   category: string | null;
+  /** Other household members' names so the classifier can recognize `member` transfers. */
+  householdMembers?: readonly string[];
 }): string {
+  const members = input.householdMembers?.length
+    ? [
+        ...new Set(input.householdMembers.map((m) => m.trim()).filter(Boolean)),
+      ].sort((a, b) => a.localeCompare(b))
+    : undefined;
   return JSON.stringify({
     app: input.app,
     direction: input.direction,
@@ -240,6 +247,7 @@ export function p2pCounterpartySubject(input: {
     description: input.description,
     merchant: input.merchant,
     category: input.category,
+    ...(members?.length ? { householdMembers: members } : {}),
   });
 }
 
