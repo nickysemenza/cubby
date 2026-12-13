@@ -116,10 +116,13 @@ private struct MealMatrixLens: View {
     let mealID: String
     let facts: MealSummaryFacts
     @Environment(AppModel.self) private var appModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var plans: [String: RecipeCookPlan] = [:]
     @State private var failure: String?
     @State private var units: MealUnitPreference = .match
     @State private var have: Set<String> = []
+
+    private var groupsByRecipe: Bool { typeSize >= .xxLarge }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
@@ -163,11 +166,23 @@ private struct MealMatrixLens: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
-                ChoiceStrip(
-                    "Units", selection: $units, options: MealUnitPreference.allCases.map { ($0, $0.title) }
-                )
-                .fixedSize()
-                MealMatrixGrid(recipes: facts.recipes, rows: rows, units: units, have: $have)
+                if groupsByRecipe {
+                    Picker("Units", selection: $units) {
+                        ForEach(MealUnitPreference.allCases, id: \.self) { unit in
+                            Text(unit.title).tag(unit)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                } else {
+                    ChoiceStrip(
+                        "Units", selection: $units,
+                        options: MealUnitPreference.allCases.map { ($0, $0.title) }
+                    )
+                    .fixedSize()
+                }
+                MealMatrixGrid(
+                    recipes: facts.recipes, rows: rows, units: units, groupsByRecipe: groupsByRecipe,
+                    have: $have)
                 Text("Have | Buy is a planning override here; recorded stock is unchanged.")
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -281,36 +296,63 @@ private struct MealMatrixGrid: View {
     let recipes: [MealSummaryFacts.Recipe]
     let rows: [MealMatrixRow]
     let units: MealUnitPreference
+    let groupsByRecipe: Bool
     @Binding var have: Set<String>
+    @Environment(\.layoutDirection) private var layoutDirection
+    @ScaledMetric(relativeTo: .subheadline) private var ingredientWidth: CGFloat = 116
+    @ScaledMetric(relativeTo: .subheadline) private var recipeWidth: CGFloat = 132
 
     var body: some View {
+        if groupsByRecipe {
+            recipeGroups
+        } else {
+            grid
+        }
+    }
+
+    private var grid: some View {
         ScrollView(.horizontal) {
             Grid(
-                alignment: .leading, horizontalSpacing: CubbyTokens.Space.md,
+                alignment: .leading, horizontalSpacing: 0,
                 verticalSpacing: CubbyTokens.Space.xs
             ) {
                 GridRow {
-                    Text("Ingredient")
-                    ForEach(recipes) { Text($0.name).lineLimit(1).frame(maxWidth: 120, alignment: .trailing) }
-                    Text("Pantry")
+                    pinnedIngredient { Text("Ingredient") }
+                    ForEach(recipes) { recipe in
+                        recipeColumn { Text(recipe.name).accessibilityAddTraits(.isHeader) }
+                    }
+                    Text("Pantry").padding(.leading, CubbyTokens.Space.md)
                 }
                 .font(.cubbyLabel)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 ForEach(rows) { row in
                     Divider().gridCellUnsizedAxes(.horizontal)
                     GridRow(alignment: .center) {
-                        HStack(spacing: CubbyTokens.Space.xs) {
-                            Text(row.name).font(.subheadline).lineLimit(1)
-                            if row.cells.count > 1 {
-                                Text("×\(row.cells.count)").font(.caption2.monospacedDigit())
-                                    .foregroundStyle(CubbyTokens.warningInk)
+                        pinnedIngredient {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.name).font(.subheadline)
+                                if row.cells.count > 1 {
+                                    Text("×\(row.cells.count)").font(.caption2.monospacedDigit())
+                                        .foregroundStyle(CubbyTokens.warningInk)
+                                        .accessibilityLabel("Used in \(row.cells.count) recipes")
+                                }
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                        ForEach(recipes) { recipe in
+                            let amount = amountText(row.cells[recipe.id] ?? [])
+                            recipeColumn {
+                                Text(amount ?? "·")
+                                    .font(.subheadline.monospacedDigit())
+                                    .foregroundStyle(
+                                        amount == nil ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground
+                                    )
+                                    .accessibilityLabel(
+                                        "\(row.name), \(recipe.name), \(amount ?? "Not used")")
                             }
                         }
-                        .opacity(have.contains(row.id) ? 0.55 : 1)
-                        ForEach(recipes) { recipe in
-                            cell(row.cells[recipe.id] ?? []).gridColumnAlignment(.trailing)
-                        }
                         pantryToggle(row)
+                            .padding(.leading, CubbyTokens.Space.md)
                     }
                 }
             }
@@ -318,22 +360,73 @@ private struct MealMatrixGrid: View {
         }
     }
 
-    @ViewBuilder private func cell(_ lines: [(amounts: [IngredientParser.Amount], scale: Double)])
-        -> some View
-    {
-        if lines.isEmpty {
-            Text("·").foregroundStyle(CubbyTokens.hairlineStrong).accessibilityLabel("Not used")
-        } else {
-            Text(
-                lines.compactMap { line in
-                    units.pick(line.amounts).flatMap {
-                        RecipeScaling.scaleAndFormat([$0], by: line.scale).first
+    private func pinnedIngredient(@ViewBuilder content: () -> some View) -> some View {
+        let isLeftToRight = layoutDirection == .leftToRight
+        return content()
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.trailing, CubbyTokens.Space.sm)
+            .frame(width: ingredientWidth, alignment: .leading)
+            .frame(maxHeight: .infinity)
+            .background(CubbyTokens.surface)
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(CubbyTokens.hairline).frame(width: CubbyTokens.hairlineWidth)
+            }
+            // Offset only the drawing, keeping the labels and amounts in the same Grid rows.
+            .visualEffect { content, proxy in
+                let viewport = proxy.bounds(of: .scrollView(axis: .horizontal)) ?? .zero
+                let offset =
+                    isLeftToRight
+                    ? max(0, viewport.minX) : min(0, viewport.maxX - proxy.size.width)
+                return content.offset(x: offset)
+            }
+            .zIndex(1)
+    }
+
+    private func recipeColumn(@ViewBuilder content: () -> some View) -> some View {
+        content()
+            .multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, CubbyTokens.Space.md)
+            .frame(width: recipeWidth, alignment: .trailing)
+    }
+
+    private var recipeGroups: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.lg) {
+            ForEach(recipes) { recipe in
+                let ingredients = rows.filter { $0.cells[recipe.id] != nil }
+                if !ingredients.isEmpty {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        Text(recipe.name)
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(ingredients) { row in
+                            Divider()
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(row.name).font(.body)
+                                    Text(amountText(row.cells[recipe.id] ?? []) ?? "Amount not specified")
+                                        .font(.subheadline.monospacedDigit())
+                                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                }
+                                .accessibilityElement(children: .combine)
+                                pantryToggle(row)
+                            }
+                        }
                     }
-                }.joined(separator: " + ")
-            )
-            .font(.caption.monospacedDigit())
-            .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
+    }
+
+    private func amountText(_ lines: [(amounts: [IngredientParser.Amount], scale: Double)]) -> String? {
+        guard !lines.isEmpty else { return nil }
+        let amounts = lines.compactMap { line in
+            units.pick(line.amounts).flatMap {
+                RecipeScaling.scaleAndFormat([$0], by: line.scale).first
+            }
+        }
+        return amounts.isEmpty ? "Amount not specified" : amounts.joined(separator: " + ")
     }
 
     private func pantryToggle(_ row: MealMatrixRow) -> some View {
