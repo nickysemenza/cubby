@@ -9,7 +9,9 @@
  * - `activity`: the last few captures and clips, each with Cubby's stage and
  *   entity shortcode;
  * - `pendingDownload`: a finished PDF download waiting for the member;
- * - `captureAttempts`: throttle for automatic retries of a failing receipt.
+ * - `captureAttempts`: throttle for automatic retries of a failing receipt;
+ * - `runnerClaims`: when each background task tab of the last 24 hours
+ *   opened, for the local rolling daily cap.
  *
  * `chrome.storage.session` (cleared when Chrome quits) holds only in-flight
  * work: the background runner's open tab, a staged cover photo awaiting a
@@ -297,10 +299,11 @@ export type PendingCover = {
   pageUrl: string;
   pageTitle: string;
   sourceUrl: string;
-  stagedMediaKey: string | null;
+  /** Cubby sets a cover only from staged bytes, so a pick always has one. */
+  stagedMediaKey: string;
   /** Small data URL for the popup's preview; never uploaded. */
   previewDataUrl: string | null;
-  via: "fetch" | "crop" | "url";
+  via: "fetch" | "crop";
   at: string;
 };
 
@@ -313,10 +316,20 @@ type RunnerTab = {
 
 /** Progress of a missing-orders sync; counts only, never order numbers. */
 type BackfillProgress = {
+  /** The Your Orders tab the sync started from. */
   tabId: number;
-  done: number;
+  /** The sync's own background tab while it runs. */
+  workerTabId?: number;
   total: number;
+  /** Orders attempted so far: `succeeded` plus `failed`. */
+  done: number;
+  succeeded: number;
+  failed: number;
   running: boolean;
+  /** Set when a worker restart cut the sync short. */
+  interrupted?: boolean;
+  /** Why the sync stopped early: sign-in, pause or a load timeout. */
+  stopped?: string;
 };
 
 export type SessionState = {

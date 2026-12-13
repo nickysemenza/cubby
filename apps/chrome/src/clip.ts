@@ -87,9 +87,37 @@ function clipTitle(title: string | null | undefined, pageUrl: string) {
   );
 }
 
-/** Up to 10 https image URLs, the most `candidateImageUrls` accepts. */
-const candidateUrls = (urls: readonly string[]) =>
+/** Up to 10 distinct https image URLs, as the worker may fetch them. */
+const fetchableUrls = (urls: readonly string[]) =>
   [...new Set(urls.filter(isHttpsUrl))].slice(0, 10);
+
+/**
+ * The image URLs Cubby is told about: no query string or fragment, so a
+ * CDN's signed token never leaves the browser. The worker fetches with the
+ * full URL; Cubby only learns where the picture lives.
+ */
+const candidateUrls = (urls: readonly string[]) =>
+  [
+    ...new Set(
+      fetchableUrls(urls).map((raw) => {
+        const url = new URL(raw);
+        url.search = "";
+        url.hash = "";
+        return url.href;
+      }),
+    ),
+  ].slice(0, 10);
+
+/** Whether a bundle is a PDF the browser is showing. */
+const isPdfBundle = (bundle: PageBundle) =>
+  bundle.kind === "pdf" ||
+  (URL.canParse(bundle.pageUrl) &&
+    /\.pdf$/iu.test(new URL(bundle.pageUrl).pathname));
+
+/** The file name a PDF page's URL ends with. */
+const pdfFilename = (rawUrl: string) =>
+  decodeURIComponent(new URL(rawUrl).pathname.split("/").pop() || "") ||
+  "document.pdf";
 
 /** Only the targets a clip names, each at most once. */
 function targetFields(targets: ClipTargets) {
@@ -106,19 +134,26 @@ function targetFields(targets: ClipTargets) {
   };
 }
 
-/** The clip payload for a bundle, with its pictures staged when possible. */
+/**
+ * The clip payload for a bundle, with its pictures staged when possible.
+ * `staged` replaces the pictures with media the caller already staged, such
+ * as the bytes of a PDF.
+ */
 export async function clipPayload(
   connection: Connection,
   bundle: PageBundle,
   destination: ClipDestination,
   targets: ClipTargets = {},
+  staged?: string[],
 ): Promise<ClipPayload> {
-  const images = candidateUrls(bundle.candidateImageUrls);
-  const stagedMediaKeys = await stageImages(
-    connection,
-    images,
-    destination === "recipe" || destination === "product" ? 3 : 1,
-  );
+  const images = staged ? [] : candidateUrls(bundle.candidateImageUrls);
+  const stagedMediaKeys =
+    staged ??
+    (await stageImages(
+      connection,
+      fetchableUrls(bundle.candidateImageUrls),
+      destination === "recipe" || destination === "product" ? 3 : 1,
+    ));
   const note = targets.note?.trim();
   const compactText = (
     (note ? `Member note: ${note}\n` : "") + bundle.compactText
@@ -211,6 +246,26 @@ export async function clipTab(
     return { ok: false, message: "Chrome didn’t let Cubby read this page." };
   }
   if (!bundle) return { ok: false, message: "Cubby doesn’t read this page." };
+  if (destination === "document" && isPdfBundle(bundle)) {
+    // The document is the PDF itself, never the pictures around it. The
+    // worker fetches it with the tab's full URL, which may carry a signed
+    // query the bundle's `pageUrl` drops.
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    const file =
+      tab?.url && isHttpsUrl(tab.url)
+        ? await fetchPdf(tab.url, pdfFilename(tab.url))
+        : null;
+    const staged = file ? await stageFiles(connection, [file]) : [];
+    if (!staged.length)
+      return {
+        ok: false,
+        message: "Couldn’t copy this PDF. Download it, then send it to Cubby.",
+      };
+    return sendClip(
+      connection,
+      await clipPayload(connection, bundle, destination, targets, staged),
+    );
+  }
   return sendClip(
     connection,
     await clipPayload(connection, bundle, destination, targets),
@@ -218,18 +273,40 @@ export async function clipTab(
 }
 
 /**
+ * Whether `tab` is still the active tab of its window, on the very page the
+ * member picked from, and that page is still one the extension may read.
+ */
+async function stillShowing(tab: chrome.tabs.Tab): Promise<boolean> {
+  const [active] = await chrome.tabs
+    .query({ active: true, windowId: tab.windowId })
+    .catch(() => []);
+  return Boolean(
+    active &&
+    active.id === tab.id &&
+    active.url === tab.url &&
+    !isDenied(active.url, await readState()),
+  );
+}
+
+export type CoverPick =
+  | { ok: true; cover: PendingCover }
+  | { ok: false; message: string };
+
+/**
  * Stages the image `srcUrl` from `tab` as a cover candidate. The worker
  * fetches the image itself; when the CDN refuses, it crops the image out of a
- * screenshot of the visible tab; when that fails too, Cubby gets the URL.
+ * screenshot of the visible tab. Cubby sets a cover only from staged bytes,
+ * so when both fail the pick fails and says so.
  */
 export async function pickCover(
   tab: chrome.tabs.Tab,
   srcUrl: string,
-): Promise<PendingCover | null> {
+): Promise<CoverPick> {
   const connection = await usableConnection();
   const state = await readState();
-  if (!connection || tab.id === undefined || isDenied(tab.url, state))
-    return null;
+  if (!connection) return { ok: false, message: "Connect Cubby first." };
+  if (tab.id === undefined || isDenied(tab.url, state))
+    return { ok: false, message: "Cubby doesn’t read this page." };
   let via: PendingCover["via"] = "fetch";
   let blob = (await fetchImage(srcUrl))?.blob ?? null;
   if (!blob) {
@@ -244,24 +321,35 @@ export async function pickCover(
     if (rect?.result) {
       // Let the page settle after scrolling the image into view.
       await new Promise((resolve) => setTimeout(resolve, 150));
-      blob = await cropVisibleTab(tab.windowId, rect.result);
+      blob = await cropVisibleTab(tab.windowId, rect.result, () =>
+        stillShowing(tab),
+      );
     }
   }
-  if (!blob) via = "url";
-  const [stagedMediaKey = null] = blob
-    ? await stageFiles(connection, [{ blob, contentType: blob.type }])
-    : [];
-  const pending: PendingCover = {
+  if (!blob)
+    return {
+      ok: false,
+      message:
+        via === "crop"
+          ? "Couldn’t copy that image. Keep the page in front and try again."
+          : "Couldn’t copy that image.",
+    };
+  const [stagedMediaKey] = await stageFiles(connection, [
+    { blob, contentType: blob.type },
+  ]);
+  if (!stagedMediaKey)
+    return { ok: false, message: "Couldn’t upload that image to Cubby." };
+  const cover: PendingCover = {
     pageUrl: tab.url ?? "",
     pageTitle: tab.title ?? "",
     sourceUrl: srcUrl,
     stagedMediaKey,
-    previewDataUrl: blob ? await previewDataUrl(blob) : null,
-    via: stagedMediaKey ? via : "url",
+    previewDataUrl: await previewDataUrl(blob),
+    via,
     at: new Date().toISOString(),
   };
-  await writeSession("pendingCover", pending);
-  return pending;
+  await writeSession("pendingCover", cover);
+  return { ok: true, cover };
 }
 
 /** Sends the staged cover to the Product the member picked. */
@@ -271,7 +359,8 @@ export async function commitCover(
   const connection = await usableConnection();
   if (!connection) return { ok: false, message: "Connect Cubby first." };
   const { pendingCover } = await readSession();
-  if (!pendingCover) return { ok: false, message: "Pick an image first." };
+  if (!pendingCover?.stagedMediaKey)
+    return { ok: false, message: "Pick an image first." };
   const images = candidateUrls([pendingCover.sourceUrl]);
   const result = await sendClip(connection, {
     destination: "product_cover",
@@ -280,9 +369,7 @@ export async function commitCover(
       pendingCover.pageTitle || "Cover photo",
       pendingCover.pageUrl,
     ),
-    ...(pendingCover.stagedMediaKey
-      ? { stagedMediaKeys: [pendingCover.stagedMediaKey] }
-      : {}),
+    stagedMediaKeys: [pendingCover.stagedMediaKey],
     ...(images.length ? { candidateImageUrls: images } : {}),
     targetProductId,
   });

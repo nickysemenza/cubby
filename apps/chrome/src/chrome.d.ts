@@ -76,6 +76,7 @@ declare namespace chrome {
     function query(options: {
       active?: boolean;
       currentWindow?: boolean;
+      windowId?: number;
     }): Promise<Tab[]>;
     function create(options: {
       active: boolean;

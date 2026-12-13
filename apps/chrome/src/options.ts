@@ -19,7 +19,7 @@ import type {
 } from "./api.ts";
 import { clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { MissingOrdersResult } from "./background-tasks.ts";
-import type { ClipResult, ClipTargets } from "./clip.ts";
+import type { ClipResult, ClipTargets, CoverPick } from "./clip.ts";
 import type { PageKind } from "./compact-bundle.ts";
 import {
   BROAD_ORIGINS,
@@ -443,10 +443,7 @@ function renderCover(state: ExtensionState, session: SessionState) {
     image.src = pending.previewDataUrl;
     slot.append(image);
   }
-  byId("cover-source").textContent =
-    pending.via === "url"
-      ? "Couldn’t copy the image; Cubby will fetch it from the site."
-      : `From ${displayDomain(pending.pageUrl)}`;
+  byId("cover-source").textContent = `From ${displayDomain(pending.pageUrl)}`;
   const save = byId<HTMLButtonElement>("cover-save");
   let chosen: string | null = null;
   const products = [
@@ -820,9 +817,16 @@ async function showCoverCandidates() {
     choose.append(image);
     choose.addEventListener("click", () => {
       grid.remove();
-      void sendToWorker({ type: "pick-cover", tabId, srcUrl: src }).then(() =>
-        render(),
-      );
+      void sendToWorker<CoverPick | null>({
+        type: "pick-cover",
+        tabId,
+        srcUrl: src,
+      }).then((picked) => {
+        showError(
+          picked?.ok ? null : (picked?.message ?? "Couldn’t copy that image."),
+        );
+        return render();
+      });
     });
     grid.append(choose);
   }
@@ -1001,23 +1005,40 @@ function renderBackfill(
     sync.hidden = true;
     return;
   }
-  if (progress && !progress.running) {
-    status.textContent = `Synced ${progress.done} of ${progress.total} orders.`;
+  // A finished sync that left orders behind (a failure, a sign-in, a pause or
+  // a worker restart) keeps Retry, for whatever Cubby still lacks.
+  const incomplete =
+    progress !== null &&
+    (progress.failed > 0 ||
+      progress.interrupted === true ||
+      progress.done < progress.total);
+  if (progress && !incomplete) {
+    status.textContent = `Synced ${progress.succeeded} of ${progress.total} orders.`;
     sync.hidden = true;
     return;
   }
   if (!missing?.ok) {
-    status.textContent = missing?.message ?? "";
+    status.textContent = progress
+      ? `Synced ${progress.succeeded} of ${progress.total} orders.`
+      : (missing?.message ?? "");
     sync.hidden = true;
     return;
   }
   const count = missing.orders.length;
-  status.textContent =
-    count === 0
+  status.textContent = progress
+    ? `Synced ${progress.succeeded} of ${progress.total} orders.` +
+      (progress.interrupted
+        ? " The sync was interrupted."
+        : progress.failed > 0
+          ? ` ${progress.failed} couldn’t be read.`
+          : "")
+    : count === 0
       ? `All ${missing.visible} orders on this page are in Cubby.`
       : `${count} of ${missing.visible} orders on this page aren’t in Cubby yet.`;
   sync.hidden = count === 0 || state.paused;
-  sync.textContent = `Sync ${count} missing order${count === 1 ? "" : "s"}`;
+  sync.textContent = progress
+    ? `Retry ${count} missing order${count === 1 ? "" : "s"}`
+    : `Sync ${count} missing order${count === 1 ? "" : "s"}`;
   sync.disabled = false;
   handle(sync, "click", () => {
     if (!info.tab.id) return;

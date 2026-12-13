@@ -9,13 +9,19 @@
  * task `skipped` on its next wake.
  *
  * Guardrails: at most one quiet background tab at a time (a Web Lock shared
- * with the missing-orders sync), 3–5 s between tasks, a local daily cap from
- * `backgroundDailyCap`, 15 s to load, read-only, and an immediate close with
- * `needs_human` on a sign-in, CAPTCHA or bot-challenge page.
+ * with the missing-orders sync), 3–5 s between tasks, a local cap of
+ * `backgroundDailyCap` tabs in any rolling 24 hours (kept in
+ * `chrome.storage.local`, so neither a browser restart nor midnight resets
+ * it), 15 s to load, read-only, and an immediate close with `needs_human` on
+ * a sign-in, CAPTCHA or bot-challenge page. Before any script runs in a task's
+ * tab, the URL it landed on must still be readable and still be the order or
+ * product the task named; a redirect anywhere else closes the tab unread.
  *
  * The missing-orders sync reads the order numbers on the Your Orders page the
  * member has open, asks Cubby which it lacks, and reads only those detail
- * pages. It keeps no list of orders; the next visit asks Cubby again.
+ * pages. It keeps no list of orders; the next visit asks Cubby again. Its tab
+ * is tracked apart from server tasks, and a worker restart marks the sync
+ * interrupted so the popup offers to retry.
  */
 import {
   cubby,
@@ -34,7 +40,7 @@ import {
 import { captureOnce } from "./capture.ts";
 import { clipPayload, readBundle, sendClip } from "./clip.ts";
 import { isChallengePage, visibleOrderIds } from "./compact-bundle.ts";
-import { displayDomain } from "./deny-list.ts";
+import { displayDomain, hostMatches, hostOf } from "./deny-list.ts";
 import {
   hasHostPermission,
   isDenied,
@@ -58,6 +64,8 @@ const RUNNER_LOCK = "cubby-runner";
 const LOAD_TIMEOUT = 15_000;
 const MAX_TASKS_PER_WAKE = 3;
 const MIN_POLL_GAP = 60_000;
+const TASK_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 const amazon = retailerByKey("amazon");
 const ORDER_LIST_PATHS = [
@@ -79,7 +87,7 @@ function isSignInUrl(rawUrl: string | undefined) {
   try {
     const { pathname, hostname } = new URL(rawUrl);
     return (
-      /\/(?:ap\/signin|signin|sign-in|login|challenge|captcha)\b/iu.test(
+      /\/(?:ap\/signin|signin|sign-in|login|challenge)\b|captcha/iu.test(
         pathname,
       ) ||
       /^(?:login|signin|auth|accounts)\./u.test(hostname) ||
@@ -157,15 +165,25 @@ async function closeTab(tabId: number) {
   await chrome.tabs.remove(tabId).catch(() => {});
 }
 
+/** Why a URL alone shows the site wants a person, before the page is read. */
+function humanUrl(rawUrl: string | undefined) {
+  if (!isSignInUrl(rawUrl)) return null;
+  return /captcha|challenge/iu.test(rawUrl ?? "")
+    ? "captcha"
+    : "login_required";
+}
+
 /**
  * Why the loaded tab wants a person: a CAPTCHA or bot challenge, a sign-in
- * page, or null when it is the page that was asked for.
+ * page, or null when it is the page that was asked for. Only call it on a
+ * page the extension may read: it runs a script there.
  */
 async function needsHuman(
   tab: chrome.tabs.Tab,
 ): Promise<"captcha" | "login_required" | null> {
   const captcha = /captcha|challenge/iu.test(tab.url ?? "");
-  if (isSignInUrl(tab.url)) return captcha ? "captcha" : "login_required";
+  const fromUrl = humanUrl(tab.url);
+  if (fromUrl) return fromUrl;
   if (tab.id === undefined) return null;
   const [result] = await chrome.scripting
     .executeScript({ target: { tabId: tab.id }, func: isChallengePage })
@@ -201,27 +219,112 @@ async function report(
   ).catch(() => null);
 }
 
-type DailyCount = { day: string; count: number };
-async function dailyCount(): Promise<DailyCount> {
-  const day = new Date().toISOString().slice(0, 10);
-  const stored = (await chrome.storage.session.get("runnerDaily"))[
-    "runnerDaily"
-  ] as DailyCount | undefined;
-  return stored?.day === day ? stored : { day, count: 0 };
+const DAY_MS = 24 * 60 * 60_000;
+/** More than any `backgroundDailyCap` Cubby issues. */
+const MAX_CLAIMS_KEPT = 100;
+
+/**
+ * When each task tab of the last 24 hours opened, newest last. An entry dated
+ * ahead of the clock still counts, so setting the clock back frees nothing.
+ */
+async function recentClaims(now = Date.now()): Promise<number[]> {
+  const stored = (await chrome.storage.local.get("runnerClaims"))[
+    "runnerClaims"
+  ];
+  return (Array.isArray(stored) ? stored : [])
+    .filter((at): at is number => typeof at === "number" && at > now - DAY_MS)
+    .slice(-MAX_CLAIMS_KEPT);
 }
 
-/** Closes a tab left by a worker that stopped mid-task. */
+/** Counts a task tab against the rolling cap the moment it opens. */
+async function recordClaim(claimedAt: number) {
+  const claims = await recentClaims(claimedAt);
+  await chrome.storage.local.set({
+    runnerClaims: [...claims, claimedAt].slice(-MAX_CLAIMS_KEPT),
+  });
+}
+
+/** Closes a task tab left by a worker that stopped mid-task. */
 async function recoverRunner(connection: Connection | null) {
   const { runner } = await readSession();
   if (!runner) return;
   await closeTab(runner.tabId);
   await writeSession("runner", null);
-  if (connection)
+  // Only a task Cubby issued is reported; its id is always a UUID.
+  if (connection && TASK_ID.test(runner.taskId))
     await report(connection, runner.taskId, {
       outcome: "skipped",
       reason: "other",
       detail: "worker_restarted",
     });
+}
+
+/**
+ * Closes a missing-orders sync's tab left by a worker that stopped mid-sync,
+ * and marks the sync interrupted so the popup offers to retry. Only called
+ * while holding the runner lock, which a live sync always holds.
+ */
+async function recoverBackfill() {
+  const { backfill } = await readSession();
+  if (!backfill?.running) return;
+  if (backfill.workerTabId !== undefined) await closeTab(backfill.workerTabId);
+  const { workerTabId: _closed, ...rest } = backfill;
+  await writeSession("backfill", {
+    ...rest,
+    running: false,
+    interrupted: true,
+  });
+}
+
+/**
+ * Cleans up after a worker that stopped mid-task or mid-sync. Runs on every
+ * worker start; a no-op while a live task or sync holds the lock.
+ */
+export function recoverInterruptedWork(): Promise<void> {
+  return navigator.locks.request(
+    RUNNER_LOCK,
+    { ifAvailable: true },
+    async (lock) => {
+      if (!lock) return;
+      const { connection } = await readState();
+      await recoverRunner(connection);
+      await recoverBackfill();
+    },
+  );
+}
+
+/**
+ * Whether a URL the task's tab landed on is the order or product the task
+ * named: the same site, and the same order number, ASIN or product path. A
+ * redirect to a home page, a search or a different item fails the check.
+ */
+function landedOnTarget(task: CaptureTask, finalUrl: string): boolean {
+  if (!URL.canParse(finalUrl) || !URL.canParse(task.url)) return false;
+  const wanted = new URL(task.url);
+  const landed = new URL(finalUrl);
+  const site = displayDomain(task.url);
+  const landedHost = hostOf(finalUrl);
+  if (!site || !landedHost || !hostMatches(landedHost, site)) return false;
+  const path = (url: URL) =>
+    url.pathname.replace(/\/ref=[^/]*\/?$/u, "").replace(/\/+$/u, "");
+  if (task.kind === "order_detail") {
+    const retailer = retailerForOrderPage(task.url);
+    if (retailer) {
+      const expected = orderNumber(task.url);
+      return (
+        retailerForOrderPage(finalUrl)?.key === retailer.key &&
+        (!expected || orderNumber(finalUrl) === expected)
+      );
+    }
+    return path(landed) === path(wanted);
+  }
+  const asin = (url: URL) =>
+    /\/(?:dp|gp\/product|gp\/aw\/d|exec\/obidos\/asin)\/([A-Z0-9]{10})(?:[/?#]|$)/iu
+      .exec(url.pathname + "/")?.[1]
+      ?.toUpperCase() ?? null;
+  const expectedAsin = asin(wanted);
+  if (expectedAsin) return asin(landed) === expectedAsin;
+  return path(landed) === path(wanted);
 }
 
 /** The task's VendorAccount: Cubby's id first, else the one its URL names. */
@@ -233,13 +336,24 @@ function taskAccount(config: CaptureConfig, task: CaptureTask) {
   );
 }
 
+/**
+ * Whether this browser runs `task`. An order task follows its VendorAccount's
+ * `backgroundFetch`, which already folds in the member default, so an account
+ * turned on overrides a default that is off and the other way round.
+ */
 function taskEnabled(config: CaptureConfig, task: CaptureTask) {
   if (task.kind === "product_enrichment")
     return config.settings.backgroundProductEnrichment;
-  if (!config.settings.backgroundOrderFetch) return false;
   const account = taskAccount(config, task);
-  return account ? account.backgroundFetch.value : true;
+  return account
+    ? account.backgroundFetch.value
+    : config.settings.backgroundOrderFetch;
 }
+
+/** Whether any order task could run: the default or any one account. */
+const orderFetchEnabled = (config: CaptureConfig) =>
+  config.settings.backgroundOrderFetch ||
+  config.vendorAccounts.some((account) => account.backgroundFetch.value);
 
 /**
  * Runs one claimed task in a quiet tab. What it read goes to Cubby first,
@@ -263,9 +377,11 @@ async function runTask(
       detail: "no_host_permission",
     };
 
-  const opened = await openTab(task.url, false, (tabId) =>
-    writeSession("runner", { tabId, taskId: task.id, startedAt: Date.now() }),
-  );
+  const opened = await openTab(task.url, false, async (tabId) => {
+    const startedAt = Date.now();
+    await writeSession("runner", { tabId, taskId: task.id, startedAt });
+    await recordClaim(startedAt);
+  });
   if (!opened) return { outcome: "failed", reason: "other", detail: "no_tab" };
   const { tabId } = opened;
   try {
@@ -280,11 +396,18 @@ async function runTask(
         reason: "login_required",
         detail: "redirected",
       };
+    // Everything below reads only the URL until the page is known to be the
+    // one the task named; no script runs anywhere else.
+    const fromUrl = humanUrl(loaded.url);
+    if (fromUrl) return { outcome: "needs_human", reason: fromUrl };
+    if (isDenied(loaded.url, await readState()))
+      return { outcome: "skipped", reason: "denied_domain" };
+    if (!landedOnTarget(task, loaded.url))
+      return task.kind === "order_detail"
+        ? { outcome: "failed", reason: "layout_changed", detail: "redirected" }
+        : { outcome: "failed", reason: "not_found", detail: "redirected" };
     const human = await needsHuman(loaded);
     if (human) return { outcome: "needs_human", reason: human };
-    const latest = await readState();
-    if (isDenied(loaded.url, latest))
-      return { outcome: "skipped", reason: "denied_domain" };
     if (task.kind === "order_detail" && retailerForOrderPage(loaded.url)) {
       const record = await captureOnce(tabId, loaded.url, "background");
       if (record?.outcome === "ingested" || record?.outcome === "replayed")
@@ -331,24 +454,22 @@ export function runBackgroundTasks(): Promise<void> {
       if (!lock) return;
       const { connection, paused } = await readState();
       await recoverRunner(connection);
+      await recoverBackfill();
       if (!connection || connection.refusedAt || paused) return;
       const sync = await syncConfig(connection);
       if (sync.status !== "ok") return;
       const { settings } = sync.config.config;
-      if (
-        !settings.backgroundOrderFetch &&
-        !settings.backgroundProductEnrichment
-      )
-        return;
+      const orders = orderFetchEnabled(sync.config.config);
+      if (!orders && !settings.backgroundProductEnrichment) return;
       lastPoll = Date.now();
       for (let index = 0; index < MAX_TASKS_PER_WAKE; index++) {
-        const daily = await dailyCount();
-        if (daily.count >= settings.backgroundDailyCap) return;
+        if ((await recentClaims()).length >= settings.backgroundDailyCap)
+          return;
         if ((await readState()).paused) return;
         // Cubby reads granted origins from the heartbeat, not from here.
         const claim: TaskClaimRequest = {
           kinds: [
-            ...(settings.backgroundOrderFetch ? ["order_detail" as const] : []),
+            ...(orders ? ["order_detail" as const] : []),
             ...(settings.backgroundProductEnrichment
               ? ["product_enrichment" as const]
               : []),
@@ -374,10 +495,6 @@ export function runBackgroundTasks(): Promise<void> {
             detail: result.reason ?? "",
           });
         }
-        if (result.outcome !== "skipped")
-          await chrome.storage.session.set({
-            runnerDaily: { day: daily.day, count: daily.count + 1 },
-          });
         if (index < MAX_TASKS_PER_WAKE - 1) await pause();
       }
     },
@@ -478,15 +595,26 @@ export function syncMissingOrders(
   return navigator.locks.request(RUNNER_LOCK, async () => {
     const { connection } = await readState();
     if (!connection || !orders.length) return { synced: 0, stopped: null };
-    let synced = 0;
     let stopped: string | null = null;
     let tabId: number | undefined;
-    await writeSession("backfill", {
+    // Counts only, never order numbers. The backfill's own tab is recorded
+    // here, never as a server task in `runner`.
+    const progress = {
       tabId: sourceTabId,
-      done: 0,
       total: orders.length,
+      done: 0,
+      succeeded: 0,
+      failed: 0,
       running: true,
-    });
+    };
+    const save = () =>
+      writeSession("backfill", {
+        ...progress,
+        ...(tabId !== undefined && progress.running
+          ? { workerTabId: tabId }
+          : {}),
+      });
+    await save();
     try {
       for (const [index, order] of orders.entries()) {
         if ((await readState()).paused) {
@@ -495,13 +623,10 @@ export function syncMissingOrders(
         }
         let loading: Promise<chrome.tabs.Tab | null>;
         if (tabId === undefined) {
-          const opened = await openTab(order.detailUrl, false, (id) =>
-            writeSession("runner", {
-              tabId: id,
-              taskId: "backfill",
-              startedAt: Date.now(),
-            }),
-          );
+          const opened = await openTab(order.detailUrl, false, async (id) => {
+            tabId = id;
+            await save();
+          });
           if (!opened) break;
           tabId = opened.tabId;
           loading = opened.loaded;
@@ -514,7 +639,20 @@ export function syncMissingOrders(
           stopped = "load_timeout";
           break;
         }
-        if (await needsHuman(loaded)) {
+        const fromUrl = humanUrl(loaded.url);
+        if (
+          !fromUrl &&
+          (isDenied(loaded.url, await readState()) ||
+            orderNumber(loaded.url) !== order.orderId)
+        ) {
+          // Redirected somewhere that is not this order: never read it.
+          progress.done = index + 1;
+          progress.failed += 1;
+          await save();
+          if (index + 1 < orders.length) await pause();
+          continue;
+        }
+        if (fromUrl || (await needsHuman(loaded))) {
           stopped = "sign_in_required";
           await appendActivity(connection, {
             key: "backfill:" + sourceTabId,
@@ -528,23 +666,21 @@ export function syncMissingOrders(
         }
         const record = await captureOnce(tabId, loaded.url, "background");
         if (record?.outcome === "ingested" || record?.outcome === "replayed")
-          synced += 1;
-        await writeSession("backfill", {
-          tabId: sourceTabId,
-          done: index + 1,
-          total: orders.length,
-          running: index + 1 < orders.length,
-        });
+          progress.succeeded += 1;
+        else progress.failed += 1;
+        progress.done = index + 1;
+        await save();
         if (index + 1 < orders.length) await pause();
       }
     } finally {
       if (tabId !== undefined) await closeTab(tabId);
-      await writeSession("runner", null);
-      const { backfill } = await readSession();
-      if (backfill)
-        await writeSession("backfill", { ...backfill, running: false });
+      progress.running = false;
+      await writeSession("backfill", {
+        ...progress,
+        ...(stopped ? { stopped } : {}),
+      });
     }
-    return { synced, stopped };
+    return { synced: progress.succeeded, stopped };
   });
 }
 

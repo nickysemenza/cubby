@@ -114,6 +114,33 @@ export const policy = (value: boolean) => ({
   canReset: true,
 });
 
+/** A VendorAccount override left unset: it follows the member default. */
+const inherited = (value: boolean) => ({
+  mode: "inherit" as const,
+  storedValue: null,
+  value,
+  fallbackValue: value,
+  source: "member",
+  matchesFallback: true,
+  canReset: false,
+});
+
+/** Re-resolves inherited overrides from the member defaults, as Cubby does. */
+function resolveInherited(config: MockConfig) {
+  const defaults = {
+    passiveCapture: config.settings.passiveOrderCapture,
+    quietBackfill: config.settings.quietOrderListBackfill,
+    backgroundFetch: config.settings.backgroundOrderFetch,
+  };
+  for (const account of config.vendorAccounts)
+    for (const [field, value] of Object.entries(defaults) as [
+      keyof typeof defaults,
+      boolean,
+    ][])
+      if (account[field].mode === "inherit")
+        account[field] = { ...account[field], value, fallbackValue: value };
+}
+
 const health = () => ({
   lastCaptureAt: null,
   needsHumanCount: 0,
@@ -129,7 +156,7 @@ export const amazonAccount: MockVendorAccount = {
   siblingDomains: ["wholefoodsmarket.com"],
   passiveCapture: policy(true),
   quietBackfill: policy(false),
-  backgroundFetch: policy(true),
+  backgroundFetch: inherited(false),
   health: health(),
 };
 
@@ -609,6 +636,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     setConfig(edit) {
       edit(state.config);
+      resolveInherited(state.config);
       state.configVersion += 1;
     },
     get contexts() {
