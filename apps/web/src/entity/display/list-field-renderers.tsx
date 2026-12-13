@@ -56,19 +56,25 @@ const createDataQualityColumn = <TRow extends object>(
   createCubbyColumnCollection<TRow>((add) => {
     const qualityOf = (row: TRow) =>
       readRecordField(row, "dataQuality", qualityRow.shape.dataQuality);
-    /** `[defect rank, score]`, the server's `ORDER BY dataQuality` keys. */
-    const rankOf = (row: TRow) => {
+    /**
+     * The server's `ORDER BY dataQuality` key for one direction
+     * (`qualitySortKeySql`): asc is defects first, then the lowest score;
+     * desc is the highest score first, a defect after its equal. Null (no
+     * score) sorts last either way.
+     */
+    const sortKeyOf = (row: TRow, desc: boolean) => {
       const quality = qualityOf(row);
       if (!quality || quality.status === "not_assessed") return null;
-      return [
-        quality.status === "defect" ? 0 : 1,
-        quality.score ?? Number.POSITIVE_INFINITY,
-      ] as const;
+      const defect = quality.status === "defect";
+      const score = quality.score ?? null;
+      if (desc) return score === null ? null : score * 2 + (defect ? 0 : 1);
+      if (defect) return score ?? 101;
+      return score === null ? null : 200 + score;
     };
     add(
-      // A not-assessed row sinks below every assessed row in both directions,
-      // matching the server's `NULLS LAST`.
-      helper.accessor((row) => rankOf(row)?.[1] ?? undefined, {
+      // The cell value is the score; `sortFn` ranks rows the server's way,
+      // a not-assessed row last in both directions (`NULLS LAST`).
+      helper.accessor((row) => qualityOf(row)?.score ?? undefined, {
         id: "dataQuality",
         header: () => (
           <span className="inline-flex items-center" title="Data quality">
@@ -81,11 +87,16 @@ const createDataQualityColumn = <TRow extends object>(
         ),
         enableSorting: scored,
         sortDescFirst: false,
-        sortUndefined: "last",
-        sortFn: (left, right) => {
-          const a = rankOf(left.original) ?? [2, 0];
-          const b = rankOf(right.original) ?? [2, 0];
-          return a[0] - b[0] || a[1] - b[1];
+        sortFn: (left, right, columnId) => {
+          const desc = left.table.getColumn(columnId)?.getIsSorted() === "desc";
+          const a = sortKeyOf(left.original, desc);
+          const b = sortKeyOf(right.original, desc);
+          if (a === null || b === null) {
+            if (a === b) return 0;
+            // The table negates a desc result; pre-flip so null stays last.
+            return (a === null ? 1 : -1) * (desc ? -1 : 1);
+          }
+          return a - b;
         },
         meta: attachCubbyColumnMeta<TRow>({
           menuLabel: "Quality",
@@ -127,7 +138,6 @@ function QualityCell({
       type="button"
       data-quality-drawer-toggle
       aria-expanded={open}
-      aria-label={`${open ? "Hide" : "Show"} quality breakdown`}
       className="inline-flex min-w-0 items-center gap-0.5 rounded-sm hover:bg-row-hover focus-visible:outline-2 focus-visible:outline-ring"
       onClick={(event) => {
         event.stopPropagation();
@@ -135,6 +145,10 @@ function QualityCell({
       }}
     >
       {value}
+      {/* The name keeps the cell's full score description, then the action. */}
+      <span className="sr-only">
+        , {open ? "hide" : "show"} quality breakdown
+      </span>
       <CaretDownIcon
         aria-hidden
         className={cn(

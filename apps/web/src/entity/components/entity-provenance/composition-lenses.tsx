@@ -5,7 +5,7 @@ import type {
   ProvenanceFactRow,
 } from "@cubby/schemas/field-explanation";
 import { cn } from "cn";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
@@ -13,7 +13,10 @@ import {
   type ExplainedCheck,
 } from "~/entity/display/quality-segments";
 import { useQualityAssessment } from "~/entity/entity-detail/record-quality";
+import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
+import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { ExceptionControls } from "~/entity/fields/field-explanation-exception";
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import {
   PRECEDENCE_LAYERS,
   PRECEDENCE_ORDER,
@@ -53,7 +56,27 @@ export type CompositionModel = {
   onTogglePeel: (layer: PrecedenceLayer) => void;
   onRestoreAll: () => void;
   breakdown: NonNullable<FieldExplanationOutput["qualityBreakdown"]> | null;
+  /**
+   * The live exception state of each check, when the explanation carries it:
+   * a published breakdown can lag a just-recorded or cleared exception.
+   * Undefined means the breakdown itself is current.
+   */
+  currentControls: FieldExplanationOutput["currentQualityControls"];
 };
+
+const SHARE_COLORS = [
+  "var(--chart-1)",
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--chart-4)",
+  "var(--chart-5)",
+  "var(--chart-6)",
+];
+
+/** Server prose with any embedded shortcode drawn as a record link. */
+function Prose({ text }: { text: string }) {
+  return <ShortcodeProse>{text}</ShortcodeProse>;
+}
 
 const checkRank = (check: ExplainedCheck) =>
   check.state === "gap"
@@ -109,6 +132,12 @@ function CheckControls({
   const assessment = useQualityAssessment();
   const anchor =
     assessment && check.state === "gap" ? assessment.anchor(check) : null;
+  // Exception actions follow the live check, never the cached breakdown,
+  // so a just-recorded exception keeps Reopen and never offers Exempt again.
+  const current =
+    model.currentControls === undefined
+      ? check
+      : model.currentControls.find((item) => item.check === check.check);
   return (
     <div
       data-check-controls={check.check}
@@ -142,11 +171,13 @@ function CheckControls({
             Fix
           </a>
         ) : null}
-        <ExceptionControls
-          entityId={model.id}
-          check={check}
-          counts={model.breakdown ?? undefined}
-        />
+        {current ? (
+          <ExceptionControls
+            entityId={model.id}
+            check={current}
+            counts={model.breakdown ?? undefined}
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -154,12 +185,13 @@ function CheckControls({
 
 /** The fact's candidates top layer first: who decides and who falls through. */
 function Waterfall({
+  model,
   fact,
-  peeled,
 }: {
+  model: CompositionModel;
   fact: ProvenanceFactRow;
-  peeled: ReadonlySet<PrecedenceLayer>;
 }) {
+  const peeled = model.peeled;
   const { effectiveCandidate } = resolvePeeledFact(fact, peeled);
   const ordered = fact.candidates.toSorted(
     (a, b) =>
@@ -167,7 +199,27 @@ function Waterfall({
       PRECEDENCE_LAYERS[precedenceLayerOf(b)].rank,
   );
   return (
-    <div data-fact-drilldown={fact.id}>
+    <div data-fact-drilldown={fact.id} className="grid gap-1.5">
+      {fact.whyField === "imageChain" ? (
+        <ImageChainPopover entity={model.entity} id={model.id}>
+          <span className="text-xs font-medium text-link hover:underline">
+            Inspect image chain
+          </span>
+        </ImageChainPopover>
+      ) : fact.whyField ? (
+        <span
+          data-fact-why={fact.whyField}
+          className="inline-flex items-center gap-1 text-muted-foreground"
+        >
+          Why this value
+          <WhyValue
+            entity={model.entity}
+            id={model.id}
+            field={fact.whyField}
+            label={fact.label}
+          />
+        </span>
+      ) : null}
       <SourceStack
         label={`${fact.label} sources`}
         rows={ordered.map((candidate) => {
@@ -202,15 +254,21 @@ function Waterfall({
                   entityRef={candidate.entityRef}
                 />
                 <span className="text-muted-foreground">
-                  → {candidate.value}
+                  → <Prose text={candidate.value} />
                 </span>
               </span>
             ),
-            children: candidate.reason ? (
-              <span className="text-2xs text-muted-foreground">
-                {candidate.reason}
-              </span>
-            ) : undefined,
+            children:
+              candidate.reason || candidate.evidenceRef ? (
+                <span className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+                  {candidate.reason ? <Prose text={candidate.reason} /> : null}
+                  {candidate.evidenceRef ? (
+                    <span data-evidence-ref={candidate.evidenceRef}>
+                      Evidence <Prose text={candidate.evidenceRef} />
+                    </span>
+                  ) : null}
+                </span>
+              ) : undefined,
           };
         })}
       />
@@ -233,7 +291,7 @@ function FactRow({
   onToggle: () => void;
   highlighted?: boolean;
   dimmed?: boolean;
-  note?: string;
+  note?: ReactNode;
 }) {
   const resolved = resolvePeeledFact(fact, model.peeled);
   const checks = checksForFact(fact, model.checks);
@@ -264,7 +322,11 @@ function FactRow({
                 : "text-muted-foreground italic",
             )}
           >
-            {resolved.effectiveValue ?? "Not recorded"}
+            {resolved.effectiveValue ? (
+              <Prose text={resolved.effectiveValue} />
+            ) : (
+              "Not recorded"
+            )}
           </span>
           {resolved.changedByPeel ? (
             <span
@@ -309,7 +371,7 @@ function FactRow({
       highlighted={highlighted}
       dimmed={dimmed}
     >
-      <Waterfall fact={fact} peeled={model.peeled} />
+      <Waterfall model={model} fact={fact} />
       {checks.map((check) => (
         <CheckControls key={check.check} model={model} check={check} />
       ))}
@@ -397,8 +459,9 @@ function useExpansion(model: CompositionModel) {
   };
 }
 
-function RolesSummary({ graph }: { graph: EntityProvenanceGraphOutput }) {
-  if (graph.roles.length === 0) return null;
+function RolesSummary({ model }: { model: CompositionModel }) {
+  const graph = model.graph;
+  if (!graph || graph.roles.length === 0) return null;
   return (
     <dl
       data-provenance-roles
@@ -406,9 +469,21 @@ function RolesSummary({ graph }: { graph: EntityProvenanceGraphOutput }) {
     >
       {graph.roles.map((role) => (
         <div key={role.role} className="flex min-w-0 items-baseline gap-2">
-          <dt className="shrink-0 text-muted-foreground">{role.label}</dt>
+          <dt className="inline-flex shrink-0 items-center gap-1 text-muted-foreground">
+            {role.label}
+            {role.whyField ? (
+              <WhyValue
+                entity={model.entity}
+                id={model.id}
+                field={role.whyField}
+                label={role.label}
+              />
+            ) : null}
+          </dt>
           <dd className="flex min-w-0 flex-wrap items-baseline gap-1.5">
-            <span className="font-medium text-foreground">{role.summary}</span>
+            <span className="font-medium text-foreground">
+              <Prose text={role.summary} />
+            </span>
             <LayerTag
               layer={precedenceLayerOf({
                 layerKey: role.layerKey,
@@ -421,6 +496,33 @@ function RolesSummary({ graph }: { graph: EntityProvenanceGraphOutput }) {
                   label={role.sourceLabel}
                   entityRef={role.sourceRef}
                 />
+              </span>
+            ) : null}
+            {role.shares.length > 0 ? (
+              <span
+                aria-hidden
+                data-role-shares={role.role}
+                className="flex h-1.5 w-full overflow-hidden rounded-full bg-secondary"
+              >
+                {role.shares.map((share, index) => (
+                  <span
+                    key={share.partyRef?.entityId ?? share.partyName}
+                    title={`${share.sharePercent}% ${share.partyName}`}
+                    style={{
+                      width: `${Math.max(4, share.sharePercent)}%`,
+                      backgroundColor:
+                        SHARE_COLORS[index % SHARE_COLORS.length],
+                    }}
+                  />
+                ))}
+              </span>
+            ) : null}
+            {role.shares.length > 0 ? (
+              <span className="sr-only">
+                {role.label} share breakdown:{" "}
+                {role.shares
+                  .map((share) => `${share.sharePercent}% ${share.partyName}`)
+                  .join(", ")}
               </span>
             ) : null}
           </dd>
@@ -448,7 +550,7 @@ export function OverviewLens({ model }: { model: CompositionModel }) {
     );
   return (
     <div data-lens-body="overview" className="grid gap-3">
-      {model.graph ? <RolesSummary graph={model.graph} /> : null}
+      <RolesSummary model={model} />
       <ContributionLedger label="Record composition">
         {facts.map((fact) => (
           <FactRow
@@ -567,7 +669,7 @@ export function BySourceLens({ model }: { model: CompositionModel }) {
   const [selected, setSelected] = useState<string | null>(null);
   const graph = model.graph;
   if (!graph) return null;
-  const sources = sourcesOf(graph);
+  const sources = sourcesOf(graph, model.peeled);
   const earned = (source: ProvenanceSource) =>
     graph.facts
       .filter((fact) => source.supplies.has(fact.id))
@@ -595,12 +697,15 @@ export function BySourceLens({ model }: { model: CompositionModel }) {
               )}
             >
               <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <LayerTag layer={source.layer} />
+                <LayerTag
+                  layer={source.layer}
+                  peeled={model.peeled.has(source.layer)}
+                />
                 <SourceName label={source.label} entityRef={source.entityRef} />
               </span>
               {source.detail ? (
                 <span className="truncate text-2xs text-muted-foreground">
-                  {source.detail}
+                  <Prose text={source.detail} />
                 </span>
               ) : null}
               <button
@@ -641,11 +746,16 @@ export function BySourceLens({ model }: { model: CompositionModel }) {
               highlighted={supplies}
               dimmed={active !== null && !supplies && !shadows}
               note={
-                supplies
-                  ? `Supplied by ${active?.label}`
-                  : shadows
-                    ? `Shadowed: ${active?.label} stands below the winner`
-                    : undefined
+                active && (supplies || shadows) ? (
+                  <>
+                    {supplies ? "Supplied by " : "Shadowed: "}
+                    <SourceName
+                      label={active.label}
+                      entityRef={active.entityRef}
+                    />
+                    {supplies ? null : " stands below the winner"}
+                  </>
+                ) : undefined
               }
             />
           );
@@ -663,10 +773,12 @@ export function QualityBreakdownLedger({
   entity,
   id,
   breakdown,
+  currentControls,
 }: {
   entity: Entity;
   id: string;
   breakdown: NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
+  currentControls: FieldExplanationOutput["currentQualityControls"];
 }) {
   return (
     <OverviewLens
@@ -682,6 +794,7 @@ export function QualityBreakdownLedger({
         onTogglePeel: () => {},
         onRestoreAll: () => {},
         breakdown,
+        currentControls,
       }}
     />
   );

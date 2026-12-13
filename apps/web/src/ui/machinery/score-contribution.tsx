@@ -1,6 +1,6 @@
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { cn } from "cn";
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, type ReactNode, useId } from "react";
 
 import { PRECEDENCE_LAYERS, type PrecedenceLayer } from "./precedence-layers";
 
@@ -302,7 +302,8 @@ export function ContributionRow({
   children?: ReactNode;
 }) {
   const expandable = onToggle !== undefined && children !== undefined;
-  const bodyId = `contribution-${rowKey}`;
+  // Unique per row instance: two open ledgers may share a row key.
+  const bodyId = useId();
   return (
     <li
       data-contribution-row={rowKey}

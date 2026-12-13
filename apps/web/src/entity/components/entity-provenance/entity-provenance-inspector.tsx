@@ -163,6 +163,7 @@ export function EntityProvenanceInspector({
     onTogglePeel: (layer) => setPeeled((prev) => toggleInSet(prev, layer)),
     onRestoreAll: () => setPeeled(new Set()),
     breakdown,
+    currentControls: explanation.data?.currentQualityControls,
   };
 
   const loading =

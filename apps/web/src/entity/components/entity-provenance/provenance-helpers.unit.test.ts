@@ -119,6 +119,32 @@ describe("precedence layers", () => {
     expect([...sources[0]!.supplies]).toEqual(["category"]);
     expect([...sources[1]!.shadows]).toEqual(["category"]);
   });
+
+  it("credits the peeled winner, and keeps layers and evidence apart", () => {
+    const peeled = sourcesOf(
+      { facts: [fact], sources: [] },
+      new Set(["member"]),
+    );
+    const byLayer = new Map(peeled.map((source) => [source.layer, source]));
+    // With L1 peeled the bank settlement decides, as the fact row shows.
+    expect([...byLayer.get("bank")!.supplies]).toEqual(["category"]);
+    expect(byLayer.get("member")!.supplies.size).toBe(0);
+    expect(byLayer.get("member")!.shadows.size).toBe(0);
+
+    const ref = { entityKind: "expense", entityId: "EXP-0000" } as const;
+    const split: ProvenanceFactRow = {
+      ...fact,
+      candidates: [
+        { ...candidate("a", "order", "won", "one", ref), evidenceRef: "ev:a" },
+        {
+          ...candidate("b", "order", "overridden", "two", ref),
+          evidenceRef: "ev:b",
+        },
+        candidate("c", "bank", "overridden", "three", ref),
+      ],
+    };
+    expect(sourcesOf({ facts: [split], sources: [] })).toHaveLength(3);
+  });
 });
 
 describe("score contribution grammar", () => {

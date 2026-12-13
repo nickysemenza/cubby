@@ -511,6 +511,9 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
       document.querySelector('[data-fact-drilldown="owner"]'),
     ).toBeTruthy();
     expect(screen.getByText("Explicitly confirmed owner")).toBeTruthy();
+    // The price fact keeps its field explanation and its check's credit.
+    fireEvent.click(screen.getByText("Unit price & spend"));
+    expect(document.querySelector('[data-fact-why="price"]')).toBeTruthy();
   });
 
   it("peels layers in the Layers lens and cascades fallbacks into the ledger", async () => {
@@ -587,7 +590,22 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
     fireEvent.click(
       document.querySelector('[data-source-select="bank:Bank Charge"]')!,
     );
-    expect(screen.getByText(/Shadowed: Bank Charge/)).toBeTruthy();
+    expect(
+      document.querySelector('[data-contribution-row="unit-price"]')
+        ?.textContent,
+    ).toContain("Shadowed: Bank Charge stands below the winner");
+
+    // Peeling Primary Evidence hands the price to the bank charge.
+    fireEvent.click(
+      document.querySelector('[data-source-select="bank:Bank Charge"]')!,
+    );
+    fireEvent.click(document.querySelector('[data-lens-button="layers"]')!);
+    fireEvent.click(document.querySelector('[data-layer-peel="evidence"]')!);
+    fireEvent.click(document.querySelector('[data-lens-button="sources"]')!);
+    expect(
+      document.querySelector('[data-source-select="bank:Bank Charge"]')
+        ?.textContent,
+    ).toContain("Supplies 1");
   });
 
   it("displays the winning candidate (not candidates[0]) and surfaces load-more errors inline", async () => {

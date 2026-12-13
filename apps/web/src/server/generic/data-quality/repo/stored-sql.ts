@@ -2,6 +2,7 @@ import {
   dataCheckAssessed,
   dataCheckKind,
   dataChecksByEntity,
+  dataQualityScoreBand,
   type DataCheck,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
@@ -106,19 +107,60 @@ const storedCountsSql = (
 };
 
 /**
- * `completenessScore(passed, missing)` in SQL: the exact integer 0..100 a row
- * displays, null when no assessed check counts. 100 is reserved for a closed
- * denominator, so any open gap caps at 99.
+ * `completenessScore(passed, missing)` over the counts: the exact integer
+ * 0..100 a row displays, null when no assessed check counts. 100 is reserved
+ * for a closed denominator, so any open gap caps at 99.
  */
-export const storedScoreSql = (kind: ScoredEntity, t: ScoredTable): SQL =>
-  storedCountsSql(
-    kind,
-    t,
-    ({ passed, missing }) => sql`CASE
+const scoreOf = ({ passed, missing }: { passed: SQL; missing: SQL }): SQL =>
+  sql`(CASE
       WHEN ${passed} + ${missing} = 0 THEN NULL
       WHEN ${missing} = 0 THEN 100
-      ELSE least(99, round(100.0 * ${passed} / (${passed} + ${missing})))::int END`,
-  );
+      ELSE least(99, round(100.0 * ${passed} / (${passed} + ${missing})))::int END)`;
+
+/** The numeric score a row displays; see `scoreOf`. */
+export const storedScoreSql = (kind: ScoredEntity, t: ScoredTable): SQL =>
+  storedCountsSql(kind, t, scoreOf);
+
+/**
+ * `qualityScoreBand` from one snapshot read: `defect` outranks the score's
+ * band; null when the record has no score.
+ */
+export const storedScoreBandSql = (
+  kind: ScoredEntity,
+  t: ScoredTable,
+  floors: { partial: number; complete: number },
+): SQL =>
+  storedCountsSql(kind, t, (counts) => {
+    const score = scoreOf(counts);
+    const band = (value: (typeof dataQualityScoreBand.options)[number]) =>
+      sqlEnumConstant(dataQualityScoreBand, value);
+    return sql`CASE
+      WHEN ${counts.defects} > 0 THEN ${band("defect")}
+      WHEN ${score} IS NULL THEN NULL
+      WHEN ${score} >= ${sql.raw(String(floors.complete))} THEN ${band("complete")}
+      WHEN ${score} >= ${sql.raw(String(floors.partial))} THEN ${band("partial")}
+      ELSE ${band("low")} END`;
+  });
+
+/**
+ * The `ORDER BY dataQuality` key from one snapshot read, null (sorted last)
+ * when unranked. asc: defects first (by score, scoreless last among them),
+ * then the lowest score. desc: the highest score first, a defect after a
+ * clean record of the same score.
+ */
+export const storedQualitySortKeySql = (
+  kind: ScoredEntity,
+  t: ScoredTable,
+  direction: "asc" | "desc",
+): SQL =>
+  storedCountsSql(kind, t, (counts) => {
+    const score = scoreOf(counts);
+    const clean = sql`(CASE WHEN ${counts.defects} > 0 THEN 0 ELSE 1 END)`;
+    return direction === "desc"
+      ? sql`${score} * 2 + ${clean}`
+      : sql`CASE WHEN ${counts.defects} > 0 THEN coalesce(${score}, 101)
+          ELSE 200 + ${score} END`;
+  });
 
 /** 0 when an unresolved defect check holds a gap, else 1; sorts defects first. */
 export const storedDefectRankSql = (kind: ScoredEntity, t: ScoredTable): SQL =>

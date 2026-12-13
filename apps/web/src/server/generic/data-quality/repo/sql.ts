@@ -38,6 +38,8 @@ import {
   storedCheckStateSql,
   storedDefectRankSql,
   storedGapCountSql,
+  storedQualitySortKeySql,
+  storedScoreBandSql,
   storedScoreSql,
   checklistStatesSql,
 } from "./stored-sql";
@@ -301,23 +303,24 @@ export const defectRankSql = (
   t: ScoredTable = storedEntryFor(entity).table,
 ): SQL => group(storedDefectRankSql(entity, t));
 
-/** `qualityScoreBand` in SQL: a defect outranks the score's band. */
+/** `qualityScoreBand` in SQL, one snapshot read per row; null unscored. */
+export const scoreBandSql = (
+  entity: ScoredEntity,
+  t: ScoredTable = storedEntryFor(entity).table,
+): SQL => group(storedScoreBandSql(entity, t, dataQualityScoreBandFloor));
+
+/**
+ * The row is in any of `bands` (a defect outranks the score's band). Many
+ * bands still read the snapshot once: `band = ANY(...)`.
+ */
 export const scoreBandCondition = (
   entity: ScoredEntity,
-  band: DataQualityScoreBand,
+  bands: DataQualityScoreBand | readonly DataQualityScoreBand[],
   t: ScoredTable = storedEntryFor(entity).table,
 ): SQL => {
-  if (band === "defect") return group(sql`${defectRankSql(entity, t)} = 0`);
-  const score = scoreSql(entity, t);
-  const floor = sql.raw(String(dataQualityScoreBandFloor[band]));
-  const ceiling =
-    band === "low"
-      ? sql` AND ${score} < ${sql.raw(String(dataQualityScoreBandFloor.partial))}`
-      : band === "partial"
-        ? sql` AND ${score} < ${sql.raw(String(dataQualityScoreBandFloor.complete))}`
-        : sql``;
+  const picked = typeof bands === "string" ? [bands] : bands;
   return group(
-    sql`${defectRankSql(entity, t)} = 1 AND ${score} >= ${floor}${ceiling}`,
+    sql`${scoreBandSql(entity, t)} = ANY(${textArrayParam(picked)})`,
   );
 };
 
@@ -443,9 +446,7 @@ export const dataQualityFilterPredicates = <Filters extends object>(
     return conditions.length > 0 ? [orGroup(conditions)] : [];
   };
   const bands = (picked: readonly DataQualityScoreBand[]) =>
-    picked.length === 0
-      ? []
-      : [orGroup(picked.map((band) => scoreBandCondition(entity, band, t)))];
+    picked.length === 0 ? [] : [scoreBandCondition(entity, picked, t)];
   // Exclude negates the include predicate; an unassessed row stays.
   const excluded = (include: SQL[]) =>
     include.length === 0 ? [] : [sql`NOT COALESCE((${include[0]}), false)`];
@@ -471,9 +472,16 @@ export const dataQualitySortResolver =
   (entity: ScoredEntity, t: ScoredTable) =>
   (sort: { orderBy: string; direction: string }): SQL[] | null => {
     if (sort.orderBy !== DATA_QUALITY_SORT) return null;
-    const score = scoreSql(entity, t);
-    const defectRank = defectRankSql(entity, t);
-    return sort.direction === "asc"
-      ? [sql`${defectRank} asc`, sql`${score} asc NULLS LAST`]
-      : [sql`${score} desc NULLS LAST`, sql`${defectRank} desc`];
+    const direction = sort.direction === "asc" ? "asc" : "desc";
+    // One snapshot read per row folds defect rank and score into one key.
+    return [
+      sql`${qualitySortKeySql(entity, t, direction)} ${sql.raw(direction)} NULLS LAST`,
+    ];
   };
+
+/** The single `ORDER BY dataQuality` key; see `storedQualitySortKeySql`. */
+export const qualitySortKeySql = (
+  entity: ScoredEntity,
+  t: ScoredTable,
+  direction: "asc" | "desc",
+): SQL => group(storedQualitySortKeySql(entity, t, direction));

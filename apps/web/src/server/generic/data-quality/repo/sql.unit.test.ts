@@ -21,7 +21,9 @@ import {
   gapCondition,
   relatedGapCondition,
   gapCountSql,
+  qualitySortKeySql,
   scoreBandCondition,
+  scoreBandSql,
   scoreSql,
   statusCondition,
   statusSql,
@@ -74,6 +76,15 @@ describe("data-quality predicate grouping", () => {
     [`gapCountSql(${entity})`, () => gapCountSql(entity)] as const,
     [`scoreSql(${entity})`, () => scoreSql(entity)] as const,
     [`defectRankSql(${entity})`, () => defectRankSql(entity)] as const,
+    [`scoreBandSql(${entity})`, () => scoreBandSql(entity)] as const,
+    ...(["asc", "desc"] as const).map(
+      (direction) =>
+        [
+          `qualitySortKeySql(${entity}, ${direction})`,
+          () =>
+            qualitySortKeySql(entity, storedEntryFor(entity).table, direction),
+        ] as const,
+    ),
     ...dataQualityScoreBand.options.map(
       (band) =>
         [
@@ -118,6 +129,7 @@ describe("gaps and status use published quality and waiver reasons", () => {
     ["statusSql", statusSql],
     ["scoreSql", scoreSql],
     ["defectRankSql", defectRankSql],
+    ["scoreBandSql", scoreBandSql],
     [
       "statusCondition",
       (entity: "vendor") => statusCondition(entity, "complete"),
@@ -132,18 +144,22 @@ describe("gaps and status use published quality and waiver reasons", () => {
     expect(render(build("vendor"))).toContain('w."entityId" = dq."entityId"');
   });
 
-  it("sorts asc by defect rank, then the numeric score; desc by score first", () => {
+  it("sorts by one key read from one snapshot lookup per direction", () => {
     const resolve = dataQualitySortResolver("product", product);
     const asc = resolve({ orderBy: "dataQuality", direction: "asc" })!;
     const desc = resolve({ orderBy: "dataQuality", direction: "desc" })!;
     expect(asc.map(render)).toEqual([
-      `${render(defectRankSql("product", product))} asc`,
-      `${render(scoreSql("product", product))} asc NULLS LAST`,
+      `${render(qualitySortKeySql("product", product, "asc"))} asc NULLS LAST`,
     ]);
     expect(desc.map(render)).toEqual([
-      `${render(scoreSql("product", product))} desc NULLS LAST`,
-      `${render(defectRankSql("product", product))} desc`,
+      `${render(qualitySortKeySql("product", product, "desc"))} desc NULLS LAST`,
     ]);
+    for (const order of [...asc, ...desc])
+      expect(render(order).match(/FROM "QualitySnapshot"/gu)).toHaveLength(1);
+    // asc: defects first by score; desc: score first, a defect after its equal.
+    expect(render(asc[0]!)).toMatch(/coalesce\(\(CASE[\s\S]*, 101\)/u);
+    expect(render(asc[0]!)).toMatch(/ELSE 200 \+ \(CASE/u);
+    expect(render(desc[0]!)).toMatch(/\* 2 \+ \(CASE WHEN s\.defects > 0/u);
     expect(resolve({ orderBy: "name", direction: "asc" })).toBeNull();
   });
 
@@ -177,10 +193,8 @@ describe("gaps and status use published quality and waiver reasons", () => {
         orderBy: "dataQuality",
         direction,
       })!;
-      const score = orders.find((order) =>
-        render(order).startsWith(render(scoreSql("product", product))),
-      );
-      expect(render(score!)).toMatch(/ NULLS LAST$/);
+      expect(orders).toHaveLength(1);
+      expect(render(orders[0]!)).toMatch(/ NULLS LAST$/);
     }
   });
 });
@@ -233,14 +247,15 @@ describe("dataQualityFilterPredicates", () => {
       dataScoreBand: ["low", "partial"],
       dataScoreExclude: "defect",
     });
-    expect(render(bands!)).toContain(" OR ");
-    expect(render(bands!)).toMatch(/>= 0 AND .* < 60/s);
-    expect(render(bands!)).toMatch(/>= 60 AND .* < 100/s);
+    // Two bands, one snapshot read: `band = ANY(...)`.
+    expect(render(bands!).match(/FROM "QualitySnapshot"/gu)).toHaveLength(1);
+    expect(render(bands!)).toMatch(/\) = ANY\(\$\d+::text\[\]\)\)$/u);
     expect(render(excluded!)).toMatch(/^NOT COALESCE\(/);
-    expect(render(scoreBandCondition("product", "complete"))).toMatch(
-      /= 1 AND .* >= 100\)$/s,
-    );
-    expect(render(scoreBandCondition("product", "defect"))).toMatch(/= 0\)$/);
+    const band = render(scoreBandSql("product"));
+    expect(band).toMatch(/WHEN s\.defects > 0 THEN 'defect'/u);
+    expect(band).toContain(">= 100 THEN 'complete'");
+    expect(band).toContain(">= 60 THEN 'partial'");
+    expect(band).toContain("ELSE 'low' END");
   });
 
   it("bands records the way the SQL predicate does", () => {

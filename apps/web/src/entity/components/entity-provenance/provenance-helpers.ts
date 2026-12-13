@@ -145,26 +145,48 @@ export type ProvenanceSource = {
   shadows: Set<string>;
 };
 
+/**
+ * One source's identity: its layer, the record or label behind it, and the
+ * evidence it cites. The same record under two layers, or one record's two
+ * pieces of evidence, stay two sources.
+ */
 const sourceKey = (
-  candidate: Pick<ProvenanceFactCandidate, "entityRef" | "sourceLabel">,
+  candidate: Pick<
+    ProvenanceFactCandidate,
+    "entityRef" | "sourceLabel" | "evidenceRef"
+  >,
   layer: PrecedenceLayer,
 ) =>
-  candidate.entityRef
-    ? `${candidate.entityRef.entityKind}:${candidate.entityRef.entityId}`
-    : `${layer}:${candidate.sourceLabel}`;
+  [
+    layer,
+    candidate.entityRef
+      ? `${candidate.entityRef.entityKind}:${candidate.entityRef.entityId}`
+      : candidate.sourceLabel,
+    candidate.evidenceRef,
+  ]
+    .filter(Boolean)
+    .join(":");
 
 /**
  * Every source behind the loaded facts, top layer first: the graph's own
- * source nodes, plus any candidate source they do not name.
+ * source nodes, plus any candidate source they do not name. What a source
+ * supplies or shadows follows the peeled resolution, so it matches the fact
+ * rows; a source on a peeled layer neither supplies nor shadows.
  */
 export function sourcesOf(
   graph: Pick<EntityProvenanceGraphOutput, "facts" | "sources">,
+  peeled: ReadonlySet<PrecedenceLayer> = new Set(),
 ): ProvenanceSource[] {
   const byKey = new Map<string, ProvenanceSource>();
+  const present = new Set<string>();
   for (const node of graph.sources) {
     const layer = precedenceLayerOf(node);
     const key = sourceKey(
-      { entityRef: node.entityRef, sourceLabel: node.label },
+      {
+        entityRef: node.entityRef,
+        sourceLabel: node.label,
+        evidenceRef: node.evidenceRef,
+      },
       layer,
     );
     byKey.set(key, {
@@ -178,6 +200,7 @@ export function sourcesOf(
     });
   }
   for (const fact of graph.facts) {
+    const winner = resolvePeeledFact(fact, peeled).effectiveCandidate;
     for (const candidate of fact.candidates) {
       if (candidate.status === "unset") continue;
       const layer = precedenceLayerOf(candidate);
@@ -192,12 +215,14 @@ export function sourcesOf(
         shadows: new Set<string>(),
       };
       byKey.set(key, source);
-      if (candidate.status === "won") source.supplies.add(fact.id);
+      present.add(key);
+      if (peeled.has(layer)) continue;
+      if (winner?.id === candidate.id) source.supplies.add(fact.id);
       else source.shadows.add(fact.id);
     }
   }
   return [...byKey.values()]
-    .filter((source) => source.supplies.size + source.shadows.size > 0)
+    .filter((source) => present.has(source.id))
     .toSorted(
       (a, b) =>
         PRECEDENCE_LAYERS[a.layer].rank - PRECEDENCE_LAYERS[b.layer].rank ||

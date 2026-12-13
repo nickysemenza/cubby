@@ -112,6 +112,7 @@ export function QualityRowDrawer({
             entity={entity}
             id={id}
             breakdown={breakdown}
+            currentControls={query.data?.currentQualityControls}
           />
         </>
       )}
