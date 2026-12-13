@@ -121,15 +121,34 @@ export type OverrideColumns = Record<
   boolean | null
 >;
 
+/** Non-denied domains for a vendor; empty when every domain is denied. */
+export function allowedVendorDomains(
+  vendorDomains: readonly string[],
+  settings: BrowserCompanionSettings,
+): string[] {
+  const denied = effectiveDeniedDomains(settings);
+  return vendorDomains.filter((domain) => !isDeniedBrowserHost(domain, denied));
+}
+
 export function resolveAccountPolicy(
   columns: OverrideColumns,
   settings: BrowserCompanionSettings,
+  vendorDomains?: readonly string[],
 ) {
-  const resolve = (field: VendorAccountBrowserOverrideField) =>
-    resolveOverride(
-      columns[field],
-      settings[VENDOR_ACCOUNT_BROWSER_OVERRIDES[field]] as boolean,
-    );
+  const allowed = vendorDomains
+    ? allowedVendorDomains(vendorDomains, settings)
+    : null;
+  const allDenied = allowed !== null && allowed.length === 0;
+  const domainApproved =
+    allowed === null ||
+    allowed.some((domain) => isApprovedHost(domain, settings));
+  const resolve = (field: VendorAccountBrowserOverrideField) => {
+    const memberDefault = settings[
+      VENDOR_ACCOUNT_BROWSER_OVERRIDES[field]
+    ] as boolean;
+    if (allDenied) return resolveOverride(null, false);
+    return resolveOverride(columns[field], domainApproved && memberDefault);
+  };
   return {
     passiveCapture: resolve("browserPassiveCaptureOverride"),
     quietBackfill: resolve("browserQuietBackfillOverride"),

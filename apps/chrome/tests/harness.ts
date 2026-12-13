@@ -55,19 +55,18 @@ export type Harness = {
 };
 
 /**
- * `store`: the packaged build exactly as a member loads it.
- * `consented`: the same build with every optional host already granted, which
- * is the state Chrome leaves after the member accepts its permission prompts.
- * Chrome for Testing cannot accept that native prompt under automation, so
- * the opt-in tests start from here; Cubby's policy is still required.
+ * `consented`: the packaged build with its broad HTTPS host permission (plus
+ * `<all_urls>` when `activeTab` is requested to stand in for a toolbar click).
+ * `restricted`: simulates a profile where the member manually restricted site
+ * access in Chrome, moving `host_permissions` to `optional_host_permissions`.
  */
 export async function launch(
-  variant: "store" | "consented",
+  variant: "restricted" | "consented",
   options: { activeTab?: boolean } = {},
 ): Promise<Harness> {
   const scratch = await mkdtemp(join(tmpdir(), "cubby-capture-test-"));
   let extensionDir = dist;
-  if (variant === "consented") {
+  if (variant === "restricted" || options.activeTab) {
     extensionDir = join(scratch, "extension");
     await cp(dist, extensionDir, { recursive: true });
     const manifestPath = join(extensionDir, "manifest.json");
@@ -75,12 +74,13 @@ export async function launch(
       string,
       unknown
     >;
-    manifest["host_permissions"] = [
-      ...(manifest["optional_host_permissions"] as string[]),
-      // Stands in for the activeTab grant a toolbar or menu click gives.
-      ...(options.activeTab ? ["<all_urls>"] : []),
-    ];
-    delete manifest["optional_host_permissions"];
+    const hosts = (manifest["host_permissions"] as string[] | undefined) ?? [];
+    if (variant === "restricted") {
+      manifest["optional_host_permissions"] = hosts;
+      delete manifest["host_permissions"];
+    } else if (options.activeTab) {
+      manifest["host_permissions"] = [...hosts, "<all_urls>"];
+    }
     await writeFile(manifestPath, JSON.stringify(manifest));
   }
   // A disposable profile: never the member's own Chrome profile.

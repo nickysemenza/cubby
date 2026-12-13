@@ -79,7 +79,10 @@ export function ConnectBrowserForm({ compact = false }: { compact?: boolean }) {
             link, or load it unpacked from <code>chrome://extensions</code>.
           </li>
           <li>Open the extension and paste this code.</li>
-          <li>Grant access to the stores you shop at when Chrome asks.</li>
+          <li>
+            Choose which stores and background tasks are enabled in your
+            defaults below.
+          </li>
         </ol>
         <Description size="xs">
           This code is shown only once. Connect another browser to get a new
@@ -164,6 +167,14 @@ function grantActivity(
   return parts.join(" · ");
 }
 
+const MAX_LISTED_MISSING = 5;
+
+function summarizeList(items: readonly string[]): string {
+  const unique = [...new Set(items)];
+  if (unique.length <= MAX_LISTED_MISSING) return unique.join(", ");
+  return `${unique.slice(0, MAX_LISTED_MISSING).join(", ")} and ${unique.length - MAX_LISTED_MISSING} more`;
+}
+
 function GrantRow({
   grant,
   policies,
@@ -179,6 +190,12 @@ function GrantRow({
   const revoked = grant.revokedAt !== null;
   const missing = missingPermissions(grant, policies);
   const sites = grant.grantedOrigins.length;
+  const allSites = grant.grantedOrigins.some(
+    (origin) =>
+      origin === "https://*/*" ||
+      origin === "*://*/*" ||
+      origin === "<all_urls>",
+  );
   return (
     <li
       aria-label={grant.deviceLabel}
@@ -199,14 +216,16 @@ function GrantRow({
             </Badge>
           ) : (
             <Badge variant="outline" size="sm">
-              {sites} {sites === 1 ? "site" : "sites"} allowed
+              {allSites
+                ? "All sites allowed"
+                : `${sites} ${sites === 1 ? "site" : "sites"} allowed`}
             </Badge>
           )}
           {missing.length > 0 ? (
             <Badge
               variant="warning"
               size="sm"
-              title={`Chrome hasn't granted access to ${missing.map((policy) => policy.vendorName).join(", ")}.`}
+              title={`Chrome hasn't granted access to ${summarizeList(missing.map((policy) => policy.vendorName))}.`}
             >
               Missing access: {missing.length}{" "}
               {missing.length === 1 ? "store" : "stores"}
@@ -221,11 +240,11 @@ function GrantRow({
         {missing.length > 0 ? (
           <span className="text-xs text-warning-ink">
             Capture is on for{" "}
-            {missing.map((policy) => policy.vendorName).join(", ")}, but this
-            browser hasn't allowed{" "}
-            {missing
-              .flatMap((policy) => policy.vendorDomains[0] ?? [])
-              .join(", ")}
+            {summarizeList(missing.map((policy) => policy.vendorName))}, but
+            this browser hasn't allowed{" "}
+            {summarizeList(
+              missing.flatMap((policy) => policy.vendorDomains[0] ?? []),
+            )}
             . Open the extension to grant access.
           </span>
         ) : null}
