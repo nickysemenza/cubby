@@ -545,8 +545,7 @@ export function compactPageBundle(limits: {
         !isOgTextKey &&
         !/\s/u.test(raw) &&
         /^(?:https?:\/\/|\/\/|\/|\.\.?\/)/iu.test(raw);
-      const bare =
-        isOgUrlKey || isUrlLike ? bareUrl(raw, ["https:", "http:"]) : null;
+      const bare = isUrlLike ? bareUrl(raw, ["https:", "http:"]) : null;
       const value = bare
         ? redact(bare)
         : isOgUrlKey
