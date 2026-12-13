@@ -71,9 +71,16 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
       // Browser cookbook Web Worker only.
       ["cookbook", "crates/cookbook-wasm", []],
     ] as const) {
+      // `--log-level warn` drops wasm-pack's info banner, which names the
+      // absolute output directory. Nx replays a cached task's log in every
+      // checkout, so that path would point at whichever worktree built it.
+      // Warnings, errors and cargo's own output still print, and a failure
+      // still throws.
       execFileSync(
         "wasm-pack",
         [
+          "--log-level",
+          "warn",
           "build",
           "--no-pack",
           "--out-dir",
@@ -83,6 +90,7 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
         ],
         { cwd: ROOT, stdio: "inherit" },
       );
+      console.log(`wasm: built packages/wasm/${output}`);
     }
   } else runTarget();
 }

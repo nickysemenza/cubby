@@ -19,7 +19,7 @@ import {
  */
 export function renderOptionGlyphs(
   entities: readonly CompiledEntity[],
-): EntityArtifacts {
+): EntityArtifacts[] {
   const eager = new Set<string>();
   const names = new Set<string>();
   const options = [
@@ -46,33 +46,95 @@ export function renderOptionGlyphs(
     if (option.role === "status") eager.add(name);
   }
   const sorted = [...names].sort();
-  const leaf = (name: string) => phosphorModule(phosphorGlyph(name));
+  return [
+    {
+      relativePath: "apps/web/src/ui/domain/option-glyphs.gen.ts",
+      source: rawSource(
+        generatedHeader +
+          'import type { Icon } from "~/ui/icon";\n' +
+          [...eager].sort().map(importLeaf).join("") +
+          `/** Every icon a declared option glyph names. */\n` +
+          `export type OptionGlyphName = ${sorted.map((name) => JSON.stringify(name)).join(" | ") || "never"};\n` +
+          `export const OPTION_GLYPH_NAMES: readonly OptionGlyphName[] = ${JSON.stringify(sorted)};\n` +
+          `export const EAGER = new Map<OptionGlyphName, Icon>([${[...eager]
+            .sort()
+            .map((name) => `["${name}", ${iconExportName(name)}]`)
+            .join(",")}]);\n` +
+          `export const LAZY = new Map<OptionGlyphName, () => Promise<Icon>>([${sorted
+            .filter((name) => !eager.has(name))
+            .map(
+              (name) =>
+                `["${name}", () => import("${leaf(name)}").then((m) => m.${phosphorGlyph(name)}Icon)]`,
+            )
+            .join(",")}]);\n`,
+      ),
+    },
+    ...SYNC_ICON_MAPS.map((map) => renderSyncIconMap(entities, map)),
+  ];
+}
+
+const leaf = (name: string) => phosphorModule(phosphorGlyph(name));
+const importLeaf = (name: string) =>
+  `import { ${phosphorGlyph(name)}Icon as ${iconExportName(name)} } from "${leaf(name)}";\n`;
+
+/**
+ * The option rosters the web draws synchronously, as value → icon component
+ * (a category mark, a location's form factor). Every other option glyph loads
+ * through `option-glyphs.gen.ts`.
+ */
+const SYNC_ICON_MAPS = [
+  {
+    entity: "productCategory",
+    field: "feature",
+    exportName: "CATEGORY_ICONS",
+    file: "category-icons.gen.ts",
+    type: "ProductCategoryFeature",
+    typeModule: "@cubby/schemas/product-category-fields",
+  },
+  {
+    entity: "location",
+    field: "type",
+    exportName: "LOCATION_ICONS",
+    file: "location-icons.gen.ts",
+    type: "LocationType",
+    typeModule: "@cubby/shared",
+  },
+] as const;
+
+/** `satisfies Record<…, Icon>` rejects a missing or extra value. */
+function renderSyncIconMap(
+  entities: readonly CompiledEntity[],
+  map: (typeof SYNC_ICON_MAPS)[number],
+): EntityArtifacts {
+  const where = `${map.entity}.${map.field}`;
+  const field = entities
+    .find((entity) => entity.key === map.entity)
+    ?.fieldModel.fields.find((candidate) => candidate.key === map.field);
+  const glyphs = new Map<string, string>();
+  for (const option of field?.control?.options ?? []) {
+    const value = JSON.stringify(option.value);
+    if (glyphs.has(option.value))
+      throw new Error(`${where} option ${value}: duplicate option`);
+    if (!option.glyph?.trim())
+      throw new Error(`${where} option ${value}: declare a glyph`);
+    glyphs.set(
+      option.value,
+      assertCrossPlatformIcon(option.glyph, `${where} option ${value} glyph`),
+    );
+  }
+  const entries = [...glyphs].map(
+    ([value, name]) =>
+      `  ${/^[a-z]+$/u.test(value) ? value : JSON.stringify(value)}: ${iconExportName(name)},`,
+  );
   return {
-    relativePath: "apps/web/src/ui/domain/option-glyphs.gen.ts",
+    relativePath: `apps/web/src/entity/generated/${map.file}`,
     source: rawSource(
       generatedHeader +
+        `import type { ${map.type} } from "${map.typeModule}";\n` +
         'import type { Icon } from "~/ui/icon";\n' +
-        [...eager]
-          .sort()
-          .map(
-            (name) =>
-              `import { ${phosphorGlyph(name)}Icon as ${iconExportName(name)} } from "${leaf(name)}";`,
-          )
-          .join("\n") +
-        `\n/** Every icon a declared option glyph names. */\n` +
-        `export type OptionGlyphName = ${sorted.map((name) => JSON.stringify(name)).join(" | ") || "never"};\n` +
-        `export const OPTION_GLYPH_NAMES: readonly OptionGlyphName[] = ${JSON.stringify(sorted)};\n` +
-        `export const EAGER = new Map<OptionGlyphName, Icon>([${[...eager]
-          .sort()
-          .map((name) => `["${name}", ${iconExportName(name)}]`)
-          .join(",")}]);\n` +
-        `export const LAZY = new Map<OptionGlyphName, () => Promise<Icon>>([${sorted
-          .filter((name) => !eager.has(name))
-          .map(
-            (name) =>
-              `["${name}", () => import("${leaf(name)}").then((m) => m.${phosphorGlyph(name)}Icon)]`,
-          )
-          .join(",")}]);\n`,
+        [...new Set(glyphs.values())].sort().map(importLeaf).join("") +
+        `\n/** ${where} option glyphs, by value. */\n` +
+        `export const ${map.exportName} = {\n${entries.join("\n")}\n} satisfies Record<${map.type}, Icon>;\n`,
     ),
   };
 }

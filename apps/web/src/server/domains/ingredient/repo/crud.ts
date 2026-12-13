@@ -18,7 +18,11 @@ import { isPipeTableMetadata } from "~/lib/recipe-normalization";
 import { wasm } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
-import { unwrapDb } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  unwrapDb,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { updateAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ingredient, product } from "~/server/db/schema";
@@ -258,6 +262,25 @@ export const updateIngredient = ingredientCrud.updateWriter(
   },
   (output) => output,
 );
+
+/**
+ * One Ingredient write behind a caller's fence: the fence runs first in the
+ * write's own transaction, or joins the caller's transaction when given one,
+ * so a refused fence writes nothing.
+ */
+export const withFencedIngredientWrite = <T>(
+  db: Database | DrizzleTransaction,
+  beforeWrite: (tx: Database) => Promise<void>,
+  write: (tx: Database) => Promise<T>,
+): Promise<T> => {
+  const run = async (tx: Database) => {
+    await beforeWrite(tx);
+    return write(tx);
+  };
+  return "rollback" in db
+    ? run(databaseForTransaction(db))
+    : withTransactionDatabase(db, run);
+};
 
 export const findOrCreateIngredient = async (
   db: Database | DrizzleTransaction,

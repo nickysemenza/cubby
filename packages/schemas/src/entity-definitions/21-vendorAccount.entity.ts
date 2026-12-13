@@ -21,35 +21,35 @@ const { definition, readSchemas } = defineEntityModel({
   key: "vendorAccount",
   edges: [
     fkEdge({
-      column: "RetailerCaptureGrant.vendorAccountId",
-      from: "row:RetailerCaptureGrant",
+      column: "BrowserCaptureCoordination.vendorAccountId",
+      from: "row:BrowserCaptureCoordination",
       to: "vendorAccount",
       ownership: {
         kind: "excluded",
-        reason: "A revocable credential is bound to its original identity.",
+        reason: "Ephemeral runner state, not a relationship between entities.",
       },
       toEnd: {
         role: "history",
-        label: "retailer capture grants",
+        label: "browser capture coordination",
         description:
-          "Capture permissions issued against the original account, retailer and member.",
+          "Background fetch claims, cooldowns and sign-in holds for this account.",
         liveness: {
           kind: "allow-target-deleted",
-          reason:
-            "A deleted subject invalidates the credential without transferring access.",
+          reason: "A deleted account issues no further claims.",
         },
       },
       order: 90,
       onDelete: {
-        code: "preserve-capture-binding",
+        code: "preserve-browser-companion",
         effect: "preserve",
         description:
-          "Keep the original identity so a deleted subject fails authorization.",
+          "Keep ephemeral runner state; a deleted account issues no further claims.",
       },
       onMerge: {
-        code: "preserve-capture-binding",
+        code: "preserve-browser-companion",
         effect: "preserve",
-        description: "Never transfer a credential to the surviving identity.",
+        description:
+          "Runner state is never transferred to the surviving account.",
       },
     }),
     fkEdge({
@@ -151,7 +151,6 @@ const { definition, readSchemas } = defineEntityModel({
         "Connect a member to their purchases, including guest checkout and in-store purchases.",
       actionLabel: "Add vendor account",
     },
-    icons: { emoji: "🔑" },
     detail: {
       summary: [
         {
@@ -206,6 +205,9 @@ const { definition, readSchemas } = defineEntityModel({
             "standingMailPurchaser",
           ],
         },
+        // Overrides layered over the member's Browser Companion defaults,
+        // with capture health; the fields alone can't show what they inherit.
+        { kind: "slot", id: "browser-capture", title: "Browser capture" },
         {
           kind: "fields",
           id: "coverage",
@@ -285,6 +287,51 @@ const { definition, readSchemas } = defineEntityModel({
         validation: defaultVal(z.boolean(), false),
       },
       {
+        // Null inherits the member's Browser Companion default (passiveOrderCapture).
+        key: "browserPassiveCaptureOverride",
+        kind: "boolean",
+        nullable: true,
+        label: "Browser passive capture",
+        control: { kind: "checkbox" },
+        // The browser-capture slot shows it with the default it inherits.
+        display: { columnGroup: "Browser capture", list: false, detail: false },
+        validation: {
+          read: z.boolean().nullable(),
+          create: z.boolean().nullable().optional(),
+          update: z.boolean().nullable().optional(),
+        },
+      },
+      {
+        // Null inherits the member's Browser Companion default (quietOrderListBackfill).
+        key: "browserQuietBackfillOverride",
+        kind: "boolean",
+        nullable: true,
+        label: "Browser quiet order-list backfill",
+        control: { kind: "checkbox" },
+        // The browser-capture slot shows it with the default it inherits.
+        display: { columnGroup: "Browser capture", list: false, detail: false },
+        validation: {
+          read: z.boolean().nullable(),
+          create: z.boolean().nullable().optional(),
+          update: z.boolean().nullable().optional(),
+        },
+      },
+      {
+        // Null inherits the member's Browser Companion default (backgroundOrderFetch).
+        key: "browserBackgroundFetchOverride",
+        kind: "boolean",
+        nullable: true,
+        label: "Browser background order fetch",
+        control: { kind: "checkbox" },
+        // The browser-capture slot shows it with the default it inherits.
+        display: { columnGroup: "Browser capture", list: false, detail: false },
+        validation: {
+          read: z.boolean().nullable(),
+          create: z.boolean().nullable().optional(),
+          update: z.boolean().nullable().optional(),
+        },
+      },
+      {
         key: "lastRunAt",
         kind: "timestamp",
         nullable: true,
@@ -343,6 +390,9 @@ const { definition, readSchemas } = defineEntityModel({
         defaultValue: false,
       },
       { key: "standingMailPurchaser", defaultValue: false },
+      "browserPassiveCaptureOverride",
+      "browserQuietBackfillOverride",
+      "browserBackgroundFetchOverride",
       { key: "createdAt" },
       { key: "updatedAt", specialized: "updated-at" },
       "deletedAt",
@@ -364,6 +414,9 @@ const { definition, readSchemas } = defineEntityModel({
           "ledgerPartyId",
           "inventoryOwnerDefaultEnabled",
           "standingMailPurchaser",
+          "browserPassiveCaptureOverride",
+          "browserQuietBackfillOverride",
+          "browserBackgroundFetchOverride",
         ],
         identity: ["vendorId", "ledgerPartyId"],
       },

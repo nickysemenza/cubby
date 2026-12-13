@@ -22,8 +22,19 @@ struct MealNutritionPeopleView: View {
         summary.people.contains(where: { $0.totals.macros.containsPartialEstimate })
     }
 
-    private static let partialNote =
-        "+ means a known subtotal; some food nutrition is missing. — means unavailable."
+    private var hasRoughEstimate: Bool {
+        summary.people.contains(where: \.hasEstimates)
+    }
+
+    private var footerNote: String? {
+        let notes = [
+            hasPartialEstimate
+                ? "+ means a known subtotal; some food nutrition is missing. — means unavailable."
+                : nil,
+            hasRoughEstimate ? "~ includes a rough estimate." : nil,
+        ].compactMap { $0 }
+        return notes.isEmpty ? nil : notes.joined(separator: " ")
+    }
 
     var body: some View {
         if summary.people.isEmpty {
@@ -33,15 +44,18 @@ struct MealNutritionPeopleView: View {
         } else if layout == .sections {
             ForEach(Array(summary.people.enumerated()), id: \.element.id) { index, person in
                 Section {
-                    MacroGrid(totals: person.totals.macros, prominent: true)
-                        .padding(.vertical, CubbyTokens.Space.xs)
+                    MacroGrid(
+                        totals: person.totals.macros, prominent: true,
+                        estimated: person.hasEstimates
+                    )
+                    .padding(.vertical, CubbyTokens.Space.xs)
                     personFoods(person)
                 } header: {
                     RecordReferenceLink(
                         ref: RecordReference(entity: .ledgerParty, id: person.id, title: person.name))
                 } footer: {
-                    if hasPartialEstimate, index == summary.people.count - 1 {
-                        Text(Self.partialNote)
+                    if let footerNote, index == summary.people.count - 1 {
+                        Text(footerNote)
                     }
                 }
             }
@@ -52,8 +66,8 @@ struct MealNutritionPeopleView: View {
                         personPanel(person)
                     }
                 }
-                if hasPartialEstimate {
-                    Text(Self.partialNote)
+                if let footerNote {
+                    Text(footerNote)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -88,7 +102,10 @@ struct MealNutritionPeopleView: View {
     private func personPanel(_ person: MealNutritionPerson) -> some View {
         GroupBox {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                MacroGrid(totals: person.totals.macros, prominent: true)
+                MacroGrid(
+                    totals: person.totals.macros, prominent: true,
+                    estimated: person.hasEstimates
+                )
                 personFoods(person)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -101,8 +118,18 @@ struct MealNutritionPeopleView: View {
     private func foodRow(_ food: MealNutritionFood) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                foodLink(food)
-                    .font(.cubbyTitle)
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                    foodLink(food)
+                        .font(.cubbyTitle)
+                    if food.isEstimate {
+                        Text("Est.")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
+                    }
+                }
                 Spacer(minLength: CubbyTokens.Space.sm)
                 Text(food.amountDescription)
                     .font(.cubbyLabel.monospacedDigit())
@@ -114,7 +141,7 @@ struct MealNutritionPeopleView: View {
                     .foregroundStyle(.secondary)
             }
             if let totals = food.totals {
-                MacroGrid(totals: totals.macros)
+                MacroGrid(totals: totals.macros, estimated: food.isEstimate)
             } else if case .unrecognized(let raw) = food {
                 Text("Unsupported food response: \(String(describing: raw))")
                     .font(.caption).textSelection(.enabled)
@@ -157,7 +184,7 @@ struct MealNutritionPeopleView: View {
             mealLink(meal)
                 .font(.cubbyTitle)
             if let subtotal = person.meals.first(where: { $0.meal.id == meal.id }) {
-                MacroGrid(totals: subtotal.totals.macros)
+                MacroGrid(totals: subtotal.totals.macros, estimated: subtotal.hasEstimates)
             }
         }
         .padding(.top, CubbyTokens.Space.xs)
@@ -181,7 +208,7 @@ package struct MealNutritionCompactView: View {
             ForEach(summary.people) { person in
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     Text(person.name).font(.cubbyTitle)
-                    MacroGrid(totals: person.totals.macros)
+                    MacroGrid(totals: person.totals.macros, estimated: person.hasEstimates)
                 }
                 .padding(.vertical, CubbyTokens.Space.xs)
             }
@@ -192,6 +219,7 @@ package struct MealNutritionCompactView: View {
 private struct MacroGrid: View {
     let totals: MacroSummary
     var prominent = false
+    var estimated = false
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -236,8 +264,9 @@ private struct MacroGrid: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             let value = amount.formatted(calories: calories)
+            let displayValue = estimated && value != "—" ? "~\(value)" : value
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(value)
+                Text(displayValue)
                     .font(
                         prominent ? .title3.weight(.semibold).monospacedDigit() : .callout.monospacedDigit())
                 // The shared cell writes "—" for an unavailable value; a unit beside it says nothing.
@@ -257,7 +286,7 @@ private struct MacroGrid: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            "\(label): \(amount.accessibilityValue(calories: calories, unit: unit))\(amount.inferredZeroCount.map { $0 > 0 ? ", \($0) contributors inferred from label" : "" } ?? "")"
+            "\(label): \(amount.accessibilityValue(calories: calories, unit: unit))\(estimated && amount.formatted(calories: calories) != "—" ? " (rough estimate)" : "")\(amount.inferredZeroCount.map { $0 > 0 ? ", \($0) contributors inferred from label" : "" } ?? "")"
         )
     }
 }

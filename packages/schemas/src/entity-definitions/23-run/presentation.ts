@@ -12,7 +12,6 @@ export const runPresentation = defineEntityPresentation({
     description:
       "Runs appear when a vendor account syncs, a purchase is validated or photos are uploaded for inventory.",
   },
-  icons: { emoji: "🤖" },
   kind: { field: "purpose" },
   state: {
     field: "displayStatus",

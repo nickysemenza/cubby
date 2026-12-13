@@ -4,6 +4,7 @@ import {
   type FinancialConvergenceInput,
 } from "@cubby/schemas/financial-booking";
 import type { EntityId } from "@cubby/schemas/identifiers";
+import { importExtractionReviewReason } from "@cubby/schemas/purchase-import";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
@@ -26,7 +27,8 @@ const CONVERGENCE_OBSERVATION_LIMIT = 50;
 /**
  * Observations that could settle this transaction: those already bound to a
  * Purchase it funds, plus orders placed within the window whose printed grand
- * total equals the charge. Never the whole household table (HTTP 503).
+ * total equals the charge, never a held Browser Companion clip. Never the
+ * whole household table (HTTP 503).
  */
 export function relatedObservationsWhere(
   id: string,
@@ -46,7 +48,11 @@ export function relatedObservationsWhere(
       AND ${extraction}->'candidate'->>'printedGrandTotal' ~ '^-?[0-9]+(\\.[0-9]+)?$'
       AND round((${extraction}->'candidate'->>'printedGrandTotal')::numeric * 100) = ${magnitude.toString()}::numeric)`
     : sql``;
-  return sql`(${fundedPurchase}${nearbyOrder})`;
+  // A held Browser Companion clip never settles a bank charge until a member
+  // releases it, however exactly its total matches.
+  const notHeld = sql`NOT (${extraction} ? 'browserReviewHold')
+    AND coalesce(${extraction}->>'reason', '') <> ${importExtractionReviewReason.enum.browser_review_hold}`;
+  return sql`((${fundedPurchase}${nearbyOrder}) AND ${notHeld})`;
 }
 
 async function observationsRelatedTo(

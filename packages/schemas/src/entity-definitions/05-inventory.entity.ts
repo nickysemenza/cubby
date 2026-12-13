@@ -78,7 +78,6 @@ export const { definition, readSchemas } = defineEntityModel(
           "Start tracking what you have and where it lives. Scan a barcode or add it by hand.",
         actionLabel: "Add to Inventory",
       },
-      icons: { emoji: "🗃️" },
       detail: {
         summary: [
           {

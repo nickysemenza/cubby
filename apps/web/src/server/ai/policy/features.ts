@@ -86,6 +86,14 @@ import {
 } from "~/server/ai/policy/feature-identity";
 
 import {
+  browserExtractedOrderSchema,
+  browserExtractedProductSchema,
+  browserOrderExtractionRequest,
+  browserProductExtractionRequest,
+  type BrowserExtractedOrder,
+  type BrowserExtractedProduct,
+} from "./prompts/browser-clip";
+import {
   COOKBOOK_IMAGE_CLASSES,
   COOKBOOK_QA_VERDICTS,
   COOKBOOK_SECTION_CLASSES,
@@ -649,6 +657,36 @@ export const SELECTION_OVERFLOW_FEATURE = defineFeature({
   promptVersion: "2026-11-29.1",
   schema: aiSelectionResultSchema,
 }) satisfies AiStructuredFeature<AiSelectionResult>;
+
+/**
+ * Browser Companion order clip, tier 2: a compact page bundle to one order.
+ * Its answer is a proposal; conservation and corroboration gates decide
+ * whether it settles or waits for review.
+ */
+export const BROWSER_ORDER_EXTRACTION_FEATURE = defineFeature({
+  request: browserOrderExtractionRequest,
+  feature: "browser-order-extraction",
+  tier: "fast",
+  maxTokens: 4_000,
+  effort: "low",
+  cache: true,
+  collectPayload: false,
+  promptVersion: "2026-12-13.2",
+  schema: browserExtractedOrderSchema,
+}) satisfies AiStructuredFeature<BrowserExtractedOrder>;
+
+/** Browser Companion product clip: a product page bundle to one listing. */
+export const BROWSER_PRODUCT_EXTRACTION_FEATURE = defineFeature({
+  request: browserProductExtractionRequest,
+  feature: "browser-product-extraction",
+  tier: "fast",
+  maxTokens: 800,
+  effort: "low",
+  cache: true,
+  collectPayload: false,
+  promptVersion: "2026-12-13.1",
+  schema: browserExtractedProductSchema,
+}) satisfies AiStructuredFeature<BrowserExtractedProduct>;
 
 export const PRODUCT_IDENTIFICATION_FEATURE = defineFeature({
   request: buildProductIdentificationRequest,

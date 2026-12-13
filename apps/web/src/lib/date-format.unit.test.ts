@@ -1,11 +1,63 @@
+import vectors from "@cubby/shared/golden-vectors/date-presentation.json";
 import { TZDate } from "@date-fns/tz";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  type DatePreset,
   formatCalendarDay,
+  formatCompactRelative,
   formatInstant,
   formatPlainDate,
+  formatRelative,
 } from "./date-format";
+import { relativeDay } from "./date-span";
+import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "./household-date";
+
+// Shared with native DatePresentationTests. A style with no preset has no
+// date-fns pattern, so its row throws rather than passing silently.
+describe("date-presentation golden vectors", () => {
+  it("formats in the household zone", () => {
+    expect(vectors.timeZone).toBe(HOUSEHOLD_TIMEZONE);
+  });
+
+  it.each(vectors.day)("day $style $in -> $out", ({ style, in: day, out }) => {
+    expect(formatCalendarDay(day, style as DatePreset)).toBe(out);
+  });
+
+  it.each(vectors.instant)("instant $style $in -> $out", (row) => {
+    expect(formatInstant(row.in, row.style as DatePreset)).toBe(row.out);
+  });
+
+  it.each(vectors.relativeDay.rows)("relative day $in -> $out", (row) => {
+    const today = householdLocalDate(
+      new Date(row.now ?? vectors.relativeDay.now),
+    );
+    expect(relativeDay(row.in, today, "words")).toBe(row.out);
+    expect(relativeDay(row.in, today, "compact")).toBe(row.compact);
+  });
+
+  it.each(vectors.relativeInstant.rows)(
+    "relative instant $in -> $out",
+    (row) => {
+      const now = Date.parse(row.now ?? vectors.relativeInstant.now);
+      expect(formatRelative(row.in, now)).toBe(row.out);
+      expect(formatCompactRelative(row.in, now)).toBe(row.compact);
+    },
+  );
+
+  it("rejects an unknown preset", () => {
+    const unknown = "nope" as DatePreset;
+    expect(() => formatInstant(0, unknown)).toThrow(TypeError);
+    expect(() => formatCalendarDay("2026-01-05", unknown)).toThrow(TypeError);
+  });
+});
+
+describe("relative time adapters", () => {
+  it("renders Invalid Date for an unparseable instant", () => {
+    expect(formatRelative("not-a-date", 0)).toBe("Invalid Date");
+    expect(formatCompactRelative(Number.NaN, 0)).toBe("Invalid Date");
+  });
+});
 
 // Household zone is America/Los_Angeles: PDT (UTC-7) until 2026-11-01 02:00
 // local, PST (UTC-8) after; PST until 2026-03-08 02:00 local, PDT after.

@@ -19,6 +19,7 @@ import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import { expenseFiltersSchema } from "@cubby/schemas/project";
 import {
   endOfMonth,
+  // oxlint-disable-next-line cubby/no-inline-display-format -- query bounds
   format,
   parseISO,
   startOfMonth,

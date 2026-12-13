@@ -45,6 +45,16 @@ struct ValueFormatTests {
         let upper: Double?
         let out: String
     }
+    private struct QuantityVector: Decodable {
+        let unit: String
+        let value: Double
+        let out: String
+    }
+    private struct CurrencyRangeVector: Decodable {
+        let lower: Double
+        let upper: Double?
+        let out: String
+    }
     private struct SourceMoneyVector: Decodable {
         let minor: Int64
         let currency: String
@@ -63,9 +73,12 @@ struct ValueFormatTests {
     }
     private struct File: Decodable {
         let amount: [AmountVector]
+        let quantity: [QuantityVector]
         let currency: [MoneyVector]
         let signedCurrency: [MoneyVector]
         let money: [MoneyVector]
+        let currencyRange: [CurrencyRangeVector]
+        let kcal: [MoneyVector]
         let plainDate: [DateVector]
         let text: [TextVector]
         let count: [CountVector]
@@ -84,7 +97,7 @@ struct ValueFormatTests {
     @Test func currencyMatchesTheSharedVectors() throws {
         for vector in try vectors().currency {
             #expect(
-                ValueFormat.currency(vector.value, minFractionDigits: 2) == vector.out,
+                ValueFormat.columnCurrency(vector.value) == vector.out,
                 "value \(vector.value)")
         }
     }
@@ -100,6 +113,20 @@ struct ValueFormatTests {
     @Test func moneyMatchesTheSharedVectors() throws {
         for vector in try vectors().money {
             #expect(ValueFormat.currency(vector.value) == vector.out, "value \(vector.value)")
+        }
+    }
+
+    @Test func currencyRangeMatchesTheSharedVectors() throws {
+        for vector in try vectors().currencyRange {
+            #expect(
+                ValueFormat.currencyRange(lower: vector.lower, upper: vector.upper) == vector.out,
+                "range starting at \(vector.lower)")
+        }
+    }
+
+    @Test func kcalMatchesTheSharedVectors() throws {
+        for vector in try vectors().kcal {
+            #expect(ValueFormat.kcal(vector.value) == vector.out, "value \(vector.value)")
         }
     }
 
@@ -161,6 +188,14 @@ struct ValueFormatTests {
 
     @Test func aMissingUnitIsABareCount() {
         #expect(ValueFormat.amount(unit: nil, value: 1.5) == "1.5")
+    }
+
+    @Test func quantityMatchesTheSharedVectors() throws {
+        for vector in try vectors().quantity {
+            #expect(
+                ValueFormat.displayQuantity(value: vector.value, unit: vector.unit) == vector.out,
+                "\(vector.unit) \(vector.value)")
+        }
     }
 
     @Test func sourceMoneyMatchesTheSharedVectors() throws {

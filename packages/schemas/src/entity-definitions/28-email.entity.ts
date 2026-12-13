@@ -333,7 +333,6 @@ const { definition, readSchemas } = defineEntityModel({
       title: "No Emails yet",
       description: "Mail discovery records metadata for every scanned message.",
     },
-    icons: { emoji: "✉️" },
     detail: {
       summary: [
         {

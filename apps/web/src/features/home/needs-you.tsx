@@ -80,11 +80,18 @@ function NeedsYouRows() {
   return (
     <NeedsYouSection count={summary.totalCount}>
       {rows.length === 0 ? (
-        <SunroomSheet className="px-3.5 py-3 text-sm text-muted-foreground">
-          Nothing needs you. Cubby will ask here when it does.
+        <SunroomSheet className="flex min-h-10 items-center gap-2 px-3 py-2 text-sm text-muted-foreground">
+          <span
+            aria-hidden
+            className="size-1.5 shrink-0 rounded-full bg-positive"
+          />
+          <span className="min-w-0">
+            <span className="text-foreground">Nothing needs you.</span> Cubby
+            will ask here when it does.
+          </span>
         </SunroomSheet>
       ) : (
-        <ul aria-label="Needs you" className="grid gap-2">
+        <ul aria-label="Needs you" className="grid gap-1.5">
           {rows.map((item, index) => (
             <li key={item.id}>
               <NeedsYouCard
@@ -101,7 +108,7 @@ function NeedsYouRows() {
       {later > 0 ? (
         <Link
           to="/work"
-          className="px-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
+          className="w-fit rounded-sm px-0.5 text-xs text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring max-md:inline-flex max-md:min-h-11 max-md:items-center"
         >
           {formatCount(later)} more in Work
         </Link>

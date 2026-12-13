@@ -30,7 +30,7 @@ struct AdjustmentQuantityDraft {
     }
 
     private static func formatter(locale: Locale) -> NumberFormatter {
-        let formatter = NumberFormatter()
+        let formatter = NumberFormatter()  // display-format-ok: parses typed input
         formatter.locale = locale
         formatter.numberStyle = .decimal
         formatter.isLenient = false

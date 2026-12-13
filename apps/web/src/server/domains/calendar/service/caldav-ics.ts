@@ -206,6 +206,7 @@ function instant(
   }
   const zone = timezone ?? HOUSEHOLD_TIMEZONE;
   try {
+    // oxlint-disable-next-line cubby/no-inline-display-format -- validates the zone name
     new Intl.DateTimeFormat("en-US", { timeZone: zone }).format();
   } catch {
     // SILENT: invalid() has return type `never` and always throws; it replaces

@@ -18,7 +18,7 @@ package struct MealSummaryView: View {
     package init(row: EntityRow) {
         self.row = row
         // Upcoming meals open on the plan; past meals on the menu card.
-        let initial: Mode = MealSummaryFacts(raw: row.raw).isAhead ? .matrix : .menu
+        let initial: Mode = MealSummaryDay(raw: row.raw).isAhead() ? .matrix : .menu
         _mode = State(initialValue: initial)  // state-init-ok
     }
 
@@ -54,7 +54,7 @@ struct MealSummaryFacts {
         let amount: String?
     }
 
-    let date: Date?
+    let day: MealSummaryDay
     let recipes: [Recipe]
     let foods: [Food]
     let cost: SummaryEstimate?
@@ -62,7 +62,7 @@ struct MealSummaryFacts {
     let protein: SummaryEstimate?
 
     init(raw: JSONValue) {
-        date = raw["date"]?.stringValue.flatMap(DatePresentation.parse)
+        day = MealSummaryDay(raw: raw)
         recipes = (raw["recipes"]?.arrayValue ?? []).enumerated().compactMap { index, item in
             guard let recipeID = item["recipeId"]?.stringValue ?? item["recipe"]?["id"]?.stringValue else {
                 return nil
@@ -86,12 +86,6 @@ struct MealSummaryFacts {
         cost = SummaryEstimate(raw["totals"]?["cost"])
         calories = SummaryEstimate(raw["totals"]?["macros"]?["calories"])
         protein = SummaryEstimate(raw["totals"]?["macros"]?["protein"])
-    }
-
-    /// A meal dated today or later is still ahead; one with no date is treated as planned.
-    var isAhead: Bool {
-        guard let date else { return true }
-        return date >= Calendar.current.startOfDay(for: .now)
     }
 
     var figures: [SummaryFigure] {
@@ -473,8 +467,11 @@ private struct MealMenuLens: View {
     private var card: some View {
         VStack(spacing: CubbyTokens.Space.md) {
             doubleRule
-            Text(facts.date.map { $0.formatted(.dateTime.weekday(.wide).month(.wide).day()) } ?? "Menu")
-                .cubbyEyebrow()
+            Text(
+                facts.day.value.flatMap { DatePresentation.format(day: $0, as: .weekdayLongMonthDay) }
+                    ?? "Menu"
+            )
+            .cubbyEyebrow()
             if facts.recipes.isEmpty && facts.foods.isEmpty {
                 Text("Nothing on the menu yet.")
                     .font(.cubbyEditorialBody.italic())

@@ -26,7 +26,6 @@ import { tradeSchema } from "@cubby/schemas/task-fields";
 import { countLabel } from "@cubby/shared/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
-import { format } from "date-fns";
 import { type FC, useEffect, useId, useMemo } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { z } from "zod";
@@ -35,6 +34,7 @@ import { PickerField } from "~/entity/forms/picker-field";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { DiscardLineFields } from "~/features/inventory/discard-line-fields";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
+import { householdLocalDate } from "~/lib/household-date";
 import { DecisionSteps } from "~/ui/domain/decision-steps";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
@@ -141,7 +141,7 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
       // The server caps the caller's requested default at the selected shelf
       // (see the effect below); this is only the first paint.
       quantity: defaultQuantity ?? 1,
-      date: format(new Date(), "yyyy-MM-dd"),
+      date: householdLocalDate(),
       reason: "",
       adjustInventory: entries.length > 0,
       inventoryEntryId: defaultInventoryEntryId ?? soleEntry?.id ?? "",

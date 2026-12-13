@@ -83,7 +83,16 @@ When adding a component under `src/ui/`, register its file in `src/features/syst
 
 ## Icons
 
-Every icon is named for what it means in `packages/shared/src/icons.ts`, which pairs a Phosphor glyph (web) with an SF Symbol (Apple). To add one, add an entry named for the meaning (`archive`, not `box`), mark a reused glyph with `sameGlyphAs`, and run `pnpm generate`. Web imports `~/ui/icons/<name>.gen` (`EditIcon`); schema data (option glyphs, entity and sidebar icons) stores the name. Only the registry modules import `@phosphor-icons/*`.
+Every icon is named for what it means in `packages/shared/src/icons.ts`, which pairs a Phosphor glyph (web) with an SF Symbol (Apple). To add one, add an entry named for the meaning (`archive`, not `box`), mark a reused glyph with `sameGlyphAs`, and run `pnpm generate`. Web imports `~/ui/icons/<name>.gen` (`EditIcon`); schema data (option glyphs, entity and sidebar icons) stores the name. Only the registry modules import `@phosphor-icons/*`. An entity's entry also holds its `emoji`, the text fallback for places that can't draw an icon (CLI output, notifications, share text). Generation copies that emoji into the compiled presentation, roster, summaries and Apple manifest, so entity declarations don't restate it. A record's own emoji field is separate editable data.
+
+Option glyphs load lazily through `ui/domain/option-glyphs.gen.ts`, except two rosters drawn synchronously. `pnpm generate` turns the `productCategory.feature` and `location.type` option glyphs into `CATEGORY_ICONS` and `LOCATION_ICONS` (`~/entity/generated/{category,location}-icons.gen`), value → component. It fails on a missing, extra or duplicate value. To change a category or location icon, edit the option's `glyph` in its declaration, never a web map.
+
+## Formatting
+
+- Use `formatCalendarDay` for civil dates and `formatInstant` for instants in `lib/date-format.ts`. Named presets include `dateShort`, `monthDay`, weekday labels, `clock` and date-time stamps. Timestamp strings carry a UTC offset or `Z`. Use `relativeDay` from `lib/date-span.ts` for civil distances and `formatRelative` or `formatCompactRelative` for elapsed time. `DateDisplay` owns live record labels and exact tooltips.
+- Use `formatCurrency` or `CurrencyValue` for money. Set `fixedCents` for aligned columns. Compact currency is for charts with full amounts in accessible labels. Use `formatCount` for grouped numbers and `formatPercent` for ratios in `lib/number-format.ts`.
+- Use `tryFormatAmount` for labeled amounts and ranges, and `formatDisplayQuantity` for computed quantities in `lib/quantity-presentation-core.ts`.
+- `cubby/no-inline-display-format` enforces shared formatting in handwritten app code outside root `lib/`. Protocol and query values, scheduling, and locale-configurable calendar labels opt out with `oxlint-disable-next-line cubby/no-inline-display-format -- <reason>` at the site.
 
 ## Do's and Don'ts
 

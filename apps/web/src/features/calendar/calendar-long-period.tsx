@@ -37,7 +37,7 @@ import {
 } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";
-import { formatCompactCurrency } from "~/lib/number-format";
+import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
 import { Picker } from "~/ui/forms/picker";
 import type { Icon } from "~/ui/icon";
 import { InProgressIcon } from "~/ui/icons/in-progress.gen";
@@ -243,8 +243,8 @@ function chipDraw(
   const amount =
     item.kind === "expense" || item.kind === "purchase"
       ? amountValue < 0
-        ? `−${formatCompactCurrency(-amountValue)}`
-        : formatCompactCurrency(planned ? (item.cost ?? 0) : amountValue)
+        ? `−${formatCurrency(-amountValue)}`
+        : formatCurrency(planned ? (item.cost ?? 0) : amountValue)
       : null;
   const suffix = rolled && late !== null ? `${late}d late` : null;
   return {
@@ -662,7 +662,7 @@ function monthTotalsOf(
       label,
       figure,
       planned: planned ? `+${planned}` : null,
-      spoken: `${name}: ${figure} spent${planned ? `, ${planned} planned` : ""}`,
+      spoken: `${name}: ${formatCurrency(total.actualSpend)} spent${planned ? `, ${formatCurrency(total.plannedSpend)} planned` : ""}`,
     });
   }
   return totals;
@@ -1167,10 +1167,10 @@ const LongPeriodDay = memo(function LongPeriodDay({
     formatCalendarDay(plain, "weekdayLongMonthDay"),
     countLabel(records, "record"),
     summary?.actualSpend
-      ? `${formatCompactCurrency(summary.actualSpend)} spent`
+      ? `${formatCurrency(summary.actualSpend)} spent`
       : null,
     summary?.plannedSpend
-      ? `${formatCompactCurrency(summary.plannedSpend)} planned`
+      ? `${formatCurrency(summary.plannedSpend)} planned`
       : null,
     summary?.mealCount ? countLabel(summary.mealCount, "meal") : null,
   ]

@@ -13,8 +13,8 @@ import SwiftUI
     import UIKit
 #endif
 
-/// Settings, in four sections: Server, Notifications, Advanced (this device's automatic work,
-/// image-job slots and photo analysis) and About. iPhone pushes it from Today and iPad shows it as
+/// Settings, in five sections: Server, Notifications, Browser Companion, Advanced (this device's
+/// automatic work, image-job slots and photo analysis) and About. iPhone pushes it from Today and iPad shows it as
 /// a sidebar pane; Mac opens the same sections as panes of its Settings window (`SettingsWindow`).
 struct SettingsView: View {
     var isSidebarRoot = false
@@ -32,6 +32,7 @@ struct SettingsView: View {
             ThisDeviceSettingsSection()
             NotificationSettingsSection()
             if model.phase == .signedIn {
+                BrowserCompanionSettingsSection()
                 AdvancedSettingsSection(openDeveloperTools: openDeveloperTools)
                 if model.photoAnalysisStore != nil { PhotoAnalysisSettingsSection() }
             }
@@ -77,13 +78,19 @@ struct SettingsView: View {
     struct SettingsWindow: View {
         @Environment(AppModel.self) private var model
         @Environment(\.openWindow) private var openWindow
+        @State private var selection = SettingsPane.server
+        @State private var focusedHandoffID: String?
+
+        enum SettingsPane: Hashable {
+            case server, thisDevice, notifications, browser, advanced, about
+        }
 
         var body: some View {
-            TabView {
-                Tab("Server", systemImage: CubbyIcon.server.systemName) {
+            TabView(selection: $selection) {
+                Tab("Server", systemImage: CubbyIcon.server.systemName, value: .server) {
                     pane { ServerSettingsSection() }
                 }
-                Tab("This device", systemImage: CubbyIcon.laptop.systemName) {
+                Tab("This device", systemImage: CubbyIcon.laptop.systemName, value: .thisDevice) {
                     pane {
                         ThisDeviceSettingsSection { selection in
                             model.navigator.openRecord(selection)
@@ -91,11 +98,14 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Tab("Notifications", systemImage: CubbyIcon.notification.systemName) {
+                Tab("Notifications", systemImage: CubbyIcon.notification.systemName, value: .notifications) {
                     pane { NotificationSettingsSection() }
                 }
                 if model.phase == .signedIn {
-                    Tab("Advanced", systemImage: CubbyIcon.settings.systemName) {
+                    Tab("Browser", systemImage: CubbyIcon.web.systemName, value: .browser) {
+                        pane { BrowserCompanionSettingsSection(focusedHandoffID: focusedHandoffID) }
+                    }
+                    Tab("Advanced", systemImage: CubbyIcon.settings.systemName, value: .advanced) {
                         pane {
                             AdvancedSettingsSection {
                                 model.navigator.openDev()
@@ -105,11 +115,19 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Tab("About", systemImage: CubbyIcon.info.systemName) {
+                Tab("About", systemImage: CubbyIcon.info.systemName, value: .about) {
                     pane { AboutSettingsSection() }
                 }
             }
             .frame(width: 540, height: 460)
+            // `RootView` opens this window for a Browser Companion link; the pane takes it here,
+            // whether the window was already open or is appearing for it.
+            .onChange(of: model.navigator.pendingBrowserCompanion, initial: true) { _, request in
+                guard let request, model.phase == .signedIn else { return }
+                focusedHandoffID = request.handoffID
+                selection = .browser
+                model.navigator.pendingBrowserCompanion = nil
+            }
         }
 
         private func pane(@ViewBuilder _ content: () -> some View) -> some View {
@@ -580,7 +598,7 @@ private struct PhotoStorageRows: View {
             .settingsRowHeight()
             LabeledContent("Rows") {
                 Text(
-                    "\(summary.hashedCount.formatted()) hashed · \(summary.classifiedCount.formatted()) classified · \(summary.syncedSightingCount.formatted()) synced"
+                    "\(ValueFormat.count(summary.hashedCount)) hashed · \(ValueFormat.count(summary.classifiedCount)) classified · \(ValueFormat.count(summary.syncedSightingCount)) synced"
                 )
             }
             .settingsRowHeight()

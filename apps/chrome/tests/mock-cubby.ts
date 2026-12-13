@@ -1,41 +1,224 @@
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 
 import {
+  browserClipInput,
+  browserClipOut,
+  browserCompanionConfig,
+  browserCompanionHeartbeatInput,
+  browserContextInput,
+  browserContextOut,
+  browserMediaUploadInput,
+  browserMediaUploadOut,
+  browserMissingOrdersInput,
+  browserMissingOrdersOut,
+  browserTaskClaimInput,
+  browserTaskClaimOut,
+  browserTaskReportInput,
+  browserTaskReportOut,
+  resumeBrowserHandoffOut,
+  type BrowserTaskReportInput,
+} from "@cubby/schemas/browser-companion";
+import {
   retailerIntakeExternalKey,
+  retailerIntakeResult,
   retailerIntakeSubmission,
   type RetailerIntakeOrder,
 } from "@cubby/schemas/retailer-intake";
 
 /**
- * A local stand-in for Cubby's capture endpoints. It validates every capture
- * against the real intake schema and answers with the same status codes and
- * error codes as `apps/web/src/server/domains/retailer-capture`; it keeps
- * captures in memory and writes nothing anywhere.
+ * A local stand-in for Cubby's browser-companion endpoints. Every request body
+ * is parsed with the server's own schema from `@cubby/schemas` (receipts with
+ * the real intake schema), and every answer is parsed with the server's
+ * output schema before it is sent, so drift on either side fails the test
+ * that hit it. It keeps everything in memory and writes nothing anywhere.
+ * All data is synthetic.
  */
+type WireInput<Schema extends { _zod: { input: unknown } }> =
+  Schema["_zod"]["input"];
+
+export type MockConfig = WireInput<typeof browserCompanionConfig>;
+export type MockVendorAccount = MockConfig["vendorAccounts"][number];
+export type MockHandoff = MockConfig["activeHandoffs"][number];
+export type MockContext = WireInput<typeof browserContextOut>;
+export type MockTask = NonNullable<
+  WireInput<typeof browserTaskClaimOut>["task"]
+>;
+
+export type Call = { method: string; path: string; body: unknown };
+/** A request or answer that does not match the server's schema. */
+export type ContractViolation = {
+  path: string;
+  side: "request" | "response";
+  issues: unknown;
+};
+
 export type MockCubby = {
   origin: string;
   token: string;
   connectionCode: string;
-  /** Every accepted capture request, in order. */
+  /** Every accepted receipt capture, in order. */
   requests: RetailerIntakeOrder[];
-  /** Raw bodies, to prove nothing beyond the contract was sent. */
+  /** Raw receipt bodies, to prove nothing beyond the contract was sent. */
   rawBodies: string[];
   /** Distinct orders recorded (what convergence would see). */
   orders: Map<string, RetailerIntakeOrder>;
-  /** Simulates revoking the key from Cubby web settings. */
+  /** Every authorized call, in order. */
+  calls: Call[];
+  callsTo(path: string): Call[];
+  /** Bytes PUT to presigned upload URLs, by staged media key. */
+  uploads: Map<string, { contentType: string; bytes: number }>;
+  config: MockConfig;
+  /** Bumps the config; the next sync gets a new ETag. */
+  setConfig(edit: (config: MockConfig) => void): void;
+  /** Answers for `POST /context`, by page URL prefix. */
+  contexts: Map<string, Partial<MockContext>>;
+  /** Tasks handed out by `POST /tasks/next`, first first. */
+  tasks: MockTask[];
+  reports: { id: string; body: BrowserTaskReportInput }[];
+  configResponses: number[];
+  /** Requests and answers that broke the wire contract; must stay empty. */
+  violations: ContractViolation[];
   revoke(): void;
   revokedBy: "member_web" | "extension" | null;
   close(): Promise<void>;
 };
 
 const readBody = (request: IncomingMessage) =>
-  new Promise<string>((resolve, reject) => {
-    let body = "";
-    request.setEncoding("utf8");
-    request.on("data", (chunk: string) => (body += chunk));
-    request.on("end", () => resolve(body));
+  new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => resolve(Buffer.concat(chunks)));
     request.on("error", reject);
   });
+
+/** Shortcode body characters (no 0/O, 1/I/L), as Cubby mints them. */
+const SHORTCODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+
+/** The synthetic Purchase shortcode the mock files an order under. */
+export const purchaseShortcodeFor = (orderId: string) =>
+  "PUR-" +
+  orderId
+    .replaceAll("-", "")
+    .slice(-5)
+    .replaceAll(/\d/gu, (digit) => SHORTCODE_CHARS[Number(digit)]!);
+
+/** A VendorAccount override set explicitly to `value`. */
+export const policy = (value: boolean) => ({
+  mode: "explicit" as const,
+  storedValue: value,
+  value,
+  fallbackValue: value,
+  source: "vendorAccount",
+  matchesFallback: true,
+  canReset: true,
+});
+
+/** A VendorAccount override left unset: it follows the member default. */
+const inherited = (value: boolean) => ({
+  mode: "inherit" as const,
+  storedValue: null,
+  value,
+  fallbackValue: value,
+  source: "member",
+  matchesFallback: true,
+  canReset: false,
+});
+
+/** Re-resolves inherited overrides from the member defaults, as Cubby does. */
+function resolveInherited(config: MockConfig) {
+  const defaults = {
+    passiveCapture: config.settings.passiveOrderCapture,
+    quietBackfill: config.settings.quietOrderListBackfill,
+    backgroundFetch: config.settings.backgroundOrderFetch,
+  };
+  for (const account of config.vendorAccounts)
+    for (const [field, value] of Object.entries(defaults) as [
+      keyof typeof defaults,
+      boolean,
+    ][])
+      if (account[field].mode === "inherit")
+        account[field] = { ...account[field], value, fallbackValue: value };
+}
+
+const health = () => ({
+  lastCaptureAt: null,
+  needsHumanCount: 0,
+  chromePermissionHealthy: true,
+});
+
+export const amazonAccount: MockVendorAccount = {
+  vendorAccountId: "VACCT-AMZ22",
+  vendorId: "VEN-AMZ22",
+  vendorName: "Amazon",
+  accountLabel: "Example Member",
+  vendorDomains: ["amazon.com"],
+  siblingDomains: ["wholefoodsmarket.com"],
+  passiveCapture: policy(true),
+  quietBackfill: policy(false),
+  backgroundFetch: inherited(false),
+  health: health(),
+};
+
+export const wholeFoodsAccount: MockVendorAccount = {
+  vendorAccountId: "VACCT-WFM22",
+  vendorId: "VEN-WFM22",
+  vendorName: "Whole Foods Market",
+  accountLabel: "Example Member",
+  vendorDomains: ["wholefoodsmarket.com"],
+  siblingDomains: ["amazon.com"],
+  passiveCapture: policy(true),
+  quietBackfill: policy(false),
+  backgroundFetch: policy(false),
+  health: health(),
+};
+
+export function defaultConfig(): MockConfig {
+  return {
+    version: 1,
+    grant: {
+      id: "00000000-0000-4000-8000-000000000001",
+      deviceLabel: "Test Chrome",
+    },
+    member: { name: "Example Member" },
+    settings: {
+      passiveOrderCapture: true,
+      quietOrderListBackfill: false,
+      checkoutBadgeDetection: true,
+      livePopupMemory: true,
+      downloadPdfPrompt: true,
+      aiReceiptAutoSettle: true,
+      backgroundProductEnrichment: false,
+      backgroundOrderFetch: false,
+      backgroundDailyCap: 15,
+      macSignInNotifications: true,
+      approvedDomains: ["amazon.com", "wholefoodsmarket.com"],
+      deniedDomains: [],
+    },
+    vendorAccounts: [structuredClone(amazonAccount)],
+    approvedDomains: ["amazon.com", "wholefoodsmarket.com"],
+    effectiveDeniedDomains: ["blocked.example"],
+    activeHandoffs: [],
+  };
+}
+
+const emptyContext = (): MockContext => ({
+  purchase: null,
+  product: null,
+  recentProjects: [],
+  recentProducts: [],
+  domainApproved: false,
+  vendorAccount: null,
+});
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+const ENTITY_PREFIX = {
+  purchase: "PUR",
+  product: "PRD",
+  recipe: "RCP",
+  project: "PRJ",
+} as const;
 
 export async function startMockCubby(): Promise<MockCubby> {
   const token = `cct_${"T".repeat(43)}`;
@@ -43,33 +226,357 @@ export async function startMockCubby(): Promise<MockCubby> {
     requests: [] as RetailerIntakeOrder[],
     rawBodies: [] as string[],
     orders: new Map<string, RetailerIntakeOrder>(),
+    calls: [] as Call[],
+    uploads: new Map<string, { contentType: string; bytes: number }>(),
+    config: defaultConfig(),
+    configVersion: 1,
+    contexts: new Map<string, Partial<MockContext>>(),
+    tasks: [] as MockTask[],
+    reports: [] as { id: string; body: BrowserTaskReportInput }[],
+    configResponses: [] as number[],
+    violations: [] as ContractViolation[],
     revokedBy: null as MockCubby["revokedBy"],
+    uploadCount: 0,
+  };
+  let origin = "";
+  const etag = () =>
+    `"cfg-${state.configVersion}-${createHash("sha256")
+      .update(JSON.stringify(state.config))
+      .digest("hex")
+      .slice(0, 12)}"`;
+
+  type Send = (status: number, body?: unknown, extra?: object) => void;
+  type Schema<T> = {
+    safeParse(
+      value: unknown,
+    ):
+      | { success: true; data: T }
+      | { success: false; error: { issues: unknown } };
+  };
+
+  /** Parses a request body with the server's schema, or answers 422. */
+  const accept = <T>(
+    path: string,
+    schema: Schema<T>,
+    body: unknown,
+    send: Send,
+  ): T | null => {
+    const parsed = schema.safeParse(body ?? {});
+    if (parsed.success) return parsed.data;
+    state.violations.push({
+      path,
+      side: "request",
+      issues: parsed.error.issues,
+    });
+    send(422, {
+      error: "invalid_payload",
+      message: "The request does not match the Browser Companion contract.",
+      issues: parsed.error.issues,
+    });
+    return null;
+  };
+
+  /** Sends `body` only once the server's output schema accepts it. */
+  const reply = <T>(
+    path: string,
+    schema: Schema<T>,
+    body: unknown,
+    send: Send,
+    status = 200,
+    extra?: object,
+  ) => {
+    const parsed = schema.safeParse(body);
+    if (parsed.success) return send(status, parsed.data, extra);
+    state.violations.push({
+      path,
+      side: "response",
+      issues: parsed.error.issues,
+    });
+    return send(500, { error: "invalid_payload", message: "Mock drift." });
+  };
+
+  const stagedKey = () => {
+    let n = ++state.uploadCount;
+    let body = "";
+    for (let index = 0; index < 5; index++) {
+      body = SHORTCODE_CHARS[n % SHORTCODE_CHARS.length] + body;
+      n = Math.floor(n / SHORTCODE_CHARS.length);
+    }
+    return "IMG-" + body;
+  };
+
+  /** Answers an authorized capture-API call. */
+  const answer = (
+    path: string,
+    method: string,
+    body: Record<string, unknown> | null,
+    raw: string,
+    ifNoneMatch: string | undefined,
+    send: Send,
+  ) => {
+    if (path === "/api/capture/grant" && method === "DELETE") {
+      state.revokedBy ??= "extension";
+      return send(204);
+    }
+    if (path === "/api/capture/config" && method === "GET") {
+      const tag = etag();
+      if (ifNoneMatch === tag) {
+        state.configResponses.push(304);
+        return send(304, undefined, { etag: tag });
+      }
+      state.configResponses.push(200);
+      return reply(path, browserCompanionConfig, state.config, send, 200, {
+        etag: tag,
+      });
+    }
+    if (method !== "POST")
+      return send(404, { error: "not_found", message: "Not found." });
+    if (path === "/api/capture/heartbeat") {
+      if (!accept(path, browserCompanionHeartbeatInput, body, send)) return;
+      return send(204);
+    }
+    if (path === "/api/capture/retailer") {
+      state.rawBodies.push(raw);
+      const parsed = retailerIntakeSubmission.safeParse(body);
+      if (!parsed.success)
+        return send(422, {
+          error: "invalid_payload",
+          message: JSON.stringify(parsed.error.issues),
+        });
+      const { order } = parsed.data;
+      state.requests.push(order);
+      const key = retailerIntakeExternalKey(order.retailer, order.orderId);
+      const replayed = state.orders.has(key);
+      state.orders.set(key, order);
+      return reply(
+        path,
+        retailerIntakeResult,
+        {
+          status: replayed ? "replayed" : "ingested",
+          externalKey: key,
+          extractionStatus: "ok",
+          extractionReason: null,
+          match: replayed ? "already_captured" : "new_order",
+          stage: "itemized",
+          purchaseShortcode: purchaseShortcodeFor(order.orderId),
+          completenessScore: 0.8,
+          openGapCount: 1,
+        },
+        send,
+      );
+    }
+    if (path === "/api/capture/media-upload") {
+      const input = accept(path, browserMediaUploadInput, body, send);
+      if (!input) return;
+      return reply(
+        path,
+        browserMediaUploadOut,
+        {
+          uploads: input.files.map((file) => {
+            const stagedMediaKey = stagedKey();
+            return {
+              stagedMediaKey,
+              uploadUrl: `${origin}/upload/${stagedMediaKey}`,
+              contentType: file.contentType,
+            };
+          }),
+        },
+        send,
+      );
+    }
+    if (path === "/api/capture/clip") {
+      const input = accept(path, browserClipInput, body, send);
+      if (!input) return;
+      const resolved =
+        input.destination === "auto" ? "document" : input.destination;
+      const attachedTo = input.targetProductId
+        ? ("product" as const)
+        : input.targetProjectId
+          ? ("project" as const)
+          : input.targetPurchaseId
+            ? ("purchase" as const)
+            : null;
+      const kind =
+        resolved === "recipe"
+          ? ("recipe" as const)
+          : resolved === "order"
+            ? ("purchase" as const)
+            : resolved === "product"
+              ? ("product" as const)
+              : attachedTo;
+      return reply(
+        path,
+        browserClipOut,
+        {
+          destination: resolved,
+          stage:
+            resolved === "order"
+              ? "needs_review"
+              : resolved === "document" || resolved === "product_cover"
+                ? "attached"
+                : "created",
+          entity: kind
+            ? {
+                kind,
+                shortcode: `${ENTITY_PREFIX[kind]}-SYN22`,
+                title: input.title,
+              }
+            : null,
+          preview: { summary: `Saved ${resolved} to Cubby.` },
+          attachedMedia: input.stagedMediaKeys ?? [],
+          domainApproved: input.approveDomain ?? false,
+          reviewReasons: resolved === "order" ? ["synthetic_review"] : [],
+        },
+        send,
+      );
+    }
+    if (path === "/api/capture/context") {
+      const input = accept(path, browserContextInput, body, send);
+      if (!input) return;
+      const match = [...state.contexts.entries()].find(([prefix]) =>
+        input.url.startsWith(prefix),
+      );
+      return reply(
+        path,
+        browserContextOut,
+        { ...emptyContext(), ...match?.[1] },
+        send,
+      );
+    }
+    if (path === "/api/capture/missing-orders") {
+      const input = accept(path, browserMissingOrdersInput, body, send);
+      if (!input) return;
+      return reply(
+        path,
+        browserMissingOrdersOut,
+        {
+          missingOrders: input.orderIds
+            .filter(
+              (id) =>
+                !state.orders.has(retailerIntakeExternalKey("amazon", id)),
+            )
+            .map((id) => ({
+              orderId: id,
+              detailUrl: `https://www.amazon.com/gp/your-account/order-details?orderID=${id}`,
+              reason: "not_captured",
+            })),
+        },
+        send,
+      );
+    }
+    if (path === "/api/capture/tasks/next") {
+      const input = accept(path, browserTaskClaimInput, body, send);
+      if (!input) return;
+      const index = state.tasks.findIndex(
+        (task) => !input.kinds || input.kinds.includes(task.kind),
+      );
+      const task = index === -1 ? null : state.tasks.splice(index, 1)[0]!;
+      return reply(
+        path,
+        browserTaskClaimOut,
+        {
+          task,
+          remainingToday: 10,
+          idleReason: task ? null : "no_gaps",
+        },
+        send,
+      );
+    }
+    const reportMatch = /^\/api\/capture\/tasks\/([^/]+)\/report$/u.exec(path);
+    if (reportMatch) {
+      const id = decodeURIComponent(reportMatch[1]!);
+      if (!UUID.test(id)) {
+        state.violations.push({ path, side: "request", issues: "task id" });
+        return send(422, {
+          error: "invalid_payload",
+          message: "Not a task id.",
+        });
+      }
+      const input = accept(path, browserTaskReportInput, body, send);
+      if (!input) return;
+      state.reports.push({ id, body: input });
+      return reply(
+        path,
+        browserTaskReportOut,
+        {
+          accepted: true,
+          stillEligible: input.outcome !== "completed",
+          status:
+            input.outcome === "completed"
+              ? "closed"
+              : input.outcome === "needs_human"
+                ? "needs_human"
+                : "active",
+        },
+        send,
+      );
+    }
+    const resumeMatch = /^\/api\/capture\/handoffs\/([^/]+)\/resume$/u.exec(
+      path,
+    );
+    if (resumeMatch) {
+      const id = decodeURIComponent(resumeMatch[1]!);
+      if (!UUID.test(id)) {
+        state.violations.push({ path, side: "request", issues: "handoff id" });
+        return send(422, {
+          error: "invalid_payload",
+          message: "Not a handoff id.",
+        });
+      }
+      if (!state.config.activeHandoffs.some((handoff) => handoff.id === id))
+        return send(404, {
+          error: "not_found",
+          message: "No open handoff with that id.",
+        });
+      state.config.activeHandoffs = state.config.activeHandoffs.filter(
+        (handoff) => handoff.id !== id,
+      );
+      state.configVersion += 1;
+      return reply(path, resumeBrowserHandoffOut, { resumed: true }, send);
+    }
+    return send(404, { error: "not_found", message: "Not found." });
   };
 
   const server: Server = createServer((request, response) => {
     void (async () => {
-      const origin = request.headers.origin ?? "";
+      const requestOrigin = request.headers.origin ?? "";
       const headers: Record<string, string> = {
         "content-type": "application/json",
         vary: "Origin",
       };
-      if (origin.startsWith("chrome-extension://")) {
-        headers["access-control-allow-origin"] = origin;
-        headers["access-control-allow-methods"] = "GET, POST, DELETE, OPTIONS";
-        headers["access-control-allow-headers"] = "authorization, content-type";
+      if (requestOrigin.startsWith("chrome-extension://")) {
+        headers["access-control-allow-origin"] = requestOrigin;
+        headers["access-control-allow-methods"] =
+          "GET, POST, PUT, DELETE, OPTIONS";
+        headers["access-control-allow-headers"] =
+          "authorization, content-type, if-none-match";
+        headers["access-control-expose-headers"] = "etag";
       }
-      const send = (status: number, body?: unknown) => {
-        response.writeHead(status, headers);
+      const send = (status: number, body?: unknown, extra = {}) => {
+        response.writeHead(status, { ...headers, ...extra });
         response.end(body === undefined ? undefined : JSON.stringify(body));
       };
       if (request.method === "OPTIONS") return send(204);
-      if (origin && !origin.startsWith("chrome-extension://"))
+      if (requestOrigin && !requestOrigin.startsWith("chrome-extension://"))
         return send(403, {
           error: "origin_forbidden",
           message: "Not allowed.",
         });
       if (request.headers.cookie)
         return send(400, { error: "invalid_payload", message: "No cookies." });
+
+      const url = new URL(request.url ?? "/", "http://mock");
+      const path = url.pathname;
+      // Presigned uploads carry no capture key, like a real object store.
+      if (path.startsWith("/upload/") && request.method === "PUT") {
+        const bytes = await readBody(request);
+        state.uploads.set(decodeURIComponent(path.slice("/upload/".length)), {
+          contentType: request.headers["content-type"] ?? "",
+          bytes: bytes.length,
+        });
+        return send(200, {});
+      }
+
       const presented = /^CubbyCapture (\S+)$/u.exec(
         request.headers.authorization ?? "",
       )?.[1];
@@ -78,55 +585,32 @@ export async function startMockCubby(): Promise<MockCubby> {
           error: "unauthorized",
           message: "Unknown capture key.",
         });
+      const raw =
+        request.method === "POST" ? (await readBody(request)).toString() : "";
+      const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+      state.calls.push({ method: request.method ?? "", path, body });
+      if (state.revokedBy && !(path === "/api/capture/grant"))
+        return send(401, {
+          error: "grant_revoked",
+          message: "This capture key was revoked.",
+        });
 
-      const path = new URL(request.url ?? "/", "http://mock").pathname;
-      if (path === "/api/capture/grant") {
-        if (request.method === "DELETE") {
-          state.revokedBy ??= "extension";
-          return send(204);
-        }
-        return send(200, {
-          status: state.revokedBy ? "revoked" : "active",
-          retailer: "amazon",
-          accountLabel: "Example Retailer · Member",
-          lastCaptureAt: null,
-          captureCount: state.orders.size,
-        });
-      }
-      if (path === "/api/capture/retailer" && request.method === "POST") {
-        if (state.revokedBy)
-          return send(401, {
-            error: "grant_revoked",
-            message: "This capture key was revoked.",
-          });
-        const raw = await readBody(request);
-        state.rawBodies.push(raw);
-        const parsed = retailerIntakeSubmission.safeParse(JSON.parse(raw));
-        if (!parsed.success)
-          return send(422, {
-            error: "invalid_payload",
-            message: JSON.stringify(parsed.error.issues),
-          });
-        const { order } = parsed.data;
-        state.requests.push(order);
-        const key = retailerIntakeExternalKey(order.retailer, order.orderId);
-        const replayed = state.orders.has(key);
-        state.orders.set(key, order);
-        return send(200, {
-          status: replayed ? "replayed" : "ingested",
-          externalKey: key,
-          match: replayed ? "already_captured" : "new_order",
-        });
-      }
-      return send(404, { error: "invalid_payload", message: "Not found." });
+      return answer(
+        path,
+        request.method ?? "",
+        body,
+        raw,
+        request.headers["if-none-match"],
+        send,
+      );
     })();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no port");
-  const origin = `http://127.0.0.1:${address.port}`;
+  origin = `http://127.0.0.1:${address.port}`;
   const encodedOrigin = Buffer.from(origin).toString("base64url");
-  const mock: MockCubby = {
+  return {
     origin,
     token,
     connectionCode: `cubbycap1.${encodedOrigin}.${token}`,
@@ -138,6 +622,37 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     get orders() {
       return state.orders;
+    },
+    get calls() {
+      return state.calls;
+    },
+    callsTo: (path: string) =>
+      state.calls.filter((call) => call.path === "/api/capture/" + path),
+    get uploads() {
+      return state.uploads;
+    },
+    get config() {
+      return state.config;
+    },
+    setConfig(edit) {
+      edit(state.config);
+      resolveInherited(state.config);
+      state.configVersion += 1;
+    },
+    get contexts() {
+      return state.contexts;
+    },
+    get tasks() {
+      return state.tasks;
+    },
+    get reports() {
+      return state.reports;
+    },
+    get configResponses() {
+      return state.configResponses;
+    },
+    get violations() {
+      return state.violations;
     },
     get revokedBy() {
       return state.revokedBy;
@@ -151,5 +666,10 @@ export async function startMockCubby(): Promise<MockCubby> {
         server.close(() => resolve());
       }),
   };
-  return mock;
 }
+
+/** A 240×240 opaque PNG, for image staging. */
+export const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAPAAAADwCAIAAACxN37FAAAB1klEQVR42u3SAQ0AAAjDsMtBDrKRhQ9oUgXLMl1wRiTA0GBoMDQYGkODocHQYGgwNIYGQ4OhwdBgaAwNhgZDg6HB0BgaDA2GBkODoTE0GBoMDYYGQ2NoMDQYGgwNhsbQYGgwNBgaQ4OhwdBgaDA0hgZDg6HB0GBoDA2GBkODocHQGBoMDYYGQ4OhMTQYGgwNhgZDY2gwNBgaDA2GxtBgaDA0GBoMjaHB0GBoMDSGBkODocHQYGgMDYYGQ4OhwdAYGgwNhgZDg6ExNBgaDA2GBkNjaDA0GBoMDYbG0GBoMDQYGgyNocHQYGgwNIZWAUODocHQYGgMDYYGQ4OhwdAYGgwNhgZDg6ExNBgaDA2GBkNjaDA0GBoMDYbG0GBoMDQYGgyNocHQYGgwNBgaQ4OhwdBgaAwNhgZDg6HB0BgaDA2GBkODoTE0GBoMDYYGQ2NoMDQYGgwNhsbQYGgwNBgaDI2hwdBgaDA0GBpDg6HB0GBoDK0ChgZDg6HB0BgaDA2GBkODoTE0GBoMDYYGQ2NoMDQYGgwNhsbQYGgwNBgaDI2hwdBgaDA0GBpDg6HB0GBoMDSGBkODocHQGBoMDYYGQ4OhMTQYGgwNhgZDY2gwNBgaDA2G5osFIGhQeOwfoEkAAAAASUVORK5CYII=",
+  "base64",
+);

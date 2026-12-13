@@ -343,8 +343,7 @@ function DateBound({
           </div>
           {daysInvalid ? (
             <p id={daysHintId} className="px-1 text-xs text-destructive">
-              Enter whole days, up to{" "}
-              {RELATIVE_DATE_MAX_DAYS.toLocaleString("en-US")}.
+              Enter whole days, up to {formatCount(RELATIVE_DATE_MAX_DAYS)}.
             </p>
           ) : (
             <p id={daysHintId} className="px-1 text-xs text-muted-foreground">

@@ -129,7 +129,7 @@ struct EntitySummaryFacts {
         if field.reference?.multiple == true,
             let items = field.surfaceValue(in: row.raw, surface: "detail")?.arrayValue
         {
-            return items.isEmpty ? nil : items.count.formatted()
+            return items.isEmpty ? nil : ValueFormat.count(items.count)
         }
         let text =
             FieldEnvelopePresentation.allocatedReferenceLabel(

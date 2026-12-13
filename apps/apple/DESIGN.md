@@ -277,6 +277,14 @@ Library opens the declared browse roots directly, grouped and ordered by `Sideba
 
 iOS launch uses a static Cubby title on the system grouped background, matching the first runtime frame. Session restoration adds a labelled “Checking sign-in” indicator as soon as SwiftUI renders. Never add a timer or hold launch for branding; the system launch screen cannot animate while the process is starting or paused by a debugger.
 
+## Formatting
+
+Use `DatePresentation.format(day:as:)` for a validated civil day and `DatePresentation.format(_:as:)` for an instant. Labels default to the household zone and the person's locale and clock. `DateDisplay` owns live record ages and exact timestamp help.
+
+Use `ValueFormat.currency` in prose and calendar totals, and `columnCurrency` for aligned cents. Use `count` for counts and decimal scale labels, `amount` for labeled units and ranges, and `displayQuantity` for computed quantities. Calendar totals carry cents through to accessibility labels. Widgets use the household day for deliveries and the device's clock for update and quiet-hours text.
+
+Apple lint checks handwritten date, formatter and currency calls. A deliberate exception, such as a capture time, a parser or a diagnostic, says why in `// display-format-ok: <reason>` on its line or the comment line above. Editors, percentages, and nutrition precision keep their purpose-specific formatting.
+
 ## App Intents
 
 Intents call the operations the app already calls; there is no intent-only write. Log a meal, Add a task and Record a harvest are plain `entity.mutate` creates (Meal for today, Task with an optional due day, a harvest Garden entry at the planting's location), validated by the server's create schema and confirmed in the intent's own dialog before anything is sent. A planting without a location refuses with a dialog instead of guessing one. Count never writes: it opens Camera's Count mode on the guarded recount for the chosen location (`cubby://camera?mode=count&location=…`), where the member stages and commits as usual. Parameters resolve through `CubbyEntity` queries constrained to one kind, so an edited Shortcut cannot pass a Product where a Planting belongs. App Shortcut phrases embed only entity parameters, never free text, and stay at ten or fewer.

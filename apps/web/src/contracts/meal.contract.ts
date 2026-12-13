@@ -76,11 +76,13 @@ const dailyIntakeOut = z.object({
   date: plainDate,
   partyId: ledgerPartyShortcode,
   status: z.enum(["planned", "logged"]),
+  hasEstimates: z.boolean(),
   nutrition: compactNutrition.nullable(),
   meals: z.array(
     z.object({
       mealId: mealShortcode,
       name: z.string().nullable(),
+      hasEstimates: z.boolean(),
       nutrition: compactNutrition,
       foods: z
         .array(
@@ -89,6 +91,7 @@ const dailyIntakeOut = z.object({
             grams: z.number().nullable(),
             amount: schemas.mealFoodAmount.nullable(),
             sourceKind: z.enum(["recipe", "product", "ingredient", "manual"]),
+            isEstimate: z.boolean(),
             nutrition: compactNutrition,
           }),
         )

@@ -191,6 +191,7 @@ function resolveSettings<TData>(
     ((event: CalendarEvent<TData>) => event.priority ?? 0);
   return {
     timeZone:
+      // oxlint-disable-next-line cubby/no-inline-display-format -- reads the runtime zone
       options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     locale: options.locale,
     weekStartsOn:

@@ -1,184 +1,62 @@
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import { RETAILER_INTAKE_RETAILERS } from "@cubby/schemas/retailer-intake";
-import {
-  chromium,
-  expect,
-  test,
-  type BrowserContext,
-  type Page,
-  type Worker,
-} from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-import { freshReceipt } from "../src/fresh.ts";
 import { extractAmazonOrder } from "../src/extract-amazon.ts";
+import { freshReceipt } from "../src/fresh.ts";
 import { RETAILERS } from "../src/retailers.ts";
-import { startMockCubby, type MockCubby } from "./mock-cubby.ts";
+import {
+  connect,
+  FIRST_ORDER,
+  fixtures,
+  HISTORY_URL,
+  historyCard,
+  launch,
+  openOptions,
+  ORDER_URL,
+  popupFor,
+  quiet,
+  root,
+  SEARCH_URL,
+  SECOND_ORDER,
+  storedActivity,
+  visit,
+} from "./harness.ts";
+import {
+  policy,
+  purchaseShortcodeFor,
+  wholeFoodsAccount,
+} from "./mock-cubby.ts";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const dist = join(root, "dist");
-const fixtures = join(root, "tests", "fixtures");
+/** The connected Cubby's page for a Purchase shortcode. */
+const purchasePage = (origin: string, id: string) =>
+  `${origin}/${purchaseShortcodeFor(id)}`;
 
-const ORDER_URL =
-  "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000001&ref=ppx_yo_dt_b_order_details_o00";
-const HISTORY_URL = "https://www.amazon.com/gp/css/order-history";
-const FIRST_ORDER = "111-0000000-0000001";
-const SECOND_ORDER = "111-0000000-0000002";
-/** A Your Orders card: an order the member has not opened. */
-const historyCard = (id: string, path = "/gp/your-account/order-details") => `
-<div class="order-card">
-  <div class="order-header">
-    <span class="aok-break-word">January 15, 2026</span>
-    <span class="aok-break-word">$26.47</span>
-    ${id}<a href="${path}?orderID=${id}">Details</a>
-  </div>
-  <a href="/dp/B000000001"><img width="50" height="50" alt=""></a>
-  <a href="/progress-tracker/package?orderId=${id}">Track package</a>
-</div>`;
-const SEARCH_URL = "https://www.amazon.com/s?k=synthetic";
-/** Long enough for an unwanted capture to have reached the mock. */
-const QUIET_MS = 1_500;
-
-type Harness = {
-  context: BrowserContext;
-  worker: Worker;
-  extensionId: string;
-  mock: MockCubby;
-  cleanup(): Promise<void>;
-};
-
-/**
- * `store`: the packaged build exactly as a member loads it.
- * `consented`: the same build with the retailer host already granted, which is
- * the state Chrome leaves after the member accepts its permission prompt.
- * Chrome for Testing cannot accept that native prompt under automation, so the
- * opt-in tests start from here; the extension's own approval is still
- * required and exercised.
- */
-async function launch(variant: "store" | "consented"): Promise<Harness> {
-  const scratch = await mkdtemp(join(tmpdir(), "cubby-capture-test-"));
-  let extensionDir = dist;
-  if (variant === "consented") {
-    extensionDir = join(scratch, "extension");
-    await cp(dist, extensionDir, { recursive: true });
-    const manifestPath = join(extensionDir, "manifest.json");
-    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as Record<
-      string,
-      unknown
-    >;
-    manifest["host_permissions"] = manifest["optional_host_permissions"];
-    delete manifest["optional_host_permissions"];
-    await writeFile(manifestPath, JSON.stringify(manifest));
-  }
-  // A disposable profile: never the member's own Chrome profile.
-  const context = await chromium.launchPersistentContext(
-    join(scratch, "profile"),
-    {
-      channel: "chromium",
-      headless: true,
-      args: [
-        `--disable-extensions-except=${extensionDir}`,
-        `--load-extension=${extensionDir}`,
-        "--host-resolver-rules=EXCLUDE 127.0.0.1, EXCLUDE localhost, MAP * ~NOTFOUND",
-      ],
-    },
-  );
-  const [orderHtml, searchHtml] = await Promise.all([
-    readFile(join(fixtures, "amazon-order-details.html"), "utf8"),
-    readFile(join(fixtures, "amazon-search.html"), "utf8"),
-  ]);
-  // Synthetic retailer pages; nothing leaves the machine.
-  await context.route("https://www.amazon.com/**", (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === "/gp/your-account/order-details") {
-      const id =
-        new URL(route.request().url()).searchParams.get("orderID") ?? "";
-      return route.fulfill({
-        contentType: "text/html",
-        body: orderHtml.replaceAll(FIRST_ORDER, id),
-      });
-    }
-    if (path === "/gp/css/order-history")
-      return route.fulfill({
-        contentType: "text/html",
-        body: historyCard(FIRST_ORDER) + historyCard(SECOND_ORDER),
-      });
-    if (path === "/s")
-      return route.fulfill({ contentType: "text/html", body: searchHtml });
-    return route.fulfill({ status: 404, body: "" });
-  });
-  await context.route("https://m.media-amazon.com/images/I/**", (route) =>
-    route.fulfill({ status: 404, body: "" }),
-  );
-  const worker =
-    context.serviceWorkers()[0] ??
-    (await context.waitForEvent("serviceworker"));
-  const extensionId = new URL(worker.url()).host;
-  const mock = await startMockCubby();
-  return {
-    context,
-    worker,
-    extensionId,
-    mock,
-    cleanup: async () => {
-      await context.close();
-      await mock.close();
-      await rm(scratch, { recursive: true, force: true });
-    },
-  };
-}
-
-async function openOptions(harness: Harness): Promise<Page> {
-  const page = await harness.context.newPage();
-  await page.goto(`chrome-extension://${harness.extensionId}/options.html`);
-  return page;
-}
-
-async function connect(harness: Harness) {
-  const options = await openOptions(harness);
-  await options
-    .getByLabel("Connection code from Cubby")
-    .fill(harness.mock.connectionCode);
-  await options.getByRole("button", { name: "Connect" }).click();
-  await expect(options.locator("#connection-status")).toContainText(
-    "Connected · Capture off",
-  );
-  await expect(options.locator("#connect-form")).toBeHidden();
-  await expect(options.locator("#account")).toHaveText(
-    "Example Retailer · Member",
-  );
-  return options;
-}
-
-async function visit(harness: Harness, url: string) {
-  const page = await harness.context.newPage();
-  await page.goto(url);
-  return page;
-}
-
-/** The search for an order number on the connected Cubby. */
-const cubbyOrder = (harness: Harness, id: string) =>
-  harness.mock.origin + "/search?q=" + id;
-
-const storedCaptures = (harness: Harness) =>
-  harness.worker.evaluate(async () => {
-    const { captures } = await chrome.storage.local.get("captures");
-    return (captures ?? []) as Array<{ orderId: string; outcome: string }>;
-  });
-
-test("the extension's retailer registry matches the intake contract", async () => {
+test("the manifest asks for the companion's permissions and the registry matches the intake contract", async () => {
   const manifest = JSON.parse(
     await readFile(join(root, "manifest.json"), "utf8"),
   ) as Record<string, unknown>;
-  expect(manifest["permissions"]).toEqual(["storage", "scripting"]);
+  expect(manifest["version"]).toBe("0.8.0");
+  expect(manifest["name"]).toBe("Cubby Capture");
+  expect(manifest["permissions"]).toEqual([
+    "storage",
+    "scripting",
+    "activeTab",
+    "contextMenus",
+    "alarms",
+    "downloads",
+  ]);
   expect(manifest["host_permissions"]).toBeUndefined();
   expect(manifest["content_scripts"]).toBeUndefined();
-  expect(manifest["optional_host_permissions"]).toEqual(
-    RETAILERS.flatMap((retailer) => retailer.originPatterns),
-  );
+  expect(manifest["optional_host_permissions"]).toEqual([
+    ...RETAILERS.flatMap((retailer) => retailer.originPatterns),
+    "https://*/*",
+  ]);
+  expect(manifest["content_security_policy"]).toEqual({
+    extension_pages: "script-src 'self'; object-src 'none'; base-uri 'none'",
+  });
   for (const retailer of RETAILERS) {
     const contract = RETAILER_INTAKE_RETAILERS[retailer.key];
     expect(retailer.label).toBe(contract.label);
@@ -190,13 +68,16 @@ test("the extension's retailer registry matches the intake contract", async () =
   }
 });
 
-test("without a grant, a connected extension reads no retailer page", async () => {
+test("without Chrome host access, a connected extension reads no retailer page and offers the grant", async () => {
   const harness = await launch("store");
   try {
     const options = await connect(harness);
-    await expect(options.locator("#retailers")).toContainText(
-      "Allow Amazon order pages",
+    await expect(options.locator("#access-list")).toContainText(
+      "Amazon is on in Cubby but Chrome can’t read it here.",
     );
+    await expect(
+      options.getByRole("button", { name: "Grant Chrome access" }),
+    ).toBeVisible();
     expect(
       await harness.worker.evaluate(() =>
         chrome.permissions.contains({ origins: ["https://www.amazon.com/*"] }),
@@ -204,40 +85,42 @@ test("without a grant, a connected extension reads no retailer page", async () =
     ).toBe(false);
     await visit(harness, ORDER_URL);
     await visit(harness, HISTORY_URL);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    await quiet();
     expect(harness.mock.requests).toHaveLength(0);
-    expect(await storedCaptures(harness)).toHaveLength(0);
+    expect(await storedActivity(harness)).toHaveLength(0);
   } finally {
     await harness.cleanup();
   }
 });
 
-test("after opt-in, every visit to an order page is sent and Cubby replays an unchanged one", async () => {
+test("with Cubby's policy on, every visit to an order page is sent with its stage, and Cubby replays an unchanged one", async () => {
   const harness = await launch("consented");
   try {
+    harness.mock.setConfig((config) => {
+      config.vendorAccounts[0]!.passiveCapture = policy(false);
+    });
     const options = await connect(harness);
 
-    // Host access alone is not approval: nothing until the member opts in.
+    // Host access alone is not approval: nothing until Cubby turns it on.
     await visit(harness, ORDER_URL);
     await visit(harness, HISTORY_URL);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    await quiet();
     expect(harness.mock.requests).toHaveLength(0);
 
-    await options
-      .getByRole("button", { name: "Allow Amazon order pages" })
-      .click();
-    await expect(options.locator("#retailers")).toContainText(
-      "Turn off Amazon",
-    );
+    harness.mock.setConfig((config) => {
+      config.vendorAccounts[0]!.passiveCapture = policy(true);
+    });
+    await options.bringToFront();
+    await options.reload();
+    await expect(options.locator("#connection-status")).toHaveText("Connected");
 
     await visit(harness, ORDER_URL);
     await expect.poll(() => harness.mock.requests.length).toBe(1);
     const [order] = harness.mock.requests;
     expect(order).toMatchObject({
       retailer: "amazon",
-      orderId: "111-0000000-0000001",
-      pageUrl:
-        "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000001",
+      orderId: FIRST_ORDER,
+      pageUrl: `https://www.amazon.com/gp/your-account/order-details?orderID=${FIRST_ORDER}`,
       orderedAt: "2026-01-15",
       currency: "USD",
       grandTotal: 26.47,
@@ -283,7 +166,7 @@ test("after opt-in, every visit to an order page is sent and Cubby replays an un
 
     // A non-order page of the approved retailer is never read.
     await visit(harness, SEARCH_URL);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    await quiet();
     expect(harness.mock.requests).toHaveLength(1);
 
     // Revisiting an unchanged order sends it again: Cubby's replay, not a
@@ -291,18 +174,26 @@ test("after opt-in, every visit to an order page is sent and Cubby replays an un
     await visit(harness, ORDER_URL);
     await expect.poll(() => harness.mock.requests.length).toBe(2);
     await expect
-      .poll(async () => (await storedCaptures(harness))[0]?.outcome)
+      .poll(async () => (await storedActivity(harness))[0]?.outcome)
       .toBe("replayed");
     expect(harness.mock.requests[1]).toEqual(harness.mock.requests[0]);
     expect(harness.mock.orders.size).toBe(1);
+    expect((await storedActivity(harness))[0]).toMatchObject({
+      stage: "itemized",
+      entityShortcode: purchaseShortcodeFor(FIRST_ORDER),
+    });
     await options.bringToFront();
     await options.reload();
     await expect(options.locator("#captures a").first()).toHaveAttribute(
       "href",
-      cubbyOrder(harness, FIRST_ORDER),
+      purchasePage(harness.mock.origin, FIRST_ORDER),
+    );
+    await expect(options.locator("#captures a").nth(1)).toHaveAttribute(
+      "href",
+      "cubby://entity/" + purchaseShortcodeFor(FIRST_ORDER),
     );
     await expect(options.locator("#captures")).toContainText(
-      "Already in Cubby",
+      "Itemized · 80% complete",
     );
   } finally {
     await harness.cleanup();
@@ -313,20 +204,17 @@ test("revocation in Cubby stops collection", async () => {
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
-    await options
-      .getByRole("button", { name: "Allow Amazon order pages" })
-      .click();
     await visit(harness, ORDER_URL);
     await expect.poll(() => harness.mock.requests.length).toBe(1);
 
     const submittedBeforeRevocation = harness.mock.rawBodies.length;
     harness.mock.revoke();
     await harness.worker.evaluate(() =>
-      chrome.storage.local.remove("captures"),
+      chrome.storage.local.remove("activity"),
     );
     await visit(harness, ORDER_URL);
     await expect
-      .poll(async () => (await storedCaptures(harness))[0]?.outcome)
+      .poll(async () => (await storedActivity(harness))[0]?.outcome)
       .toBe("refused");
     await expect(options.locator("#connection-status")).toContainText(
       "Stopped: This capture key was revoked.",
@@ -334,37 +222,59 @@ test("revocation in Cubby stops collection", async () => {
 
     expect(harness.mock.rawBodies).toHaveLength(submittedBeforeRevocation);
     // Stopped for good: later visits send nothing until a new code.
-    const sent = harness.mock.rawBodies.length;
-    await harness.worker.evaluate(() =>
-      chrome.storage.local.remove("captures"),
-    );
+    const calls = harness.mock.calls.length;
     await visit(harness, ORDER_URL);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
-    expect(harness.mock.rawBodies).toHaveLength(sent);
+    await quiet();
+    expect(harness.mock.calls).toHaveLength(calls);
   } finally {
     await harness.cleanup();
   }
 });
 
-test("turning a retailer off, or disconnecting, stops collection", async () => {
+test("Cubby turning a retailer off, the local pause, or disconnecting stops collection", async () => {
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
-    await options
-      .getByRole("button", { name: "Allow Amazon order pages" })
-      .click();
-    await options.getByRole("button", { name: "Turn off Amazon" }).click();
-    await expect(options.locator("#retailers")).toContainText(
-      "Allow Amazon order pages",
-    );
-    await visit(harness, ORDER_URL);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    harness.mock.setConfig((config) => {
+      config.vendorAccounts[0]!.passiveCapture = policy(false);
+    });
+    await options.reload();
+    await expect(options.locator("#connection-status")).toHaveText("Connected");
+    let page = await visit(harness, ORDER_URL);
+    await quiet();
     expect(harness.mock.requests).toHaveLength(0);
+    await popupFor(options, page);
+    await expect(options.locator("#result")).toHaveText(
+      "Amazon capture is off in Cubby.",
+    );
 
+    harness.mock.setConfig((config) => {
+      config.vendorAccounts[0]!.passiveCapture = policy(true);
+    });
     await options.bringToFront();
-    await options
-      .getByRole("button", { name: "Allow Amazon order pages" })
-      .click();
+    await options.reload();
+    await options.getByLabel("Pause this browser").check();
+    await expect(options.locator("#connection-status")).toHaveText(
+      "Connected · Paused",
+    );
+    const before = harness.mock.calls.length;
+    page = await visit(harness, ORDER_URL);
+    await quiet();
+    expect(harness.mock.requests).toHaveLength(0);
+    // Paused means nothing at all is sent for pages.
+    expect(
+      harness.mock.calls
+        .slice(before)
+        .filter((call) => !call.path.endsWith("/config")),
+    ).toEqual([]);
+    await popupFor(options, page);
+    await expect(options.locator("#result")).toHaveText(
+      "Paused. Nothing on this browser is read or sent.",
+    );
+    await options.getByLabel("Pause this browser").uncheck();
+    // Un-pausing reads the order page already open.
+    await expect.poll(() => harness.mock.requests.length).toBe(1);
+
     await options.locator("summary").click();
     await options
       .getByRole("button", { name: "Disconnect and revoke key" })
@@ -373,32 +283,16 @@ test("turning a retailer off, or disconnecting, stops collection", async () => {
       "Not connected.",
     );
     expect(harness.mock.revokedBy).toBe("extension");
+    expect(
+      await harness.worker.evaluate(() =>
+        chrome.storage.local.get(["connection", "config", "activity"]),
+      ),
+    ).toEqual({});
     await visit(harness, ORDER_URL);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
-    expect(harness.mock.requests).toHaveLength(0);
+    await quiet();
+    expect(harness.mock.requests).toHaveLength(1);
   } finally {
     await harness.cleanup();
-  }
-});
-
-test("refuses foreign prices and totals before USD capture", async ({
-  page,
-}) => {
-  const html = await readFile(
-    join(fixtures, "amazon-order-details.html"),
-    "utf8",
-  );
-  await page.route("https://www.amazon.com/**", (route) =>
-    route.fulfill({ contentType: "text/html", body: html }),
-  );
-  await page.route("https://m.media-amazon.com/**", (route) => route.abort());
-  await page.goto(ORDER_URL);
-  for (const price of ["$9.99", "$26.47"]) {
-    await page.setContent(html.replace(price, "CAD " + price));
-    expect(await page.evaluate(extractAmazonOrder, "test")).toEqual({
-      ok: false,
-      reason: "unsupported_currency",
-    });
   }
 });
 
@@ -406,7 +300,6 @@ test("capture retries only after a failure and links a sent order directly", asy
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
-    await options.locator("#retailers button").click();
     const html = await readFile(
       join(fixtures, "amazon-order-details.html"),
       "utf8",
@@ -418,8 +311,10 @@ test("capture retries only after a failure and links a sent order directly", asy
       }),
     );
     const page = await visit(harness, ORDER_URL);
-    await page.bringToFront();
-    await options.reload();
+    await expect
+      .poll(async () => (await storedActivity(harness))[0]?.outcome)
+      .toBe("failed");
+    await popupFor(options, page);
     await expect(
       options.getByRole("button", { name: "Retry capture" }),
     ).toBeVisible();
@@ -427,25 +322,21 @@ test("capture retries only after a failure and links a sent order directly", asy
     await options
       .locator("#capture")
       .evaluate((button: HTMLButtonElement) => button.click());
-    await expect(options.locator("#result")).toHaveText("Sent");
+    await expect(options.locator("#result")).toHaveText("Itemized");
     await expect(options.locator("#capture")).toBeHidden();
     await expect(
       options.getByRole("link", { name: "View order ↗" }),
-    ).toHaveAttribute("href", cubbyOrder(harness, FIRST_ORDER));
+    ).toHaveAttribute("href", purchasePage(harness.mock.origin, FIRST_ORDER));
     expect(harness.mock.requests).toHaveLength(1);
   } finally {
     await harness.cleanup();
   }
 });
 
-test("an order list or supporting page is never read, and no tab is opened", async () => {
+test("with quiet backfill off, an order list or supporting page is never read, and no tab is opened", async () => {
   const harness = await launch("consented");
   try {
-    const options = await connect(harness);
-    await options.locator("#retailers button").click();
-    await expect(options.locator("#retailers")).toContainText(
-      "Turn off Amazon",
-    );
+    await connect(harness);
     await harness.context.route(
       /^https:\/\/www\.amazon\.com\/(?:progress-tracker|dp)\//u,
       (route) =>
@@ -463,9 +354,9 @@ test("an order list or supporting page is never read, and no tab is opened", asy
       "https://www.amazon.com/progress-tracker/package?orderId=" + FIRST_ORDER,
     );
     await visit(harness, "https://www.amazon.com/dp/B000000001");
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS * 2));
+    await quiet(QUIET_DOUBLE);
     expect(harness.mock.requests).toHaveLength(0);
-    expect(harness.mock.rawBodies).toHaveLength(0);
+    expect(harness.mock.callsTo("missing-orders")).toHaveLength(0);
     // Only the three pages this test opened itself.
     expect(opened).toHaveLength(3);
     expect(
@@ -520,7 +411,6 @@ test("a saved connection for an excluded origin never sends requests", async () 
           refusedAt: null,
           refusal: null,
         },
-        approvals: { amazon: { approvedAt: new Date().toISOString() } },
       });
     }, harness.mock.token);
     const options = await openOptions(harness);
@@ -528,19 +418,18 @@ test("a saved connection for an excluded origin never sends requests", async () 
       "Not connected.",
     );
     await visit(harness, ORDER_URL);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    await quiet();
     expect(blockedRequests).toHaveLength(0);
-    expect(harness.mock.requests).toHaveLength(0);
+    expect(harness.mock.calls).toHaveLength(0);
   } finally {
     await harness.cleanup();
   }
 });
 
-test("Whole Foods receipts capture automatically after separate approval", async () => {
+test("Whole Foods receipts capture only when Cubby enables the Whole Foods account", async () => {
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
-    await options.locator("#retailers button").click();
     const id = SECOND_ORDER;
     const receipt = "https://www.amazon.com/fopo/order-details?orderID=" + id;
     await harness.context.route(receipt, (route) =>
@@ -549,16 +438,19 @@ test("Whole Foods receipts capture automatically after separate approval", async
         body: `<div id="f3_food_ItemList"><div class="a-row a-spacing-base"><a href="/dp/B000000001">Fixture beans</a><span>$4.00</span><span>Qty: 1</span><span>$1.00 promotions applied</span></div><div hidden><div class="a-row a-spacing-base"><a href="/dp/B000000002">Fixture produce</a><img src="https://m.media-amazon.com/images/W/test/images/I/item.jpg?private"><span>$2.50</span><span>Qty: 0.5 lb</span><span>$5.00/lb</span></div></div></div><div id="f3_food_WfmInStoreOrderSummary">Order #: ${id} Purchased Thursday, January 15, 2026 Total Savings -$1.00 Grand Total $6.50 Payment Methods Private</div>`,
       }),
     );
-    // Amazon approval alone does not cover Whole Foods.
+    // The Amazon account alone does not cover Whole Foods.
     const page = await visit(harness, receipt);
-    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    await quiet();
     expect(harness.mock.requests).toHaveLength(0);
-    await page.bringToFront();
+    await popupFor(options, page);
+    await expect(options.locator("#result")).toHaveText(
+      "Turn on this retailer in Cubby to capture its orders.",
+    );
+    harness.mock.setConfig((config) => {
+      config.vendorAccounts.push(structuredClone(wholeFoodsAccount));
+    });
+    // The popup's sync brings the new policy; the open receipt is read.
     await options.reload();
-    await expect(options.locator("#grocery")).toBeVisible();
-    await options
-      .locator("#grocery")
-      .evaluate((button: HTMLButtonElement) => button.click());
     await expect.poll(() => harness.mock.requests.length).toBe(1);
     expect(harness.mock.requests[0]).toMatchObject({
       orderId: id,
@@ -576,6 +468,124 @@ test("Whole Foods receipts capture automatically after separate approval", async
     });
   } finally {
     await harness.cleanup();
+  }
+});
+
+test("automatic intake sends separate gift card tender and confirmed credit fields", async () => {
+  const harness = await launch("consented");
+  try {
+    await connect(harness);
+    const html = await readFile(
+      join(fixtures, "amazon-order-details.html"),
+      "utf8",
+    );
+    const giftOrder = html
+      .replace(
+        '<div data-component="chargeSummary">',
+        '<div data-component="chargeSummary"><div class="od-line-item-row">Gift Card Amount: -$10.00</div>',
+      )
+      .replace("$26.47", "$16.47")
+      .replace(
+        "</body>",
+        `
+      <div data-component="refundDetails">Refund issued to your Amazon Gift Card balance $5.00 January 21, 2026 Refund ID: SYN-REF-1</div>
+      </body>`,
+      );
+    await harness.context.route(ORDER_URL, (route) =>
+      route.fulfill({ contentType: "text/html", body: giftOrder }),
+    );
+    await visit(harness, ORDER_URL);
+    await expect.poll(() => harness.mock.requests.length).toBe(1);
+    expect(harness.mock.requests[0]).toMatchObject({
+      grandTotal: 16.47,
+      giftCardApplied: 10,
+      giftCardRefunds: [
+        { reference: "SYN-REF-1", amount: 5, creditedAt: "2026-01-21" },
+      ],
+      charges: [{ kind: "shipping" }, { kind: "discount" }, { kind: "tax" }],
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a visited Fresh receipt sends only a balanced receipt", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    const url =
+      "https://www.amazon.com/uff/your-account/order-details?orderID=" +
+      FIRST_ORDER;
+    await harness.context.route(url, (route) =>
+      route.fulfill({ contentType: "text/html", body: freshFixture }),
+    );
+    const current = await visit(harness, url);
+    await expect.poll(() => harness.mock.requests.length).toBe(1);
+    await popupFor(options, current);
+    await expect(options.locator("#orders")).toContainText("Fresh order");
+    await expect(options.locator("#result")).toHaveText("Itemized");
+    const manifest = JSON.parse(
+      await readFile(join(root, "manifest.json"), "utf8"),
+    ) as { version: string };
+    await expect(options.locator("#build")).toContainText(
+      "v" + manifest.version + " · ",
+    );
+    await expect(options.locator("#build")).toHaveText(
+      / · [a-f0-9]{8,}( · dirty)?$/u,
+    );
+    expect(harness.mock.requests[0]).toMatchObject({
+      grandTotal: 26.47,
+      charges: [
+        { kind: "fee", amount: 0.5 },
+        { kind: "tip", amount: 1.5 },
+      ],
+      lines: [
+        {
+          quantity: 2.5,
+          unit: "lb",
+          imageUrl: "https://m.media-amazon.com/images/I/sample.jpg",
+        },
+      ],
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+const QUIET_DOUBLE = 3_000;
+const freshFixture = `
+ <h2>Delivered January 16</h2>
+ <section id="order-summary">
+ <div class="a-row">Order #: ${FIRST_ORDER} Ordered January 15, 2026 2:34PM</div>
+ <div class="a-row">Item(s) Subtotal: $24.47</div>
+ <div class="a-row">Delivery Fee: $9.99 $0.00</div>
+ <div class="a-row">Bag Fee: $0.50</div>
+ <div class="a-row">Driver tip: $1.50</div>
+ <div class="a-row">Grand Total: $26.47</div></section>
+ <section hidden id="item-list-page">Items in your order (1)
+ <div class="ufpo-item-list-table"><div id="B000000001-item-grid-row">
+ <img src="https://m.media-amazon.com/images/W/example/images/I/sample.jpg">
+ <div class="a-span11"><div role="gridcell"><a href="/gp/product/B000000001">Test fruit</a></div>
+ <div role="gridcell">2.5 lb</div><div role="gridcell">2.5 lb ($9.79/lb)</div><div role="gridcell">$24.47</div></div></div></div></section>`;
+
+test("refuses foreign prices and totals before USD capture", async ({
+  page,
+}) => {
+  const html = await readFile(
+    join(fixtures, "amazon-order-details.html"),
+    "utf8",
+  );
+  await page.route("https://www.amazon.com/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: html }),
+  );
+  await page.route("https://m.media-amazon.com/**", (route) => route.abort());
+  await page.goto(ORDER_URL);
+  for (const price of ["$9.99", "$26.47"]) {
+    await page.setContent(html.replace(price, "CAD " + price));
+    expect(await page.evaluate(extractAmazonOrder, "test")).toEqual({
+      ok: false,
+      reason: "unsupported_currency",
+    });
   }
 });
 
@@ -769,59 +779,6 @@ test("refunds require explicit completed gift-card credit, amount, date and even
   });
 });
 
-test("automatic intake sends separate gift card tender and confirmed credit fields", async () => {
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    await options.locator("#retailers button").click();
-    const html = await readFile(
-      join(fixtures, "amazon-order-details.html"),
-      "utf8",
-    );
-    const giftOrder = html
-      .replace(
-        '<div data-component="chargeSummary">',
-        '<div data-component="chargeSummary"><div class="od-line-item-row">Gift Card Amount: -$10.00</div>',
-      )
-      .replace("$26.47", "$16.47")
-      .replace(
-        "</body>",
-        `
-      <div data-component="refundDetails">Refund issued to your Amazon Gift Card balance $5.00 January 21, 2026 Refund ID: SYN-REF-1</div>
-      </body>`,
-      );
-    await harness.context.route(ORDER_URL, (route) =>
-      route.fulfill({ contentType: "text/html", body: giftOrder }),
-    );
-    await visit(harness, ORDER_URL);
-    await expect.poll(() => harness.mock.requests.length).toBe(1);
-    expect(harness.mock.requests[0]).toMatchObject({
-      grandTotal: 16.47,
-      giftCardApplied: 10,
-      giftCardRefunds: [
-        { reference: "SYN-REF-1", amount: 5, creditedAt: "2026-01-21" },
-      ],
-      charges: [{ kind: "shipping" }, { kind: "discount" }, { kind: "tax" }],
-    });
-  } finally {
-    await harness.cleanup();
-  }
-});
-
-const freshFixture = `
- <h2>Delivered January 16</h2>
- <section id="order-summary">
- <div class="a-row">Order #: ${FIRST_ORDER} Ordered January 15, 2026 2:34PM</div>
- <div class="a-row">Item(s) Subtotal: $24.47</div>
- <div class="a-row">Delivery Fee: $9.99 $0.00</div>
- <div class="a-row">Bag Fee: $0.50</div>
- <div class="a-row">Driver tip: $1.50</div>
- <div class="a-row">Grand Total: $26.47</div></section>
- <section hidden id="item-list-page">Items in your order (1)
- <div class="ufpo-item-list-table"><div id="B000000001-item-grid-row">
- <img src="https://m.media-amazon.com/images/W/example/images/I/sample.jpg">
- <div class="a-span11"><div role="gridcell"><a href="/gp/product/B000000001">Test fruit</a></div>
- <div role="gridcell">2.5 lb</div><div role="gridcell">2.5 lb ($9.79/lb)</div><div role="gridcell">$24.47</div></div></div></div></section>`;
 test("Fresh holds unsupported payment details and mismatched item counts", async ({
   page,
 }) => {
@@ -845,49 +802,4 @@ test("Fresh holds unsupported payment details and mismatched item counts", async
   expect(await read()).toEqual({ ok: false, reason: "incomplete_receipt" });
   await page.setContent(freshFixture.replace("(1)", "(2)"));
   expect(await read()).toEqual({ ok: false, reason: "incomplete_receipt" });
-});
-
-test("a visited Fresh receipt sends only a balanced receipt", async () => {
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    await options.locator("#retailers button").click();
-    const url =
-      "https://www.amazon.com/uff/your-account/order-details?orderID=" +
-      FIRST_ORDER;
-    await harness.context.route(url, (route) =>
-      route.fulfill({ contentType: "text/html", body: freshFixture }),
-    );
-    const current = await visit(harness, url);
-    await expect.poll(() => harness.mock.requests.length).toBe(1);
-    await current.bringToFront();
-    await options.reload();
-    await expect(options.locator("#orders")).toContainText("Fresh order");
-    await expect(options.locator("#result")).toHaveText("Sent");
-    const manifest = JSON.parse(
-      await readFile(join(root, "manifest.json"), "utf8"),
-    ) as { version: string };
-    await expect(options.locator("#build")).toContainText(
-      "v" + manifest.version + " · ",
-    );
-    await expect(options.locator("#build")).toHaveText(
-      / · [a-f0-9]{8,}( · dirty)?$/u,
-    );
-    expect(harness.mock.requests[0]).toMatchObject({
-      grandTotal: 26.47,
-      charges: [
-        { kind: "fee", amount: 0.5 },
-        { kind: "tip", amount: 1.5 },
-      ],
-      lines: [
-        {
-          quantity: 2.5,
-          unit: "lb",
-          imageUrl: "https://m.media-amazon.com/images/I/sample.jpg",
-        },
-      ],
-    });
-  } finally {
-    await harness.cleanup();
-  }
 });

@@ -44,7 +44,6 @@ export const { definition, readSchemas } = defineEntityModel({
         "Record what is growing now or plan the next crop for one of your garden locations.",
       actionLabel: "New Planting",
     },
-    icons: { emoji: "🌱" },
     detail: {
       summary: [
         {

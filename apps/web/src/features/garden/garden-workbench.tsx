@@ -4,12 +4,14 @@ import {
   gardenCropKey,
   gardenCropKeys,
 } from "@cubby/schemas/garden-guide";
-import { useMemo } from "react";
+import { cn } from "cn";
+import { type ReactNode, useMemo } from "react";
 
 import {
   type AllEntityRecords,
   useAllEntityRecords,
 } from "~/entity/hooks/use-all-entity-records";
+import { ScheduleCounts } from "~/features/schedule/schedule-counts";
 import {
   ScheduleGrid,
   type ScheduleRow,
@@ -22,6 +24,7 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 import { CalendarIcon } from "~/ui/icons/calendar.gen";
 import { PlantingIcon } from "~/ui/icons/planting.gen";
 import { TaskIcon } from "~/ui/icons/task.gen";
+import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
@@ -79,6 +82,24 @@ function maturityText(maturity: GardenPracticeEntry["maturity"]) {
   return ranges.join("; ") || "No estimate";
 }
 
+/** One compact toolbar control with its visible name inline, never stacked. */
+function ToolbarField({
+  label,
+  className,
+  children,
+}: {
+  label: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={cn("flex min-w-0 items-center gap-1.5", className)}>
+      <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}
+
 function MaturityBasis({ sourceId }: { sourceId: string | undefined }) {
   if (!sourceId) return null;
   if (sourceId === "estimate") return <>Household estimate</>;
@@ -88,7 +109,7 @@ function MaturityBasis({ sourceId }: { sourceId: string | undefined }) {
       href={source.url}
       target="_blank"
       rel="noreferrer"
-      className="text-primary hover:underline"
+      className="text-link hover:underline"
     >
       {source.name}
     </a>
@@ -103,31 +124,59 @@ function PracticeView({ crop }: { crop?: GardenCropKey }) {
     const practice: GardenPracticeEntry = gardenPractice[key];
     return { key, practice };
   });
+  const withSuccession = rows.filter(
+    ({ practice }) => practice.successionWeeks,
+  ).length;
+  const withMaturity = rows.filter(({ practice }) => practice.maturity).length;
   return (
     <Section
       headingAs="h2"
       title="Household practice"
-      caption="Start methods and succession intervals are household choices. Maturity ranges cite their own source or say when they are estimates."
+      caption="Start methods and succession intervals are household choices. Maturity ranges cite a source or say they are estimates."
+      actions={
+        <ScheduleCounts
+          label="Practice summary"
+          items={[
+            { value: rows.length, one: "crop", many: "crops" },
+            {
+              value: withSuccession,
+              one: "succession",
+              many: "successions",
+            },
+            {
+              value: withMaturity,
+              one: "maturity range",
+              many: "maturity ranges",
+            },
+          ]}
+        />
+      }
     >
-      <div className="divide-y divide-border border-y border-border md:hidden">
+      <ul className="divide-y divide-border border-b border-border md:hidden">
         {rows.map(({ key, practice }) => (
-          <div key={key} className="space-y-1 py-3 text-sm">
-            <h3 className="font-semibold">{cropName(key)}</h3>
+          <li key={key} className="grid gap-0.5 py-2.5 text-sm">
+            <h3 className="flex items-baseline justify-between gap-3 font-semibold">
+              <span className="min-w-0 truncate">{cropName(key)}</span>
+              <span className="shrink-0 text-xs font-normal text-muted-foreground">
+                {practice.successionWeeks
+                  ? `Every ${practice.successionWeeks} wk`
+                  : "No succession"}
+              </span>
+            </h3>
             <p>
               {practice.starts.map((start) => startLabels[start]).join(" · ")}
             </p>
             <p className="text-muted-foreground">
-              {practice.successionWeeks
-                ? `Succession every ${practice.successionWeeks} weeks`
-                : "No succession interval"}
+              {maturityText(practice.maturity)}
             </p>
-            <p>{maturityText(practice.maturity)}</p>
-            <p className="text-xs text-muted-foreground">
-              <MaturityBasis sourceId={practice.maturity?.source} />
-            </p>
-          </div>
+            {practice.maturity?.source && (
+              <p className="text-xs text-muted-foreground">
+                <MaturityBasis sourceId={practice.maturity.source} />
+              </p>
+            )}
+          </li>
         ))}
-      </div>
+      </ul>
       <StaticTable
         className="hidden md:table"
         rows={rows}
@@ -152,6 +201,7 @@ function PracticeView({ crop }: { crop?: GardenCropKey }) {
             id: "column-2",
             header: "Succession",
             headClassName: "w-[16%]",
+            cellClassName: "font-mono tabular-nums",
             cell: ({ practice }) =>
               practice.successionWeeks
                 ? `Every ${practice.successionWeeks} weeks`
@@ -168,7 +218,7 @@ function PracticeView({ crop }: { crop?: GardenCropKey }) {
             id: "column-4",
             header: "Maturity basis",
             headClassName: "w-[15%]",
-            cellClassName: "whitespace-normal",
+            cellClassName: "whitespace-normal text-muted-foreground",
             cell: ({ practice }) => (
               <MaturityBasis sourceId={practice.maturity?.source} />
             ),
@@ -185,35 +235,52 @@ function sourceFromRow(row: ScheduleRow) {
   return plantingGuides.sources.find((source) => source.id === sourceId);
 }
 
-function SourceNotes({ rows }: { rows: readonly ScheduleRow[] }) {
+function citedSources(rows: readonly ScheduleRow[]) {
   const sourceIds = new Set(
     rows.flatMap((row) => {
       const source = sourceFromRow(row);
       return source ? [source.id] : [];
     }),
   );
-  const sources = plantingGuides.sources.filter((source) =>
-    sourceIds.has(source.id),
-  );
+  return plantingGuides.sources.filter((source) => sourceIds.has(source.id));
+}
+
+function SourceNotes({ rows }: { rows: readonly ScheduleRow[] }) {
+  const sources = citedSources(rows);
   if (sources.length === 0) return null;
   return (
-    <Section headingAs="h3" title="Guide sources">
-      <ul className="space-y-2 text-xs text-muted-foreground">
+    <Section
+      headingAs="h3"
+      compact
+      title="Guide sources"
+      count={sources.length}
+    >
+      <ul className="divide-y divide-border text-xs">
         {sources.map((source) => (
-          <li key={source.id}>
+          <li
+            key={source.id}
+            className="flex flex-col gap-0.5 py-1.5 sm:flex-row sm:items-baseline sm:gap-3"
+          >
             <a
               href={source.url}
               target="_blank"
               rel="noreferrer"
-              className="text-primary hover:underline"
+              className="min-w-0 font-medium text-link hover:underline sm:max-w-[45%] sm:shrink-0 sm:truncate"
+              title={source.name}
             >
               {source.name}
             </a>
-            {source.publishedOrRevised ? ` · ${source.publishedOrRevised}` : ""}
-            {` · Reviewed ${source.reviewedAt}`}
-            {source.basedOn.length > 0
-              ? ` · Based on ${source.basedOn.join(", ")}`
-              : ""}
+            <span className="min-w-0 text-muted-foreground">
+              {[
+                source.publishedOrRevised,
+                `Reviewed ${source.reviewedAt}`,
+                source.basedOn.length > 0
+                  ? `Based on ${source.basedOn.join(", ")}`
+                  : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
           </li>
         ))}
       </ul>
@@ -221,27 +288,66 @@ function SourceNotes({ rows }: { rows: readonly ScheduleRow[] }) {
   );
 }
 
-function TimingView({ year, crop }: { year: number; crop?: GardenCropKey }) {
+function TimingView({
+  year,
+  crop,
+  onOpenPractice,
+}: {
+  year: number;
+  crop?: GardenCropKey;
+  onOpenPractice: () => void;
+}) {
   const rows = useMemo(() => guideScheduleRows(year, crop), [year, crop]);
   const window = useMemo(() => yearWindow(year), [year]);
   const scheduleLabel = usePlantingScheduleLabel(rows, EMPTY_PLANTINGS);
+  const stats = useMemo(
+    () => [
+      {
+        value: rows.filter((row) => row.group).length,
+        one: "crop",
+        many: "crops",
+      },
+      {
+        value: rows.filter((row) => row.id.startsWith("guide:")).length,
+        one: "window",
+        many: "windows",
+      },
+      { value: citedSources(rows).length, one: "source", many: "sources" },
+    ],
+    [rows],
+  );
   return (
     <Section
       headingAs="h2"
       title="Cited planting windows"
-      caption="Each row preserves one source’s method, microclimate, and month or half-month precision. The year places recurring windows on an axis; it does not turn them into dated household plans."
+      caption="Each row keeps one source’s method, microclimate, and month or half-month precision. The year only places recurring windows on an axis; they are not dated household plans."
+      actions={<ScheduleCounts label="Timing summary" items={stats} />}
     >
-      <ScheduleGrid
-        rows={rows}
-        window={window}
-        ariaLabel={`Garden guide windows in ${year}`}
-        renderLabel={scheduleLabel}
-      />
-      {rows.length === 0 && (
-        <EmptyState size="inline">
-          This crop has no cited window for the sunny or Bay Area calendar. Its
-          household practice is still available in Practice.
+      {rows.length === 0 ? (
+        <EmptyState
+          size="inline"
+          action={
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              onClick={onOpenPractice}
+            >
+              Open Practice
+            </Button>
+          }
+        >
+          {crop ? cropName(crop) : "This crop"} has no cited window in the sunny
+          or Bay Area calendars. Its household practice still lists start
+          methods and maturity.
         </EmptyState>
+      ) : (
+        <ScheduleGrid
+          rows={rows}
+          window={window}
+          ariaLabel={`Garden guide windows in ${year}`}
+          renderLabel={scheduleLabel}
+        />
       )}
       <SourceNotes rows={rows} />
     </Section>
@@ -254,12 +360,16 @@ function PlanView({
   location,
   plantings,
   plants,
+  onCropChange,
+  onLocationChange,
 }: {
   year: number;
   crop?: GardenCropKey;
   location?: string;
   plantings: AllEntityRecords<"planting">;
   plants: AllEntityRecords<"plant">;
+  onCropChange: (crop?: GardenCropKey) => void;
+  onLocationChange: (location?: string) => void;
 }) {
   const rows = useMemo(() => {
     const keyByPlant = new Map(
@@ -308,11 +418,38 @@ function PlanView({
   const window = useMemo(() => yearWindow(year), [year]);
   const scheduleLabel = usePlantingScheduleLabel(rows, plantings.records);
   const error = plantings.error ?? plants.error;
+  const loading = plantings.isLoading || plants.isLoading;
+  const stats = useMemo(() => {
+    const recorded = rows.filter((row) => row.id.startsWith("planting:"));
+    const dated = recorded.filter((row) => row.segments.length > 0).length;
+    return [
+      { value: recorded.length, one: "planting", many: "plantings" },
+      { value: dated, many: "dated" },
+      {
+        value: recorded.length - dated,
+        one: "undated plan",
+        many: "undated plans",
+      },
+      {
+        value: rows.filter((row) => row.id.startsWith("guide:")).length,
+        one: "guide window",
+        many: "guide windows",
+      },
+    ];
+  }, [rows]);
+  const filtered = crop != null || location != null;
   return (
     <Section
       headingAs="h2"
       title="Plan comparison"
-      caption="Guide windows are cited reference ranges. Sown, transplanted, and finished marks are recorded dates; harvest ranges are derived expectations. Free-text planned windows remain in the undated lane."
+      caption="Guide windows are cited reference ranges. Sown, transplanted, and finished marks are recorded dates; harvest ranges are derived expectations. Free-text planned windows stay in the undated lane."
+      actions={
+        error || loading ? undefined : (
+          <div className="max-sm:max-w-52">
+            <ScheduleCounts label="Plan summary" items={stats} />
+          </div>
+        )
+      }
     >
       {error ? (
         <ErrorDisplay
@@ -323,15 +460,20 @@ function PlanView({
             void plants.refetch();
           }}
         />
-      ) : plantings.isLoading || plants.isLoading ? (
-        <p className="text-sm text-muted-foreground">
-          Loading the complete comparison… {plantings.records.length}
-          {plantings.totalCount != null
-            ? ` of ${plantings.totalCount}`
-            : ""}{" "}
-          plantings, {plants.records.length}
-          {plants.totalCount != null ? ` of ${plants.totalCount}` : ""} plants
-        </p>
+      ) : loading ? (
+        <output className="block text-sm text-muted-foreground">
+          Loading the complete comparison…{" "}
+          <span className="font-mono tabular-nums">
+            {plantings.records.length}
+            {plantings.totalCount != null ? ` of ${plantings.totalCount}` : ""}
+          </span>{" "}
+          plantings,{" "}
+          <span className="font-mono tabular-nums">
+            {plants.records.length}
+            {plants.totalCount != null ? ` of ${plants.totalCount}` : ""}
+          </span>{" "}
+          plants
+        </output>
       ) : (
         <>
           <ScheduleGrid
@@ -341,9 +483,35 @@ function PlanView({
             renderLabel={scheduleLabel}
           />
           {!rows.some((row) => row.id.startsWith("planting:")) && (
-            <EmptyState size="inline">
-              No plantings with dates in {year} or undated plans match these
-              filters.
+            <EmptyState
+              size="inline"
+              action={
+                // One search change per click: widening crop first, then
+                // location, never two navigations racing in one handler.
+                crop != null ? (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    onClick={() => onCropChange(undefined)}
+                  >
+                    Show all crops
+                  </Button>
+                ) : location != null ? (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    onClick={() => onLocationChange(undefined)}
+                  >
+                    Show all locations
+                  </Button>
+                ) : undefined
+              }
+            >
+              {filtered
+                ? `No plantings dated in ${year} or undated plans match these filters.`
+                : `No plantings dated in ${year} and no undated plans yet. Record a planting to compare it with the guide windows.`}
             </EmptyState>
           )}
           <SourceNotes rows={rows} />
@@ -408,12 +576,12 @@ export function GardenWorkbench({
   );
 
   return (
-    <Stack gap="lg">
+    <Stack gap="lg" className="max-md:px-2">
       <Toolbar
         label="Garden workbench"
-        className="border-b border-border pb-3"
+        className="border-b border-border pb-2.5"
         start={
-          <div className="flex min-w-0 flex-wrap items-end gap-3">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
             <Picker
               mode="segmented"
               label="Switch view"
@@ -425,8 +593,7 @@ export function GardenWorkbench({
               }}
               iconOnlyOnPhone
             />
-            <div className="grid min-w-24 gap-1 text-xs text-muted-foreground">
-              <span>Year</span>
+            <ToolbarField label="Year" className="w-32 shrink-0">
               <Picker
                 mode="choose"
                 label="Year"
@@ -436,9 +603,8 @@ export function GardenWorkbench({
                   if (next) onYearChange(Number(next));
                 }}
               />
-            </div>
-            <div className="grid min-w-44 flex-1 gap-1 text-xs text-muted-foreground md:max-w-60">
-              <span>Crop</span>
+            </ToolbarField>
+            <ToolbarField label="Crop" className="min-w-36 flex-1 sm:max-w-60">
               <Picker
                 label="Crop"
                 options={CROP_OPTIONS}
@@ -448,22 +614,31 @@ export function GardenWorkbench({
                   onCropChange(parsed.success ? parsed.data : undefined);
                 }}
               />
-            </div>
-            <div className="grid min-w-44 flex-1 gap-1 text-xs text-muted-foreground md:max-w-60">
-              <span>Current location</span>
-              <Picker
-                label="Current location"
-                options={locationOptions}
-                value={location ?? ""}
-                disabled={!planActive}
-                onValueChange={(next) => onLocationChange(next || undefined)}
-              />
-            </div>
+            </ToolbarField>
+            {/* Location only narrows recorded plantings, so it appears with
+                the Plan view instead of resting disabled beside the others. */}
+            {planActive && (
+              <ToolbarField
+                label="Location"
+                className="min-w-52 flex-1 sm:max-w-64"
+              >
+                <Picker
+                  label="Current location"
+                  options={locationOptions}
+                  value={location ?? ""}
+                  onValueChange={(next) => onLocationChange(next || undefined)}
+                />
+              </ToolbarField>
+            )}
           </div>
         }
       />
       {mode === "timing" ? (
-        <TimingView year={year} crop={crop} />
+        <TimingView
+          year={year}
+          crop={crop}
+          onOpenPractice={() => onModeChange("practice")}
+        />
       ) : mode === "practice" ? (
         <PracticeView crop={crop} />
       ) : (
@@ -473,6 +648,8 @@ export function GardenWorkbench({
           location={location}
           plantings={plantings}
           plants={plants}
+          onCropChange={onCropChange}
+          onLocationChange={onLocationChange}
         />
       )}
     </Stack>

@@ -59,6 +59,7 @@ export async function canonicalShipment(
 let householdTimestampFormat: Intl.DateTimeFormat | undefined;
 
 function householdLocalClock(date: Date): string {
+  // oxlint-disable-next-line cubby/no-inline-display-format -- a lexical ordering key
   householdTimestampFormat ??= new Intl.DateTimeFormat("en-GB", {
     timeZone: HOUSEHOLD_TIMEZONE,
     hour: "2-digit",

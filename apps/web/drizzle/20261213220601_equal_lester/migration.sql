@@ -1,0 +1,1 @@
+ALTER TABLE "MealFoodEntry" ADD COLUMN "isEstimate" boolean DEFAULT false NOT NULL;

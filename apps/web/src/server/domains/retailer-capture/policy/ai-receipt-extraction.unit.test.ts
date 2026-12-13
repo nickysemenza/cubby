@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  isCleanPaymentMethod,
+  orderFromJsonLd,
+  previewOnlyReasons,
+  tenderClean,
+} from "./ai-receipt-extraction";
+
+// Every order number, item and amount here is synthetic.
+const order = (paymentMethod?: unknown) => ({
+  "@context": "https://schema.org",
+  "@type": "Order",
+  orderNumber: "SYN-5001",
+  orderDate: "2026-02-01",
+  ...(paymentMethod === undefined ? {} : { paymentMethod }),
+  totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
+  acceptedOffer: [
+    {
+      "@type": "Offer",
+      price: "10.00",
+      itemOffered: { "@type": "Product", name: "Synthetic gadget" },
+    },
+  ],
+});
+
+const tenderOf = (paymentMethod?: unknown) => {
+  const extracted = orderFromJsonLd([order(paymentMethod)]);
+  if (!extracted) throw new Error("expected an order");
+  return { clean: tenderClean(extracted), tender: extracted.tender };
+};
+
+describe("JSON-LD tender", () => {
+  it.each([
+    "Visa",
+    "http://schema.org/CreditCard",
+    "https://schema.org/CreditCard",
+    "http://purl.org/goodrelations/v1#MasterCard",
+    "American Express",
+    "Apple Pay",
+    "Cash",
+    { "@id": "http://purl.org/goodrelations/v1#VISA" },
+    { "@type": "PaymentMethod", name: "Debit card" },
+  ])("passes one plain tender %j as clean", (method) => {
+    expect(tenderOf(method)).toEqual({ clean: true, tender: "single_payment" });
+  });
+
+  it.each([
+    "GiftCard",
+    "StoreCredit",
+    "http://schema.org/GiftCard",
+    "Visa gift card",
+    "Voucher",
+    "Rewards points",
+    "Account balance",
+    "Split payment",
+    "Partial payment",
+    "Pending",
+    "PayLaterPlus",
+    "Visa 50%",
+    "Visa / Gift",
+  ])("never passes stored value or an unrecognized method %j", (method) => {
+    expect(isCleanPaymentMethod(method)).toBe(false);
+    expect(tenderOf(method)).toEqual({
+      clean: false,
+      tender: "split_or_stored_value",
+    });
+  });
+
+  it("holds several methods as a split and none as not printed", () => {
+    expect(tenderOf(["Visa", "Mastercard"])).toEqual({
+      clean: false,
+      tender: "split_or_stored_value",
+    });
+    expect(
+      tenderOf(["Visa", { "@type": "PaymentMethod", name: "GiftCard" }]),
+    ).toEqual({
+      clean: false,
+      tender: "split_or_stored_value",
+    });
+    expect(
+      tenderOf(["Visa", { "@type": "PaymentMethod", name: ["GiftCard"] }]),
+    ).toEqual({
+      clean: false,
+      tender: "split_or_stored_value",
+    });
+    expect(tenderOf()).toEqual({ clean: false, tender: "not_printed" });
+  });
+
+  it("reads MonetaryAmount value and currency on totalPaymentDue", () => {
+    const extracted = orderFromJsonLd([
+      {
+        ...order("Visa"),
+        totalPaymentDue: {
+          "@type": "MonetaryAmount",
+          value: "10.00",
+          currency: "USD",
+        },
+      },
+    ]);
+    expect(extracted?.total).toBe(10);
+    expect(extracted?.currency).toBe("USD");
+  });
+});
+
+describe("preview-only orders", () => {
+  it("names every missing part, total and currency together", () => {
+    const extracted = orderFromJsonLd([order("Visa")])!;
+    expect(previewOnlyReasons(extracted)).toEqual([]);
+    expect(
+      previewOnlyReasons({ ...extracted, total: null, currency: null }),
+    ).toEqual(["missing_total", "missing_currency"]);
+    expect(
+      previewOnlyReasons({ ...extracted, lines: [], currency: "dollars" }),
+    ).toEqual(["no_lines", "missing_currency"]);
+  });
+});

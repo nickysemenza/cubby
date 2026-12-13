@@ -1,4 +1,5 @@
-import { addDays, format, type Locale } from "date-fns";
+// oxlint-disable-next-line cubby/no-inline-display-format -- the event calendar takes caller-supplied locales and patterns
+import { addDays, format, isSameYear, type Locale } from "date-fns";
 
 import type {
   CalendarPeriod,
@@ -66,7 +67,11 @@ function functions(
       if (view !== "fortnight" && view !== "4-weeks")
         return format(date, cfg.formats.monthTitle, { locale });
       const last = addDays(activeRange.end, -1);
-      return `${format(activeRange.start, "MMM d", { locale })} \u2013 ${format(last, "MMM d, yyyy", { locale })}`;
+      // A span across New Year names both years, as the period title does.
+      const startPattern = isSameYear(activeRange.start, last)
+        ? "MMM d"
+        : "MMM d, yyyy";
+      return `${format(activeRange.start, startPattern, { locale })} \u2013 ${format(last, "MMM d, yyyy", { locale })}`;
     },
     formatEventTime: (start, end, allDay, opts) =>
       allDay

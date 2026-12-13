@@ -24,11 +24,16 @@ export function calendarRangeDays({ start, end }: CalendarDayRange): string[] {
   return days;
 }
 
-/** The range as words: "Dec 3 – Dec 9", or one day alone. */
+/**
+ * The range as words: "Dec 3 – Dec 9", or one day alone. A selection across
+ * New Year names both years ("Dec 29, 2026 – Jan 2, 2027").
+ */
 export function calendarRangeLabel({ start, end }: CalendarDayRange): string {
-  const first = formatCalendarDay(householdCalendarDate(start), "monthDay");
+  const preset =
+    start.slice(0, 4) === end.slice(0, 4) ? "monthDay" : "dateShort";
+  const first = formatCalendarDay(householdCalendarDate(start), preset);
   if (start === end) return first;
-  return `${first} – ${formatCalendarDay(householdCalendarDate(end), "monthDay")}`;
+  return `${first} – ${formatCalendarDay(householdCalendarDate(end), preset)}`;
 }
 
 /**

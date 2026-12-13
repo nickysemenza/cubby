@@ -30,7 +30,11 @@ export function HomePantry() {
       <SunroomSheet className="overflow-hidden">
         <QuerySection
           title="inventory value"
-          fallback={<HomeRowsLoading label="Loading inventory value" />}
+          fallback={
+            <div className="px-3">
+              <HomeRowsLoading label="Loading inventory value" />
+            </div>
+          }
         >
           <PantryLocations />
         </QuerySection>
@@ -39,7 +43,11 @@ export function HomePantry() {
   );
 }
 
-/** Each location's recorded value as a pure CSS share-of-total bar. */
+/**
+ * Each location's recorded value on one ruled line: the location, a pure CSS
+ * bar scaled to the largest location, its share of the whole and the value.
+ * The bar narrows with the sheet so the name keeps its room on phones.
+ */
 function PantryLocations() {
   const { locations, total } = usePantryValue().data;
   if (locations.length === 0)
@@ -54,41 +62,31 @@ function PantryLocations() {
   // are of the whole recorded value) never look like they should sum to 100.
   const partial = total > 0 && shown < total;
   return (
-    <>
-      {partial ? (
-        <p className="border-b border-hairline-soft px-3 py-1.5 text-xs text-muted-foreground">
-          Top {formatCount(locations.length)} locations ·{" "}
-          {Math.round((shown / total) * 100)}% of recorded value
-        </p>
-      ) : null}
+    <div className="@container/pantry">
       <ul aria-label="Inventory value by location">
         {locations.map((item) => {
           const share = total > 0 ? item.value / total : 0;
+          const percent = Math.round(share * 100);
           return (
             <li
               key={item.id}
-              className="border-b border-hairline-soft px-3 py-2 last:border-b-0"
+              className="flex min-h-(--table-row-height) min-w-0 items-center gap-2.5 border-b border-hairline-soft px-3 py-1 text-sm max-md:min-h-11"
             >
-              <div className="flex min-w-0 items-center justify-between gap-3 text-sm">
+              <span className="flex min-w-0 flex-1">
                 <EntityRefLink
                   entity="location"
                   id={item.id}
                   name={item.name}
                   className="min-w-0"
                 />
-                <CurrencyValue
-                  value={item.value}
-                  tone={false}
-                  className="shrink-0 font-mono text-foreground"
-                />
-              </div>
-              <div
-                className="mt-1.5 flex items-center gap-2"
-                title={`${Math.round(share * 100)}% of recorded inventory value`}
+              </span>
+              <span
+                className="flex shrink-0 items-center gap-1.5"
+                title={`${percent}% of recorded inventory value`}
               >
                 <span
                   aria-hidden="true"
-                  className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-well"
+                  className="h-1 w-10 overflow-hidden rounded-full bg-well @min-[22rem]/pantry:w-16 @min-[28rem]/pantry:w-24"
                 >
                   <span
                     className="block h-full rounded-full bg-domain-pantry"
@@ -97,20 +95,34 @@ function PantryLocations() {
                     }}
                   />
                 </span>
-                <span className="w-9 shrink-0 text-right font-mono text-2xs text-muted-foreground tabular-nums">
-                  {Math.round(share * 100)}%
+                <span className="w-8 text-right font-mono text-2xs text-muted-foreground tabular-nums">
+                  {percent}%
                 </span>
-              </div>
+              </span>
+              <CurrencyValue
+                value={item.value}
+                tone={false}
+                className="min-w-16 shrink-0 text-right font-mono text-foreground"
+              />
             </li>
           );
         })}
       </ul>
-      <p className="flex items-center justify-between gap-3 border-t border-hairline-soft bg-well px-3 py-2 text-xs text-muted-foreground">
-        <span>Recorded value on hand</span>
-        <span className="font-mono text-sm font-normal text-foreground tabular-nums">
+      <p className="flex items-center justify-between gap-3 bg-well px-3 py-1.5 text-xs text-muted-foreground">
+        <span className="min-w-0">
+          Recorded value on hand
+          {partial ? (
+            <span>
+              {" "}
+              · top {formatCount(locations.length)} hold{" "}
+              {Math.round((shown / total) * 100)}%
+            </span>
+          ) : null}
+        </span>
+        <span className="shrink-0 font-mono text-sm font-normal text-foreground-strong tabular-nums">
           {formatCurrency(total)}
         </span>
       </p>
-    </>
+    </div>
   );
 }

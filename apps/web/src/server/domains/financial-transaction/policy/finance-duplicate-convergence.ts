@@ -466,3 +466,108 @@ export function findDuplicatePurchaseCandidates(input: {
   }
   return actions;
 }
+
+// --- Refund Auto-Linking ---------------------------------------------------
+
+/** Days around a posted refund a paid Purchase on the same account may fall. */
+export const REFUND_MATCH_WINDOW = {
+  daysBefore: 90,
+  daysAfter: 3,
+} as const;
+
+/** Candidate paid Purchase on the same account for automatic refund linking. */
+export type RefundPurchaseCandidate = {
+  purchaseId: string;
+  purchaseShortcode: string;
+  accountId: string;
+  /** Date of the original paid charge on this account. */
+  chargeDate: string;
+  /** Original positive charge allocation amount (minor units). */
+  chargeAmountMinor: bigint;
+  /** Remaining un-refunded net charge on this Purchase (minor units). */
+  remainingChargeMinor: bigint;
+  vendorName: string | null;
+  chargeMerchant: string | null;
+  chargeRawDescription: string | null;
+};
+
+function refundMatchesPurchaseMerchant(
+  refund: { merchant: string | null; rawDescription: string | null },
+  candidate: Pick<
+    RefundPurchaseCandidate,
+    "vendorName" | "chargeMerchant" | "chargeRawDescription"
+  >,
+): boolean {
+  const refundKey = fungibleMerchantKey(refund.merchant, refund.rawDescription);
+  const chargeKey = fungibleMerchantKey(
+    candidate.chargeMerchant,
+    candidate.chargeRawDescription,
+  );
+  if (refundKey && chargeKey && refundKey === chargeKey) return true;
+  if (vendorNamesMatch(refund.merchant, candidate.vendorName)) return true;
+  if (vendorNamesMatch(refund.rawDescription, candidate.vendorName))
+    return true;
+  if (vendorNamesMatch(refund.merchant, candidate.chargeMerchant)) return true;
+  return false;
+}
+
+/**
+ * Matches one unallocated posted `refund` to a paid Purchase on the same
+ * account within `REFUND_MATCH_WINDOW` whose merchant/vendor matches and whose
+ * remaining un-refunded charge covers the refund.
+ *
+ * Returns a match only when identity is unambiguous:
+ * 1. Exactly one matching Purchase has an exact-amount charge (full return).
+ * 2. Otherwise, exactly one matching Purchase exists in the window (unique
+ *    partial return).
+ */
+export function matchRefundToPurchase(
+  refund: {
+    accountId: string;
+    /** Negative minor units (inflow). */
+    amountMinor: bigint;
+    date: string;
+    merchant: string | null;
+    rawDescription: string | null;
+  },
+  candidates: readonly RefundPurchaseCandidate[],
+): { purchaseId: string; purchaseShortcode: string } | null {
+  if (refund.amountMinor >= 0n) return null;
+  const absAmount = -refund.amountMinor;
+  if (absAmount < 100n) return null;
+
+  const matching = candidates.filter((candidate) => {
+    if (candidate.accountId !== refund.accountId) return false;
+    if (candidate.remainingChargeMinor < absAmount) return false;
+    const daysAfterCharge = plainDateDaysBetween(
+      candidate.chargeDate,
+      refund.date,
+    );
+    if (
+      daysAfterCharge < -REFUND_MATCH_WINDOW.daysAfter ||
+      daysAfterCharge > REFUND_MATCH_WINDOW.daysBefore
+    ) {
+      return false;
+    }
+    return refundMatchesPurchaseMerchant(refund, candidate);
+  });
+
+  if (matching.length === 0) return null;
+  const exact = matching.filter(
+    (candidate) => candidate.chargeAmountMinor === absAmount,
+  );
+  if (exact.length === 1) {
+    return {
+      purchaseId: exact[0]!.purchaseId,
+      purchaseShortcode: exact[0]!.purchaseShortcode,
+    };
+  }
+  if (exact.length > 1) return null;
+  if (matching.length === 1) {
+    return {
+      purchaseId: matching[0]!.purchaseId,
+      purchaseShortcode: matching[0]!.purchaseShortcode,
+    };
+  }
+  return null;
+}

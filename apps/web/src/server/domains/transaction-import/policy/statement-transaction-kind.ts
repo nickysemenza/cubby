@@ -116,6 +116,12 @@ const CASHOUT_CATEGORIES = new Set([
 /** A federal or state income-tax payment: spending, never a transfer. */
 const TAX_PAYMENT =
   /\b(irs\s*usataxpymt|internal\s+revenue\s+service|franchise\s+tax\s+bo(?:ard)?)\b/i;
+/** Explicit credit-card bill payment inflow on a card statement. */
+const CREDIT_CARD_PAYMENT =
+  /\b(?:payment\s+thank\s+you|pymt\s+thank\s+you|payment\s+received|autopay\s+payment|automatic\s+payment|online\s+payment|mobile\s+payment|credit\s+card\s+payment|bill\s+payment)\b/i;
+/** Credit-card perk, cashback, or statement credit (legitimate card income). */
+const CREDIT_CARD_REWARD_CREDIT =
+  /\b(?:cash\s*back|rewards?\s+credit|statement\s+credit|stmnt\s+crdt|resy\s+credit|platinum\b.*\bcredit|membership\s+credit|travel\s+credit|airline\s+fee\s+credit|loyalty\s+credit|credit\s+adjustment)\b/i;
 
 /**
  * A bank inflow from a payment app that names no other seller: the member
@@ -150,6 +156,43 @@ const foldProviderCategory = (category: string) =>
     .replace(/&|\band\b/g, " ")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
+
+const descriptorKindRule = (input: {
+  accountKind?: FinancialAccountIdentity["kind"];
+  direction: "inflow" | "outflow";
+  category: string | null;
+  rawDescription: string;
+  merchant: string;
+}): FinancialTransactionKind | null => {
+  const text = `${input.rawDescription} ${input.merchant}`.trim();
+  if (input.accountKind === "stored_value" && STORED_VALUE_MOVE.test(text))
+    return "account_transfer";
+  if (input.accountKind === "bank_account") {
+    if (BANK_SELF_TRANSFER.test(text)) return "account_transfer";
+    if (input.direction === "outflow") {
+      if (BANK_ATM_FEE.test(text)) return "fee";
+      if (BANK_ATM_WITHDRAWAL.test(text)) return "account_transfer";
+    }
+    if (input.direction === "inflow" && BANK_MARKETPLACE_PAYOUT.test(text))
+      return "income";
+    if (
+      input.direction === "inflow" &&
+      (!input.category || CASHOUT_CATEGORIES.has(input.category)) &&
+      isPaymentAppCashout(text, input.rawDescription, input.merchant)
+    )
+      return "account_transfer";
+  }
+  if (
+    input.accountKind === "credit_card" &&
+    input.direction === "inflow" &&
+    (CREDIT_CARD_PAYMENT.test(text) ||
+      input.merchant.toLowerCase() === "payment")
+  )
+    return "credit_card_payment";
+  if (input.direction === "outflow" && TAX_PAYMENT.test(text))
+    return "purchase";
+  return null;
+};
 
 /**
  * The kind a statement charge would be recorded as, and whether a rule chose
@@ -193,40 +236,40 @@ export function statementTransactionKind(input: {
   const category = input.sourceCategory
     ? foldProviderCategory(input.sourceCategory)
     : null;
+  const rawDescription = (input.rawDescription ?? "").trim();
+  const merchant = (input.merchant ?? "").trim();
   if (!loan) {
-    const rawDescription = (input.rawDescription ?? "").trim();
-    const merchant = (input.merchant ?? "").trim();
-    const text = `${rawDescription} ${merchant}`.trim();
     // Before the ambiguous categories: providers file a payment-app
-    // withdrawal under Cash & ATM or Other.
-    if (input.accountKind === "stored_value" && STORED_VALUE_MOVE.test(text))
-      return ruled("account_transfer");
-    if (input.accountKind === "bank_account") {
-      if (BANK_SELF_TRANSFER.test(text)) return ruled("account_transfer");
-      if (direction === "outflow") {
-        if (BANK_ATM_FEE.test(text)) return ruled("fee");
-        if (BANK_ATM_WITHDRAWAL.test(text)) return ruled("account_transfer");
-      }
-      if (direction === "inflow" && BANK_MARKETPLACE_PAYOUT.test(text))
-        return ruled("income");
-      if (
-        direction === "inflow" &&
-        (!category || CASHOUT_CATEGORIES.has(category)) &&
-        isPaymentAppCashout(text, rawDescription, merchant)
-      )
-        return ruled("account_transfer");
-    }
-    if (direction === "outflow" && TAX_PAYMENT.test(text))
-      return ruled("purchase");
+    // withdrawal under Cash & ATM or Other, and card payments under Income.
+    const byDescriptor = descriptorKindRule({
+      accountKind: input.accountKind,
+      direction,
+      category,
+      rawDescription,
+      merchant,
+    });
+    if (byDescriptor) return ruled(byDescriptor);
   }
   if (!category) return { kind: signKind, kindSource: "sign" };
   if (AMBIGUOUS_CATEGORIES.has(category))
     return { kind: signKind, kindSource: "sign" };
   const rule = CATEGORY_RULES.get(category);
-  if (rule && (!rule.direction || rule.direction === direction))
-    return ruled(
-      direction === "inflow" && rule.inflow ? rule.inflow : rule.kind,
-    );
+  if (rule && (!rule.direction || rule.direction === direction)) {
+    const proposed =
+      direction === "inflow" && rule.inflow ? rule.inflow : rule.kind;
+    // Providers occasionally file retail returns on credit cards under generic
+    // income categories (e.g. Paychecks, Other Income); only honor income on a
+    // card when the descriptor names a card reward or statement credit.
+    if (
+      input.accountKind === "credit_card" &&
+      direction === "inflow" &&
+      proposed === "income" &&
+      !CREDIT_CARD_REWARD_CREDIT.test(`${rawDescription} ${merchant}`.trim())
+    ) {
+      return { kind: signKind, kindSource: "sign" };
+    }
+    return ruled(proposed);
+  }
   if (rule) return { kind: signKind, kindSource: "sign" };
   // A card credit under a concrete spending category is goods returned.
   if (

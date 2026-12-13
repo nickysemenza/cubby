@@ -86,7 +86,6 @@ export const { definition, readSchemas } = defineEntityModel({
       title: "No transaction imports yet",
       description: "Record financial evidence through the intake workflow.",
     },
-    icons: { emoji: "📥" },
     list: {
       rail: [{ field: "rowCountStored" }, { field: "observedAt" }],
       savedViews: [],

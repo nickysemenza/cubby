@@ -64,7 +64,8 @@ struct DevView: View {
                 if let modifier = parsed.modifier { value("Modifier", modifier) }
                 value("Optional", parsed.optional ? "Yes" : "No")
                 value(
-                    "Unit aliases", IngredientParser.sizeUnitAliases.count.formatted(), font: .cubbyData)
+                    "Unit aliases", ValueFormat.count(IngredientParser.sizeUnitAliases.count),
+                    font: .cubbyData)
             }
 
             Section("API") {
@@ -172,7 +173,7 @@ struct DevView: View {
         do {
             let page = try await model.client.list(EntityCatalog[.product], page: 1, pageSize: 1)
             apiResult =
-                "\(page.meta.totalCount.map { $0.formatted() } ?? "Count unavailable") products · first: \(page.items.first?.title ?? "none")"
+                "\(page.meta.totalCount.map { ValueFormat.count($0) } ?? "Count unavailable") products · first: \(page.items.first?.title ?? "none")"
         } catch {
             apiError = model.handleInlineError(error, context: "dev.apiCheck")
         }

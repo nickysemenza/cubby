@@ -143,7 +143,6 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "Uploading an image schedules its subject lift, description and identification.",
     },
-    icons: { emoji: "🖼️" },
     detail: {
       summary: [
         {

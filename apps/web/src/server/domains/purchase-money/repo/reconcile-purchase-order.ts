@@ -15,6 +15,10 @@ import {
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import {
+  importExtractionReviewReason,
+  isBrowserReviewHeld,
+} from "@cubby/schemas/purchase-import";
 import { retailerIntakeKey } from "@cubby/schemas/retailer-intake";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { tradeSchema } from "@cubby/schemas/task-fields";
@@ -210,6 +214,10 @@ export type ReconcilePurchaseOrderOptions = {
   /** Override date window (days) for matching Purchases to bank transactions/orders. */
   windowDays?: number;
 };
+
+/** The `noop` reason of an observation a member has not released yet. */
+export const BROWSER_REVIEW_HOLD =
+  importExtractionReviewReason.enum.browser_review_hold;
 
 export type ReconcilePurchaseOrderResult =
   | {
@@ -7215,6 +7223,9 @@ async function loadObservationReconcileContext(
   const priorScopeObservations = [
     ...new Map(
       namedPriorRows
+        // A held Browser Companion clip is no source of this order until its
+        // member releases it.
+        .filter((r) => !isBrowserReviewHeld(r.observation.extraction))
         // A sibling's observation counts only for the same member.
         .filter(
           (r) =>
@@ -7636,6 +7647,29 @@ function hasBookedCardLeg(
   );
 }
 
+/**
+ * The observation a reconcile may act on. A held Browser Companion clip waits
+ * for a member's release: nothing (Purchase, Expense, allocation, enrichment
+ * or even its fact keys) runs for it, whatever triggered this reconcile.
+ */
+async function loadReconcilableObservation(
+  tx: Database,
+  observationId: string,
+): Promise<
+  | { kind: "ok"; observation: typeof sourceOrderObservation.$inferSelect }
+  | { kind: "noop"; reason: string }
+> {
+  const [observation] = await repositoryQueries(tx)
+    .select()
+    .from(sourceOrderObservation)
+    .where(eq(sourceOrderObservation.id, observationId))
+    .limit(1);
+  if (!observation) return { kind: "noop", reason: "missing_observation" };
+  if (isBrowserReviewHeld(observation.extraction))
+    return { kind: "noop", reason: BROWSER_REVIEW_HOLD };
+  return { kind: "ok", observation };
+}
+
 async function reconcileOrderObservationTarget(
   tx: Database,
   observationId: string,
@@ -7645,13 +7679,9 @@ async function reconcileOrderObservationTarget(
   bankTrigger?: { bankTransactionId: string },
 ): Promise<ReconcilePurchaseOrderResult> {
   const q = repositoryQueries(tx);
-  const [observation] = await q
-    .select()
-    .from(sourceOrderObservation)
-    .where(eq(sourceOrderObservation.id, observationId))
-    .limit(1);
-
-  if (!observation) return { kind: "noop", reason: "missing_observation" };
+  const loaded = await loadReconcilableObservation(tx, observationId);
+  if (loaded.kind === "noop") return loaded;
+  const { observation } = loaded;
 
   const ctx = await loadObservationReconcileContext(tx, observation);
   if (ctx.kind === "noop") return ctx;

@@ -125,6 +125,7 @@ package struct ErrorReportSheet: View {
             metadata("Context", diagnostic.context)
             metadata("URL", diagnostic.failingURL)
             metadata("Error type", diagnostic.errorType)
+            // display-format-ok: diagnostic
             metadata("Timestamp", diagnostic.timestamp.formatted(date: .abbreviated, time: .standard))
         }
     }

@@ -32,6 +32,7 @@ import {
   useNeedsYouDecision,
 } from "~/entity/machinery/needs-you-triage";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { BrowserCompanionStatus } from "~/features/browser-companion/browser-companion-status";
 import { StuckWork } from "~/features/system/stuck-work";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
@@ -47,10 +48,14 @@ import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Disclosure } from "~/ui/surfaces/disclosure";
+import {
+  Disclosure,
+  DisclosureBody,
+  DisclosureRoot,
+  DisclosureTrigger,
+} from "~/ui/surfaces/disclosure";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
-import { CaptureSettings } from "./capture-settings";
 import { MemberPi } from "./member-pi";
 import { OrderExportImport } from "./order-export-import";
 import { RetailerSessions } from "./retailer-sessions";
@@ -122,90 +127,97 @@ function BackgroundStatus() {
     else queued += group.count;
   }
   const ready = hydrated && work.data !== undefined;
+  const hasDetails = groups.length > 0 || stuckGroups.length > 0;
   return (
     <section
       aria-label="Background work"
       data-testid="work-background-status"
-      className="flex min-w-0 flex-col gap-1 border-b border-hairline pb-2"
+      className="min-w-0 rounded-sheet border border-border bg-sheet px-3 py-2"
     >
-      {/* Not a live region: these counts move on every poll, and a reader
+      <DisclosureRoot state={{}}>
+        {/* Not a live region: these counts move on every poll, and a reader
           should hear them when they look, not each time Cubby works. */}
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-        <RunningPulse active={running > 0} animate={false} />
-        {!ready ? (
-          <Skeleton className="h-4 w-40" />
-        ) : (
-          <p className="font-mono text-xs tabular-nums">
-            <span className={cn(running > 0 && "text-foreground")}>
-              {formatCount(running)} running
-            </span>
-            {" · "}
-            {formatCount(queued)} queued
-            {stuck > 0 ? (
-              <>
-                {" · "}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <RunningPulse active={running > 0} animate={false} />
+          <h2 className="mr-1 text-sm font-semibold text-foreground-strong">
+            Background work
+          </h2>
+          {!ready ? (
+            <Skeleton className="h-4 w-40" />
+          ) : (
+            <p className="flex flex-wrap items-center gap-x-3 tabular-nums">
+              <span className={cn(running > 0 && "text-foreground")}>
+                {formatCount(running)} running
+              </span>
+              <span>{formatCount(queued)} queued</span>
+              {stuck > 0 ? (
                 <Link
                   to="/system/pipelines"
                   className="text-warning-ink hover:underline"
                 >
                   {formatCount(stuck)} stuck
                 </Link>
-              </>
-            ) : null}
-          </p>
-        )}
-      </div>
-      {work.isError ? (
-        <ErrorDisplay
-          error={work.error}
-          title="background work"
-          onRetry={() => void work.refetch()}
-        />
-      ) : null}
-      {groups.length > 0 || stuckGroups.length > 0 ? (
-        <Disclosure summary="Details" className="text-sm">
-          <ul className="grid min-w-0 gap-1 py-1 text-sm">
-            {groups.map((group) => (
-              <BackgroundGroupRow key={group.id} group={group} />
-            ))}
-            {stuckGroups.map((group) => (
-              <li
-                key={`${group.type}:${group.kind}:${group.reason}`}
-                className="flex min-w-0 flex-wrap items-baseline gap-x-2"
-              >
-                <span className="font-medium text-foreground">
-                  {STUCK_LABELS[group.type]}
-                </span>
-                <span className="font-mono text-xs text-warning-ink tabular-nums">
-                  {formatCount(group.count)} retrying
-                </span>
-                <span className="min-w-0 text-muted-foreground">
-                  {/* Stuck reasons are stored keys (`retry_exhausted`). */}
-                  {sentenceCase(group.reason)}
-                </span>
-              </li>
-            ))}
-          </ul>
-          <Link
-            to="/system/pipelines"
-            className="text-xs text-link hover:underline"
-          >
-            Open Pipelines
-          </Link>
-        </Disclosure>
-      ) : null}
+              ) : null}
+            </p>
+          )}
+          {hasDetails && (
+            <DisclosureTrigger className="ml-auto font-medium text-link">
+              Details
+            </DisclosureTrigger>
+          )}
+        </div>
+        {work.isError ? (
+          <ErrorDisplay
+            error={work.error}
+            title="background work"
+            onRetry={() => void work.refetch()}
+          />
+        ) : null}
+        {hasDetails ? (
+          <DisclosureBody className="mt-2 border-t border-hairline-soft text-sm">
+            <ul className="min-w-0 divide-y divide-hairline-soft pb-1">
+              {groups.map((group) => (
+                <BackgroundGroupRow key={group.id} group={group} />
+              ))}
+              {stuckGroups.map((group) => (
+                <li
+                  key={`${group.type}:${group.kind}:${group.reason}`}
+                  className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 sm:grid-cols-[minmax(9rem,16rem)_7rem_1fr]"
+                >
+                  <span className="font-medium text-foreground">
+                    {STUCK_LABELS[group.type]}
+                  </span>
+                  <span className="font-mono text-xs text-warning-ink tabular-nums">
+                    {formatCount(group.count)} retrying
+                  </span>
+                  <span className="col-span-full min-w-0 text-xs text-muted-foreground sm:col-auto">
+                    {/* Stuck reasons are stored keys (`retry_exhausted`). */}
+                    {sentenceCase(group.reason)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <Link
+              to="/system/pipelines"
+              className="text-xs text-link hover:underline"
+            >
+              Open Pipelines
+            </Link>
+          </DisclosureBody>
+        ) : null}
+      </DisclosureRoot>
     </section>
   );
 }
 
 function BackgroundGroupRow({ group }: { group: WorkGroup }) {
   return (
-    <li className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+    <li className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 sm:grid-cols-[minmax(9rem,16rem)_7rem_1fr]">
       <span className="font-medium text-foreground">{group.label}</span>
       <span className="font-mono text-xs text-muted-foreground tabular-nums">
         {formatCount(group.count)} {STATE_LABELS[group.state]}
       </span>
-      <span className="min-w-0 text-muted-foreground">
+      <span className="col-span-full min-w-0 text-xs text-muted-foreground sm:col-auto">
         {capitalize(group.reason)}
         {group.state === "waiting" && group.nextEligibleAt
           ? ` · next ${formatInstant(group.nextEligibleAt, "clock")}`
@@ -216,7 +228,7 @@ function BackgroundGroupRow({ group }: { group: WorkGroup }) {
 }
 
 const EMPTY_BAND: Record<NeedsYouBand, string> = {
-  all: "Nothing needs you. Cubby will ask here when it does.",
+  all: "All caught up.",
   alert: "No alerts. Cubby flags anything odd in the world here.",
   missing_fact: "No missing facts. Cubby books its best guess meanwhile.",
 };
@@ -303,6 +315,31 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
     { scopeRef: inboxRef },
   );
 
+  if (
+    hydrated &&
+    band === "all" &&
+    skipped.size === 0 &&
+    needs.isSuccess &&
+    !needs.isPlaceholderData &&
+    needs.data.clusterCount === 0
+  ) {
+    return (
+      <section
+        ref={inboxRef}
+        aria-label="Needs you"
+        className="flex items-center gap-2 px-1 py-2 text-sm"
+      >
+        <span aria-hidden className="size-1.5 rounded-full bg-primary" />
+        <div className="text-muted-foreground">
+          <h2 className="inline font-medium text-foreground">
+            Nothing needs you.
+          </h2>{" "}
+          Cubby will ask here when it does.
+        </div>
+      </section>
+    );
+  }
+
   const alerts = needs.data?.alertCount;
   const switching = needs.isPlaceholderData;
   return (
@@ -310,10 +347,13 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
       ref={inboxRef}
       aria-labelledby="work-needs-you"
       aria-keyshortcuts="J K A S E"
-      className="grid min-w-0 grid-cols-1 items-start gap-3 lg:grid-cols-[minmax(18rem,24rem)_minmax(0,1fr)]"
+      className={cn(
+        "grid min-w-0 grid-cols-1 items-start gap-3",
+        current && "lg:grid-cols-[minmax(18rem,24rem)_minmax(0,1fr)]",
+      )}
     >
       <div className="flex min-w-0 flex-col gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h2
             id="work-needs-you"
             className="text-sm font-semibold tracking-[-0.01em] text-foreground-strong"
@@ -341,16 +381,16 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
               Show {formatCount(skipped.size)} skipped
             </Button>
           ) : null}
+          <NeedsYouBandFilter
+            value={band}
+            counts={hydrated ? needs.data : undefined}
+            onValueChange={(next) => {
+              setBand(next);
+              setSelectedKey(null);
+              setLastIndex(0);
+            }}
+          />
         </div>
-        <NeedsYouBandFilter
-          value={band}
-          counts={hydrated ? needs.data : undefined}
-          onValueChange={(next) => {
-            setBand(next);
-            setSelectedKey(null);
-            setLastIndex(0);
-          }}
-        />
         {needs.isError ? (
           <ErrorDisplay
             error={needs.error}
@@ -364,7 +404,7 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
             ))}
           </SunroomSheet>
         ) : queue.length === 0 ? (
-          <SunroomSheet className="px-3.5 py-6 text-center text-sm text-muted-foreground">
+          <SunroomSheet className="px-3 py-3 text-sm text-muted-foreground">
             {skipped.size > 0
               ? `All caught up · ${countLabel(skipped.size, "skipped group")} for later`
               : EMPTY_BAND[band]}
@@ -647,13 +687,12 @@ export function WorkPage({
 }) {
   const now = useDisplayNow();
   return (
-    <div className="flex min-w-0 flex-col gap-3 pb-8">
+    <div className="flex min-w-0 flex-col gap-3 pb-6">
       {fromRetiredJobs ? (
         <p className="max-w-prose text-muted-foreground">
           Jobs moved: each record now shows its own background work.
         </p>
       ) : null}
-      <BackgroundStatus />
       <Picker
         mode="segmented"
         label="Work queue"
@@ -665,6 +704,7 @@ export function WorkPage({
           if (next) setTab(next.value);
         }}
       />
+      <BackgroundStatus />
       {tab === "decide" &&
         (piRun || piRecord ? (
           <>
@@ -686,8 +726,10 @@ export function WorkPage({
         ))}
       {tab === "laptop" && (
         <>
+          <BrowserCompanionStatus
+            onReviewExtractions={() => setTab("engineering")}
+          />
           <RetailerSessions lane="laptop" />
-          <CaptureSettings />
           <OrderExportImport />
           <Disclosure summary="Purchases without a verified account">
             <RetailerSessions lane="unassigned" />

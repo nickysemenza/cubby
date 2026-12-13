@@ -11,6 +11,8 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
+  isBrowserReviewHeld,
+  withoutBrowserReviewHold,
   type ImportExtractionOutcome,
 } from "@cubby/schemas/purchase-import";
 import type {
@@ -29,6 +31,11 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation, vendorAccount } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import {
+  heldDecisionSubject,
+  insertCaptureDecisions,
+  type CaptureDecisionInput,
+} from "~/server/domains/purchase-import/repo/capture-decisions";
 import { requestOrderLineEnrichment } from "~/server/domains/purchase-import/repo/order-line-enrichment";
 import {
   appendOrderEvidence,
@@ -67,46 +74,31 @@ async function readRunAccount(
   };
 }
 
-type CaptureDecisionInput = {
-  channel: "assignment";
-  kind: "set";
-  subject: string;
-  field: string;
-  value: typeof decision.$inferInsert.value;
-  scopes: Array<{ kind: string; key: string }>;
-};
-
-async function insertCaptureDecisions(
-  tx: Database,
-  actor: ActorContext,
-  entries: readonly CaptureDecisionInput[],
-) {
-  if (entries.length === 0) return;
-  const actorKind =
-    actor.channel === "system"
-      ? ("system" as const)
-      : actor.agentId
-        ? ("agent" as const)
-        : ("member" as const);
-  const actorId = actor.agentId ?? actor.userId;
-  await repositoryQueries(tx)
-    .insert(decision)
-    .values(
-      entries.map((entry) => ({
-        channel: entry.channel,
-        kind: entry.kind,
-        subject: entry.subject,
-        slot: entry.field,
-        field: entry.field,
-        other: null,
-        value: entry.value,
-        actorKind,
-        actorId,
-      })),
-    );
+function buildExtractionOutcome(
+  order: RetailerCaptureOrderInput,
+  vendorName: string,
+  reviewHold?: string,
+): ImportExtractionOutcome {
+  const outcome = conservedExtractionOutcome(order, vendorName);
+  if (!reviewHold) return outcome;
+  // A held capture keeps its candidate for review and never books money,
+  // whatever its arithmetic says: the hold is recorded on every status, so an
+  // unpriced or foreign order that would otherwise book alone waits too.
+  const browserReviewHold = { detail: reviewHold };
+  return importExtractionOutcome.parse(
+    outcome.status === "ready"
+      ? {
+          status: "needs_review",
+          candidate: outcome.candidate,
+          reason: "browser_review_hold",
+          detail: reviewHold,
+          browserReviewHold,
+        }
+      : { ...outcome, browserReviewHold },
+  );
 }
 
-function buildExtractionOutcome(
+function conservedExtractionOutcome(
   order: RetailerCaptureOrderInput,
   vendorName: string,
 ): ImportExtractionOutcome {
@@ -233,6 +225,12 @@ export async function ingestRetailerCapture(
     ) => Promise<unknown>;
     wakeAfterCommit?: (tx: Database) => Promise<void>;
     requestLineEnrichment?: typeof requestOrderLineEnrichment;
+    /**
+     * Hold every order for review with this detail instead of letting it
+     * settle (Browser Companion clips that failed a gate). The hold is
+     * durable: no later reconcile books it until a member releases it.
+     */
+    reviewHold?: string;
   },
 ): Promise<IngestRetailerCaptureOut> {
   // Set-based ref resolution: at most one SELECT per distinct entity kind
@@ -376,12 +374,19 @@ export async function ingestRetailerCapture(
       );
     }
 
-    const extraction = buildExtractionOutcome(order, vendorRow.name);
+    const extraction = buildExtractionOutcome(
+      order,
+      vendorRow.name,
+      deps?.reviewHold,
+    );
     const orderKey = sourceOrderKey({
       vendorId: resolvedVendorId,
       orderId: order.orderId,
       orderLocator: order.orderLocator ?? order.source.externalKey,
     });
+    // The hold is no part of the receipt's identity: the same receipt
+    // clipped again, held or not, is the same observation (see
+    // `withoutBrowserReviewHold`).
     const checksum =
       order.source.checksum ??
       (await sha256CanonicalJson(
@@ -389,7 +394,7 @@ export async function ingestRetailerCapture(
           vendorId: resolvedVendorId,
           externalKey: order.source.externalKey,
           orderKey,
-          extraction,
+          extraction: withoutBrowserReviewHold(extraction),
           primaryDocumentImageId,
           screenshotImageId,
         }),
@@ -472,6 +477,7 @@ export async function ingestRetailerCapture(
       const event = orderEventKey(observation);
       decisionSubjects.add(event);
       decisionSubjects.add(`purchaseEvent:${event}`);
+      decisionSubjects.add(heldDecisionSubject(observation.id));
       for (const owner of item.targetPurchaseId
         ? (targetOwnersByPurchase.get(item.targetPurchaseId) ?? [])
         : [])
@@ -549,13 +555,22 @@ export async function ingestRetailerCapture(
         key,
       }));
 
+      // A held capture decides nothing for the order until its member
+      // releases it: every assignment parks under the observation alone.
+      const parkedSubject = isBrowserReviewHeld(observation.extraction)
+        ? heldDecisionSubject(observation.id)
+        : null;
       const itemDecisions: CaptureDecisionInput[] = [];
       const maybeAssign = (
-        subject: string,
-        checkSubjects: readonly string[],
+        orderSubject: string,
+        orderCheckSubjects: readonly string[],
         field: string,
         value: CaptureDecisionInput["value"],
       ) => {
+        const subject = parkedSubject ?? orderSubject;
+        const checkSubjects = parkedSubject
+          ? [parkedSubject]
+          : orderCheckSubjects;
         const current = latestDecision(checkSubjects, field);
         if (
           current?.kind === "set" &&

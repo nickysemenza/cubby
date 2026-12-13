@@ -20,6 +20,7 @@ import {
 
 const lastDay = (event: keyof typeof TELEMETRY_EVENT_INDEX) =>
   `FROM ${TELEMETRY_DATASET} WHERE index1='${TELEMETRY_EVENT_INDEX[event]}' AND timestamp>=NOW()-INTERVAL '1' DAY`;
+// oxlint-disable-next-line cubby/no-inline-display-format -- extracts the Pacific hour for metrics
 const pacificHour = new Intl.DateTimeFormat("en-US", {
   hour: "2-digit",
   hourCycle: "h23",

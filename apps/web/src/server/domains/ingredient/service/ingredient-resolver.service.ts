@@ -37,6 +37,7 @@ import {
 import {
   appendIngredientAliasIfSafe,
   findOrCreateIngredient,
+  withFencedIngredientWrite,
 } from "~/server/domains/ingredient/repo/crud";
 import {
   type ExactIngredientMatch,
@@ -237,6 +238,12 @@ export interface ResolveIngredientLinesOptions {
   sharedIngredientCache?: Map<string, IngredientShortcode>;
   /** Optional DI ports for deterministic unit testing without module mocking. */
   ports?: IngredientResolverPorts;
+  /**
+   * Runs inside the same transaction as, and before, every Ingredient write
+   * (a create or an alias): a caller's authorization fence, such as a
+   * revocable browser key, so a refused caller writes no Ingredient.
+   */
+  beforeWrite?: (tx: Database) => Promise<void>;
 }
 
 type FullPorts = Required<IngredientResolverPorts>;
@@ -362,6 +369,27 @@ const primaryItemOf = (line: ResolvableIngredientLine): ResolvableItemLike =>
     canonical_name: "",
     form: undefined,
   };
+
+/**
+ * The resolver's ports, with every Ingredient write behind the caller's
+ * `beforeWrite` fence in one transaction with the write itself.
+ */
+function fencedPorts(options: ResolveIngredientLinesOptions): FullPorts {
+  const ports = buildDefaultPorts(options.db, options.owner, options.ports);
+  const { beforeWrite, db } = options;
+  if (!beforeWrite) return ports;
+  const fenced = <T>(write: (writer: FullPorts) => Promise<T>) =>
+    withFencedIngredientWrite(db, beforeWrite, (tx) =>
+      write(buildDefaultPorts(tx, options.owner, options.ports)),
+    );
+  return {
+    ...ports,
+    findOrCreateIngredient: (name, aliases) =>
+      fenced((writer) => writer.findOrCreateIngredient(name, aliases)),
+    appendAlias: (ingredientId, alias) =>
+      fenced((writer) => writer.appendAlias(ingredientId, alias)),
+  };
+}
 
 const buildDefaultPorts = (
   db: Database | DrizzleTransaction,
@@ -974,7 +1002,7 @@ export async function resolveIngredientLinesBatch(
 ): Promise<ResolvedIngredientLine[]> {
   if (lines.length === 0) return [];
 
-  const ports = buildDefaultPorts(options.db, options.owner, options.ports);
+  const ports = fencedPorts(options);
   const aiEnabled =
     options.enableAi ??
     Boolean(options.owner || options.ports?.runDecisionChoices);

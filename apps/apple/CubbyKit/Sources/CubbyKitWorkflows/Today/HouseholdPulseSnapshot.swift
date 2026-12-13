@@ -267,7 +267,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
     public func headline(at now: Date, timeZone: TimeZone = .current) -> String {
         if isQuiet(at: now) {
             guard let quietHoursUntil else { return "Quiet hours" }
-            var style = Date.FormatStyle(date: .omitted, time: .shortened)
+            var style = Date.FormatStyle(date: .omitted, time: .shortened)  // display-format-ok: device zone
             style.timeZone = timeZone
             return "Quiet hours · resumes \(quietHoursUntil.formatted(style))"
         }

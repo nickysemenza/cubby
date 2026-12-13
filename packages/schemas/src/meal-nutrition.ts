@@ -25,6 +25,12 @@ const foodEntryCommon = {
   id: mealFoodEntryId.optional(),
   mealId: mealShortcode,
   ledgerPartyId: ledgerPartyShortcode,
+  isEstimate: z
+    .boolean()
+    .default(false)
+    .describe(
+      "True when this food entry is a rough ballpark estimate rather than weighed or label-backed.",
+    ),
 };
 export const saveMealFoodInput = z.discriminatedUnion("sourceKind", [
   z.object({
@@ -79,6 +85,7 @@ const foodCommon = {
   weight: measureEstimate,
   batchShare: measureEstimate,
   totals: nutritionTotals,
+  isEstimate: z.boolean().default(false),
 };
 export const mealNutritionFood = z.discriminatedUnion("sourceKind", [
   z.object({
@@ -112,7 +119,14 @@ const mealNutritionPerson = z
   .object({
     eater: ledgerPartyRefOut,
     totals: nutritionTotals,
-    meals: z.array(z.object({ meal: nutritionMeal, totals: nutritionTotals })),
+    hasEstimates: z.boolean().default(false),
+    meals: z.array(
+      z.object({
+        meal: nutritionMeal,
+        totals: nutritionTotals,
+        hasEstimates: z.boolean().default(false),
+      }),
+    ),
     foods: z.array(mealNutritionFood),
   })
   .meta({ id: "MealNutritionPerson" });

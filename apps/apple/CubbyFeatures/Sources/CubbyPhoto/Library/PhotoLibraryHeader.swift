@@ -147,11 +147,11 @@ struct PhotoLibraryHeader: View {
             let unchecked = library.uncheckedCount
             parts.append(
                 unchecked > 0
-                    ? "Includes \(unchecked.formatted()) unchecked photos and possible matches."
+                    ? "Includes \(ValueFormat.count(unchecked)) unchecked photos and possible matches."
                     : "Includes possible matches.")
         }
         if selectedCategory != nil, unanalysedCount > 0 {
-            parts.append("\(unanalysedCount.formatted()) photos not analysed yet")
+            parts.append("\(ValueFormat.count(unanalysedCount)) photos not analysed yet")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

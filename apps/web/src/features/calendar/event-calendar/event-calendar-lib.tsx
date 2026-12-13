@@ -15,7 +15,6 @@ import {
   addMonths,
   addWeeks,
   differenceInCalendarDays,
-  format,
   startOfDay,
   startOfMonth,
   startOfWeek,
@@ -29,6 +28,7 @@ import type {
   EventCalendarOccurrence,
   EventCalendarSegment,
 } from "~/features/calendar/event-calendar/event-calendar-types";
+import { formatPlainDate } from "~/lib/plain-date";
 
 type WeekStartsOn = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -44,7 +44,7 @@ function zonedStartOfDay(date: Date, timeZone: string): TZDate {
 
 /** Stable per-day key in the display time zone. */
 function getDayKey(date: Date, timeZone: string): string {
-  return format(toZoned(date, timeZone), "yyyy-MM-dd");
+  return formatPlainDate(toZoned(date, timeZone));
 }
 
 interface ViewRangeOptions {

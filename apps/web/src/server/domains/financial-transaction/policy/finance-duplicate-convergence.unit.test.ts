@@ -5,9 +5,11 @@ import {
   findTwinTransactionConvergenceActions,
   identityPairKey,
   identitySubjectPairKey,
+  matchRefundToPurchase,
   twinSnapshotKey,
   vendorNamesMatch,
   type PurchaseDuplicateCandidate,
+  type RefundPurchaseCandidate,
   type TwinSourceRecord,
   type TwinTransactionCandidate,
 } from "./finance-duplicate-convergence";
@@ -546,5 +548,100 @@ describe("findDuplicatePurchaseCandidates", () => {
         distinctPairs: none,
       }),
     ).toEqual([]);
+  });
+});
+
+describe("matchRefundToPurchase", () => {
+  const paidPurchase = (
+    id: string,
+    overrides: Partial<RefundPurchaseCandidate> = {},
+  ): RefundPurchaseCandidate => ({
+    purchaseId: id,
+    purchaseShortcode: `PUR-${id}`,
+    accountId: "card-1",
+    chargeDate: "2026-03-01",
+    chargeAmountMinor: 25_000n,
+    remainingChargeMinor: 25_000n,
+    vendorName: "Harbor Outfitters",
+    chargeMerchant: "Harbor Outfitters",
+    chargeRawDescription: "SP HARBOR OUTFITTERS NYC",
+    ...overrides,
+  });
+
+  it("links an exact-amount full return even when another same-vendor order exists", () => {
+    const exact = paidPurchase("EXACT", {
+      chargeDate: "2026-03-02",
+      chargeAmountMinor: 12_000n,
+      remainingChargeMinor: 12_000n,
+    });
+    const other = paidPurchase("OTHER", {
+      chargeDate: "2026-03-05",
+      chargeAmountMinor: 30_000n,
+      remainingChargeMinor: 30_000n,
+    });
+    expect(
+      matchRefundToPurchase(
+        {
+          accountId: "card-1",
+          amountMinor: -12_000n,
+          date: "2026-03-14",
+          merchant: "Harbor Outfitters",
+          rawDescription: "SP HARBOR OUTFITTERS NYC",
+        },
+        [exact, other],
+      ),
+    ).toEqual({ purchaseId: "EXACT", purchaseShortcode: "PUR-EXACT" });
+  });
+
+  it("links a unique partial return on the same card and refuses ambiguous or over-capacity matches", () => {
+    const only = paidPurchase("ONLY", {
+      chargeAmountMinor: 40_000n,
+      remainingChargeMinor: 40_000n,
+    });
+    expect(
+      matchRefundToPurchase(
+        {
+          accountId: "card-1",
+          amountMinor: -15_000n,
+          date: "2026-03-18",
+          merchant: "Harbor Outfitters",
+          rawDescription: "HARBOR OUTFITTERS RETURN",
+        },
+        [only],
+      ),
+    ).toEqual({ purchaseId: "ONLY", purchaseShortcode: "PUR-ONLY" });
+
+    // Two candidate orders for a partial refund stay manual.
+    const second = paidPurchase("SECOND", {
+      chargeDate: "2026-03-10",
+      chargeAmountMinor: 35_000n,
+      remainingChargeMinor: 35_000n,
+    });
+    expect(
+      matchRefundToPurchase(
+        {
+          accountId: "card-1",
+          amountMinor: -15_000n,
+          date: "2026-03-18",
+          merchant: "Harbor Outfitters",
+          rawDescription: "HARBOR OUTFITTERS RETURN",
+        },
+        [only, second],
+      ),
+    ).toBeNull();
+
+    // Insufficient remaining capacity never links.
+    expect(
+      matchRefundToPurchase(
+        {
+          accountId: "card-1",
+          amountMinor: -15_000n,
+          date: "2026-03-18",
+          merchant: "Harbor Outfitters",
+          rawDescription: "HARBOR OUTFITTERS RETURN",
+        },
+        [paidPurchase("EXHAUSTED", { remainingChargeMinor: 10_000n })],
+      ),
+    ).toBeNull();
   });
 });

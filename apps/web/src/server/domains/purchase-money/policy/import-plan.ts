@@ -1,4 +1,7 @@
-import type { ImportWriterInput } from "@cubby/schemas/purchase-import";
+import {
+  isBrowserReviewHeld,
+  type ImportWriterInput,
+} from "@cubby/schemas/purchase-import";
 import { sourceMajorToMinor } from "@cubby/shared";
 
 /** ISO-4217 codes that are funds, metals or test codes, never a fiat price. */
@@ -98,30 +101,34 @@ export function buildPurchaseImportPlan(
     !!candidate &&
     candidate.currency !== "USD" &&
     isWritableForeignOrder(candidate);
-  const writeBlockReason = !candidate
-    ? "unreadable"
-    : candidate.currency === null
-      ? "missing_currency"
-      : candidate.orderedAt === null &&
-          (candidate.lines.some((line) => line.amount !== 0) ||
-            (extraction.status === "needs_review" &&
-              extraction.reason === "unpriced_itemization"))
-        ? "missing_date"
-        : candidate.printedGrandTotal === null
-          ? "missing_total"
-          : candidate.currency !== "USD" && !foreignWritable
-            ? "foreign_currency"
-            : extraction.status === "needs_review" &&
-                [
-                  "sum_mismatch",
-                  "unpriced_itemization",
-                  "missing_total",
-                  // A writable foreign order's `foreign_currency` flag is
-                  // informational: it books in its source currency.
-                  ...(foreignWritable ? [] : ["foreign_currency"]),
-                ].includes(extraction.reason)
-              ? extraction.reason
-              : null;
+  // A held Browser Companion clip books nothing (no Purchase, Expense,
+  // allocation or enrichment) until a member releases it.
+  const writeBlockReason = isBrowserReviewHeld(extraction)
+    ? "browser_review_hold"
+    : !candidate
+      ? "unreadable"
+      : candidate.currency === null
+        ? "missing_currency"
+        : candidate.orderedAt === null &&
+            (candidate.lines.some((line) => line.amount !== 0) ||
+              (extraction.status === "needs_review" &&
+                extraction.reason === "unpriced_itemization"))
+          ? "missing_date"
+          : candidate.printedGrandTotal === null
+            ? "missing_total"
+            : candidate.currency !== "USD" && !foreignWritable
+              ? "foreign_currency"
+              : extraction.status === "needs_review" &&
+                  [
+                    "sum_mismatch",
+                    "unpriced_itemization",
+                    "missing_total",
+                    // A writable foreign order's `foreign_currency` flag is
+                    // informational: it books in its source currency.
+                    ...(foreignWritable ? [] : ["foreign_currency"]),
+                  ].includes(extraction.reason)
+                ? extraction.reason
+                : null;
   return {
     orderId: candidate?.orderId ?? null,
     currency: candidate?.currency ?? null,

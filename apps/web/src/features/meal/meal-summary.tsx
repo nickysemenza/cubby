@@ -703,6 +703,7 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
       <AddFoodDialog
         mealId={meal.id}
         date={meal.date}
+        mealKind={fieldValueOf(meal.fields.mealKind) ?? undefined}
         open={addFoodOpen}
         onOpenChange={setAddFoodOpen}
         onRecipe={(recipeId) => {

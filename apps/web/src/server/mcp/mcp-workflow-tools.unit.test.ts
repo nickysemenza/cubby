@@ -142,8 +142,11 @@ describe("MCP workflow tools", () => {
         return { status: "pending", reason: "totals_missing" };
       }),
     };
-    person.meals = [{ meal, totals: person.totals }];
-    person.foods = [{ ...food, meal, totals: person.totals }];
+    person.hasEstimates = false;
+    person.meals = [{ meal, totals: person.totals, hasEstimates: false }];
+    person.foods = [
+      { ...food, meal, totals: person.totals, isEstimate: false },
+    ];
     const params = { date: "2000-01-01", partyId: person.eater.id };
     const compact = dailyIntake(view, {
       ...params,
@@ -160,11 +163,13 @@ describe("MCP workflow tools", () => {
     expect(compact).toEqual({
       ...params,
       status: "logged",
+      hasEstimates: false,
       nutrition: macros,
       meals: [
         {
           mealId: meal.id,
           name: meal.name,
+          hasEstimates: false,
           nutrition: macros,
           foods: undefined,
         },
@@ -211,6 +216,7 @@ describe("MCP workflow tools", () => {
       date: "2000-01-01",
       partyId,
       status: "logged",
+      hasEstimates: false,
       nutrition: null,
       meals: [],
     });

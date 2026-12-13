@@ -124,6 +124,35 @@ struct CubbyLinkTests {
         #expect(link("https://cubby.nickysemenza.com/L-A3F2") == nil)
     }
 
+    @Test func browserSettingsOpensTheBrowserPane() {
+        #expect(link("cubby://settings/browser") == .browserSettings)
+        #expect(link("cubby://settings/BROWSER") == .browserSettings)
+        #expect(CubbyLink.browserSettings.url.absoluteString == "cubby://settings/browser")
+        #expect(link("cubby://settings") == nil)
+        #expect(link("cubby://settings/server") == nil)
+        #expect(link("cubby://settings/browser/extra") == nil)
+        #expect(link("cubby://settings/browser?tab=grants") == nil)
+    }
+
+    @Test func browserHandoffTakesExactlyOneSafeID() {
+        let id = "00000000-0000-4000-8000-000000000001"
+        #expect(link("cubby://browser-handoff?id=\(id)") == .browserHandoff(coordinationId: id))
+        #expect(link("cubby://browser-handoff?coordinationId=\(id)") == .browserHandoff(coordinationId: id))
+        #expect(
+            CubbyLink.browserHandoff(coordinationId: id).url.absoluteString
+                == "cubby://browser-handoff?id=\(id)")
+        #expect(link("cubby://browser-handoff") == nil)
+        #expect(link("cubby://browser-handoff?id=") == nil)
+        #expect(link("cubby://browser-handoff?id=\(id)&id=\(id)") == nil)
+        #expect(link("cubby://browser-handoff?id=\(id)&coordinationId=\(id)") == nil)
+        #expect(link("cubby://browser-handoff?id=\(id)&next=https://example.com") == nil)
+        #expect(link("cubby://browser-handoff?id=..%2Fgrants") == nil)
+        #expect(link("cubby://browser-handoff?id=has%20space") == nil)
+        #expect(link("cubby://browser-handoff?id=\(String(repeating: "a", count: 65))") == nil)
+        #expect(link("cubby://browser-handoff/\(id)") == nil)
+        #expect(link("cubby://browser-handoff?other=\(id)") == nil)
+    }
+
     @Test func roundTrips() throws {
         let links: [CubbyLink] = [
             .entity(.product, id: "PRD-2345"),
@@ -142,6 +171,8 @@ struct CubbyLinkTests {
             .activity(run: "IPR-EXAMPLE"),
             .localActivity("photo-library-scan"),
             .cliAuth(port: 51234, nonce: String(repeating: "a", count: 43)),
+            .browserSettings,
+            .browserHandoff(coordinationId: "00000000-0000-4000-8000-000000000001"),
         ]
         for original in links {
             #expect(CubbyLink(url: original.url) == original)

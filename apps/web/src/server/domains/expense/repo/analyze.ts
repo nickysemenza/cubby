@@ -21,6 +21,7 @@ import type {
   ExpenseFilters,
 } from "@cubby/schemas/project";
 import { expenseFacetCountsOut } from "@cubby/schemas/project";
+// oxlint-disable-next-line cubby/no-inline-display-format -- query bounds
 import { endOfMonth, format, parseISO } from "date-fns";
 import {
   and,

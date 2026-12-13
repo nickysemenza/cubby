@@ -7,13 +7,13 @@ import type {
 } from "@cubby/schemas/identifiers";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { addDays, format, parseISO, subDays } from "date-fns";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityFilterOptions } from "~/integrations/tanstack-query/generated/domains/entityFilterOptions.gen";
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { formatYieldContainersLabel } from "~/lib/preparation-yield";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -99,8 +99,8 @@ export function useMealPreparationController({
     mealOperations.getPreparations.queryOptions({ mealId }),
   );
   const rangeAnchor = mealDate ?? "1970-01-01";
-  const rangeStart = format(subDays(parseISO(rangeAnchor), 30), "yyyy-MM-dd");
-  const rangeEnd = format(addDays(parseISO(rangeAnchor), 30), "yyyy-MM-dd");
+  const rangeStart = shiftPlainDate(rangeAnchor, -30);
+  const rangeEnd = shiftPlainDate(rangeAnchor, 30);
   const targetMealsQuery = useQuery({
     ...mealOperations.getByDateRange.queryOptions({
       from: rangeStart,

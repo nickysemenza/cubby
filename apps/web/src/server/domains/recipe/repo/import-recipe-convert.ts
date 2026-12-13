@@ -43,7 +43,10 @@ import {
 } from "~/lib/import-recipe-normalizer";
 import { isPipeTableMetadata } from "~/lib/recipe-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { withTransaction } from "~/server/db/helpers/core";
+import {
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { findExactIngredientCandidatesBatch } from "~/server/domains/ingredient/repo/search";
 import type {
@@ -1098,15 +1101,27 @@ export const cookbookRecipeToRecipeInput = async (
   };
 };
 
-/** Upsert a scraped/imported recipe, keyed on name (the URL-scrape path). */
+/**
+ * Upsert a scraped/imported recipe, keyed on name (the URL-scrape path).
+ * `beforeWrite` runs first inside the write's own transaction, so a caller's
+ * authorization fence (a revocable browser key) commits or rolls back with
+ * the recipe.
+ */
 export const upsertImportRecipe = async (
   cr: ImportRecipe,
   db: Database,
   actor: ActorContext,
-  options: ImportRecipeConvertOptions = {},
+  options: ImportRecipeConvertOptions & {
+    beforeWrite?: (tx: Database) => Promise<void>;
+  } = {},
 ) => {
   const recipeInput = await importRecipeToRecipeInput(cr, db, options);
-  return await upsertRecipe(recipeInput, db, actor);
+  const { beforeWrite } = options;
+  if (!beforeWrite) return await upsertRecipe(recipeInput, db, actor);
+  return await withTransactionDatabase(db, async (tx) => {
+    await beforeWrite(tx);
+    return upsertRecipe(recipeInput, tx, actor);
+  });
 };
 
 /**

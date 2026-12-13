@@ -146,12 +146,14 @@ export function TaskStatusBoard({
         const count = counts(row.breakdown, status);
         const intensity = count / maxCount;
         const color = getStatusChartColor(status);
+        // Intensity tints the fill, never the figure: a faded whole cell left
+        // light counts unreadable, worst on the dark canvas.
         return count > 0 ? (
           <span
-            className="inline-flex h-6 w-8 items-center justify-center text-xs font-medium text-background tabular-nums"
+            className="inline-flex h-6 min-w-8 items-center justify-center rounded-chip px-1.5 font-mono text-xs text-foreground tabular-nums"
             style={{
-              backgroundColor: color,
-              opacity: 0.3 + intensity * 0.7,
+              backgroundColor: `color-mix(in oklab, ${color} ${Math.round(10 + intensity * 24)}%, transparent)`,
+              boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${color} 40%, transparent)`,
             }}
           >
             {count}

@@ -1,6 +1,9 @@
 import SwiftUI
 import WidgetKit
 
+private let householdTimeZone = TimeZone(
+    identifier: SharedConstants.householdTimeZoneIdentifier)!
+
 /// The Home Screen "Household Pulse": Needs you, packages arriving and the caught-up sentence.
 ///
 /// The extension has no session and never calls the server. It draws the snapshot the app last
@@ -8,7 +11,10 @@ import WidgetKit
 /// snapshots, so the widget keeps its last pulse overnight instead of showing an error.
 struct HouseholdPulseWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: HouseholdPulseSnapshot.widgetKind, provider: HouseholdPulseProvider()) {
+        StaticConfiguration(
+            kind: HouseholdPulseSnapshot.widgetKind,
+            provider: HouseholdPulseProvider(timeZone: householdTimeZone)
+        ) {
             entry in
             HouseholdPulseWidgetView(entry: entry)
                 .containerBackground(for: .widget) { Color(uiColor: .systemBackground) }
@@ -26,6 +32,7 @@ nonisolated struct HouseholdPulseEntry: TimelineEntry {
 }
 
 nonisolated struct HouseholdPulseProvider: TimelineProvider {
+    let timeZone: TimeZone
     var store: HouseholdPulseSnapshotStore = .shared
     var thumbnailStore: HouseholdPulseThumbnailStore = .shared
 
@@ -42,7 +49,8 @@ nonisolated struct HouseholdPulseProvider: TimelineProvider {
     }
 
     /// Re-reads the stored snapshot only. The app reloads this timeline whenever it stores a new
-    /// pulse; the widget's own cadence just flips the quiet-hours sentence at its resume time.
+    /// pulse. Scheduled entries roll deliveries forward at household midnight and update the
+    /// quiet-hours sentence at its resume time.
     func getTimeline(
         in context: Context, completion: @escaping @Sendable (Timeline<HouseholdPulseEntry>) -> Void
     ) {
@@ -56,6 +64,11 @@ nonisolated struct HouseholdPulseProvider: TimelineProvider {
             return
         }
         let next = snapshot.nextReload(after: now)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        if let midnight = calendar.dateInterval(of: .day, for: now)?.end, midnight < next {
+            entries.append(HouseholdPulseEntry(date: midnight, snapshot: snapshot, thumbnails: thumbnails))
+        }
         if snapshot.isQuiet(at: now) {
             entries.append(HouseholdPulseEntry(date: next, snapshot: snapshot, thumbnails: thumbnails))
         }
@@ -122,6 +135,7 @@ struct HouseholdPulseWidgetView: View {
                     }
                 }
                 Spacer(minLength: 0)
+                // display-format-ok: widget clock in device zone
                 Text("Updated \(snapshot.updatedAt, format: .dateTime.hour().minute())")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -157,9 +171,9 @@ struct HouseholdPulseWidgetView: View {
         }
     }
 
-    /// The device's `yyyy-MM-dd`: the widget doesn't link CubbyKit's household time zone.
+    /// Delivery snapshots use the household's ISO day even while the device is travelling.
     private static func day(_ date: Date) -> String {
-        date.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+        date.formatted(Date.ISO8601FormatStyle(timeZone: householdTimeZone).year().month().day())
     }
 
     private func delivery(_ item: HouseholdPulseSnapshot.Delivery) -> some View {

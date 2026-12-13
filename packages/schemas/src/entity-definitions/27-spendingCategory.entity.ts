@@ -183,7 +183,6 @@ const { definition, readSchemas } = defineEntityModel({
         "Classify spending and decide which purchases should be itemized.",
       actionLabel: "Add spending category",
     },
-    icons: { emoji: "🏷️" },
     detail: {
       summary: [
         {
