@@ -97,20 +97,17 @@ struct BrowserCompanionSettingsSection: View {
         Section {
             ForEach(handoffs) { handoff in
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Text("Sign in to \(handoff.vendorName)")
-                    Text(
-                        handoff.reason.isEmpty
-                            ? "Paused a \(handoff.targetKind.noun) capture" : handoff.reason
-                    )
-                    .font(.cubbyLabel)
-                    .foregroundStyle(.secondary)
+                    Text("Sign in to \(handoff.displayName)")
+                    Text(handoff.reasonDescription ?? "Paused a \(handoff.targetKind.noun) capture")
+                        .font(.cubbyLabel)
+                        .foregroundStyle(.secondary)
                     HStack(spacing: CubbyTokens.Space.sm) {
-                        if let url = handoff.safeTargetURL {
-                            Button("Open in Chrome", systemImage: "arrow.up.forward.app") {
-                                BrowserCompanionNotificationCoordinator.openInBrowser(url)
-                            }
-                            .accessibilityIdentifier("settings.browser.handoff.open.\(handoff.id)")
+                        let url = handoff.safeResumeURL
+                        Button("Open in Chrome", systemImage: "arrow.up.forward.app") {
+                            if let url { BrowserCompanionNotificationCoordinator.openInBrowser(url) }
                         }
+                        .disabled(url == nil)
+                        .accessibilityIdentifier("settings.browser.handoff.open.\(handoff.id)")
                         Button("Resume") { Task { await resume(handoff) } }
                             .disabled(busyIDs.contains(handoff.id))
                             .accessibilityIdentifier("settings.browser.handoff.resume.\(handoff.id)")
@@ -207,14 +204,12 @@ struct BrowserCompanionSettingsSection: View {
         defer { loading = false }
         let client = model.client
         do {
-            async let overview = client.fetchBrowserCompanionOverview()
-            async let handoffs = client.fetchBrowserCaptureHandoffs()
-            let (loaded, pending) = try await (overview, handoffs)
-            self.overview = loaded
-            self.handoffs = pending
+            let loaded = try await client.fetchBrowserCompanionOverview()
+            overview = loaded
+            handoffs = loaded.handoffs
             loadError = nil
             BrowserCompanionNotificationCoordinator.shared.apply(loaded.settings)
-            BrowserCompanionNotificationCoordinator.shared.apply(handoffs: pending)
+            BrowserCompanionNotificationCoordinator.shared.apply(handoffs: loaded.handoffs)
         } catch  where !error.isCancellation {
             loadError = error.userMessage
         } catch {}
@@ -271,9 +266,7 @@ struct BrowserCompanionSettingsSection: View {
             }
             let settings = try await model.client.updateBrowserCompanionSettings(
                 BrowserCompanionSettingsPatch(macSignInNotifications: enabled))
-            if let current = overview {
-                overview = BrowserCompanionOverview(grants: current.grants, settings: settings)
-            }
+            overview?.settings = settings
             actionError = nil
             BrowserCompanionNotificationCoordinator.shared.apply(settings)
             if enabled { await BrowserCompanionNotificationCoordinator.shared.check() }

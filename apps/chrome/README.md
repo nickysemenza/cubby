@@ -37,12 +37,15 @@ use a disposable profile.
   enrichment, a one-minute alarm claims one task at a time from
   `POST /api/capture/tasks/next`. Each task opens at most one quiet tab,
   waits up to 15 s and closes the tab. Tasks are spaced 3–5 s apart and
-  capped by `backgroundDailyCap`. A sign-in, CAPTCHA or Cloudflare challenge
+  capped by `backgroundDailyCap`. What the tab read goes to
+  `POST /api/capture/retailer` (a receipt) or `POST /api/capture/clip` first;
+  then `POST /api/capture/tasks/:id/report` sends only the outcome and a
+  `browserTaskFailureReason`. A sign-in, CAPTCHA or Cloudflare challenge
   page closes the tab and reports `needs_human`. A worker that restarts
   mid-task closes the orphaned tab and reports the task `skipped`.
 - **Sign-in handoffs.** Paused accounts appear as **Sign in to <store> to
-  resume**. **Open to sign in** opens the page in front and calls
-  `POST /api/capture/handoffs/:id/resume`.
+  resume**. **Open to sign in** opens Cubby's `resumeUrl` (or the account's
+  own site) in front and calls `POST /api/capture/handoffs/:id/resume`.
 - **Downloaded PDFs.** When `downloadPdfPrompt` is on, a finished PDF
   download from a readable site badges the toolbar with **PDF**. The popup
   offers **Send <file> to Cubby** with a destination picker.
@@ -53,7 +56,8 @@ use a disposable profile.
 
 ## Policy lives in Cubby
 
-Cubby's **Settings → Browser Companion** holds every policy: member
+Cubby's **Settings → Browser Companion** (`/settings#browser-companion`, the
+section the Mac app opens too) holds every policy: member
 defaults, per-VendorAccount overrides, approved and denied domains, and
 background limits. The extension syncs it from `GET /api/capture/config`
 with `If-None-Match`/`ETag` when it starts, when the popup opens, and every
@@ -63,7 +67,9 @@ Cubby can show policy-versus-Chrome gaps per browser.
 
 A retailer is captured only when all of these hold:
 
-- Cubby says `effectivePassiveCapture` for its VendorAccount.
+- Cubby's `passiveCapture.value` is on for its VendorAccount. A Whole Foods
+  `/fopo/` receipt on amazon.com belongs to the one account whose
+  `vendorDomains` name wholefoodsmarket.com.
 - Chrome grants host access.
 - This browser isn't paused.
 
@@ -138,8 +144,10 @@ with `apps/chrome/dist`. Packaging writes
 `apps/chrome/out/cubby-capture-0.8.0.zip`. The build uses Node 24+.
 
 Playwright uses synthetic pages and a local mock of every capture endpoint
-(`tests/mock-cubby.ts`). Receipt captures are validated against the intake
-schema. Some tests stand in for things Chrome for Testing can't do under
+(`tests/mock-cubby.ts`). Every request is parsed with the server's own schema
+from `@cubby/schemas/browser-companion` (receipts with the intake schema), and
+every mock answer with the server's output schema, so contract drift fails
+the test that hit it. `src/api.ts` takes its wire types from the same module. Some tests stand in for things Chrome for Testing can't do under
 automation:
 
 - **Accepting a host-permission prompt:** they load a copy of the manifest

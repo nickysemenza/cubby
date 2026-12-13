@@ -9,11 +9,15 @@
  */
 import type {
   ClipDestination,
+  ContextRequest,
+  Handoff,
   MissingOrder,
   PageContext,
+  ProductIdentifier,
   Stage,
+  TaskFailureReason,
 } from "./api.ts";
-import { cubby } from "./api.ts";
+import { clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { MissingOrdersResult } from "./background-tasks.ts";
 import type { ClipResult, ClipTargets } from "./clip.ts";
 import type { PageKind } from "./compact-bundle.ts";
@@ -210,6 +214,43 @@ async function currentTab() {
   return tab;
 }
 
+/** JSON-LD identifier keys, as the kinds `POST /api/capture/context` takes. */
+const IDENTIFIER_KIND: Record<string, ProductIdentifier["kind"]> = {
+  asin: "asin",
+  gtin: "gtin",
+  gtin8: "gtin",
+  gtin14: "gtin",
+  gtin12: "upc",
+  gtin13: "ean",
+  isbn: "isbn",
+  mpn: "mpn",
+  sku: "sku",
+};
+
+/** `browserContextInput` for the detected page. */
+function contextRequest(detected: Detected): ContextRequest {
+  const identifiers: ProductIdentifier[] = [];
+  for (const [key, raw] of Object.entries(detected.identifiers)) {
+    const kind = IDENTIFIER_KIND[key];
+    const value = raw.trim();
+    if (
+      kind &&
+      value &&
+      value.length <= 64 &&
+      !identifiers.some((id) => id.kind === kind && id.value === value)
+    )
+      identifiers.push({ kind, value });
+  }
+  const orderId = detected.orderId?.trim();
+  const title = detected.title.replace(/\s+/gu, " ").trim().slice(0, 500);
+  return {
+    url: detected.pageUrl,
+    ...(orderId && orderId.length <= 64 ? { orderId } : {}),
+    ...(identifiers.length ? { identifiers: identifiers.slice(0, 10) } : {}),
+    ...(title ? { title } : {}),
+  };
+}
+
 /** Reads the current page once per popup open. */
 async function loadPage(state: ExtensionState) {
   const tab = await currentTab();
@@ -233,22 +274,19 @@ async function loadPage(state: ExtensionState) {
     type: "detect",
     tabId: tab.id,
   }).catch(() => null);
-  if (config?.settings.livePopupMemory && info.detected) {
+  if (
+    config?.settings.livePopupMemory &&
+    info.detected &&
+    isHttpsUrl(info.detected.pageUrl)
+  ) {
     const response = await cubby<PageContext>(connection, "context", {
-      body: {
-        url: info.detected.pageUrl,
-        ...(info.detected.orderId ? { orderId: info.detected.orderId } : {}),
-        ...(Object.keys(info.detected.identifiers).length
-          ? { identifiers: info.detected.identifiers }
-          : {}),
-        title: info.detected.title,
-      },
+      body: contextRequest(info.detected),
     }).catch(() => null);
     if (response?.ok) info.context = response.body;
   }
   if (
     config &&
-    vendorAccountForUrl(config, url)?.effectivePassiveCapture &&
+    vendorAccountForUrl(config, url)?.passiveCapture.value &&
     /\/(?:order-history|your-orders\/orders)/u.test(new URL(url).pathname)
   )
     info.missing = await sendToWorker<MissingOrdersResult>({
@@ -270,7 +308,10 @@ async function render() {
   byId("settings").hidden = !connection;
   manage.hidden = !connection;
   if (connection)
-    manage.href = new URL("/settings/browser", connection.origin).href;
+    manage.href = new URL(
+      "/settings#browser-companion",
+      connection.origin,
+    ).href;
   pauseRow.hidden = !usable;
   pause.checked = state.paused;
   connectionStatus.classList.toggle("on", usable && !state.paused && !!config);
@@ -299,6 +340,21 @@ async function render() {
   renderRecent(state);
 }
 
+const HANDOFF_REASONS: Record<TaskFailureReason, string> = {
+  login_required: "Sign in to finish reading an order.",
+  captcha: "The site asked to confirm you’re a person.",
+  not_found: "The page wasn’t found.",
+  layout_changed: "The page looked different than expected.",
+  network: "The page didn’t load.",
+  denied_domain: "Cubby doesn’t read this site.",
+  other: "Cubby needs you to open this page.",
+};
+
+function handoffName(handoff: Handoff) {
+  const name = handoff.vendorName ?? "the store";
+  return handoff.accountLabel ? `${name} (${handoff.accountLabel})` : name;
+}
+
 function renderHandoffs(state: ExtensionState) {
   const handoffs =
     state.connection && !state.connection.refusedAt
@@ -310,9 +366,9 @@ function renderHandoffs(state: ExtensionState) {
       const item = element("li", { className: "card" });
       item.append(
         element("strong", {
-          text: `Sign in to ${handoff.vendorName} to resume`,
+          text: `Sign in to ${handoffName(handoff)} to resume`,
         }),
-        element("p", { text: handoff.reason }),
+        element("p", { text: HANDOFF_REASONS[handoff.reason ?? "other"] }),
       );
       const open = element("button", { text: "Open to sign in" });
       open.type = "button";
@@ -321,7 +377,6 @@ function renderHandoffs(state: ExtensionState) {
         void sendToWorker<boolean>({
           type: "resume-handoff",
           id: handoff.id,
-          targetUrl: handoff.targetUrl,
         }).finally(() => void render());
       });
       item.append(open);
@@ -336,7 +391,12 @@ function destinationOptions(context: PageContext | null) {
       ? [
           {
             value: "purchase:" + context.purchase.shortcode,
-            label: `${context.purchase.vendorName} ${context.purchase.totalFormatted}`,
+            label: [
+              context.purchase.title ?? context.purchase.shortcode,
+              money(context.purchase.amount),
+            ]
+              .filter(Boolean)
+              .join(" "),
             group: context.purchase.shortcode,
           },
         ]
@@ -491,8 +551,7 @@ async function renderAccess(state: ExtensionState) {
   }
   const rows: HTMLLIElement[] = [];
   for (const vendor of config.vendorAccounts) {
-    if (!vendor.effectivePassiveCapture && !vendor.effectiveBackgroundFetch)
-      continue;
+    if (!vendor.passiveCapture.value && !vendor.backgroundFetch.value) continue;
     const origins = originPatternsFor(vendor);
     if (!origins.length || (await chrome.permissions.contains({ origins })))
       continue;
@@ -555,6 +614,19 @@ const dateFormat = new Intl.DateTimeFormat("en-US", {
   month: "short",
   day: "numeric",
 });
+
+function money(amount: number | null | undefined) {
+  return amount == null || !Number.isFinite(amount) ? null : usd.format(amount);
+}
+
+/** A `YYYY-MM-DD` or ISO date as the popup shows it. */
+function shortDate(value: string | null) {
+  if (!value) return null;
+  const date = new Date(
+    /^\d{4}-\d{2}-\d{2}$/u.test(value) ? value + "T12:00" : value,
+  );
+  return Number.isNaN(date.getTime()) ? null : dateFormat.format(date);
+}
 
 function outcomeLabel(record: ActivityRecord) {
   if (record.detail === "unsupported_payment") return "Payment needs review";
@@ -688,10 +760,11 @@ function renderMemory(origin: string, context: PageContext | null) {
       element("strong", { className: "memory-code", text: purchase.shortcode }),
       element("p", {
         text: [
-          purchase.vendorName,
-          purchase.totalFormatted,
+          purchase.title,
+          money(purchase.amount),
+          shortDate(purchase.date),
           score == null ? null : `${score}% complete`,
-          purchase.statusLabel,
+          STAGE_LABELS[purchase.stage],
         ]
           .filter(Boolean)
           .join(" · "),
@@ -702,7 +775,7 @@ function renderMemory(origin: string, context: PageContext | null) {
     const product = context.product;
     const bought = [
       `Bought ${product.purchaseCount}×`,
-      product.lastPriceFormatted ? `last ${product.lastPriceFormatted}` : null,
+      money(product.lastPrice) ? `last ${money(product.lastPrice)}` : null,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -893,18 +966,15 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
         return;
       }
       const response = outcome.response;
-      clipResult.classList.toggle("problem", Boolean(response.needsReview));
-      clipResult.append(
-        element("span", {
-          text:
-            response.message ||
-            (response.stage ? STAGE_LABELS[response.stage] : "Saved"),
-        }),
+      clipResult.classList.toggle(
+        "problem",
+        response.stage === "needs_review" || response.reviewReasons.length > 0,
       );
-      if (response.entityShortcode && state.connection)
+      clipResult.append(element("span", { text: clipSummary(response) }));
+      if (response.entity && state.connection)
         clipResult.append(
           " ",
-          entityLinks(state.connection.origin, response.entityShortcode),
+          entityLinks(state.connection.origin, response.entity.shortcode),
         );
     });
   });
@@ -1006,7 +1076,7 @@ function renderCurrent(state: ExtensionState, session: SessionState) {
   if (!retailerForOrderPage(info.url) || !id) return;
   const vendor = vendorAccountForUrl(config, info.url);
   const latest = state.activity.find((record) => record.key === "order:" + id);
-  if (!vendor?.effectivePassiveCapture) {
+  if (!vendor?.passiveCapture.value) {
     result.textContent = vendor
       ? `${vendor.vendorName} capture is off in Cubby.`
       : "Turn on this retailer in Cubby to capture its orders.";

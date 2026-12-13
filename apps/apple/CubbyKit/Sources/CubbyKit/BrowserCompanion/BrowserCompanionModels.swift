@@ -77,15 +77,100 @@ public struct BrowserCompanionSettingsPatch: Encodable, Sendable, Hashable {
     }
 }
 
-/// `GET /api/capture/grants`: every grant the member issued (revoked ones included) and their
-/// Browser Companion defaults.
-public struct BrowserCompanionOverview: Codable, Sendable, Hashable {
-    public let grants: [BrowserCompanionGrantSummary]
-    public let settings: BrowserCompanionSettingsState
+/// One VendorAccount override, in Cubby's FieldResolution shape: `inherit` while the account
+/// follows the member default, `explicit` once set on the web.
+public struct BrowserPolicyResolution: Codable, Sendable, Hashable {
+    public let mode: String
+    public let storedValue: Bool?
+    public let value: Bool
+    public let fallbackValue: Bool
+    public let source: String
+    public let matchesFallback: Bool
+    public let canReset: Bool
 
-    public init(grants: [BrowserCompanionGrantSummary], settings: BrowserCompanionSettingsState) {
-        self.grants = grants
+    public init(
+        mode: String, storedValue: Bool?, value: Bool, fallbackValue: Bool, source: String,
+        matchesFallback: Bool, canReset: Bool
+    ) {
+        self.mode = mode
+        self.storedValue = storedValue
+        self.value = value
+        self.fallbackValue = fallbackValue
+        self.source = source
+        self.matchesFallback = matchesFallback
+        self.canReset = canReset
+    }
+}
+
+/// How one VendorAccount's captures are doing.
+public struct BrowserCaptureHealth: Codable, Sendable, Hashable {
+    public let lastCaptureAt: Date?
+    public let needsHumanCount: Int
+    /// Whether a live connected browser holds a host permission for the vendor.
+    public let chromePermissionHealthy: Bool
+
+    public init(lastCaptureAt: Date?, needsHumanCount: Int, chromePermissionHealthy: Bool) {
+        self.lastCaptureAt = lastCaptureAt
+        self.needsHumanCount = needsHumanCount
+        self.chromePermissionHealthy = chromePermissionHealthy
+    }
+}
+
+/// One VendorAccount's capture policy, layered over the member defaults. Edited on the web.
+public struct VendorAccountBrowserPolicy: Codable, Sendable, Hashable, Identifiable {
+    public let vendorAccountId: String
+    public let vendorId: String
+    public let vendorName: String
+    public let accountLabel: String
+    public let vendorDomains: [String]
+    /// Domains of the vendor's known sibling retailer.
+    public let siblingDomains: [String]
+    public let passiveCapture: BrowserPolicyResolution
+    public let quietBackfill: BrowserPolicyResolution
+    public let backgroundFetch: BrowserPolicyResolution
+    public let health: BrowserCaptureHealth
+
+    public var id: String { vendorAccountId }
+
+    public init(
+        vendorAccountId: String, vendorId: String, vendorName: String, accountLabel: String,
+        vendorDomains: [String], siblingDomains: [String], passiveCapture: BrowserPolicyResolution,
+        quietBackfill: BrowserPolicyResolution, backgroundFetch: BrowserPolicyResolution,
+        health: BrowserCaptureHealth
+    ) {
+        self.vendorAccountId = vendorAccountId
+        self.vendorId = vendorId
+        self.vendorName = vendorName
+        self.accountLabel = accountLabel
+        self.vendorDomains = vendorDomains
+        self.siblingDomains = siblingDomains
+        self.passiveCapture = passiveCapture
+        self.quietBackfill = quietBackfill
+        self.backgroundFetch = backgroundFetch
+        self.health = health
+    }
+}
+
+/// `GET /api/capture/grants`: everything the settings screen shows: the member's defaults, the
+/// hosts the companion never reads, every grant (revoked ones included), each VendorAccount's
+/// policy and the open sign-in handoffs.
+public struct BrowserCompanionOverview: Codable, Sendable, Hashable {
+    public var settings: BrowserCompanionSettingsState
+    public let builtInDeniedDomains: [String]
+    public let grants: [BrowserCompanionGrantSummary]
+    public let vendorAccounts: [VendorAccountBrowserPolicy]
+    public let handoffs: [BrowserCaptureHandoff]
+
+    public init(
+        settings: BrowserCompanionSettingsState, builtInDeniedDomains: [String],
+        grants: [BrowserCompanionGrantSummary], vendorAccounts: [VendorAccountBrowserPolicy],
+        handoffs: [BrowserCaptureHandoff]
+    ) {
         self.settings = settings
+        self.builtInDeniedDomains = builtInDeniedDomains
+        self.grants = grants
+        self.vendorAccounts = vendorAccounts
+        self.handoffs = handoffs
     }
 
     /// Grants that still authenticate, most recently seen first.
@@ -107,8 +192,8 @@ public struct CreateBrowserCompanionGrantResult: Codable, Sendable, Hashable {
     }
 }
 
-/// A background capture paused because the retailer asked a person to sign in (`needs_human`).
-/// It holds no order data; resuming lets the extension retry the same target.
+/// A background capture paused because the retailer needs a person (`needs_human`), at most one
+/// per Vendor account. It holds no order data; resuming lets the extension retry the same target.
 public struct BrowserCaptureHandoff: Codable, Sendable, Hashable, Identifiable {
     public enum TargetKind: Sendable, Hashable, Codable {
         case orderDetail
@@ -145,39 +230,70 @@ public struct BrowserCaptureHandoff: Codable, Sendable, Hashable, Identifiable {
     }
 
     public let id: String
-    public let vendorName: String
     public let vendorAccountId: String?
+    public let vendorName: String?
+    public let accountLabel: String?
     public let targetKind: TargetKind
-    public let targetUrl: String
-    public let reason: String
+    /// `login_required`, `captcha`, `not_found`, `layout_changed`, `network`, `denied_domain`,
+    /// `other`, or null.
+    public let reason: String?
+    /// A verified retailer URL to open for sign-in; never a link from mail.
+    public let resumeUrl: String?
     public let createdAt: Date
     public let notifiedAt: Date?
 
     public init(
-        id: String, vendorName: String, vendorAccountId: String?, targetKind: TargetKind, targetUrl: String,
-        reason: String, createdAt: Date, notifiedAt: Date?
+        id: String, vendorAccountId: String?, vendorName: String?, accountLabel: String?,
+        targetKind: TargetKind, reason: String?, resumeUrl: String?, createdAt: Date, notifiedAt: Date?
     ) {
         self.id = id
-        self.vendorName = vendorName
         self.vendorAccountId = vendorAccountId
+        self.vendorName = vendorName
+        self.accountLabel = accountLabel
         self.targetKind = targetKind
-        self.targetUrl = targetUrl
         self.reason = reason
+        self.resumeUrl = resumeUrl
         self.createdAt = createdAt
         self.notifiedAt = notifiedAt
     }
 
-    /// The account this handoff pauses: its Vendor account, or the vendor's name when the
-    /// server has not resolved one. One sign-in notification is shown per account.
-    public var accountKey: String {
-        if let vendorAccountId, !vendorAccountId.isEmpty { return vendorAccountId }
-        return "vendor:\(vendorName.lowercased())"
+    /// The name to show: the account's label, else its vendor's, else a generic retailer.
+    public var displayName: String {
+        for name in [accountLabel, vendorName] {
+            if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                return name
+            }
+        }
+        return "Retailer"
     }
 
-    /// `targetUrl` only when it is a plain `https` URL with a host and no embedded credentials;
+    /// Why the capture paused, as a sentence; nil when the server gave no specific reason.
+    public var reasonDescription: String? {
+        switch reason {
+        case "login_required": "The retailer asked you to sign in."
+        case "captcha": "The retailer asked you to confirm you're a person."
+        case "not_found": "The retailer page wasn't found."
+        case "layout_changed": "The retailer page looked different than expected."
+        case "network": "The retailer page didn't load."
+        case "denied_domain": "That site is on your deny list."
+        default: nil
+        }
+    }
+
+    /// The account this handoff pauses: its Vendor account, else the handoff itself, as the
+    /// server dedupes them. One sign-in notification is shown per account.
+    public var accountKey: String {
+        if let vendorAccountId, !vendorAccountId.isEmpty { return vendorAccountId }
+        return "handoff:\(id)"
+    }
+
+    /// `resumeUrl` only when it is a plain `https` URL with a host and no embedded credentials;
     /// anything else is never opened.
-    public var safeTargetURL: URL? {
-        guard let components = URLComponents(string: targetUrl),
+    public var safeResumeURL: URL? { resumeUrl.flatMap(Self.safeURL) }
+
+    /// `raw` only when it is a plain `https` URL with a host and no embedded credentials.
+    public static func safeURL(_ raw: String) -> URL? {
+        guard let components = URLComponents(string: raw),
             components.scheme?.lowercased() == "https",
             let host = components.host, !host.isEmpty,
             components.user == nil, components.password == nil,
@@ -190,6 +306,11 @@ public struct BrowserCaptureHandoff: Codable, Sendable, Hashable, Identifiable {
 /// `GET /api/capture/handoffs`.
 public struct BrowserCaptureHandoffList: Codable, Sendable, Hashable {
     public let handoffs: [BrowserCaptureHandoff]
+}
+
+/// `POST /api/capture/handoffs/:id/resume`. A handoff that is no longer open answers 404.
+public struct BrowserCaptureHandoffResumeResult: Codable, Sendable, Hashable {
+    public let resumed: Bool
 }
 
 /// Which pending sign-in handoffs have already raised a notification on this device, so each

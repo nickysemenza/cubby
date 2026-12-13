@@ -12,7 +12,7 @@
  * Nothing here keeps the worker alive on purpose; every feature resumes from
  * storage on the next event.
  */
-import type { MissingOrder } from "./api.ts";
+import type { CaptureConfig, Handoff, MissingOrder } from "./api.ts";
 import {
   findMissingOrders,
   isOrderListPage,
@@ -37,7 +37,7 @@ import {
   syncConfig,
   vendorAccountForUrl,
 } from "./config-sync.ts";
-import { cubby } from "./api.ts";
+import { cubby, isHttpsUrl, type ResumeHandoffResponse } from "./api.ts";
 import { hostOf } from "./deny-list.ts";
 import type { WorkerRequest } from "./messages.ts";
 import { orderNumber, retailerForOrderPage } from "./retailers.ts";
@@ -141,7 +141,7 @@ async function onTabLoaded(tabId: number, tab: chrome.tabs.Tab) {
   else if (isOrderListPage(url)) {
     const state = await readState();
     const config = state.config?.config;
-    if (config && vendorAccountForUrl(config, url)?.effectiveQuietBackfill)
+    if (config && vendorAccountForUrl(config, url)?.quietBackfill.value)
       await quietBackfill(tabId, url);
   } else await checkoutBadge(tabId, url);
 }
@@ -159,7 +159,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   const capturing = (value: unknown) =>
     new Set(
       ((value as CachedConfig | undefined)?.config.vendorAccounts ?? [])
-        .filter((account) => account.effectivePassiveCapture)
+        .filter((account) => account.passiveCapture?.value)
         .map((account) => account.vendorAccountId),
     );
   const before = capturing(changes["config"]?.oldValue);
@@ -270,6 +270,20 @@ async function detect(tabId: number) {
   };
 }
 
+/**
+ * Where a sign-in handoff opens: Cubby's `resumeUrl` when it is an https
+ * URL, otherwise the home page of the VendorAccount's own domain.
+ */
+function handoffUrl(config: CaptureConfig, handoff: Handoff): string | null {
+  if (isHttpsUrl(handoff.resumeUrl) && hostOf(handoff.resumeUrl))
+    return handoff.resumeUrl;
+  const account = config.vendorAccounts.find(
+    (candidate) => candidate.vendorAccountId === handoff.vendorAccountId,
+  );
+  const domain = account?.vendorDomains[0];
+  return domain ? `https://${domain}/` : null;
+}
+
 async function handle(request: WorkerRequest): Promise<unknown> {
   switch (request.type) {
     case "capture-now": {
@@ -325,17 +339,19 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       const handoff = config?.config.activeHandoffs.find(
         (candidate) => candidate.id === request.id,
       );
-      // Opening the page reads nothing; the member signs in themselves.
-      if (!connection || !handoff || !hostOf(handoff.targetUrl)) return false;
-      if (new URL(handoff.targetUrl).protocol !== "https:") return false;
-      await openTab(handoff.targetUrl, true);
-      const result = await cubby(
+      if (!connection || !handoff) return false;
+      // Opening the page reads nothing; the member signs in themselves. Only
+      // Cubby's verified https URL, or the account's own site, ever opens.
+      const target = handoffUrl(config!.config, handoff);
+      if (target) await openTab(target, true);
+      const result = await cubby<ResumeHandoffResponse>(
         connection,
         `handoffs/${encodeURIComponent(handoff.id)}/resume`,
-        { body: {} },
+        { method: "POST" },
       ).catch(() => null);
-      if (result?.ok) await syncConfig(connection, { force: true });
-      return Boolean(result?.ok);
+      const resumed = Boolean(result?.ok && result.body.resumed);
+      if (resumed) await syncConfig(connection, { force: true });
+      return resumed;
     }
     case "sync-config":
       await refreshConfig();

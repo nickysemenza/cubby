@@ -24,11 +24,15 @@ import {
   storedActivity,
   visit,
 } from "./harness.ts";
-import { wholeFoodsAccount } from "./mock-cubby.ts";
+import {
+  policy,
+  purchaseShortcodeFor,
+  wholeFoodsAccount,
+} from "./mock-cubby.ts";
 
 /** The connected Cubby's page for a Purchase shortcode. */
 const purchasePage = (origin: string, id: string) =>
-  `${origin}/PUR-${id.slice(-5)}`;
+  `${origin}/${purchaseShortcodeFor(id)}`;
 
 test("the manifest asks for the companion's permissions and the registry matches the intake contract", async () => {
   const manifest = JSON.parse(
@@ -93,7 +97,7 @@ test("with Cubby's policy on, every visit to an order page is sent with its stag
   const harness = await launch("consented");
   try {
     harness.mock.setConfig((config) => {
-      config.vendorAccounts[0]!.effectivePassiveCapture = false;
+      config.vendorAccounts[0]!.passiveCapture = policy(false);
     });
     const options = await connect(harness);
 
@@ -104,7 +108,7 @@ test("with Cubby's policy on, every visit to an order page is sent with its stag
     expect(harness.mock.requests).toHaveLength(0);
 
     harness.mock.setConfig((config) => {
-      config.vendorAccounts[0]!.effectivePassiveCapture = true;
+      config.vendorAccounts[0]!.passiveCapture = policy(true);
     });
     await options.bringToFront();
     await options.reload();
@@ -176,7 +180,7 @@ test("with Cubby's policy on, every visit to an order page is sent with its stag
     expect(harness.mock.orders.size).toBe(1);
     expect((await storedActivity(harness))[0]).toMatchObject({
       stage: "itemized",
-      entityShortcode: "PUR-00001",
+      entityShortcode: purchaseShortcodeFor(FIRST_ORDER),
     });
     await options.bringToFront();
     await options.reload();
@@ -186,7 +190,7 @@ test("with Cubby's policy on, every visit to an order page is sent with its stag
     );
     await expect(options.locator("#captures a").nth(1)).toHaveAttribute(
       "href",
-      "cubby://entity/PUR-00001",
+      "cubby://entity/" + purchaseShortcodeFor(FIRST_ORDER),
     );
     await expect(options.locator("#captures")).toContainText(
       "Itemized · 80% complete",
@@ -232,7 +236,7 @@ test("Cubby turning a retailer off, the local pause, or disconnecting stops coll
   try {
     const options = await connect(harness);
     harness.mock.setConfig((config) => {
-      config.vendorAccounts[0]!.effectivePassiveCapture = false;
+      config.vendorAccounts[0]!.passiveCapture = policy(false);
     });
     await options.reload();
     await expect(options.locator("#connection-status")).toHaveText("Connected");
@@ -245,7 +249,7 @@ test("Cubby turning a retailer off, the local pause, or disconnecting stops coll
     );
 
     harness.mock.setConfig((config) => {
-      config.vendorAccounts[0]!.effectivePassiveCapture = true;
+      config.vendorAccounts[0]!.passiveCapture = policy(true);
     });
     await options.bringToFront();
     await options.reload();
@@ -443,7 +447,7 @@ test("Whole Foods receipts capture only when Cubby enables the Whole Foods accou
       "Turn on this retailer in Cubby to capture its orders.",
     );
     harness.mock.setConfig((config) => {
-      config.vendorAccounts.push({ ...wholeFoodsAccount });
+      config.vendorAccounts.push(structuredClone(wholeFoodsAccount));
     });
     // The popup's sync brings the new policy; the open receipt is read.
     await options.reload();

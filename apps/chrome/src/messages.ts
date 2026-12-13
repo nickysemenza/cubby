@@ -22,7 +22,7 @@ export type WorkerRequest =
   | { type: "dismiss-download" }
   | { type: "missing-orders"; tabId: number }
   | { type: "sync-missing"; tabId: number; orders: MissingOrder[] }
-  | { type: "resume-handoff"; id: string; targetUrl: string }
+  | { type: "resume-handoff"; id: string }
   | { type: "sync-config" };
 
 export function sendToWorker<T>(request: WorkerRequest): Promise<T> {

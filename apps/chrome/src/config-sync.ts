@@ -12,10 +12,11 @@ import {
   cubby,
   CubbyUnavailable,
   type CaptureConfig,
+  type HeartbeatRequest,
   type VendorAccountPolicy,
 } from "./api.ts";
 import { hostMatches, hostOf, isDeniedUrl } from "./deny-list.ts";
-import { RETAILERS, retailerForOrderPage, type Retailer } from "./retailers.ts";
+import { RETAILERS, type Retailer } from "./retailers.ts";
 import {
   readState,
   writeConfig,
@@ -60,10 +61,10 @@ export function syncConfig(
         await writeConfig(connection, next);
         return { status: "ok", config: next };
       }
-      if (!result.ok || !result.body.grant || !result.body.settings)
+      // A 200 means the grant is active; an answer of another shape (an
+      // older or newer Cubby) is never cached.
+      if (!result.ok || !isCurrentConfig(result.body))
         return { status: "unavailable", config: cached };
-      if (result.body.grant.status && result.body.grant.status !== "active")
-        return { status: "revoked" };
       const next: CachedConfig = {
         config: result.body,
         etag: result.etag,
@@ -81,20 +82,43 @@ export function syncConfig(
   return task;
 }
 
+/** Whether `value` is a config this build understands. */
+export function isCurrentConfig(value: unknown): value is CaptureConfig {
+  const config = value as Partial<CaptureConfig> | null | undefined;
+  return Boolean(
+    config &&
+    config.version === 1 &&
+    config.grant &&
+    config.settings &&
+    Array.isArray(config.vendorAccounts) &&
+    Array.isArray(config.effectiveDeniedDomains) &&
+    Array.isArray(config.activeHandoffs) &&
+    config.vendorAccounts.every(
+      (account) =>
+        Array.isArray(account.vendorDomains) &&
+        Array.isArray(account.siblingDomains) &&
+        typeof account.passiveCapture?.value === "boolean",
+    ),
+  );
+}
+
 /** Chrome host permissions this profile holds right now. */
 export async function grantedOrigins(): Promise<string[]> {
   const { origins = [] } = await chrome.permissions.getAll();
-  return origins.filter((origin) => origin.startsWith("https://"));
+  // The heartbeat contract caps the list at 200 host patterns.
+  return origins
+    .filter((origin) => /^https:\/\/[^\s/]+\/.*$/u.test(origin))
+    .slice(0, 200);
 }
 
+/** `POST /api/capture/heartbeat`; Cubby answers 204 with no body. */
 export async function sendHeartbeat(connection: Connection) {
   try {
-    await cubby<{ ok: boolean }>(connection, "heartbeat", {
-      body: {
-        extensionVersion: chrome.runtime.getManifest().version,
-        grantedOrigins: await grantedOrigins(),
-      },
-    });
+    const body: HeartbeatRequest = {
+      extensionVersion: chrome.runtime.getManifest().version,
+      grantedOrigins: await grantedOrigins(),
+    };
+    await cubby<Record<never, never>>(connection, "heartbeat", { body });
   } catch {
     // Offline; the next alarm reports again.
   }
@@ -112,45 +136,70 @@ export function isDenied(url: string | undefined, state: ExtensionState) {
   return isDeniedUrl(url, deniedDomains(state.config?.config));
 }
 
-/** The Cubby VendorAccount whose domains cover `url`, if any. */
+const WHOLE_FOODS_DOMAIN = "wholefoodsmarket.com";
+
+const listsDomain = (domains: readonly string[], domain: string) =>
+  domains.some((value) => hostMatches(value, domain));
+
+/**
+ * The Cubby VendorAccount whose domains cover `url`, if any. It mirrors how
+ * Cubby binds a receipt: a Whole Foods `/fopo/` receipt on amazon.com files
+ * under the one account whose own `vendorDomains` name wholefoodsmarket.com;
+ * any other Amazon page belongs to an Amazon account that does not. A
+ * `siblingDomains` entry never makes an account own a host.
+ */
 export function vendorAccountForUrl(
   config: CaptureConfig,
   url: string,
 ): VendorAccountPolicy | null {
   const host = hostOf(url);
   if (!host) return null;
-  // Whole Foods receipts live under amazon.com/fopo/ but belong to the Whole
-  // Foods Market account.
-  if (retailerForOrderPage(url) && new URL(url).pathname.startsWith("/fopo/"))
-    return (
-      config.vendorAccounts.find((account) =>
-        account.domains.some((domain) =>
-          hostMatches("wholefoodsmarket.com", domain),
-        ),
-      ) ?? null
-    );
   const retailer = RETAILERS.find((candidate) =>
     candidate.hosts.includes(host),
   );
+  if (retailer && new URL(url).pathname.startsWith("/fopo/")) {
+    const wholeFoods = config.vendorAccounts.filter((account) =>
+      listsDomain(account.vendorDomains, WHOLE_FOODS_DOMAIN),
+    );
+    return wholeFoods.length === 1 ? wholeFoods[0]! : null;
+  }
+  const covering = config.vendorAccounts.filter((account) =>
+    account.vendorDomains.some((domain) => hostMatches(host, domain)),
+  );
+  if (!retailer) return covering[0] ?? null;
   return (
-    config.vendorAccounts.find(
-      (account) =>
-        (retailer && account.retailerKey === retailer.key) ||
-        account.domains.some((domain) => hostMatches(host, domain)),
+    covering.find(
+      (account) => !listsDomain(account.vendorDomains, WHOLE_FOODS_DOMAIN),
     ) ?? null
   );
 }
 
-/** Chrome host patterns covering a VendorAccount's domains. */
-export function originPatternsFor(account: VendorAccountPolicy): string[] {
-  const retailer: Retailer | undefined = RETAILERS.find(
-    (candidate) => candidate.key === account.retailerKey,
+/** The registered retailer whose vendor domains include `domain`. */
+const retailerForDomain = (domain: string): Retailer | undefined =>
+  RETAILERS.find((candidate) =>
+    candidate.vendorDomains.some((value) => hostMatches(domain, value)),
   );
-  if (retailer) return [...retailer.originPatterns];
-  return account.domains.flatMap((domain) => {
-    const clean = domain.toLowerCase().replace(/^\*?\./u, "");
-    return [`https://${clean}/*`, `https://*.${clean}/*`];
-  });
+
+/**
+ * Chrome host patterns covering a VendorAccount's pages: its own domains,
+ * plus a sibling retailer's order pages when its receipts live there (Whole
+ * Foods Market receipts are read on amazon.com).
+ */
+export function originPatternsFor(account: VendorAccountPolicy): string[] {
+  const patterns = new Set<string>();
+  for (const domain of account.vendorDomains) {
+    const retailer = retailerForDomain(domain);
+    if (retailer) retailer.originPatterns.forEach((p) => patterns.add(p));
+    else {
+      const clean = domain.toLowerCase().replace(/^\*?\./u, "");
+      patterns.add(`https://${clean}/*`);
+      patterns.add(`https://*.${clean}/*`);
+    }
+  }
+  if (listsDomain(account.vendorDomains, WHOLE_FOODS_DOMAIN))
+    for (const domain of account.siblingDomains)
+      retailerForDomain(domain)?.originPatterns.forEach((p) => patterns.add(p));
+  return [...patterns];
 }
 
 /** Whether Chrome lets this profile read pages at `url`. */
@@ -178,7 +227,7 @@ export function domainApproved(config: CaptureConfig, url: string) {
       hostMatches(host, domain),
     ) ||
       config.vendorAccounts.some((account) =>
-        account.domains.some((domain) => hostMatches(host, domain)),
+        account.vendorDomains.some((domain) => hostMatches(host, domain)),
       )),
   );
 }

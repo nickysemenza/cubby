@@ -183,11 +183,11 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
         {
             let action = response.actionIdentifier
             let handoffID = info["handoffId"] as? String
-            let targetURL = info["targetUrl"] as? String
+            let resumeURL = info["resumeUrl"] as? String
             Task { @MainActor in
                 defer { completionHandler() }
                 BrowserCompanionNotificationCoordinator.shared.handle(
-                    actionIdentifier: action, handoffID: handoffID, targetURL: targetURL)
+                    actionIdentifier: action, handoffID: handoffID, resumeURL: resumeURL)
             }
             return
         }

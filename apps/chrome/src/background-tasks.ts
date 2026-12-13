@@ -21,15 +21,21 @@ import {
   cubby,
   type CaptureConfig,
   type CaptureTask,
-  type ClipPayload,
   type MissingOrder,
+  type MissingOrdersRequest,
+  type MissingOrdersResponse,
+  type TaskClaimRequest,
+  type TaskClaimResponse,
+  type TaskFailureReason,
   type TaskOutcome,
+  type TaskReportRequest,
+  type TaskReportResponse,
 } from "./api.ts";
 import { captureOnce } from "./capture.ts";
-import { clipPayload, readBundle } from "./clip.ts";
+import { clipPayload, readBundle, sendClip } from "./clip.ts";
 import { isChallengePage, visibleOrderIds } from "./compact-bundle.ts";
+import { displayDomain } from "./deny-list.ts";
 import {
-  grantedOrigins,
   hasHostPermission,
   isDenied,
   syncConfig,
@@ -151,30 +157,48 @@ async function closeTab(tabId: number) {
   await chrome.tabs.remove(tabId).catch(() => {});
 }
 
-/** True when the loaded tab is a sign-in or challenge page. */
-async function needsHuman(tab: chrome.tabs.Tab) {
-  if (isSignInUrl(tab.url)) return true;
-  if (tab.id === undefined) return false;
+/**
+ * Why the loaded tab wants a person: a CAPTCHA or bot challenge, a sign-in
+ * page, or null when it is the page that was asked for.
+ */
+async function needsHuman(
+  tab: chrome.tabs.Tab,
+): Promise<"captcha" | "login_required" | null> {
+  const captcha = /captcha|challenge/iu.test(tab.url ?? "");
+  if (isSignInUrl(tab.url)) return captcha ? "captcha" : "login_required";
+  if (tab.id === undefined) return null;
   const [result] = await chrome.scripting
     .executeScript({ target: { tabId: tab.id }, func: isChallengePage })
     .catch(() => []);
-  return Boolean(result?.result);
+  if (!result?.result) return null;
+  return captcha ? "captcha" : "login_required";
 }
 
+/** What a task run tells Cubby: `browserTaskReportInput`. */
+type TaskResult = {
+  outcome: TaskOutcome;
+  reason?: TaskFailureReason;
+  /** Local diagnostics, at most 300 characters on the wire. */
+  detail?: string;
+};
+
+/** `POST /api/capture/tasks/:id/report`, after any clip or receipt. */
 async function report(
   connection: Connection,
   taskId: string,
-  outcome: TaskOutcome,
-  reason?: string,
-  payload?: ClipPayload,
+  result: TaskResult,
 ) {
-  await cubby(connection, `tasks/${encodeURIComponent(taskId)}/report`, {
-    body: {
-      outcome,
-      ...(reason ? { reason } : {}),
-      ...(payload ? { clipPayload: payload } : {}),
-    },
-  }).catch(() => null);
+  const detail = result.detail?.trim().slice(0, 300);
+  const body: TaskReportRequest = {
+    outcome: result.outcome,
+    ...(result.reason ? { reason: result.reason } : {}),
+    ...(detail ? { detail } : {}),
+  };
+  await cubby<TaskReportResponse>(
+    connection,
+    `tasks/${encodeURIComponent(taskId)}/report`,
+    { body },
+  ).catch(() => null);
 }
 
 type DailyCount = { day: string; count: number };
@@ -193,70 +217,103 @@ async function recoverRunner(connection: Connection | null) {
   await closeTab(runner.tabId);
   await writeSession("runner", null);
   if (connection)
-    await report(connection, runner.taskId, "skipped", "worker_restarted");
+    await report(connection, runner.taskId, {
+      outcome: "skipped",
+      reason: "other",
+      detail: "worker_restarted",
+    });
+}
+
+/** The task's VendorAccount: Cubby's id first, else the one its URL names. */
+function taskAccount(config: CaptureConfig, task: CaptureTask) {
+  return (
+    config.vendorAccounts.find(
+      (account) => account.vendorAccountId === task.vendorAccountId,
+    ) ?? vendorAccountForUrl(config, task.url)
+  );
 }
 
 function taskEnabled(config: CaptureConfig, task: CaptureTask) {
-  if (task.targetKind === "product_enrichment")
+  if (task.kind === "product_enrichment")
     return config.settings.backgroundProductEnrichment;
   if (!config.settings.backgroundOrderFetch) return false;
-  const account = vendorAccountForUrl(config, task.targetUrl);
-  return account ? account.effectiveBackgroundFetch : true;
+  const account = taskAccount(config, task);
+  return account ? account.backgroundFetch.value : true;
 }
 
-/** Runs one claimed task in a quiet tab; returns what to report. */
+/**
+ * Runs one claimed task in a quiet tab. What it read goes to Cubby first,
+ * through `POST /api/capture/retailer` for a receipt or `POST
+ * /api/capture/clip` for anything else; the result says what to report.
+ */
 async function runTask(
   connection: Connection,
   task: CaptureTask,
-): Promise<{ outcome: TaskOutcome; reason?: string; payload?: ClipPayload }> {
+): Promise<TaskResult> {
   const state = await readState();
   const config = state.config?.config;
   if (!config || !taskEnabled(config, task))
-    return { outcome: "skipped", reason: "disabled" };
-  if (isDenied(task.targetUrl, state))
+    return { outcome: "skipped", reason: "other", detail: "disabled" };
+  if (isDenied(task.url, state))
     return { outcome: "skipped", reason: "denied_domain" };
-  if (!(await hasHostPermission(task.targetUrl)))
-    return { outcome: "skipped", reason: "no_host_permission" };
+  if (!(await hasHostPermission(task.url)))
+    return {
+      outcome: "skipped",
+      reason: "other",
+      detail: "no_host_permission",
+    };
 
-  const opened = await openTab(task.targetUrl, false, (tabId) =>
+  const opened = await openTab(task.url, false, (tabId) =>
     writeSession("runner", { tabId, taskId: task.id, startedAt: Date.now() }),
   );
-  if (!opened) return { outcome: "failed", reason: "no_tab" };
+  if (!opened) return { outcome: "failed", reason: "other", detail: "no_tab" };
   const { tabId } = opened;
   try {
     const loaded = await opened.loaded;
-    if (!loaded) return { outcome: "failed", reason: "load_timeout" };
+    if (!loaded)
+      return { outcome: "failed", reason: "network", detail: "load_timeout" };
     // Chrome hides the URL of a site this profile cannot read: the page went
     // somewhere else, typically a sign-in host.
-    if (!loaded.url) return { outcome: "needs_human", reason: "redirected" };
-    if (await needsHuman(loaded))
-      return { outcome: "needs_human", reason: "sign_in_required" };
+    if (!loaded.url)
+      return {
+        outcome: "needs_human",
+        reason: "login_required",
+        detail: "redirected",
+      };
+    const human = await needsHuman(loaded);
+    if (human) return { outcome: "needs_human", reason: human };
     const latest = await readState();
     if (isDenied(loaded.url, latest))
       return { outcome: "skipped", reason: "denied_domain" };
-    if (
-      task.targetKind === "order_detail" &&
-      retailerForOrderPage(loaded.url)
-    ) {
+    if (task.kind === "order_detail" && retailerForOrderPage(loaded.url)) {
       const record = await captureOnce(tabId, loaded.url, "background");
       if (record?.outcome === "ingested" || record?.outcome === "replayed")
         return { outcome: "completed" };
       return {
         outcome: "failed",
-        reason: record?.detail || "receipt_unreadable",
+        // The reader could not verify the page it was sent to.
+        reason: record?.outcome === "failed" ? "layout_changed" : "other",
+        detail: record?.detail || "receipt_unreadable",
       };
     }
     const bundle = await readBundle(tabId);
     if (!bundle) return { outcome: "skipped", reason: "denied_domain" };
-    const payload = await clipPayload(
+    const sent = await sendClip(
       connection,
-      bundle,
-      task.targetKind === "product_enrichment" ? "product" : "order",
-      task.productShortcode ? { targetProductId: task.productShortcode } : {},
+      await clipPayload(
+        connection,
+        bundle,
+        task.kind === "product_enrichment" ? "product" : "order",
+        task.kind === "product_enrichment"
+          ? { targetProductId: task.targetShortcode }
+          : { targetPurchaseId: task.targetShortcode },
+      ),
     );
-    return { outcome: "completed", payload };
+    return sent.ok
+      ? { outcome: "completed" }
+      : { outcome: "failed", reason: "other", detail: sent.message };
   } catch {
-    return { outcome: "failed", reason: "runner_error" };
+    return { outcome: "failed", reason: "other", detail: "runner_error" };
   } finally {
     await closeTab(tabId);
     await writeSession("runner", null);
@@ -288,30 +345,35 @@ export function runBackgroundTasks(): Promise<void> {
         const daily = await dailyCount();
         if (daily.count >= settings.backgroundDailyCap) return;
         if ((await readState()).paused) return;
-        const next = await cubby<{ task: CaptureTask | null }>(
-          connection,
-          "tasks/next",
-          { body: { grantedOrigins: await grantedOrigins() } },
-        ).catch(() => null);
+        // Cubby reads granted origins from the heartbeat, not from here.
+        const claim: TaskClaimRequest = {
+          kinds: [
+            ...(settings.backgroundOrderFetch ? ["order_detail" as const] : []),
+            ...(settings.backgroundProductEnrichment
+              ? ["product_enrichment" as const]
+              : []),
+          ],
+        };
+        const next = await cubby<TaskClaimResponse>(connection, "tasks/next", {
+          body: claim,
+        }).catch(() => null);
         const task = next?.ok ? next.body.task : null;
         if (!task) return;
         const result = await runTask(connection, task);
-        await report(
-          connection,
-          task.id,
-          result.outcome,
-          result.reason,
-          result.payload,
-        );
-        if (result.outcome === "needs_human")
+        await report(connection, task.id, result);
+        if (result.outcome === "needs_human") {
+          const name =
+            taskAccount(sync.config.config, task)?.vendorName ??
+            displayDomain(task.url);
           await appendActivity(connection, {
             key: "task:" + task.id,
             kind: "background",
             at: new Date().toISOString(),
-            title: `${task.vendorName} needs you to sign in`,
+            title: `${name} needs you to sign in`,
             outcome: "needs_human",
             detail: result.reason ?? "",
           });
+        }
         if (result.outcome !== "skipped")
           await chrome.storage.session.set({
             runnerDaily: { day: daily.day, count: daily.count + 1 },
@@ -359,7 +421,7 @@ export async function findMissingOrders(
   const account = vendorAccountForUrl(sync.config.config, tab.url);
   if (
     isDenied(tab.url, state) ||
-    !account?.effectivePassiveCapture ||
+    !account?.passiveCapture.value ||
     !(await hasHostPermission(tab.url))
   )
     return { ok: false, message: "Amazon capture is off for this browser." };
@@ -374,12 +436,16 @@ export async function findMissingOrders(
       ok: true,
       orders: [],
       visible: 0,
-      quiet: account.effectiveQuietBackfill,
+      quiet: account.quietBackfill.value,
     };
-  const { ok, body } = await cubby<{ missingOrders: MissingOrder[] }>(
+  const request: MissingOrdersRequest = {
+    vendorDomain: "amazon.com",
+    orderIds: orderIds.slice(0, 100),
+  };
+  const { ok, body } = await cubby<MissingOrdersResponse>(
     connection,
     "missing-orders",
-    { body: { vendorDomain: "amazon.com", orderIds } },
+    { body: request },
   );
   if (!ok || !Array.isArray(body.missingOrders))
     return {
@@ -397,7 +463,7 @@ export async function findMissingOrders(
     ok: true,
     orders,
     visible: orderIds.length,
-    quiet: account.effectiveQuietBackfill,
+    quiet: account.quietBackfill.value,
   };
 }
 
