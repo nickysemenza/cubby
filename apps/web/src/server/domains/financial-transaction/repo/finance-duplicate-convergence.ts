@@ -10,6 +10,7 @@ import {
   and,
   asc,
   count,
+  desc,
   eq,
   gt,
   inArray,
@@ -263,7 +264,7 @@ export async function loadDuplicatePurchaseCandidates(
   const vendorRole = sqlEnumConstant(expenseEconomicRoleSchema, "vendor");
   const paired = await q.execute<{
     id: string;
-    effective_total_minor: string;
+    effective_total_minor_text: string;
   }>(sql`
     WITH effective_purchase AS (
       SELECT
@@ -288,7 +289,11 @@ export async function loadDuplicatePurchaseCandidates(
         AND p.date IS NOT NULL
       GROUP BY p.id
     )
-    SELECT DISTINCT a.id, a.effective_total_minor::text AS effective_total_minor
+    SELECT DISTINCT
+      a.id,
+      a.date,
+      a.effective_total_minor,
+      a.effective_total_minor::text AS effective_total_minor_text
     FROM effective_purchase a
     JOIN effective_purchase b
       ON b.effective_total_minor = a.effective_total_minor
@@ -296,12 +301,12 @@ export async function loadDuplicatePurchaseCandidates(
      AND abs(b.date - a.date) <= 2
      AND a.has_alloc <> b.has_alloc
     WHERE a.effective_total_minor > 0
-    ORDER BY a.id
+    ORDER BY a.date DESC, a.effective_total_minor DESC, a.id
     LIMIT ${CANDIDATE_ROW_LIMIT}
   `);
   if (paired.rows.length === 0) return [];
   const effectiveTotalById = new Map(
-    paired.rows.map((row) => [row.id, BigInt(row.effective_total_minor)]),
+    paired.rows.map((row) => [row.id, BigInt(row.effective_total_minor_text)]),
   );
   const pairedIds = paired.rows.map((row) => parseEntityId("purchase", row.id));
   const rows = await q
@@ -317,7 +322,7 @@ export async function loadDuplicatePurchaseCandidates(
     .from(purchase)
     .leftJoin(vendor, and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)))
     .where(inArray(purchase.id, pairedIds))
-    .orderBy(asc(purchase.date), asc(purchase.id));
+    .orderBy(desc(purchase.date), asc(purchase.id));
   if (rows.length === 0) return [];
   const ids = rows.map((row) => row.id);
 

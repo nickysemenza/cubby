@@ -57,9 +57,14 @@ import {
   reconcilePurchaseOrder,
 } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
+import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 
 const TWIN_CLUSTER = "financeTwinDuplicate";
 const PURCHASE_CLUSTER = "purchaseDuplicate";
+/** Leave headroom before the page deadline so the current merge finishes before placed-fetch timeout. */
+const CONVERGE_PAGE_HEADROOM_MS = 5_000;
+const DEFAULT_MAX_FINANCE_MERGES = 6;
+const DEFAULT_MAX_P2P_BOOKINGS = 8;
 
 type TwinQuestion = Extract<TwinConvergenceAction, { kind: "open_question" }>;
 type PurchaseAutoMerge = Extract<
@@ -302,15 +307,25 @@ async function autoMergeDuplicatePurchasePair(
  */
 export async function convergeFinanceDuplicatesPage(
   db: Database,
-  options: { maxMerges?: number; maxQuestions?: number } = {},
+  options: {
+    maxMerges?: number;
+    maxQuestions?: number;
+    claim?: Pick<DirectPageClaim, "deadline">;
+  } = {},
 ): Promise<{
   merged: number;
   questionsOpened: number;
   skipped: number;
   remaining: number;
 }> {
-  const maxMerges = Math.max(1, Math.min(options.maxMerges ?? 20, 50));
+  const maxMerges = Math.max(
+    1,
+    Math.min(options.maxMerges ?? DEFAULT_MAX_FINANCE_MERGES, 50),
+  );
   const maxQuestions = Math.max(0, Math.min(options.maxQuestions ?? 20, 50));
+  const stopAtMs = options.claim
+    ? options.claim.deadline.getTime() - CONVERGE_PAGE_HEADROOM_MS
+    : null;
   await dismissStaleDuplicatePurchaseQuestions(db);
   const [distinctPairs, transactions, purchases] = await Promise.all([
     loadDistinctFinancePairs(db),
@@ -343,11 +358,12 @@ export async function convergeFinanceDuplicatesPage(
 
   let merged = 0;
   let skipped = 0;
-  let mergeBudget = maxMerges;
+  let attempted = 0;
   const actor = systemActor();
   for (const { keeperId, loserId } of twinMerges) {
-    if (mergeBudget <= 0) break;
-    mergeBudget -= 1;
+    if (attempted >= maxMerges) break;
+    if (attempted > 0 && stopAtMs !== null && Date.now() >= stopAtMs) break;
+    attempted += 1;
     try {
       await mergeTwinFinancialTransactions(db, keeperId, loserId, actor);
       merged += 1;
@@ -358,8 +374,9 @@ export async function convergeFinanceDuplicatesPage(
   }
 
   for (const action of purchaseMerges) {
-    if (mergeBudget <= 0) break;
-    mergeBudget -= 1;
+    if (attempted >= maxMerges) break;
+    if (attempted > 0 && stopAtMs !== null && Date.now() >= stopAtMs) break;
+    attempted += 1;
     try {
       await autoMergeDuplicatePurchasePair(db, action, actor);
       merged += 1;
@@ -386,7 +403,7 @@ export async function convergeFinanceDuplicatesPage(
     merged,
     questionsOpened,
     skipped,
-    remaining: Math.max(0, totalMerges - maxMerges),
+    remaining: Math.max(0, totalMerges - attempted),
   };
 }
 
@@ -399,9 +416,18 @@ export async function convergeFinanceDuplicatesPage(
  */
 export async function convergeP2pReimbursementsPage(
   db: Database,
-  options: { maxBookings?: number } = {},
+  options: {
+    maxBookings?: number;
+    claim?: Pick<DirectPageClaim, "deadline">;
+  } = {},
 ): Promise<{ booked: number; skipped: number; remaining: number }> {
-  const maxBookings = Math.max(1, Math.min(options.maxBookings ?? 20, 50));
+  const maxBookings = Math.max(
+    1,
+    Math.min(options.maxBookings ?? DEFAULT_MAX_P2P_BOOKINGS, 50),
+  );
+  const stopAtMs = options.claim
+    ? options.claim.deadline.getTime() - CONVERGE_PAGE_HEADROOM_MS
+    : null;
   const q = repositoryQueries(db);
   const postedStatus = sqlEnumConstant(financialTransactionStatus, "posted");
   const incomeKind = sqlEnumConstant(financialTransactionKind, "income");
@@ -535,8 +561,12 @@ export async function convergeP2pReimbursementsPage(
 
   let booked = 0;
   let skipped = 0;
+  let attempted = 0;
   const actor = systemActor();
-  for (const item of matches.slice(0, maxBookings)) {
+  for (const item of matches) {
+    if (attempted >= maxBookings) break;
+    if (attempted > 0 && stopAtMs !== null && Date.now() >= stopAtMs) break;
+    attempted += 1;
     try {
       const result = await bookFinancialTransaction(
         db,
@@ -573,6 +603,6 @@ export async function convergeP2pReimbursementsPage(
   return {
     booked,
     skipped,
-    remaining: Math.max(0, matches.length - maxBookings),
+    remaining: Math.max(0, matches.length - attempted),
   };
 }
