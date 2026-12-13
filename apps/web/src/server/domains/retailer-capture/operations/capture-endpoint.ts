@@ -60,6 +60,7 @@ import {
   appErrorFromUnknown,
   isExpectedAppError,
 } from "~/server/errors/app-error";
+import { reportServerError } from "~/server/errors/report-error";
 
 import { configEtag, etagMatches } from "../policy/browser-policy";
 import {
@@ -276,7 +277,12 @@ function refusalFor(error: unknown, headers: Headers): Response {
   // type) with an attach failure: that is the member's payload, not a fault.
   if (appError?.reason === "IMAGE_ATTACH_FAILED")
     return refuse("invalid_payload", appError.message, headers);
-  throw error;
+  reportServerError(error, { operation: "capture" });
+  return json(
+    { error: "internal_error", message: "Cubby hit an unexpected error." },
+    500,
+    headers,
+  );
 }
 
 /** Run a handler body, answering expected failures as typed refusals. */
