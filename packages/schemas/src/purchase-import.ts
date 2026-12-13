@@ -300,6 +300,8 @@ const importExtractionReviewReason = z.enum([
   "foreign_currency",
   "missing_total",
   "ambiguous_order",
+  /** A browser-read order that failed an auto-settle gate; a member reviews it. */
+  "browser_review_hold",
 ]);
 
 export const importExtractionOutcome = z

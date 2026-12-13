@@ -77,13 +77,17 @@ import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
 import {
+  browserCaptureCoordination,
+  browserCompanionGrant,
+  memberBrowserCompanionSettings,
+} from "~/server/db/browser-companion-schema";
+import {
   INCOMING_EDGES,
   type IncomingEdge,
 } from "~/server/db/entity-incoming-edges";
 import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { acquireMoneyLock } from "~/server/db/money-lock";
-import { retailerCaptureGrant } from "~/server/db/retailer-capture-schema";
 import {
   financialTransaction,
   purchase,
@@ -1403,7 +1407,7 @@ async function seedDeletePolicyStagingRows(
       amountMinor: parent!.amount,
     });
   }
-  // Generic FK synthesis cannot supply a valid retailer and token digest.
+  // Generic FK synthesis cannot supply a token digest or a coordination target.
   if (ids.vendorAccountId) {
     const [account] = await getDb(db)
       .select()
@@ -1414,17 +1418,31 @@ async function seedDeletePolicyStagingRows(
           parseEntityId("vendorAccount", ids.vendorAccountId),
         ),
       );
-    if (account?.ledgerPartyId)
+    if (account?.ledgerPartyId) {
+      const userId = buildKernelContext(db).actorContext.userId;
+      const ledgerPartyId = parseEntityId("ledgerParty", account.ledgerPartyId);
       await getDb(db)
-        .insert(retailerCaptureGrant)
+        .insert(browserCompanionGrant)
         .values({
-          userId: buildKernelContext(db).actorContext.userId,
-          ledgerPartyId: parseEntityId("ledgerParty", account.ledgerPartyId),
-          vendorId: parseEntityId("vendor", account.vendorId),
-          vendorAccountId: parseEntityId("vendorAccount", account.id),
-          retailer: "amazon",
+          userId,
+          ledgerPartyId,
+          deviceLabel: "Synthetic browser",
           tokenHash: "a".repeat(64),
         });
+      await getDb(db)
+        .insert(memberBrowserCompanionSettings)
+        .values({ userId, ledgerPartyId });
+      await getDb(db)
+        .insert(browserCaptureCoordination)
+        .values({
+          ledgerPartyId,
+          vendorAccountId: parseEntityId("vendorAccount", account.id),
+          targetKind: "order_detail",
+          targetEntityId: account.id,
+          targetKey: "synthetic-order",
+          status: "active",
+        });
+    }
   }
   await seedMealChildRows(db, ids);
   const ingredientCode = shortcodeByPrefix.get("ING-");

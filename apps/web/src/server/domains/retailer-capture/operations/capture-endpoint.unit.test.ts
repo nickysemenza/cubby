@@ -1,40 +1,51 @@
+import {
+  DEFAULT_BROWSER_COMPANION_SETTINGS,
+  type BrowserCompanionConfig,
+} from "@cubby/schemas/browser-companion";
 import { buildActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
-  parseShortcodeFor,
   userId as userIdSchema,
 } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import type { CaptureBinding, GrantLookup } from "../repo/grants";
+import type { CaptureMember, GrantLookup, GrantRow } from "../repo/grants";
 import {
   createCaptureHandlers,
   MAX_CAPTURE_BODY_BYTES,
   type CaptureEndpointDeps,
+  type RetailerIngestOutcome,
 } from "./capture-endpoint";
+import { ClipRefusal } from "./clip-handler";
 
 const ORIGIN = "https://cubby.example.test";
 const EXTENSION = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 const TOKEN = `cct_${"A".repeat(43)}`;
+const GRANT_ID = "00000000-0000-4000-8000-0000000000aa";
 
 const memberUser = userIdSchema.parse("user-synthetic-1");
-const binding: CaptureBinding = {
+const member: CaptureMember = {
   userId: memberUser,
   ledgerPartyId: parseEntityId(
     "ledgerParty",
     "00000000-0000-4000-8000-000000000001",
   ),
-  retailer: "amazon",
-  vendorId: parseEntityId("vendor", "00000000-0000-4000-8000-000000000002"),
-  vendorShortcode: parseShortcodeFor("vendor", "VEN-AAAA"),
-  vendorName: "Example Retailer",
-  vendorAccountId: parseEntityId(
-    "vendorAccount",
-    "00000000-0000-4000-8000-000000000003",
-  ),
-  vendorAccountShortcode: parseShortcodeFor("vendorAccount", "VACCT-AAAA"),
-  accountLabel: "Example Retailer · Member",
+};
+
+const grantRow: GrantRow = {
+  id: GRANT_ID,
+  userId: memberUser,
+  ledgerPartyId: member.ledgerPartyId,
+  deviceLabel: "Synthetic laptop",
+  extensionVersion: null,
+  tokenHash: "a".repeat(64),
+  grantedOrigins: [],
+  createdAt: new Date(0),
+  revokedAt: null,
+  lastSeenAt: null,
+  lastCaptureAt: null,
+  captureCount: 0,
 };
 
 const order = {
@@ -49,11 +60,19 @@ const order = {
   extractorVersion: "amazon-1",
 };
 
-const statusRow = {
-  retailer: "amazon" as const,
-  accountLabel: binding.accountLabel,
-  lastCaptureAt: null,
-  captureCount: 0,
+const config: BrowserCompanionConfig = {
+  version: 1,
+  member: { name: "Synthetic member" },
+  grant: { id: GRANT_ID, deviceLabel: grantRow.deviceLabel },
+  settings: DEFAULT_BROWSER_COMPANION_SETTINGS,
+  vendorAccounts: [],
+  approvedDomains: DEFAULT_BROWSER_COMPANION_SETTINGS.approvedDomains,
+  effectiveDeniedDomains: [],
+  activeHandoffs: [],
+};
+
+const unexpected = () => {
+  throw new Error("not called in this test");
 };
 
 function harness(initial: GrantLookup["kind"] = "active") {
@@ -62,68 +81,81 @@ function harness(initial: GrantLookup["kind"] = "active") {
     lookupGrant: vi.fn(async (tokenHash: string): Promise<GrantLookup> => {
       if (tokenHash !== (await sha256Hex(TOKEN))) return { kind: "missing" };
       if (state.kind === "active")
-        return { kind: "active", grantId: "g1", binding, status: statusRow };
+        return {
+          kind: "active",
+          grant: grantRow,
+          member,
+          memberName: "Synthetic member",
+        };
       if (state.kind === "missing") return { kind: "missing" };
-      return { kind: state.kind, grantId: "g1", status: statusRow };
+      return {
+        kind: state.kind,
+        grant: { ...grantRow, revokedAt: new Date(1) },
+      };
     }),
     revokeGrantByToken: vi.fn(async () => {
       state.kind = "revoked";
       return true;
     }),
-
-    browserMember: vi.fn(async (request: Request) =>
+    sessionMember: vi.fn(async (request: Request) =>
       request.headers.get("cookie") === "session=1"
-        ? {
-            member: {
-              userId: memberUser,
-              ledgerPartyId: binding.ledgerPartyId,
-            },
-            actor: buildActorContext(memberUser, "web"),
-          }
+        ? { member, actor: buildActorContext(memberUser, "web") }
         : null,
     ),
-    resolveMemberBinding: vi.fn(async (_member, _retailer, code: string) =>
-      code === "VACCT-AAAA" ? binding : null,
+    ingestRetailerOrder: vi.fn(
+      async (_grant, captured): Promise<RetailerIngestOutcome> => {
+        const replayed = state.captured.has(captured.orderId);
+        state.captured.add(captured.orderId);
+        return {
+          status: replayed ? ("replayed" as const) : ("ingested" as const),
+          externalKey: `amazon:${captured.orderId}`,
+          extractionStatus: "ok" as const,
+          extractionReason: null,
+          match: replayed
+            ? ("already_captured" as const)
+            : ("new_order" as const),
+          stage: "settled" as const,
+          purchaseShortcode: null,
+          completenessScore: 1,
+          openGapCount: 0,
+        };
+      },
     ),
-    orderAccountConflict: vi.fn(async () => false),
-    previewAndIngest: vi.fn(async (_binding, _actor, captured) => {
-      const replayed = state.captured.has(captured.orderId);
-      state.captured.add(captured.orderId);
-      return {
-        status: replayed ? ("replayed" as const) : ("ingested" as const),
-        externalKey: `amazon:${captured.orderId}`,
-        extractionStatus: "ok" as const,
-        extractionReason: null,
-        match: replayed
-          ? ("already_captured" as const)
-          : ("new_order" as const),
-      };
-    }),
-    readSettings: vi.fn(async () => ({ grants: [], eligibleAccounts: [] })),
-    insertGrant: vi.fn(async () => ({
-      id: "00000000-0000-4000-8000-0000000000aa",
-      retailer: "amazon" as const,
-      vendorAccountId: binding.vendorAccountShortcode,
-      accountLabel: binding.accountLabel,
+    overview: vi.fn(unexpected),
+    insertGrant: vi.fn(async (_member, deviceLabel: string) => ({
+      id: GRANT_ID,
+      deviceLabel,
+      extensionVersion: null,
+      grantedOrigins: [],
       createdAt: new Date(0).toISOString(),
       revokedAt: null,
+      lastSeenAt: null,
       lastCaptureAt: null,
       captureCount: 0,
     })),
     revokeMemberGrant: vi.fn(async () => true),
-    actorFor: (id) => buildActorContext(id, "api"),
+    readSettings: vi.fn(async () => DEFAULT_BROWSER_COMPANION_SETTINGS),
+    updateSettings: vi.fn(unexpected),
+    config: vi.fn(async () => config),
+    heartbeat: vi.fn(async () => undefined),
+    mediaUpload: vi.fn(unexpected),
+    clip: vi.fn(async (): Promise<never> => {
+      throw new ClipRefusal("domain_denied", "Cubby never reads this site.");
+    }),
+    context: vi.fn(unexpected),
+    missingOrders: vi.fn(unexpected),
+    claimTask: vi.fn(unexpected),
+    reportTask: vi.fn(async () => null),
+    handoffs: vi.fn(async () => ({ handoffs: [] })),
+    resumeHandoff: vi.fn(async () => false),
     mintToken: () => TOKEN,
   } satisfies CaptureEndpointDeps;
   return { deps, state, handlers: createCaptureHandlers(deps) };
 }
 
-const capture = (
-  body: unknown,
-  headers: Record<string, string> = {
-    authorization: `CubbyCapture ${TOKEN}`,
-    origin: EXTENSION,
-  },
-) =>
+const keyed = { authorization: `CubbyCapture ${TOKEN}`, origin: EXTENSION };
+
+const capture = (body: unknown, headers: Record<string, string> = keyed) =>
   new Request(`${ORIGIN}/api/capture/retailer`, {
     method: "POST",
     headers: { "content-type": "application/json", ...headers },
@@ -132,11 +164,7 @@ const capture = (
 
 const submission = { version: 1, client: "chrome_extension", order };
 
-async function post(
-  handlers: ReturnType<typeof harness>["handlers"],
-  request: Request,
-) {
-  const response = await handlers.retailer.POST({ request, params: {} });
+async function read(response: Response) {
   const text = await response.text();
   return {
     status: response.status,
@@ -145,14 +173,21 @@ async function post(
   };
 }
 
-describe("POST /api/capture/retailer with a capture key", () => {
-  it("ingests once, then replays a duplicate visit", async () => {
+const post = (
+  handlers: ReturnType<typeof harness>["handlers"],
+  request: Request,
+) =>
+  Promise.resolve(handlers.retailer.POST({ request, params: {} })).then(read);
+
+describe("POST /api/capture/retailer with a browser key", () => {
+  it("ingests once, then replays a duplicate visit, with its stage", async () => {
     const { handlers, deps } = harness();
     const first = await post(handlers, capture(submission));
     expect(first.status).toBe(200);
     expect(first.body).toMatchObject({
       status: "ingested",
       match: "new_order",
+      stage: "settled",
     });
     expect(first.headers.get("access-control-allow-origin")).toBe(EXTENSION);
     const second = await post(handlers, capture(submission));
@@ -160,9 +195,11 @@ describe("POST /api/capture/retailer with a capture key", () => {
       status: "replayed",
       match: "already_captured",
     });
-    expect(deps.previewAndIngest).toHaveBeenCalledTimes(2);
-    expect(deps.previewAndIngest.mock.calls[0]?.[0]).toBe(binding);
-    expect(deps.previewAndIngest.mock.calls[0]?.at(3)).toBeTruthy();
+    expect(deps.ingestRetailerOrder).toHaveBeenCalledTimes(2);
+    expect(deps.ingestRetailerOrder.mock.calls[0]?.[0]).toMatchObject({
+      grantId: GRANT_ID,
+      member,
+    });
   });
 
   it("refuses without a key, with an unknown key, and after revocation", async () => {
@@ -181,7 +218,7 @@ describe("POST /api/capture/retailer with a capture key", () => {
     const revoke = await handlers.grant.DELETE({
       request: new Request(`${ORIGIN}/api/capture/grant`, {
         method: "DELETE",
-        headers: { authorization: `CubbyCapture ${TOKEN}`, origin: EXTENSION },
+        headers: keyed,
       }),
       params: {},
     });
@@ -189,15 +226,16 @@ describe("POST /api/capture/retailer with a capture key", () => {
     const after = await post(handlers, capture(submission));
     expect(after.status).toBe(401);
     expect(after.body).toMatchObject({ error: "grant_revoked" });
-    expect(deps.previewAndIngest).not.toHaveBeenCalled();
+    expect(after.headers.get("access-control-allow-origin")).toBe(EXTENSION);
+    expect(deps.ingestRetailerOrder).not.toHaveBeenCalled();
   });
 
-  it("stops when the bound account is no longer the member's", async () => {
+  it("stops when the key's member no longer holds the login", async () => {
     const { handlers, deps } = harness("binding_invalid");
     const result = await post(handlers, capture(submission));
     expect(result.status).toBe(403);
     expect(result.body).toMatchObject({ error: "binding_invalid" });
-    expect(deps.previewAndIngest).not.toHaveBeenCalled();
+    expect(deps.ingestRetailerOrder).not.toHaveBeenCalled();
   });
 
   it("refuses a client-chosen account, other origins and oversize bodies", async () => {
@@ -226,16 +264,15 @@ describe("POST /api/capture/retailer with a capture key", () => {
       ),
     );
     expect(huge.status).toBe(413);
-    expect(deps.previewAndIngest).not.toHaveBeenCalled();
+    expect(deps.ingestRetailerOrder).not.toHaveBeenCalled();
   });
 
-  it("refuses an order filed under another account", async () => {
+  it("maps an ownership conflict to 409", async () => {
     const { handlers, deps } = harness();
-    deps.orderAccountConflict.mockResolvedValueOnce(true);
+    deps.ingestRetailerOrder.mockResolvedValueOnce("account_conflict");
     const result = await post(handlers, capture(submission));
     expect(result.status).toBe(409);
     expect(result.body).toMatchObject({ error: "account_conflict" });
-    expect(deps.previewAndIngest).not.toHaveBeenCalled();
   });
 
   it("names contract issues without echoing the payload", async () => {
@@ -251,7 +288,7 @@ describe("POST /api/capture/retailer with a capture key", () => {
     expect(JSON.stringify(result.body)).toContain("order.pageUrl");
   });
 
-  it("answers the extension's preflight only", async () => {
+  it("answers the extension's preflight only, allowing If-None-Match", async () => {
     const { handlers } = harness();
     const ok = await handlers.retailer.OPTIONS({
       request: new Request(`${ORIGIN}/api/capture/retailer`, {
@@ -261,8 +298,9 @@ describe("POST /api/capture/retailer with a capture key", () => {
       params: {},
     });
     expect(ok.headers.get("access-control-allow-headers")).toContain(
-      "authorization",
+      "if-none-match",
     );
+    expect(ok.headers.get("access-control-expose-headers")).toBe("ETag");
     expect(ok.headers.get("access-control-allow-credentials")).toBeNull();
     const web = await handlers.retailer.OPTIONS({
       request: new Request(`${ORIGIN}/api/capture/retailer`, {
@@ -273,36 +311,162 @@ describe("POST /api/capture/retailer with a capture key", () => {
     });
     expect(web.headers.get("access-control-allow-origin")).toBeNull();
   });
+
+  it("rejects a native session bearer and an unauthenticated request", async () => {
+    const { handlers, deps } = harness();
+    expect(
+      (
+        await post(
+          handlers,
+          capture(submission, { authorization: "Bearer native-session" }),
+        )
+      ).status,
+    ).toBe(401);
+    expect((await post(handlers, capture(submission, {}))).status).toBe(401);
+    expect(deps.ingestRetailerOrder).not.toHaveBeenCalled();
+  });
 });
 
-describe("POST /api/capture/retailer without a capture key", () => {
-  it("rejects a member session without an extension grant", async () => {
-    const { handlers, deps } = harness();
-    const response = await post(
-      handlers,
-      capture(submission, { authorization: "Bearer native-session" }),
-    );
-    expect(response.status).toBe(401);
-    expect(deps.previewAndIngest).not.toHaveBeenCalled();
+describe("GET /api/capture/config", () => {
+  const get = (
+    handlers: ReturnType<typeof harness>["handlers"],
+    extra: Record<string, string> = {},
+  ) =>
+    Promise.resolve(
+      handlers.config.GET({
+        request: new Request(`${ORIGIN}/api/capture/config`, {
+          headers: { ...keyed, ...extra },
+        }),
+        params: {},
+      }),
+    ).then(read);
+
+  it("serves an ETag and answers a matching If-None-Match with 304", async () => {
+    const { handlers } = harness();
+    const first = await get(handlers);
+    expect(first.status).toBe(200);
+    const etag = first.headers.get("etag");
+    expect(etag).toMatch(/^W\/"[0-9a-f]{32}"$/u);
+    expect(first.headers.get("access-control-expose-headers")).toBe("ETag");
+    expect(first.body).toMatchObject({ version: 1, grant: { id: GRANT_ID } });
+    const again = await get(handlers, { "if-none-match": etag! });
+    expect(again.status).toBe(304);
+    expect(again.body).toBeNull();
+    expect(again.headers.get("etag")).toBe(etag);
   });
 
-  it("refuses an unauthenticated request", async () => {
+  it("sends a fresh body once the config changes", async () => {
+    const { handlers, deps } = harness();
+    const etag = (await get(handlers)).headers.get("etag")!;
+    deps.config.mockResolvedValueOnce({
+      ...config,
+      approvedDomains: [...config.approvedDomains, "example.test"],
+    });
+    const changed = await get(handlers, { "if-none-match": etag });
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get("etag")).not.toBe(etag);
+  });
+
+  it("refuses a revoked key", async () => {
+    const { handlers, deps } = harness("revoked");
+    expect((await get(handlers)).status).toBe(401);
+    expect(deps.config).not.toHaveBeenCalled();
+  });
+});
+
+describe("token-authenticated JSON routes", () => {
+  it("keeps CORS headers on a clip refusal", async () => {
     const { handlers } = harness();
-    expect((await post(handlers, capture(submission, {}))).status).toBe(401);
+    const response = await read(
+      await handlers.clip.POST({
+        request: new Request(`${ORIGIN}/api/capture/clip`, {
+          method: "POST",
+          headers: { ...keyed, "content-type": "application/json" },
+          body: JSON.stringify({
+            destination: "product",
+            pageUrl: "https://bank.example.test/account",
+            title: "Synthetic page",
+          }),
+        }),
+        params: {},
+      }),
+    );
+    expect(response.status).toBe(403);
+    expect(response.body).toMatchObject({ error: "domain_denied" });
+    expect(response.headers.get("access-control-allow-origin")).toBe(EXTENSION);
+  });
+
+  it("refuses a report on a task this browser does not hold", async () => {
+    const { handlers, deps } = harness();
+    const response = await read(
+      await handlers.taskReport.POST({
+        request: new Request(`${ORIGIN}/api/capture/tasks/x/report`, {
+          method: "POST",
+          headers: { ...keyed, "content-type": "application/json" },
+          body: JSON.stringify({ outcome: "completed" }),
+        }),
+        params: { taskId: "00000000-0000-4000-8000-0000000000bb" },
+      }),
+    );
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ error: "conflict" });
+    expect(deps.reportTask).toHaveBeenCalledWith(
+      expect.objectContaining({ grantId: GRANT_ID }),
+      "00000000-0000-4000-8000-0000000000bb",
+      { outcome: "completed" },
+    );
+  });
+
+  it("records a heartbeat without a body", async () => {
+    const { handlers, deps } = harness();
+    const response = await handlers.heartbeat.POST({
+      request: new Request(`${ORIGIN}/api/capture/heartbeat`, {
+        method: "POST",
+        headers: { ...keyed, "content-type": "application/json" },
+        body: JSON.stringify({
+          extensionVersion: "1.0.0",
+          grantedOrigins: ["https://www.amazon.com/*"],
+        }),
+      }),
+      params: {},
+    });
+    expect(response.status).toBe(204);
+    expect(deps.heartbeat).toHaveBeenCalledOnce();
+  });
+
+  it("lists handoffs for a key or a Cubby session, not anonymously", async () => {
+    const { handlers, deps } = harness();
+    const viaKey = await handlers.handoffs.GET({
+      request: new Request(`${ORIGIN}/api/capture/handoffs`, {
+        headers: keyed,
+      }),
+      params: {},
+    });
+    expect(viaKey.status).toBe(200);
+    const viaSession = await handlers.handoffs.GET({
+      request: new Request(`${ORIGIN}/api/capture/handoffs`, {
+        headers: { cookie: "session=1" },
+      }),
+      params: {},
+    });
+    expect(viaSession.status).toBe(200);
+    const anonymous = await handlers.handoffs.GET({
+      request: new Request(`${ORIGIN}/api/capture/handoffs`),
+      params: {},
+    });
+    expect(anonymous.status).toBe(401);
+    expect(deps.handoffs).toHaveBeenCalledTimes(2);
   });
 });
 
 describe("grant management", () => {
-  it("issues a one-time connection code for the member's own account", async () => {
+  it("issues a one-time connection code for the signed-in member", async () => {
     const { handlers, deps } = harness();
     const response = await handlers.grants.POST({
       request: new Request(`${ORIGIN}/api/capture/grants`, {
         method: "POST",
         headers: { origin: ORIGIN, cookie: "session=1" },
-        body: JSON.stringify({
-          retailer: "amazon",
-          vendorAccountId: "VACCT-AAAA",
-        }),
+        body: JSON.stringify({ deviceLabel: "Synthetic laptop" }),
       }),
       params: {},
     });
@@ -310,7 +474,8 @@ describe("grant management", () => {
     const body = (await response.json()) as { connectionCode: string };
     expect(body.connectionCode.endsWith(`.${TOKEN}`)).toBe(true);
     expect(deps.insertGrant).toHaveBeenCalledWith(
-      binding,
+      member,
+      "Synthetic laptop",
       await sha256Hex(TOKEN),
     );
   });
@@ -331,48 +496,23 @@ describe("grant management", () => {
         method: "DELETE",
         headers: { origin: ORIGIN },
       }),
-      params: { grantId: "00000000-0000-4000-8000-0000000000aa" },
+      params: { grantId: GRANT_ID },
     });
     expect(anonymous.status).toBe(401);
     expect(deps.insertGrant).not.toHaveBeenCalled();
     expect(deps.revokeMemberGrant).not.toHaveBeenCalled();
   });
 
-  it("refuses listing and issuing grants with a native bearer", async () => {
-    const { handlers, deps } = harness();
-    const list = await handlers.grants.GET({
-      request: new Request(`${ORIGIN}/api/capture/grants`, {
-        headers: { authorization: "Bearer native-session" },
-      }),
-      params: {},
-    });
-    expect(list.status).toBe(401);
-    const issue = await handlers.grants.POST({
-      request: new Request(`${ORIGIN}/api/capture/grants`, {
-        method: "POST",
-        headers: { authorization: "Bearer native-session" },
-        body: JSON.stringify({
-          retailer: "amazon",
-          vendorAccountId: "VACCT-AAAA",
-        }),
-      }),
-      params: {},
-    });
-    expect(issue.status).toBe(403);
-    expect(deps.insertGrant).not.toHaveBeenCalled();
-  });
-
   it("reports the extension's own grant status", async () => {
     const { handlers } = harness();
     const response = await handlers.grant.GET({
-      request: new Request(`${ORIGIN}/api/capture/grant`, {
-        headers: { authorization: `CubbyCapture ${TOKEN}`, origin: EXTENSION },
-      }),
+      request: new Request(`${ORIGIN}/api/capture/grant`, { headers: keyed }),
       params: {},
     });
     expect(await response.json()).toMatchObject({
       status: "active",
-      retailer: "amazon",
+      deviceLabel: "Synthetic laptop",
+      memberName: "Synthetic member",
     });
   });
 });

@@ -109,6 +109,23 @@ async function insertCaptureDecisions(
 function buildExtractionOutcome(
   order: RetailerCaptureOrderInput,
   vendorName: string,
+  reviewHold?: string,
+): ImportExtractionOutcome {
+  const outcome = conservedExtractionOutcome(order, vendorName);
+  // A held capture keeps its candidate for review and never books money.
+  return reviewHold && outcome.status === "ready"
+    ? importExtractionOutcome.parse({
+        status: "needs_review",
+        candidate: outcome.candidate,
+        reason: "browser_review_hold",
+        detail: reviewHold,
+      })
+    : outcome;
+}
+
+function conservedExtractionOutcome(
+  order: RetailerCaptureOrderInput,
+  vendorName: string,
 ): ImportExtractionOutcome {
   const currency = order.currency.trim().toUpperCase();
   const hasUnpricedLine = order.lines.some((line) => line.amount === null);
@@ -233,6 +250,11 @@ export async function ingestRetailerCapture(
     ) => Promise<unknown>;
     wakeAfterCommit?: (tx: Database) => Promise<void>;
     requestLineEnrichment?: typeof requestOrderLineEnrichment;
+    /**
+     * Hold every conserving order for review with this detail instead of
+     * letting it settle (Browser Companion clips that failed a gate).
+     */
+    reviewHold?: string;
   },
 ): Promise<IngestRetailerCaptureOut> {
   // Set-based ref resolution: at most one SELECT per distinct entity kind
@@ -376,7 +398,11 @@ export async function ingestRetailerCapture(
       );
     }
 
-    const extraction = buildExtractionOutcome(order, vendorRow.name);
+    const extraction = buildExtractionOutcome(
+      order,
+      vendorRow.name,
+      deps?.reviewHold,
+    );
     const orderKey = sourceOrderKey({
       vendorId: resolvedVendorId,
       orderId: order.orderId,

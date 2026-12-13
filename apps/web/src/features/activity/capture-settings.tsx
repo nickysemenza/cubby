@@ -1,15 +1,13 @@
 import {
-  createRetailerCaptureGrantOut,
-  RETAILER_INTAKE_RETAILERS,
-  retailerCaptureSettings,
-  type RetailerCaptureGrantSummary,
-} from "@cubby/schemas/retailer-intake";
+  browserCompanionOverview,
+  createBrowserCompanionGrantOut,
+  type BrowserCompanionGrantSummary,
+} from "@cubby/schemas/browser-companion";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { copyText } from "~/lib/clipboard";
 import { formatRelative } from "~/lib/date-format";
-import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import {
@@ -35,7 +33,7 @@ async function captureRequest(path: string, init?: RequestInit) {
   return response.status === 204 ? null : ((await response.json()) as unknown);
 }
 
-function grantState(grant: RetailerCaptureGrantSummary) {
+function grantState(grant: BrowserCompanionGrantSummary) {
   if (grant.revokedAt) return `Revoked ${formatRelative(grant.revokedAt)}`;
   if (grant.lastCaptureAt)
     return `${grant.captureCount} captures · last ${formatRelative(grant.lastCaptureAt)}`;
@@ -43,38 +41,29 @@ function grantState(grant: RetailerCaptureGrantSummary) {
 }
 
 /**
- * Desktop order capture: one revocable key per retailer account. The key is
- * shown once, for pasting into the private Cubby Capture extension; Cubby keeps
- * only its hash. Revoking here stops the extension on its next capture.
+ * Browser Companion keys: one revocable key per connected browser. The key is
+ * shown once, for pasting into the Cubby extension; Cubby keeps only its hash.
+ * Revoking here stops the extension on its next request.
  */
 export function CaptureSettings() {
   const settings = useQuery({
     queryKey: SETTINGS_KEY,
     queryFn: async () =>
-      retailerCaptureSettings.parse(
+      browserCompanionOverview.parse(
         await captureRequest("/api/capture/grants"),
       ),
   });
-  const [account, setAccount] = useState<string | null>(null);
   const [issuedCode, setIssuedCode] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const create = useMutation({
-    mutationFn: async (vendorAccountId: string) => {
-      const eligible = settings.data?.eligibleAccounts.find(
-        (row) => row.vendorAccountId === vendorAccountId,
-      );
-      if (!eligible) throw new Error("Choose one of your accounts.");
-      return createRetailerCaptureGrantOut.parse(
+    mutationFn: async () =>
+      createBrowserCompanionGrantOut.parse(
         await captureRequest("/api/capture/grants", {
           method: "POST",
-          body: JSON.stringify({
-            retailer: eligible.retailer,
-            vendorAccountId,
-          }),
+          body: JSON.stringify({ deviceLabel: "Chrome" }),
         }),
-      );
-    },
+      ),
     onSuccess: async (out) => {
       setIssuedCode(out.connectionCode);
       setCopied(false);
@@ -89,16 +78,15 @@ export function CaptureSettings() {
     onSuccess: () => settings.refetch(),
   });
 
-  const accounts = settings.data?.eligibleAccounts ?? [];
   const grants = settings.data?.grants ?? [];
   const live = grants.filter((grant) => !grant.revokedAt);
 
   return (
     <Section
       headingAs="h2"
-      title="Desktop order capture"
+      title="Browser Companion"
       count={live.length}
-      caption="Chrome saves summaries from order lists you visit and opens missing receipts automatically. Whole Foods requires separate permission and one matching account. Chrome also opens approved product, return, gift card and tracking pages to fill missing details. Choose pages in Capture settings."
+      caption="The Cubby extension captures order pages you open on approved sites and clips pages you choose. Each connected browser has its own key."
     >
       {settings.isError ? (
         <InlineLoadFailure
@@ -109,39 +97,21 @@ export function CaptureSettings() {
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : (
         <div className="flex flex-col gap-3">
-          {accounts.length === 0 ? (
-            <EmptyState size="inline">
-              No supported retailer account is yours yet. Add your account to a
-              Vendor whose website is{" "}
-              {RETAILER_INTAKE_RETAILERS.amazon.vendorDomains.join(", ")}.
-            </EmptyState>
-          ) : (
-            <div className="flex flex-wrap items-end gap-2">
-              <Picker
-                mode="choose"
-                label="Account"
-                className="w-72"
-                value={account}
-                options={accounts.map((row) => ({
-                  value: row.vendorAccountId,
-                  label: `${RETAILER_INTAKE_RETAILERS[row.retailer].label} · ${row.accountLabel}`,
-                }))}
-                onValueChange={setAccount}
-              />
-              <Button
-                type="button"
-                disabled={!account || create.isPending}
-                onClick={() => account && create.mutate(account)}
-              >
-                {live.some((grant) => grant.vendorAccountId === account)
-                  ? "Replace capture key"
-                  : "Create capture key"}
-              </Button>
-            </div>
-          )}
+          {live.length === 0 ? (
+            <EmptyState size="inline">No browser is connected yet.</EmptyState>
+          ) : null}
+          <div className="flex flex-wrap items-end gap-2">
+            <Button
+              type="button"
+              disabled={create.isPending}
+              onClick={() => create.mutate()}
+            >
+              Connect a browser
+            </Button>
+          </div>
           {create.isError ? (
             <ActionFailureNotice
-              title="Couldn't create a capture key"
+              title="Couldn't connect a browser"
               error={create.error}
             />
           ) : null}
@@ -184,10 +154,7 @@ export function CaptureSettings() {
                   className="flex flex-wrap items-center justify-between gap-2 py-2"
                 >
                   <div className="flex min-w-0 flex-col">
-                    <span className="text-sm">
-                      {RETAILER_INTAKE_RETAILERS[grant.retailer].label} ·{" "}
-                      {grant.accountLabel}
-                    </span>
+                    <span className="text-sm">{grant.deviceLabel}</span>
                     <span className="text-xs text-muted-foreground">
                       {grantState(grant)}
                     </span>

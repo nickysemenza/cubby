@@ -61,8 +61,8 @@ for (const entity of entities) {
 // internal edges (session -> user, oauth_refresh_token -> oauth_client, etc.)
 // all need an entry here as well, since none of them are app-domain entities.
 const NON_ENTITY_FK_TARGETS = {
-  RetailerCaptureGrant:
-    "revocable browser authorization identifying the member and source account for list observations",
+  BrowserCompanionGrant:
+    "revocable Browser Companion key whose claims a coordination row records",
   ShipmentSourceCapture:
     "retained shipment source evidence, owned by the shipment intake workflow",
   ShipmentObservation:
@@ -376,17 +376,22 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "immutable prepared evidence retains its browser screenshot",
   },
-  "RetailerCaptureGrant.ledgerPartyId": {
+  "BrowserCompanionGrant.ledgerPartyId": {
     classification: "metadata",
-    reason: "restricts a capture credential to its issuing member",
+    reason: "restricts a Browser Companion key to its issuing member",
   },
-  "RetailerCaptureGrant.vendorId": {
+  "MemberBrowserCompanionSettings.ledgerPartyId": {
     classification: "metadata",
-    reason: "restricts a capture credential to one approved retailer",
+    reason: "scopes Browser Companion defaults to one member",
   },
-  "RetailerCaptureGrant.vendorAccountId": {
+  "BrowserCaptureCoordination.ledgerPartyId": {
     classification: "metadata",
-    reason: "binds a capture credential to the approved retailer login",
+    reason: "scopes ephemeral background-runner state to one member",
+  },
+  "BrowserCaptureCoordination.vendorAccountId": {
+    classification: "metadata",
+    reason:
+      "names the retailer login a background claim or sign-in hold is for",
   },
   "ImportSourceClaim.ledgerPartyId": {
     classification: "metadata",

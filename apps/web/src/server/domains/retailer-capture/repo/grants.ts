@@ -1,3 +1,4 @@
+import type { BrowserCompanionGrantSummary } from "@cubby/schemas/browser-companion";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -10,13 +11,9 @@ import {
 } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import {
-  RETAILER_INTAKE_RETAILERS,
-  retailerIntakeKey,
   retailerIntakeExternalKey,
   vendorHasDomain,
   vendorMatchesRetailer,
-  type RetailerCaptureGrantSummary,
-  type RetailerCaptureSettings,
   type RetailerIntakeKey,
 } from "@cubby/schemas/retailer-intake";
 import {
@@ -33,8 +30,8 @@ import {
 } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
+import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { retailerCaptureGrant } from "~/server/db/retailer-capture-schema";
 import { sourceOrderObservation } from "~/server/db/schema";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
@@ -45,10 +42,11 @@ import {
 } from "~/server/generated/entity-table-definitions.gen";
 import { vendor } from "~/server/generated/identity-storage-tables.gen";
 
+/** The member a Browser Companion key or Cubby session speaks for. */
+export type CaptureMember = { userId: UserId; ledgerPartyId: LedgerPartyId };
+
 /** The member and account a capture is filed under, re-read per request. */
-export type CaptureBinding = {
-  userId: UserId;
-  ledgerPartyId: LedgerPartyId;
+export type CaptureBinding = CaptureMember & {
   retailer: RetailerIntakeKey;
   vendorId: VendorId;
   vendorShortcode: VendorShortcode;
@@ -58,9 +56,7 @@ export type CaptureBinding = {
   accountLabel: string;
 };
 
-export type CaptureMember = { userId: UserId; ledgerPartyId: LedgerPartyId };
-
-type AccountRow = {
+export type AccountRow = {
   vendorAccountId: string;
   vendorAccountShortcode: string;
   ledgerPartyId: string;
@@ -70,6 +66,9 @@ type AccountRow = {
   website: string | null;
   browserDomains: string[];
   memberName: string;
+  browserPassiveCaptureOverride: boolean | null;
+  browserQuietBackfillOverride: boolean | null;
+  browserBackgroundFetchOverride: boolean | null;
 };
 
 const accountColumns = {
@@ -82,14 +81,18 @@ const accountColumns = {
   website: vendor.website,
   browserDomains: vendor.browserDomains,
   memberName: ledgerParty.name,
+  browserPassiveCaptureOverride: vendorAccount.browserPassiveCaptureOverride,
+  browserQuietBackfillOverride: vendorAccount.browserQuietBackfillOverride,
+  browserBackgroundFetchOverride: vendorAccount.browserBackgroundFetchOverride,
 };
 
 /** Live accounts held by the member's own party; never another member's. */
-async function memberAccounts(
+export async function memberAccounts(
   db: Database,
   member: CaptureMember,
   filter?: {
     vendorAccountIds?: readonly VendorAccountId[];
+    vendorIds?: readonly string[];
     shortcodes?: string[];
   },
 ): Promise<AccountRow[]> {
@@ -109,14 +112,24 @@ async function memberAccounts(
         filter?.vendorAccountIds
           ? inArray(vendorAccount.id, [...filter.vendorAccountIds])
           : undefined,
+        filter?.vendorIds
+          ? inArray(
+              vendorAccount.vendorId,
+              filter.vendorIds.map((id) => parseEntityId("vendor", id)),
+            )
+          : undefined,
         filter?.shortcodes
           ? inArray(vendorAccount.shortcode, filter.shortcodes)
           : undefined,
       ),
-    );
+    )
+    .orderBy(vendor.name);
 }
 
-const toBinding = (
+export const accountLabelOf = (row: AccountRow) =>
+  `${row.vendorName} · ${row.memberName}`;
+
+export const toBinding = (
   member: CaptureMember,
   retailer: RetailerIntakeKey,
   row: AccountRow,
@@ -132,40 +145,89 @@ const toBinding = (
     "vendorAccount",
     row.vendorAccountShortcode,
   ),
-  accountLabel: `${row.vendorName} · ${row.memberName}`,
+  accountLabel: accountLabelOf(row),
 });
 
 /**
- * The member's own live account for this retailer, or null. A Vendor that does
- * not record the retailer's domain is never treated as that retailer.
+ * The member's own live account for a retailer, or null. A Vendor that does
+ * not record the retailer's domain is never treated as that retailer, and two
+ * matching accounts are ambiguous: the capture is refused, never guessed.
  */
-export async function resolveMemberBinding(
+export async function resolveRetailerBinding(
   db: Database,
   member: CaptureMember,
   retailer: RetailerIntakeKey,
-  account: { shortcode: string } | { id: VendorAccountId },
-  expectVendorId?: string,
-): Promise<CaptureBinding | null> {
-  const [row] = await memberAccounts(
-    db,
-    member,
-    "id" in account
-      ? { vendorAccountIds: [account.id] }
-      : { shortcodes: [account.shortcode] },
+): Promise<CaptureBinding | "ambiguous" | null> {
+  const matches = (await memberAccounts(db, member)).filter((row) =>
+    vendorMatchesRetailer(retailer, row),
   );
-  if (!row) return null;
-  if (expectVendorId && row.vendorId !== expectVendorId) return null;
-  if (!vendorMatchesRetailer(retailer, row)) return null;
-  return toBinding(member, retailer, row);
+  if (matches.length > 1) return "ambiguous";
+  return matches[0] ? toBinding(member, retailer, matches[0]) : null;
+}
+
+/**
+ * Re-read one bound account, still the member's and still this retailer's.
+ * A clip binds whatever Vendor the page's host named, so it checks only
+ * ownership and the Vendor.
+ */
+async function bindingStillValid(
+  db: Database,
+  binding: CaptureBinding,
+  anyVendor = false,
+): Promise<boolean> {
+  const [row] = await memberAccounts(db, binding, {
+    vendorAccountIds: [binding.vendorAccountId],
+  });
+  return (
+    !!row &&
+    row.vendorId === binding.vendorId &&
+    (anyVendor || vendorMatchesRetailer(binding.retailer, row))
+  );
+}
+
+/** Live Vendors whose recorded domains prove they are this retailer. */
+export async function retailerVendors(
+  db: Database,
+  retailer: RetailerIntakeKey,
+): Promise<{ id: VendorId; shortcode: VendorShortcode }[]> {
+  const rows = await repositoryQueries(db)
+    .select({
+      id: vendor.id,
+      shortcode: vendor.shortcode,
+      website: vendor.website,
+      browserDomains: vendor.browserDomains,
+    })
+    .from(vendor)
+    .where(
+      and(
+        isNull(vendor.deletedAt),
+        isNull(vendor.systemKey),
+        or(
+          sql`lower(coalesce(${vendor.website}, '')) LIKE '%amazon.com%'`,
+          sql`EXISTS (SELECT 1 FROM unnest(${vendor.browserDomains}) AS d WHERE lower(d) LIKE '%amazon.com%')`,
+        ),
+      ),
+    );
+  return rows
+    .filter((row) => vendorMatchesRetailer(retailer, row))
+    .filter(
+      // A Whole Foods Market vendor that also lists amazon.com is the
+      // sibling, not Amazon itself.
+      (row) => !vendorHasDomain(row, "wholefoodsmarket.com"),
+    )
+    .map((row) => ({
+      id: parseEntityId("vendor", row.id),
+      shortcode: parseShortcodeFor("vendor", row.shortcode),
+    }));
 }
 
 /** The member's member party, if the login is still linked to one. */
 async function memberPartyFor(
   db: Database,
   userId: UserId,
-): Promise<LedgerPartyId | null> {
+): Promise<{ id: LedgerPartyId; name: string } | null> {
   const [row] = await repositoryQueries(db)
-    .select({ id: ledgerParty.id })
+    .select({ id: ledgerParty.id, name: ledgerParty.name })
     .from(ledgerParty)
     .where(
       and(
@@ -175,31 +237,27 @@ async function memberPartyFor(
       ),
     )
     .limit(1);
-  return row ? parseEntityId("ledgerParty", row.id) : null;
+  return row
+    ? { id: parseEntityId("ledgerParty", row.id), name: row.name }
+    : null;
 }
+
+export type GrantRow = typeof browserCompanionGrant.$inferSelect;
 
 export type GrantLookup =
   | { kind: "missing" }
-  | { kind: "revoked"; grantId: string; status: GrantStatusRow }
-  | { kind: "binding_invalid"; grantId: string; status: GrantStatusRow }
+  | { kind: "revoked"; grant: GrantRow }
+  | { kind: "binding_invalid"; grant: GrantRow }
   | {
       kind: "active";
-      grantId: string;
-      binding: CaptureBinding;
-      status: GrantStatusRow;
+      grant: GrantRow;
+      member: CaptureMember;
+      memberName: string;
     };
 
-export type GrantStatusRow = {
-  retailer: RetailerIntakeKey;
-  accountLabel: string;
-  lastCaptureAt: Date | null;
-  captureCount: number;
-};
-
 /**
- * A grant is active only while it is unrevoked, its login still holds the
- * same member party, and that party still holds the same live account of the
- * same retailer Vendor.
+ * A grant is active only while it is unrevoked and its login still holds the
+ * same member party it was issued to.
  */
 export async function lookupGrant(
   db: Database,
@@ -207,40 +265,27 @@ export async function lookupGrant(
 ): Promise<GrantLookup> {
   const [grant] = await repositoryQueries(db)
     .select()
-    .from(retailerCaptureGrant)
-    .where(eq(retailerCaptureGrant.tokenHash, tokenHash))
+    .from(browserCompanionGrant)
+    .where(eq(browserCompanionGrant.tokenHash, tokenHash))
     .limit(1);
   if (!grant) return { kind: "missing" };
-  const retailer = retailerIntakeKey.parse(grant.retailer);
-  const status: GrantStatusRow = {
-    retailer,
-    accountLabel: RETAILER_INTAKE_RETAILERS[retailer].label,
-    lastCaptureAt: grant.lastCaptureAt,
-    captureCount: grant.captureCount,
-  };
-  if (grant.revokedAt) return { kind: "revoked", grantId: grant.id, status };
+  if (grant.revokedAt) return { kind: "revoked", grant };
   const party = await memberPartyFor(db, grant.userId);
-  const binding =
-    party === grant.ledgerPartyId
-      ? await resolveMemberBinding(
-          db,
-          { userId: grant.userId, ledgerPartyId: party },
-          retailer,
-          { id: grant.vendorAccountId },
-          grant.vendorId,
-        )
-      : null;
-  if (!binding) return { kind: "binding_invalid", grantId: grant.id, status };
+  if (party?.id !== grant.ledgerPartyId)
+    return { kind: "binding_invalid", grant };
   return {
     kind: "active",
-    grantId: grant.id,
-    binding,
-    status: { ...status, accountLabel: binding.accountLabel },
+    grant,
+    member: { userId: grant.userId, ledgerPartyId: party.id },
+    memberName: party.name,
   };
 }
 
-// Amazon hosts both its own receipts and in-store grocery receipts. The
-// server maps supported paths to merchants. No client-selected account IDs.
+/**
+ * Amazon hosts both its own receipts and in-store grocery receipts. The
+ * server maps supported paths to merchants: a `/fopo/` receipt files under the
+ * member's one Whole Foods Market account. No client-selected account IDs.
+ */
 export async function receiptBinding(
   db: Database,
   source: CaptureBinding,
@@ -257,33 +302,47 @@ export async function receiptBinding(
     : null;
 }
 
-/** Serialize simultaneous captures of one retailer order. Revalidate the grant
- * under a row lock, so a completed revocation also fences in-flight requests. */
+/**
+ * Whether the grant is still live for this member, under a row lock, so a
+ * completed revocation also fences an in-flight request.
+ */
+async function lockLiveGrant(
+  db: Database,
+  member: CaptureMember,
+  grantId: string,
+): Promise<boolean> {
+  const [live] = await repositoryQueries(db)
+    .select({ id: browserCompanionGrant.id })
+    .from(browserCompanionGrant)
+    .where(
+      and(
+        eq(browserCompanionGrant.id, grantId),
+        isNull(browserCompanionGrant.revokedAt),
+        eq(browserCompanionGrant.userId, member.userId),
+        eq(browserCompanionGrant.ledgerPartyId, member.ledgerPartyId),
+      ),
+    )
+    .for("update");
+  return !!live;
+}
+
+/** Serialize simultaneous captures of one retailer order, then revalidate the
+ * member grant and both accounts' ownership under lock. */
 export async function lockCapture(
   db: Database,
   binding: CaptureBinding,
   destination: CaptureBinding,
   orderKeys: string[],
   grantId: string,
+  options: { anyVendor?: boolean } = {},
 ) {
   const q = repositoryQueries(db);
   const locks = orderKeys.map((k) => sql`${"retailer:" + k}::text`);
   await q.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(k,0)) FROM unnest(ARRAY[${sql.join(locks, sql`,`)}]) AS k ORDER BY k`,
   );
-  const [live] = await q
-    .select({ id: retailerCaptureGrant.id })
-    .from(retailerCaptureGrant)
-    .where(
-      and(
-        eq(retailerCaptureGrant.id, grantId),
-        isNull(retailerCaptureGrant.revokedAt),
-        eq(retailerCaptureGrant.vendorAccountId, binding.vendorAccountId),
-        eq(retailerCaptureGrant.userId, binding.userId),
-      ),
-    )
-    .for("update");
-  if (!live) return "grant_revoked" as const;
+  if (!(await lockLiveGrant(db, binding, grantId)))
+    return "grant_revoked" as const;
   const accountIds = [
     ...new Set([binding.vendorAccountId, destination.vendorAccountId]),
   ];
@@ -295,6 +354,7 @@ export async function lockCapture(
     .where(
       and(
         inArray(vendorAccount.id, accountIds),
+        isNull(vendorAccount.deletedAt),
         eq(vendorAccount.ledgerPartyId, binding.ledgerPartyId),
         eq(ledgerParty.userId, binding.userId),
       ),
@@ -302,13 +362,7 @@ export async function lockCapture(
     .for("share");
   if (
     owners.length !== accountIds.length ||
-    !(await resolveMemberBinding(
-      db,
-      binding,
-      binding.retailer,
-      { id: binding.vendorAccountId },
-      binding.vendorId,
-    ))
+    !(await bindingStillValid(db, binding, options.anyVendor))
   )
     return "binding_invalid" as const;
   return null;
@@ -316,30 +370,64 @@ export async function lockCapture(
 
 export async function recordGrantCapture(db: Database, grantId: string) {
   await repositoryQueries(db)
-    .update(retailerCaptureGrant)
+    .update(browserCompanionGrant)
     .set({
       lastCaptureAt: new Date(),
-      captureCount: sql`${retailerCaptureGrant.captureCount} + 1`,
+      lastSeenAt: new Date(),
+      captureCount: sql`${browserCompanionGrant.captureCount} + 1`,
     })
     .where(
       and(
-        eq(retailerCaptureGrant.id, grantId),
-        isNull(retailerCaptureGrant.revokedAt),
+        eq(browserCompanionGrant.id, grantId),
+        isNull(browserCompanionGrant.revokedAt),
+      ),
+    );
+}
+
+/** The extension's heartbeat: its build and what Chrome actually granted. */
+export async function recordHeartbeat(
+  db: Database,
+  grantId: string,
+  input: { extensionVersion: string; grantedOrigins: string[] },
+) {
+  await repositoryQueries(db)
+    .update(browserCompanionGrant)
+    .set({
+      extensionVersion: input.extensionVersion,
+      grantedOrigins: [...new Set(input.grantedOrigins)].sort(),
+      lastSeenAt: new Date(),
+    })
+    .where(
+      and(
+        eq(browserCompanionGrant.id, grantId),
+        isNull(browserCompanionGrant.revokedAt),
+      ),
+    );
+}
+
+export async function touchGrant(db: Database, grantId: string) {
+  await repositoryQueries(db)
+    .update(browserCompanionGrant)
+    .set({ lastSeenAt: new Date() })
+    .where(
+      and(
+        eq(browserCompanionGrant.id, grantId),
+        isNull(browserCompanionGrant.revokedAt),
       ),
     );
 }
 
 export async function revokeGrantByToken(db: Database, tokenHash: string) {
   const rows = await repositoryQueries(db)
-    .update(retailerCaptureGrant)
+    .update(browserCompanionGrant)
     .set({ revokedAt: new Date() })
     .where(
       and(
-        eq(retailerCaptureGrant.tokenHash, tokenHash),
-        isNull(retailerCaptureGrant.revokedAt),
+        eq(browserCompanionGrant.tokenHash, tokenHash),
+        isNull(browserCompanionGrant.revokedAt),
       ),
     )
-    .returning({ id: retailerCaptureGrant.id });
+    .returning({ id: browserCompanionGrant.id });
   return rows.length > 0;
 }
 
@@ -349,133 +437,61 @@ export async function revokeMemberGrant(
   grantId: string,
 ) {
   const rows = await repositoryQueries(db)
-    .update(retailerCaptureGrant)
+    .update(browserCompanionGrant)
     .set({ revokedAt: new Date() })
     .where(
       and(
-        eq(retailerCaptureGrant.id, grantId),
-        eq(retailerCaptureGrant.userId, userId),
-        isNull(retailerCaptureGrant.revokedAt),
+        eq(browserCompanionGrant.id, grantId),
+        eq(browserCompanionGrant.userId, userId),
+        isNull(browserCompanionGrant.revokedAt),
       ),
     )
-    .returning({ id: retailerCaptureGrant.id });
+    .returning({ id: browserCompanionGrant.id });
   return rows.length > 0;
 }
 
-/**
- * Issue a grant for the member's own account. Any live grant for the same
- * account is revoked in the same transaction, so one account has one key.
- */
-export async function insertMemberGrant(
-  db: Database,
-  binding: CaptureBinding,
-  tokenHash: string,
-): Promise<RetailerCaptureGrantSummary> {
-  const q = repositoryQueries(db);
-  await q
-    .update(retailerCaptureGrant)
-    .set({ revokedAt: new Date() })
-    .where(
-      and(
-        eq(retailerCaptureGrant.userId, binding.userId),
-        eq(retailerCaptureGrant.vendorAccountId, binding.vendorAccountId),
-        isNull(retailerCaptureGrant.revokedAt),
-      ),
-    );
-  const [row] = await q
-    .insert(retailerCaptureGrant)
-    .values({
-      userId: binding.userId,
-      ledgerPartyId: binding.ledgerPartyId,
-      vendorId: binding.vendorId,
-      vendorAccountId: binding.vendorAccountId,
-      retailer: binding.retailer,
-      tokenHash,
-    })
-    .returning();
-  return summary(row!, binding.vendorAccountShortcode, binding.accountLabel);
-}
-
-const summary = (
-  row: typeof retailerCaptureGrant.$inferSelect,
-  vendorAccountShortcode: VendorAccountShortcode,
-  accountLabel: string,
-): RetailerCaptureGrantSummary => ({
+export const grantSummary = (row: GrantRow): BrowserCompanionGrantSummary => ({
   id: row.id,
-  retailer: retailerIntakeKey.parse(row.retailer),
-  vendorAccountId: vendorAccountShortcode,
-  accountLabel,
+  deviceLabel: row.deviceLabel,
+  extensionVersion: row.extensionVersion,
+  grantedOrigins: row.grantedOrigins,
   createdAt: row.createdAt.toISOString(),
   revokedAt: row.revokedAt?.toISOString() ?? null,
+  lastSeenAt: row.lastSeenAt?.toISOString() ?? null,
   lastCaptureAt: row.lastCaptureAt?.toISOString() ?? null,
   captureCount: row.captureCount,
 });
 
-/** The member's grants (newest first) and the accounts a grant may bind. */
-export async function readCaptureSettings(
+/** Issue a key for one more of the member's Chrome installations. */
+export async function insertMemberGrant(
   db: Database,
   member: CaptureMember,
-): Promise<RetailerCaptureSettings> {
-  const [grants, accounts] = await Promise.all([
-    repositoryQueries(db)
-      .select()
-      .from(retailerCaptureGrant)
-      .where(eq(retailerCaptureGrant.userId, member.userId))
-      .orderBy(desc(retailerCaptureGrant.createdAt))
-      .limit(50),
-    memberAccounts(db, member),
-  ]);
-  const accountsById = new Map(
-    accounts.map((row) => [row.vendorAccountId, row]),
-  );
-  const missingIds = [
-    ...new Set(
-      grants
-        .map((grant) => grant.vendorAccountId)
-        .filter((id) => !accountsById.has(id)),
-    ),
-  ];
-  // A grant whose account is gone or moved still lists, by its shortcode.
-  const orphaned = missingIds.length
-    ? await repositoryQueries(db)
-        .select({
-          id: vendorAccount.id,
-          shortcode: vendorAccount.shortcode,
-        })
-        .from(vendorAccount)
-        .where(inArray(vendorAccount.id, missingIds))
-    : [];
-  const orphanCodes = new Map(orphaned.map((row) => [row.id, row.shortcode]));
-  return {
-    grants: grants.flatMap((grant) => {
-      const account = accountsById.get(grant.vendorAccountId);
-      const code =
-        account?.vendorAccountShortcode ??
-        orphanCodes.get(grant.vendorAccountId);
-      if (!code) return [];
-      return [
-        summary(
-          grant,
-          parseShortcodeFor("vendorAccount", code),
-          account
-            ? `${account.vendorName} · ${account.memberName}`
-            : "Account no longer available",
-        ),
-      ];
-    }),
-    eligibleAccounts: retailerIntakeKey.options.flatMap((retailer) =>
-      accounts
-        .filter((row) => vendorMatchesRetailer(retailer, row))
-        .map((row) => ({
-          retailer,
-          vendorAccountId: parseShortcodeFor(
-            "vendorAccount",
-            row.vendorAccountShortcode,
-          ),
-          accountLabel: `${row.vendorName} · ${row.memberName}`,
-        })),
-    ),
-  };
+  deviceLabel: string,
+  tokenHash: string,
+): Promise<BrowserCompanionGrantSummary> {
+  const [row] = await repositoryQueries(db)
+    .insert(browserCompanionGrant)
+    .values({
+      userId: member.userId,
+      ledgerPartyId: member.ledgerPartyId,
+      deviceLabel,
+      tokenHash,
+    })
+    .returning();
+  return grantSummary(row!);
+}
+
+/** The member's keys, newest first. */
+export async function listMemberGrants(
+  db: Database,
+  userId: UserId,
+): Promise<GrantRow[]> {
+  return repositoryQueries(db)
+    .select()
+    .from(browserCompanionGrant)
+    .where(eq(browserCompanionGrant.userId, userId))
+    .orderBy(desc(browserCompanionGrant.createdAt))
+    .limit(50);
 }
 
 /**
@@ -495,6 +511,7 @@ export async function orderAccountConflict(
   binding: CaptureBinding,
   orderKey: string,
   orderId: string,
+  captureKey: string = retailerIntakeExternalKey(binding.retailer, orderId),
 ): Promise<boolean> {
   const q = repositoryQueries(db);
   const siblingVendorIds = await loadSiblingVendorIds(db, binding.vendorId);
@@ -503,7 +520,6 @@ export async function orderAccountConflict(
     sourceOrderKey({ vendorId, orderId }),
   );
   const orderKeys = [orderKey, ...siblingOrderKeys];
-  const captureKey = retailerIntakeExternalKey(binding.retailer, orderId);
   const otherMemberPurchase = or(
     and(
       isNotNull(vendorAccount.ledgerPartyId),
