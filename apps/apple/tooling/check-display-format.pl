@@ -5,13 +5,17 @@ use warnings;
 # Keep regex families separate so each retained operation can be scoped to its own source path.
 my %rules = (
     date => qr{
-        \.dateTime\b
+        (?<![\w)\]?!])\.dateTime\b
+        | \bFormatStyle\s*\.\s*dateTime\b
         | \.formatted\s*\(\s*(?:date\s*:|time\s*:|\.\s*(?:relative|iso8601)\b)
         | \bformat\s*:\s*\.\s*(?:relative|iso8601)\b
-        | \bDate\s*\.\s*(?:FormatStyle|VerbatimFormatStyle|RelativeFormatStyle)\s*\(
+        | \bDate\s*\.\s*(?:FormatStyle|VerbatimFormatStyle|RelativeFormatStyle)\s*(?:\.\s*init\s*)?\(
         | \bstyle\s*:\s*\.\s*(?:date|time|relative|offset|timer)\b
     }x,
-    formatter => qr{\b(?:DateFormatter|NumberFormatter|RelativeDateTimeFormatter)\s*(?:\.\s*init\s*)?\(},
+    formatter => qr{
+        \b(?:DateFormatter|NumberFormatter|RelativeDateTimeFormatter)\s*(?:\.\s*init\s*)?\(
+        | \b(?:DateFormatter|NumberFormatter)\s*\.\s*localizedString\s*\(
+    }x,
     currency => qr{\.\s*currency\s*\(\s*code\s*:|\bnumberStyle\s*=\s*\.\s*currency\b},
     count => qr{
         \.formatted\s*\(\s*(?:\)|\.\s*number\b)
@@ -66,11 +70,40 @@ sub blank {
     return $value;
 }
 
+# Blanks comments, line or trailing, but not a `//` inside a string literal ("https://...").
+# Block comments are blanked first; a string is tracked per line, which is enough for the
+# single-line literals a formatting call sits in.
+sub strip_comments {
+    my ($src) = @_;
+    $src =~ s{/\*.*?\*/}{blank($&)}gse;
+    my @lines = split /\n/, $src, -1;
+    for my $line (@lines) {
+        my $in_string = 0;
+        for (my $i = 0; $i < length($line) - 1; $i++) {
+            my $char = substr($line, $i, 1);
+            if ($in_string && $char eq '\\') { $i++; next; }
+            if ($char eq '"') { $in_string = !$in_string; next; }
+            if (!$in_string && substr($line, $i, 2) eq '//') {
+                substr($line, $i) = blank(substr($line, $i));
+                last;
+            }
+        }
+    }
+    return join "\n", @lines;
+}
+
+# Parse strategies read dates rather than display them.
+my $parse_strategy = qr{
+    \bstrategy\s*:\s*\.\s*(?:dateTime|iso8601)\b
+    | \bDate\s*\.\s*(?:FormatStyle|ISO8601FormatStyle)\s*(?:\.\s*init\s*)?\([^()]*\)\s*\.\s*(?:parseStrategy|parse)\b
+}x;
+
 sub violations {
     my ($file, $src) = @_;
     return () if $file =~ m{/(?:Tests|Generated)/};
     return () if $file eq 'apps/apple/CubbyKit/Sources/CubbyKit/Format/DatePresentation.swift';
-    $src =~ s{^[ \t]*//[^\n]*}{blank($&)}gme;
+    $src = strip_comments($src);
+    $src =~ s/$parse_strategy/blank($&)/ge;
     my @violations;
     for my $family (sort keys %rules) {
         next if $family eq 'count' && !$count_paths{$file};
@@ -107,7 +140,29 @@ if (@ARGV == 1 && $ARGV[0] eq '--self-test') {
         if violations($widget, 'Text("Updated \(snapshot.updatedAt, format: .dateTime.hour().minute())")');
     die "adjacent widget dates must still be checked\n"
         unless violations($widget, 'Text(other, format: .dateTime.hour().minute())');
-    print "Display-format guard: 10 snippet checks passed\n";
+    my @rejected = (
+        [date => 'let style = Date.FormatStyle.init(date: .numeric)'],
+        [date => 'Text(day, format: Date.FormatStyle.dateTime.year())'],
+        [date => 'let url = "https://example.com"; Text(day, format: .dateTime.year())'],
+        [formatter => 'DateFormatter.localizedString(from: day, dateStyle: .short, timeStyle: .none)'],
+    );
+    for my $case (@rejected) {
+        my ($family, $snippet) = @$case;
+        my @found = violations($label, $snippet);
+        die "expected one $family violation for $snippet, got @found\n"
+            unless @found == 1 && $found[0] =~ /inline $family formatting$/;
+    }
+    for my $snippet (
+        'let kind = field.dateTime',
+        'let label = DatePresentation.format(day, as: .clock) // was .dateTime.hour()',
+        "/* Text(day, format: .dateTime) */\nlet label = name",
+        'let day = try Date(raw, strategy: .dateTime.year().month().day())',
+        'let day = try Date.FormatStyle(date: .numeric).parse(raw)',
+    ) {
+        my @found = violations($label, $snippet);
+        die "unexpected violation for $snippet: @found\n" if @found;
+    }
+    print "Display-format guard: 19 snippet checks passed\n";
     exit 0;
 }
 

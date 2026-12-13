@@ -1,5 +1,4 @@
-import { shiftPlainDate } from "~/lib/household-date";
-import { formatPlainDate } from "~/lib/plain-date";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import {
   projectScheduleRow,
   type ProjectScheduleRow,
@@ -82,10 +81,10 @@ export function projectScheduleWindow(
   );
   const first = dates.length
     ? dates.reduce((a, b) => (a < b ? a : b))
-    : formatPlainDate(today);
+    : householdLocalDate(today);
   const last = dates.length
     ? dates.reduce((a, b) => (a > b ? a : b))
-    : formatPlainDate(today);
+    : householdLocalDate(today);
   return {
     startDate: shiftPlainDate(first, -14),
     endDate: shiftPlainDate(last, 45),

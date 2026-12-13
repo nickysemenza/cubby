@@ -63,6 +63,14 @@ enum CalendarStyle {
         DatePresentation.format(CalendarDays.date(day), as: .monthDay)
     }
 
+    /// "Dec 3 – Dec 9"; a span across New Year names both years ("Dec 29, 2026 – Jan 2, 2027").
+    static func dayRange(_ first: EpochDay, _ last: EpochDay) -> String {
+        let crossesYear = CalendarDays.civil(first).year != CalendarDays.civil(last).year
+        let preset: DatePresentation.Preset = crossesYear ? .dateShort : .monthDay
+        return
+            "\(DatePresentation.format(CalendarDays.date(first), as: preset)) – \(DatePresentation.format(CalendarDays.date(last), as: preset))"
+    }
+
     static func monthName(_ day: EpochDay, wide: Bool = true) -> String {
         DatePresentation.format(CalendarDays.date(day), as: wide ? .monthLong : .monthShort)
     }
@@ -91,9 +99,7 @@ enum CalendarStyle {
                 CalendarDays.date(first), as: crossesYear ? .monthShortYear : .monthShort)
             return "\(start) – \(monthYear(last))"
         case .week, .fortnight, .fourWeeks:
-            let preset: DatePresentation.Preset = crossesYear ? .dateShort : .monthDay
-            return
-                "\(DatePresentation.format(CalendarDays.date(first), as: preset)) – \(DatePresentation.format(CalendarDays.date(last), as: preset))"
+            return dayRange(first, last)
         }
     }
 

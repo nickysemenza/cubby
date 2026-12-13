@@ -27,3 +27,9 @@ formatter.format(42);
 function useLocalFormat(dates: typeof formatter) {
   return dates.format(42);
 }
+import { formatDate } from "date-fns";
+import { formatDistanceToNow as since } from "date-fns";
+import { formatDistanceStrict, formatDistanceToNowStrict } from "date-fns";
+import formatRelativeDay from "date-fns/formatRelative";
+dates.formatDistanceToNow(day);
+import strictAge from "date-fns/fp/formatDistanceToNowStrict.js";

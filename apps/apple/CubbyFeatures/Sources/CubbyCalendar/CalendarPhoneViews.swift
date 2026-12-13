@@ -469,7 +469,7 @@ struct CalendarAgenda: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                 Text("Earlier").font(.cubbyTitle)
-                Text("\(CalendarStyle.monthDay(days.first ?? 0)) – \(CalendarStyle.monthDay(days.last ?? 0))")
+                Text(CalendarStyle.dayRange(days.first ?? 0, days.last ?? 0))
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                 Spacer()
                 Text(

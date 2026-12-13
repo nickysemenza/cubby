@@ -31,7 +31,7 @@ import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { formatDateSpan } from "~/lib/date-span";
-import { householdLocalDate } from "~/lib/household-date";
+import { householdHour, householdLocalDate } from "~/lib/household-date";
 import type { EntityBrowserMutationResult } from "~/server/entity-kernel/contracts";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
@@ -80,8 +80,7 @@ const productionOperations: AddToMealOperations = {
  * where it matters — at 4pm you are almost always adding a recipe to tonight's
  * dinner, not to a snack that nominally began at 3.
  */
-const slotForNow = (): MealType => {
-  const hour = new Date().getHours();
+const slotForHour = (hour: number): MealType => {
   if (hour < 10) return "breakfast";
   if (hour < 12) return "brunch";
   if (hour < 15) return "lunch";
@@ -130,7 +129,19 @@ export function AddToMeal({
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState(householdLocalDate);
   const [target, setTarget] = useState(NEW_MEAL);
-  const [mealType, setMealType] = useState<MealType | null>(slotForNow);
+  const [mealType, setMealType] = useState<MealType | null>(() =>
+    slotForHour(householdHour()),
+  );
+  // The page can stay mounted across household midnight, so the day and slot
+  // defaults are reseeded from one household instant each time the dialog
+  // opens. Edits made while it is open stand until it closes.
+  const openDialog = () => {
+    const now = new Date();
+    setDate(householdLocalDate(now));
+    setTarget(NEW_MEAL);
+    setMealType(slotForHour(householdHour(now)));
+    setOpen(true);
+  };
   const [mealKind, setMealKind] = useState<MealKind>("cooked");
   const queryClient = useQueryClient();
   useEntityMetadata("meal");
@@ -277,12 +288,7 @@ export function AddToMeal({
 
   return (
     <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => setOpen(true)}
-      >
+      <Button type="button" variant="outline" size="sm" onClick={openDialog}>
         <AddToCalendarIcon className="size-4" />
         Add to meal
       </Button>

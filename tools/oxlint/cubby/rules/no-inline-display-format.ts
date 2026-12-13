@@ -6,9 +6,22 @@ import {
 } from "vite-plus/lint/plugins";
 
 const DATE_FNS = /^date-fns(?:\/fp)?$/u;
-const DATE_FNS_FORMAT_SUBPATH =
-  /^date-fns\/(?:fp\/)?(?:format|formatDistance)(?:\.js)?$/u;
-const DATE_FNS_FORMATS = new Set(["format", "formatDistance"]);
+// Every date-fns display formatter. `formatDate` is `format` under another
+// name, so the `format` exceptions below admit it too.
+const DATE_FNS_FORMATS = new Set([
+  "format",
+  "formatDate",
+  "formatDistance",
+  "formatDistanceStrict",
+  "formatDistanceToNow",
+  "formatDistanceToNowStrict",
+  "formatRelative",
+]);
+const DATE_FNS_FORMAT_ALIASES = new Set(["format", "formatDate"]);
+const DATE_FNS_FORMAT_SUBPATH = new RegExp(
+  `^date-fns/(?:fp/)?(?:${[...DATE_FNS_FORMATS].join("|")})(?:\\.js)?$`,
+  "u",
+);
 const LOCALE_METHODS = new Set([
   "toLocaleString",
   "toLocaleDateString",
@@ -100,7 +113,8 @@ export const noInlineDisplayFormatRule = defineRule({
     const allowDateFnsFormat = DATE_FNS_FORMAT_EXCEPTIONS.has(appPath);
     const allowIntlDateTime = INTL_DATE_TIME_EXCEPTIONS.has(appPath);
     const forbiddenDateFnsFormat = (name: string) =>
-      DATE_FNS_FORMATS.has(name) && !(allowDateFnsFormat && name === "format");
+      DATE_FNS_FORMATS.has(name) &&
+      !(allowDateFnsFormat && DATE_FNS_FORMAT_ALIASES.has(name));
 
     return {
       ImportDeclaration(node) {

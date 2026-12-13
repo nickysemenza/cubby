@@ -376,8 +376,23 @@ struct CalendarWeekGrid: View {
         .padding(.leading, CubbyTokens.Space.xs)
         .frame(maxHeight: .infinity, alignment: .topLeading)
         .background(CubbyTokens.well)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Week of \(CalendarStyle.monthDay(days.first ?? 0))")
+        .accessibilityValue(gutterSpokenTotals(totals, dayCount: days.count, hiddenSpans: row.hiddenSpans))
+    }
+
+    /// The gutter's visible figures as one spoken value, so replacing the label keeps the totals.
+    private func gutterSpokenTotals(_ totals: CalendarTotals, dayCount: Int, hiddenSpans: Int) -> String {
+        var parts: [String] = []
+        if totals.actualSpend != 0 { parts.append("\(CalendarStyle.money(totals.actualSpend)) spent") }
+        if totals.plannedSpend != 0 { parts.append("\(CalendarStyle.money(totals.plannedSpend)) planned") }
+        if model.showsDinners {
+            parts.append("Dinners \(totals.dinnerDays) of \(dayCount)")
+            if totals.unslottedMealCount > 0 { parts.append("\(totals.unslottedMealCount) unslotted") }
+        }
+        if totals.openTaskCount > 0 { parts.append("\(totals.openTaskCount) open") }
+        if hiddenSpans > 0 { parts.append("\(hiddenSpans) more ongoing") }
+        return parts.joined(separator: ", ")
     }
 }
 
