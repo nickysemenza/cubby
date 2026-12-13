@@ -12,11 +12,11 @@ import {
 import { getErrorMessage } from "@cubby/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { addDays, format, parseISO } from "date-fns";
 import { useState } from "react";
 
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { shiftPlainDate } from "~/lib/household-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { Picker } from "~/ui/forms/picker";
@@ -47,7 +47,7 @@ export function DailyNutrition({
   const selectedDate = date ?? today;
   const [adding, setAdding] = useState(false);
   const move = (days: number) =>
-    onDateChange(format(addDays(parseISO(selectedDate), days), "yyyy-MM-dd"));
+    onDateChange(shiftPlainDate(selectedDate, days));
   return (
     <Stack gap="lg">
       <Row justify="between" gap="md" className="flex-wrap">

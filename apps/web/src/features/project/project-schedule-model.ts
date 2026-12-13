@@ -1,5 +1,5 @@
-import { addDays, format, parseISO } from "date-fns";
-
+import { shiftPlainDate } from "~/lib/household-date";
+import { formatPlainDate } from "~/lib/plain-date";
 import {
   projectScheduleRow,
   type ProjectScheduleRow,
@@ -82,12 +82,12 @@ export function projectScheduleWindow(
   );
   const first = dates.length
     ? dates.reduce((a, b) => (a < b ? a : b))
-    : format(today, "yyyy-MM-dd");
+    : formatPlainDate(today);
   const last = dates.length
     ? dates.reduce((a, b) => (a > b ? a : b))
-    : format(today, "yyyy-MM-dd");
+    : formatPlainDate(today);
   return {
-    startDate: format(addDays(parseISO(first), -14), "yyyy-MM-dd"),
-    endDate: format(addDays(parseISO(last), 45), "yyyy-MM-dd"),
+    startDate: shiftPlainDate(first, -14),
+    endDate: shiftPlainDate(last, 45),
   };
 }

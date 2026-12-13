@@ -1,8 +1,8 @@
-import { addDays, format, startOfWeek } from "date-fns";
+import { startOfWeek } from "date-fns";
 import { z } from "zod";
 
-import { householdLocalDate } from "~/lib/household-date";
-import { parsePlainDate } from "~/lib/plain-date";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import { urlStringParam } from "~/lib/search-params";
 
 const dateParamSchema = z
@@ -73,9 +73,9 @@ const getCurrentWeekStart = (referenceDate = new Date()) =>
 export const getDefaultShoppingRange = (
   referenceDate = parsePlainDate(householdLocalDate()),
 ) => {
-  const weekStart = getCurrentWeekStart(referenceDate);
+  const weekStart = formatPlainDate(getCurrentWeekStart(referenceDate));
   return {
-    from: format(weekStart, "yyyy-MM-dd"),
-    to: format(addDays(weekStart, 6), "yyyy-MM-dd"),
+    from: weekStart,
+    to: shiftPlainDate(weekStart, 6),
   };
 };

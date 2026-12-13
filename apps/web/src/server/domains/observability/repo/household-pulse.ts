@@ -4,9 +4,9 @@ import {
   householdPulseData,
   healthDigestData,
 } from "@cubby/schemas/observability";
-import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
 import type { z } from "zod";
 
+import { formatInstant } from "~/lib/date-format";
 import type { Database } from "~/server/db/database";
 import { getDatabaseFreshnessPort } from "~/server/db/freshness/client";
 import { countOpenNeedsYouQuestions } from "~/server/domains/needs-you/repo/needs-you";
@@ -36,11 +36,6 @@ const cadence = [
   ["bank", "Bank feed", "Weekly", 7],
   ["caldav", "Calendar", "When the calendar changes", null],
 ] as const;
-const localTime = new Intl.DateTimeFormat("en-US", {
-  hour: "numeric",
-  minute: "2-digit",
-  timeZone: HOUSEHOLD_TIMEZONE,
-});
 function elapsed(at: string, now: number) {
   const hours = Math.max(0, Math.floor((now - Date.parse(at)) / 3_600_000));
   if (hours < 1) return "less than an hour";
@@ -165,10 +160,9 @@ export async function readHouseholdPulse(
         changeSeq: calendar?.snapshot?.changeSeq ?? null,
         statusLabel: refreshFailed
           ? "CalDAV refresh failed at " +
-            localTime.format(Date.parse(refreshFailedAt!))
+            formatInstant(refreshFailedAt!, "clock")
           : publishedAt
-            ? "Published to CalDAV at " +
-              localTime.format(Date.parse(publishedAt))
+            ? "Published to CalDAV at " + formatInstant(publishedAt, "clock")
             : "No CalDAV publication recorded",
       };
       const sourceHeartbeats = heartbeats(

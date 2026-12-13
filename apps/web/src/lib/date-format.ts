@@ -39,6 +39,10 @@ const DATE_PRESETS = {
   monthDayTime: "MMM d, h:mm a",
   /** Jan */
   monthShort: "MMM",
+  /** 2026 */
+  year: "yyyy",
+  /** 5, 2026 — an interval's end when both days share a month. */
+  dayYear: "d, yyyy",
   /** Jan 2026 */
   monthYear: "MMM yyyy",
   /** Jan 26 */

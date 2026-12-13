@@ -1,3 +1,4 @@
+import { formatCount } from "~/lib/number-format";
 import { Tabs as TabsPrimitive } from "@base-ui/react/tabs"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
@@ -90,7 +91,7 @@ function TabsTrigger({
             count === 0 && "opacity-55"
           )}
         >
-          {count.toLocaleString()}
+          {formatCount(count)}
         </span>
       )}
     </TabsPrimitive.Tab>

@@ -367,7 +367,7 @@ function GroupTargets({
       ))}
       {more > 0 ? (
         <span className="font-mono text-xs text-muted-foreground tabular-nums">
-          +{more.toLocaleString()}
+          +{formatCount(more)}
         </span>
       ) : null}
       {group.unknownTargetCount ? (
@@ -378,7 +378,7 @@ function GroupTargets({
       ) : null}
       {group.canRunNowCount ? (
         <span className="text-muted-foreground">
-          {group.canRunNowCount.toLocaleString()} can run now
+          {formatCount(group.canRunNowCount)} can run now
         </span>
       ) : null}
     </div>
@@ -440,7 +440,7 @@ export function BackgroundWorkPage() {
       header: "Items",
       headClassName: "text-right",
       cellClassName: `${CELL} text-right font-mono tabular-nums`,
-      cell: (group) => group.count.toLocaleString(),
+      cell: (group) => formatCount(group.count),
     },
     {
       id: "reason",
@@ -582,7 +582,7 @@ export function BackgroundWorkPage() {
               />
               {filter ? (
                 <p className="text-muted-foreground">
-                  {matchingCount.toLocaleString()} matching items in{" "}
+                  {formatCount(matchingCount)} matching items in{" "}
                   {countLabel(groups.length, "group", { formatted: true })}
                 </p>
               ) : null}
@@ -599,7 +599,7 @@ export function BackgroundWorkPage() {
                     key={state}
                     headingAs="h2"
                     title={STATE_LABELS[state]}
-                    count={count.toLocaleString()}
+                    count={formatCount(count)}
                   >
                     <StaticTable
                       rows={stateGroups}

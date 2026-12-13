@@ -11,7 +11,7 @@ import {
   shiftCalendarPeriodAnchor,
 } from "@cubby/shared/calendar-layout/period";
 import { TZDate } from "@date-fns/tz";
-import { addDays, format, isSameMonth, isSameYear } from "date-fns";
+import { addDays, isSameMonth, isSameYear } from "date-fns";
 
 import type { CalendarPeriod } from "~/features/calendar/event-calendar/event-calendar-types";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -93,12 +93,12 @@ function formatCalendarPeriodTitle(
   period: CalendarViewPeriod,
   activeEnd: Date,
 ) {
-  if (period === "year") return format(anchor, "yyyy");
+  if (period === "year") return formatCalendarDay(anchor, "year");
   if (period === "quarter" || period === "half-year") {
     const end = addDays(activeEnd, -1);
     return isSameYear(anchor, end)
-      ? `${format(anchor, "MMM")}–${format(end, "MMM yyyy")}`
-      : `${format(anchor, "MMM yyyy")}–${format(end, "MMM yyyy")}`;
+      ? `${formatCalendarDay(anchor, "monthShort")}–${formatCalendarDay(end, "monthYear")}`
+      : `${formatCalendarDay(anchor, "monthYear")}–${formatCalendarDay(end, "monthYear")}`;
   }
   if (period === "month" || period === "schedule")
     return formatCalendarDay(anchor, "monthYearLong");
@@ -106,7 +106,7 @@ function formatCalendarPeriodTitle(
   // the period's first day for all three.
   const end = addDays(activeEnd, -1);
   if (isSameMonth(anchor, end)) {
-    return `${formatCalendarDay(anchor, "monthDay")}–${format(end, "d, yyyy")}`;
+    return `${formatCalendarDay(anchor, "monthDay")}–${formatCalendarDay(end, "dayYear")}`;
   }
   if (isSameYear(anchor, end)) {
     return `${formatCalendarDay(anchor, "monthDay")}–${formatCalendarDay(end, "dateShort")}`;
