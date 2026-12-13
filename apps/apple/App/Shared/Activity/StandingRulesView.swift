@@ -237,9 +237,11 @@ private struct StandingRuleRow: View {
                 Label(rule.outcomeSummary, icon: .inherited)
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                Text(hitsText)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Text(hitsText(now: context.date))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
@@ -310,9 +312,9 @@ private struct StandingRuleRow: View {
         }
     }
 
-    private var hitsText: String {
-        let hits = rule.hitCount == 1 ? "1 match" : "\(rule.hitCount.formatted()) matches"
+    private func hitsText(now: Date) -> String {
+        let hits = rule.hitCount == 1 ? "1 match" : "\(ValueFormat.count(rule.hitCount)) matches"
         guard let last = rule.lastMatchedAt else { return hits }
-        return "\(hits) · last \(last.formatted(.relative(presentation: .named)))"
+        return "\(hits) · last \(DatePresentation.relativeInstant(last, now: now))"
     }
 }

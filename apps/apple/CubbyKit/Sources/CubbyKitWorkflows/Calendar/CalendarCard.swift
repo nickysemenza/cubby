@@ -282,9 +282,11 @@ extension CalendarCard {
         let first = day(start)
         let last = day(end) - 1
         guard last > first else { return nil }
-        var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
-        style.timeZone = HouseholdDay.timeZone
-        return "\(CalendarDays.date(first).formatted(style)) – \(CalendarDays.date(last).formatted(style))"
+        let crossesYear = CalendarDays.civil(first).year != CalendarDays.civil(last).year
+        let preset: DatePresentation.Preset = crossesYear ? .dateShort : .monthDay
+        let startLabel = DatePresentation.format(CalendarDays.date(first), as: preset)
+        let endLabel = DatePresentation.format(CalendarDays.date(last), as: preset)
+        return "\(startLabel) – \(endLabel)"
     }
 
     /// The tail of a tracking number: people match on the final digits, not the carrier prefix.

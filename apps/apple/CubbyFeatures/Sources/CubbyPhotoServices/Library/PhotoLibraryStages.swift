@@ -33,10 +33,12 @@ package enum PhotoLibraryStages {
         /// "13,222 / 89,906 · ~3m · 15%" — the ETA only when one is known, the percent last.
         package func caption(eta: String? = nil) -> String? {
             guard let count else { return nil }
-            guard let total, total > 0 else { return count.formatted() }
+            guard let total, total > 0 else { return ValueFormat.count(count) }
             let percent = count >= total ? 100 : min(99, count * 100 / total)
             return
-                ([count.formatted() + " / " + total.formatted()] + [eta].compactMap { $0 } + ["\(percent)%"])
+                ([ValueFormat.count(count) + " / " + ValueFormat.count(total)] + [eta].compactMap { $0 } + [
+                    "\(percent)%"
+                ])
                 .joined(separator: " · ")
         }
     }

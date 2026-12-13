@@ -74,7 +74,7 @@ struct EntityInspectorRail: View {
 
     /// An ISO timestamp as its date, so the rail stays one short line per fact.
     private static func day(_ iso: String) -> String {
-        (try? Date(iso, strategy: .iso8601))?.formatted(date: .abbreviated, time: .omitted)
+        DatePresentation.parse(iso).map { DatePresentation.format($0, as: .dateShort) }
             ?? String(iso.prefix(10))
     }
 

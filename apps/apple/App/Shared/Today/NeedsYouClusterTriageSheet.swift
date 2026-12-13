@@ -152,9 +152,9 @@ final class NeedsYouClusterTriageModel {
     func clearActionError() { actionError = nil }
 
     static func summary(_ result: MachineryDecideClusterOutput) -> String {
-        var parts = ["Applied to \(result.applied.formatted())"]
-        if result.skipped > 0 { parts.append("\(result.skipped.formatted()) skipped") }
-        if result.remaining > 0 { parts.append("\(result.remaining.formatted()) still open") }
+        var parts = ["Applied to \(ValueFormat.count(result.applied))"]
+        if result.skipped > 0 { parts.append("\(ValueFormat.count(result.skipped)) skipped") }
+        if result.remaining > 0 { parts.append("\(ValueFormat.count(result.remaining)) still open") }
         if let rule = result.ruleShortcode { parts.append("saved \(rule)") }
         return parts.joined(separator: " · ")
     }
@@ -246,7 +246,7 @@ struct NeedsYouClusterTriageSheet: View {
                 systemImage: CubbyIcon.approve.systemName,
                 description: Text(
                     model.unrecognizedCount > 0
-                        ? "\(model.unrecognizedCount.formatted()) need an answer on web."
+                        ? "\(ValueFormat.count(model.unrecognizedCount)) need an answer on web."
                         : "Every record here has an answer."))
         } else {
             ForEach(model.suggestedDrops) { drop in
@@ -282,7 +282,7 @@ struct NeedsYouClusterTriageSheet: View {
             Label {
                 Text(
                     drop.unblocksCount > 1
-                        ? "One file clears \(drop.unblocksCount.formatted()) records"
+                        ? "One file clears \(ValueFormat.count(drop.unblocksCount)) records"
                         : "One file clears this"
                 )
                 .font(.subheadline.weight(.semibold))
@@ -322,7 +322,7 @@ struct NeedsYouClusterTriageSheet: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foreground)
                 Spacer(minLength: CubbyTokens.Space.sm)
-                Text("\(model.openCount.formatted()) open")
+                Text("\(ValueFormat.count(model.openCount)) open")
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
@@ -363,7 +363,7 @@ struct NeedsYouClusterTriageSheet: View {
 
     private var confirmTitle: String {
         let label = bulkAction.map { model.sample?.clusterLabel(for: $0) ?? $0.label } ?? ""
-        return "Answer \(model.openCount.formatted()) open records “\(label)”?"
+        return "Answer \(ValueFormat.count(model.openCount)) open records “\(label)”?"
     }
 
     private var confirmButtonTitle: String {
@@ -373,9 +373,9 @@ struct NeedsYouClusterTriageSheet: View {
     private var moreOpenText: String {
         var parts: [String] = []
         let beyond = model.openCount - model.cards.count - model.unrecognizedCount
-        if beyond > 0 { parts.append("\(beyond.formatted()) more open after these.") }
+        if beyond > 0 { parts.append("\(ValueFormat.count(beyond)) more open after these.") }
         if model.unrecognizedCount > 0 {
-            parts.append("\(model.unrecognizedCount.formatted()) can only be answered on web.")
+            parts.append("\(ValueFormat.count(model.unrecognizedCount)) can only be answered on web.")
         }
         return parts.joined(separator: " ")
     }
@@ -569,7 +569,7 @@ private struct NeedsYouMissingFactDetails: View {
         if fact.unblocksCount > 0 {
             parts.append(
                 fact.unblocksCount == 1
-                    ? "unblocks 1 record" : "unblocks \(fact.unblocksCount.formatted()) records")
+                    ? "unblocks 1 record" : "unblocks \(ValueFormat.count(fact.unblocksCount)) records")
         }
         if fact.materialityMinor > 0 {
             parts.append("\(ValueFormat.currency(Double(fact.materialityMinor) / 100)) at stake")

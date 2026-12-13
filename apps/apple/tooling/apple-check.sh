@@ -47,6 +47,12 @@ if ! find "${targets[@]}" -name '*.swift' -print0 | xargs -0 perl apps/apple/too
   exit 1
 fi
 
+perl apps/apple/tooling/check-display-format.pl --self-test
+if ! find "${targets[@]}" -name '*.swift' -print0 | xargs -0 perl apps/apple/tooling/check-display-format.pl; then
+  echo "Use DatePresentation for date labels and ValueFormat for shared money and counts." >&2
+  exit 1
+fi
+
 if grep -rnE --include='*.swift' '^\s*import\s+XCTest\b' "${targets[@]}"; then
   echo "Use Swift Testing (import Testing, @Test, #expect) instead of XCTest." >&2
   exit 1
@@ -64,11 +70,6 @@ fi
 
 if grep -rnE --include='*.swift' '\bTask\.sleep\b' apps/apple/CubbyKit/Tests apps/apple/App/Tests | grep -v 'clock-watchdog'; then
   echo "Tests must await Gate or model hooks instead of sleeping on the clock." >&2
-  exit 1
-fi
-
-if grep -rnE --include='*.swift' '\.currency\(code:|numberStyle\s*=\s*\.currency' "${targets[@]}" | grep -v '/Tests/'; then
-  echo "Use Rust ValueFormat.currency (.usd) instead of Foundation currency styles." >&2
   exit 1
 fi
 

@@ -231,7 +231,7 @@ struct EntityMergeSheet: View {
     private func candidateCaption(_ candidate: EntityMergeCandidate, suggested: Bool) -> String {
         let connections =
             "\(ValueFormat.count(candidate.connectionCount)) connection\(candidate.connectionCount == 1 ? "" : "s")"
-        let created = "Created \(candidate.createdAt.formatted(date: .abbreviated, time: .omitted))"
+        let created = "Created \(DatePresentation.format(candidate.createdAt, as: .dateShort))"
         return ([candidate.id, connections, created] + (suggested ? ["Suggested"] : [])).joined(
             separator: " · ")
     }

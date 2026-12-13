@@ -387,9 +387,7 @@ nonisolated extension DeliveryActivityAttributes.Item {
     /// window is known and the carrier's logo isn't already drawn), followed by `statusText`
     /// ("Out for delivery", "In transit", "Label created", "Delayed", or the ETA day).
     init(_ item: HouseholdPulseSnapshot.Delivery, thumbnailKey: String?, now: Date) {
-        var style = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day()
-        style.timeZone = HouseholdDay.timeZone
-        let day = { (value: String) in HouseholdDay.date(from: value)?.formatted(style) }
+        let day = { (value: String) in DatePresentation.format(day: value, as: .weekdayMonthDay) }
         let today = HouseholdDay.string(for: now)
         let eta: String? =
             if !item.delivered, !item.delayed, !item.outForDelivery,
