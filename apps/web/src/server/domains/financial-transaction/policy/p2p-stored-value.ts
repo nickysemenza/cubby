@@ -46,6 +46,102 @@ export function isStoredValueP2pAccount(account: {
   );
 }
 
+const foldWhitespace = (value: string) =>
+  value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+
+const isOnlyPaymentApp = (value: string) => {
+  const folded = foldWhitespace(value);
+  return PAYMENT_APPS.some(
+    ({ vendorName }) => folded === vendorName.toLowerCase(),
+  );
+};
+
+/**
+ * Extracts `(counterparty, memo)` from common P2P aggregator descriptor formats:
+ * - Monarch: `Person Name "memo text"`
+ * - Copilot / Mint: `memo text from Person Name` (optional trailing `paid you`)
+ *   or `memo text to Person Name`, when `merchant` is absent, a payment app,
+ *   or echoes `rawDescription`.
+ */
+export function parseP2pDescriptor(
+  merchant: string | null,
+  rawDescription: string | null,
+): { counterparty: string; memo: string } | null {
+  const raw = (rawDescription ?? "").trim();
+  const merch = (merchant ?? "").trim();
+  if (!raw) return null;
+
+  const quoted = /^(.+?)\s+"([^"]+)"\s*$/u.exec(raw);
+  if (quoted) {
+    const counterparty = quoted[1]?.trim() ?? "";
+    const memo = quoted[2]?.trim() ?? "";
+    if (counterparty && memo && !isOnlyPaymentApp(counterparty)) {
+      return { counterparty, memo };
+    }
+  }
+
+  const merchantIsGenericP2p =
+    !merch ||
+    isOnlyPaymentApp(merch) ||
+    foldWhitespace(merch) === foldWhitespace(raw);
+  if (merchantIsGenericP2p) {
+    const fromTo = /^(.+?)\s+(?:from|to)\s+(.+?)(?:\s+paid\s+you)?\s*$/iu.exec(
+      raw,
+    );
+    if (fromTo) {
+      const memo = fromTo[1]?.trim() ?? "";
+      const counterparty = fromTo[2]?.trim() ?? "";
+      // Guard against bank transfer phrases like "Transfer from Checking"
+      if (
+        memo &&
+        counterparty &&
+        !isOnlyPaymentApp(counterparty) &&
+        !/\b(checking|savings|bank|account|credit|card)\b/iu.test(counterparty)
+      ) {
+        return { counterparty, memo };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Matches a payment-app row whose counterparty is another household member:
+ * matches a multi-word full name case-insensitively, or an exact single-token
+ * party name when the counterparty itself is a single token (so "Alex Smith"
+ * never falsely matches a member named "Alex Rivera").
+ */
+export function matchHouseholdMemberP2p(input: {
+  merchant: string | null;
+  rawDescription: string | null;
+  memberFullNames: readonly string[];
+  memberShortNames?: readonly string[];
+}): { memberName: string; memo: string | null } | null {
+  const parsed = parseP2pDescriptor(input.merchant, input.rawDescription);
+  const merch = (input.merchant ?? "").trim();
+  const counterparty =
+    parsed?.counterparty ?? (merch && !isOnlyPaymentApp(merch) ? merch : null);
+  if (!counterparty) return null;
+
+  const folded = foldWhitespace(counterparty);
+  for (const full of input.memberFullNames) {
+    const target = foldWhitespace(full);
+    if (target.includes(" ") && folded === target) {
+      return { memberName: full.trim(), memo: parsed?.memo ?? null };
+    }
+  }
+  if (!folded.includes(" ")) {
+    for (const short of input.memberShortNames ?? []) {
+      const target = foldWhitespace(short);
+      if (target && !target.includes(" ") && folded === target) {
+        return { memberName: short.trim(), memo: parsed?.memo ?? null };
+      }
+    }
+  }
+  return null;
+}
+
 /** A card or bank transaction that may be the same money as a payment-app row. */
 export type P2pMirror = {
   accountId: string;

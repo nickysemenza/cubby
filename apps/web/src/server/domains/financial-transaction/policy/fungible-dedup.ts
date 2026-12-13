@@ -1,6 +1,7 @@
 import { plainDateDaysBetween } from "~/lib/household-date";
 
 import { normalizeRawVsCleanDescriptor } from "./bipartite-dedup";
+import { parseP2pDescriptor } from "./p2p-stored-value";
 
 /**
  * How firmly a booking is known, weakest first: `assumed` (best guess while
@@ -81,6 +82,12 @@ export function fungibleMerchantKey(
   merchant: string | null,
   rawDescription: string | null,
 ): string {
+  const p2p = parseP2pDescriptor(merchant, rawDescription);
+  if (p2p) {
+    const counterparty = normalizeRawVsCleanDescriptor(p2p.counterparty);
+    const memo = normalizeRawVsCleanDescriptor(p2p.memo);
+    if (counterparty && memo) return `p2p:${counterparty}:${memo}`;
+  }
   const normalized =
     (merchant ? normalizeRawVsCleanDescriptor(merchant) : "") ||
     (rawDescription ? normalizeRawVsCleanDescriptor(rawDescription) : "");
