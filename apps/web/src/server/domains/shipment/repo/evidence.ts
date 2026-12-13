@@ -21,6 +21,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import {
+  boundTransaction,
   getDb,
   withTransaction,
   withTransactionDatabase,
@@ -78,6 +79,7 @@ import {
   linkShipmentFromSources,
   lockShipmentWrites,
   processShipmentPacket,
+  prepareSourceCapture,
   purchaseReference,
   retainedRecordInput,
   retainSourceCapture,
@@ -110,6 +112,46 @@ export async function recordRetainedShipmentEvidence(
   return writeShipmentEvidence(db, retainedRecordInput.parse(raw), actor);
 }
 
+const emailCaptureSource = z.object({
+  source: z.object({
+    kind: z.literal("email"),
+    emailId: z.string(),
+    checksum: z.string(),
+  }),
+});
+
+/**
+ * Read, extract and upload a new Email capture's original before the writer
+ * takes `cubby:money`, so no R2 I/O runs under the lock. `raw` is any
+ * `shipments.record` input; only an Email source has an original to prepare.
+ * Only from a pool handle: inside a caller's transaction a failed read would
+ * abort it, and the caller may already hold the lock. Best effort; the locked
+ * write re-checks ownership, checksum and existence.
+ */
+export async function prepareShipmentEvidenceCapture(
+  db: Database,
+  raw: unknown,
+  actor: ActorContext,
+): Promise<void> {
+  if (boundTransaction(db)) return;
+  const parsed = emailCaptureSource.safeParse(raw);
+  if (!parsed.success) return;
+  try {
+    await prepareSourceCapture(
+      db,
+      {
+        kind: "email",
+        emailId: parseShortcodeFor("email", parsed.data.source.emailId),
+        checksum: parsed.data.source.checksum,
+      },
+      actor,
+    );
+  } catch {
+    // SILENT: preparation proves nothing; the locked write reports the same
+    // refusal or storage failure with its own error.
+  }
+}
+
 async function writeShipmentEvidence(
   db: Database,
   input: ShipmentWriterInput,
@@ -117,6 +159,7 @@ async function writeShipmentEvidence(
   authority?: "discovery",
   options: { convergeDelivered: boolean } = { convergeDelivered: true },
 ) {
+  await prepareShipmentEvidenceCapture(db, input, actor);
   return withMoneyLock(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const { capture, sourceKey, emailId, ownerId, notificationDate } =
@@ -219,18 +262,29 @@ async function recordShipmentOrderId(
       .select({
         orderMailId: email.orderMailId,
         ledgerPartyId: email.ledgerPartyId,
+        orderKeys: email.orderKeys,
+        keysChecksum: email.mailKeysChecksum,
+        checksum: email.checksum,
       })
       .from(email)
       .where(eq(email.id, input.emailId));
-    const [original] = message?.orderMailId
-      ? await readRetainedMail(db, {
-          ledgerPartyIds: [message.ledgerPartyId],
-          orderMailIds: [message.orderMailId],
-        })
-      : [];
-    const keys = original
-      ? (await readEmailMailKeys(db, original)).orderKeys
-      : [];
+    // Keys stored for this checksum need no R2 read under the money lock.
+    const current =
+      message?.orderKeys &&
+      message.keysChecksum !== null &&
+      message.keysChecksum === message.checksum
+        ? message.orderKeys
+        : undefined;
+    const [original] =
+      !current && message?.orderMailId
+        ? await readRetainedMail(db, {
+            ledgerPartyIds: [message.ledgerPartyId],
+            orderMailIds: [message.orderMailId],
+          })
+        : [];
+    const keys =
+      current ??
+      (original ? (await readEmailMailKeys(db, original)).orderKeys : []);
     orderId = keys.length === 1 ? keys[0]! : null;
   }
   if (!orderId) return;
@@ -349,42 +403,53 @@ export async function convergeShipmentsPage(
   db: Database,
   after: ShipmentId | null,
 ) {
-  return withMoneyLock(db, async (tx) => {
-    const size = 50;
-    const page = await getDb(tx)
-      .select({ id: shipment.id, purchaseId: shipment.purchaseId })
-      .from(shipment)
-      .where(
-        and(
-          notDeleted(shipment),
-          or(
-            and(
-              isNull(shipment.purchaseId),
-              eq(shipment.purchaseAssociationReviewed, false),
-            ),
-            and(
-              isNotNull(shipment.purchaseId),
-              sql`${shipment.purchaseId} IN (${pendingDeliveredPurchaseIdsSql()})`,
-            ),
+  const size = 50;
+  // Candidates load without the lock; each chunk's linker re-reads its rows
+  // under it. Background catch-up then holds `cubby:money` for a few
+  // Shipments at a time, never a whole page, so queued agent writes get in.
+  const page = await getDb(db)
+    .select({ id: shipment.id, purchaseId: shipment.purchaseId })
+    .from(shipment)
+    .where(
+      and(
+        notDeleted(shipment),
+        or(
+          and(
+            isNull(shipment.purchaseId),
+            eq(shipment.purchaseAssociationReviewed, false),
           ),
-          after ? gt(shipment.id, after) : undefined,
+          and(
+            isNotNull(shipment.purchaseId),
+            sql`${shipment.purchaseId} IN (${pendingDeliveredPurchaseIdsSql()})`,
+          ),
         ),
-      )
-      .orderBy(shipment.id)
-      .limit(size);
-    const linked = await convergeUnlinkedShipments(
-      tx,
-      page.map(({ id }) => id),
-    );
-    await convergeDeliveredOrderMail(tx, {
-      purchaseIds: [
-        ...linked,
-        ...page.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
-      ],
+        after ? gt(shipment.id, after) : undefined,
+      ),
+    )
+    .orderBy(shipment.id)
+    .limit(size);
+  for (let start = 0; start < page.length; start += CONVERGE_CHUNK) {
+    const chunk = page.slice(start, start + CONVERGE_CHUNK);
+    await withMoneyLock(db, async (tx) => {
+      const linked = await convergeUnlinkedShipments(
+        tx,
+        chunk.map(({ id }) => id),
+      );
+      await convergeDeliveredOrderMail(tx, {
+        purchaseIds: [
+          ...new Set([
+            ...linked,
+            ...chunk.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
+          ]),
+        ],
+      });
     });
-    return page.length === size ? page.at(-1)!.id : null;
-  });
+  }
+  return page.length === size ? page.at(-1)!.id : null;
 }
+
+/** Shipments one `convergeShipmentsPage` lock hold converges. */
+const CONVERGE_CHUNK = 10;
 
 export async function editShipmentObservation(
   db: Database,

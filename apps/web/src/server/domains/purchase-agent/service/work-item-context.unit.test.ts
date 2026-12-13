@@ -2,7 +2,19 @@ import type { Message } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
-import { currentWorkItemMessages } from "./work-item-context";
+import {
+  AttachmentImages,
+  attachmentImagePlaceholder,
+  currentWorkItemMessages,
+  handedOffWork,
+  handoffWork,
+  hydrateAttachmentImages,
+  MAIL_YIELD_CONTINUATION,
+  rememberPersistentInputs,
+  startsAtHandoff,
+  withPersistentInputs,
+  workItemHandoff,
+} from "./work-item-context";
 
 const MIB = 1024 * 1024;
 
@@ -102,5 +114,154 @@ describe("currentWorkItemMessages attachment media", () => {
       multiAttachment,
     ];
     expect(images(currentWorkItemMessages(messages))).toEqual(["X", "Y", "Z"]);
+  });
+});
+
+const claimed = {
+  kind: "email",
+  email: {
+    mailboxId: "synthetic-mailbox",
+    messageId: "synthetic-next",
+    subject: "Synthetic order shipped",
+  },
+  read: { content: { bodyText: "Synthetic body\nline two" } },
+  importTool: "import_extracted_order",
+};
+
+describe("work-item handoffs", () => {
+  it("carries the full claim once and leaves a compact stand-in", () => {
+    const handoff = workItemHandoff(claimed);
+    expect(handoff).toBeDefined();
+    expect(handoffWork(handoff!)).toEqual(claimed);
+    expect(handedOffWork(claimed)).toEqual({
+      kind: "email",
+      handoff: true,
+      email: {
+        mailboxId: "synthetic-mailbox",
+        messageId: "synthetic-next",
+        subject: "Synthetic order shipped",
+      },
+    });
+    for (const none of [{ kind: "none" }, { kind: "retry" }, undefined])
+      expect(workItemHandoff(none)).toBeUndefined();
+    expect(handoffWork("Synthetic member text")).toBeUndefined();
+  });
+
+  it("restores the Run's own inputs ahead of a handoff, never stale nudges", () => {
+    const kickoff: Message = fromPartial({
+      role: "user",
+      content: "Synthetic kickoff",
+      timestamp: 1,
+    });
+    const member: Message = fromPartial({
+      role: "user",
+      content: "Synthetic member steer",
+      timestamp: 2,
+    });
+    const nudge: Message = fromPartial({
+      role: "user",
+      content: `${MAIL_YIELD_CONTINUATION} Current Email: {}`,
+      timestamp: 3,
+    });
+    const stored = rememberPersistentInputs(
+      [],
+      [kickoff, call("claim", "claim_next_import_work"), member, nudge],
+    );
+    expect(stored.map((input) => input.content)).toEqual([
+      "Synthetic kickoff",
+      "Synthetic member steer",
+    ]);
+    expect(rememberPersistentInputs(stored, [kickoff, member])).toBe(stored);
+
+    const system: Message = fromPartial({ role: "system", content: "rules" });
+    const handoff: Message = fromPartial({
+      role: "user",
+      content: workItemHandoff(claimed),
+      timestamp: 4,
+    });
+    const reset = [system, handoff, call("read", "mcp__cubby__run_read")];
+    expect(startsAtHandoff(reset)).toBe(true);
+    const restored = withPersistentInputs(reset, stored);
+    expect(
+      restored.map((message) =>
+        message.role === "user" ? message.content : message.role,
+      ),
+    ).toEqual([
+      "system",
+      "Synthetic kickoff",
+      "Synthetic member steer",
+      workItemHandoff(claimed),
+      "assistant",
+    ]);
+    // A context that never handed off already holds its own inputs.
+    const plain = [kickoff, call("claim", "claim_next_import_work")];
+    expect(withPersistentInputs(plain, stored)).toBe(plain);
+  });
+
+  it("keeps the kickoff and the newest inputs within the bound", () => {
+    const many = Array.from({ length: 40 }, (_, index) =>
+      fromPartial<Message>({
+        role: "user",
+        content: `Synthetic input ${index}`,
+        timestamp: index,
+      }),
+    );
+    const stored = rememberPersistentInputs([], many);
+    expect(stored).toHaveLength(24);
+    expect(stored[0]?.content).toBe("Synthetic input 0");
+    expect(stored.at(-1)?.content).toBe("Synthetic input 39");
+  });
+});
+
+describe("ephemeral attachment images", () => {
+  it("keeps base64 out of the durable result and hydrates it per request", () => {
+    const held = new AttachmentImages(2, 64);
+    const first = held.hold({ data: "A".repeat(16), mimeType: "image/png" });
+    const second = held.hold({ data: "B".repeat(16), mimeType: "image/png" });
+    const third = held.hold({ data: "C".repeat(16), mimeType: "image/jpeg" });
+    expect(held.size).toBe(2);
+    for (const placeholder of [first, second, third])
+      expect(placeholder.text).not.toContain("AAAA");
+    const placeholderResult = (id: string, part: typeof first): Message =>
+      fromPartial({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "mcp__cubby__purchase_import_read",
+        isError: false,
+        content: [{ type: "text", text: `{"attachmentId":"${id}"}` }, part],
+      });
+    const durable: Message[] = [
+      call("a", "mcp__cubby__purchase_import_read"),
+      placeholderResult("a", first),
+      call("b", "mcp__cubby__purchase_import_read"),
+      placeholderResult("b", second),
+      call("c", "mcp__cubby__purchase_import_read"),
+      placeholderResult("c", third),
+    ];
+    const hydrated = hydrateAttachmentImages(durable, held);
+    expect(images(hydrated)).toEqual(["B", "C"]);
+    const evicted = hydrated[1];
+    expect(evicted?.role === "toolResult" && evicted.content[1]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("Read that attachment again"),
+    });
+    // The durable messages are never rewritten.
+    expect(images(durable)).toEqual([]);
+    // The request projection still trims older seen images as before.
+    expect(images(currentWorkItemMessages(hydrated))).toEqual(["B", "C"]);
+    const plain = [call("x", "claim_next_import_work")];
+    expect(hydrateAttachmentImages(plain, held)).toBe(plain);
+    expect(attachmentImagePlaceholder("k", "image/png").text).toMatch(
+      /^\[cubby:attachment-image:k\]/u,
+    );
+  });
+
+  it("evicts by size but always keeps the newest image", () => {
+    const held = new AttachmentImages(4, 10);
+    const old = held.hold({ data: "O".repeat(8), mimeType: "image/png" });
+    held.hold({ data: "N".repeat(20), mimeType: "image/png" });
+    expect(held.size).toBe(1);
+    const key = /attachment-image:([\w-]+)/u.exec(old.text)?.[1];
+    expect(held.get(key!)).toBeUndefined();
   });
 });

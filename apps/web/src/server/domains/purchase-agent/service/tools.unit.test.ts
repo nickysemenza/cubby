@@ -9,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { RunServices } from "./environment";
 import { continueMailImportOnYield, runAgentTools } from "./tools";
+import { handoffWork } from "./work-item-context";
 
 function fakeApi(): ToolExecutionApi & HookApi {
   const memos = new Map<string, unknown>();
@@ -222,5 +223,75 @@ describe("run agent tool behavior", () => {
     const stopped = await call("provider_failure");
     expect(stops).toBe(1);
     expect(stopped).toHaveProperty("control", { terminate: true });
+  });
+});
+
+describe("Mail claim handoff", () => {
+  const next = {
+    kind: "email",
+    email: {
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-next",
+      subject: "Synthetic next",
+    },
+    read: { content: { bodyText: "Synthetic claimed body" } },
+  };
+  const claimTool = (current: { mailboxId: string; messageId: string }) => {
+    const services = fromPartial<RunServices>({
+      claimNextWork: async () => next,
+      updateAgentProgress: async () => ({ recorded: true }),
+    });
+    const claim = runAgentTools(
+      () => services,
+      async () => ({ generation: "synthetic-generation", sequence: 1 }),
+      "mail_import",
+      (error) => {
+        throw error;
+      },
+      undefined,
+      undefined,
+      () => current,
+    ).find((candidate) => candidate.name === "claim_next_import_work");
+    if (!claim) throw new Error("Missing Mail claim tool");
+    return claim;
+  };
+  const api = (input: { kind: string }) => {
+    const base = fakeApi();
+    return fromPartial<ToolExecutionApi & HookApi>({
+      ...base,
+      memo: base.memo,
+      taskId: base.taskId,
+      getTask: async () => fromAny({ input }),
+    });
+  };
+
+  it("starts a new context when a model claim reaches another Email", async () => {
+    const result = await claimTool({
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-previous",
+    }).execute({}, api({ kind: "model" }), BACKGROUND_CONTEXT);
+    const handoff = result.control?.handoff;
+    expect(handoff && handoffWork(handoff)).toMatchObject({
+      ...next,
+      importTool: expect.any(String),
+    });
+    expect(JSON.stringify(result.output)).not.toContain(
+      "Synthetic claimed body",
+    );
+  });
+
+  it("keeps the context for a re-claim and for nested continuation claims", async () => {
+    const same = await claimTool({
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-next",
+    }).execute({}, api({ kind: "model" }), BACKGROUND_CONTEXT);
+    expect(same.control).toBeUndefined();
+    expect(JSON.stringify(same.output)).toContain("Synthetic claimed body");
+    const nested = await claimTool({
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-previous",
+    }).execute({}, api({ kind: "nested" }), BACKGROUND_CONTEXT);
+    expect(nested.control).toBeUndefined();
+    expect(JSON.stringify(nested.output)).toContain("Synthetic claimed body");
   });
 });

@@ -191,7 +191,7 @@ describe("purchase-agent transaction", () => {
         return rows[0]!;
       });
       expect(limits.mode).toBe("queued");
-      expect(limits.lockMs).toBe(2000);
+      expect(limits.lockMs).toBe(4000);
       expect(limits.budget).toBeGreaterThan(0);
       expect(limits.budget).toBeLessThanOrEqual(25);
       await expect(
@@ -200,6 +200,94 @@ describe("purchase-agent transaction", () => {
           await getDb(tx).execute(sql`SELECT pg_sleep(0.1)`);
         }),
       ).rejects.toMatchObject({ reason: "DATABASE_WRITE_BUDGET_EXCEEDED" });
+    },
+  );
+  it(
+    "re-runs a delegated write whose lock wait timed out before it wrote",
+    { timeout: 30_000 },
+    async () => {
+      const target = await findOrCreateIngredient(
+        ctx.db,
+        "gate retry target ingredient",
+      );
+      const locked = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const holder = withTransactionDatabase(ctx.db, async (tx) => {
+        await getDb(tx).execute(
+          sql`SELECT id FROM "Ingredient" WHERE id = ${target.id} FOR UPDATE`,
+        );
+        locked.resolve();
+        await release.promise;
+      });
+      await Promise.race([locked.promise, holder]);
+      const waits: number[] = [];
+      let attempts = 0;
+      try {
+        const value = await withDatabaseWriteOutcome(() =>
+          inPurchaseAgentTransaction(
+            mcpTestPrincipal(requestContext()),
+            async (_principal, tx) => {
+              attempts++;
+              await getDb(tx).execute(sql`SET LOCAL lock_timeout = '50ms'`);
+              await getDb(tx).execute(
+                sql`SELECT id FROM "Ingredient" WHERE id = ${target.id} FOR UPDATE`,
+              );
+              await getDb(tx).execute(
+                sql`UPDATE "Ingredient" SET name = 'gate retry committed ingredient' WHERE id = ${target.id}`,
+              );
+              return "written";
+            },
+            {
+              wait: async (ms) => {
+                waits.push(ms);
+                // The other holder finishes while this write backs off.
+                release.resolve();
+                await holder;
+              },
+            },
+          ),
+        );
+        expect(value).toBe("written");
+      } finally {
+        release.resolve();
+        await holder;
+      }
+      expect(attempts).toBe(2);
+      expect(waits).toHaveLength(1);
+      expect(waits[0]).toBeGreaterThanOrEqual(400);
+      expect(waits[0]).toBeLessThan(400 + 250);
+
+      // A refusal after a write never re-runs: its outcome is uncertain.
+      let written = 0;
+      const second = withTransactionDatabase(ctx.db, async (tx) => {
+        await getDb(tx).execute(
+          sql`SELECT id FROM "Ingredient" WHERE id = ${target.id} FOR UPDATE`,
+        );
+        await expect(
+          withDatabaseWriteOutcome(() =>
+            inPurchaseAgentTransaction(
+              mcpTestPrincipal(requestContext()),
+              async (_principal, writeTx) => {
+                written++;
+                await getDb(writeTx).execute(
+                  sql`SET LOCAL lock_timeout = '50ms'`,
+                );
+                await getDb(writeTx).execute(
+                  sql`UPDATE "Ingredient" SET name = 'gate retry other ingredient' WHERE name = 'no such synthetic ingredient'`,
+                );
+                await getDb(writeTx).execute(
+                  sql`SELECT id FROM "Ingredient" WHERE id = ${target.id} FOR UPDATE`,
+                );
+              },
+              { wait: async () => {} },
+            ),
+          ),
+        ).rejects.toMatchObject({
+          reason: "DATABASE_WRITE_OUTCOME_UNCERTAIN",
+        });
+      });
+      await second;
+      expect(written).toBe(1);
     },
   );
   const seedAliasRecipe = async () => {

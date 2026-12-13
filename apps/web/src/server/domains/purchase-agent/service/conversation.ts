@@ -16,6 +16,7 @@ import type {
 import {
   AssistantEntry,
   CompactionEntry,
+  ResetEntry,
   ToolResultEntry,
   UserEntry,
   type EntryRecord,
@@ -23,6 +24,7 @@ import {
 import { z } from "zod";
 
 import { parseSignal } from "./signals";
+import { handoffWork } from "./work-item-context";
 
 type Projection = {
   entries: readonly EntryRecord[];
@@ -172,8 +174,9 @@ function assistantMessage(
 
 /**
  * The durable transcript as the run page reads it. Tool results join their
- * calls instead of standing as rows of their own; reset and system entries are
- * bookkeeping and stay out.
+ * calls instead of standing as rows of their own; system entries and bare
+ * resets are bookkeeping and stay out. A work-item handoff's reset carries the
+ * next Email's claim, so it shows as a `handoff` signal with that claim.
  */
 export function projectConversation({
   entries,
@@ -204,6 +207,26 @@ export function projectConversation({
         display: timeOf(message.timestamp),
         signal: { type: "compaction" },
         parts: [],
+      });
+    else if (
+      ResetEntry.is(entry) &&
+      message.role === "user" &&
+      typeof message.content === "string" &&
+      handoffWork(message.content) !== undefined
+    )
+      messages.push({
+        id: String(entry.id),
+        role: "signal",
+        purpose: "signal",
+        createdAt: timeOf(message.timestamp),
+        display: timeOf(message.timestamp),
+        signal: { type: "handoff" },
+        parts: [
+          {
+            type: "text",
+            text: JSON.stringify(handoffWork(message.content), null, 2),
+          },
+        ],
       });
     else if (AssistantEntry.is(entry) && message.role === "assistant")
       messages.push(

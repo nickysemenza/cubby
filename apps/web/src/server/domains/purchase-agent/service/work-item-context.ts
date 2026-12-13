@@ -1,12 +1,268 @@
 import type { ImportRunAgentToolName } from "@cubby/schemas/import-run-agent";
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { parseJsonAs } from "@cubby/shared/parse-json-as";
-import { getCurrentSystemMessage, type Message } from "@earendil-works/pi-ai";
+import {
+  getCurrentSystemMessage,
+  type ImageContent,
+  type Message,
+  type TextContent,
+  type UserMessage,
+} from "@earendil-works/pi-ai";
 import { z } from "zod";
 
 import { CLAIM_IMPORT_WORK_TOOL, CUBBY_MCP_TOOL_PREFIX } from "./tool-protocol";
 
 const CLAIM: ImportRunAgentToolName = CLAIM_IMPORT_WORK_TOOL;
+
+// ---- Email work-item handoffs -------------------------------------------
+
+/**
+ * Every handoff starts with this line. A tool that advances a Mail Run to a
+ * new Email asks pi for `control: { handoff }`: pi appends a `pi.reset`
+ * entry, so the next request (and every context read after it) starts at the
+ * new Email instead of rescanning the whole Run. The Run's instructions are
+ * the agent's configured system prompt and survive the reset; its member and
+ * kickoff inputs are re-attached by {@link withPersistentInputs}.
+ */
+const HANDOFF_MARKER = "[cubby:work-item-handoff]";
+const HANDOFF_PREAMBLE =
+  "Earlier Emails of this Run are settled and their tool history is no longer in this context; Cubby's durable records are the only memory between Emails. Continue the Run with the claimed work item below (a claim_next_import_work result). Claim again only after resolving it.";
+
+const claimedEmail = z.object({
+  kind: z.literal("email"),
+  email: z.object({
+    mailboxId: z.string(),
+    messageId: z.string(),
+    subject: z.string().nullable().optional(),
+  }),
+});
+
+/** The handoff for a claim result that names an Email, else undefined. */
+export function workItemHandoff(work: unknown): string | undefined {
+  if (!claimedEmail.safeParse(work).success) return undefined;
+  // JSON.stringify escapes line breaks, so the claim is always the last line.
+  return `${HANDOFF_MARKER}\n${HANDOFF_PREAMBLE}\n${JSON.stringify(work)}`;
+}
+
+/** The claim a handoff carries; undefined for any other text. */
+export function handoffWork(text: string): unknown {
+  if (!text.startsWith(`${HANDOFF_MARKER}\n`)) return undefined;
+  try {
+    return JSON.parse(text.slice(text.lastIndexOf("\n") + 1));
+  } catch {
+    // SILENT: a malformed handoff carries no claim; callers treat it as none.
+    return undefined;
+  }
+}
+
+/**
+ * The compact stand-in a handing-off tool keeps in its own result: the full
+ * claim (up to ~400 KB of Email evidence) lives once, in the handoff entry.
+ */
+export function handedOffWork(work: unknown) {
+  const parsed = claimedEmail.safeParse(work);
+  if (!parsed.success) return undefined;
+  const { mailboxId, messageId, subject } = parsed.data.email;
+  return {
+    kind: "email" as const,
+    handoff: true as const,
+    email: { mailboxId, messageId, subject: subject ?? null },
+  };
+}
+
+const isHandoff = (message: Message) =>
+  message.role === "user" &&
+  typeof message.content === "string" &&
+  message.content.startsWith(`${HANDOFF_MARKER}\n`);
+
+/** A request whose context starts at a work-item handoff. */
+export const startsAtHandoff = (messages: readonly Message[]) =>
+  messages.some(isHandoff);
+
+/**
+ * The start of `continueMailImportOnYield`'s nudge. It names the Email of its
+ * moment, so it never outlives a handoff.
+ */
+export const MAIL_YIELD_CONTINUATION =
+  "The Mail import batch still has unfinished work.";
+
+/** Inputs kept across handoffs: the kickoff, resumes and member messages. */
+export type PersistentInput = { timestamp: number; content: string };
+const PERSISTENT_INPUT_LIMIT = 24;
+const PERSISTENT_INPUT_CHARS = 64 * 1024;
+export const persistentInputs = z.array(
+  z.object({ timestamp: z.number(), content: z.string() }),
+);
+
+const userText = (message: Message): string | undefined => {
+  if (message.role !== "user") return undefined;
+  if (typeof message.content === "string") return message.content;
+  const texts = message.content.flatMap((part) =>
+    part.type === "text" ? [part.text] : [],
+  );
+  return texts.length ? texts.join("\n") : undefined;
+};
+
+const inputKey = (input: PersistentInput) =>
+  `${input.timestamp}\n${input.content}`;
+
+/**
+ * `stored` plus this request's own user inputs, oldest first and bounded:
+ * the first (kickoff) always stays, later ones keep the newest. Returns the
+ * same array when nothing changed so callers can skip the write.
+ */
+export function rememberPersistentInputs(
+  stored: readonly PersistentInput[],
+  messages: readonly Message[],
+): readonly PersistentInput[] {
+  const known = new Set(stored.map(inputKey));
+  const added = messages.flatMap((message): PersistentInput[] => {
+    if (message.role !== "user" || isHandoff(message)) return [];
+    const content = userText(message);
+    if (content === undefined || content.startsWith(MAIL_YIELD_CONTINUATION))
+      return [];
+    const input = { timestamp: message.timestamp, content };
+    if (known.has(inputKey(input))) return [];
+    known.add(inputKey(input));
+    return [input];
+  });
+  if (!added.length) return stored;
+  const all = [...stored, ...added];
+  const [first, ...rest] = all;
+  const kept: PersistentInput[] = [];
+  let chars = first!.content.length;
+  for (const input of rest.reverse()) {
+    if (kept.length >= PERSISTENT_INPUT_LIMIT - 1) break;
+    if (chars + input.content.length > PERSISTENT_INPUT_CHARS) break;
+    chars += input.content.length;
+    kept.unshift(input);
+  }
+  return [first!, ...kept];
+}
+
+/**
+ * A context that starts at a handoff lost the inputs before it. Put the ones
+ * it does not hold back ahead of the handoff, after the system prompt.
+ */
+export function withPersistentInputs(
+  messages: readonly Message[],
+  stored: readonly PersistentInput[],
+): readonly Message[] {
+  const handoff = messages.findIndex(isHandoff);
+  if (handoff === -1 || !stored.length) return messages;
+  const present = new Set(
+    messages.flatMap((message) => {
+      const content = userText(message);
+      return content === undefined
+        ? []
+        : [inputKey({ timestamp: message.timestamp, content })];
+    }),
+  );
+  const restored = stored
+    .filter((input) => !present.has(inputKey(input)))
+    .map((input): UserMessage => ({
+      role: "user",
+      content: input.content,
+      timestamp: input.timestamp,
+    }));
+  if (!restored.length) return messages;
+  return [
+    ...messages.slice(0, handoff),
+    ...restored,
+    ...messages.slice(handoff),
+  ];
+}
+
+// ---- Ephemeral attachment images ----------------------------------------
+
+/**
+ * Attachment reads return up to ~4 MiB of base64 media each. Durable tool
+ * results keep only this placeholder: the bytes stay in an isolate-local
+ * {@link AttachmentImages} and are put back into the request in
+ * `beforeRequest`, so they never reach `pi_entries`, pi's cached context or
+ * its task cache.
+ */
+const ATTACHMENT_IMAGE = /^\[cubby:attachment-image:([\w-]+)\]/u;
+const IMAGE_UNAVAILABLE =
+  "[This attachment image is no longer held for this Run. Read that attachment again if you need to look at it.]";
+
+export function attachmentImagePlaceholder(
+  key: string,
+  mimeType: string,
+): TextContent {
+  return {
+    type: "text",
+    text: `[cubby:attachment-image:${key}] The attachment's original (${mimeType}) is shown to you as an image.`,
+  };
+}
+
+/** The newest attachment images of one coordinator, bounded by count and size. */
+export class AttachmentImages {
+  readonly #images = new Map<string, ImageContent>();
+  readonly #maxImages: number;
+  readonly #maxChars: number;
+
+  constructor(maxImages = 4, maxChars = 16 * 1024 * 1024) {
+    this.#maxImages = maxImages;
+    this.#maxChars = maxChars;
+  }
+
+  /** Hold `image` and return its placeholder for the durable result. */
+  hold(image: Pick<ImageContent, "data" | "mimeType">): TextContent {
+    const key = crypto.randomUUID();
+    this.#images.set(key, {
+      type: "image",
+      data: image.data,
+      mimeType: image.mimeType,
+    });
+    let chars = 0;
+    for (const held of this.#images.values()) chars += held.data.length;
+    // Oldest first; the newest image always stays.
+    for (const oldest of this.#images.keys()) {
+      if (
+        this.#images.size <= 1 ||
+        (this.#images.size <= this.#maxImages && chars <= this.#maxChars)
+      )
+        break;
+      chars -= this.#images.get(oldest)!.data.length;
+      this.#images.delete(oldest);
+    }
+    return attachmentImagePlaceholder(key, image.mimeType);
+  }
+
+  get(key: string): ImageContent | undefined {
+    return this.#images.get(key);
+  }
+
+  get size() {
+    return this.#images.size;
+  }
+}
+
+/** Swap held images back in for their placeholders, for one request only. */
+export function hydrateAttachmentImages(
+  messages: readonly Message[],
+  images: Pick<AttachmentImages, "get">,
+): readonly Message[] {
+  let changed = false;
+  const hydrated = messages.map((message) => {
+    if (message.role !== "toolResult") return message;
+    let own = false;
+    const content = message.content.map((part) => {
+      if (part.type !== "text") return part;
+      const key = ATTACHMENT_IMAGE.exec(part.text)?.[1];
+      if (!key) return part;
+      own = true;
+      return (
+        images.get(key) ?? { type: "text" as const, text: IMAGE_UNAVAILABLE }
+      );
+    });
+    if (!own) return message;
+    changed = true;
+    return { ...message, content };
+  });
+  return changed ? hydrated : messages;
+}
 
 const continuation = z.object({
   kind: z.enum(["commit_result", "resolve_result"]),

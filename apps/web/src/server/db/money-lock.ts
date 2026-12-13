@@ -28,7 +28,8 @@ const QUEUED_WRITE_MODE = "queued";
 
 /** Limits for a queued (agent) write: bounded lock waits and a fixed budget. */
 const QUEUED_WRITE_LIMITS = {
-  lock_timeout: 2_000,
+  // Background catch-up holds the lock in short chunks; 4 s outlasts one.
+  lock_timeout: 4_000,
   statement_timeout: 20_000,
   idle_in_transaction_session_timeout: 25_000,
   transaction_timeout: 25_000,
