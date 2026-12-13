@@ -18,7 +18,7 @@ const NOW = Date.now();
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
 
 // Synthetic only: invented Vendors, shortcodes and counts.
-const populated: SourcesOverview = {
+const populated = {
   meta: {
     computedAt: at(-4),
     fromCache: false,
@@ -265,7 +265,7 @@ const populated: SourcesOverview = {
       ],
     },
   },
-};
+} satisfies SourcesOverview;
 
 const coldNight: SourcesOverview = {
   meta: {
