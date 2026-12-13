@@ -13,6 +13,7 @@ import { ReceiptIcon } from "@phosphor-icons/react/dist/csr/Receipt";
 import { ScalesIcon } from "@phosphor-icons/react/dist/csr/Scales";
 import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
 import { ShoppingCartIcon } from "@phosphor-icons/react/dist/csr/ShoppingCart";
+import { SwatchesIcon } from "@phosphor-icons/react/dist/csr/Swatches";
 import { TrayArrowDownIcon } from "@phosphor-icons/react/dist/csr/TrayArrowDown";
 import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
 import { UsersThreeIcon } from "@phosphor-icons/react/dist/csr/UsersThree";
@@ -242,6 +243,13 @@ export const HUBS: readonly Hub[] = [
         label: "Schema",
         name: "Schema",
         icon: TreeStructureIcon,
+      },
+      {
+        to: "/system/ui",
+        label: "UI",
+        name: "Kitchen Sink",
+        icon: SwatchesIcon,
+        aliases: ["Design system", "UI kitchen sink", "Components"],
       },
     ],
   },

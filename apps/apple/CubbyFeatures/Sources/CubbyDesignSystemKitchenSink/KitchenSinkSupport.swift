@@ -97,16 +97,18 @@ struct KitchenSinkLayerHeader: View {
     let count: Int
     var subtitle: String? = nil
 
+    @Environment(\.kitchenSinkStyle) private var style
+
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(spacing: CubbyTokens.Space.sm) {
                 Image(systemName: symbol)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(CubbyTokens.cta)
+                    .foregroundStyle(style.accent)
                     .accessibilityHidden(true)
                 Text(title)
                     .font(.cubbyHeadline)
-                    .foregroundStyle(CubbyTokens.foreground)
+                    .foregroundStyle(style.ink)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: CubbyTokens.Space.sm)
                 NativeCountBadge(count: count)
@@ -114,7 +116,7 @@ struct KitchenSinkLayerHeader: View {
             if let subtitle {
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .foregroundStyle(style.secondaryInk)
             }
         }
         .padding(.top, CubbyTokens.Space.sm)
@@ -125,6 +127,7 @@ struct KitchenSinkLayerHeader: View {
 package struct KitchenSinkSpecimenCard<Content: View>: View {
     let entry: DesignSystemCatalogEntry
     private let content: Content
+    @Environment(\.kitchenSinkStyle) private var style
 
     package init(entry: DesignSystemCatalogEntry, @ViewBuilder content: () -> Content) {
         self.entry = entry
@@ -132,28 +135,34 @@ package struct KitchenSinkSpecimenCard<Content: View>: View {
     }
 
     package var body: some View {
-        SheetCard(spacing: CubbyTokens.Space.md) {
+        VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     Text(entry.title)
                         .font(.cubbyTitle)
-                        .foregroundStyle(CubbyTokens.foreground)
+                        .foregroundStyle(style.ink)
                     Spacer(minLength: CubbyTokens.Space.xs)
                     Text(entry.categoryTitle)
                         .cubbyEyebrow()
                 }
                 Text(entry.files.joined(separator: ", "))
                     .font(.cubbyCode)
-                    .foregroundStyle(CubbyTokens.interaction)
+                    .foregroundStyle(style.accent)
                     .textSelection(.enabled)
                 Text(entry.summary)
                     .font(.caption)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .foregroundStyle(style.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            SheetCardDivider(inset: 0)
+            Rectangle()
+                .fill(style.hairline)
+                .frame(height: CubbyTokens.hairlineWidth)
+                .accessibilityHidden(true)
             content
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(CubbyTokens.Space.md)
+        .kitchenSinkSheet(style)
     }
 }
 
