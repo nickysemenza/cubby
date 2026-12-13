@@ -82,17 +82,6 @@ export const MEDIA_CONTENT_TYPES: readonly MediaContentType[] = [
   "application/pdf",
 ];
 
-/** Product identifier kinds `POST /api/capture/context` accepts. */
-export const IDENTIFIER_KINDS: readonly ProductIdentifier["kind"][] = [
-  "asin",
-  "gtin",
-  "upc",
-  "ean",
-  "isbn",
-  "mpn",
-  "sku",
-];
-
 /** The line the popup and activity list show for a saved clip. */
 export function clipSummary(response: ClipResponse) {
   return response.preview.summary || "Saved to Cubby.";

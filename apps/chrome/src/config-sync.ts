@@ -83,7 +83,7 @@ export function syncConfig(
 }
 
 /** Whether `value` is a config this build understands. */
-export function isCurrentConfig(value: unknown): value is CaptureConfig {
+function isCurrentConfig(value: unknown): value is CaptureConfig {
   const config = value as Partial<CaptureConfig> | null | undefined;
   return Boolean(
     config &&
@@ -103,7 +103,7 @@ export function isCurrentConfig(value: unknown): value is CaptureConfig {
 }
 
 /** Chrome host permissions this profile holds right now. */
-export async function grantedOrigins(): Promise<string[]> {
+async function grantedOrigins(): Promise<string[]> {
   const { origins = [] } = await chrome.permissions.getAll();
   // The heartbeat contract caps the list at 200 host patterns.
   return origins

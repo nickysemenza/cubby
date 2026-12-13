@@ -13,9 +13,9 @@
 export type PageKind = "order" | "product" | "recipe" | "pdf" | "page";
 
 /** One visible table, as `browserClipInput.tables` takes it. */
-export type BundleTable = { caption?: string; rows: string[][] };
+type BundleTable = { caption?: string; rows: string[][] };
 /** One same-site product, order or recipe link, as `browserClipInput.links` takes it. */
-export type BundleLink = { href: string; text?: string };
+type BundleLink = { href: string; text?: string };
 
 export type PageBundle = {
   pageUrl: string;

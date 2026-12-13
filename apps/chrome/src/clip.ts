@@ -79,7 +79,7 @@ export async function readBundle(tabId: number): Promise<PageBundle | null> {
 }
 
 /** A clip title within the contract: 1–500 characters, never blank. */
-export function clipTitle(title: string | null | undefined, pageUrl: string) {
+function clipTitle(title: string | null | undefined, pageUrl: string) {
   return (
     (title ?? "").replace(/\s+/gu, " ").trim().slice(0, 500) ||
     displayDomain(pageUrl) ||
@@ -88,7 +88,7 @@ export function clipTitle(title: string | null | undefined, pageUrl: string) {
 }
 
 /** Up to 10 https image URLs, the most `candidateImageUrls` accepts. */
-export const candidateUrls = (urls: readonly string[]) =>
+const candidateUrls = (urls: readonly string[]) =>
   [...new Set(urls.filter(isHttpsUrl))].slice(0, 10);
 
 /** Only the targets a clip names, each at most once. */
