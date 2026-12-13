@@ -14,7 +14,6 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { format } from "date-fns";
 import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -32,6 +31,7 @@ import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { formatDateSpan } from "~/lib/date-span";
+import { householdLocalDate } from "~/lib/household-date";
 import type { EntityBrowserMutationResult } from "~/server/entity-kernel/contracts";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
@@ -68,8 +68,6 @@ const productionOperations: AddToMealOperations = {
   addRecipe: meal.addRecipe,
   mealMutation: entityMutation.mutate,
 };
-
-const today = () => format(new Date(), "yyyy-MM-dd");
 
 /**
  * The slot a recipe added right now most likely belongs to. A suggestion in a
@@ -130,7 +128,7 @@ export function AddToMeal({
   const navigate = useNavigate();
   const invalidate = useInvalidateMeals();
   const [open, setOpen] = useState(false);
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(householdLocalDate);
   const [target, setTarget] = useState(NEW_MEAL);
   const [mealType, setMealType] = useState<MealType | null>(slotForNow);
   const [mealKind, setMealKind] = useState<MealKind>("cooked");

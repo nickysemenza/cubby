@@ -27,7 +27,6 @@ import { getErrorMessage } from "@cubby/shared";
  */
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation } from "@tanstack/react-query";
-import { format } from "date-fns";
 import { type FC, useEffect, useMemo, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { toast } from "sonner";
@@ -35,6 +34,7 @@ import { z } from "zod";
 
 import type { InventoryDialogItem } from "~/features/inventory/dialog-item";
 import { inventory } from "~/integrations/tanstack-query/generated/domains/inventory.gen";
+import { householdLocalDate } from "~/lib/household-date";
 import { wasm } from "~/lib/wasm";
 import { QuantityInput } from "~/ui/forms/quantity-input";
 import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
@@ -85,7 +85,7 @@ export const BulkDiscardInventoryDialog: FC<
   const form = useForm<DiscardValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
-      date: format(new Date(), "yyyy-MM-dd"),
+      date: householdLocalDate(),
       reason: "",
       quantities: defaultQuantities(items),
     },

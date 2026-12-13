@@ -63,6 +63,8 @@ export type DatePreset = keyof typeof DATE_PRESETS;
  * Format a point in time (a Date, ISO string, or epoch ms — createdAt,
  * startedAt, receivedAt) in the household zone unless `timeZone` pins another
  * one (the build date is pinned to "UTC" so server and client agree).
+ * String timestamps need a `Z` or explicit UTC offset. JavaScript interprets
+ * an offsetless date-time in the runtime zone before applying the display zone.
  *
  * Unparseable input yields "Invalid Date", as `Date#toLocaleString` did;
  * date-fns `format` would throw mid-render. Null handling and fallbacks
@@ -202,7 +204,10 @@ function relativeTo(
   return elapsedDistance((instant - now) / 1000, compact);
 }
 
-/** Elapsed time from now in words, independent of the display zone. */
+/**
+ * Elapsed time from now in words, independent of the display zone.
+ * String timestamps need a `Z` or explicit UTC offset, as in `formatInstant`.
+ */
 export function formatRelative(
   value: Date | string | number,
   now: number = Date.now(),
@@ -210,7 +215,10 @@ export function formatRelative(
   return relativeTo(value, now, false);
 }
 
-/** Compact table distance; minutes and months have unambiguous units. */
+/**
+ * Compact table distance with unambiguous minute and month units.
+ * String timestamps need a `Z` or explicit UTC offset, as in `formatRelative`.
+ */
 export function formatCompactRelative(
   value: Date | string | number,
   now: number = Date.now(),

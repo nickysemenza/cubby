@@ -19,7 +19,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import RTable from "~/entity/table/table";
 import { shipment } from "~/integrations/tanstack-query/generated/domains/shipment.gen";
 import { webFetch } from "~/integrations/tanstack-query/generated/domains/webFetch.gen";
-import { formatRelative } from "~/lib/date-format";
+import { formatInstant, formatRelative } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
@@ -174,7 +174,7 @@ function SummaryStrip({ summary }: { summary: WebFetchSummary }) {
           {summary.cooldowns
             .map(
               (item) =>
-                `${item.host} (${item.reason}, until ${new Date(item.untilMs).toLocaleTimeString()})`,
+                `${item.host} (${item.reason}, until ${formatInstant(item.untilMs, "time")})`,
             )
             .join(" · ")}
         </Panel>

@@ -25,9 +25,11 @@ import {
   formatEstimate,
   formatKcal,
 } from "~/lib/nutrition-format";
-import { formatDisplayQuantity } from "~/lib/quantity-presentation-core";
+import {
+  formatDisplayQuantity,
+  tryFormatAmount,
+} from "~/lib/quantity-presentation-core";
 import { wasm as workerWasm, wasmServerFormat } from "~/server/wasm";
-import { tryFormatAmount } from "~/ui/primitives/format-amount";
 
 const estimateMeasure = z.enum(["cost", "kcal", "macro", "share"]);
 

@@ -1,10 +1,46 @@
+import type { WAmount } from "@cubby/recipebridge";
 import type {
   DisplayUnit,
   PackagePresentation,
   QuantityPresentation,
 } from "@cubby/schemas/availability";
+import type { ReadonlyDeep } from "type-fest";
 
 import { wasm } from "~/lib/wasm";
+
+type FormatAmountRequest = Pick<WAmount, "value" | "unit"> & {
+  upper_value?: number;
+};
+
+/**
+ * Safely formats a measure, returning error string on failure.
+ * Native renders the same text through `cubby-ffi`'s `format_amount`.
+ */
+export const tryFormatAmount = (
+  // Accepts both the engine's WAmount (snake `upper_value`) and the persisted
+  // Amount (camel `upperValue`) so the written-amount cell and the resolved
+  // cost/weight cells both render ranges ("2 - 3 cup").
+  amount: ReadonlyDeep<{
+    value: number;
+    unit: string;
+    upper_value?: number;
+    upperValue?: number;
+  }>,
+): string => {
+  try {
+    const upper = amount.upper_value ?? amount.upperValue;
+    const request: FormatAmountRequest = {
+      value: amount.value,
+      unit: amount.unit,
+    };
+    if (upper != null) request.upper_value = upper;
+    // Rust owns the shared display rules (a visible "each", a bare count as a
+    // plain number), pinned by the `amount` golden vectors.
+    return wasm.format_amount_labeled(request);
+  } catch (error) {
+    return `Error formatting amount: ${String(error)}`;
+  }
+};
 
 export type UnitSystemPreference = "auto" | "us" | "metric" | "all";
 

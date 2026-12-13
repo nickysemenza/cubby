@@ -4,11 +4,13 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { render, screen } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
+import { EmailFunnelSummary } from "./email-funnel";
 import { SourcesObservability } from "./sources-observability";
 import type { SourcesView } from "./sources-search";
 
@@ -352,6 +354,14 @@ describe("SourcesObservability", () => {
     expect(gates).toHaveTextContent("Synthetic 429: slow down");
     expect(gates).toHaveTextContent("Gmail · Fixture Member");
     expect(gates).toHaveTextContent("Open");
+  });
+
+  it("renders the queue count on the server and defers relative age until mount", () => {
+    const markup = renderToStaticMarkup(
+      <EmailFunnelSummary data={populated.data} />,
+    );
+    expect(markup).toContain(">14<");
+    expect(markup).not.toContain("newest");
   });
 
   it("renders the mail intake funnel, import queue, coverage slot, and per-vendor table", async () => {

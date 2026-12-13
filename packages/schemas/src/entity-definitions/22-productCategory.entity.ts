@@ -531,7 +531,6 @@ Rules:
           mobile: { slot: "meta", priority: 10 },
           optionRole: "category",
           optionColor: "neutral-status",
-          optionGlyph: "food",
         },
         explanation: {
           ruleId: "productCategory.effective-feature",

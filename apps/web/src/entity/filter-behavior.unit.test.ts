@@ -34,6 +34,26 @@ const expand = (entity: string, columnId: string, preset: string) =>
   rangeSpec(entity, columnId).expand?.(preset);
 
 describe("declared range presets", () => {
+  it("anchors inclusive task presets on the household day at UTC midnight", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-04T07:30:00Z"));
+      expect(expand("task", "dueDate", "overdue")).toEqual({
+        dueTo: "2026-01-03",
+      });
+      expect(expand("task", "dueDate", "week")).toEqual({
+        dueFrom: "2025-12-28",
+        dueTo: "2026-01-03",
+      });
+      expect(expand("task", "dueDate", "30d")).toEqual({
+        dueFrom: "2026-01-03",
+        dueTo: "2026-02-02",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps cost presence sentinels distinct from the amount buckets", () => {
     // `?cost=has` / `?cost=none` bookmarks predate the buckets sharing this
     // control; they write `costPresenceFilter` and nothing else.
