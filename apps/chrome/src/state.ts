@@ -40,8 +40,14 @@ export async function readState(): Promise<ExtensionState> {
     "approvals",
     "captures",
   ]);
+  const storedConnection =
+    (stored["connection"] as Connection | undefined) ?? null;
+  const connection =
+    storedConnection && isAllowedCaptureOrigin(storedConnection.origin)
+      ? storedConnection
+      : null;
   return {
-    connection: (stored["connection"] as Connection | undefined) ?? null,
+    connection,
     approvals:
       (stored["approvals"] as ExtensionState["approvals"] | undefined) ?? {},
     captures: (stored["captures"] as CaptureRecord[] | undefined) ?? [],
@@ -49,6 +55,8 @@ export async function readState(): Promise<ExtensionState> {
 }
 
 export async function writeConnection(connection: Connection | null) {
+  if (connection && !isAllowedCaptureOrigin(connection.origin))
+    throw new Error("Cubby origin is not allowed by this build.");
   return writeInOrder(async () => {
     const current = await readState();
     if (connection?.refusedAt && current.connection?.token !== connection.token)
@@ -131,6 +139,7 @@ export function updateCaptureAttempts(
     if (
       latest?.token !== connection.token ||
       latest.origin !== connection.origin ||
+      !isAllowedCaptureOrigin(latest.origin) ||
       latest.refusedAt
     )
       return false;
@@ -185,6 +194,25 @@ export function updateCaptureAttempts(
 const CONNECTION_PREFIX = "cubbycap1";
 const TOKEN_PATTERN = /^cct_[A-Za-z0-9_-]{43}$/u;
 
+/**
+ * Whether `origin` is a Cubby this build was configured for, or a local
+ * development server. Checked both when connecting and when restoring saved
+ * state, so a build can never send order data to an excluded origin.
+ */
+export function isAllowedCaptureOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+    return (
+      url.origin === origin &&
+      (CAPTURE_ORIGINS.includes(url.origin) ||
+        (local && ["https:", "http:"].includes(url.protocol)))
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** `cubbycap1.<base64url origin>.<token>`, as Cubby's settings issue it. */
 export function parseConnectionCode(
   code: string,
@@ -202,17 +230,8 @@ export function parseConnectionCode(
     const decoded = atob(
       encodedOrigin.replaceAll("-", "+").replaceAll("_", "/"),
     );
-    const url = new URL(decoded);
-    // Only a Cubby this build was configured for, or a local development
-    // server: a pasted code can never send order data anywhere else.
-    const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-    if (
-      url.origin !== decoded ||
-      (!CAPTURE_ORIGINS.includes(url.origin) &&
-        !(local && ["https:", "http:"].includes(url.protocol)))
-    )
-      return null;
-    return { origin: url.origin, token };
+    if (!isAllowedCaptureOrigin(decoded)) return null;
+    return { origin: decoded, token };
   } catch {
     return null;
   }

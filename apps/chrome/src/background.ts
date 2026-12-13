@@ -21,6 +21,7 @@ import {
 } from "./retailers.ts";
 import {
   appendCapture,
+  isAllowedCaptureOrigin,
   readState,
   updateCaptureAttempts,
   updateApprovals,
@@ -73,6 +74,8 @@ async function request(
   path: "grant" | "retailer",
   payload?: unknown,
 ) {
+  if (!isAllowedCaptureOrigin(connection.origin))
+    throw new Error("Cubby origin is not allowed by this build.");
   const response = await fetch(connection.origin + "/api/capture/" + path, {
     method: payload === undefined ? "GET" : "POST",
     headers: {

@@ -68,7 +68,7 @@ You can stop capture in Cubby settings, in Chrome site permissions, or with
 
 ```sh
 CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome build
-pnpm --dir apps/chrome package
+CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome package
 pnpm --dir apps/chrome typecheck
 pnpm --dir apps/chrome test
 ```

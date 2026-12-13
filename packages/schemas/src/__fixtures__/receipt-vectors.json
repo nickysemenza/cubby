@@ -541,6 +541,27 @@
       "set": { "/lines/0/amount": 19.985 }
     },
     {
+      "name": "a sub-millionth fractional cent",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": { "/lines/0/amount": 1.000000001 },
+      "beyondSchema": true
+    },
+    {
+      "name": "a tiny scientific-notation sub-cent",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": { "/lines/0/amount": 1e-10 },
+      "beyondSchema": true
+    },
+    {
+      "name": "an amount beyond the ledger wire range",
+      "refusal": "invalid_receipt",
+      "base": "standard",
+      "set": { "/lines/0/amount": 1e13 },
+      "beyondSchema": true
+    },
+    {
       "name": "a product address carrying tracking",
       "refusal": "invalid_receipt",
       "base": "standard",

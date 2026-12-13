@@ -416,7 +416,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-node-with-deps
         with:
-          wasm: restore
           postinstall-generate: "false"
       # The headless shell used in web shards cannot load extensions.
       - run: pnpm --dir apps/chrome test:ci

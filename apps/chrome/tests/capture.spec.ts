@@ -500,6 +500,42 @@ test("a connection code for a Cubby this build was not configured for is refused
   }
 });
 
+test("a saved connection for an excluded origin never sends requests", async () => {
+  const harness = await launch("consented");
+  try {
+    const blockedRequests: string[] = [];
+    await harness.context.route("https://cubby.example/**", (route) => {
+      blockedRequests.push(route.request().url());
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ status: "active" }),
+      });
+    });
+    await harness.worker.evaluate(async (token) => {
+      await chrome.storage.local.set({
+        connection: {
+          origin: "https://cubby.example",
+          token,
+          refusedAt: null,
+          refusal: null,
+        },
+        approvals: { amazon: { approvedAt: new Date().toISOString() } },
+      });
+    }, harness.mock.token);
+    const options = await openOptions(harness);
+    await expect(options.locator("#connection-status")).toHaveText(
+      "Not connected.",
+    );
+    await visit(harness, ORDER_URL);
+    await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+    expect(blockedRequests).toHaveLength(0);
+    expect(harness.mock.requests).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("Whole Foods receipts capture automatically after separate approval", async () => {
   const harness = await launch("consented");
   try {

@@ -7,10 +7,10 @@
  * and the Worker imports it as `@cubby/schemas/receipt-validator`. It imports
  * nothing, so the extension never loads `zod`.
  *
- * Money is whole cents throughout. A payload carries dollars as JSON numbers,
- * so `26.47` arrives as the nearest double; an amount is accepted only when
- * `round(value × 100)` lies within `1e-6` of `value × 100`, and every sum is a
- * sum of those integer cents.
+ * Money is exact whole cents throughout. A payload carries dollars as JSON
+ * numbers; an amount is accepted only when its exact decimal spelling resolves
+ * to whole cents within the ledger's wire range (`±10^14` cents, matching
+ * `moneyToMinor`), and every sum is a `bigint` sum of those exact cents.
  *
  * Shared vectors live in `__fixtures__/receipt-vectors.json` and run in both
  * hosts (`receipt-engine.unit.test.ts`, `apps/chrome/tests/receipt-engine.spec.ts`).
@@ -45,10 +45,12 @@ const IMAGE_PATH = "/images/I/";
 const MAX_IMAGE_URL = 1000;
 /** JavaScript's largest exactly representable integer, 2^53 − 1. */
 const MAX_SAFE_CENTS = BigInt(Number.MAX_SAFE_INTEGER);
+/** Ledger dollar-number wire range in cents (`±$1T`), matching `moneyToMinor`. */
+const MAX_MONEY_MINOR = 100_000_000_000_000n;
 /** The most a single line, charge, tender or refund may be, in dollars. */
 const MAX_AMOUNT = 1_000_000;
 /** The most an order with tender may total, in cents. */
-const MAX_GROSS_CENTS = 100_000_000;
+const MAX_GROSS_CENTS = 100_000_000n;
 
 type OrderPage = "standard" | "fresh" | "whole_foods";
 
@@ -242,8 +244,8 @@ function hasWord(text: string, word: string): boolean {
   return false;
 }
 
-/** A payload amount in dollars, with its whole cents. */
-type Money = { dollars: number; cents: number };
+/** A payload amount in dollars, with its exact integer cents. */
+type Money = { dollars: number; cents: bigint };
 
 class Refused extends Error {
   readonly code: ReceiptRefusal;
@@ -258,10 +260,25 @@ function hold(refuse: boolean, code: ReceiptRefusal): void {
 }
 
 function money(dollars: unknown): Money {
-  if (typeof dollars !== "number") throw new Refused("invalid_receipt");
-  const scaled = dollars * 100;
-  const cents = Math.round(scaled);
-  hold(!(Math.abs(cents - scaled) < 1e-6), "invalid_receipt");
+  if (typeof dollars !== "number" || !Number.isFinite(dollars))
+    throw new Refused("invalid_receipt");
+  const [coefficient, exponentText = "0"] = String(dollars)
+    .toLowerCase()
+    .split("e");
+  const [whole, fraction = ""] = coefficient!.split(".");
+  const rawDigits = BigInt(`${whole}${fraction}`);
+  if (rawDigits === 0n) return { dollars: 0, cents: 0n };
+  const scale = Number(exponentText) - fraction.length + 2;
+  if (scale > 15 || scale < -350) throw new Refused("invalid_receipt");
+  let cents: bigint;
+  if (scale < 0) {
+    const divisor = 10n ** BigInt(-scale);
+    if (rawDigits % divisor !== 0n) throw new Refused("invalid_receipt");
+    cents = rawDigits / divisor;
+  } else {
+    cents = rawDigits * 10n ** BigInt(scale);
+  }
+  hold(cents < -MAX_MONEY_MINOR || cents > MAX_MONEY_MINOR, "invalid_receipt");
   return { dollars, cents };
 }
 
@@ -390,11 +407,11 @@ function verdictOf(payload: unknown): void {
     });
   });
 
-  // Lines then charges, in order: a sum of integer cents is exact.
+  // Lines then charges, in order: a bigint sum of integer cents is exact.
   const net = [
-    ...lines.map((line) => line.amount?.cents ?? 0),
+    ...lines.map((line) => line.amount?.cents ?? 0n),
     ...charges.map((charge) => charge.amount.cents),
-  ].reduce((sum, cents) => sum + cents, 0);
+  ].reduce((sum, cents) => sum + cents, 0n);
   const usd = currency === "USD";
 
   hold(
@@ -408,18 +425,18 @@ function verdictOf(payload: unknown): void {
   // tender or refunds in play, the goods must reconcile exactly at gross.
   if (applied !== undefined || refunds !== undefined) {
     hold(!usd, "unsupported_currency");
-    const gross = (total?.cents ?? 0) + (applied?.cents ?? 0);
+    const gross = (total?.cents ?? 0n) + (applied?.cents ?? 0n);
     const credits = refunds ?? [];
     const references = new Set(credits.map((refund) => refund.reference));
     const refunded = credits.reduce(
       (sum, refund) => sum + refund.amount.cents,
-      0,
+      0n,
     );
     hold(
       page !== "standard" ||
         orderedAt === null ||
         !(total !== null && total.dollars >= 0) ||
-        gross <= 0 ||
+        gross <= 0n ||
         gross > MAX_GROSS_CENTS ||
         lines.some(
           ({ amount }) =>
