@@ -279,11 +279,11 @@ iOS launch uses a static Cubby title on the system grouped background, matching 
 
 ## Formatting
 
-Use `DatePresentation.format(day:as:)` for a validated civil day and `DatePresentation.format(_:as:)` for an instant. Labels default to the household zone and the person's locale and clock. Choose canonical English explicitly for fixed reference text. `DateDisplay` owns live record ages and exact timestamp help.
+Use `DatePresentation.format(day:as:)` for a validated civil day and `DatePresentation.format(_:as:)` for an instant. Labels default to the household zone and the person's locale and clock. `DateDisplay` owns live record ages and exact timestamp help.
 
 Use `ValueFormat.currency` in prose and calendar totals, and `columnCurrency` for aligned cents. Use `count` for counts and decimal scale labels, `amount` for labeled units and ranges, and `displayQuantity` for computed quantities. Calendar totals carry cents through to accessibility labels. Widgets use the household day for deliveries and the device's clock for update and quiet-hours text.
 
-Apple lint checks handwritten date, formatter and currency calls, and checks numeric formatting in migrated label files. The checker allows the documented capture, parser, timer, and diagnostic operations on their specific paths. Editors, percentages, and nutrition precision keep their purpose-specific formatting.
+Apple lint checks handwritten date, formatter and currency calls. A deliberate exception, such as a capture time, a parser or a diagnostic, says why in `// display-format-ok: <reason>` on its line or the comment line above. Editors, percentages, and nutrition precision keep their purpose-specific formatting.
 
 ## App Intents
 

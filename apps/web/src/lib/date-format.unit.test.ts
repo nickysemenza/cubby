@@ -30,7 +30,7 @@ describe("date-presentation golden vectors", () => {
 
   it.each(vectors.relativeDay.rows)("relative day $in -> $out", (row) => {
     const today = householdLocalDate(
-      new Date("now" in row ? row.now : vectors.relativeDay.now),
+      new Date(row.now ?? vectors.relativeDay.now),
     );
     expect(relativeDay(row.in, today, "words")).toBe(row.out);
     expect(relativeDay(row.in, today, "compact")).toBe(row.compact);
@@ -39,19 +39,16 @@ describe("date-presentation golden vectors", () => {
   it.each(vectors.relativeInstant.rows)(
     "relative instant $in -> $out",
     (row) => {
-      const now = Date.parse(
-        "now" in row ? row.now : vectors.relativeInstant.now,
-      );
+      const now = Date.parse(row.now ?? vectors.relativeInstant.now);
       expect(formatRelative(row.in, now)).toBe(row.out);
       expect(formatCompactRelative(row.in, now)).toBe(row.compact);
     },
   );
 
   it("rejects an unknown preset", () => {
-    expect(() => formatInstant(0, "nope" as DatePreset)).toThrow();
-    expect(() =>
-      formatCalendarDay("2026-01-05", "nope" as DatePreset),
-    ).toThrow();
+    const unknown = "nope" as DatePreset;
+    expect(() => formatInstant(0, unknown)).toThrow(TypeError);
+    expect(() => formatCalendarDay("2026-01-05", unknown)).toThrow(TypeError);
   });
 });
 
