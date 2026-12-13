@@ -1,10 +1,10 @@
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { actionItems } from "~/entity/actions/action-items";
 import { focusOnMount } from "~/lib/hooks/focus-on-mount";
+import { SearchIcon } from "~/ui/icons/search.gen";
 import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { Input } from "~/ui/primitives/input";
 import { domainChipClass } from "~/ui/surfaces/domain-wayfinding";
@@ -143,7 +143,7 @@ export function WorkspaceNavigator({
       bodyMode="form"
     >
       <div className="relative shrink-0 border-b border-border p-3">
-        <MagnifyingGlassIcon className="absolute top-1/2 left-6 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <SearchIcon className="absolute top-1/2 left-6 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
           ref={focusOnMount}
           value={query}

@@ -1,6 +1,3 @@
-import { MinusIcon } from "@phosphor-icons/react/dist/csr/Minus";
-import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import {
   createContext,
@@ -20,6 +17,9 @@ import {
 import { createPortal } from "react-dom";
 
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { DecrementIcon } from "~/ui/icons/decrement.gen";
+import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import {
@@ -423,7 +423,7 @@ export function MinimizeButton({ onClick }: { onClick: () => void }) {
       aria-keyshortcuts="M"
       onClick={onClick}
     >
-      <MinusIcon />
+      <DecrementIcon />
     </Button>
   );
 }
@@ -437,7 +437,7 @@ function CloseButton({ onClick }: { onClick: () => void }) {
       aria-keyshortcuts="Escape"
       onClick={onClick}
     >
-      <XIcon />
+      <CloseIcon />
     </Button>
   );
 }
@@ -762,7 +762,7 @@ export function FloatingInspectorLayout({
                   onClick={minimize}
                   className="floating-inspector fixed end-4 bottom-4 z-40 inline-flex h-9 max-w-80 items-center gap-2 rounded-full border border-hairline-strong bg-sheet ps-3 pe-2 text-sm text-foreground shadow-overlay outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring print:hidden"
                 >
-                  <SidebarSimpleIcon aria-hidden className="size-4 shrink-0" />
+                  <SidebarIcon aria-hidden className="size-4 shrink-0" />
                   <span className="min-w-0 truncate">{label}</span>
                   <Kbd aria-hidden>M</Kbd>
                 </button>

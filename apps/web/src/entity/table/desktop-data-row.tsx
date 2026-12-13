@@ -5,7 +5,6 @@ import {
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
 import type { ParsedShortcode } from "@cubby/shared";
-import { BugIcon } from "@phosphor-icons/react/dist/csr/Bug";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";
@@ -57,6 +56,7 @@ import {
 import type { CubbyRow as Row } from "~/ui/data-ink/table/table-features";
 import type { ColumnExplanation } from "~/ui/data-ink/table/table-meta";
 import type { CenterColumnWindow } from "~/ui/data-ink/table/virtual-body";
+import { DebugIcon } from "~/ui/icons/debug.gen";
 import {
   semanticChangeValue,
   ValueChangeScope,
@@ -792,7 +792,7 @@ function DesktopDataRowInner<TItem extends RowData>({
               title={`Debug Data - Row ${row.id}`}
               trigger={
                 <Button variant="ghost" size="icon-sm">
-                  <BugIcon className="size-4" />
+                  <DebugIcon className="size-4" />
                   <span className="sr-only">Debug row data</span>
                 </Button>
               }

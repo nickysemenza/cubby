@@ -1,6 +1,3 @@
-import { ArrowsOutIcon } from "@phosphor-icons/react/dist/csr/ArrowsOut";
-import { PauseIcon } from "@phosphor-icons/react/dist/csr/Pause";
-import { SlidersHorizontalIcon } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
 import { cn } from "cn";
 import {
   type MouseEvent,
@@ -13,6 +10,9 @@ import {
 import { formatCount } from "~/lib/number-format";
 import { Picker } from "~/ui/forms/picker";
 import { SearchField } from "~/ui/forms/search-field";
+import { MaximizeIcon } from "~/ui/icons/maximize.gen";
+import { OptionsIcon } from "~/ui/icons/options.gen";
+import { PauseIcon } from "~/ui/icons/pause.gen";
 import { Button } from "~/ui/primitives/button";
 
 import { UI_CATALOG_LAYERS } from "./catalog";
@@ -87,7 +87,7 @@ export function SandboxBar({
           aria-controls={controlsId}
           onClick={() => setOpen((value) => !value)}
         >
-          <SlidersHorizontalIcon /> Controls
+          <OptionsIcon /> Controls
         </Button>
       </div>
       <div
@@ -155,7 +155,7 @@ export function SandboxBar({
             title="Capture: hide the controls for screenshots"
             onClick={() => onSearchChange({ capture: true })}
           >
-            <ArrowsOutIcon />
+            <MaximizeIcon />
             <span className="md:max-2xl:sr-only">Capture</span>
           </Button>
         </div>

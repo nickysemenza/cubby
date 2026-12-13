@@ -22,6 +22,7 @@
         "{projectRoot}/CubbyKit/Tests/**/*.swift",
         "{projectRoot}/.swift-format",
         "{workspaceRoot}/apps/apple/tooling/apple-check.sh",
+        "{workspaceRoot}/apps/apple/tooling/check-icon-names.pl",
         // stdout only: some Swift builds print a driver version to stderr.
         { "runtime": "swift --version 2>/dev/null" },
         {

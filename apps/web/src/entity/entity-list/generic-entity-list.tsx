@@ -4,9 +4,6 @@ import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import type { GeneratedEntitySortField } from "@cubby/schemas/entity-sort";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
-import { ArrowLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowLeft";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -86,6 +83,9 @@ import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
+import { BackIcon } from "~/ui/icons/back.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
@@ -366,9 +366,9 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
                   }}
                 >
                   {openIds.has(row.id) ? (
-                    <CaretDownIcon aria-hidden />
+                    <ChevronDownIcon aria-hidden />
                   ) : (
-                    <CaretRightIcon aria-hidden />
+                    <ChevronRightIcon aria-hidden />
                   )}
                 </Button>
               ),
@@ -1067,7 +1067,7 @@ function GroupDrillBackBar({ back }: { back: GroupDrillBack | undefined }) {
         onClick={back.onBack}
         aria-label={`Back from ${back.label}`}
       >
-        <ArrowLeftIcon aria-hidden className="size-3.5" />
+        <BackIcon aria-hidden className="size-3.5" />
         <span className="truncate">Back from {back.label}</span>
       </Button>
     </div>

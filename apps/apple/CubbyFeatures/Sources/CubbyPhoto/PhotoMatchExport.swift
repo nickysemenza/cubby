@@ -76,7 +76,7 @@ nonisolated final class PhotoMatchExport: Sendable {
         var body: some View {
             Button(
                 saved ? "Exported — export again…" : "Export diagnostic files…",
-                systemImage: "square.and.arrow.down"
+                systemImage: CubbyIcon.download.systemName
             ) {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true

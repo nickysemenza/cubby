@@ -1,8 +1,7 @@
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { ClipboardIcon } from "@phosphor-icons/react/dist/csr/Clipboard";
-
 import { copyTextWithToast } from "~/lib/clipboard";
 import { useCopiedFlag } from "~/lib/hooks/use-copied-flag";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { CopyIcon } from "~/ui/icons/copy.gen";
 import { Button } from "~/ui/primitives/button";
 
 /**
@@ -42,7 +41,7 @@ export function CopyDebugButton({
       {copied ? (
         <CheckIcon className="size-3" />
       ) : (
-        <ClipboardIcon className="size-3" />
+        <CopyIcon className="size-3" />
       )}
       {label}
     </Button>

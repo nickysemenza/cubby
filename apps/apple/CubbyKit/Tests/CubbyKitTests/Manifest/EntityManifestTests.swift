@@ -57,7 +57,7 @@ struct EntityManifestTests {
         let status = try #require(EntityCatalog[.task].fields.first { $0.key == "status" })
         let inProgress = try #require(status.controlOptions?.first { $0.value == "in_progress" })
         #expect(inProgress.role == "status")
-        #expect(inProgress.glyph?.sfSymbol == "circle.lefthalf.filled")
+        #expect(inProgress.glyph == .inProgress)
     }
 
     // Authored sections and summary slots reach native in declared order under readable ids;

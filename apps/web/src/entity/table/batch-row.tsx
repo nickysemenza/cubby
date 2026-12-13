@@ -1,8 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { ListBatch } from "@cubby/schemas/pagination";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { StackIcon } from "@phosphor-icons/react/dist/csr/Stack";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -20,6 +18,8 @@ import { columnKindOf } from "~/ui/data-ink/table/column-kind-widths";
 import { rowLineClasses } from "~/ui/data-ink/table/density";
 import type { CubbyRow as Row } from "~/ui/data-ink/table/table-features";
 import { StateBadge } from "~/ui/domain/state-badge";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { StackIcon } from "~/ui/icons/stack.gen";
 import { Button } from "~/ui/primitives/button";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -162,7 +162,7 @@ export function BatchRow<TItem extends RowData>({
             aria-label={`${expanded ? "Collapse" : "Expand"} ${title}`}
             onClick={row.getToggleExpandedHandler()}
           >
-            <CaretRightIcon
+            <ChevronRightIcon
               aria-hidden
               className={cn(
                 "size-3 transition-transform duration-(--brand-motion-fast) ease-cozy",

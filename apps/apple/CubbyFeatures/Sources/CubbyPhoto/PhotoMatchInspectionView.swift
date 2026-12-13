@@ -18,7 +18,7 @@ struct PhotoMatchInspectionView: View {
                     .font(.body.monospaced()).autocorrectionDisabled()
                     .accessibilityIdentifier("photos.match.expectedOwner")
                 HStack {
-                    Button("Inspect photo match", systemImage: "magnifyingglass", action: inspect)
+                    Button("Inspect photo match", systemImage: CubbyIcon.search.systemName, action: inspect)
                         .disabled(model.stage != nil)
                         .keyboardShortcut("i", modifiers: [.command, .shift])
                         .accessibilityIdentifier("photos.match.inspect")
@@ -84,7 +84,7 @@ struct PhotoMatchInspectionView: View {
                             Label {
                                 Text("\(item.value.stage.rawValue): \(item.value.message)")
                             } icon: {
-                                Image(systemName: "exclamationmark.triangle")
+                                Image(.warning)
                             }
                         }
                     }
@@ -93,7 +93,7 @@ struct PhotoMatchInspectionView: View {
             }
             if model.file != nil {
                 Section {
-                    Button("Analyze image contents", systemImage: "text.viewfinder") {
+                    Button("Analyze image contents", systemImage: CubbyIcon.recognizeText.systemName) {
                         model.analyzeContents()
                     }
                     .disabled(model.stage != nil)
@@ -122,7 +122,7 @@ struct PhotoMatchInspectionView: View {
 
     private var exportSection: some View {
         Section {
-            Button("Copy JSON", systemImage: "doc.on.doc") {
+            Button("Copy JSON", systemImage: CubbyIcon.copy.systemName) {
                 do {
                     Clipboard.copy(String(decoding: try model.json(), as: UTF8.self))
                 } catch { model.shareFailed(error) }
@@ -134,12 +134,14 @@ struct PhotoMatchInspectionView: View {
                     PhotoMatchShareButton(export: export, onError: model.shareFailed)
                         .fixedSize()
                 #else
-                    Button("Share diagnostic files…", systemImage: "square.and.arrow.up") { sharing = true }
-                        .accessibilityIdentifier("photos.match.share")
+                    Button("Share diagnostic files…", systemImage: CubbyIcon.share.systemName) {
+                        sharing = true
+                    }
+                    .accessibilityIdentifier("photos.match.share")
                 #endif
             }
             if let error = model.exportError {
-                Label(error, systemImage: "exclamationmark.triangle")
+                Label(error, icon: .warning)
             }
         } footer: {
             Text(
@@ -228,12 +230,12 @@ private struct PhotoMatchEntryView: View {
                             NavigationLink {
                                 RouteDestinationView(route: .entityDetail(descriptor.key, id: owner))
                             } label: {
-                                Label(descriptor.singular, systemImage: descriptor.sfSymbol)
+                                Label(descriptor.singular, icon: descriptor.icon)
                                     .font(.subheadline)
                             }
                             .accessibilityLabel("Open \(descriptor.singular)")
                         } else {
-                            Label("Linked record", systemImage: "link")
+                            Label("Linked record", icon: .link)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }

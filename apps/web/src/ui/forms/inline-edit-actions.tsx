@@ -1,6 +1,5 @@
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
-
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 
 export function InlineEditActions({
@@ -34,7 +33,7 @@ export function InlineEditActions({
         disabled={disabled}
         aria-label="Cancel editing"
       >
-        <XIcon aria-hidden />
+        <CloseIcon aria-hidden />
       </Button>
     </span>
   );

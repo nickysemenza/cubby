@@ -1,7 +1,5 @@
 import type { FinancialTransactionFilters } from "@cubby/schemas/financial-transaction";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
@@ -18,6 +16,8 @@ import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { EditIcon } from "~/ui/icons/edit.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { Row } from "~/ui/surfaces/row";
@@ -170,7 +170,7 @@ export function LinkedTransactions({
                     onEditTransaction(row.original);
                   }}
                 >
-                  <PencilIcon />
+                  <EditIcon />
                 </Button>
               ),
             }),
@@ -208,7 +208,7 @@ export function LinkedTransactions({
       {onAddTransaction ? (
         <Row justify="end">
           <Button type="button" size="sm" onClick={onAddTransaction}>
-            <PlusIcon />
+            <AddIcon />
             Add transaction
           </Button>
         </Row>

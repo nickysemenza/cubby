@@ -3,10 +3,6 @@ import { publicImageUrl } from "@cubby/schemas/image-summary";
 import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
 import { capitalize } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CalendarIcon } from "@phosphor-icons/react/dist/csr/Calendar";
-import { CurrencyDollarIcon } from "@phosphor-icons/react/dist/csr/CurrencyDollar";
-import { HammerIcon } from "@phosphor-icons/react/dist/csr/Hammer";
-import { WalletIcon } from "@phosphor-icons/react/dist/csr/Wallet";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -45,6 +41,10 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import type { CubbyRow } from "~/ui/data-ink/table/table-features";
 import { Image } from "~/ui/domain/image";
 import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
+import { DateIcon } from "~/ui/icons/date.gen";
+import { MoneyIcon } from "~/ui/icons/money.gen";
+import { ProjectIcon } from "~/ui/icons/project.gen";
+import { WalletIcon } from "~/ui/icons/wallet.gen";
 import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { Badge } from "~/ui/primitives/badge";
 import { Checkbox } from "~/ui/primitives/checkbox";
@@ -469,7 +469,7 @@ function ProjectCards({
     return (
       <EmptyState
         size="page"
-        icon={HammerIcon}
+        icon={ProjectIcon}
         description="Adjust your filters."
       >
         No projects found
@@ -634,7 +634,7 @@ function ProjectCard({
         <FieldValueMark envelope={project.fields.rollup}>
           {hasEstimate && (
             <Badge variant="outline">
-              <CurrencyDollarIcon className="size-3" />
+              <MoneyIcon className="size-3" />
               {formatCurrency(estimate)}
             </Badge>
           )}
@@ -656,7 +656,7 @@ function ProjectCard({
         <FieldValueMark envelope={project.fields.dateWindow}>
           {(dateWindow?.effectiveStart || dateWindow?.effectiveEnd) && (
             <Badge variant="outline">
-              <CalendarIcon className="size-3" />
+              <DateIcon className="size-3" />
               <DateDisplay
                 start={dateWindow.effectiveStart}
                 end={dateWindow.effectiveEnd}

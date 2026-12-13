@@ -1,4 +1,3 @@
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import type * as React from "react";
@@ -6,6 +5,7 @@ import type * as React from "react";
 import { preloadCommandMenu } from "~/features/command-menu/command-menu-loader";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useNavAuthed } from "~/lib/use-nav-authed";
+import { SearchIcon } from "~/ui/icons/search.gen";
 import { Button } from "~/ui/primitives/button";
 import { Row } from "~/ui/surfaces/row";
 
@@ -85,7 +85,7 @@ export function MainNav({ className, onSearchClick, ...props }: MainNavProps) {
               className="hidden h-8 px-2 md:flex"
               title="Search"
             >
-              <MagnifyingGlassIcon className="size-3.5" />
+              <SearchIcon className="size-3.5" />
               <span className="sr-only">Search</span>
             </Button>
           )}

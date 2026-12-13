@@ -1,6 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { entityGraphRootSchema } from "@cubby/schemas/entity-graph";
-import { NetworkIcon } from "@phosphor-icons/react/dist/csr/Network";
 import { useQueryClient } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -15,6 +14,7 @@ import { EntityConnectionContext } from "~/entity/relationships/entity-connectio
 import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
 import { GraphExplorer } from "~/entity/relationships/graph-explorer";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { GraphIcon } from "~/ui/icons/graph.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Kbd } from "~/ui/primitives/kbd";
@@ -149,7 +149,7 @@ export function GraphPage() {
           </>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
-            <NetworkIcon className="size-6 text-muted-foreground" aria-hidden />
+            <GraphIcon className="size-6 text-muted-foreground" aria-hidden />
             <div className="max-w-md space-y-1.5">
               <h2 className="text-base font-semibold">
                 Explore your household graph

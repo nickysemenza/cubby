@@ -423,7 +423,7 @@ struct NavigationTests {
 
             #expect(PhoneTab.primary == [.today, .library, .find, .work])
             #expect(PhoneTab.today.title == "Today")
-            #expect(PhoneTab.today.symbol == "sun.horizon")
+            #expect(PhoneTab.today.symbol == .today)
             #expect(PhoneTab.find.title == "Search")
             #expect(PhoneTab.work.title == "Work")
 

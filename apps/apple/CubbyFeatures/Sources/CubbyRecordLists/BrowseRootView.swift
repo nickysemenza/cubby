@@ -86,7 +86,7 @@ import SwiftUI
                                 Text("Open \(destination.label) on web")
 
                                 Spacer(minLength: CubbyTokens.Space.sm)
-                                Image(systemName: "arrow.up.right")
+                                Image(.open)
                                     .foregroundStyle(.secondary)
                             }
                             .frame(minHeight: CubbyTokens.touchTarget)
@@ -102,19 +102,19 @@ import SwiftUI
             }
             Section {
                 NavigationLink(value: Route.activityList) {
-                    Label("Work", systemImage: AppSection.activity.symbol)
+                    Label("Work", icon: AppSection.activity.symbol)
                         .frame(minHeight: CubbyTokens.touchTarget)
                 }
                 .accessibilityIdentifier("library.work")
                 .listRowInsets(browseRowInsets)
                 NavigationLink(value: Route.auditHistory) {
-                    Label("Changes", systemImage: "clock")
+                    Label("Changes", icon: .pending)
                         .frame(minHeight: CubbyTokens.touchTarget)
                 }
                 .accessibilityIdentifier("library.changes")
                 .listRowInsets(browseRowInsets)
                 NavigationLink(value: Route.photosLibrary) {
-                    Label("All photos", systemImage: "photo.on.rectangle.angled")
+                    Label("All photos", icon: .photos)
                         .frame(minHeight: CubbyTokens.touchTarget)
                 }
                 .accessibilityIdentifier("library.photos")
@@ -122,7 +122,7 @@ import SwiftUI
                 Button {
                     model.navigator.openGraph()
                 } label: {
-                    Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
+                    Label("Graph", icon: .graph)
                         .frame(minHeight: CubbyTokens.touchTarget)
                 }
                 .listRowInsets(browseRowInsets)
@@ -149,7 +149,7 @@ import SwiftUI
         @ViewBuilder
         private func calendarRow(_ destination: SidebarManifest.Destination) -> some View {
             let label = HStack(spacing: CubbyTokens.Space.md) {
-                Image(systemName: destination.sfSymbol ?? AppSection.calendar.symbol)
+                Image(destination.icon ?? AppSection.calendar.symbol)
                     .foregroundStyle(AppDomain.plan.color)
                     .cubbyIconSlot()
                 Text(destination.label)

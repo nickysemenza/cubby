@@ -12,9 +12,6 @@ import {
   recipeDecisions,
   type RecipeDecisions,
 } from "@cubby/schemas/recipe-shared";
-import { GridNineIcon } from "@phosphor-icons/react/dist/csr/GridNine";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -33,6 +30,9 @@ import { DualCostSummaryInline } from "~/ui/data-ink/dual-cost-display";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
+import { HierarchyIcon } from "~/ui/icons/hierarchy.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -66,12 +66,12 @@ const COMPOSITION_MODE_OPTIONS: readonly (PickerOption & {
   {
     value: "tree",
     label: "Tree",
-    icon: <TreeStructureIcon className="size-3.5" />,
+    icon: <HierarchyIcon className="size-3.5" />,
   },
   {
     value: "matrix",
     label: "Matrix",
-    icon: <GridNineIcon className="size-3.5" />,
+    icon: <ContactSheetIcon className="size-3.5" />,
   },
 ];
 
@@ -268,7 +268,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
         size="xs"
         onClick={preparation.beginAddPreparedPortion}
       >
-        <PlusIcon className="size-3.5" />
+        <AddIcon className="size-3.5" />
         Add leftovers
       </Button>
     </Row>
@@ -316,7 +316,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
             size="sm"
             onClick={preparation.beginAddPreparedPortion}
           >
-            <PlusIcon className="size-4" />
+            <AddIcon className="size-4" />
             Add leftovers
           </Button>
         </Row>
@@ -521,7 +521,7 @@ export const MealActions: DetailSlotComponent<"meal"> = ({ record: meal }) => {
       <DetailAction>
         <Row justify="end">
           <Button type="button" size="sm" onClick={() => setAddFoodOpen(true)}>
-            <PlusIcon className="size-4" />
+            <AddIcon className="size-4" />
             Add food
           </Button>
         </Row>

@@ -1,3 +1,4 @@
+import type { CrossPlatformIconName } from "@cubby/shared/icons";
 import type { GeneratedEntityFieldModel } from "@cubby/schemas/entity-projection-types";
 import type { CompiledEntityListFields } from "./list-field-types.ts";
 
@@ -63,7 +64,7 @@ export type FilterDescriptor = Readonly<{
         meta?: boolean;
         color?: string;
         role?: "status" | "category";
-        glyph?: Readonly<{ phosphor: string; sfSymbol: string }>;
+        glyph?: CrossPlatformIconName;
         expand?: Readonly<Record<string, string | number | boolean>>;
       }>[]
     | null;

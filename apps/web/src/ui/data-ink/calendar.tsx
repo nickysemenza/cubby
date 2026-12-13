@@ -1,13 +1,14 @@
 "use client";
 
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { CaretUpIcon } from "@phosphor-icons/react/dist/csr/CaretUp";
 import { cn } from "cn";
 import type { ComponentProps } from "react";
 import type { ChevronProps } from "react-day-picker";
 import { DayPicker } from "react-day-picker";
+
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { ChevronUpIcon } from "~/ui/icons/chevron-up.gen";
 
 /**
  * Field Guide wrapper over react-day-picker v10's `DayPicker`.
@@ -80,12 +81,12 @@ function Calendar({
 function CalendarChevron({ className, orientation }: ChevronProps) {
   const Icon =
     orientation === "up"
-      ? CaretUpIcon
+      ? ChevronUpIcon
       : orientation === "down"
-        ? CaretDownIcon
+        ? ChevronDownIcon
         : orientation === "right"
-          ? CaretRightIcon
-          : CaretLeftIcon;
+          ? ChevronRightIcon
+          : ChevronLeftIcon;
   return <Icon className={cn("size-4", className)} />;
 }
 

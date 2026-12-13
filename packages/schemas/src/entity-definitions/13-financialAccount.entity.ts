@@ -111,11 +111,7 @@ const { definition, readSchemas } = defineEntityModel({
         "Add an account to retain statement and receipt evidence for settlement.",
       actionLabel: "New Account",
     },
-    icons: {
-      phosphor: "CreditCard",
-      sfSymbol: "building.columns",
-      emoji: "🏦",
-    },
+    icons: { emoji: "🏦" },
     detail: {
       summary: [
         {
@@ -251,7 +247,7 @@ const { definition, readSchemas } = defineEntityModel({
           ],
           optionRole: "category",
           optionColor: "domain-finance",
-          optionGlyph: { phosphor: "CreditCard", sfSymbol: "creditcard" },
+          optionGlyph: "finance",
         },
         validation: requiredVal(financialAccountIdentity),
       },
@@ -312,7 +308,7 @@ const { definition, readSchemas } = defineEntityModel({
           mobile: { slot: "trailing", priority: 10 },
           optionRole: "category",
           optionColor: "domain-finance",
-          optionGlyph: { phosphor: "CreditCard", sfSymbol: "creditcard" },
+          optionGlyph: "finance",
         },
         validation: optionalVal(financialAccountNetwork.nullable()),
       },

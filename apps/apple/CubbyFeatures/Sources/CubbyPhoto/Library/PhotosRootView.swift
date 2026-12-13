@@ -41,7 +41,7 @@ package struct PhotosRootView: View {
             if let flow = appModel.photoImportFlows.first(where: {
                 $0.hasPendingWork || $0.needsAttention || $0.session.phase == .complete
             }) {
-                Button("View import", systemImage: "photo.stack") {
+                Button("View import", systemImage: CubbyIcon.photos.systemName) {
                     runBatch = PhotoImportRunBatch(items: flow.selectedPhotos, flow: flow)
                 }
                 .buttonStyle(.bordered)
@@ -271,13 +271,13 @@ private struct PhotoLibraryBrowser: View {
                     .overlay {
                         if library.count == 0 {
                             ContentUnavailableView(
-                                "No photos", systemImage: "photo",
+                                "No photos", systemImage: CubbyIcon.image.systemName,
                                 description: Text("Photos in your accessible library will appear here."))
                         }
                     }
                     .toolbar {
                         ToolbarItem(placement: .automatic) {
-                            Menu("Jump to month", systemImage: "calendar") {
+                            Menu("Jump to month", systemImage: CubbyIcon.calendar.systemName) {
                                 ForEach(library.months) { month in
                                     Button(month.id.formatted(.dateTime.month(.wide).year())) {
                                         withAnimation(reduceMotion ? nil : .default) {
@@ -414,7 +414,7 @@ private struct PhotoLibraryBrowser: View {
     private var permissionFallback: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                Image(systemName: "photo.on.rectangle.angled").font(.title2)
+                Image(.photos).font(.title2)
                     .foregroundStyle(.secondary).accessibilityHidden(true)
                 // Benefit first; the button only starts the system's own permission prompt.
                 Text("See which photos are already in Cubby").font(.headline)
@@ -731,7 +731,8 @@ private struct MonthSection: View {
             }, onShowDetails: showDetails
         )
         .contextMenu {
-            Button("View photo and Cubby matches", systemImage: "info.circle", action: showDetails)
+            Button(
+                "View photo and Cubby matches", systemImage: CubbyIcon.info.systemName, action: showDetails)
         }
     }
 
@@ -770,7 +771,7 @@ private struct PhotoLibraryCell: View {
                             .saturation(dimPhotosInCubby && cellState.represented ? 0 : 1)
                             .brightness(dimPhotosInCubby && cellState.represented ? -0.25 : 0)
                     } else {
-                        Image(systemName: "photo").foregroundStyle(.secondary)
+                        Image(.image).foregroundStyle(.secondary)
                     }
                 }.clipped()
                 .overlay { PhotoCellChrome(state: cellState, developerOverlays: developerOverlays) }
@@ -801,7 +802,7 @@ private struct PhotoLibraryCell: View {
     private var detailsButton: some View {
         // Clear glass over the photo; the hit area is 44pt on both platforms around the 32pt mark.
         Button(action: onShowDetails) {
-            Image(systemName: "info")
+            Image(.info)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.white)
                 .frame(width: 32, height: 32)
@@ -914,7 +915,7 @@ private struct PhotoLibraryPreview: View {
                 NavigationLink {
                     ImageEntityDetailView(id: candidate.id)
                 } label: {
-                    Label("Open image in Cubby", systemImage: "arrow.up.right.square")
+                    Label("Open image in Cubby", icon: .externalLink)
                 }
             }
             DisclosureGroup("Match details") {

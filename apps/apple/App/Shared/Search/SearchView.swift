@@ -102,7 +102,7 @@ struct SearchContent: View {
                 }
                 #if os(iOS)
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Look up a code", systemImage: "barcode.viewfinder") {
+                        Button("Look up a code", systemImage: CubbyIcon.scanBarcode.systemName) {
                             scanning = true
                         }
                         .accessibilityHint("Scan or enter a barcode, ISBN, or label")
@@ -166,22 +166,20 @@ struct SearchContent: View {
             Picker("Kind", selection: $search.scope) {
                 Text("All").tag(EntityKey?.none)
                 ForEach(EntityCatalog.intentExposed, id: \.key) { descriptor in
-                    Label(descriptor.plural, systemImage: entitySymbol(for: descriptor.key))
+                    Label(descriptor.plural, icon: entitySymbol(for: descriptor.key))
                         .tag(EntityKey?.some(descriptor.key))
                 }
             }
             Picker("View", selection: $presentation) {
                 ForEach(ListPresentationChoice.allCases, id: \.self) { choice in
-                    Label(choice.label, systemImage: choice.symbol).tag(choice)
+                    Label(choice.label, icon: choice.symbol).tag(choice)
                 }
             }
         } label: {
             Label(
                 "Search options",
-                systemImage: search.scope == nil
-                    ? "line.3.horizontal.decrease.circle"
-                    : "line.3.horizontal.decrease.circle.fill"
-            )
+                icon: .filter
+            ).symbolVariant(search.scope == nil ? .none : .fill)
         }
     }
 
@@ -356,7 +354,7 @@ private struct SearchHitRow: View {
     var body: some View {
         CompactEntityRow(
             title: hit.title, imageURL: hit.imageURL,
-            symbol: hit.key.map(entitySymbol(for:)) ?? "questionmark.square",
+            symbol: hit.key.map(entitySymbol(for:)) ?? .unknown,
             emoji: hit.emoji.valueIfPresent.flatMap { $0 }
         ) {
             if let context = hit.context { Text(context) }

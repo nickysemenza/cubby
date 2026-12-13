@@ -2,8 +2,6 @@ import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
 import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import { type BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
-import { ArrowUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUpRight";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useQuery, useSuspenseInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -62,6 +60,8 @@ import {
   createCubbyColumnCollection,
   type CubbyTable,
 } from "~/ui/data-ink/table/table-features";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { OpenIcon } from "~/ui/icons/open.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -224,7 +224,7 @@ export function RelationSectionActions({
           aria-label={createLabel ?? `New ${singular.toLocaleLowerCase()}`}
           onClick={() => setCreating(true)}
         >
-          <PlusIcon />
+          <AddIcon />
           {createLabel ?? "Add"}
         </Button>
       ) : null}
@@ -246,7 +246,7 @@ export function RelationSectionActions({
           }
         >
           Open all
-          <ArrowUpRightIcon />
+          <OpenIcon />
         </Button>
       )}
       {dialog}

@@ -138,7 +138,7 @@ struct FieldEnvelopeTests {
             F.envelope(
                 assignment: F.inherit, controls: F.editable(canSetNone: true, canConfirm: true),
                 result: F.live(F.decision("LPY-4K7M", provenance: F.inherited("product", "PRD-4K7M")))))
-        #expect(inherited.state(field: field).systemImage == "list.bullet.indent")
+        #expect(inherited.state(field: field).icon == .inherited)
         #expect(inherited.actions(field: field).map(\.label) == ["Keep this value", "Set to Household"])
         #expect(
             inherited.actions(field: field).first?.payload

@@ -376,10 +376,10 @@ struct CalendarSpanBar: View {
             topLeadingRadius: bar.clippedStart ? 0 : 4, bottomLeadingRadius: bar.clippedStart ? 0 : 4,
             bottomTrailingRadius: bar.clippedEnd ? 0 : 4, topTrailingRadius: bar.clippedEnd ? 0 : 4)
         HStack(spacing: 4) {
-            if bar.clippedStart { Image(systemName: "chevron.left").font(.system(size: 7, weight: .bold)) }
+            if bar.clippedStart { Image(.chevronLeft).font(.system(size: 7, weight: .bold)) }
             Text(bar.title).font(.caption2.weight(.semibold)).lineLimit(1)
             Spacer(minLength: 0)
-            if bar.clippedEnd { Image(systemName: "chevron.right").font(.system(size: 7, weight: .bold)) }
+            if bar.clippedEnd { Image(.chevronRight).font(.system(size: 7, weight: .bold)) }
         }
         .foregroundStyle(CubbyTokens.foreground)
         .padding(.horizontal, 6)
@@ -403,7 +403,7 @@ struct CalendarChip: View {
     var body: some View {
         let entry = chip.entry
         HStack(spacing: 4) {
-            Image(systemName: CalendarStyle.symbol(entry, today: today))
+            Image(CalendarStyle.symbol(entry, today: today))
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(
                     chip.late != nil ? CubbyTokens.urgency : CalendarStyle.color(entry, today: today))

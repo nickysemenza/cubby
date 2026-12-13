@@ -5,7 +5,7 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { cn } from "cn";
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 import { Button } from "~/ui/primitives/button";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface";
 import { Unfolded } from "~/ui/surfaces/disclosure";
 
@@ -99,7 +99,7 @@ function DialogContent({
               />
             }
           >
-            <XIcon />
+            <CloseIcon />
             <span className="sr-only">Close</span>
           </DialogPrimitive.Close>
         )}

@@ -1,12 +1,12 @@
 import type { WAmount } from "@cubby/recipebridge";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { cn } from "cn";
 import { useMemo } from "react";
 import type { ReadonlyDeep } from "type-fest";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { ErrorIcon } from "~/ui/icons/error.gen";
 import { badgeVariants } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { formatAmounts } from "~/ui/primitives/format-amount";
@@ -174,7 +174,7 @@ export function ParsedIngredientTable({
                 ) : (
                   <Row as="span" align="center" gap="xs">
                     {isNew && (
-                      <WarningCircleIcon className="size-3 shrink-0 text-warning" />
+                      <ErrorIcon className="size-3 shrink-0 text-warning" />
                     )}
                     <span className={isNew ? "text-warning-ink" : ""}>
                       {name}
@@ -188,7 +188,7 @@ export function ParsedIngredientTable({
                         onClick={() => onCreate(parsed.name)}
                         title="Add to your library"
                       >
-                        <PlusIcon className="size-3" />
+                        <AddIcon className="size-3" />
                       </Button>
                     ) : (
                       isNew && (

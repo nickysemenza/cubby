@@ -1,4 +1,3 @@
-import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { cn } from "cn";
 import {
   createContext,
@@ -8,6 +7,7 @@ import {
 } from "react";
 
 import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface";
+import { InfoIcon } from "~/ui/icons/info.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,

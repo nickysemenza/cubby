@@ -1,8 +1,8 @@
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretUpIcon } from "@phosphor-icons/react/dist/csr/CaretUp";
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
 import type { FC } from "react";
 
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronUpIcon } from "~/ui/icons/chevron-up.gen";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
 import { Button } from "~/ui/primitives/button";
 
 interface FieldArrayItemControlsProps {
@@ -34,7 +34,7 @@ export const FieldArrayItemControls: FC<FieldArrayItemControlsProps> = ({
       onClick={() => move(index, Math.max(0, index - 1))}
       disabled={index === 0}
     >
-      <CaretUpIcon className="size-4" />
+      <ChevronUpIcon className="size-4" />
     </Button>
     <Button
       type="button"
@@ -45,7 +45,7 @@ export const FieldArrayItemControls: FC<FieldArrayItemControlsProps> = ({
       onClick={() => move(index, Math.min(fieldsLength - 1, index + 1))}
       disabled={index === fieldsLength - 1}
     >
-      <CaretDownIcon className="size-4" />
+      <ChevronDownIcon className="size-4" />
     </Button>
     <Button
       type="button"
@@ -56,7 +56,7 @@ export const FieldArrayItemControls: FC<FieldArrayItemControlsProps> = ({
       onClick={() => remove(index)}
       disabled={removeDisabled}
     >
-      <TrashIcon className="size-4" />
+      <DeleteIcon className="size-4" />
     </Button>
   </div>
 );

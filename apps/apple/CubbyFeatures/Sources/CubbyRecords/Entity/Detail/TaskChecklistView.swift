@@ -25,7 +25,7 @@ struct TaskChecklistSections: View {
         guard onAction != nil, let field = descriptor.field(key) else { return nil }
         return placement.actionBar.first { $0.kind == .quickField(key) }
             ?? PlacedAction(
-                id: "field.\(key)", kind: .quickField(key), label: field.label, symbol: "pencil")
+                id: "field.\(key)", kind: .quickField(key), label: field.label, symbol: .edit)
     }
 
     /// The `list.rowCommand` (Done), else the first declared quick action.
@@ -118,7 +118,7 @@ private struct TaskChecklistTitle: View {
                 refusal = action.reason ?? "\(action.label) is unavailable"
             }
         } label: {
-            Image(systemName: action.isApplied ? "checkmark.circle.fill" : "circle")
+            Image(action.isApplied ? .success : .incomplete)
                 .font(.title2)
                 .foregroundStyle(action.enabled ? CubbyTokens.interaction : Color.secondary)
                 .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
@@ -140,7 +140,9 @@ private struct TaskChecklistTitle: View {
         projectLink
             .contextMenu {
                 if let editProject, let perform {
-                    Button("Edit \(editProject.label)", systemImage: "pencil") { perform(editProject) }
+                    Button("Edit \(editProject.label)", systemImage: CubbyIcon.edit.systemName) {
+                        perform(editProject)
+                    }
                 }
             }
     }
@@ -183,12 +185,12 @@ private struct TaskChecklistFieldRow: View {
         EntityFieldValue.option(in: row.raw, field: field, surface: "detail")
     }
 
-    private var symbol: String {
+    private var symbol: CubbyIcon {
         switch field.key {
-        case "due": "calendar"
-        case "status": option?.glyph?.sfSymbol ?? "circle.dashed"
-        case "assigneeId": "person"
-        default: "circle"
+        case "due": .calendar
+        case "status": option?.glyph ?? .notStarted
+        case "assigneeId": .person
+        default: .incomplete
         }
     }
 
@@ -210,7 +212,7 @@ private struct TaskChecklistFieldRow: View {
             Label {
                 Text(field.label).foregroundStyle(CubbyTokens.foreground)
             } icon: {
-                Image(systemName: symbol).foregroundStyle(.secondary)
+                Image(symbol).foregroundStyle(.secondary)
             }
             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: CubbyTokens.Space.sm) }
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
@@ -220,7 +222,7 @@ private struct TaskChecklistFieldRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                 FieldValueStatus(raw: row.raw, field: field)
                 if edit != nil {
-                    Image(systemName: "chevron.forward")
+                    Image(.chevronRight)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
@@ -246,7 +248,7 @@ private struct TaskChecklistFieldRow: View {
         .accessibilityValue(TaskDueText.spoken(row.raw, field: field) ?? value ?? "None")
         .contextMenu {
             if let edit, let perform {
-                Button("Edit \(field.label)", systemImage: "pencil") { perform(edit) }
+                Button("Edit \(field.label)", systemImage: CubbyIcon.edit.systemName) { perform(edit) }
             }
             if let reference { RecordReferenceMenuItems(ref: RecordReference(reference)) }
         }
@@ -434,12 +436,9 @@ private struct TaskDependencySections: View {
         let finished = state?.value == "done"
         return NavigationLink(value: Route.entityDetail(.task, id: task.id)) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                Image(
-                    systemName: finished
-                        ? "checkmark.circle.fill" : (state?.glyph?.sfSymbol ?? "circle")
-                )
-                .foregroundStyle(finished ? Color.secondary : CubbyTokens.interaction)
-                .accessibilityHidden(true)
+                Image(finished ? .success : (state?.glyph ?? .incomplete))
+                    .foregroundStyle(finished ? Color.secondary : CubbyTokens.interaction)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(task.title)
                         .foregroundStyle(CubbyTokens.foreground)

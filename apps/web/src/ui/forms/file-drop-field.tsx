@@ -1,11 +1,11 @@
 import { countLabel } from "@cubby/shared/pluralize";
-import { FileArrowUpIcon } from "@phosphor-icons/react/dist/csr/FileArrowUp";
-import { UploadIcon } from "@phosphor-icons/react/dist/csr/Upload";
 import { cn } from "cn";
 import { useCallback, useState } from "react";
 import { type Accept, type FileRejection, useDropzone } from "react-dropzone";
 
 import { roundTo } from "~/lib/round-to";
+import { FileImportIcon } from "~/ui/icons/file-import.gen";
+import { UploadIcon } from "~/ui/icons/upload.gen";
 import { Button } from "~/ui/primitives/button";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -139,7 +139,7 @@ export function FileDropField({
             onClick={open}
             disabled={disabled}
           >
-            <FileArrowUpIcon aria-hidden />
+            <FileImportIcon aria-hidden />
             {label}
           </Button>
           {description && (

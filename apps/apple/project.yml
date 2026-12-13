@@ -292,6 +292,8 @@ targets:
       # The Household Pulse widget reads the snapshot the app stores. Compiled here instead of
       # linking CubbyKit, whose Rust FFI and GRDB do not fit a widget's memory budget.
       - path: CubbyKit/Sources/CubbyKitWorkflows/Today/HouseholdPulseSnapshot.swift
+      # The icon vocabulary; generated with no dependencies so the widget can compile it.
+      - path: CubbyKit/Sources/CubbyKit/Generated/CubbyIcon.swift
       # Shared colour roles (`Interaction`) for the widget.
       - path: App/Assets.xcassets
     info:

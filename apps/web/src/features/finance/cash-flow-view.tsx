@@ -6,7 +6,6 @@ import {
   CASH_FLOW_MAX_SCENARIOS,
   cashFlowScenarioSchema,
 } from "@cubby/schemas/cash-flow";
-import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
 import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useId, useState } from "react";
@@ -37,6 +36,7 @@ import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Picker } from "~/ui/forms/picker";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { BreakdownIcon } from "~/ui/icons/breakdown.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
@@ -619,7 +619,7 @@ function CashFlowProjection({
             content: (
               <Visualization
                 state={state}
-                icon={ChartBarIcon}
+                icon={BreakdownIcon}
                 message="Nothing to project."
                 subMessage="No landed spend in the last 12 months, no project envelopes, no committed Expenses, and no scenarios."
                 height={340}

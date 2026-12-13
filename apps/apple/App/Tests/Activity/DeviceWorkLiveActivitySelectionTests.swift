@@ -47,7 +47,7 @@ struct DeviceWorkLiveActivitySelectionTests {
         #expect(selected.additionalCount == 2)
         #expect(selected.progress == 0.2)
         #expect(selected.contentState().localActivityID == "upload")
-        #expect(selected.contentState().symbol == "arrow.up.doc")
+        #expect(selected.contentState().systemName == CubbyIcon.upload.systemName)
         #expect(DeviceWorkLiveSelection.select([], at: now) == nil)
     }
 
@@ -64,7 +64,7 @@ struct DeviceWorkLiveActivitySelectionTests {
         #expect(state.detail == queue.detail)
         #expect(state.progress == 0.25)
         #expect(state.estimatedRemaining == nil)
-        #expect(state.symbol == "photo.badge.gearshape")
+        #expect(state.systemName == CubbyIcon.imageJob.systemName)
         #expect(state.destinationURL?.absoluteString == "cubby://activity")
         #expect(DeviceWorkLiveSelection.select([], at: now) == nil)
     }
@@ -79,7 +79,7 @@ struct DeviceWorkLiveActivitySelectionTests {
         let state = selected.contentState()
         let presentation = DeviceWorkAttributes(sessionID: "synthetic").presentation(for: state)
         #expect(presentation.url?.absoluteString == "cubby://activity/RUN-ABCD")
-        #expect(presentation.symbol == "arrow.up.doc")
+        #expect(presentation.systemName == CubbyIcon.upload.systemName)
         let ended = DeviceWorkAttributes(sessionID: "synthetic").presentation(for: state.ending())
         #expect(ended.isRunning == false)
         #expect(ended.progress == nil)
@@ -94,7 +94,7 @@ struct DeviceWorkLiveActivitySelectionTests {
         let state = try JSONDecoder().decode(PhotoRunActivityAttributes.ContentState.self, from: payload)
         let attributes = PhotoRunActivityAttributes(runId: "RUN-ABCD")
         let presentation = attributes.presentation(for: state)
-        #expect(presentation.symbol == "exclamationmark.circle")
+        #expect(presentation.systemName == CubbyIcon.error.systemName)
         #expect(presentation.isRunning == false)
         #expect(presentation.url?.absoluteString == "cubby://activity/RUN-ABCD")
         #expect(state.shouldEnd)
@@ -105,13 +105,13 @@ struct DeviceWorkLiveActivitySelectionTests {
             phase: "completed", title: "Photo import complete", detail: "5 photos imported",
             completed: 5, total: 5, needsAttention: false)
         #expect(complete.shouldEnd)
-        #expect(attributes.presentation(for: complete).symbol == "checkmark.circle")
+        #expect(attributes.presentation(for: complete).systemName == CubbyIcon.approve.systemName)
         #expect(attributes.presentation(for: complete).isRunning == false)
         let processing = PhotoRunActivityAttributes.ContentState(
             phase: "describing", title: "Describing photos", detail: "3 of 5",
             completed: 3, total: 5, needsAttention: false)
         #expect(processing.shouldEnd == false)
-        #expect(attributes.presentation(for: processing).symbol == "photo.stack")
+        #expect(attributes.presentation(for: processing).systemName == CubbyIcon.photos.systemName)
         #expect(attributes.presentation(for: processing).isRunning)
     }
 

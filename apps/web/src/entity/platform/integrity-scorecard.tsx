@@ -5,11 +5,6 @@ import {
   type ProblemsCount,
   problemsCountSchema,
 } from "@cubby/schemas/problems";
-import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
-import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -25,6 +20,11 @@ import {
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { MaintenanceIcon } from "~/ui/icons/maintenance.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -374,7 +374,7 @@ function ProductWorklistLink({
         className="inline-flex items-center gap-1 text-xs text-link hover:underline"
       >
         {label}
-        <ArrowSquareOutIcon className="size-3" />
+        <ExternalLinkIcon className="size-3" />
       </a>
     );
   }
@@ -384,7 +384,7 @@ function ProductWorklistLink({
       className="inline-flex items-center gap-1 text-xs text-link hover:underline"
     >
       {label}
-      <ArrowSquareOutIcon className="size-3" />
+      <ExternalLinkIcon className="size-3" />
     </Link>
   );
 }
@@ -455,7 +455,7 @@ function ReferentialLivenessActions({
           disabled={busy}
           onClick={() => previewMutation.mutate({ dryRun: true })}
         >
-          <WrenchIcon className="size-3" />
+          <MaintenanceIcon className="size-3" />
           {previewMutation.isPending ? "Checking…" : "Preview repair"}
         </Button>
         {preview && preview.repairable > 0 ? (
@@ -524,7 +524,7 @@ function RemediationCell({
           className="inline-flex items-center gap-1 text-xs text-link hover:underline"
         >
           {remediation.label}
-          <ArrowSquareOutIcon className="size-3" />
+          <ExternalLinkIcon className="size-3" />
         </Link>
       );
     case "quality-view":
@@ -535,7 +535,7 @@ function RemediationCell({
           className="inline-flex items-center gap-1 text-xs text-link hover:underline"
         >
           {remediation.label}
-          <ArrowSquareOutIcon className="size-3" />
+          <ExternalLinkIcon className="size-3" />
         </Link>
       );
     case "product-worklist":
@@ -559,7 +559,7 @@ function StatusBadge({ row }: { row: ScorecardRow }) {
   if (row.timedOut) {
     return (
       <Badge variant="warning" size="sm">
-        <WarningCircleIcon className="size-3" />
+        <ErrorIcon className="size-3" />
         Timed out
       </Badge>
     );
@@ -567,7 +567,7 @@ function StatusBadge({ row }: { row: ScorecardRow }) {
   if (row.count === 0) {
     return (
       <Badge variant="positive" size="sm">
-        <CheckCircleIcon className="size-3" />
+        <SuccessIcon className="size-3" />
         Healthy
       </Badge>
     );
@@ -575,7 +575,7 @@ function StatusBadge({ row }: { row: ScorecardRow }) {
   if (row.def.group === "invariant") {
     return (
       <Badge variant="destructive" size="sm">
-        <WarningCircleIcon className="size-3" />
+        <ErrorIcon className="size-3" />
         Violation
       </Badge>
     );
@@ -803,7 +803,7 @@ export function IntegrityScorecard({
             disabled={reportQuery.isFetching}
             onClick={handleRefresh}
           >
-            <ArrowClockwiseIcon className="size-3.5" />
+            <RefreshIcon className="size-3.5" />
             {reportQuery.isFetching ? "Refreshing…" : "Refresh"}
           </Button>
         </Row>

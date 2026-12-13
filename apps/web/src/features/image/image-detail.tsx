@@ -1,6 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
-import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -8,6 +7,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { image as imageOperations } from "~/integrations/tanstack-query/generated/domains/image.gen";
 import { Image } from "~/ui/domain/image";
 import { Picker } from "~/ui/forms/picker";
+import { ImageIcon } from "~/ui/icons/image.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";

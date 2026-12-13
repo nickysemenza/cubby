@@ -108,7 +108,7 @@ struct BinView: View {
                         .font(.cubbyBody)
                         .foregroundStyle(CubbyTokens.foreground)
                     Spacer(minLength: CubbyTokens.Space.sm)
-                    Image(systemName: "chevron.right")
+                    Image(.chevronRight)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }

@@ -3,7 +3,6 @@ import {
   calendarItemLateDays,
 } from "@cubby/schemas/calendar";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
 import { cn } from "cn";
 import type { CSSProperties } from "react";
 
@@ -14,6 +13,7 @@ import { InheritedMarker } from "~/entity/fields/field-resolution";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
+import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 
 import {
   type CalendarMoneyTone,
@@ -490,7 +490,7 @@ function CalendarItemCard({
           >
             {card.gap && (
               <span className="text-warning-ink">
-                <CircleDashedIcon
+                <NotStartedIcon
                   className="me-0.5 inline size-2.5 align-[-1px]"
                   aria-hidden
                 />

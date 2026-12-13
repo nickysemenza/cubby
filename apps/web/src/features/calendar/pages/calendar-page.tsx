@@ -1,5 +1,4 @@
 import type { CalendarSourceKind } from "@cubby/schemas/calendar";
-import { ArrowsClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowsClockwise";
 import { useQueryClient } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
@@ -18,6 +17,7 @@ import {
   type CalendarSelection,
   UnifiedCalendar,
 } from "~/features/calendar/unified-calendar";
+import { SyncIcon } from "~/ui/icons/sync.gen";
 
 const route = getRouteApi("/_authenticated/calendar");
 
@@ -146,7 +146,7 @@ function ReadyCalendarBody() {
           {
             key: "connect",
             label: "Connect Calendar…",
-            icon: ArrowsClockwiseIcon,
+            icon: SyncIcon,
             onSelect: () => setConnectOpen(true),
           },
         ]}

@@ -1,6 +1,7 @@
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
 import { cn } from "cn";
 import type { FC } from "react";
+
+import { TimeIcon } from "~/ui/icons/time.gen";
 
 export interface QueryTiming {
   durationMs: number | null;
@@ -31,7 +32,7 @@ export const QueryTimingIndicator: FC<QueryTimingIndicatorProps> = ({
         className,
       )}
     >
-      <ClockIcon className="size-3" aria-hidden="true" />
+      <TimeIcon className="size-3" aria-hidden="true" />
       {displayText}
     </span>
   );

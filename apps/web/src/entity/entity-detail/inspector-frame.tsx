@@ -1,5 +1,4 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import { Link } from "@tanstack/react-router";
 import { useId, useEffect, useState, type ReactNode } from "react";
 
@@ -10,6 +9,7 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { recordOpeningState } from "~/entity/navigation/record-opening-state";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Button } from "~/ui/primitives/button";
 import { useInspectorLevel } from "~/ui/surfaces/floating-inspector";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
@@ -47,7 +47,7 @@ function OpenEntityLink({
         />
       }
     >
-      Open <ArrowSquareOutIcon />
+      Open <ExternalLinkIcon />
     </Button>
   );
 }

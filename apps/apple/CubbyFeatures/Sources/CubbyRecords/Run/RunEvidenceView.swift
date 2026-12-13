@@ -6,7 +6,7 @@ struct RunEvidenceLink: View {
     let runID: String
     @State private var showing = false
     var body: some View {
-        Button("Transcript, logs and AI usage", systemImage: "doc.text.magnifyingglass") { showing = true }
+        Button("Transcript, logs and AI usage", systemImage: CubbyIcon.evidence.systemName) { showing = true }
             .sheet(isPresented: $showing) {
                 NavigationStack { RunEvidenceView(runID: runID) }
             }

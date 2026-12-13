@@ -1,4 +1,3 @@
-import { IconContext } from "@phosphor-icons/react/dist/lib/context";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
@@ -42,6 +41,7 @@ import {
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
 import { seedClientSession } from "~/lib/session-seed";
 import { useNavAuthed } from "~/lib/use-nav-authed";
+import { IconProvider } from "~/ui/icon";
 import { ErrorDetailsDialogHost } from "~/ui/primitives/error-details-dialog";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 import { RouteNotFound } from "~/ui/primitives/route-not-found";
@@ -55,8 +55,6 @@ import appCss from "../styles.css?url";
 // Lazy: the command menu pulls in cmdk + react-markdown + the agent stream,
 // none of which is needed for first paint. Loaded on first ⌘K / search click.
 const GlobalCommandMenu = React.lazy(loadCommandMenu);
-const iconDefaults = { size: 24, weight: "regular" as const };
-
 // Keep production devtools out of the initial client path. The `devtools`
 // flag still controls whether this lazy chunk is requested and mounted.
 const loadTanStackDevtools = createClientOnlyFn(
@@ -199,7 +197,7 @@ function RootComponent() {
   );
 
   return (
-    <IconContext.Provider value={iconDefaults}>
+    <IconProvider>
       <TooltipProvider delay={400} closeDelay={100}>
         <Provider queryClient={queryClient}>
           <a
@@ -252,7 +250,7 @@ function RootComponent() {
           <DevtoolsWrapper />
         </Provider>
       </TooltipProvider>
-    </IconContext.Provider>
+    </IconProvider>
   );
 }
 

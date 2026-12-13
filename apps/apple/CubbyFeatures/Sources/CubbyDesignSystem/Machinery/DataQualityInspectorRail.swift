@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// One actionable gap in the rail's `Gaps` tray.
@@ -68,7 +69,7 @@ package struct DataQualityInspectorRail<Header: View>: View {
                 if !provenance.isEmpty { provenanceTray }
                 if let onOpenDossier {
                     CubbyButton(
-                        "Open Dossier", systemImage: "arrow.up.forward.square", role: .primary,
+                        "Open Dossier", icon: .externalLink, role: .primary,
                         fullWidth: true
                     ) {
                         onOpenDossier()
@@ -116,7 +117,7 @@ package struct DataQualityInspectorRail<Header: View>: View {
     }
 
     private var gapsTray: some View {
-        TrayContainer("Gaps", symbol: "checklist") {
+        TrayContainer("Gaps", symbol: .task) {
             if gaps.isEmpty {
                 Text(isLoading ? "Checking…" : "Nothing. This record is complete.")
                     .font(.subheadline)
@@ -143,7 +144,7 @@ package struct DataQualityInspectorRail<Header: View>: View {
     }
 
     private var provenanceTray: some View {
-        TrayContainer("Provenance", symbol: "arrow.turn.down.right") {
+        TrayContainer("Provenance", symbol: .inherited) {
             WellInset {
                 ForEach(provenance) { fact in
                     LabeledContent(fact.label) {

@@ -6,11 +6,6 @@ import {
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
-import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
-import { XCircleIcon } from "@phosphor-icons/react/dist/csr/XCircle";
 import { cn } from "cn";
 import pluralize from "pluralize";
 import { z } from "zod";
@@ -18,6 +13,11 @@ import { z } from "zod";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { FailureIcon } from "~/ui/icons/failure.gen";
+import { NotStartedIcon } from "~/ui/icons/not-started.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
+import { VerifiedIcon } from "~/ui/icons/verified.gen";
 import {
   formatPoints,
   pointsPerCheck,
@@ -88,12 +88,12 @@ export function DataQualityValue({
           })
         : null;
     const Icon = defect
-      ? XCircleIcon
+      ? FailureIcon
       : warning
-        ? WarningCircleIcon
+        ? ErrorIcon
         : quality.exempt
-          ? SealCheckIcon
-          : CheckCircleIcon;
+          ? VerifiedIcon
+          : SuccessIcon;
     return (
       <LazyTooltip content={description}>
         <span
@@ -146,7 +146,7 @@ export function DataQualityValue({
             data-quality-status={quality.status}
             className="inline-flex items-center text-muted-foreground/60"
           >
-            <CircleDashedIcon aria-hidden className="size-3.5 shrink-0" />
+            <NotStartedIcon aria-hidden className="size-3.5 shrink-0" />
             <span className="sr-only">{label}</span>
           </span>
         </LazyTooltip>
@@ -158,14 +158,14 @@ export function DataQualityValue({
         className="inline-flex items-center gap-1 text-xs text-muted-foreground"
         title={label}
       >
-        <CircleDashedIcon aria-hidden className="size-3.5 shrink-0" />
+        <NotStartedIcon aria-hidden className="size-3.5 shrink-0" />
         {label}
       </span>
     );
   }
   if (quality.missing === 0) {
     const isExcepted = quality.status === "complete_with_exceptions";
-    const Icon = isExcepted ? SealCheckIcon : CheckCircleIcon;
+    const Icon = isExcepted ? VerifiedIcon : SuccessIcon;
     const tone = isExcepted ? "text-muted-foreground" : "text-positive/85";
     if (dense) {
       return (
@@ -192,7 +192,7 @@ export function DataQualityValue({
     );
   }
   const isDefect = quality.status === "defect";
-  const Icon = isDefect ? XCircleIcon : WarningCircleIcon;
+  const Icon = isDefect ? FailureIcon : ErrorIcon;
   const detailText = `${label} · ${countLabel(quality.missing, isDefect ? "issue" : "gap")}`;
   return (
     <LazyTooltip content={detailText}>

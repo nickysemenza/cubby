@@ -44,10 +44,10 @@ const swiftString = (value: string): string => JSON.stringify(value);
  * marketing version is the server's compatibility minimum.
  */
 export const renderSwiftSharedConstants = (): EntityArtifacts[] => {
-  const domainCases = (property: "label" | "sfSymbol") =>
+  const domainCases = (property: "label" | "icon") =>
     WAYFINDING_DOMAINS.map(
       (domain) =>
-        `        case .${domain}: ${swiftString(WAYFINDING_DOMAIN_PRESENTATION[domain][property])}`,
+        `        case .${domain}: ${property === "icon" ? `.${WAYFINDING_DOMAIN_PRESENTATION[domain].icon}` : swiftString(WAYFINDING_DOMAIN_PRESENTATION[domain].label)}`,
     ).join("\n");
   return [
     {
@@ -64,8 +64,8 @@ public enum SidebarManifest {
         public let label: String
         public let route: String
         public let entity: EntityKey?
-        /// Entity destinations use EntityManifest's descriptor SF Symbol.
-        public let sfSymbol: String?
+        /// Entity destinations draw EntityManifest's descriptor icon.
+        public let icon: CubbyIcon?
     }
     public struct Section: Identifiable, Sendable {
         public let id: String
@@ -79,7 +79,7 @@ ${SIDEBAR_SECTIONS.map(
   (
     section,
   ) => `        Section(id: ${swiftString(section.id)}, label: ${swiftString(section.label)}, domain: ${section.domain ? `.${section.domain}` : "nil"}, defaultFolded: ${section.defaultFolded}, destinations: [
-${section.destinations.map((destination) => `            Destination(label: ${swiftString(destination.label)}, route: ${swiftString(destination.route)}, entity: ${"entity" in destination ? `.${swiftCaseName(destination.entity)}` : "nil"}, sfSymbol: ${"sfSymbol" in destination ? swiftString(destination.sfSymbol) : "nil"}),`).join("\n")}
+${section.destinations.map((destination) => `            Destination(label: ${swiftString(destination.label)}, route: ${swiftString(destination.route)}, entity: ${"entity" in destination ? `.${swiftCaseName(destination.entity)}` : "nil"}, icon: ${"icon" in destination ? `.${destination.icon}` : "nil"}),`).join("\n")}
         ]),`,
 ).join("\n")}
     ]
@@ -220,10 +220,10 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         `${domainCases("label")}\n` +
         "        }\n" +
         "    }\n\n" +
-        "    /// The group glyph (`WAYFINDING_DOMAIN_PRESENTATION.sfSymbol`).\n" +
-        "    public var sfSymbol: String {\n" +
+        "    /// The group icon (`WAYFINDING_DOMAIN_PRESENTATION.icon`).\n" +
+        "    public var icon: CubbyIcon {\n" +
         "        switch self {\n" +
-        `${domainCases("sfSymbol")}\n` +
+        `${domainCases("icon")}\n` +
         "        }\n" +
         "    }\n" +
         "}\n",

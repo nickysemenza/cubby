@@ -1,7 +1,7 @@
 import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox"
 import { cn } from "cn"
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check"
-import { MinusIcon } from "@phosphor-icons/react/dist/csr/Minus"
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { DecrementIcon } from "~/ui/icons/decrement.gen";
 
 /** The checkbox box; table rows draw it on a plain button with the same look. */
 export const checkboxClassName =
@@ -22,7 +22,7 @@ function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
         className={checkboxIndicatorClassName}
       >
         {/* Indeterminate is always a prop, so one glyph is enough. */}
-        {props.indeterminate ? <MinusIcon /> : <CheckIcon />}
+        {props.indeterminate ? <DecrementIcon /> : <CheckIcon />}
       </CheckboxPrimitive.Indicator>
     </CheckboxPrimitive.Root>
   )

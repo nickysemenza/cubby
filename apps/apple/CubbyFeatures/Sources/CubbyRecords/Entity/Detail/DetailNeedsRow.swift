@@ -55,7 +55,7 @@ struct DetailNeedsRow: View {
     /// "Needs you" with its citron live count.
     private var label: some View {
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            Image(systemName: "checklist")
+            Image(.task)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .cubbyIconSlot(relativeTo: .footnote)
@@ -93,7 +93,7 @@ struct DetailNeedsRow: View {
         }
         ForEach(failing) { check in
             VStack(alignment: .leading, spacing: 2) {
-                Label(check.label, systemImage: "exclamationmark.triangle")
+                Label(check.label, icon: .warning)
                     .font(.subheadline)
                 Text(check.detail)
                     .font(.caption)
@@ -166,7 +166,7 @@ struct DetailQualityFoot: View {
                 HStack {
                     Text(label).monospacedDigit()
                     Spacer(minLength: CubbyTokens.Space.sm)
-                    Image(systemName: "info.circle").accessibilityHidden(true)
+                    Image(.info).accessibilityHidden(true)
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)

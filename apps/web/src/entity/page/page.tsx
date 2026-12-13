@@ -19,6 +19,7 @@ import {
   ListPageHeader,
   RecordTitleBar,
 } from "~/entity/page/entity-page-header";
+import { InkTableContext } from "~/ui/data-ink/table/density";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { type PageLayout, PageWrapper } from "~/ui/surfaces/page-wrapper";
 
@@ -246,7 +247,11 @@ function ListPageShell(props: PageListProps) {
       </div>
     </PageWrapper>
   );
-  return <PageCanvas canvas={props.canvas}>{page}</PageCanvas>;
+  return (
+    <InkTableContext value={entity === "task"}>
+      <PageCanvas canvas={props.canvas}>{page}</PageCanvas>
+    </InkTableContext>
+  );
 }
 
 /** Paper-canvas backdrop under a page when it opts in. */

@@ -1,4 +1,3 @@
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 
 import { entityDetailFor } from "~/entity/entity-detail";
@@ -8,6 +7,7 @@ import { rowDisplayCover } from "~/entity/model/row-display-cover";
 import { Page } from "~/entity/page/page";
 import { detailPage, notFoundPage } from "~/entity/routing/detail-page";
 import EditRecipeForm from "~/features/recipe/edit-recipe";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 
 const route = getRouteApi("/_authenticated/recipes/$shortcode");
@@ -35,7 +35,7 @@ function RecipeDetailBody({
       heroActions={{
         primary: (
           <Button onClick={stopEditing} variant="outline" size="sm">
-            <XIcon />
+            <CloseIcon />
             Cancel
           </Button>
         ),

@@ -78,15 +78,15 @@ package struct OperatorSectionView: View {
     @ViewBuilder private func links(_ summary: OperatorSummary?) -> some View {
         if let summary {
             if let runID = summary.runId {
-                Button("Open run \(runID)", systemImage: EntityCatalog[.run].sfSymbol) {
+                Button("Open run \(runID)", systemImage: EntityCatalog[.run].icon.systemName) {
                     appModel.navigator.openRecord(RecordSelection(key: .run, id: runID))
                 }
             }
             if let sentry = summary.sentryUrl.flatMap(URL.init(string:)) {
-                Link(destination: sentry) { Label("Open in Sentry", systemImage: "safari") }
+                Link(destination: sentry) { Label("Open in Sentry", icon: .openInBrowser) }
             }
             if let logs = summary.cloudflareUrl.flatMap(URL.init(string:)) {
-                Link(destination: logs) { Label("Worker logs", systemImage: "safari") }
+                Link(destination: logs) { Label("Worker logs", icon: .openInBrowser) }
             }
         }
         CopyDiagnosticsButton {
@@ -147,12 +147,12 @@ private struct OperatorHealthLine: View {
         }
     }
 
-    private var symbol: String {
+    private var symbol: CubbyIcon {
         switch health {
-        case .ok: "checkmark.circle"
-        case .warning, .unrecognized: "exclamationmark.triangle"
-        case .error: "xmark.octagon"
-        case .stalled: "hourglass"
+        case .ok: .approve
+        case .warning, .unrecognized: .warning
+        case .error: .failure
+        case .stalled: .waiting
         }
     }
 }

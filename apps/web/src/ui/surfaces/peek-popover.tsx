@@ -1,4 +1,3 @@
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import {
   type CSSProperties,
   type ReactNode,
@@ -9,6 +8,7 @@ import {
 
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import {
@@ -191,7 +191,7 @@ export function PeekPopover({
                     aria-label="Close peek"
                     onClick={onClose}
                   >
-                    <XIcon />
+                    <CloseIcon />
                   </Button>
                 }
               />
@@ -221,7 +221,7 @@ export function PeekPopover({
                 aria-keyshortcuts="Escape"
                 onClick={onClose}
               >
-                <XIcon />
+                <CloseIcon />
               </Button>
             </header>
             <div className="min-h-0 overflow-y-auto overscroll-contain">

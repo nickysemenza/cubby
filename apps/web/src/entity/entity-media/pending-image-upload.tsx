@@ -1,11 +1,6 @@
 import type { EntityImage } from "@cubby/schemas/entity";
 import { ALLOWED_IMAGE_TYPES } from "@cubby/schemas/image";
 import { getErrorMessage } from "@cubby/shared";
-import { CameraIcon } from "@phosphor-icons/react/dist/csr/Camera";
-import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
-import { StarIcon } from "@phosphor-icons/react/dist/csr/Star";
 import { useMutation } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -19,6 +14,11 @@ import { FileDropField } from "~/ui/forms/file-drop-field";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { CameraIcon } from "~/ui/icons/camera.gen";
+import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { LinkIcon } from "~/ui/icons/link.gen";
+import { PrimaryIcon } from "~/ui/icons/primary.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Input } from "~/ui/primitives/input";
@@ -697,7 +697,7 @@ export function PendingImageUpload({
                       title="Make cover"
                       onClick={() => moveExistingImage(image.id, "front")}
                     >
-                      <StarIcon className="size-4" />
+                      <PrimaryIcon className="size-4" />
                     </Button>
                     <Button
                       type="button"
@@ -707,7 +707,7 @@ export function PendingImageUpload({
                       title="Move earlier"
                       onClick={() => moveExistingImage(image.id, "left")}
                     >
-                      <CaretLeftIcon className="size-4" />
+                      <ChevronLeftIcon className="size-4" />
                     </Button>
                     {index < currentExistingImages.length - 1 && (
                       <Button
@@ -718,7 +718,7 @@ export function PendingImageUpload({
                         title="Move later"
                         onClick={() => moveExistingImage(image.id, "right")}
                       >
-                        <CaretRightIcon className="size-4" />
+                        <ChevronRightIcon className="size-4" />
                       </Button>
                     )}
                   </div>

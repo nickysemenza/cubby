@@ -2,13 +2,13 @@ import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitio
 import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { countLabel } from "@cubby/shared/pluralize";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import type { QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { entityMetadata } from "~/entity/metadata";
 import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
 import { FactsDensityProvider } from "~/ui/domain/facts";
+import { AddIcon } from "~/ui/icons/add.gen";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { railFieldKeys } from "./detail-summary";
@@ -144,7 +144,7 @@ function CollapsibleEmptyFactGroup<E extends GenericDetailEntity>({
         >
           <span className="font-medium text-foreground">{group.title}</span>
           <span aria-hidden="true">·</span>
-          <PlusIcon aria-hidden="true" className="size-3 shrink-0" />
+          <AddIcon aria-hidden="true" className="size-3 shrink-0" />
           <span>Show {countLabel(group.fields.length, "empty field")}</span>
         </button>
       </div>

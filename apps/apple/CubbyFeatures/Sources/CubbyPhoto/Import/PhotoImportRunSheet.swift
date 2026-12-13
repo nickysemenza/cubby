@@ -120,7 +120,7 @@ struct PhotoImportRunSheet: View {
         Button {
             flow.startNewRun(items: items, client: appModel.client)
         } label: {
-            Label(importTitle, systemImage: "square.and.arrow.up")
+            Label(importTitle, icon: .share)
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
@@ -133,14 +133,14 @@ struct PhotoImportRunSheet: View {
         Form {
             if items.isEmpty {
                 Section {
-                    Label("No photos selected", systemImage: "photo.on.rectangle")
+                    Label("No photos selected", icon: .photos)
                     Text("Go back and select the photos to import.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             if let error = flow.prepareError {
                 Section {
-                    Label(error, systemImage: "exclamationmark.triangle")
+                    Label(error, icon: .warning)
                         .foregroundStyle(CubbyTokens.destructive)
                 }
             }
@@ -194,7 +194,7 @@ struct PhotoImportRunSheet: View {
                 if flow.notifyWhenReady && flow.notificationPermission == .denied {
                     Text("This import can't alert you while notifications are off. Your choice is kept.")
                         .font(.caption).foregroundStyle(.secondary)
-                    Button("Open System Settings", systemImage: "arrow.up.forward.app") {
+                    Button("Open System Settings", systemImage: CubbyIcon.externalLink.systemName) {
                         NotificationSystemPermission.openSystemSettings()
                     }
                     .accessibilityIdentifier("photos.run.notificationSystemSettings")
@@ -305,14 +305,14 @@ private struct RunningView: View {
             Text("Imported \(session.progress.uploaded) of \(session.progress.total)")
                 .font(.cubbyLabel)
             if let reason = session.progress.waitingReason {
-                Label(reason, systemImage: "hourglass")
+                Label(reason, icon: .waiting)
             }
             if let runID = session.runID, session.phase != .complete {
                 NavigationLink("View import") { runDestination(runID) }
             }
             if let runID = session.runID {
                 ShareLink(item: webReviewURL(runID)) {
-                    Label("Send to computer", systemImage: "square.and.arrow.up")
+                    Label("Send to computer", icon: .share)
                 }
                 Text(
                     "Open this same import on your computer to review the items. Your photos and progress stay with the run."
@@ -332,7 +332,7 @@ private struct RunningView: View {
             if !session.progress.failedIDs.isEmpty {
                 Label(
                     "\(session.progress.failedIDs.count) photo\(session.progress.failedIDs.count == 1 ? "" : "s") need a retry",
-                    systemImage: "exclamationmark.triangle"
+                    icon: .warning
                 )
                 .foregroundStyle(CubbyTokens.destructive)
             }
@@ -351,7 +351,7 @@ private struct RunningView: View {
             if !session.failedAnalysisPhotos.isEmpty {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     ForEach(session.failedAnalysisPhotos, id: \.id) { photo in
-                        Label(photo.file.filename, systemImage: "photo")
+                        Label(photo.file.filename, icon: .image)
                             .font(.cubbyLabel)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
@@ -382,12 +382,12 @@ private struct RunningView: View {
             EmptyView()
         case .complete:
             if let runID = session.runID {
-                Label("\(session.progress.uploaded) photos imported", systemImage: "checkmark.circle.fill")
+                Label("\(session.progress.uploaded) photos imported", icon: .success)
                     .foregroundStyle(CubbyTokens.positive)
                 if session.progress.analysisPending > 0,
                     session.progress.failedIDs.isEmpty
                 {
-                    Label("Photo details are still processing on this device.", systemImage: "hourglass")
+                    Label("Photo details are still processing on this device.", icon: .waiting)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 Text("The agent will propose item groups for your review before products are created.")
@@ -395,7 +395,7 @@ private struct RunningView: View {
                 NavigationLink {
                     runDestination(runID)
                 } label: {
-                    Label("View import", systemImage: "square.stack.3d.up")
+                    Label("View import", icon: .stack)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -413,7 +413,7 @@ private struct RunningView: View {
         case .interrupted:
             Text("This device will continue automatically when the app reopens.")
         case .failed(let message):
-            Label(message, systemImage: "exclamationmark.triangle")
+            Label(message, icon: .warning)
                 .foregroundStyle(CubbyTokens.destructive)
             Button("Retry failed photos") { onRetryUpload() }
                 .buttonStyle(.borderedProminent)

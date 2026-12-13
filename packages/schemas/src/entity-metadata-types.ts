@@ -1,3 +1,4 @@
+import type { CrossPlatformIconName } from "@cubby/shared/icons";
 import type { ShortcodeType } from "@cubby/shared";
 import type { z } from "zod";
 import type { ConnectedView } from "./connected-view-definitions";
@@ -48,7 +49,7 @@ type BrowserFilterOption = {
   readonly meta?: boolean;
   readonly role?: string;
   readonly color?: string;
-  readonly glyph?: { readonly phosphor: string; readonly sfSymbol: string };
+  readonly glyph?: CrossPlatformIconName;
   readonly patch?: Readonly<
     Record<string, string | number | boolean | readonly string[] | null>
   >;
@@ -210,7 +211,9 @@ export type EntityRosterData = Record<
   {
     singular: string;
     plural: string | null;
-    icons: { phosphor: string; sfSymbol: string; emoji: string };
+    /** The registry icon named by the entity key (`packages/shared/src/icons.ts`). */
+    icon: CrossPlatformIconName;
+    icons: { emoji: string };
     domain: string | null;
     titleField: string;
     recordIconEntityField: string | null;
@@ -226,7 +229,7 @@ export type EntityRosterData = Record<
     } | null;
     recordGlyph: {
       field: string;
-      glyphs: Readonly<Record<string, { phosphor: string; sfSymbol: string }>>;
+      glyphs: Readonly<Record<string, CrossPlatformIconName>>;
     } | null;
     merge: boolean;
     /** `specialized`: web merges through its own flow, not the generic kernel dialog. */

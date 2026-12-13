@@ -13,7 +13,7 @@ public struct CalendarCard: Hashable, Sendable {
         public let text: String
         public let tone: Tone
         /// An SF Symbol leading the figure (a delivered check, a late warning).
-        public let symbol: String?
+        public let symbol: CubbyIcon?
     }
 
     /// A small brand mark beside the context: a shipment's carrier logo.
@@ -39,7 +39,7 @@ public struct CalendarCard: Hashable, Sendable {
     /// The record's display image, when its kind shows one.
     public var imageURL: URL?
     /// A status glyph replacing the kind mark (a Task's or Project's status).
-    public var statusSymbol: String?
+    public var statusSymbol: CubbyIcon?
     public var statusLabel: String?
     public var context: String?
     /// Tracking numbers read in tabular mono.
@@ -157,9 +157,9 @@ extension CalendarCard {
             let start = day(shipment.startDate)
             card.imageURL = displayImageURL(shipment.source.fields.displayImages)
             if !isETA {
-                card.money = Money(text: "Delivered", tone: .positive, symbol: "checkmark")
+                card.money = Money(text: "Delivered", tone: .positive, symbol: .check)
             } else if start < today {
-                card.money = Money(text: "Late", tone: .warning, symbol: "exclamationmark.triangle")
+                card.money = Money(text: "Late", tone: .warning, symbol: .warning)
                 card.tentative = .late
             } else if start == today {
                 let status = shipment.statusLabel.flatMap { $0 == "Delivered" ? nil : $0 }
@@ -304,12 +304,12 @@ extension CalendarCard {
         }
     }
 
-    private static let statusSymbols: [String: String] = [
-        "not_started": "circle", "planning": "circle.dashed", "later": "circle.dashed",
-        "in_progress": "circle.lefthalf.filled", "blocked": "pause.circle", "done": "checkmark.circle.fill",
+    private static let statusSymbols: [String: CubbyIcon] = [
+        "not_started": .incomplete, "planning": .notStarted, "later": .notStarted,
+        "in_progress": .inProgress, "blocked": .paused, "done": .success,
     ]
 
-    private static func statusSymbol(_ status: String) -> String? { statusSymbols[status] }
+    private static func statusSymbol(_ status: String) -> CubbyIcon? { statusSymbols[status] }
 
     /// The manifest's label for an enum value, else the value spelled plainly.
     private static func optionLabel(_ entity: EntityKey, _ field: String, _ value: JSONValue) -> String? {

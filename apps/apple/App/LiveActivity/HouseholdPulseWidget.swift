@@ -76,7 +76,7 @@ struct HouseholdPulseWidgetView: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    Image(systemName: "house")
+                    Image(systemName: CubbyIcon.house.systemName)
                         .font(.title3)
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
@@ -149,7 +149,7 @@ struct HouseholdPulseWidgetView: View {
     @ViewBuilder
     private func arriving(_ count: Int) -> some View {
         if count > 0 {
-            Label(count == 1 ? "1 arriving" : "\(count) arriving", systemImage: "shippingbox")
+            Label(count == 1 ? "1 arriving" : "\(count) arriving", systemImage: CubbyIcon.shipment.systemName)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .labelStyle(.titleAndIcon)

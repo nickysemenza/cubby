@@ -120,7 +120,7 @@ struct EntitySelectionBar: View {
                 Spacer(minLength: CubbyTokens.Space.md)
                 ForEach(actions) { action in
                     actionButton(action) {
-                        Label(action.label, systemImage: action.symbol)
+                        Label(action.label, icon: action.symbol)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -138,7 +138,7 @@ struct EntitySelectionBar: View {
                     ForEach(actions) { action in
                         actionButton(action) {
                             VStack(spacing: 2) {
-                                Image(systemName: action.symbol).font(.body)
+                                Image(action.symbol).font(.body)
                                 Text(action.label).font(.caption2)
                             }
                             .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)

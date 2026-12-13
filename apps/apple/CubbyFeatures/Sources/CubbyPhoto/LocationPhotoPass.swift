@@ -244,10 +244,10 @@ package struct LocationPhotoPassView: View {
                                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }
                             NavigationLink(value: Route.entityDetail(.location, id: stop.id.rawValue)) {
-                                Label("Open location", systemImage: "arrow.up.right.square")
+                                Label("Open location", icon: .externalLink)
                             }
                         }
-                        Button("Take photo", systemImage: "camera") {
+                        Button("Take photo", systemImage: CubbyIcon.camera.systemName) {
                             capture = PhotoCaptureModel(
                                 client: appModel.client, entity: .location,
                                 entityID: stop.id.rawValue, entityTitle: stop.name,

@@ -1,4 +1,3 @@
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
 import { useId, useState, type ReactNode } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";
@@ -7,6 +6,7 @@ import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { SparkBars } from "~/ui/data-ink/spark-bars";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
+import { ResetIcon } from "~/ui/icons/reset.gen";
 import { LifecycleStepper } from "~/ui/machinery/lifecycle-stepper";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
@@ -443,7 +443,7 @@ export function KitchenSinkExamples() {
           Sample data only
         </span>
         <Button variant="outline" size="sm" onClick={() => reset(revision + 1)}>
-          <ArrowCounterClockwiseIcon />
+          <ResetIcon />
           Reset
         </Button>
       </div>

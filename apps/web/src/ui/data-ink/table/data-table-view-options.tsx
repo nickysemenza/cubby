@@ -1,8 +1,8 @@
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { GearSixIcon } from "@phosphor-icons/react/dist/csr/GearSix";
 import type { RowData } from "@tanstack/react-table";
 import { useState } from "react";
 
+import { OptionsIcon } from "~/ui/icons/options.gen";
+import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import {
@@ -110,7 +110,7 @@ export function ColumnVisibilityList<TData extends RowData>({
             disabled={!isCustomized}
             onClick={() => applyColumnLayout(table, defaults)}
           >
-            <ArrowCounterClockwiseIcon className="size-3.5" />
+            <ResetIcon className="size-3.5" />
             Restore default layout
           </Button>
         </div>
@@ -138,7 +138,7 @@ export function DataTableViewOptions<TData extends RowData>({
           />
         }
       >
-        <GearSixIcon className="size-3.5" />
+        <OptionsIcon className="size-3.5" />
         Columns
         {isCustomized && (
           <span className="font-mono text-2xs tracking-normal text-muted-foreground normal-case">

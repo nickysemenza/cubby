@@ -6,7 +6,6 @@ import {
 } from "@cubby/schemas/calendar";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { cn } from "cn";
 import { addDays, format, parseISO } from "date-fns";
 import { Fragment, type ReactNode } from "react";
@@ -14,6 +13,7 @@ import { Fragment, type ReactNode } from "react";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import {
   DisclosureBody,
@@ -393,7 +393,7 @@ export function PlanDinnerButton({
         onClick();
       }}
     >
-      <PlusIcon className="size-3 shrink-0" aria-hidden />
+      <AddIcon className="size-3 shrink-0" aria-hidden />
       Plan dinner
     </button>
   );

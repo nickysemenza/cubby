@@ -1,8 +1,6 @@
 import type { AuditEntityKind, AuditLogListOut } from "@cubby/schemas/audit";
 import type { AuditChannel } from "@cubby/schemas/context";
 import { getErrorMessage } from "@cubby/shared";
-import { PulseIcon } from "@phosphor-icons/react/dist/csr/Pulse";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { uniqBy } from "es-toolkit";
 import { Fragment, type ReactNode, useMemo } from "react";
@@ -22,6 +20,8 @@ import {
   RecordList,
   RecordRow,
 } from "~/ui/domain/record-list";
+import { ActivityIcon } from "~/ui/icons/activity.gen";
+import { ErrorIcon } from "~/ui/icons/error.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { Spinner } from "~/ui/primitives/spinner";
@@ -335,7 +335,7 @@ export function AuditLogList({
     return (
       <EmptyState
         size="page"
-        icon={WarningCircleIcon}
+        icon={ErrorIcon}
         description={
           getErrorMessage(error) || "Try again to load recent activity."
         }
@@ -370,7 +370,7 @@ export function AuditLogList({
     return (
       <EmptyState
         size={record ? "inline" : "page"}
-        icon={PulseIcon}
+        icon={ActivityIcon}
         description="Actions you take will appear here"
       >
         No activity yet

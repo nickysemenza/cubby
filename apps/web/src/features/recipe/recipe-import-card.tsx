@@ -2,9 +2,6 @@ import {
   composeNotesMarkdown,
   type ImportRecipe,
 } from "@cubby/schemas/import-recipe";
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { uniq } from "es-toolkit";
@@ -14,6 +11,9 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MarkdownText } from "~/entity/prose/markdown";
 import { wasm } from "~/lib/wasm";
 import { Image } from "~/ui/domain/image";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
@@ -281,7 +281,7 @@ function RecipeImportCardImpl({
                 size="sm"
                 onClick={onRetryPhoto}
               >
-                <ArrowCounterClockwiseIcon className="mr-1 size-3" />
+                <ResetIcon className="mr-1 size-3" />
                 Retry photo
               </Button>
             )}
@@ -365,7 +365,7 @@ function ImportStatus({ result }: { result: ImportResult | undefined }) {
   }
   return (
     <Row as="span" align="center" gap="xs" className="text-sm text-destructive">
-      <WarningCircleIcon className="size-4" /> {result.message}
+      <ErrorIcon className="size-4" /> {result.message}
     </Row>
   );
 }

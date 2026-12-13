@@ -103,7 +103,7 @@ struct BrowserCompanionSettingsSection: View {
                         .foregroundStyle(.secondary)
                     HStack(spacing: CubbyTokens.Space.sm) {
                         let url = handoff.safeResumeURL
-                        Button("Open in Chrome", systemImage: "arrow.up.forward.app") {
+                        Button("Open in Chrome", systemImage: CubbyIcon.externalLink.systemName) {
                             if let url { BrowserCompanionNotificationCoordinator.openInBrowser(url) }
                         }
                         .disabled(url == nil)
@@ -135,7 +135,7 @@ struct BrowserCompanionSettingsSection: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                Button("Copy code", systemImage: "doc.on.doc") { Self.copy(issued.connectionCode) }
+                Button("Copy code", systemImage: CubbyIcon.copy.systemName) { Self.copy(issued.connectionCode) }
                     .accessibilityIdentifier("settings.browser.copyCode")
                 Text(
                     """
@@ -154,7 +154,7 @@ struct BrowserCompanionSettingsSection: View {
                 if issuing {
                     LoadingIndicator(label: "Creating code")
                 } else {
-                    Button("Create connection code", systemImage: "key") { Task { await issueCode() } }
+                    Button("Create connection code", systemImage: CubbyIcon.key.systemName) { Task { await issueCode() } }
                         .disabled(deviceLabel.trimmingCharacters(in: .whitespaces).isEmpty)
                         .accessibilityIdentifier("settings.browser.createCode")
                 }
@@ -175,7 +175,7 @@ struct BrowserCompanionSettingsSection: View {
                 .accessibilityIdentifier("settings.browser.macSignInNotifications")
             Link(destination: model.webHandoff.url(.route(path: "/settings", fragment: "browser-companion")))
             {
-                Label("All browser settings on the web", systemImage: "arrow.up.forward.app")
+                Label("All browser settings on the web", systemImage: CubbyIcon.externalLink.systemName)
             }
         } footer: {
             Text(

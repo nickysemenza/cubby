@@ -37,14 +37,14 @@ struct RootTabsView: View {
         ) {
             ForEach(PhoneTab.primary) { tab in
                 Tab(
-                    tab.title, systemImage: tab.symbol, value: tab,
+                    tab.title, systemImage: tab.symbol.systemName, value: tab,
                     role: tab == .find ? .search : nil
                 ) {
                     NavigationStack(path: navigator.path(for: tab)) {
                         PhoneTabRootView(tab: tab)
                             .toolbar {
                                 ToolbarItem(placement: .topBarTrailing) {
-                                    Button("Capture", systemImage: "camera") {
+                                    Button("Capture", systemImage: CubbyIcon.camera.systemName) {
                                         navigator.openCamera(mode: nil)
                                     }
                                     .accessibilityHint("Opens the camera to scan, count, or photograph")
@@ -57,7 +57,7 @@ struct RootTabsView: View {
                     tab == .work && model.needsYouCount > 0 ? Text(model.needsYouCount, format: .number) : nil
                 )
             }
-            Tab("Settings", systemImage: PhoneTab.settings.symbol, value: PhoneTab.settings) {
+            Tab("Settings", systemImage: PhoneTab.settings.symbol.systemName, value: PhoneTab.settings) {
                 NavigationStack(path: navigator.path(for: PhoneTab.settings)) {
                     PhoneTabRootView(tab: .settings)
                 }
@@ -65,7 +65,10 @@ struct RootTabsView: View {
             .tabPlacement(.sidebarOnly)
             .hidden(horizontalSizeClass == .compact)
             // No stack around it: the day card floats over the grid with a stack of its own.
-            Tab(PhoneTab.calendar.title, systemImage: PhoneTab.calendar.symbol, value: PhoneTab.calendar) {
+            Tab(
+                PhoneTab.calendar.title, systemImage: PhoneTab.calendar.symbol.systemName,
+                value: PhoneTab.calendar
+            ) {
                 CalendarScreen(host: .section)
             }
             .tabPlacement(.sidebarOnly)
@@ -103,8 +106,10 @@ struct RootTabsView: View {
                 PhoneTabRootView(tab: .capture)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("Close", systemImage: "xmark") { navigator.phoneTab = tabBehindCapture }
-                                .accessibilityIdentifier("capture.close")
+                            Button("Close", systemImage: CubbyIcon.close.systemName) {
+                                navigator.phoneTab = tabBehindCapture
+                            }
+                            .accessibilityIdentifier("capture.close")
                         }
                     }
             }

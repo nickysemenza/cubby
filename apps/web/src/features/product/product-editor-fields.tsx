@@ -8,7 +8,6 @@ import { partitionEntityFiles } from "@cubby/schemas/image";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
 import { redundantTokens } from "@cubby/shared/redundant-tokens";
 import { type NutrientKey, TIER1_NUTRIENTS } from "@cubby/usda";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useMemo, useRef, useState } from "react";
 import {
@@ -37,6 +36,7 @@ import { Image } from "~/ui/domain/image";
 import { ChipsInput } from "~/ui/forms/chips-input";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { NullableNumericField, UnifiedTextField } from "~/ui/forms/form-utils";
+import { SearchIcon } from "~/ui/icons/search.gen";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
@@ -307,7 +307,7 @@ export function ProductBarcodeField({
           {isLookingUp ? (
             <Spinner aria-hidden="true" />
           ) : (
-            <MagnifyingGlassIcon className="size-4" />
+            <SearchIcon className="size-4" />
           )}
           <span className="ml-1">Lookup</span>
         </Button>

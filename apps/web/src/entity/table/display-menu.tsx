@@ -1,7 +1,6 @@
-import { GearSixIcon } from "@phosphor-icons/react/dist/csr/GearSix";
-import { SlidersHorizontalIcon } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
 import { createContext, useState, type ReactNode } from "react";
 
+import { OptionsIcon } from "~/ui/icons/options.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,
@@ -62,7 +61,7 @@ export function DisplayMenu({
             />
           }
         >
-          <SlidersHorizontalIcon className="size-3.5" />
+          <OptionsIcon className="size-3.5" />
           Display
           {customized && (
             <span
@@ -83,7 +82,7 @@ export function DisplayMenu({
                 className="h-(--input-height) text-sm"
                 onClick={() => setColumnsOpen(true)}
               >
-                <GearSixIcon className="size-3.5" />
+                <OptionsIcon className="size-3.5" />
                 Columns…
               </Button>
             </DisplayRow>

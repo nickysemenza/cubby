@@ -1,6 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
-import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import type { ReactNode } from "react";
 import { Fragment, Suspense, useContext, useState } from "react";
 
@@ -10,6 +9,7 @@ import {
   loadedEntityWebPlugins,
   useEntityWebPlugin,
 } from "~/entity/plugin-registry";
+import { MoreIcon } from "~/ui/icons/more.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -366,7 +366,7 @@ function PanelActionButtons({
               />
             }
           >
-            <DotsThreeIcon />
+            <MoreIcon />
           </PopoverTrigger>
           <PopoverContent
             keepMounted
@@ -442,7 +442,7 @@ function MenuActionButtons({
               <Button variant="outline" size="sm" aria-label="More actions" />
             }
           >
-            <DotsThreeIcon />
+            <MoreIcon />
             More actions
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">

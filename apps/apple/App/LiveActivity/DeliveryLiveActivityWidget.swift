@@ -23,10 +23,10 @@ struct DeliveryLiveActivityWidget: Widget {
                     Label(
                         state.allDelivered
                             ? "Delivered" : (outCount > 0 ? "Out for delivery" : "Delayed"),
-                        systemImage: state.allDelivered
-                            ? "checkmark.circle.fill"
-                            : (outCount > 0 ? "shippingbox.fill" : "clock.badge.exclamationmark")
+                        systemImage: (state.allDelivered
+                            ? CubbyIcon.success : (outCount > 0 ? .shipment : .overdue)).systemName
                     )
+                    .symbolVariant(!state.allDelivered && outCount > 0 ? .fill : .none)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(
                         state.allDelivered ? .green : (outCount > 0 ? Color("Interaction") : .orange))
@@ -73,7 +73,9 @@ struct DeliveryLiveActivityWidget: Widget {
                 data: thumbData, delivered: item.delivered,
                 isLogo: item.isLogoThumbnail == true, size: 20)
         } else {
-            Image(systemName: state.allDelivered ? "checkmark.circle.fill" : "shippingbox.fill")
+            Image(
+                systemName: state.allDelivered ? CubbyIcon.success.systemName : CubbyIcon.shipment.systemName
+            ).symbolVariant(state.allDelivered ? .none : .fill)
                 .foregroundStyle(state.allDelivered ? .green : Color("Interaction"))
                 .accessibilityLabel(state.allDelivered ? "Delivered" : "Out for delivery")
         }
@@ -89,7 +91,8 @@ private struct DeliveryLockScreenView: View {
         if state.items.count == 1, state.overflowCount == 0, let item = state.items.first {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
-                    Label(item.statusLabel, systemImage: item.statusSymbol)
+                    Label(item.statusLabel, systemImage: item.statusSymbol.systemName)
+                        .symbolVariant(item.delivered || item.delayed == true ? .none : .fill)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(item.statusColor)
                     Spacer(minLength: 8)
@@ -133,11 +136,12 @@ private struct DeliveryLockScreenView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Label(
                         headerTitle,
-                        systemImage: state.allDelivered ? "checkmark.circle.fill" : "shippingbox.fill"
-                    )
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(state.allDelivered ? .green : .secondary)
-                    .lineLimit(1)
+                        systemImage: state.allDelivered
+                            ? CubbyIcon.success.systemName : CubbyIcon.shipment.systemName
+                    ).symbolVariant(state.allDelivered ? .none : .fill)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(state.allDelivered ? .green : .secondary)
+                        .lineLimit(1)
                     Spacer(minLength: 8)
                     Text(hiddenCount > 0 ? "+\(hiddenCount) more" : "Cubby")
                         .font(.caption2.weight(.medium))
@@ -205,12 +209,12 @@ private struct DeliveryRowLink: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if item.delivered {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: CubbyIcon.success.systemName)
                     .font(.caption)
                     .foregroundStyle(.green)
                     .accessibilityLabel("Delivered")
             } else if item.delayed == true {
-                Image(systemName: "clock.badge.exclamationmark")
+                Image(systemName: CubbyIcon.overdue.systemName)
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .accessibilityLabel("Delayed")
@@ -243,9 +247,8 @@ extension DeliveryActivityAttributes.Item {
         delivered ? "Delivered" : delayed == true ? "Delayed" : "Out for delivery"
     }
 
-    var statusSymbol: String {
-        delivered
-            ? "checkmark.circle.fill" : delayed == true ? "clock.badge.exclamationmark" : "shippingbox.fill"
+    var statusSymbol: CubbyIcon {
+        delivered ? .success : delayed == true ? .overdue : .shipment
     }
 
     var statusColor: Color {
@@ -290,7 +293,8 @@ struct DeliveryThumbnailView: View {
                 }
             } else {
                 Color.secondary.opacity(0.14)
-                Image(systemName: delivered ? "checkmark.circle.fill" : "shippingbox.fill")
+                Image(systemName: delivered ? CubbyIcon.success.systemName : CubbyIcon.shipment.systemName)
+                    .symbolVariant(delivered ? .none : .fill)
                     .font(.system(size: size * 0.42))
                     .foregroundStyle(delivered ? Color.green : Color("Interaction"))
             }

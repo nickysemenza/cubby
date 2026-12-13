@@ -1,3 +1,4 @@
+import type { AppleIconName } from "@cubby/shared/icons";
 import { imageOut } from "./entity-definitions/field-primitives";
 import { dataQuality } from "./data-quality-shape";
 import { locationValuation } from "./location-fields";
@@ -704,8 +705,8 @@ type NativeFlowId = (typeof NATIVE_FLOWS)[number];
 export type NativeHeroActionPlan = {
   /** The menu title, sentence case (the web registry's label without its trailing `...`). */
   readonly label: string;
-  /** An SF Symbol name. */
-  readonly symbol: string;
+  /** The menu icon, a registry name (`packages/shared/src/icons.ts`) Apple draws. */
+  readonly icon: AppleIconName;
 } & (
   | {
       /** `resources.<entity>.delete`, behind the connection-impact preview. */
@@ -796,7 +797,7 @@ const tradeOptions = tradeValues.map((value) => ({
 export const nativeHeroActionPlans = {
   fetchLogo: {
     label: "Fetch or refresh logo",
-    symbol: "photo",
+    icon: "image",
     kind: "operation",
     operation: "vendor.fetchLogo",
     entities: ["vendor"],
@@ -807,14 +808,14 @@ export const nativeHeroActionPlans = {
   },
   delete: {
     label: "Delete",
-    symbol: "trash",
+    icon: "delete",
     kind: "delete",
     confirmation: "destructive",
     preview: "entity.connections",
   },
   discard: {
     label: "Discard",
-    symbol: "minus.square",
+    icon: "remove",
     kind: "operation",
     operation: "product.discard",
     entities: ["product"],
@@ -868,7 +869,7 @@ export const nativeHeroActionPlans = {
   },
   addToInventory: {
     label: "Add to inventory",
-    symbol: "shippingbox",
+    icon: "item",
     kind: "operation",
     operation: "inventory.bulkAdd",
     entities: ["product"],
@@ -889,7 +890,7 @@ export const nativeHeroActionPlans = {
   },
   recordSale: {
     label: "Record sale",
-    symbol: "dollarsign.circle",
+    icon: "reimbursement",
     kind: "create",
     entity: "expense",
     entities: ["product"],
@@ -904,7 +905,7 @@ export const nativeHeroActionPlans = {
   },
   complete: {
     label: "Done",
-    symbol: "checkmark.circle",
+    icon: "approve",
     kind: "setField",
     entities: ["task"],
     field: "status",
@@ -913,7 +914,7 @@ export const nativeHeroActionPlans = {
   },
   receive: {
     label: "Receive into inventory",
-    symbol: "tray.and.arrow.down",
+    icon: "inbox",
     kind: "flow",
     // The same review `inventory.receiveExpense` drives from a Purchase's receiving section:
     // already-counted stock is shown before any units are added.
@@ -923,7 +924,7 @@ export const nativeHeroActionPlans = {
   },
   moveTo: {
     label: "Move to",
-    symbol: "arrow.left.arrow.right",
+    icon: "transfer",
     kind: "operation",
     operation: "inventory.moveEntries",
     entities: ["inventory"],
@@ -938,14 +939,14 @@ export const nativeHeroActionPlans = {
   },
   adjustAmount: {
     label: "Adjust amount",
-    symbol: "plusminus",
+    icon: "adjust",
     kind: "editField",
     entities: ["inventory"],
     field: "amount",
   },
   setStatus: {
     label: "Set status",
-    symbol: "checklist",
+    icon: "task",
     kind: "setField",
     entities: ["project"],
     field: "status",
@@ -968,7 +969,7 @@ type NativeRecordCondition = {
  */
 export type NativeRecordActionPlan = {
   readonly label: string;
-  readonly symbol: string;
+  readonly icon: AppleIconName;
   readonly entities: readonly Entity[];
   readonly when?: readonly NativeRecordCondition[];
 } & (
@@ -983,7 +984,7 @@ export type NativeRecordActionPlan = {
 export const nativeRecordActionPlans = {
   photoPass: {
     label: "Photo pass from this location",
-    symbol: "camera.on.rectangle",
+    icon: "camera",
     kind: "flow",
     flow: "locationPhotoPass",
     entities: ["location"],
@@ -992,7 +993,7 @@ export const nativeRecordActionPlans = {
   // both sit with the allocations in the transaction's overview.
   reviewBooking: {
     label: "Review booking on web",
-    symbol: "safari",
+    icon: "openInBrowser",
     kind: "handoff",
     web: { section: "overview", label: "Review booking on web" },
     entities: ["financialTransaction"],
@@ -1012,7 +1013,7 @@ export const nativeRecordActionPlans = {
 export const nativeCollectionActionPlans = {
   analyzeLocation: {
     label: "Analyze photos",
-    symbol: "eye",
+    icon: "describeImage",
     kind: "operation",
     operation: "ai.describeLocation",
     entities: ["location"],
@@ -1027,7 +1028,7 @@ export const nativeCollectionActionPlans = {
   },
   attachImage: {
     label: "Attach to record",
-    symbol: "link.badge.plus",
+    icon: "attachment",
     kind: "operation",
     operation: "image.attachExisting",
     entities: ["image"],
@@ -1066,7 +1067,7 @@ export const nativeCollectionActionPlans = {
   },
   reviewLabelNutrition: {
     label: "Review detected nutrition",
-    symbol: "text.magnifyingglass",
+    icon: "evidence",
     kind: "operation",
     operation: "imageProcessing.status",
     entities: ["product"],

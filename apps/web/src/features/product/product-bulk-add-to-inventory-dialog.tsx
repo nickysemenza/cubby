@@ -30,7 +30,6 @@ import { positiveAmount } from "@cubby/schemas/inventory";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
 import { countLabel } from "@cubby/shared/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type FC, useEffect } from "react";
 import { FormProvider, useFieldArray, useForm } from "react-hook-form";
@@ -50,6 +49,7 @@ import { product as productOperations } from "~/integrations/tanstack-query/gene
 import { savedWithBackgroundWork } from "~/lib/recompute-summary";
 import { requiredLocationCode } from "~/ui/forms/form-fields";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";

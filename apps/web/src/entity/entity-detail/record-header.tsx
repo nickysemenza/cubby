@@ -11,6 +11,7 @@ import {
   recordStage as kernelStage,
   type RecordStage as KernelStage,
 } from "@cubby/schemas/field-provenance";
+import type { CrossPlatformIconName } from "@cubby/shared/icons";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
@@ -109,7 +110,7 @@ export function recordStateOf<E extends GenericDetailEntity>(
 export interface RecordKind {
   label: string;
   description?: string;
-  glyph?: { phosphor: string };
+  glyph?: CrossPlatformIconName;
 }
 
 export function recordKindOf<E extends GenericDetailEntity>(

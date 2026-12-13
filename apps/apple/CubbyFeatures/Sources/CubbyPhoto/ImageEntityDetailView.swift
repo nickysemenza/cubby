@@ -59,7 +59,7 @@ package struct ImageEntityDetailView: View {
                     } else if diagnostics.server == nil, diagnostics.device == nil {
                         Text("Run diagnostics to compare local Vision results with the stored analysis.")
                             .foregroundStyle(.secondary)
-                        Button("Run diagnostics", systemImage: "viewfinder") {
+                        Button("Run diagnostics", systemImage: CubbyIcon.scan.systemName) {
                             diagnostics.run(id: id, detail: detail, client: appModel.client)
                         }
                         .accessibilityIdentifier("image.diagnostics.run")
@@ -234,7 +234,7 @@ private struct PhotoTab: View {
                     filters: EntityFilterState(
                         entity: .imageJob, urlFilters: ["imageId": detail.id.rawValue]))
             ) {
-                Label("Image jobs", systemImage: "photo.badge.checkmark")
+                Label("Image jobs", icon: .imageJob)
             }
         }.detailContentsAnchor("processing-jobs")
         ContinuousDetailSection(title: "Provenance") {
@@ -351,7 +351,7 @@ private struct ImageAnalysisRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(analysis.result.description).lineLimit(3)
-                if analysis.preferred { Image(systemName: "checkmark.seal.fill").foregroundStyle(.tint) }
+                if analysis.preferred { Image(.verified).symbolVariant(.fill).foregroundStyle(.tint) }
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(analysis.provider) · \(analysis.model)")

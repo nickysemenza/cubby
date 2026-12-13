@@ -77,7 +77,7 @@ struct RecipeWorkflowView: View {
             Button {
                 appModel.recipeCooking.open(recipeID: recipeID, plan: plan, factor: factor)
             } label: {
-                Label("Start cooking", systemImage: "frying.pan")
+                Label("Start cooking", icon: .cook)
                     .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
             }
             .buttonStyle(.borderedProminent)

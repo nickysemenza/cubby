@@ -1,6 +1,4 @@
 import { getErrorMessage } from "@cubby/shared";
-import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { useQuery } from "@tanstack/react-query";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
@@ -12,6 +10,8 @@ import {
   type TimingResponse,
 } from "~/lib/perf/timing.contract";
 import { DateDisplay } from "~/ui/data-ink/date-display";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Spinner } from "~/ui/primitives/spinner";
@@ -52,7 +52,7 @@ export function CalendarFeedInspectorCard() {
             {isFetching ? (
               <Spinner size="sm" />
             ) : (
-              <ArrowClockwiseIcon className="size-3" />
+              <RefreshIcon className="size-3" />
             )}
             {isFetching ? "Reading…" : isFetched ? "Refresh" : "Read state"}
           </Button>

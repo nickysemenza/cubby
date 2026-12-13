@@ -9,7 +9,6 @@ import {
   fieldAssignmentActions,
 } from "@cubby/schemas/field-envelope-presentation";
 import { getErrorMessage } from "@cubby/shared";
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { isEqual } from "es-toolkit";
@@ -25,6 +24,7 @@ import { entityMetadata } from "~/entity/metadata";
 import { fieldEnvelopeAtPath } from "~/entity/read-path";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import type { BulkAction } from "~/ui/data-ink/table/bulk-actions.types";
+import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Button } from "~/ui/primitives/button";
 
 const resolutionPatchSchema = z.record(z.string(), z.json());
@@ -82,7 +82,7 @@ export function useRedundantOverrideBulkAction<TData extends { id: string }>(
     return {
       id: "use-inherited-values",
       label: FIELD_RESET_LABEL,
-      icon: <ArrowCounterClockwiseIcon />,
+      icon: <ResetIcon />,
       availability: (rows) =>
         rows.some(
           (row) =>

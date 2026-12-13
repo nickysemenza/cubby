@@ -1,4 +1,3 @@
-import { CalendarIcon } from "@phosphor-icons/react/dist/csr/Calendar";
 import { Suspense, type ComponentProps, type Ref, useState } from "react";
 import type { DateRange } from "react-day-picker";
 
@@ -7,6 +6,7 @@ import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import type { Calendar as CalendarComponent } from "~/ui/data-ink/calendar";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { Picker } from "~/ui/forms/picker";
+import { DateIcon } from "~/ui/icons/date.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -86,7 +86,7 @@ export function DateSpanInput({
           />
         }
       >
-        <CalendarIcon aria-hidden className="size-3.5 text-muted-foreground" />
+        <DateIcon aria-hidden className="size-3.5 text-muted-foreground" />
         {summary}
       </PopoverTrigger>
       <PopoverContent

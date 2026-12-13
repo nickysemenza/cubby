@@ -7,9 +7,6 @@ import type {
 } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { ScalesIcon } from "@phosphor-icons/react/dist/csr/Scales";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -26,6 +23,9 @@ import {
 } from "~/lib/preparation-yield";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { WeightIcon } from "~/ui/icons/weight.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
@@ -598,7 +598,7 @@ function YieldFields({
           size="sm"
           onClick={onToggleContainers}
         >
-          <ScalesIcon className="size-3.5" />
+          <WeightIcon className="size-3.5" />
           {useContainers ? "Enter net directly" : "Use containers"}
         </Button>
       </Row>
@@ -745,7 +745,7 @@ function YieldFields({
                   ])
                 }
               >
-                <PlusIcon className="size-3.5" />
+                <AddIcon className="size-3.5" />
                 Add container
               </Button>
               {containerNetTotal != null ? (
@@ -862,7 +862,7 @@ function YieldFields({
                   size="sm"
                   onClick={() => setReweighOpen((prev) => !prev)}
                 >
-                  <ScalesIcon className="size-3.5" />
+                  <WeightIcon className="size-3.5" />
                   {reweighOpen ? "Hide reweigh" : "Reweigh what's left"}
                 </Button>
               ) : null}
@@ -1017,7 +1017,7 @@ function YieldFields({
                         }
                         className="inline-flex items-center rounded-sm hover:text-foreground disabled:opacity-50"
                       >
-                        <XIcon className="size-3" />
+                        <CloseIcon className="size-3" />
                       </button>
                     ) : null}
                   </Badge>
@@ -1093,7 +1093,7 @@ function PeopleFields({
           </Description>
         </Stack>
         <Button type="button" variant="outline" size="sm" onClick={onAdd}>
-          <PlusIcon className="size-4" />
+          <AddIcon className="size-4" />
           Add person
         </Button>
       </Row>

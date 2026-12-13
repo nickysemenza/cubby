@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from "~/ui/primitives/dialog";
 import { InputGroup, InputGroupAddon } from "~/ui/primitives/input-group";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
+import { SearchIcon } from "~/ui/icons/search.gen";
 
 function Command({
   className,
@@ -88,7 +88,7 @@ function CommandInput({
           {...props}
         />
         <InputGroupAddon>
-          <MagnifyingGlassIcon className="size-4 shrink-0 text-muted-foreground" />
+          <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
           {startAdornment}
         </InputGroupAddon>
         {endAdornment ? (

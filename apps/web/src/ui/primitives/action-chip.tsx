@@ -1,7 +1,7 @@
-import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
-import { PencilSimpleIcon } from "@phosphor-icons/react/dist/csr/PencilSimple";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { EditIcon } from "~/ui/icons/edit.gen";
+import { LinkIcon } from "~/ui/icons/link.gen";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
@@ -12,7 +12,7 @@ export type ActionOutcome = "create" | "link" | "change" | "remove";
 
 const OUTCOMES = {
   create: {
-    Icon: PlusIcon,
+    Icon: AddIcon,
     ink: "text-action-create",
     surface: "bg-action-create-surface",
   },
@@ -22,12 +22,12 @@ const OUTCOMES = {
     surface: "bg-action-link-surface",
   },
   change: {
-    Icon: PencilSimpleIcon,
+    Icon: EditIcon,
     ink: "text-action-change",
     surface: "bg-action-change-surface",
   },
   remove: {
-    Icon: TrashIcon,
+    Icon: DeleteIcon,
     ink: "text-action-remove",
     surface: "bg-destructive-surface",
   },

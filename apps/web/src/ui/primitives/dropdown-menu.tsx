@@ -2,7 +2,7 @@
 import * as React from "react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { cn } from "cn";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
+import { CheckIcon } from "~/ui/icons/check.gen";
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 
 const menuPopupClass = cn(

@@ -63,7 +63,7 @@ public struct PlacedAction: Sendable, Hashable, Identifiable {
     public let id: String
     public let kind: Kind
     public let label: String
-    public let symbol: String
+    public let symbol: CubbyIcon
     public let enabled: Bool
     /// Why the action is unavailable, shown where unavailable actions stay visible.
     public let reason: String?
@@ -74,7 +74,7 @@ public struct PlacedAction: Sendable, Hashable, Identifiable {
     public let isApplied: Bool
 
     public init(
-        id: String, kind: Kind, label: String, symbol: String, enabled: Bool = true,
+        id: String, kind: Kind, label: String, symbol: CubbyIcon, enabled: Bool = true,
         reason: String? = nil, isDestructive: Bool = false, prominence: Prominence = .plain,
         isApplied: Bool = false
     ) {
@@ -153,7 +153,7 @@ public struct ActionPlacement: Sendable {
         let rowVerbs = unique(listVerbs.filter { !$0.isDestructive }, presentation.listQuickActions ?? [])
         let editSelect =
             [resolver.edit].compactMap { $0 }
-            + [resolver.kernel("select", .select, "Select", "checkmark.circle")]
+            + [resolver.kernel("select", .select, "Select", .approve)]
         let destructiveRow = ([listDelete].compactMap { $0 } + listVerbs.filter(\.isDestructive))
         contextMenu = [
             (rowVerbs + flows).filter(\.enabled),
@@ -165,7 +165,7 @@ public struct ActionPlacement: Sendable {
         let more = contextMenu.joined().contains { !swiped.contains($0.id) }
         trailingSwipe =
             swipesOff
-            ? [] : trailing + (more ? [resolver.kernel("more", .more, "More", "ellipsis.circle")] : [])
+            ? [] : trailing + (more ? [resolver.kernel("more", .more, "More", .more)] : [])
 
         // Detail.
         let quick = presentation.detailQuickActionIDs.compactMap { resolver.verb($0.rawValue) }
@@ -178,7 +178,7 @@ public struct ActionPlacement: Sendable {
             (quick + (routine + flows + fields).map { $0.with(.tonal) }).prefix(4))
         let addPhoto =
             entity.key.acceptsImageAttach
-            ? resolver.kernel("addPhoto", .addPhoto, "Add photo", "camera") : nil
+            ? resolver.kernel("addPhoto", .addPhoto, "Add photo", .camera) : nil
         self.more = [
             detailVerbs.filter { !$0.isDestructive },
             flows + [addPhoto].compactMap { $0 },
@@ -215,7 +215,7 @@ public struct ActionPlacement: Sendable {
         }
         var items: [PlacedAction] = []
         if presentation.listActions.contains(.bulkEdit), native.contains(.bulkUpdate),
-            let bulkEdit = combined({ $0.kernel("bulkEdit", .bulkEdit, "Bulk edit", "square.and.pencil") })
+            let bulkEdit = combined({ $0.kernel("bulkEdit", .bulkEdit, "Bulk edit", .note) })
         {
             items.append(bulkEdit)
         }
@@ -224,9 +224,9 @@ public struct ActionPlacement: Sendable {
         if presentation.listActions.contains(.merge), presentation.listMergeOnWeb == true {
             items.append(
                 PlacedAction(
-                    id: "merge", kind: .openOnWeb, label: "Merge on web", symbol: "arrow.triangle.merge"))
+                    id: "merge", kind: .openOnWeb, label: "Merge on web", symbol: .merge))
         } else if presentation.listActions.contains(.merge), native.contains(.merge),
-            let merge = combined({ $0.kernel("merge", .merge, "Merge", "arrow.triangle.merge") })
+            let merge = combined({ $0.kernel("merge", .merge, "Merge", .merge) })
         {
             items.append(rows.count < 2 ? merge.disabled("Select at least two records to merge.") : merge)
         }
@@ -299,10 +299,11 @@ private struct Resolver {
         guard entity.presentation.heroActions.contains(.edit),
             entity.key.nativeActions.contains(.update)
         else { return nil }
-        return kernel("edit", .edit, "Edit", "pencil")
+        return kernel("edit", .edit, "Edit", .edit)
     }
 
-    func kernel(_ id: String, _ kind: PlacedAction.Kind, _ label: String, _ symbol: String) -> PlacedAction {
+    func kernel(_ id: String, _ kind: PlacedAction.Kind, _ label: String, _ symbol: CubbyIcon) -> PlacedAction
+    {
         let (enabled, reason) = availability(id, plan: nil)
         return PlacedAction(
             id: id, kind: kind, label: label, symbol: symbol, enabled: enabled, reason: reason)
@@ -311,18 +312,18 @@ private struct Resolver {
     func quickField(_ key: String) -> PlacedAction? {
         guard let field = entity.field(key) else { return nil }
         return PlacedAction(
-            id: "field.\(key)", kind: .quickField(key), label: field.label, symbol: "pencil",
+            id: "field.\(key)", kind: .quickField(key), label: field.label, symbol: .edit,
             prominence: .tonal)
     }
 
     var copyLink: PlacedAction {
-        PlacedAction(id: "copyLink", kind: .copyLink, label: "Copy link", symbol: "link")
+        PlacedAction(id: "copyLink", kind: .copyLink, label: "Copy link", symbol: .link)
     }
     var share: PlacedAction {
-        PlacedAction(id: "share", kind: .share, label: "Share", symbol: "square.and.arrow.up")
+        PlacedAction(id: "share", kind: .share, label: "Share", symbol: .share)
     }
     var openOnWeb: PlacedAction {
-        PlacedAction(id: "openOnWeb", kind: .openOnWeb, label: "Open on web", symbol: "safari")
+        PlacedAction(id: "openOnWeb", kind: .openOnWeb, label: "Open on web", symbol: .openInBrowser)
     }
 
     static let kernelIDs: Set<String> = ["edit", "delete", "bulkEdit", "merge"]

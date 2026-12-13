@@ -1,5 +1,4 @@
 import type { DecisionStep } from "@cubby/schemas/decision-step";
-import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
 import { useId, useState } from "react";
 
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
@@ -41,6 +40,7 @@ import {
   SummarySection,
 } from "~/ui/domain/summary-blocks";
 import { TileOverlay } from "~/ui/domain/tile-overlay";
+import { ItemIcon } from "~/ui/icons/item.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { MonogramTile } from "~/ui/surfaces/sunroom";
@@ -51,9 +51,7 @@ import { Demo, type SpecimenRenderers } from "./specimen-kit";
 function RecordPillSpecimen() {
   const f = useFixture();
   // Marks fill --record-pill-mark (16px); a larger tile would overflow it.
-  const mark = (
-    <PackageIcon aria-hidden className="size-4 text-domain-pantry" />
-  );
+  const mark = <ItemIcon aria-hidden className="size-4 text-domain-pantry" />;
   return (
     <div className="space-y-3">
       <Demo label="Default host">
@@ -347,8 +345,8 @@ function FilterChipsSpecimen() {
 function KindTagSpecimen() {
   return (
     <Demo label="Kinds">
-      <KindTag option={{ label: "Receipt", glyph: { phosphor: "Info" } }} />
-      <KindTag option={{ label: "Return", glyph: { phosphor: "Trash" } }} />
+      <KindTag option={{ label: "Receipt", glyph: "info" }} />
+      <KindTag option={{ label: "Return", glyph: "delete" }} />
       <KindTag option={{ label: "Gift" }} />
     </Demo>
   );
@@ -357,15 +355,17 @@ function KindTagSpecimen() {
 function OptionGlyphSpecimen() {
   return (
     <Demo label="Eager glyphs, tinted and inherited">
-      {[
-        "CheckCircle",
-        "Clock",
-        "Info",
-        "MagnifyingGlass",
-        "Question",
-        "WarningCircle",
-        "XCircle",
-      ].map((name, index) => (
+      {(
+        [
+          "success",
+          "pending",
+          "info",
+          "search",
+          "unknown",
+          "error",
+          "failure",
+        ] as const
+      ).map((name, index) => (
         <OptionGlyph
           key={name}
           name={name}
@@ -382,7 +382,7 @@ function IconTileSpecimen() {
     <Demo label="Sizes">
       {(["sm", "md", "lg"] as const).map((size) => (
         <IconTile key={size} size={size}>
-          <PackageIcon />
+          <ItemIcon />
         </IconTile>
       ))}
     </Demo>

@@ -1,4 +1,3 @@
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { hashKey, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 
@@ -7,6 +6,7 @@ import {
   badgeMayBeStale,
   subscribeBadgeFreshness,
 } from "~/lib/read-consistency";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import {
   Tooltip,
   TooltipContent,

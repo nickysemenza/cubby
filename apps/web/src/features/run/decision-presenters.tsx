@@ -5,10 +5,6 @@ import {
   type TransferPairLeg,
   transferPairJudgment,
 } from "@cubby/schemas/transfer-pair-suggestion";
-import { ArrowDownIcon } from "@phosphor-icons/react/dist/csr/ArrowDown";
-import { ArrowUpIcon } from "@phosphor-icons/react/dist/csr/ArrowUp";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { XCircleIcon } from "@phosphor-icons/react/dist/csr/XCircle";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 import { z } from "zod";
@@ -18,6 +14,10 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatInstant } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { FailureIcon } from "~/ui/icons/failure.gen";
+import { MoveDownIcon } from "~/ui/icons/move-down.gen";
+import { MoveUpIcon } from "~/ui/icons/move-up.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { SidePanelSection } from "~/ui/surfaces/side-panel";
@@ -353,7 +353,7 @@ function Leg({
   leg: TransferPairLeg;
   direction: "out" | "in";
 }) {
-  const Icon = direction === "out" ? ArrowUpIcon : ArrowDownIcon;
+  const Icon = direction === "out" ? MoveUpIcon : MoveDownIcon;
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       <Icon
@@ -433,12 +433,12 @@ function TransferEvidence({ row }: { row: RunDecision }) {
               headClassName: "w-6",
               cell: ([, , same]) =>
                 same === null ? null : same ? (
-                  <CheckCircleIcon
+                  <SuccessIcon
                     aria-label="Matches"
                     className="size-3.5 text-positive"
                   />
                 ) : (
-                  <XCircleIcon
+                  <FailureIcon
                     aria-label="Differs"
                     className="size-3.5 text-destructive"
                   />
@@ -468,12 +468,12 @@ function TransferEvidence({ row }: { row: RunDecision }) {
                 className="grid grid-cols-[1rem_minmax(0,1fr)] gap-2 border-t border-border/60 py-1.5 text-xs first:border-t-0"
               >
                 {failed ? (
-                  <XCircleIcon
+                  <FailureIcon
                     aria-label="Failed"
                     className="mt-0.5 size-3.5 text-destructive"
                   />
                 ) : (
-                  <CheckCircleIcon
+                  <SuccessIcon
                     aria-label="Passed"
                     className="mt-0.5 size-3.5 text-positive"
                   />

@@ -12,10 +12,6 @@ import { CALENDAR_KIND_SPECS } from "@cubby/schemas/calendar-kind-spec";
 import type { EntityRef } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
-import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { EyeSlashIcon } from "@phosphor-icons/react/dist/csr/EyeSlash";
-import type { Icon } from "@phosphor-icons/react/lib";
 import {
   useQuery,
   useQueryClient,
@@ -61,6 +57,7 @@ import type {
 } from "~/features/calendar/event-calendar/event-calendar-types";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { formatCalendarDay } from "~/lib/date-format";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import {
   HOUSEHOLD_TIMEZONE,
@@ -73,6 +70,10 @@ import { useHouseholdToday } from "~/lib/use-household-today";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
+import type { Icon } from "~/ui/icon";
+import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { HideIcon } from "~/ui/icons/hide.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -148,6 +149,8 @@ import {
   type CalendarRecordRef,
   formatCalendarRecord,
 } from "./calendar-search";
+
+import "./calendar.css";
 
 const CALENDAR_ACTIVATION = {
   touchDelayMs: 350,
@@ -366,7 +369,7 @@ function CalendarGridEvent({
   return (
     <span className="flex min-w-0 flex-1 items-center gap-0.5 text-2xs leading-none">
       {segment.continuesBefore && (
-        <CaretLeftIcon className="size-2.5 shrink-0" aria-hidden />
+        <ChevronLeftIcon className="size-2.5 shrink-0" aria-hidden />
       )}
       <span
         className={cn(
@@ -383,7 +386,7 @@ function CalendarGridEvent({
           <span className="hidden shrink-0 text-muted-foreground @[10rem]:inline">
             {barEndHint(datum)}
           </span>
-          <CaretRightIcon className="size-2.5 shrink-0" aria-hidden />
+          <ChevronRightIcon className="size-2.5 shrink-0" aria-hidden />
         </>
       )}
     </span>
@@ -643,10 +646,13 @@ export function UnifiedCalendar({
       : selection.record
         ? { kind: "record", record: selection.record }
         : null;
-  const cachedRange = useQuery({
+  // The loader can stream a range after SSR but before hydration.
+  const hydrated = useHydrated();
+  const rangeQuery = useQuery({
     ...calendar.range.queryOptions(read.input),
     enabled: false,
-  }).data;
+  });
+  const cachedRange = hydrated ? rangeQuery.data : undefined;
   const recordSeedName = selection.record
     ? (recordNames.current.get(formatCalendarRecord(selection.record)) ??
       calendarRecordSeedName(selection.record, cachedRange?.items))
@@ -732,53 +738,69 @@ export function UnifiedCalendar({
   const filterControls = filterBar?.({ kindCounts });
 
   return (
-    <>
+    <div
+      data-calendar-surface=""
+      data-calendar-view={surface.kind}
+      className="contents"
+    >
       <Stack gap="xs">
-        <Row align="center" wrap gap="xs">
-          <PrevNextButtons
-            previous={{
-              label: `Previous ${PERIOD_NOUNS[period]}`,
-              onClick: () => shiftAnchor(-1),
-            }}
-            next={{
-              label: `Next ${PERIOD_NOUNS[period]}`,
-              onClick: () => shiftAnchor(1),
-            }}
-          >
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="text-xs"
-              onClick={() => onDateChange(undefined)}
+        <Row
+          align="center"
+          wrap
+          gap="xs"
+          data-slot="calendar-toolbar"
+          className="gap-y-1.5"
+        >
+          <div className="flex min-w-0 items-baseline gap-x-3 gap-y-0.5 max-md:basis-full max-md:flex-wrap">
+            <h2
+              data-slot="calendar-period-title"
+              className="font-heading text-[15px] leading-6 font-semibold tracking-tight text-foreground-strong tabular-nums"
             >
-              Today
-            </Button>
-          </PrevNextButtons>
-          <h2 className="font-heading text-base font-semibold tracking-tight">
-            {periodTitle}
-          </h2>
-          {surface.kind !== "schedule" && (
-            <CalendarPeriodTotals
-              key={readKey}
-              input={read.input}
-              activePeriod={activePeriod}
+              {periodTitle}
+            </h2>
+            {surface.kind !== "schedule" && (
+              <CalendarPeriodTotals
+                key={readKey}
+                input={read.input}
+                activePeriod={activePeriod}
+              />
+            )}
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 md:ms-auto">
+            <PrevNextButtons
+              previous={{
+                label: `Previous ${PERIOD_NOUNS[period]}`,
+                onClick: () => shiftAnchor(-1),
+              }}
+              next={{
+                label: `Next ${PERIOD_NOUNS[period]}`,
+                onClick: () => shiftAnchor(1),
+              }}
+            >
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className="text-xs"
+                onClick={() => onDateChange(undefined)}
+              >
+                Today
+              </Button>
+            </PrevNextButtons>
+            <Picker
+              mode="segmented"
+              label="Calendar period"
+              options={periodOptions}
+              value={period}
+              onValueChange={(value) => {
+                const next = PERIOD_OPTIONS.find(
+                  (option) => option.value === value,
+                );
+                if (next) onPeriodChange(next.value);
+              }}
             />
-          )}
-          <Picker
-            mode="segmented"
-            label="Calendar period"
-            className="md:ms-auto"
-            options={periodOptions}
-            value={period}
-            onValueChange={(value) => {
-              const next = PERIOD_OPTIONS.find(
-                (option) => option.value === value,
-              );
-              if (next) onPeriodChange(next.value);
-            }}
-          />
-          <CalendarMoreMenu items={menu} />
+            <CalendarMoreMenu items={menu} />
+          </div>
         </Row>
         {filterControls || surface.kind === "long" ? (
           <Row align="center" wrap gap="xs">
@@ -799,7 +821,7 @@ export function UnifiedCalendar({
             {shownKinds.length === 0 ? (
               <EmptyState
                 size="page"
-                icon={EyeSlashIcon}
+                icon={HideIcon}
                 action={
                   onShowAllKinds && (
                     <Button
@@ -879,7 +901,7 @@ export function UnifiedCalendar({
           />
         </Suspense>
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -896,7 +918,11 @@ function CalendarPeriodPlaceholder({
   switch (surface.kind) {
     case "grid":
       return (
-        <div className="flex min-w-0 flex-col border" aria-busy="true">
+        <div
+          data-slot="calendar-grid-frame"
+          className="flex min-w-0 flex-col overflow-hidden rounded-sm border"
+          aria-busy="true"
+        >
           <EventCalendarGrid<CalendarGridDatum>
             period={surface.period}
             events={NO_EVENTS}
@@ -1302,10 +1328,15 @@ function CalendarRangeRead({
     (day: string) => {
       const summary = summaries[day];
       return summary ? (
-        <CalendarDayPeekBody items={itemsOn(day)} summary={summary} />
+        <CalendarDayPeekBody
+          items={itemsOn(day)}
+          summary={summary}
+          today={today}
+          onOpen={(item) => onInspect(item, day)}
+        />
       ) : null;
     },
-    [itemsOn, summaries],
+    [itemsOn, onInspect, summaries, today],
   );
 
   return (
@@ -1395,7 +1426,10 @@ function CalendarRangeRead({
           renderPeek={renderPeek}
         >
           {/* Dates, headers and the gutter match the placeholder grid. */}
-          <div className="flex min-w-0 flex-col border">
+          <div
+            data-slot="calendar-grid-frame"
+            className="flex min-w-0 flex-col overflow-hidden rounded-sm border"
+          >
             <EventCalendarGrid<CalendarGridDatum>
               period={surface.period}
               events={events}
@@ -1546,7 +1580,7 @@ function WeekGutter({
     formatCurrency(amount, 2, { fixedCents: true });
   return (
     <div className="flex min-w-0 flex-col gap-1 text-2xs text-muted-foreground">
-      <span className="truncate text-xs font-medium text-foreground">
+      <span className="truncate text-[11px] leading-4 font-semibold text-foreground-strong">
         {label}
       </span>
       <dl className="flex min-w-0 flex-col gap-0.5">

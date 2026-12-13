@@ -1,4 +1,3 @@
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { cn } from "cn";
 import {
   useMemo,
@@ -9,6 +8,7 @@ import {
 } from "react";
 
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 
 export interface OutlineNode<T> {
   id: string;
@@ -191,7 +191,7 @@ export function TreeOutline<T>({
                   }}
                   className="flex size-11 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-50 sm:size-5 [@media(pointer:coarse)]:size-11"
                 >
-                  <CaretRightIcon
+                  <ChevronRightIcon
                     aria-hidden
                     className={cn("size-3", expanded && "rotate-90")}
                   />

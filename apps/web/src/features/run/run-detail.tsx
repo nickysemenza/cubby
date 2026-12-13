@@ -1,7 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { isStepRunPurpose } from "@cubby/schemas/run-fields";
 import type { SuggestionFamily } from "@cubby/schemas/suggestion";
-import { StackIcon } from "@phosphor-icons/react/dist/csr/Stack";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
@@ -19,6 +18,7 @@ import {
 import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordList } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
+import { StackIcon } from "~/ui/icons/stack.gen";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";

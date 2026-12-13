@@ -1,4 +1,3 @@
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import {
   Component,
@@ -16,6 +15,7 @@ import {
   TableDensityOverrideContext,
   type TableDensityOverride,
 } from "~/ui/data-ink/table/density";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -248,7 +248,7 @@ export function UiCatalogPage({
             className="fixed right-4 bottom-4 z-50 shadow-overlay print:hidden"
             onClick={() => onSearchChange({ capture: undefined })}
           >
-            <XIcon /> Exit capture <Kbd>Esc</Kbd>
+            <CloseIcon /> Exit capture <Kbd>Esc</Kbd>
           </Button>
         ) : null}
       </div>

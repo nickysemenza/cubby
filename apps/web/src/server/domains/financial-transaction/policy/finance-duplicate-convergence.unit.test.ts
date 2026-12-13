@@ -251,20 +251,24 @@ describe("findTwinTransactionConvergenceActions", () => {
 const order = (
   id: string,
   overrides: Partial<PurchaseDuplicateCandidate> = {},
-): PurchaseDuplicateCandidate => ({
-  id,
-  shortcode: `PUR-${id}`,
-  statedTotalMinor: 8_900n,
-  date: "2026-06-10",
-  orderId: null,
-  vendorId: null,
-  vendorName: "Northstar Supply",
-  allocationCount: 0,
-  expenseCount: 1,
-  isReplaceableBankLump: false,
-  hasItemizedLines: false,
-  ...overrides,
-});
+): PurchaseDuplicateCandidate => {
+  const statedTotalMinor = overrides.statedTotalMinor ?? 8_900n;
+  return {
+    id,
+    shortcode: `PUR-${id}`,
+    statedTotalMinor,
+    date: "2026-06-10",
+    orderId: null,
+    vendorId: null,
+    vendorName: "Northstar Supply",
+    allocationCount: 0,
+    expenseCount: 1,
+    isReplaceableBankLump: false,
+    hasItemizedLines: false,
+    itemizedVendorSumMinor: statedTotalMinor,
+    ...overrides,
+  };
+};
 
 describe("vendorNamesMatch", () => {
   it("folds case, punctuation and generic suffixes", () => {
@@ -413,6 +417,36 @@ describe("findDuplicatePurchaseCandidates", () => {
     ]);
   });
 
+  it("auto-merges provable bank-lump pairs even below the $50 question floor", () => {
+    const settled = order("settled-small", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      statedTotalMinor: 950n,
+      isReplaceableBankLump: true,
+    });
+    const itemized = order("itemized-small", {
+      vendorId: "vendor-1",
+      orderId: "ORD-SMALL",
+      statedTotalMinor: 950n,
+      hasItemizedLines: true,
+      expenseCount: 2,
+    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [settled, itemized],
+        distinctPairs: none,
+      }),
+    ).toEqual([
+      {
+        kind: "auto_merge",
+        unallocated: itemized,
+        settled,
+        reason: "unique_bank_lump",
+        urgency: "missing_fact",
+      },
+    ]);
+  });
+
   it("asks instead of auto-merging hand-edited lumps or non-unique pairs", () => {
     const editedLump = order("edited", {
       allocationCount: 1,
@@ -461,5 +495,56 @@ describe("findDuplicatePurchaseCandidates", () => {
     expect(ambiguous.every((action) => action.kind === "open_question")).toBe(
       true,
     );
+  });
+
+  it("does not auto-merge a bank lump when itemized lines do not sum to the total", () => {
+    const settledBig = order("lump-big", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      statedTotalMinor: 8_400n,
+      isReplaceableBankLump: true,
+    });
+    const partialBig = order("partial-big", {
+      vendorId: "vendor-1",
+      orderId: "ORD-PARTIAL-1",
+      statedTotalMinor: 8_400n,
+      itemizedVendorSumMinor: 8_100n,
+      hasItemizedLines: true,
+      expenseCount: 3,
+    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [settledBig, partialBig],
+        distinctPairs: none,
+      }),
+    ).toEqual([
+      {
+        kind: "open_question",
+        unallocated: partialBig,
+        settled: settledBig,
+        urgency: "missing_fact",
+      },
+    ]);
+
+    const settledSmall = order("lump-small", {
+      allocationCount: 1,
+      vendorId: "vendor-2",
+      statedTotalMinor: 2_500n,
+      isReplaceableBankLump: true,
+    });
+    const partialSmall = order("partial-small", {
+      vendorId: "vendor-2",
+      orderId: "ORD-PARTIAL-2",
+      statedTotalMinor: 2_500n,
+      itemizedVendorSumMinor: 2_300n,
+      hasItemizedLines: true,
+      expenseCount: 2,
+    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [settledSmall, partialSmall],
+        distinctPairs: none,
+      }),
+    ).toEqual([]);
   });
 });

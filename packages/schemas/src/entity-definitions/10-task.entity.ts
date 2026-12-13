@@ -136,7 +136,7 @@ export const { definition, readSchemas } = defineEntityModel({
         "Break a project down into steps, or jot down a one-off to get to later.",
       actionLabel: "New Task",
     },
-    icons: { phosphor: "ListChecks", sfSymbol: "checklist", emoji: "✅" },
+    icons: { emoji: "✅" },
     detail: {
       summary: [
         {
@@ -436,10 +436,7 @@ export const { definition, readSchemas } = defineEntityModel({
         display: {
           optionRole: "category",
           optionColor: "domain-house",
-          optionGlyph: {
-            phosphor: "ArrowBendDownRight",
-            sfSymbol: "arrow.turn.down.right",
-          },
+          optionGlyph: "inherited",
           valueOptions: [
             { value: "inherit", label: "Inherit" },
             { value: "explicit", label: "Explicit" },
@@ -509,10 +506,7 @@ export const { definition, readSchemas } = defineEntityModel({
         display: {
           optionRole: "category",
           optionColor: "domain-house",
-          optionGlyph: {
-            phosphor: "ArrowBendDownRight",
-            sfSymbol: "arrow.turn.down.right",
-          },
+          optionGlyph: "inherited",
           valueOptions: [
             { value: "inherit", label: "Inherit" },
             { value: "explicit", label: "Explicit" },
@@ -586,10 +580,7 @@ export const { definition, readSchemas } = defineEntityModel({
         display: {
           optionRole: "category",
           optionColor: "domain-house",
-          optionGlyph: {
-            phosphor: "ArrowBendDownRight",
-            sfSymbol: "arrow.turn.down.right",
-          },
+          optionGlyph: "inherited",
           valueOptions: [
             { value: "inherit", label: "Inherit" },
             { value: "explicit", label: "Explicit" },

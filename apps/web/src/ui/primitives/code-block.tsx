@@ -1,5 +1,5 @@
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { CopyIcon } from "~/ui/icons/copy.gen";
 import { cn } from "cn";
 import type { ComponentProps } from "react";
 

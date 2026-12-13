@@ -50,7 +50,9 @@ const resolveR2PublicUrl = (localOrigin: string | undefined) =>
 const clientCodeSplittingGroups = [
   {
     name: "phosphor-icons",
-    test: /[\\/]@phosphor-icons[\\/]react[\\/]/,
+    // The generated `~/ui/icons/<name>.gen.ts` wrappers ride with their glyphs; alone,
+    // each would be its own tiny chunk.
+    test: /[\\/]@phosphor-icons[\\/]react[\\/]|[\\/]src[\\/]ui[\\/]icons[\\/][^\\/]+\.gen\.ts$/,
     entriesAware: true,
     entriesAwareMergeThreshold: 16384,
     maxSize: 131072,

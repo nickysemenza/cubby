@@ -1,5 +1,4 @@
 import type { ExpenseFilters } from "@cubby/schemas/project";
-import { TagIcon } from "@phosphor-icons/react/dist/csr/Tag";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -12,6 +11,7 @@ import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCurrency } from "~/lib/number-format";
 import { RankedBarBreakdown } from "~/ui/data-ink/kit";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { SpendingCategoryIcon } from "~/ui/icons/spending-category.gen";
 
 /** Unresolved buckets read as gaps in the record, not as a category. */
 const UNRESOLVED = new Set(["uncategorized", "unclassified"]);
@@ -91,7 +91,7 @@ export function SpendingCategoryBreakdown({
   return (
     <Visualization
       state={visualization}
-      icon={TagIcon}
+      icon={SpendingCategoryIcon}
       message="No spending to break down."
     >
       <RankedBarBreakdown
@@ -131,7 +131,7 @@ export function SpendingCategoryBreakdown({
           if (filter) onOpenLedger(filter);
         }}
         summary={summary}
-        emptyIcon={TagIcon}
+        emptyIcon={SpendingCategoryIcon}
         emptyTitle="No spending to break down."
       />
     </Visualization>

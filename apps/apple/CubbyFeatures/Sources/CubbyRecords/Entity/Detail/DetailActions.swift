@@ -65,26 +65,26 @@ struct DetailActionBar: View {
                 // A filled action keeps the prominent style's own label colour: a hardcoded canvas
                 // ink vanished on the grey bezel of an inactive window and in dark mode.
                 if action.prominence == .filled {
-                    Label(action.label, systemImage: action.symbol)
+                    Label(action.label, icon: action.symbol)
                 } else {
-                    Label(action.label, systemImage: action.symbol).foregroundStyle(.tint)
+                    Label(action.label, icon: action.symbol).foregroundStyle(.tint)
                 }
             #else
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: CubbyTokens.Space.xs) {
-                        Image(systemName: action.symbol)
+                        Image(action.symbol)
                         Text(action.label)
                     }
                     .fixedSize()
                     if actions.count <= 2 || dynamicTypeSize.isAccessibilitySize {
                         HStack(spacing: CubbyTokens.Space.xs) {
-                            Image(systemName: action.symbol)
+                            Image(action.symbol)
                             Text(action.label).multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
                         VStack(spacing: 2) {
-                            Image(systemName: action.symbol)
+                            Image(action.symbol)
                             Text(action.label).multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -160,7 +160,7 @@ struct PlacedActionMenuItem: View {
                 Text(action.label)
                 if !action.enabled, let reason = action.reason { Text(reason) }
             } icon: {
-                Image(systemName: action.symbol)
+                Image(action.symbol)
             }
         }
         .disabled(!action.enabled)

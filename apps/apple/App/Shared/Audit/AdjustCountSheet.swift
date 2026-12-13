@@ -57,7 +57,7 @@ struct AdjustCountSheet: View {
                     Text("Counted")
                 } footer: {
                     if hasValidationError {
-                        Label("Enter an amount greater than zero.", systemImage: "exclamationmark.circle")
+                        Label("Enter an amount greater than zero.", icon: .error)
                             .foregroundStyle(CubbyTokens.destructive)
                             .accessibilityIdentifier("audit.adjust-count.error")
                     }

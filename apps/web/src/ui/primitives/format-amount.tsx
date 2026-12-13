@@ -1,8 +1,8 @@
 import type { WAmount } from "@cubby/recipebridge";
 import type { Amount } from "@cubby/schemas/codec";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import type { ReadonlyDeep } from "type-fest";
 
 import { convertAmountToPrice } from "~/lib/recipe-costing";
@@ -99,7 +99,7 @@ export const getHoverableMeasureUnitIcon = (x: string) => {
         {valid ? (
           <CheckIcon aria-hidden="true" className="size-4 text-positive" />
         ) : (
-          <XIcon aria-hidden="true" className="size-4 text-destructive" />
+          <CloseIcon aria-hidden="true" className="size-4 text-destructive" />
         )}
       </button>
     </LazyTooltip>

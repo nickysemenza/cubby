@@ -1,3 +1,4 @@
+import CubbyKitCore
 import Foundation
 import SwiftUI
 
@@ -145,7 +146,7 @@ private struct DecisionCallout: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(spacing: CubbyTokens.Space.xs) {
-                Image(systemName: "signpost.right")
+                Image(.nextStep)
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .accessibilityHidden(true)

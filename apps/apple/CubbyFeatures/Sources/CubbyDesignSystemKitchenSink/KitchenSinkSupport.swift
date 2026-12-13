@@ -93,7 +93,7 @@ extension View {
 /// Section banner above each design-system layer in the continuous vertical catalog.
 struct KitchenSinkLayerHeader: View {
     let title: String
-    let symbol: String
+    let symbol: CubbyIcon
     let count: Int
     var subtitle: String? = nil
 
@@ -102,7 +102,7 @@ struct KitchenSinkLayerHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(spacing: CubbyTokens.Space.sm) {
-                Image(systemName: symbol)
+                Image(symbol)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(style.accent)
                     .accessibilityHidden(true)
@@ -259,12 +259,6 @@ package enum KitchenSinkFixtures {
         context.fillEllipse(in: CGRect(x: 52, y: 52, width: 24, height: 24))
         return context.makeImage()!
     }()
-
-    /// Decodes a synthetic `EnumOptionIcon` from JSON (its generated struct keeps internal memberwise init).
-    static func optionIcon(sfSymbol: String) -> EnumOptionIcon? {
-        let json = #"{"phosphor":"sparkle","sfSymbol":"\#(sfSymbol)"}"#
-        return try? JSONDecoder().decode(EnumOptionIcon.self, from: Data(json.utf8))
-    }
 
     static func sampleOptionExplanation(worstCase: Bool) -> OptionExplanation {
         let targets =

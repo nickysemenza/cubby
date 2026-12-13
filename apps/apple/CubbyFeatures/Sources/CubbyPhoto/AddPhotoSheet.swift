@@ -97,7 +97,7 @@ package struct AddPhotoSheet: View {
                     case .done(let imageID):
                         SheetCard {
                             HStack(spacing: CubbyTokens.Space.md) {
-                                Image(systemName: "checkmark.circle")
+                                Image(.approve)
                                     .foregroundStyle(CubbyTokens.interaction)
                                 Text("Added to \(capture.entityTitle)")
                                     .font(.cubbyTitle)
@@ -105,7 +105,9 @@ package struct AddPhotoSheet: View {
                             }
                         }
                         if capture.entity == .location {
-                            Button("Find items in this photo", systemImage: "text.viewfinder") {
+                            Button(
+                                "Find items in this photo", systemImage: CubbyIcon.recognizeText.systemName
+                            ) {
                                 detection = LocationDetectionModel(
                                     client: appModel.client, locationID: LocationCode(capture.entityID),
                                     locationTitle: capture.entityTitle, imageID: imageID)
@@ -244,7 +246,7 @@ package struct AddPhotoSheet: View {
                     Button {
                         capture.prepareLift()
                     } label: {
-                        Label("Lift the subject", systemImage: "person.crop.rectangle")
+                        Label("Lift the subject", icon: .portrait)
                             .font(.cubbyBody)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(CubbyTokens.Space.md)
@@ -277,7 +279,7 @@ package struct AddPhotoSheet: View {
                 Button {
                     capture.retake()
                 } label: {
-                    Label("Choose another", systemImage: "arrow.uturn.backward")
+                    Label("Choose another", icon: .undo)
                         .font(.cubbyBody)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(CubbyTokens.Space.md)

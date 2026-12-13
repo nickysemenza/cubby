@@ -2,7 +2,7 @@ import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance
 import type { EnumIcon, EnumRole } from "@cubby/shared/enum-palette";
 import { createElement, type ReactNode } from "react";
 
-import { OptionGlyph } from "~/ui/domain/option-glyph";
+import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import { expenseLineAutoOption } from "~/ui/forms/select-options";
 
 /** One picker option: a value/label pair plus an optional leading icon or swatch color. */
@@ -46,17 +46,19 @@ export function presentEntitySelectOptions(
       const richOption = richByValue.get(declaredOption.value);
       return { ...richOption, ...declaredOption };
     });
-  return merged.map((option) =>
-    option.glyph && option.icon === undefined
+  return merged.map((option) => {
+    const glyph =
+      option.icon === undefined ? optionGlyphName(option.glyph) : null;
+    return glyph
       ? {
           ...option,
           icon: createElement(OptionGlyph, {
-            name: option.glyph.phosphor,
+            name: glyph,
             color: option.color,
           }),
         }
-      : option,
-  );
+      : option;
+  });
 }
 
 /**

@@ -4,10 +4,6 @@ import type {
   FundingAvailability,
   FundingRefusalSource,
 } from "@cubby/schemas/mail-import-settings";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import pluralize from "pluralize";
@@ -18,6 +14,10 @@ import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFun
 import { formatInstant } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { PendingIcon } from "~/ui/icons/pending.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   CodeBlock,
@@ -60,9 +60,9 @@ const SOURCES = [
 
 /** Who recovers it: amber resets by itself, red waits for a member. */
 const TONE = {
-  positive: { color: "var(--positive)", Icon: CheckCircleIcon },
-  warning: { color: "var(--warning)", Icon: ClockIcon },
-  destructive: { color: "var(--destructive)", Icon: WarningCircleIcon },
+  positive: { color: "var(--positive)", Icon: SuccessIcon },
+  warning: { color: "var(--warning)", Icon: PendingIcon },
+  destructive: { color: "var(--destructive)", Icon: ErrorIcon },
 } as const;
 
 type Verdict = { tone: keyof typeof TONE; label: string };
@@ -346,7 +346,7 @@ function FundingTable({
                   className="group/details text-muted-foreground"
                   data-open={open.has(row.id) || undefined}
                 >
-                  <CaretRightIcon
+                  <ChevronRightIcon
                     aria-hidden
                     className="transition-transform duration-(--brand-motion-fast) ease-cozy group-data-open/details:rotate-90"
                   />

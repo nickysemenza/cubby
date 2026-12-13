@@ -1,4 +1,5 @@
 import CubbyDesignSystem
+import CubbyKitCore
 import Foundation
 import SwiftUI
 
@@ -110,7 +111,7 @@ struct KitchenSinkTaskPreview: View {
 
         return Button(action: toggle) {
             layout {
-                Label(task.title, systemImage: task.isDone ? "checkmark.circle.fill" : "circle")
+                Label(task.title, icon: task.isDone ? .success : .incomplete)
                     .font(.subheadline)
                     .labelStyle(
                         TaskRowLabelStyle(

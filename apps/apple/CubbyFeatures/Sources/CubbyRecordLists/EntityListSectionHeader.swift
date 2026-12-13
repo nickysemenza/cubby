@@ -88,7 +88,7 @@ package struct EntityListSectionHeader: View {
     private var title: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
             if actions.toggle != nil {
-                Image(systemName: actions.collapsed ? "chevron.right" : "chevron.down")
+                Image(actions.collapsed ? .chevronRight : .chevronDown)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.secondary)
                     .frame(width: chevronWidth)
@@ -112,15 +112,15 @@ package struct EntityListSectionHeader: View {
     private var menu: some View {
         Menu {
             if let filter = actions.filter {
-                Button("Filter to this", systemImage: "line.3.horizontal.decrease", action: filter)
+                Button("Filter to this", systemImage: CubbyIcon.filter.systemName, action: filter)
                     .accessibilityIdentifier("\(identifier).filter")
             }
             if let hide = actions.hide {
-                Button("Hide", systemImage: "eye.slash", action: hide)
+                Button("Hide", systemImage: CubbyIcon.hide.systemName, action: hide)
                     .accessibilityIdentifier("\(identifier).hide")
             }
         } label: {
-            Image(systemName: "ellipsis")
+            Image(.more)
                 .font(.caption)
                 .foregroundStyle(Color.secondary)
                 .frame(minWidth: minHeight, minHeight: minHeight)

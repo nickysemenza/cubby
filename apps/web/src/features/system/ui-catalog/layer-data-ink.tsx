@@ -1,8 +1,6 @@
 import type { QuantityPresentation } from "@cubby/schemas/availability";
 import type { NutritionEstimate } from "@cubby/schemas/nutrition";
 import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
-import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
-import { PencilSimpleIcon } from "@phosphor-icons/react/dist/csr/PencilSimple";
 import { useEffect, useId, useMemo, useState } from "react";
 
 import RTable from "~/entity/table/table";
@@ -114,6 +112,8 @@ import {
 import { TreeOutline } from "~/ui/data-ink/tree-outline";
 import { TreeStatusRow } from "~/ui/data-ink/tree-status-row";
 import { Visualization } from "~/ui/data-ink/visualization";
+import { EditIcon } from "~/ui/icons/edit.gen";
+import { ItemIcon } from "~/ui/icons/item.gen";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 
@@ -266,7 +266,7 @@ function EntityTableSpecimen() {
           <CellFrame
             trailing={
               <Button size="icon-xs" variant="ghost" aria-label="Edit">
-                <PencilSimpleIcon />
+                <EditIcon />
               </Button>
             }
           >
@@ -476,7 +476,7 @@ function CellEditTriggerSpecimen() {
         aria-label="Edit quantity"
         onStartEdit={() => setEdits((value) => value + 1)}
       >
-        <PencilSimpleIcon />
+        <EditIcon />
       </CellEditTrigger>
       <span className="text-xs text-muted-foreground">Opened {edits}×</span>
     </Demo>
@@ -824,7 +824,7 @@ function ChartKitSpecimen() {
         }))}
         centerValue={rows.reduce((sum, row) => sum + row.value, 0)}
         centerLabel="Total"
-        emptyIcon={PackageIcon}
+        emptyIcon={ItemIcon}
         emptyTitle="No spend"
       />
       <RankedBarBreakdown
@@ -835,7 +835,7 @@ function ChartKitSpecimen() {
         }))}
         valueKey="total"
         labelKey="name"
-        emptyIcon={PackageIcon}
+        emptyIcon={ItemIcon}
         emptyTitle="No spend"
       />
       <div className="lg:col-span-2">
@@ -901,7 +901,7 @@ function VisualizationSpecimen() {
         title="Empty"
         message="No spend this month"
         height={120}
-        icon={PackageIcon}
+        icon={ItemIcon}
       />
       <Visualization
         state={{

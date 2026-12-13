@@ -12,7 +12,7 @@ const ALERT_MINOR = 50_000n;
 const TWIN_WINDOW_DAYS = 1;
 /** A duplicate Purchase sits at most this many days from its settled twin. */
 const PURCHASE_WINDOW_DAYS = 2;
-/** Purchases under `$50` are never compared. */
+/** Purchases under `$50` are never surfaced as NeedsYou review questions. */
 export const DUPLICATE_PURCHASE_FLOOR_MINOR = 5_000n;
 
 type DuplicateUrgency = "alert" | "missing_fact";
@@ -284,6 +284,8 @@ export type PurchaseDuplicateCandidate = {
   isReplaceableBankLump: boolean;
   /** True when the Purchase has at least one `item_line` Expense. */
   hasItemizedLines: boolean;
+  /** Sum of priced live `vendor`-role Expenses on the Purchase (minor units). */
+  itemizedVendorSumMinor: bigint;
 };
 
 export type PurchaseDuplicateQuestion = {
@@ -361,9 +363,7 @@ export function findDuplicatePurchaseCandidates(input: {
   distinctPairs: ReadonlySet<string>;
 }): PurchaseConvergenceAction[] {
   const eligible = input.purchases.filter(
-    (candidate) =>
-      candidate.date !== null &&
-      candidate.statedTotalMinor >= DUPLICATE_PURCHASE_FLOOR_MINOR,
+    (candidate) => candidate.date !== null && candidate.statedTotalMinor > 0n,
   );
   const settled = eligible.filter((candidate) => candidate.allocationCount > 0);
   const candidatesByUnallocated: {
@@ -438,7 +438,8 @@ export function findDuplicatePurchaseCandidates(input: {
         best.candidate.isReplaceableBankLump &&
         !normalizeOrderId(best.candidate.orderId) &&
         unallocated.hasItemizedLines &&
-        !unallocated.isReplaceableBankLump
+        !unallocated.isReplaceableBankLump &&
+        unallocated.itemizedVendorSumMinor === best.candidate.statedTotalMinor
       ) {
         actions.push({
           kind: "auto_merge",
@@ -450,6 +451,11 @@ export function findDuplicatePurchaseCandidates(input: {
         continue;
       }
     }
+
+    // Provable pairs auto-merge at any positive amount; only member-review
+    // questions stay gated by the $50 floor so small ambiguous charges never
+    // flood NeedsYou.
+    if (unallocated.statedTotalMinor < DUPLICATE_PURCHASE_FLOOR_MINOR) continue;
 
     actions.push({
       kind: "open_question",

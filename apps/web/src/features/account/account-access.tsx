@@ -1,12 +1,5 @@
 import type { ConnectedApp } from "@cubby/schemas/oauth";
 import { getErrorMessage } from "@cubby/shared";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
-import { DesktopIcon } from "@phosphor-icons/react/dist/csr/Desktop";
-import { DeviceMobileIcon } from "@phosphor-icons/react/dist/csr/DeviceMobile";
-import { KeyIcon } from "@phosphor-icons/react/dist/csr/Key";
-import { PlugIcon } from "@phosphor-icons/react/dist/csr/Plug";
-import { QuestionIcon } from "@phosphor-icons/react/dist/csr/Question";
-import { TerminalIcon } from "@phosphor-icons/react/dist/csr/Terminal";
 import {
   type UseQueryResult,
   useMutation,
@@ -27,6 +20,13 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import { useSectionCount } from "~/ui/data-ink/table/detail-section-state";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { DesktopIcon } from "~/ui/icons/desktop.gen";
+import { IntegrationIcon } from "~/ui/icons/integration.gen";
+import { KeyIcon } from "~/ui/icons/key.gen";
+import { MobileIcon } from "~/ui/icons/mobile.gen";
+import { TerminalIcon } from "~/ui/icons/terminal.gen";
+import { UnknownIcon } from "~/ui/icons/unknown.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
@@ -56,10 +56,10 @@ type ApiKey = {
 };
 
 const CLIENT_ICONS = {
-  phone: DeviceMobileIcon,
+  phone: MobileIcon,
   computer: DesktopIcon,
   terminal: TerminalIcon,
-  unknown: QuestionIcon,
+  unknown: UnknownIcon,
 } satisfies Record<SessionClient["kind"], ElementType>;
 
 function listState(query: UseQueryResult<unknown>, title: string) {
@@ -270,7 +270,7 @@ function ConnectedAppsList() {
         {apps.map((app) => (
           <RecordRow
             key={app.consentId}
-            leading={<PlugIcon aria-hidden className="size-4" />}
+            leading={<IntegrationIcon aria-hidden className="size-4" />}
             primary={
               <span className="truncate font-medium" title={app.clientId}>
                 {app.name ?? app.clientId}

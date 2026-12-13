@@ -1,3 +1,4 @@
+import { ICONS } from "@cubby/shared/icons";
 import { z } from "zod";
 import {
   manifestWire,
@@ -130,6 +131,13 @@ const wireSchema = (type: string): z.ZodType =>
     if (type === "integer") return z.int();
     if (type === "boolean") return z.boolean();
     if (type === "StructuredTextFormat") return z.enum(structuredTextFormats);
+    // Swift decodes `CubbyIcon` strictly: only names it has a case for.
+    if (type === "CubbyIcon")
+      return z.enum(
+        Object.entries(ICONS)
+          .filter(([, spec]) => "sfSymbol" in spec)
+          .map(([name]) => name),
+      );
     if (
       [
         "string",

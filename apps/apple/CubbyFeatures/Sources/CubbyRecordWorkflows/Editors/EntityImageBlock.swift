@@ -83,7 +83,7 @@ struct EntityImageBlock: View {
                         }
                     }
                     Spacer()
-                    Button("Remove", systemImage: "xmark.circle.fill") {
+                    Button("Remove", systemImage: CubbyIcon.clear.systemName) {
                         selections.removeAll { $0.id == item.id }
                     }
                     .labelStyle(.iconOnly)

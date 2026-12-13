@@ -1,4 +1,3 @@
-import { MoonStarsIcon } from "@phosphor-icons/react/dist/csr/MoonStars";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
@@ -6,6 +5,7 @@ import { EntityIntegrityTab } from "~/entity/platform/entity-integrity-tab";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
 import { Picker } from "~/ui/forms/picker";
+import { NightModeIcon } from "~/ui/icons/night-mode.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -132,7 +132,7 @@ export function QualityPage({
           ) : (
             <EmptyState
               size="page"
-              icon={MoonStarsIcon}
+              icon={NightModeIcon}
               description={
                 overview.meta.quietHoursActive
                   ? `Neon is asleep${until}; rollups return after quiet hours.`

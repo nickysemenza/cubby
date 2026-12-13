@@ -209,7 +209,7 @@ package enum AppDomain: String, CaseIterable, Identifiable {
 
     /// The group glyph, used where a domain itself is the subject (a Browse header, a Mac sidebar
     /// row) rather than one entity within it.
-    package var symbol: String { wayfinding.sfSymbol }
+    package var symbol: CubbyIcon { wayfinding.icon }
 }
 
 package extension AppDomain {

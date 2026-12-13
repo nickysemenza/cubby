@@ -1,6 +1,5 @@
 "use client";
 
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import type React from "react";
 import { useCallback, useContext, useRef, useState } from "react";
@@ -22,6 +21,7 @@ import {
   renderCellFrame,
 } from "~/ui/data-ink/table/cell-frame";
 import type { ComboboxItem, PickerEntity } from "~/ui/forms/combobox-types";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 
 import type { SearchProviderProps } from "../picker/with-search-hook";
@@ -270,7 +270,7 @@ function EditableEntityEditor<TId extends string>({
           disabled={isPending}
           aria-label="Cancel editing"
         >
-          <XIcon className="size-3.5" />
+          <CloseIcon className="size-3.5" />
         </Button>
       </div>
     </div>

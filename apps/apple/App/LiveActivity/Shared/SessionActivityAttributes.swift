@@ -2,6 +2,11 @@
     import ActivityKit
     import Foundation
 
+    // The widget extension compiles `CubbyIcon` from CubbyKit's source; the app imports it.
+    #if !CUBBY_CONTROL_EXTENSION
+        import CubbyKit
+    #endif
+
     /// Recipe cook mode on the Lock Screen: the current step and the time since cooking started.
     /// Recipe steps carry no durations, so the only timer is elapsed cooking time.
     nonisolated struct CookActivityAttributes: ActivityAttributes {
@@ -37,7 +42,7 @@
             .init(
                 title: recipeTitle,
                 detail: "Step \(state.step) of \(state.stepCount) · \(state.stepText)",
-                symbol: "frying.pan",
+                systemName: CubbyIcon.cook.systemName,
                 progress: state.stepCount > 0 ? Double(state.step) / Double(state.stepCount) : nil,
                 timerStart: startedAt,
                 url: URL(string: destination))
@@ -52,7 +57,7 @@
                     ? "\(state.counted) of \(state.total) bins counted · done"
                     : "\(state.counted) of \(state.total) bins counted"
                         + (state.binName.isEmpty ? "" : " · now \(state.binName)"),
-                symbol: state.isComplete ? "checkmark.circle" : "checklist",
+                systemName: state.isComplete ? CubbyIcon.approve.systemName : CubbyIcon.task.systemName,
                 progress: state.total > 0 ? min(1, Double(state.counted) / Double(state.total)) : nil,
                 isRunning: !state.isComplete,
                 url: URL(string: destination))

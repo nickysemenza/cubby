@@ -145,8 +145,8 @@ struct PhotoMatchReviewContent: View {
                                 } label: {
                                     Label(
                                         "Use this version",
-                                        systemImage: draft.decisions[item.id] == candidate.id
-                                            ? "checkmark.circle.fill" : "circle")
+                                        icon: draft.decisions[item.id] == candidate.id
+                                            ? .success : .incomplete)
                                 }
                             }
                         }
@@ -155,7 +155,7 @@ struct PhotoMatchReviewContent: View {
                         } label: {
                             Label(
                                 "Add this photo instead",
-                                systemImage: approvedNew(item) ? "checkmark.circle.fill" : "circle")
+                                icon: approvedNew(item) ? .success : .incomplete)
                         }
                     }
                 }
@@ -172,7 +172,7 @@ struct PhotoMatchReviewContent: View {
                     .accessibilityIdentifier("photos.review.continue")
             }
             ToolbarItem(placement: .automatic) {
-                Button("Check again", systemImage: "arrow.clockwise") { refreshID = UUID() }
+                Button("Check again", systemImage: CubbyIcon.refresh.systemName) { refreshID = UUID() }
                     .disabled(checking)
                     .accessibilityIdentifier("photos.review.refresh")
             }

@@ -86,7 +86,7 @@ export const { definition, readSchemas } = defineEntityModel({
       title: "No transaction imports yet",
       description: "Record financial evidence through the intake workflow.",
     },
-    icons: { phosphor: "Files", sfSymbol: "tray.full", emoji: "📥" },
+    icons: { emoji: "📥" },
     list: {
       rail: [{ field: "rowCountStored" }, { field: "observedAt" }],
       savedViews: [],
@@ -185,7 +185,7 @@ export const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Source",
           optionRole: "status",
           optionColor: "neutral-status",
-          optionGlyph: { phosphor: "Info", sfSymbol: "info.circle" },
+          optionGlyph: "info",
         },
         control: {
           kind: "select",
@@ -193,7 +193,7 @@ export const { definition, readSchemas } = defineEntityModel({
             value,
             label: capitalize(value.replaceAll("_", " ")),
             color: "neutral-status",
-            glyph: { phosphor: "Info", sfSymbol: "info.circle" },
+            glyph: "info",
           })),
         },
         validation: readOnly(statementDateKind),

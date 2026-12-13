@@ -1,6 +1,4 @@
 import type { RecipeUsage } from "@cubby/schemas/recipe";
-import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -12,6 +10,8 @@ import {
 } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { Button } from "~/ui/primitives/button";
 import { formatAmounts } from "~/ui/primitives/format-amount";
 import {
@@ -158,8 +158,7 @@ export function RecipeUsagesTable({
                     <span className="inline-flex items-center gap-1 text-warning" />
                   }
                 >
-                  <WarningCircleIcon className="size-3 shrink-0 text-warning" />
-                  —
+                  <ErrorIcon className="size-3 shrink-0 text-warning" />—
                 </TooltipTrigger>
                 <TooltipContent>No parsed amount</TooltipContent>
               </Tooltip>
@@ -209,7 +208,7 @@ export function RecipeUsagesTable({
                     }}
                     title="Re-parse this line with the current parser and apply"
                   >
-                    <ArrowClockwiseIcon className="size-3" />
+                    <RefreshIcon className="size-3" />
                     Re-parse
                   </Button>
                 )}

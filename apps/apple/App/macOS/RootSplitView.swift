@@ -64,14 +64,17 @@ struct RootSplitView: View {
         .toolbar {
             if usesContentColumn {
                 ToolbarItem {
-                    Button(detailVisible ? "Hide Detail" : "Show Detail", systemImage: "sidebar.right") {
+                    Button(
+                        detailVisible ? "Hide Detail" : "Show Detail",
+                        systemImage: CubbyIcon.inspector.systemName
+                    ) {
                         detailVisible.toggle()
                     }
                     .help("Show or hide detail (⌥⌘D)")
                 }
             }
             ToolbarItem {
-                Button("Refresh", systemImage: "arrow.clockwise") { refresh.refresh() }
+                Button("Refresh", systemImage: CubbyIcon.refresh.systemName) { refresh.refresh() }
                     .disabled(!refresh.isEnabled)
                     .help("Refresh (⌘R)")
             }
@@ -182,7 +185,7 @@ struct RootSplitView: View {
                             Label {
                                 Text(native.title)
                             } icon: {
-                                Image(systemName: native.symbol).foregroundStyle(.secondary)
+                                Image(native.symbol).foregroundStyle(.secondary)
                             }
                             .tag(SidebarDestination.section(native))
                         }
@@ -267,11 +270,8 @@ struct RootSplitView: View {
             Label {
                 Text(destination.label)
             } icon: {
-                Image(
-                    systemName: destination.entity.map { EntityCatalog[$0].sfSymbol }
-                        ?? destination.sfSymbol ?? "link"
-                )
-                .foregroundStyle(domain.map { AppDomain($0).color } ?? .secondary)
+                Image(destination.entity.map { EntityCatalog[$0].icon } ?? destination.icon ?? .link)
+                    .foregroundStyle(domain.map { AppDomain($0).color } ?? .secondary)
             }
             Spacer(minLength: 4)
             if destination.nativeDestination == .section(.activity), model.needsYouCount > 0 {
@@ -281,7 +281,7 @@ struct RootSplitView: View {
                 NativeCountBadge(count: count)
             }
             if destination.nativeDestination == nil {
-                Image(systemName: "arrow.up.right")
+                Image(.open)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
@@ -300,7 +300,7 @@ struct RootSplitView: View {
             // A record without a native list (or an older restored Browse selection) has no list;
             // the sidebar already names every list, so there is no separate catalog.
             ContentUnavailableView(
-                "Choose a list", systemImage: "sidebar.left",
+                "Choose a list", systemImage: CubbyIcon.sidebar.systemName,
                 description: Text("Pick a list in the sidebar."))
         }
     }
@@ -314,7 +314,7 @@ struct RootSplitView: View {
                     RouteDestinationView(route: .entityDetail(record.key, id: record.id))
                         .id(record)
                 } else {
-                    ContentUnavailableView("Select a record", systemImage: "sidebar.right")
+                    ContentUnavailableView("Select a record", systemImage: CubbyIcon.inspector.systemName)
                 }
             }
             .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
@@ -482,7 +482,7 @@ private struct DispatchStatusCard: View {
                 ZStack {
                     Circle().fill(working.isEmpty ? CubbyTokens.well : CubbyTokens.Work.running.opacity(0.16))
                     if working.isEmpty {
-                        Image(systemName: "bolt").font(.caption.weight(.semibold))
+                        Image(.automation).font(.caption.weight(.semibold))
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     } else {
                         ProgressView().controlSize(.mini)

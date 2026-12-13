@@ -1,5 +1,4 @@
 import { purchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
-import { EnvelopeIcon } from "@phosphor-icons/react/dist/csr/Envelope";
 import {
   useQueryClient,
   useMutation,
@@ -33,6 +32,7 @@ import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { IndexedSections } from "~/ui/data-ink/table/indexed-sections";
 import { RecordList } from "~/ui/domain/record-list";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { EmailIcon } from "~/ui/icons/email.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -337,7 +337,7 @@ function GmailAccessSettings() {
           disabled={busy || accounts.isLoading}
           onClick={() => void (connected ? disconnect() : connect())}
         >
-          <EnvelopeIcon className="size-4" />
+          <EmailIcon className="size-4" />
           {busy
             ? "Working…"
             : connected

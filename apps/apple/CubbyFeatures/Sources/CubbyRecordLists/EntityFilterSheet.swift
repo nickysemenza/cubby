@@ -524,7 +524,7 @@ struct EntityFilterSheet: View {
                         Text(chip.label)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Remove", systemImage: "xmark.circle.fill") {
+                        Button("Remove", systemImage: CubbyIcon.clear.systemName) {
                             draft.remove(chip, in: descriptor)
                         }
                         .labelStyle(.iconOnly)
@@ -558,7 +558,7 @@ struct EntityFilterSheet: View {
                         } label: {
                             Label(
                                 EntityFilterDraft.label(for: filter, in: descriptor),
-                                systemImage: "plus.circle")
+                                icon: .add)
                         }
                         .accessibilityIdentifier("filter.add.\(filter.columnId)")
                     }
@@ -573,7 +573,7 @@ struct EntityFilterSheet: View {
                             .accessibilityIdentifier("filter.add.\(filter.columnId)")
                         }
                     } label: {
-                        Label("Add filter", systemImage: "plus")
+                        Label("Add filter", icon: .add)
                     }
                     .accessibilityIdentifier("filter.add")
                 }
@@ -666,7 +666,7 @@ struct EntityFilterSheet: View {
             HStack {
                 Text(summary).foregroundStyle(.secondary)
                 Spacer()
-                Button("Remove", systemImage: "xmark.circle.fill") { draft.clearExcluded(filter) }
+                Button("Remove", systemImage: CubbyIcon.clear.systemName) { draft.clearExcluded(filter) }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)
                     .buttonStyle(.borderless)
@@ -715,7 +715,7 @@ struct EntityFilterSheet: View {
                 HStack {
                     Text(value)
                     Spacer()
-                    Button("Remove", systemImage: "xmark.circle.fill") {
+                    Button("Remove", systemImage: CubbyIcon.clear.systemName) {
                         draft.set(value, false, for: filter, side: side)
                     }
                     .labelStyle(.iconOnly)
@@ -814,7 +814,7 @@ struct EntityFilterSheet: View {
                 Text(label).foregroundStyle(CubbyTokens.foreground)
                 Spacer()
                 if selected {
-                    Image(systemName: "checkmark").foregroundStyle(CubbyTokens.interaction)
+                    Image(.check).foregroundStyle(CubbyTokens.interaction)
                 }
             }
             .frame(minHeight: CubbyTokens.touchTarget)

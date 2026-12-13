@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// A stateful record's lifecycle, as a Clearbill-style stepper: done steps are filled pine, the
@@ -54,10 +55,10 @@ package struct LifecycleStepperView: View {
                     done || isCurrent ? ringColor : CubbyTokens.hairlineStrong,
                     lineWidth: isCurrent ? 2 : 1)
             if done {
-                Image(systemName: "checkmark").font(.system(size: markSize / 2, weight: .bold))
+                Image(.check).font(.system(size: markSize / 2, weight: .bold))
                     .foregroundStyle(CubbyTokens.onAccent)
             } else if isStuck {
-                Image(systemName: "xmark").font(.system(size: markSize / 2, weight: .bold))
+                Image(.close).font(.system(size: markSize / 2, weight: .bold))
                     .foregroundStyle(CubbyTokens.destructive)
             }
         }

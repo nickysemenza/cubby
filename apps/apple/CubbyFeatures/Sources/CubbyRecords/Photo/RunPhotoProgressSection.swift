@@ -27,7 +27,7 @@ struct RunPhotoProgressSection: View {
                         Button {
                             Task { await session.startGrouping(runID: runID, client: appModel.client) }
                         } label: {
-                            Label("Start grouping", systemImage: "square.stack.3d.up")
+                            Label("Start grouping", icon: .stack)
                         }
                         .disabled(session.busy)
                     case .descriptionsMissing(let ids):
@@ -58,16 +58,16 @@ struct RunPhotoProgressSection: View {
             )
             .foregroundStyle(.secondary)
         case .grouping:
-            Label("Grouping photos", systemImage: "square.stack.3d.up")
+            Label("Grouping photos", icon: .stack)
         case .readyForHandoff:
             Text("Photo descriptions are ready for Claude or Codex.")
-            Button("Copy agent prompt", systemImage: "doc.on.doc") {
+            Button("Copy agent prompt", systemImage: CubbyIcon.copy.systemName) {
                 Clipboard.copy(
                     "Use Cubby MCP to inspect photo import \(runID). Read its photos and descriptions, propose item groups, and leave the groups for member review. Do not create or approve products. Optional device analysis must not delay grouping."
                 )
             }
         case .needsAttention:
-            Label("Some photos need attention", systemImage: "exclamationmark.triangle")
+            Label("Some photos need attention", icon: .warning)
             if let error = review.lifecycle.dispatchError {
                 Text(error).textSelection(.enabled)
             }
@@ -96,7 +96,7 @@ struct RunPhotoProgressSection: View {
         case .readyForReview:
             Text("Item groups are ready for review.")
         case .completed:
-            Label("Import completed", systemImage: "checkmark.circle")
+            Label("Import completed", icon: .approve)
         case .unrecognized:
             EmptyView()
         }

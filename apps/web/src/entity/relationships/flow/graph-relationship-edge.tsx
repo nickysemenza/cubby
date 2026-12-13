@@ -1,4 +1,3 @@
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import {
   BaseEdge,
   type Edge,
@@ -9,6 +8,7 @@ import { cn } from "cn";
 import { type CSSProperties, memo } from "react";
 
 import { parallelEdgeGeometry } from "~/ui/data-ink/graph-flow-primitives";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 
 import { useFlowShowEdgeLabels } from "./flow-studio-shell";
 import {

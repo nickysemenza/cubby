@@ -5,7 +5,6 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { ListGroupBy, ListGroupSummary } from "@cubby/schemas/pagination";
 import { parseShortcode } from "@cubby/shared";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useCallback, useMemo, useState } from "react";
 
 import { groupCaptureRequest } from "~/entity/editing/editor-requests";
@@ -15,6 +14,7 @@ import {
 } from "~/entity/editing/entity-edit-dialog";
 import type { EditableEntity } from "~/entity/editing/types";
 import { entities } from "~/entity/entities";
+import { AddIcon } from "~/ui/icons/add.gen";
 
 type CaptureEntity = keyof typeof generatedEntityEditIntents;
 
@@ -116,7 +116,7 @@ function AddRow({
         onClick={() => onAdd(undefined)}
         className="flex h-full w-full items-center gap-2 px-4 text-start text-xs text-muted-foreground hover:bg-muted/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
       >
-        <PlusIcon className="size-3.5" />
+        <AddIcon className="size-3.5" />
         Add to {label}
       </button>
     );
@@ -129,7 +129,7 @@ function AddRow({
         setName("");
       }}
     >
-      <PlusIcon className="size-3.5 shrink-0 text-muted-foreground" />
+      <AddIcon className="size-3.5 shrink-0 text-muted-foreground" />
       <input
         value={name}
         onChange={(event) => setName(event.target.value)}

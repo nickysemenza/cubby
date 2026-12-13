@@ -1,8 +1,5 @@
 import { type HouseholdContributionLedgerOut } from "@cubby/schemas/household-contribution";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowsLeftRightIcon } from "@phosphor-icons/react/dist/csr/ArrowsLeftRight";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { XCircleIcon } from "@phosphor-icons/react/dist/csr/XCircle";
 import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
@@ -14,6 +11,9 @@ import { formatCurrency } from "~/lib/number-format";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { FailureIcon } from "~/ui/icons/failure.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
+import { TransferIcon } from "~/ui/icons/transfer.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -25,9 +25,9 @@ import { Stack } from "~/ui/surfaces/stack";
 
 function CheckMark({ ok }: { ok: boolean }) {
   return ok ? (
-    <CheckCircleIcon className="size-3.5 text-positive" aria-hidden="true" />
+    <SuccessIcon className="size-3.5 text-positive" aria-hidden="true" />
   ) : (
-    <XCircleIcon className="size-3.5 text-warning-ink" aria-hidden="true" />
+    <FailureIcon className="size-3.5 text-warning-ink" aria-hidden="true" />
   );
 }
 
@@ -277,7 +277,7 @@ function HouseholdContributionLedgerReport({
         </div>
         {data.gaps.length === 0 ? (
           <Alert>
-            <CheckCircleIcon className="size-3.5 text-positive" />
+            <SuccessIcon className="size-3.5 text-positive" />
             <AlertTitle>Nothing needs reconciliation</AlertTitle>
             <AlertDescription>
               Every recorded gap category is clear as of {data.asOf}.
@@ -319,7 +319,7 @@ export function HouseholdContributionLedger() {
           onClick={() => setAsOf(null)}
           disabled={asOf === null}
         >
-          <ArrowsLeftRightIcon className="size-3" />
+          <TransferIcon className="size-3" />
           Today
         </Button>
       </Row>

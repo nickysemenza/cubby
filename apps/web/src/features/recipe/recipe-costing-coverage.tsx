@@ -1,5 +1,3 @@
-import { ArrowRightIcon } from "@phosphor-icons/react/dist/csr/ArrowRight";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useEffect } from "react";
@@ -10,6 +8,8 @@ import {
   type RecipeTotalsGap,
 } from "~/lib/recipe-totals-gaps";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { ForwardIcon } from "~/ui/icons/forward.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { buttonVariants } from "~/ui/primitives/button";
 import {
@@ -70,7 +70,7 @@ function TotalsGapAction({
       className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
     >
       {cta}
-      <ArrowRightIcon className="ml-1 size-3" />
+      <ForwardIcon className="ml-1 size-3" />
     </Link>
   );
 }

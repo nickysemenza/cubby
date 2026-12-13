@@ -50,13 +50,13 @@ struct PhotoAnalysisDisclosure: View {
 
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("What’s in the photo", systemImage: "eye")
-                    Label("Text in the photo", systemImage: "text.viewfinder")
-                    Label("Matching Cubby records", systemImage: "magnifyingglass")
-                    Label("Similar photos", systemImage: "point.3.connected.trianglepath.dotted")
-                    Label("Capture date and details", systemImage: "calendar")
+                    Label("What’s in the photo", icon: .show)
+                    Label("Text in the photo", icon: .recognizeText)
+                    Label("Matching Cubby records", icon: .search)
+                    Label("Similar photos", icon: .graph)
+                    Label("Capture date and details", icon: .calendar)
                     if let foundationModelSummary = manifest.foundationModelSummary {
-                        Label(foundationModelSummary, systemImage: "apple.intelligence")
+                        Label(foundationModelSummary, icon: .ai)
                     }
                     Text(
                         "Photo analysis runs on this device. Cubby searches your existing records for matches."
@@ -101,7 +101,7 @@ private struct PhotoAnalysisLogRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: symbol)
+            Image(symbol)
                 .foregroundStyle(color)
                 .frame(width: 16)
                 .accessibilityHidden(true)
@@ -118,13 +118,13 @@ private struct PhotoAnalysisLogRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var symbol: String {
+    private var symbol: CubbyIcon {
         switch entry.kind {
-        case .progress: "clock"
-        case .decision: "checkmark.circle.fill"
-        case .abstention: "questionmark.circle"
-        case .fallback: "arrow.triangle.branch"
-        case .error: "exclamationmark.triangle.fill"
+        case .progress: .pending
+        case .decision: .success
+        case .abstention: .unknown
+        case .fallback: .branch
+        case .error: .warning
         }
     }
 

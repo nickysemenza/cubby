@@ -1,5 +1,3 @@
-import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
-import { UploadIcon } from "@phosphor-icons/react/dist/csr/Upload";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -10,6 +8,8 @@ import { imageUpload } from "~/integrations/tanstack-query/generated/domains/ima
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { LinkIcon } from "~/ui/icons/link.gen";
+import { UploadIcon } from "~/ui/icons/upload.gen";
 import { Button } from "~/ui/primitives/button";
 import { DialogTrigger } from "~/ui/primitives/dialog";
 import { Input } from "~/ui/primitives/input";

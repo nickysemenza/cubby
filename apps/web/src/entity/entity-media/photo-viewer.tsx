@@ -4,14 +4,6 @@ import type {
   ImageDisplaySourceClass,
   ImageRepresentations,
 } from "@cubby/schemas/image-summary";
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { EyeSlashIcon } from "@phosphor-icons/react/dist/csr/EyeSlash";
-import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
-import { MagnifyingGlassMinusIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlassMinus";
-import { MagnifyingGlassPlusIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlassPlus";
-import { PushPinIcon } from "@phosphor-icons/react/dist/csr/PushPin";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useCallback, useEffect, useState } from "react";
@@ -24,6 +16,14 @@ import {
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMedia } from "~/integrations/tanstack-query/generated/domains/entityMedia.gen";
 import { Image } from "~/ui/domain/image";
+import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { HideIcon } from "~/ui/icons/hide.gen";
+import { InfoIcon } from "~/ui/icons/info.gen";
+import { PinIcon } from "~/ui/icons/pin.gen";
+import { ZoomInIcon } from "~/ui/icons/zoom-in.gen";
+import { ZoomOutIcon } from "~/ui/icons/zoom-out.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import {
@@ -236,7 +236,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
                 aria-label="Previous image"
                 onClick={() => onIndexChange(currentIndex - 1)}
               >
-                <CaretLeftIcon className="size-4" />
+                <ChevronLeftIcon className="size-4" />
               </Button>
             ) : null}
             {hasNext ? (
@@ -248,7 +248,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
                 aria-label="Next image"
                 onClick={() => onIndexChange(currentIndex + 1)}
               >
-                <CaretRightIcon className="size-4" />
+                <ChevronRightIcon className="size-4" />
               </Button>
             ) : null}
           </div>
@@ -289,7 +289,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
                 disabled={setCoverPreference.isPending}
                 onClick={toggleCoverPin}
               >
-                <PushPinIcon className="size-3.5" />
+                <PinIcon className="size-3.5" />
                 {isPinned ? "Unpin cover" : "Pin cover"}
               </Button>
             ) : null}
@@ -299,7 +299,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
                 params={detailLink(image)}
                 className={buttonVariants({ variant: "secondary", size: "sm" })}
               >
-                <ArrowSquareOutIcon className="size-3.5" />
+                <ExternalLinkIcon className="size-3.5" />
                 View image details
               </Link>
             ) : null}
@@ -407,9 +407,9 @@ function PhotoViewerHeader({
           onClick={onToggleZoom}
         >
           {zoomed ? (
-            <MagnifyingGlassMinusIcon className="size-4" />
+            <ZoomOutIcon className="size-4" />
           ) : (
-            <MagnifyingGlassPlusIcon className="size-4" />
+            <ZoomInIcon className="size-4" />
           )}
         </Button>
         <Button
@@ -577,7 +577,7 @@ function PhotoViewerInfoPanel({
             disabled={isPinPending}
             onClick={onTogglePin}
           >
-            <PushPinIcon className="size-3.5" />
+            <PinIcon className="size-3.5" />
             {isPinned ? "Unpin cover (C)" : "Pin as cover (C)"}
           </Button>
           <Button
@@ -588,7 +588,7 @@ function PhotoViewerInfoPanel({
             disabled={isHidePending}
             onClick={onHide}
           >
-            <EyeSlashIcon className="size-3.5" />
+            <HideIcon className="size-3.5" />
             Hide from this record
           </Button>
         </div>

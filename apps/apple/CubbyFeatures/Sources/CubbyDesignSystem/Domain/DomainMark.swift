@@ -13,7 +13,7 @@ package struct DomainMark: View {
     }
 
     private let domain: AppDomain
-    private let glyph: String?
+    private let glyph: CubbyIcon?
     private let style: Style
     private let size: CGFloat
     private let hued: Bool
@@ -44,7 +44,7 @@ package struct DomainMark: View {
                 .frame(width: size, height: size)
                 .accessibilityHidden(true)
         case .symbol:
-            Image(systemName: glyph ?? domain.symbol)
+            Image(glyph ?? domain.symbol)
                 .font(.system(size: size * symbolScale))
                 .foregroundStyle(hued ? AnyShapeStyle(domain.color) : AnyShapeStyle(.secondary))
                 .accessibilityHidden(true)
@@ -57,8 +57,8 @@ package struct DomainMark: View {
     }
 }
 
-/// SF Symbol per entity key, used by Browse rows, `DomainMark`, and the list/detail empty states.
-/// Read off the generated catalog (`presentation.icons.sfSymbol` in the entity declarations).
-package func entitySymbol(for key: EntityKey) -> String {
-    EntityCatalog[key].sfSymbol
+/// The icon per entity key, used by Browse rows, `DomainMark`, and the list/detail empty states.
+/// Read off the generated catalog (the registry name for the entity key).
+package func entitySymbol(for key: EntityKey) -> CubbyIcon {
+    EntityCatalog[key].icon
 }

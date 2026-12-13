@@ -64,11 +64,7 @@ export const financialTransactionPresentation = defineEntityPresentation({
       "Record settlement evidence without changing the expense ledger.",
     actionLabel: "New Transaction",
   },
-  icons: {
-    phosphor: "CreditCard",
-    sfSymbol: "arrow.left.arrow.right",
-    emoji: "💳",
-  },
+  icons: { emoji: "💳" },
   detail: {
     summary: [
       {

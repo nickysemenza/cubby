@@ -135,7 +135,7 @@ private struct SummaryMastheadSpecimen: View {
                     SummaryFigure("kcal / serving", value: "612"),
                 ]
             ) {
-                StatusPill(text: "Tested", tone: .positive, symbol: "checkmark.circle")
+                StatusPill(text: "Tested", tone: .positive, symbol: .approve)
                 StatusPill(text: "Main", category: true)
             }
             SummaryMastheadView(
@@ -277,7 +277,7 @@ private struct ReceiptLedgerSpecimen: View {
                 ReceiptLine(label: "Total", amount: "$175.37", kind: .total),
             ],
             stamp: config.worstCase
-                ? ReceiptStamp(text: "Off by $2.10", tone: .warning, symbol: "exclamationmark.triangle")
+                ? ReceiptStamp(text: "Off by $2.10", tone: .warning, symbol: .warning)
                 : ReceiptStamp(text: "Reconciles", tone: .positive),
             footnote: "Matched to one card charge."
         )

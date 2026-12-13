@@ -1,10 +1,10 @@
 import { countLabel } from "@cubby/shared/pluralize";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import type { ReactNode } from "react";
 import { z } from "zod";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
 
 const jsonValue = z.json();
@@ -356,7 +356,7 @@ function ResultRow({
           className="size-3 shrink-0 self-center text-positive"
         />
       ) : (
-        <XIcon
+        <CloseIcon
           aria-label="Failed"
           className="size-3 shrink-0 self-center text-destructive"
         />

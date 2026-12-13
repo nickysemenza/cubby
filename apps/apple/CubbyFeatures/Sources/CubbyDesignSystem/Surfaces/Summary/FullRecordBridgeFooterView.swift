@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// One counted way back into the Full Record: a band or relation and how much it holds.
@@ -33,7 +34,7 @@ package struct FullRecordBridgeFooterView: View {
                     .accessibilityIdentifier("summary.bridge.\(link.id)")
                 }
             } label: {
-                Label("Jump to section", systemImage: "list.bullet")
+                Label("Jump to section", icon: .list)
                     .frame(minHeight: CubbyTokens.hitTarget)
                     .contentShape(Rectangle())
             }

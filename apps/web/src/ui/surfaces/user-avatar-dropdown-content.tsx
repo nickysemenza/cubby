@@ -1,10 +1,10 @@
-import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
-import { SignOutIcon } from "@phosphor-icons/react/dist/csr/SignOut";
 import { Link } from "@tanstack/react-router";
 
 import { authClient } from "~/lib/auth-client";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { PersonAvatar } from "~/ui/domain/person-avatar";
+import { SettingsIcon } from "~/ui/icons/settings.gen";
+import { SignOutIcon } from "~/ui/icons/sign-out.gen";
 import { Description } from "~/ui/primitives/description";
 import {
   DropdownMenu,
@@ -63,12 +63,12 @@ export function UserAvatarMenu({
           </DropdownMenuLabel>
           {onSettings ? (
             <DropdownMenuItem onClick={onSettings}>
-              <GearIcon />
+              <SettingsIcon />
               <span>Settings</span>
             </DropdownMenuItem>
           ) : (
             <DropdownMenuItem render={<Link to="/settings" />}>
-              <GearIcon />
+              <SettingsIcon />
               <span>Settings</span>
             </DropdownMenuItem>
           )}

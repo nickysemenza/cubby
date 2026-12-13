@@ -1,17 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { CaretUpIcon } from "@phosphor-icons/react/dist/csr/CaretUp";
-import { CurrencyDollarIcon } from "@phosphor-icons/react/dist/csr/CurrencyDollar";
-import { GraphIcon } from "@phosphor-icons/react/dist/csr/Graph";
-import { ListBulletsIcon } from "@phosphor-icons/react/dist/csr/ListBullets";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { PushPinSimpleIcon } from "@phosphor-icons/react/dist/csr/PushPinSimple";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import { type RefObject, useState } from "react";
 
@@ -20,6 +8,18 @@ import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { ChevronUpIcon } from "~/ui/icons/chevron-up.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { GraphIcon } from "~/ui/icons/graph.gen";
+import { ListIcon } from "~/ui/icons/list.gen";
+import { MoneyIcon } from "~/ui/icons/money.gen";
+import { PinIcon } from "~/ui/icons/pin.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
@@ -36,7 +36,7 @@ const VIEW_MODE_OPTIONS = [
   {
     value: "list",
     label: "Paths list",
-    icon: <ListBulletsIcon className="size-3.5" />,
+    icon: <ListIcon className="size-3.5" />,
   },
 ] as const satisfies readonly (PickerOption & { value: GraphViewMode })[];
 
@@ -114,7 +114,7 @@ function SpotlightSearchSection({
   return (
     <div className="shrink-0 space-y-2 border-b border-border p-3">
       <div className="relative flex items-center">
-        <MagnifyingGlassIcon
+        <SearchIcon
           className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
           aria-hidden
         />
@@ -146,7 +146,7 @@ function SpotlightSearchSection({
             onClick={() => onSearchQueryChange("")}
             className="absolute right-1.5"
           >
-            <XIcon className="size-3" aria-hidden />
+            <CloseIcon className="size-3" aria-hidden />
           </Button>
         ) : (
           <Kbd className="absolute right-2">/</Kbd>
@@ -165,7 +165,7 @@ function SpotlightSearchSection({
               disabled={searchMatchCount === 0}
               onClick={onPrevMatch}
             >
-              <CaretUpIcon className="size-3" aria-hidden />
+              <ChevronUpIcon className="size-3" aria-hidden />
             </Button>
             <Button
               variant="ghost"
@@ -175,7 +175,7 @@ function SpotlightSearchSection({
               disabled={searchMatchCount === 0}
               onClick={onNextMatch}
             >
-              <CaretDownIcon className="size-3" aria-hidden />
+              <ChevronDownIcon className="size-3" aria-hidden />
             </Button>
           </div>
         </div>
@@ -201,7 +201,7 @@ function MultiRootPinboardSection({
     <section aria-label="Pinned map roots" className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
-          <PushPinSimpleIcon className="size-3" aria-hidden />
+          <PinIcon className="size-3" aria-hidden />
           <span>Map pinboard</span>
         </span>
         <Button
@@ -212,7 +212,7 @@ function MultiRootPinboardSection({
           onClick={() => setPickerOpen((prev) => !prev)}
           className="text-2xs"
         >
-          <PlusIcon className="size-3" aria-hidden />
+          <AddIcon className="size-3" aria-hidden />
           <span>{pickerOpen ? "Done" : "Add record"}</span>
         </Button>
       </div>
@@ -265,7 +265,7 @@ function MultiRootPinboardSection({
                   onClick={() => onRemoveRoot(item)}
                   className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
-                  <XIcon className="size-2.5" aria-hidden />
+                  <CloseIcon className="size-2.5" aria-hidden />
                 </button>
               ) : null}
             </div>
@@ -279,7 +279,7 @@ function MultiRootPinboardSection({
           onClick={() => setPickerOpen(true)}
           className="w-full justify-start gap-1.5 text-xs text-muted-foreground"
         >
-          <PlusIcon className="size-3.5" aria-hidden />
+          <AddIcon className="size-3.5" aria-hidden />
           <span>Add record to map</span>
         </Button>
       ) : null}
@@ -538,13 +538,13 @@ function SubgraphRollupFooter({
               size="sm"
               className="gap-1 font-mono tabular-nums"
             >
-              <CurrencyDollarIcon className="size-3" aria-hidden />
+              <MoneyIcon className="size-3" aria-hidden />
               <span>{formatCurrency(rollup.spendTotal)}</span>
             </Badge>
           ) : null}
           {rollup.warningCount > 0 ? (
             <Badge variant="warning" size="sm" className="gap-1 tabular-nums">
-              <WarningCircleIcon className="size-3" aria-hidden />
+              <ErrorIcon className="size-3" aria-hidden />
               <span>{countLabel(rollup.warningCount, "warning")}</span>
             </Badge>
           ) : null}
@@ -670,9 +670,9 @@ export function GraphLeftRail({
           className="absolute top-1/2 -right-3.5 z-20 flex h-12 w-3.5 -translate-y-1/2 items-center justify-center rounded-r-md border border-l-0 border-border bg-card text-muted-foreground shadow-xs transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           {open ? (
-            <CaretLeftIcon className="size-3" aria-hidden />
+            <ChevronLeftIcon className="size-3" aria-hidden />
           ) : (
-            <CaretRightIcon className="size-3" aria-hidden />
+            <ChevronRightIcon className="size-3" aria-hidden />
           )}
         </button>
       </LazyTooltip>

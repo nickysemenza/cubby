@@ -1,5 +1,6 @@
 import { shopTestUpstream } from "./tooling/workerd/shop-test-upstream.ts";
 import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import tailwindcss from "@tailwindcss/vite";
@@ -179,6 +180,22 @@ function explicitlySelectsProject(name: string): boolean {
 }
 
 // One required owner per migrated capability; other previews remain opt-in.
+
+/**
+ * The Phosphor leaves the generated icon modules (`src/ui/icons/*.gen.ts`)
+ * import, so browser tests prebundle every icon a lazy feature can reach.
+ */
+const iconDirectory = join(import.meta.dirname, "src/ui/icons");
+const iconDependencies = (
+  existsSync(iconDirectory) ? readdirSync(iconDirectory) : []
+).flatMap((file) =>
+  file.endsWith(".gen.ts")
+    ? (readFileSync(join(iconDirectory, file), "utf8").match(
+        /@phosphor-icons\/react\/dist\/csr\/\w+/gu,
+      ) ?? [])
+    : [],
+);
+
 const requiredCapabilityTests = [
   "src/lib/test/browser-harness.preview.test.tsx",
   "src/entity/entity-list/list-capabilities.preview.test.tsx",
@@ -405,19 +422,7 @@ export default defineConfig({
                 // discovering them mid-test reloads the tab and loses assertions.
                 include: [
                   "@hookform/resolvers/zod",
-                  "@phosphor-icons/react/dist/csr/Book",
-                  "@phosphor-icons/react/dist/csr/Bookmark",
-                  "@phosphor-icons/react/dist/csr/Calculator",
-                  "@phosphor-icons/react/dist/csr/CalendarCheck",
-                  "@phosphor-icons/react/dist/csr/CameraPlus",
-                  "@phosphor-icons/react/dist/csr/CaretDoubleLeft",
-                  "@phosphor-icons/react/dist/csr/CaretDoubleRight",
-                  "@phosphor-icons/react/dist/csr/Flame",
-                  "@phosphor-icons/react/dist/csr/Flask",
-                  "@phosphor-icons/react/dist/csr/GridFour",
-                  "@phosphor-icons/react/dist/csr/ListDashes",
-                  "@phosphor-icons/react/dist/csr/Thermometer",
-                  "@phosphor-icons/react/dist/csr/Timer",
+                  ...iconDependencies,
                   "@tanstack/react-virtual",
                 ],
                 entries: [

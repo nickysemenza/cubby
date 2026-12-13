@@ -2,11 +2,6 @@ import type { MealRecipeId } from "@cubby/schemas/identifiers";
 import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import type { ExpandedState } from "@tanstack/react-table";
 import { cn } from "cn";
 import { Fragment, useEffect, useMemo, useState } from "react";
@@ -35,6 +30,11 @@ import {
 } from "~/ui/data-ink/table/tree-node-cell";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { MoreIcon } from "~/ui/icons/more.gen";
+import { ResetIcon } from "~/ui/icons/reset.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
@@ -950,7 +950,7 @@ export function MealDependencyTree({
                             />
                           }
                         >
-                          <DotsThreeIcon className="size-4" />
+                          <MoreIcon className="size-4" />
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
                           {onUpdateDecisions && decisionSummary.total > 0 ? (
@@ -960,7 +960,7 @@ export function MealDependencyTree({
                                 onUpdateDecisions(row.mealRecipeId, {})
                               }
                             >
-                              <ArrowCounterClockwiseIcon className="size-4" />
+                              <ResetIcon className="size-4" />
                               Reset choices
                             </DropdownMenuItem>
                           ) : null}
@@ -972,7 +972,7 @@ export function MealDependencyTree({
                                 onRemoveRecipe(row.mealRecipeId, row.name)
                               }
                             >
-                              <TrashIcon className="size-4" />
+                              <DeleteIcon className="size-4" />
                               Remove recipe
                             </DropdownMenuItem>
                           ) : null}

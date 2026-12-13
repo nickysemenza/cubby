@@ -151,7 +151,7 @@ const { definition, readSchemas } = defineEntityModel({
         "Connect a member to their purchases, including guest checkout and in-store purchases.",
       actionLabel: "Add vendor account",
     },
-    icons: { phosphor: "Key", sfSymbol: "person.badge.key", emoji: "🔑" },
+    icons: { emoji: "🔑" },
     detail: {
       summary: [
         {

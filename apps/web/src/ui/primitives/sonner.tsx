@@ -1,9 +1,9 @@
 import { Toaster as Sonner, type ToasterProps } from "sonner";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { WarningOctagonIcon } from "@phosphor-icons/react/dist/csr/WarningOctagon";
-import { CircleNotchIcon } from "@phosphor-icons/react/dist/csr/CircleNotch";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { InfoIcon } from "~/ui/icons/info.gen";
+import { LoadingIcon } from "~/ui/icons/loading.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 
@@ -29,11 +29,11 @@ const Toaster = ({
         bottom: "calc(16px + var(--floating-inspector-sheet-inset, 0px))",
       }}
       icons={{
-        success: <CheckCircleIcon className="size-4" />,
+        success: <SuccessIcon className="size-4" />,
         info: <InfoIcon className="size-4" />,
         warning: <WarningIcon className="size-4" />,
-        error: <WarningOctagonIcon className="size-4" />,
-        loading: <CircleNotchIcon className="size-4 animate-spin" />,
+        error: <ErrorIcon className="size-4" />,
+        loading: <LoadingIcon className="size-4 animate-spin" />,
       }}
       style={
         {

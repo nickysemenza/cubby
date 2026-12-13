@@ -25,12 +25,6 @@ import {
   stackRow,
 } from "@cubby/shared/calendar-layout/layout";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { CircleIcon } from "@phosphor-icons/react/dist/csr/Circle";
-import { CircleHalfIcon } from "@phosphor-icons/react/dist/csr/CircleHalf";
-import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import type { Icon } from "@phosphor-icons/react/lib";
 import { cn } from "cn";
 import {
   type CSSProperties,
@@ -45,6 +39,12 @@ import {
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCompactCurrency } from "~/lib/number-format";
 import { Picker } from "~/ui/forms/picker";
+import type { Icon } from "~/ui/icon";
+import { InProgressIcon } from "~/ui/icons/in-progress.gen";
+import { IncompleteIcon } from "~/ui/icons/incomplete.gen";
+import { ShipmentIcon } from "~/ui/icons/shipment.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 
 import {
   type CalendarDayRange,
@@ -233,12 +233,12 @@ function chipDraw(
       ? WarningIcon
       : item.kind === "task"
         ? done
-          ? CheckCircleIcon
+          ? SuccessIcon
           : item.status === "in_progress"
-            ? CircleHalfIcon
-            : CircleIcon
+            ? InProgressIcon
+            : IncompleteIcon
         : item.kind === "shipment"
-          ? PackageIcon
+          ? ShipmentIcon
           : null;
   const amount =
     item.kind === "expense" || item.kind === "purchase"
@@ -972,6 +972,7 @@ function LongPeriodFrame({
       aria-label={`${WEEKS_PER_ROW[period] === 1 ? "A week" : `${WEEKS_PER_ROW[period]} weeks`} to a row`}
       aria-colcount={cols + 1}
       data-testid="calendar-long-period"
+      data-slot="calendar-long-period"
       data-shade={shade}
       className="flex min-w-0 flex-col overflow-hidden rounded-sheet border bg-sheet text-2xs"
     >
@@ -1200,7 +1201,8 @@ const LongPeriodDay = memo(function LongPeriodDay({
       {isToday && (
         <i
           aria-hidden
-          className="pointer-events-none absolute inset-0 border-[1.5px] border-urgency"
+          data-slot="calendar-long-today"
+          className="pointer-events-none absolute inset-0 border-[1.5px] border-primary"
         />
       )}
       <span
@@ -1217,7 +1219,7 @@ const LongPeriodDay = memo(function LongPeriodDay({
             className={cn(
               "font-medium tabular-nums",
               isToday
-                ? "rounded-[4px] bg-urgency px-1 font-bold text-primary-foreground"
+                ? "rounded-[4px] bg-primary px-1 font-semibold text-primary-foreground"
                 : heat
                   ? "text-foreground"
                   : "text-foreground-secondary",
@@ -1407,7 +1409,7 @@ function LongPeriodRun({
       style={style}
     >
       {item.kind === "shipment" && (
-        <PackageIcon aria-hidden className="me-1 size-2.5 flex-none" />
+        <ShipmentIcon aria-hidden className="me-1 size-2.5 flex-none" />
       )}
       <span
         className={cn("truncate", run.clippedStart && "font-medium opacity-70")}

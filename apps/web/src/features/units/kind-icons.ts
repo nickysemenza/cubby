@@ -1,22 +1,23 @@
 import type { AmountKind } from "@cubby/recipebridge";
-import { CurrencyDollarIcon } from "@phosphor-icons/react/dist/csr/CurrencyDollar";
-import { FlameIcon } from "@phosphor-icons/react/dist/csr/Flame";
-import { FlaskIcon } from "@phosphor-icons/react/dist/csr/Flask";
-import { RulerIcon } from "@phosphor-icons/react/dist/csr/Ruler";
-import { ScalesIcon } from "@phosphor-icons/react/dist/csr/Scales";
-import { ShapesIcon } from "@phosphor-icons/react/dist/csr/Shapes";
-import { ThermometerIcon } from "@phosphor-icons/react/dist/csr/Thermometer";
-import { TimerIcon } from "@phosphor-icons/react/dist/csr/Timer";
-import type { Icon } from "@phosphor-icons/react/lib";
+
+import type { Icon } from "~/ui/icon";
+import { CaloriesIcon } from "~/ui/icons/calories.gen";
+import { LengthIcon } from "~/ui/icons/length.gen";
+import { MoneyIcon } from "~/ui/icons/money.gen";
+import { ShapesIcon } from "~/ui/icons/shapes.gen";
+import { TemperatureIcon } from "~/ui/icons/temperature.gen";
+import { TimeIcon } from "~/ui/icons/time.gen";
+import { VolumeIcon } from "~/ui/icons/volume.gen";
+import { WeightIcon } from "~/ui/icons/weight.gen";
 
 const kindIconMap = {
-  weight: { Icon: ScalesIcon, label: "Weight" },
-  volume: { Icon: FlaskIcon, label: "Volume" },
-  money: { Icon: CurrencyDollarIcon, label: "Money" },
-  calories: { Icon: FlameIcon, label: "Calories" },
-  time: { Icon: TimerIcon, label: "Time" },
-  temperature: { Icon: ThermometerIcon, label: "Temperature" },
-  length: { Icon: RulerIcon, label: "Length" },
+  weight: { Icon: WeightIcon, label: "Weight" },
+  volume: { Icon: VolumeIcon, label: "Volume" },
+  money: { Icon: MoneyIcon, label: "Money" },
+  calories: { Icon: CaloriesIcon, label: "Calories" },
+  time: { Icon: TimeIcon, label: "Time" },
+  temperature: { Icon: TemperatureIcon, label: "Temperature" },
+  length: { Icon: LengthIcon, label: "Length" },
   other: { Icon: ShapesIcon, label: "Other" },
 } satisfies Record<AmountKind, { Icon: Icon; label: string }>;
 

@@ -1,13 +1,13 @@
-import { FunnelIcon } from "@phosphor-icons/react/dist/csr/Funnel";
-import { GaugeIcon } from "@phosphor-icons/react/dist/csr/Gauge";
-import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { SwatchesIcon } from "@phosphor-icons/react/dist/csr/Swatches";
-import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
 import { useState } from "react";
 
 import { Page } from "~/entity/page/page";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { DesignSystemIcon } from "~/ui/icons/design-system.gen";
+import { FilterIcon } from "~/ui/icons/filter.gen";
+import { HierarchyIcon } from "~/ui/icons/hierarchy.gen";
+import { ItemIcon } from "~/ui/icons/item.gen";
+import { SystemIcon } from "~/ui/icons/system.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -132,7 +132,7 @@ function SectionSpecimen() {
         caption="Where this product is used."
         actions={
           <Button size="icon-xs" variant="ghost" aria-label="Add recipe">
-            <PlusIcon />
+            <AddIcon />
           </Button>
         }
       >
@@ -233,7 +233,7 @@ function ToolbarSpecimen() {
       start={
         <>
           <Button size="sm" variant="outline">
-            <FunnelIcon /> Filter
+            <FilterIcon /> Filter
           </Button>
           <Button size="sm" variant="ghost">
             Sort
@@ -242,7 +242,7 @@ function ToolbarSpecimen() {
       }
       end={
         <Button size="sm">
-          <PlusIcon /> Add
+          <AddIcon /> Add
         </Button>
       }
       below={
@@ -324,12 +324,12 @@ function RouteTabsSpecimen() {
         current="/system/ui"
         pending={false}
         tabs={[
-          { to: "/system", label: "Overview", icon: GaugeIcon },
-          { to: "/system/schema", label: "Schema", icon: TreeStructureIcon },
+          { to: "/system", label: "Overview", icon: SystemIcon },
+          { to: "/system/schema", label: "Schema", icon: HierarchyIcon },
           {
             to: "/system/ui",
             label: "UI",
-            icon: SwatchesIcon,
+            icon: DesignSystemIcon,
             adornment: <Badge size="xs">New</Badge>,
           },
         ]}
@@ -671,7 +671,7 @@ function ProductInspector({ onClose }: { onClose?: () => void }) {
       label="Product inspector"
       icon={
         <SidePanelIconTile>
-          <PackageIcon />
+          <ItemIcon />
         </SidePanelIconTile>
       }
       eyebrow="Pantry · Product"

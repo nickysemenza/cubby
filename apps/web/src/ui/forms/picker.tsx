@@ -4,15 +4,15 @@ import {
   Select as SelectPrimitive,
 } from "@base-ui/react";
 import { parseShortcode } from "@cubby/shared";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { cn } from "cn";
 import * as React from "react";
 
+import { AddIcon } from "~/ui/icons/add.gen";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
 import { EnumPill } from "~/ui/primitives/enum-pill";
 import {
   HighlightMatch,
@@ -713,7 +713,7 @@ function rowStyle(item: ComboboxItem) {
 
 function CaretGlyph({ open }: { open: boolean }) {
   return (
-    <CaretDownIcon
+    <ChevronDownIcon
       aria-hidden
       className={cn("size-3.5 text-muted-foreground", open && "rotate-180")}
     />
@@ -1020,7 +1020,7 @@ function SearchPickerPopup<TId extends string>({
                 changeOpen(false);
               }}
             >
-              <XIcon aria-hidden className="size-3.5" />
+              <CloseIcon aria-hidden className="size-3.5" />
               {clearLabel}
             </button>
           ) : null}
@@ -1077,7 +1077,7 @@ function SearchPickerPopup<TId extends string>({
                 )}
               >
                 <span className="flex w-5 shrink-0 items-center justify-center">
-                  <PlusIcon aria-hidden className="size-3.5" />
+                  <AddIcon aria-hidden className="size-3.5" />
                 </span>
                 <span className="min-w-0 flex-1 break-words whitespace-normal">
                   {isCreating
@@ -1141,7 +1141,7 @@ function SelectionChip({ item }: { item: ComboboxItem }) {
         // 16px glyph; a 24px desktop and 44px phone target around it.
         className="relative flex size-4 items-center justify-center rounded-chip text-muted-foreground before:absolute before:-inset-1 before:content-[''] hover:bg-sheet hover:text-foreground max-sm:before:-inset-[14px]"
       >
-        <XIcon aria-hidden className="size-3" />
+        <CloseIcon aria-hidden className="size-3" />
       </ComboboxPrimitive.ChipRemove>
     </ComboboxPrimitive.Chip>
   );
@@ -1404,7 +1404,7 @@ function SearchPicker<TId extends string>({
             setQuery("");
           }}
         >
-          <XIcon aria-hidden className="size-3.5" />
+          <CloseIcon aria-hidden className="size-3.5" />
         </ComboboxPrimitive.Clear>
       ) : null}
       <ComboboxPrimitive.Trigger
@@ -1618,7 +1618,7 @@ function InlinePicker<TId extends string>({
       ) : null}
       {searchable ? (
         <div className="relative flex items-center pb-1">
-          <MagnifyingGlassIcon
+          <SearchIcon
             aria-hidden
             className="pointer-events-none absolute start-2 size-3.5 text-muted-foreground"
           />
@@ -1855,7 +1855,7 @@ function ChoosePicker<TId extends string>({
               className="absolute inset-y-0 end-6 flex w-6 items-center justify-center text-muted-foreground transition-colors hover:text-foreground max-sm:end-11 max-sm:w-11"
               onClick={() => setValues([])}
             >
-              <XIcon aria-hidden className="size-3.5" />
+              <CloseIcon aria-hidden className="size-3.5" />
             </button>
           ) : null}
         </div>

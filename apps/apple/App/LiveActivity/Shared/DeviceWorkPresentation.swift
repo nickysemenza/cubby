@@ -1,6 +1,11 @@
 import ActivityKit
 import Foundation
 
+// The widget extension compiles `CubbyIcon` from CubbyKit's source; the app imports it.
+#if !CUBBY_CONTROL_EXTENSION
+    import CubbyKit
+#endif
+
 /// Local execution and server-pushed imports share a presentation, not an execution feed.
 nonisolated protocol DeviceWorkActivityAttributes: ActivityAttributes {
     func presentation(for state: ContentState) -> DeviceWorkPresentation
@@ -9,7 +14,7 @@ nonisolated protocol DeviceWorkActivityAttributes: ActivityAttributes {
 nonisolated struct DeviceWorkPresentation {
     let title: String
     let detail: String
-    let symbol: String
+    let systemName: String
     let progress: Double?
     var additionalCount: Int = 0
     var estimatedRemaining: String?
@@ -22,7 +27,7 @@ nonisolated struct DeviceWorkPresentation {
 extension DeviceWorkAttributes: DeviceWorkActivityAttributes {
     nonisolated func presentation(for state: ContentState) -> DeviceWorkPresentation {
         .init(
-            title: state.title, detail: state.detail, symbol: state.symbol,
+            title: state.title, detail: state.detail, systemName: state.systemName,
             progress: state.progress, additionalCount: state.additionalCount,
             estimatedRemaining: state.estimatedRemaining,
             isRunning: state.hasEnded != true,
@@ -33,7 +38,7 @@ extension DeviceWorkAttributes: DeviceWorkActivityAttributes {
 extension PhotoRunActivityAttributes: DeviceWorkActivityAttributes {
     nonisolated func presentation(for state: ContentState) -> DeviceWorkPresentation {
         .init(
-            title: state.title, detail: state.detail, symbol: state.symbol,
+            title: state.title, detail: state.detail, systemName: state.symbol.systemName,
             progress: state.total > 0 ? min(1, max(0, Double(state.completed) / Double(state.total))) : nil,
             isRunning: !state.shouldEnd,
             url: URL(string: "cubby://activity/\(runId)"))

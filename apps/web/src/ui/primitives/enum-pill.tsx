@@ -1,6 +1,6 @@
 import type { RecordStage } from "~/ui/primitives/record-stage";
 import type { EnumIcon } from "@cubby/shared/enum-palette";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
+import { CheckIcon } from "~/ui/icons/check.gen";
 import { cn } from "cn";
 import {
   useContext,
@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { OptionGlyph } from "~/ui/domain/option-glyph";
+import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { STAGE_PRESENTATION } from "~/ui/domain/state-badge";
 import { NONE_VALUE_TONE, NoneValue } from "~/ui/primitives/none-value";
@@ -61,7 +61,7 @@ type ValueProps = {
   stage?: RecordStage;
   /** Option color: a condition tone for status, a category tint otherwise. */
   color?: string;
-  /** The option's compiled glyph (Phosphor name). */
+  /** The option's compiled glyph (icon name). */
   glyph?: EnumIcon | null;
   /** A caller-drawn leading mark; a declared `glyph` wins over it. */
   icon?: ReactNode;
@@ -85,7 +85,8 @@ function Lead({
   icon?: ReactNode;
   color?: string;
 }) {
-  if (glyph) return <OptionGlyph name={glyph.phosphor} color={color} />;
+  const name = optionGlyphName(glyph);
+  if (name) return <OptionGlyph name={name} color={color} />;
   if (!icon) return null;
   return (
     <span aria-hidden className="flex shrink-0 items-center [&>svg]:size-3!">

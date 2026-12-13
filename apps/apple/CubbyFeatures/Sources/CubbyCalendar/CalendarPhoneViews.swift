@@ -208,7 +208,7 @@ struct CalendarRunningStrip: View {
                         onOpen(entry)
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: card.statusSymbol ?? CalendarStyle.symbol(entry, today: today))
+                            Image(card.statusSymbol ?? CalendarStyle.symbol(entry, today: today))
                                 .foregroundStyle(CalendarStyle.color(entry.kind))
                             Text(entry.title)
                                 .foregroundStyle(
@@ -308,7 +308,7 @@ struct CalendarDayRows: View {
             if folds { showsAllLate.toggle() }
         } label: {
             HStack(spacing: CubbyTokens.Space.xs) {
-                Image(systemName: "exclamationmark.triangle.fill")
+                Image(.warning).symbolVariant(.fill)
                     .foregroundStyle(CubbyTokens.urgency)
                 Text("\(late.count) late").font(.subheadline.weight(.semibold))
                 Text(oldest == 1 ? "· oldest 1 day" : "· oldest \(oldest) days")
@@ -316,7 +316,7 @@ struct CalendarDayRows: View {
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                 Spacer(minLength: 0)
                 if folds {
-                    Image(systemName: showsAllLate ? "chevron.up" : "chevron.down")
+                    Image(showsAllLate ? .chevronUp : .chevronDown)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
@@ -465,7 +465,7 @@ struct CalendarAgenda: View {
             showsEarlier.toggle()
         } label: {
             HStack {
-                Image(systemName: showsEarlier ? "chevron.down" : "chevron.right")
+                Image(showsEarlier ? .chevronDown : .chevronRight)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                 Text("Earlier").font(.cubbyTitle)
@@ -737,7 +737,7 @@ struct CalendarDayList: View {
                     } label: {
                         HStack(spacing: CubbyTokens.Space.xs) {
                             Text("Calendar")
-                            Image(systemName: "chevron.forward")
+                            Image(.chevronRight)
                                 .font(.caption.weight(.semibold))
                         }
                         .font(.subheadline)

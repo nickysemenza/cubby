@@ -231,7 +231,7 @@ private struct RoutingVerdictRow: View {
                 Text("\(verdict.emoji) \(EntityCatalog[verdict.entity].singular)")
                 Spacer()
                 if verdict.meetsMinimumScore {
-                    Label("PASS", systemImage: "checkmark.circle.fill")
+                    Label("PASS", icon: .success)
                         .labelStyle(.iconOnly)
                         .foregroundStyle(CubbyTokens.positive)
                         .accessibilityLabel("Meets minimum score")
@@ -542,7 +542,7 @@ private struct CompareRow: View {
                 HStack {
                     Text(label)
                     Spacer(minLength: CubbyTokens.Space.sm)
-                    Label("Same", systemImage: "equal.circle").foregroundStyle(.secondary)
+                    Label("Same", icon: .equals).foregroundStyle(.secondary)
                 }
             }
         case .differs, .unknown:
@@ -552,8 +552,7 @@ private struct CompareRow: View {
                     Spacer(minLength: CubbyTokens.Space.sm)
                     Label(
                         outcome == .differs ? "Differs" : "Not available on one side",
-                        systemImage: outcome == .differs
-                            ? "exclamationmark.triangle" : "questionmark.circle"
+                        icon: outcome == .differs ? .warning : .unknown
                     )
                     .font(.caption)
                     .foregroundStyle(outcome == .differs ? CubbyTokens.warning : .secondary)
@@ -583,7 +582,7 @@ private struct CompareRow: View {
 
     @ViewBuilder private func copyButton(_ value: String?) -> some View {
         if let value {
-            Button("Copy", systemImage: "document.on.document") { Clipboard.copy(value) }
+            Button("Copy", systemImage: CubbyIcon.copy.systemName) { Clipboard.copy(value) }
                 .buttonStyle(.borderless)
                 .font(.caption)
         }
@@ -606,7 +605,7 @@ private struct CompareColumn: View {
                 .foregroundStyle(shown == nil ? .secondary : .primary)
                 .textSelection(.enabled)
             if let value = shown {
-                Button("Copy", systemImage: "document.on.document") { Clipboard.copy(value) }
+                Button("Copy", systemImage: CubbyIcon.copy.systemName) { Clipboard.copy(value) }
                     .buttonStyle(.borderless)
                     .font(.caption)
                     .labelStyle(.iconOnly)

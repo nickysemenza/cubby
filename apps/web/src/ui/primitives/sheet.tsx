@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 import { cn } from "cn";
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 import { Button } from "~/ui/primitives/button";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface";
 import { Unfolded } from "~/ui/surfaces/disclosure";
 
@@ -90,7 +90,7 @@ function SheetContent({
               />
             }
           >
-            <XIcon />
+            <CloseIcon />
             <span className="sr-only">Close</span>
           </SheetPrimitive.Close>
         )}

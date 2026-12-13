@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// The colour voice of one Summary figure, segment or stamp. The colour grammar holds: condition
@@ -67,7 +68,7 @@ package struct SummaryFloorMarker: View {
     }
 
     package var body: some View {
-        Image(systemName: "circle.lefthalf.filled")
+        Image(.inProgress)
             .font(.caption2)
             .foregroundStyle(CubbyTokens.warning)
             .help(reason ?? "Partial: at least this much; some inputs are missing")

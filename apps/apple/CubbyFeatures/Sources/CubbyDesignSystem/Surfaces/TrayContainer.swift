@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// The Tray step of the flat surface ladder: a warm 10pt continuous region for sidebar, inspector and
@@ -7,7 +8,7 @@ import SwiftUI
 /// trailing count or action.
 package struct TrayContainer<Content: View, Accessory: View>: View {
     private let title: String?
-    private let symbol: String?
+    private let symbol: CubbyIcon?
     private let tint: Color?
     private let spacing: CGFloat
     private let content: Content
@@ -15,7 +16,7 @@ package struct TrayContainer<Content: View, Accessory: View>: View {
 
     package init(
         _ title: String? = nil,
-        symbol: String? = nil,
+        symbol: CubbyIcon? = nil,
         tint: Color? = nil,
         spacing: CGFloat = CubbyTokens.Space.sm,
         @ViewBuilder content: () -> Content,
@@ -34,7 +35,7 @@ package struct TrayContainer<Content: View, Accessory: View>: View {
             if let title {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     if let symbol {
-                        Image(systemName: symbol)
+                        Image(symbol)
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(tint ?? CubbyTokens.graphiteSecondary)
                             .accessibilityHidden(true)
@@ -59,7 +60,7 @@ package struct TrayContainer<Content: View, Accessory: View>: View {
 package extension TrayContainer where Accessory == EmptyView {
     init(
         _ title: String? = nil,
-        symbol: String? = nil,
+        symbol: CubbyIcon? = nil,
         tint: Color? = nil,
         spacing: CGFloat = CubbyTokens.Space.sm,
         @ViewBuilder content: () -> Content

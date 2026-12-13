@@ -1,9 +1,9 @@
 import type { EntitySummary } from "@cubby/schemas/entity-summary";
 import type { ListGroupMetric } from "@cubby/schemas/pagination";
-import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 
 import { formatCount } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { InfoIcon } from "~/ui/icons/info.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,

@@ -184,7 +184,7 @@ export const { definition, readSchemas } = defineEntityModel(
           "Start a collection of recipes you love. Import one from a URL, or write it from scratch.",
         actionLabel: "Create Recipe",
       },
-      icons: { phosphor: "ChefHat", sfSymbol: "fork.knife", emoji: "🍳" },
+      icons: { emoji: "🍳" },
       detail: {
         summary: [
           {

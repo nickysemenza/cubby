@@ -45,7 +45,7 @@ package struct ConnectionsWorkspaceLink: View {
     }
 
     package var body: some View {
-        Button(title, systemImage: "arrow.up.left.and.arrow.down.right") {
+        Button(title, systemImage: CubbyIcon.maximize.systemName) {
             #if os(macOS)
                 openWindow(
                     id: "connections",
@@ -85,7 +85,7 @@ package struct ConnectionsWorkspaceLink: View {
                     LoadingIndicator.screen(label: "Checking sign-in")
                 } else {
                     ContentUnavailableView {
-                        Label("Sign in to Cubby", systemImage: "person.crop.circle")
+                        Label("Sign in to Cubby", icon: .account)
                     } actions: {
                         Button("Open Cubby") { openWindow(id: "main") }
                     }
@@ -102,7 +102,7 @@ package struct ConnectionsWorkspaceLink: View {
                     title: "Connections", context: selection.recordTitle
                 )
                 .toolbar {
-                    Button("Toggle full screen", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    Button("Toggle full screen", systemImage: CubbyIcon.maximize.systemName) {
                         NSApp.keyWindow?.toggleFullScreen(nil)
                     }
                 }

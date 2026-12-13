@@ -1,9 +1,4 @@
 import { getErrorMessage } from "@cubby/shared";
-import { DesktopIcon } from "@phosphor-icons/react/dist/csr/Desktop";
-import { KeyIcon } from "@phosphor-icons/react/dist/csr/Key";
-import { PlugIcon } from "@phosphor-icons/react/dist/csr/Plug";
-import { ShieldCheckIcon } from "@phosphor-icons/react/dist/csr/ShieldCheck";
-import { UserIcon } from "@phosphor-icons/react/dist/csr/User";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -26,6 +21,11 @@ import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
+import { DesktopIcon } from "~/ui/icons/desktop.gen";
+import { IntegrationIcon } from "~/ui/icons/integration.gen";
+import { KeyIcon } from "~/ui/icons/key.gen";
+import { PersonIcon } from "~/ui/icons/person.gen";
+import { SecurityIcon } from "~/ui/icons/security.gen";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
@@ -48,13 +48,13 @@ export function useAccountSettingsGroups() {
         {
           id: "profile",
           title: "Profile",
-          icon: UserIcon,
+          icon: PersonIcon,
           content: <ProfileSettings />,
         },
         {
           id: "sign-in",
           title: "Sign-in",
-          icon: ShieldCheckIcon,
+          icon: SecurityIcon,
           description: "How you prove it's you.",
           content: <SignInSettings />,
         },
@@ -78,7 +78,7 @@ export function useAccountSettingsGroups() {
         {
           id: "connected-apps",
           title: "Connected apps",
-          icon: PlugIcon,
+          icon: IntegrationIcon,
           description:
             "MCP clients you authorized over OAuth. Revoking ends their tokens at once; they can reconnect by signing in again.",
           content: <ConnectedAppsSettings />,

@@ -2,9 +2,6 @@ import type {
   CalendarCredential,
   CalendarRotateCredential,
 } from "@cubby/schemas/calendar";
-import { ArrowsClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowsClockwise";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
-import { KeyIcon } from "@phosphor-icons/react/dist/csr/Key";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useRef, useState } from "react";
@@ -12,6 +9,9 @@ import { useRef, useState } from "react";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { KeyIcon } from "~/ui/icons/key.gen";
+import { SyncIcon } from "~/ui/icons/sync.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { DialogTrigger } from "~/ui/primitives/dialog";
@@ -408,7 +408,7 @@ export function CalendarConnectDialog({
           <DialogTrigger
             render={
               <Button variant="outline" size="xs" className="text-xs">
-                <ArrowsClockwiseIcon className="size-3" aria-hidden />
+                <SyncIcon className="size-3" aria-hidden />
                 Connect Calendar
               </Button>
             }

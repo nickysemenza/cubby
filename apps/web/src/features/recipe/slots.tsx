@@ -1,6 +1,5 @@
 import type { NutritionBasis } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { PrinterIcon } from "@phosphor-icons/react/dist/csr/Printer";
 import { Link, useMatch, useNavigate } from "@tanstack/react-router";
 import type { FC } from "react";
 import { useState } from "react";
@@ -14,6 +13,7 @@ import { CopyRecipeParseButton } from "~/features/recipe/copy-corpus-button";
 import RecipeDetail, {
   type RecipeViewMode,
 } from "~/features/recipe/recipe-detail";
+import { PrintIcon } from "~/ui/icons/print.gen";
 import { Button } from "~/ui/primitives/button";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -146,7 +146,7 @@ export const RecipeActions: FC<{
           />
         }
       >
-        <PrinterIcon />
+        <PrintIcon />
         Print / export
       </Button>
     </Row>

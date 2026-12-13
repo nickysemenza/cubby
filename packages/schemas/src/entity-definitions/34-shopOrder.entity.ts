@@ -132,7 +132,7 @@ const { definition, readSchemas } = defineEntityModel({
     titleField: "displayName",
     domain: "purchases",
     description: "Orders and shipment leads from connected Shop accounts.",
-    icons: { phosphor: "Receipt", sfSymbol: "receipt", emoji: "🧾" },
+    icons: { emoji: "🧾" },
     emptyState: {
       title: "No Shop orders",
       description: "Sync a connected Shop account to see its orders.",

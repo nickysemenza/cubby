@@ -1,8 +1,6 @@
 import type { EntityImageCoverMode } from "@cubby/schemas/display-images";
 import type { GalleryEntity } from "@cubby/schemas/entity-manifest";
 import type { ImageOut } from "@cubby/schemas/image";
-import { CameraPlusIcon } from "@phosphor-icons/react/dist/csr/CameraPlus";
-import { UploadSimpleIcon } from "@phosphor-icons/react/dist/csr/UploadSimple";
 import { cn } from "cn";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -14,6 +12,8 @@ import {
 import { type EntityMutationTransport } from "~/entity/entity-mutation-command";
 import type { ImageChainQueryOptions } from "~/entity/fields/explanation/image-chain";
 import type { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
+import { AddPhotoIcon } from "~/ui/icons/add-photo.gen";
+import { UploadIcon } from "~/ui/icons/upload.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Spinner } from "~/ui/primitives/spinner";
@@ -267,12 +267,12 @@ export function EntityPhotosSection<E extends GalleryEntity>({
             {isCapturing ? (
               <Spinner className="size-4" aria-hidden="true" />
             ) : (
-              <CameraPlusIcon />
+              <AddPhotoIcon />
             )}
             Add photos
           </Button>
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-            <UploadSimpleIcon className="size-3.5" />
+            <UploadIcon className="size-3.5" />
             Drop files or paste (⌘V)
           </span>
         </div>

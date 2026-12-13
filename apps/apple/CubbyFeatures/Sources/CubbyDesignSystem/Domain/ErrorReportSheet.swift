@@ -70,11 +70,11 @@ package struct ErrorReportSheet: View {
         if let onDismiss { onDismiss() } else { dismiss() }
     }
 
-    private var symbol: String {
+    private var symbol: CubbyIcon {
         switch diagnostic.title {
-        case "Offline": "wifi.slash"
-        case "Request timed out": "clock.badge.exclamationmark"
-        default: diagnostic.httpStatus == 426 ? "arrow.down.circle" : "exclamationmark.octagon.fill"
+        case "Offline": .offline
+        case "Request timed out": .overdue
+        default: diagnostic.httpStatus == 426 ? .update : .error
         }
     }
 
@@ -83,7 +83,7 @@ package struct ErrorReportSheet: View {
             Label {
                 Text(diagnostic.title).font(.headline)
             } icon: {
-                Image(systemName: symbol)
+                Image(symbol)
                     .foregroundStyle(
                         diagnostic.title == "Offline" || diagnostic.title == "Request timed out"
                             ? CubbyTokens.warning : CubbyTokens.destructive)
@@ -134,7 +134,7 @@ package struct ErrorReportSheet: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 if let url {
                     Link(destination: url) {
-                        Label(label, systemImage: "arrow.up.right.square")
+                        Label(label, icon: .externalLink)
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(CubbyTokens.interaction)
@@ -264,7 +264,7 @@ package struct DiagnosticCopyButton: View {
             Clipboard.copy(text)
             copied = true
         } label: {
-            Label(copied ? "Copied" : title, systemImage: copied ? "checkmark" : "document.on.document")
+            Label(copied ? "Copied" : title, icon: copied ? .check : .copy)
         }
         .task(id: copied) {
             guard copied else { return }

@@ -1,8 +1,8 @@
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import type { FC } from "react";
 import { type UseFormReturn, useFieldArray } from "react-hook-form";
 
 import { TextareaField } from "~/ui/forms/form-utils";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -62,7 +62,7 @@ export const InstructionFieldArray: FC<InstructionFieldArrayProps> = ({
           size="sm"
           onClick={() => append({ instruction: "" })}
         >
-          <PlusIcon className="mr-2 size-4" />
+          <AddIcon className="mr-2 size-4" />
           Add instruction
         </Button>
       </Row>

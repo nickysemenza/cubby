@@ -4,21 +4,21 @@ import type {
   AgentConversationSettlement,
 } from "@cubby/schemas/agent-conversation";
 import { contextBreakdownSchema } from "@cubby/schemas/context-breakdown";
-import { ArrowDownIcon } from "@phosphor-icons/react/dist/csr/ArrowDown";
-import { ArrowsInLineVerticalIcon } from "@phosphor-icons/react/dist/csr/ArrowsInLineVertical";
-import { BellIcon } from "@phosphor-icons/react/dist/csr/Bell";
-import { BrainIcon } from "@phosphor-icons/react/dist/csr/Brain";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { FlagIcon } from "@phosphor-icons/react/dist/csr/Flag";
-import { PaperclipIcon } from "@phosphor-icons/react/dist/csr/Paperclip";
-import { UserIcon } from "@phosphor-icons/react/dist/csr/User";
-import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 
 import { MarkdownText } from "~/entity/prose/markdown";
 import { displayToolAction } from "~/features/run/agent-tool-names";
 import { formatCompactCount, formatCount } from "~/lib/number-format";
+import { AttachmentIcon } from "~/ui/icons/attachment.gen";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { CollapseIcon } from "~/ui/icons/collapse.gen";
+import { FlaggedIcon } from "~/ui/icons/flagged.gen";
+import { MoveDownIcon } from "~/ui/icons/move-down.gen";
+import { NotificationIcon } from "~/ui/icons/notification.gen";
+import { PersonIcon } from "~/ui/icons/person.gen";
+import { ThinkingIcon } from "~/ui/icons/thinking.gen";
+import { ToolsIcon } from "~/ui/icons/tools.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   CodeBlock,
@@ -129,7 +129,7 @@ export function AgentTranscript({
             setPinned(true);
           }}
         >
-          <ArrowDownIcon aria-hidden="true" />
+          <MoveDownIcon aria-hidden="true" />
           Jump to latest
         </Button>
       ) : null}
@@ -190,7 +190,7 @@ function TranscriptMessage({
     >
       {member ? (
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <UserIcon aria-hidden="true" className="size-3.5" />
+          <PersonIcon aria-hidden="true" className="size-3.5" />
           <span className="font-medium text-foreground">{message.purpose}</span>
           <span>{message.display}</span>
         </p>
@@ -235,7 +235,7 @@ function MessagePart({
         <TraceCollapsibleTrigger>
           <TraceLine>
             <TraceIcon>
-              <BrainIcon />
+              <ThinkingIcon />
             </TraceIcon>
             <TraceTitle className="font-sans italic">
               {firstLine || "Thinking"}
@@ -253,7 +253,7 @@ function MessagePart({
   return (
     <TraceLine>
       <TraceIcon>
-        <PaperclipIcon />
+        <AttachmentIcon />
       </TraceIcon>
       <TraceTitle>{part.filename ?? "Agent attachment"}</TraceTitle>
       <TraceDescription>{part.mediaType}</TraceDescription>
@@ -290,11 +290,11 @@ function ToolStep({ part, live }: { part: ToolPart; live: boolean }) {
         >
           <TraceIcon>
             {failed ? (
-              <XIcon />
+              <CloseIcon />
             ) : pending && live ? (
               <Spinner size="sm" aria-label="Running" />
             ) : pending ? (
-              <WrenchIcon />
+              <ToolsIcon />
             ) : (
               <CheckIcon className="text-positive" />
             )}
@@ -391,7 +391,7 @@ function SignalLine({ message }: { message: AgentConversationMessage }) {
     return (
       <TraceLine className="px-2 py-1" aria-label={`${message.purpose} signal`}>
         <TraceIcon>
-          {compaction ? <ArrowsInLineVerticalIcon /> : <BellIcon />}
+          {compaction ? <CollapseIcon /> : <NotificationIcon />}
         </TraceIcon>
         <TraceTitle>{title}</TraceTitle>
         <TraceDescription>{message.display}</TraceDescription>
@@ -405,7 +405,7 @@ function SignalLine({ message }: { message: AgentConversationMessage }) {
         aria-label={`${message.purpose} signal`}
       >
         <TraceIcon>
-          {compaction ? <ArrowsInLineVerticalIcon /> : <BellIcon />}
+          {compaction ? <CollapseIcon /> : <NotificationIcon />}
         </TraceIcon>
         <TraceTitle>{title}</TraceTitle>
         <TraceDescription>{message.display}</TraceDescription>
@@ -428,7 +428,7 @@ function SettlementLine({
   return (
     <TraceLine status={settlement.outcome === "done" ? undefined : "error"}>
       <TraceIcon>
-        <FlagIcon />
+        <FlaggedIcon />
       </TraceIcon>
       <TraceTitle className="shrink-0">
         Settled {settlement.operationId}

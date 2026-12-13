@@ -1,4 +1,5 @@
 import CubbyDesignSystem
+import CubbyKitCore
 import SwiftUI
 
 /// The one control that opens a web surface in the browser: a `Link` on iOS, `openURL` on Mac
@@ -44,7 +45,7 @@ package struct OpenOnWebButton<Content: View>: View {
         }
         .accessibilityHint("Opens in your browser")
         .contextMenu {
-            Button("Copy link", systemImage: "link") { Clipboard.copy(url.absoluteString) }
+            Button("Copy link", systemImage: CubbyIcon.link.systemName) { Clipboard.copy(url.absoluteString) }
         }
     }
 }
@@ -58,9 +59,9 @@ package extension OpenOnWebButton where Content == Label<Text, Image> {
     ) {
         self.init(target: target, onOpenOverride: onOpenOverride) {
             Label {
-                Text("\(label) \(Image(systemName: "arrow.up.right"))")
+                Text("\(label) \(Image(.open))")
             } icon: {
-                Image(systemName: "safari")
+                Image(.openInBrowser)
             }
         }
     }

@@ -4,9 +4,6 @@ import type {
   CookbookRecipe,
 } from "@cubby/schemas/cookbook";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { DownloadSimpleIcon } from "@phosphor-icons/react/dist/csr/DownloadSimple";
 import { useQueries } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import pluralize from "pluralize";
@@ -18,6 +15,9 @@ import { flattenRecipes } from "~/lib/cookbook-graph";
 import { cookbookRecipeSignature } from "~/lib/recipe-signature";
 import { Image } from "~/ui/domain/image";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { DownloadIcon } from "~/ui/icons/download.gen";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
@@ -191,9 +191,9 @@ export function BookGroupCard({
           aria-expanded={book.expanded}
         >
           {book.expanded ? (
-            <CaretDownIcon className="size-4" />
+            <ChevronDownIcon className="size-4" />
           ) : (
-            <CaretRightIcon className="size-4" />
+            <ChevronRightIcon className="size-4" />
           )}
         </button>
         <Input
@@ -229,7 +229,7 @@ export function BookGroupCard({
                 importing || book.selected.size === 0 || name.length === 0
               }
             >
-              <DownloadSimpleIcon className="mr-1 size-4" />
+              <DownloadIcon className="mr-1 size-4" />
               Import {book.selected.size}
             </Button>
           )}

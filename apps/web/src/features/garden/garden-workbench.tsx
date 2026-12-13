@@ -4,9 +4,6 @@ import {
   gardenCropKey,
   gardenCropKeys,
 } from "@cubby/schemas/garden-guide";
-import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank";
-import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
-import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
 import { useMemo } from "react";
 
 import {
@@ -22,6 +19,9 @@ import { gardenPractice, gardenPracticeSources } from "~/lib/garden-practice";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { CalendarIcon } from "~/ui/icons/calendar.gen";
+import { PlantingIcon } from "~/ui/icons/planting.gen";
+import { TaskIcon } from "~/ui/icons/task.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
@@ -42,14 +42,14 @@ const modes: readonly (PickerOption & { value: GardenMode })[] = [
   {
     value: "timing",
     label: "Timing",
-    icon: <CalendarBlankIcon className="size-4" />,
+    icon: <CalendarIcon className="size-4" />,
   },
   {
     value: "practice",
     label: "Practice",
-    icon: <ListChecksIcon className="size-4" />,
+    icon: <TaskIcon className="size-4" />,
   },
-  { value: "plan", label: "Plan", icon: <PlantIcon className="size-4" /> },
+  { value: "plan", label: "Plan", icon: <PlantingIcon className="size-4" /> },
 ];
 
 const crops = [...gardenCropKeys].sort((a, b) =>

@@ -5,7 +5,7 @@ struct CaptureControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.nickysemenza.cubby.capture") {
             ControlWidgetButton(action: OpenCaptureControlIntent()) {
-                Label("Camera", systemImage: "camera.viewfinder")
+                Label("Camera", systemImage: CubbyIcon.scan.systemName)
             }
         }
         .displayName("Camera")

@@ -26,14 +26,6 @@ import {
 } from "@cubby/schemas/task-fields";
 import { capitalize } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { CircleIcon } from "@phosphor-icons/react/dist/csr/Circle";
-import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
-import { CircleHalfIcon } from "@phosphor-icons/react/dist/csr/CircleHalf";
-import { PauseCircleIcon } from "@phosphor-icons/react/dist/csr/PauseCircle";
-import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import type { Icon } from "@phosphor-icons/react/lib";
 import { differenceInCalendarDays } from "date-fns";
 
 import {
@@ -47,6 +39,14 @@ import { formatCurrency } from "~/lib/number-format";
 import { compactEstimateText } from "~/lib/nutrition-format";
 import { parsePlainDate } from "~/lib/plain-date";
 import { compactTrackingNumber } from "~/lib/shipment-label";
+import type { Icon } from "~/ui/icon";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { InProgressIcon } from "~/ui/icons/in-progress.gen";
+import { IncompleteIcon } from "~/ui/icons/incomplete.gen";
+import { NotStartedIcon } from "~/ui/icons/not-started.gen";
+import { PausedIcon } from "~/ui/icons/paused.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 
 import { mealTypeIcon } from "../meal/meal-options";
 import {
@@ -178,12 +178,12 @@ const plannedState = (item: ItemOf<"expense">, today: string) =>
   !item.future ? null : today && item.startDate < today ? "overdue" : "planned";
 
 const STATUS_MARKS = {
-  not_started: CircleIcon,
-  planning: CircleDashedIcon,
-  later: CircleDashedIcon,
-  in_progress: CircleHalfIcon,
-  blocked: PauseCircleIcon,
-  done: CheckCircleIcon,
+  not_started: IncompleteIcon,
+  planning: NotStartedIcon,
+  later: NotStartedIcon,
+  in_progress: InProgressIcon,
+  blocked: PausedIcon,
+  done: SuccessIcon,
 } satisfies Record<TaskStatus | ProjectStatus, Icon>;
 
 /** Compact trailing cost figure for calendar rows — never long prose that crushes titles. */

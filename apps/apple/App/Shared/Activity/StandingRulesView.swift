@@ -234,7 +234,7 @@ private struct StandingRuleRow: View {
                 Text(rule.matchSummary)
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.foreground)
-                Label(rule.outcomeSummary, systemImage: "arrow.turn.down.right")
+                Label(rule.outcomeSummary, icon: .inherited)
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                 Text(hitsText)
@@ -253,7 +253,7 @@ private struct StandingRuleRow: View {
                 Menu {
                     menuItems
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(.more)
                         .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
                         .contentShape(Rectangle())
                 }
@@ -272,16 +272,16 @@ private struct StandingRuleRow: View {
 
     @ViewBuilder private var menuItems: some View {
         if rule.status == .proposed {
-            Button("Approve", systemImage: "checkmark.circle", action: onApprove)
+            Button("Approve", systemImage: CubbyIcon.approve.systemName, action: onApprove)
         }
         if rule.status == .active {
-            Button("Disable", systemImage: "pause.circle") { onSetEnabled(false) }
+            Button("Disable", systemImage: CubbyIcon.paused.systemName) { onSetEnabled(false) }
         } else if rule.status == .disabled {
-            Button("Enable", systemImage: "play.circle") { onSetEnabled(true) }
+            Button("Enable", systemImage: CubbyIcon.play.systemName) { onSetEnabled(true) }
         }
-        Button("Copy shortcode", systemImage: "doc.on.doc") { Clipboard.copy(rule.shortcode) }
+        Button("Copy shortcode", systemImage: CubbyIcon.copy.systemName) { Clipboard.copy(rule.shortcode) }
         Divider()
-        Button("Delete…", systemImage: "trash", role: .destructive, action: onDelete)
+        Button("Delete…", systemImage: CubbyIcon.delete.systemName, role: .destructive, action: onDelete)
     }
 
     private var domainLabel: String {

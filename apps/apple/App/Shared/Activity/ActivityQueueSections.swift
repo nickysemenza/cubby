@@ -21,18 +21,18 @@ extension CompanionImageWorkerActivity {
         }
     }
 
-    var statusSymbol: String {
-        if remotePaused, phase == .idle || phase == .pulling { return "pause.circle" }
+    var statusSymbol: CubbyIcon {
+        if remotePaused, phase == .idle || phase == .pulling { return .paused }
         switch phase {
-        case .stopped: return "stop.circle"
-        case .automaticWorkOff: return "power.circle"
-        case .backgrounded: return "moon.circle"
-        case .asleep: return "zzz"
-        case .connecting: return "wifi.exclamationmark"
-        case .idle: return "checkmark.circle"
-        case .pulling: return "arrow.down.circle"
-        case .processing: return "gearshape.2"
-        case .updateRequired: return "arrow.down.app"
+        case .stopped: return .stop
+        case .automaticWorkOff: return .blocked
+        case .backgrounded: return .waiting
+        case .asleep: return .nightMode
+        case .connecting: return .offline
+        case .idle: return .approve
+        case .pulling: return .download
+        case .processing: return .settings
+        case .updateRequired: return .update
         }
     }
 
@@ -58,7 +58,7 @@ struct CompanionWorkerStatusRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Label(activity.statusTitle, systemImage: activity.statusSymbol)
+                Label(activity.statusTitle, icon: activity.statusSymbol)
                     .font(.headline)
                     .foregroundStyle(activity.statusNeedsAttention ? CubbyTokens.warning : .primary)
                 if activity.phase == .connecting || activity.phase == .pulling {

@@ -3,12 +3,14 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   isStoredValueP2pAccount,
   matchHouseholdMemberP2p,
+  matchP2pReimbursementToPurchase,
   matchesP2pPassThrough,
   parseP2pDescriptor,
   paymentAppVendorName,
   planP2pBooking,
   type P2pClassification,
   type P2pMirror,
+  type P2pReimbursementPurchaseCandidate,
 } from "./p2p-stored-value";
 
 const person = (
@@ -280,5 +282,82 @@ describe("parseP2pDescriptor & matchHouseholdMemberP2p", () => {
         memberShortNames: ["Taylor"],
       }),
     ).toEqual({ memberName: "Taylor", memo: "Coffee" });
+  });
+});
+
+describe("matchP2pReimbursementToPurchase", () => {
+  const bistro: P2pReimbursementPurchaseCandidate = {
+    id: "pur-1",
+    shortcode: "PUR-AA001",
+    date: "2026-04-25",
+    vendorName: "Cedar Bistro",
+    displayLabel: "Cedar Bistro",
+    vendorTotalMinor: 40_000n,
+  };
+
+  it("matches a unique paid Purchase named in the memo within 30 days", () => {
+    expect(
+      matchP2pReimbursementToPurchase(
+        {
+          amountMinor: -10_000n,
+          date: "2026-04-28",
+          merchant: "Venmo",
+          rawDescription: 'Robin Example "Cedar bistro part 2"',
+          notes: null,
+        },
+        [bistro],
+      ),
+    ).toEqual({
+      purchaseId: "pur-1",
+      purchaseShortcode: "PUR-AA001",
+      expenseName: "Robin Example — Cedar bistro part 2",
+    });
+  });
+
+  it("returns null on generic memos, excessive amounts, or multiple matching Purchases", () => {
+    expect(
+      matchP2pReimbursementToPurchase(
+        {
+          amountMinor: -10_000n,
+          date: "2026-04-28",
+          merchant: "Venmo",
+          rawDescription: 'Robin Example "dinner"',
+          notes: null,
+        },
+        [bistro],
+      ),
+    ).toBeNull();
+    expect(
+      matchP2pReimbursementToPurchase(
+        {
+          amountMinor: -50_000n,
+          date: "2026-04-28",
+          merchant: "Venmo",
+          rawDescription: 'Robin Example "Cedar bistro"',
+          notes: null,
+        },
+        [bistro],
+      ),
+    ).toBeNull();
+    expect(
+      matchP2pReimbursementToPurchase(
+        {
+          amountMinor: -10_000n,
+          date: "2026-04-28",
+          merchant: "Venmo",
+          rawDescription: 'Robin Example "Cedar bistro"',
+          notes: null,
+        },
+        [
+          bistro,
+          {
+            ...bistro,
+            id: "pur-2",
+            shortcode: "PUR-AA002",
+            date: "2026-04-26",
+          },
+        ],
+      ),
+    ).toBeNull();
   });
 });

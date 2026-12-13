@@ -1,15 +1,15 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { PurchaseReconciliation } from "@cubby/schemas/purchase";
 import { reconcilePurchase } from "@cubby/schemas/purchase";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { MinusCircleIcon } from "@phosphor-icons/react/dist/csr/MinusCircle";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { type FC } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { formatCurrency } from "~/lib/number-format";
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
+import { ErrorIcon } from "~/ui/icons/error.gen";
+import { ExcludedIcon } from "~/ui/icons/excluded.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 /**
@@ -95,7 +95,7 @@ export const ReconciliationStatus: FC<{
       return (
         <LazyTooltip content={fullLabel}>
           <span className="inline-flex items-center text-positive/85">
-            <CheckCircleIcon aria-hidden className="size-3.5 shrink-0" />
+            <SuccessIcon aria-hidden className="size-3.5 shrink-0" />
             <span className="sr-only">{fullLabel}</span>
           </span>
         </LazyTooltip>
@@ -105,7 +105,7 @@ export const ReconciliationStatus: FC<{
       return (
         <LazyTooltip content={fullLabel}>
           <span className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground tabular-nums">
-            <MinusCircleIcon aria-hidden className="size-3.5 shrink-0" />
+            <ExcludedIcon aria-hidden className="size-3.5 shrink-0" />
             <span>{delta !== null ? formatCurrency(delta) : "Adjusted"}</span>
             <span className="sr-only">{fullLabel}</span>
           </span>
@@ -115,7 +115,7 @@ export const ReconciliationStatus: FC<{
     return (
       <LazyTooltip content={fullLabel}>
         <span className="inline-flex items-center gap-1 font-mono text-xs font-medium text-warning-ink tabular-nums">
-          <WarningCircleIcon aria-hidden className="size-3.5 shrink-0" />
+          <ErrorIcon aria-hidden className="size-3.5 shrink-0" />
           <span>{delta !== null ? formatCurrency(delta) : "Review"}</span>
           <span className="sr-only">{fullLabel}</span>
         </span>

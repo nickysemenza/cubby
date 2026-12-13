@@ -1,5 +1,5 @@
-import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { toast } from "sonner";
 
 import { copyText } from "~/lib/clipboard";
@@ -87,7 +87,7 @@ export function ErrorDetailsBody({ error }: { error: unknown }) {
             target="_blank"
             rel="noreferrer"
           >
-            View in Sentry <ArrowSquareOutIcon className="size-3" />
+            View in Sentry <ExternalLinkIcon className="size-3" />
           </a>
         )}
         {diagnostics?.cloudflareUrl && (
@@ -97,7 +97,7 @@ export function ErrorDetailsBody({ error }: { error: unknown }) {
             target="_blank"
             rel="noreferrer"
           >
-            Open Workers Observability <ArrowSquareOutIcon className="size-3" />
+            Open Workers Observability <ExternalLinkIcon className="size-3" />
           </a>
         )}
         <Button

@@ -24,9 +24,6 @@ import {
 } from "@cubby/schemas/photo-import-run";
 import { brandNameKey } from "@cubby/schemas/vendor";
 import { countLabel } from "@cubby/shared/pluralize";
-import { ArrowsMergeIcon } from "@phosphor-icons/react/dist/csr/ArrowsMerge";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   skipToken,
@@ -75,6 +72,9 @@ import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { Facts } from "~/ui/domain/facts";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Picker as SuggestPicker } from "~/ui/forms/picker";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { MergeIcon } from "~/ui/icons/merge.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
@@ -2549,7 +2549,7 @@ function ProposalCard({
                   />
                 }
               >
-                <ArrowsMergeIcon />
+                <MergeIcon />
                 Combine photo groups…
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-60">
@@ -2602,7 +2602,7 @@ function ProposalCard({
               })
             }
           >
-            <TrashIcon />
+            <DeleteIcon />
             Discard
           </Button>
         </Row>

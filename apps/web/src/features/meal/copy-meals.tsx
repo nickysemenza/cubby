@@ -1,10 +1,10 @@
 import { getErrorMessage } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
+import { CopyIcon } from "~/ui/icons/copy.gen";
 import { Button } from "~/ui/primitives/button";
 
 const shiftDays = (date: string, days: number) => {

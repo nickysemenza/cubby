@@ -92,7 +92,7 @@ private struct DetectedItemRow: View {
         case .approving:
             LoadingIndicator(label: "Adding").controlSize(.small)
         case .approved(let created):
-            Label(created ? "Added, new product" : "Added", systemImage: "checkmark.circle")
+            Label(created ? "Added, new product" : "Added", icon: .approve)
                 .font(.cubbyLabel)
                 .foregroundStyle(CubbyTokens.interaction)
         }

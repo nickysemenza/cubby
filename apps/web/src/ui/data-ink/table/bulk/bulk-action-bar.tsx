@@ -1,9 +1,9 @@
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import type { RowData } from "@tanstack/react-table";
 
 import { formatCount } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -218,7 +218,7 @@ export function BulkActionBar<TData extends RowData>({
                   (entry) => entry.action.id === currentAction.id,
                 ) && <Spinner className="mr-1 size-3" aria-hidden="true" />}
               More
-              <CaretDownIcon />
+              <ChevronDownIcon />
             </DropdownMenuTrigger>
             <DropdownMenuContent
               side="top"
@@ -257,7 +257,7 @@ export function BulkActionBar<TData extends RowData>({
         disabled={disabled || isExecuting}
         className="ml-auto size-7 shrink-0 rounded-full bg-foreground p-0 text-background hover:bg-background/20 hover:text-background"
       >
-        <XIcon className="size-3" />
+        <CloseIcon className="size-3" />
         <span className="sr-only">Clear selection</span>
       </Button>
     </LayoutRow>

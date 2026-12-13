@@ -191,7 +191,7 @@ private struct RecipeFormulaView: View {
     @ViewBuilder private var anchorNote: some View {
         if let anchorID, let anchor = model.lines.first(where: { $0.id == anchorID }) {
             HStack(spacing: CubbyTokens.Space.xs) {
-                Image(systemName: "scope").font(.caption).accessibilityHidden(true)
+                Image(.focus).font(.caption).accessibilityHidden(true)
                 Text("100% = \(anchor.name)").font(.caption)
                 if anchorOverride != nil {
                     Button("Reset") { anchorOverride = nil }
@@ -332,7 +332,7 @@ struct SubRecipeDecisionStrip: View {
             if let id = line.subRecipeID {
                 Spacer(minLength: 0)
                 NavigationLink(value: Route.entityDetail(.recipe, id: id)) {
-                    Image(systemName: "arrow.up.right.square")
+                    Image(.externalLink)
                         .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
                 }
                 .buttonStyle(.plain)

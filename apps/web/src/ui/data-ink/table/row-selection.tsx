@@ -1,7 +1,7 @@
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import type { RowData, RowSelectionState } from "@tanstack/react-table";
 import { cn } from "cn";
 
+import { CheckIcon } from "~/ui/icons/check.gen";
 import {
   Checkbox,
   checkboxClassName,
