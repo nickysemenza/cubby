@@ -55,7 +55,7 @@ package struct EntityListView: View {
     private struct PresentationChoice: Identifiable {
         let id: String
         let label: String
-        let symbol: String
+        let symbol: CubbyIcon
         let view: ListView
         let density: ListPresentationChoice?
         let browsePresentation: BrowsePresentation?
@@ -159,10 +159,10 @@ package struct EntityListView: View {
         if !offersNativeTable {
             return [
                 PresentationChoice(
-                    id: "list", label: "List", symbol: "list.bullet",
+                    id: "list", label: "List", symbol: .list,
                     view: .table, density: nil, browsePresentation: .list),
                 PresentationChoice(
-                    id: ListPresentationChoice.cards.rawValue, label: "Cards", symbol: "rectangle.grid.2x2",
+                    id: ListPresentationChoice.cards.rawValue, label: "Cards", symbol: .grid,
                     view: .shelf, density: .cards, browsePresentation: nil),
             ]
         }
@@ -173,7 +173,7 @@ package struct EntityListView: View {
             PresentationChoice(
                 id: presentation.rawValue,
                 label: presentation == .list ? "List" : "Table",
-                symbol: presentation == .list ? "list.bullet" : "tablecells",
+                symbol: presentation == .list ? .list : .table,
                 view: .table, density: nil, browsePresentation: presentation)
         }
         return browse
@@ -189,7 +189,7 @@ package struct EntityListView: View {
                 case .timeline:
                     [
                         PresentationChoice(
-                            id: view.id, label: view.label, symbol: "calendar.day.timeline.left",
+                            id: view.id, label: view.label, symbol: .calendar,
                             view: view, density: nil, browsePresentation: nil)
                     ]
                 case .board, .slot:
@@ -203,25 +203,25 @@ package struct EntityListView: View {
     }
 
     /// A real glyph for a board or a declared list slot, by what the slot shows.
-    package static func symbol(for view: ListView) -> String {
+    package static func symbol(for view: ListView) -> CubbyIcon {
         switch view {
-        case .table: return "tablecells"
-        case .shelf: return "rectangle.grid.2x2"
-        case .timeline: return "calendar.day.timeline.left"
-        case .board: return "rectangle.split.3x1"
+        case .table: return .table
+        case .shelf: return .grid
+        case .timeline: return .calendar
+        case .board: return .layout
         case .slot(let id, _, _):
             let kind = id.split(separator: ".").last.map(String.init) ?? id
             switch kind {
-            case "calendar": return "calendar"
-            case "analytics": return "chart.bar.xaxis"
-            case "gallery": return "square.grid.2x2"
-            case "visualizations": return "chart.pie"
-            case "nutrition": return "chart.bar.doc.horizontal"
-            case "schedule": return "calendar.day.timeline.left"
-            case "overview": return "list.bullet.indent"
-            case "agenda": return "checklist"
-            case "maintenance": return "wrench.and.screwdriver"
-            default: return "list.bullet.rectangle"
+            case "calendar": return .calendar
+            case "analytics": return .breakdown
+            case "gallery": return .grid
+            case "visualizations": return .breakdown
+            case "nutrition": return .breakdown
+            case "schedule": return .calendar
+            case "overview": return .outline
+            case "agenda": return .task
+            case "maintenance": return .maintenance
+            default: return .list
             }
         }
     }
@@ -360,7 +360,7 @@ package struct EntityListView: View {
                     Button {
                         creating = true
                     } label: {
-                        Image(systemName: "plus")
+                        Image(.add)
                     }
                     .help("New \(descriptor.singular)")
                     .accessibilityLabel("New \(descriptor.singular)")
@@ -378,7 +378,7 @@ package struct EntityListView: View {
                     Button {
                         creating = true
                     } label: {
-                        Label("New \(descriptor.singular)", systemImage: "plus")
+                        Label("New \(descriptor.singular)", icon: .add)
                     }
                     .accessibilityIdentifier("browse.\(key.rawValue).create")
                 }
@@ -388,13 +388,13 @@ package struct EntityListView: View {
                     Menu {
                         controlsMenu
                     } label: {
-                        Label("Controls", systemImage: "slider.horizontal.3")
+                        Label("Controls", icon: .options)
                     }
                     .accessibilityLabel("List controls")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Capture", systemImage: "camera") {
+                Button("Capture", systemImage: CubbyIcon.camera.systemName) {
                     appModel.navigator.openCamera(mode: nil)
                 }
                 .accessibilityHint("Opens the camera to scan, count, or photograph")
@@ -459,7 +459,7 @@ package struct EntityListView: View {
     @ViewBuilder
     private var controlsMenu: some View {
         if supportsSelection {
-            Button("Select", systemImage: "checkmark.circle") {
+            Button("Select", systemImage: CubbyIcon.approve.systemName) {
                 selection.begin()
                 #if os(iOS)
                     editMode = .active
@@ -471,10 +471,10 @@ package struct EntityListView: View {
             savedViewsMenu(model)
         }
         if descriptor.primarySearch != nil {
-            Button("Search", systemImage: "magnifyingglass") { searchPresented = true }
+            Button("Search", systemImage: CubbyIcon.search.systemName) { searchPresented = true }
                 .accessibilityIdentifier("browse.\(key.rawValue).search")
             if !searchText.isEmpty {
-                Button("Clear search", systemImage: "xmark.circle") { clearSearch() }
+                Button("Clear search", systemImage: CubbyIcon.clear.systemName) { clearSearch() }
             }
         }
         if let model, presentationChoices.count > 1 {
@@ -483,7 +483,7 @@ package struct EntityListView: View {
                     Button {
                         selectPresentation(choice.id, model: model)
                     } label: {
-                        Label(choice.label, systemImage: choice.symbol)
+                        Label(choice.label, icon: choice.symbol)
                     }
                     .accessibilityIdentifier("browse.\(key.rawValue).view.\(choice.id)")
                 }
@@ -509,7 +509,7 @@ package struct EntityListView: View {
     @ViewBuilder
     private var filterMenuItem: some View {
         if !descriptor.filters.isEmpty {
-            Button(filterAccessibilityLabel, systemImage: "line.3.horizontal.decrease.circle") {
+            Button(filterAccessibilityLabel, systemImage: CubbyIcon.filter.systemName) {
                 showingFilters = true
             }
             .accessibilityIdentifier("browse.\(key.rawValue).filter")
@@ -518,7 +518,7 @@ package struct EntityListView: View {
 
     #if os(macOS)
         private func macViewMenu(_ model: GenericEntityListModel) -> some View {
-            Menu("View", systemImage: "slider.horizontal.3") {
+            Menu("View", systemImage: CubbyIcon.options.systemName) {
                 if !descriptor.sortFields.isEmpty {
                     sortMenu(model)
                 }
@@ -539,7 +539,7 @@ package struct EntityListView: View {
         }
 
         private var columnsMenu: some View {
-            Menu("Columns", systemImage: "tablecells") {
+            Menu("Columns", systemImage: CubbyIcon.table.systemName) {
                 ForEach(allTableFields, id: \.key) { field in
                     Toggle(
                         field.label,
@@ -576,7 +576,7 @@ package struct EntityListView: View {
 
     /// Declared sortable fields; choosing the active field again flips its direction.
     private func sortMenu(_ model: GenericEntityListModel) -> some View {
-        Menu("Sort", systemImage: "arrow.up.arrow.down") {
+        Menu("Sort", systemImage: CubbyIcon.sort.systemName) {
             if model.sort != nil {
                 Button("Clear sort") { Task { await model.apply(sort: nil) } }
             }
@@ -591,7 +591,7 @@ package struct EntityListView: View {
                     if active {
                         Label(
                             "\(label) · \(descending ? "Descending" : "Ascending")",
-                            systemImage: "checkmark")
+                            icon: .check)
                     } else {
                         Text(label)
                     }
@@ -608,12 +608,12 @@ package struct EntityListView: View {
     /// disabled with the reason when the active choice has none.
     private func groupByMenu(_ model: GenericEntityListModel) -> some View {
         let unavailable = model.groupByUnavailableReason
-        return Menu("Group by", systemImage: "rectangle.grid.1x2") {
+        return Menu("Group by", systemImage: CubbyIcon.cards.systemName) {
             Button {
                 Task { await model.apply(groupBy: nil) }
             } label: {
                 if model.groupChoice == nil && unavailable == nil {
-                    Label("None", systemImage: "checkmark")
+                    Label("None", icon: .check)
                 } else {
                     Text("None")
                 }
@@ -625,7 +625,7 @@ package struct EntityListView: View {
                     Task { await model.apply(groupBy: choice.id) }
                 } label: {
                     if model.groupChoice?.id == choice.id {
-                        Label(choice.label, systemImage: "checkmark")
+                        Label(choice.label, icon: .check)
                     } else {
                         Text(choice.label)
                     }
@@ -657,7 +657,7 @@ package struct EntityListView: View {
                 }
             }
             if dimensions.count < GenericEntityListModel.maxGroupDimensions {
-                Menu("Then by", systemImage: "plus") {
+                Menu("Then by", systemImage: CubbyIcon.add.systemName) {
                     ForEach(
                         descriptor.grouping.filter { choice in
                             choice.reason == nil && !dimensions.contains { $0.key == choice.id }
@@ -690,7 +690,7 @@ package struct EntityListView: View {
                             Task { await model.apply(groupBucket: bucket, at: index) }
                         } label: {
                             if (dimension.bucket ?? "day") == bucket {
-                                Label(bucket.capitalized, systemImage: "checkmark")
+                                Label(bucket.capitalized, icon: .check)
                             } else {
                                 Text(bucket.capitalized)
                             }
@@ -711,7 +711,7 @@ package struct EntityListView: View {
                             Task { await model.apply(groupLevel: level, at: index) }
                         } label: {
                             if dimension.level == level {
-                                Label(label, systemImage: "checkmark")
+                                Label(label, icon: .check)
                             } else {
                                 Text(label)
                             }
@@ -721,16 +721,16 @@ package struct EntityListView: View {
             }
             Section {
                 if index > 0 {
-                    Button("Move up", systemImage: "arrow.up") {
+                    Button("Move up", systemImage: CubbyIcon.moveUp.systemName) {
                         Task { await model.moveGroupDimension(at: index, to: index - 1) }
                     }
                 }
                 if index < count - 1 {
-                    Button("Move down", systemImage: "arrow.down") {
+                    Button("Move down", systemImage: CubbyIcon.moveDown.systemName) {
                         Task { await model.moveGroupDimension(at: index, to: index + 1) }
                     }
                 }
-                Button("Remove", systemImage: "minus.circle", role: .destructive) {
+                Button("Remove", systemImage: CubbyIcon.excluded.systemName, role: .destructive) {
                     Task { await model.removeGroupDimension(at: index) }
                 }
             }
@@ -772,7 +772,7 @@ package struct EntityListView: View {
                         Task { await model.apply(groupLevel: level) }
                     } label: {
                         if model.activeGroupLevel == level {
-                            Label(label, systemImage: "checkmark")
+                            Label(label, icon: .check)
                         } else {
                             Text(label)
                         }
@@ -813,13 +813,13 @@ package struct EntityListView: View {
     }
 
     private func savedViewsMenu(_ model: GenericEntityListModel) -> some View {
-        Menu("Saved views", systemImage: "line.3.horizontal.decrease.circle") {
+        Menu("Saved views", systemImage: CubbyIcon.filter.systemName) {
             ForEach(descriptor.presentation.savedViews) { savedView in
                 Button {
                     Task { await model.apply(savedView: savedView) }
                 } label: {
                     if model.activeSavedView?.id == savedView.id {
-                        Label(savedView.label, systemImage: "checkmark")
+                        Label(savedView.label, icon: .check)
                     } else {
                         Text(savedView.label)
                     }
@@ -939,7 +939,7 @@ package struct EntityListView: View {
             OpenOnWebButton(
                 target: .route(path: "/\(descriptor.basePath)", query: web.query), label: web.label)
         } else {
-            ContentUnavailableView("View unavailable", systemImage: "square.dashed")
+            ContentUnavailableView("View unavailable", systemImage: CubbyIcon.emptySlot.systemName)
         }
     }
 
@@ -1004,7 +1004,7 @@ package struct EntityListView: View {
         } else {
             Picker("View", selection: selection) {
                 ForEach(presentationChoices) { choice in
-                    Label(choice.label, systemImage: choice.symbol)
+                    Label(choice.label, icon: choice.symbol)
                         .tag(choice.id)
                         .accessibilityIdentifier("browse.\(key.rawValue).view.\(choice.id)")
                 }
@@ -1041,7 +1041,7 @@ package struct EntityListView: View {
             case .idle, .loading:
                 LoadingIndicator.screen(label: "Loading \(descriptor.plural)")
             case .unavailable(let message):
-                ContentUnavailableView(message, systemImage: entitySymbol(for: key))
+                ContentUnavailableView(message, systemImage: entitySymbol(for: key).systemName)
             case .failed(let message):
                 LoadFailureView(title: "Couldn't load \(descriptor.plural)", message: message) {
                     await model.loadInitial()
@@ -1059,7 +1059,7 @@ package struct EntityListView: View {
                     ContentUnavailableView {
                         Label(
                             model.filters.isEmpty ? empty.title : "No matching \(descriptor.plural)",
-                            systemImage: entitySymbol(for: key))
+                            systemImage: entitySymbol(for: key).systemName)
                     } description: {
                         if model.filters.isEmpty { Text(empty.description) }
                     } actions: {
@@ -1110,14 +1110,14 @@ package struct EntityListView: View {
                             }
                         #endif
                         ContentUnavailableView(
-                            "No matching \(descriptor.plural)", systemImage: "magnifyingglass")
+                            "No matching \(descriptor.plural)", systemImage: CubbyIcon.search.systemName)
                     }
                 }
             } else {
                 populatedList(model)
             }
         } else {
-            ContentUnavailableView("Search unavailable", systemImage: "magnifyingglass")
+            ContentUnavailableView("Search unavailable", systemImage: CubbyIcon.search.systemName)
         }
     }
 
@@ -1213,7 +1213,7 @@ package struct EntityListView: View {
             } else {
                 ContentUnavailableView(
                     ids.count > 1 ? "\(ids.count) selected" : "No selection",
-                    systemImage: "checkmark.seal",
+                    systemImage: CubbyIcon.verified.systemName,
                     description: Text(
                         ids.count > 1
                             ? "Select one record to check its data." : "Select a record to check its data."))
@@ -1350,7 +1350,7 @@ package struct EntityListView: View {
             HStack(spacing: CubbyTokens.Space.xs) {
                 Text(title)
                 if let key, model.sort == key || model.sort == "-\(key)" {
-                    Image(systemName: model.sort == key ? "arrow.up" : "arrow.down")
+                    Image(model.sort == key ? .moveUp : .moveDown)
                         .font(.caption2)
                 }
             }
@@ -1419,7 +1419,7 @@ package struct EntityListView: View {
                 TreeDisclosure(
                     depth: node?.depth ?? 0, expandable: true, expanded: node?.expanded ?? false,
                     title: summary.title, toggle: toggle)
-                Image(systemName: "square.stack.3d.up").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(.stack).foregroundStyle(.secondary).accessibilityHidden(true)
                 Text(summary.title).fontWeight(.medium)
                 Text(summary.rollup).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -1590,7 +1590,7 @@ package struct EntityListView: View {
                             runner: rowActions)
                     } else if rows.count > 1 {
                         ForEach(ActionPlacement.selectionBar(entity: descriptor, rows: rows)) { action in
-                            Button(action.label, systemImage: action.symbol) {
+                            Button(action.label, systemImage: action.symbol.systemName) {
                                 selection.selectedIDs = records
                                 selection.run(action, descriptor: descriptor, rows: rows, appModel: appModel)
                             }
@@ -1624,7 +1624,7 @@ package struct EntityListView: View {
                         // and the window's Show Detail (`sidebar.right`) toggles.
                         Button(
                             showsInspector ? "Hide Table Inspector" : "Show Table Inspector",
-                            systemImage: "info.circle"
+                            systemImage: CubbyIcon.info.systemName
                         ) {
                             showsInspector.toggle()
                         }

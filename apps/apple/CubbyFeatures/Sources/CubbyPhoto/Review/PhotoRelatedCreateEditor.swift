@@ -131,13 +131,13 @@ struct PhotoRelatedCreateEditor: View {
                             Section {
                                 Label(
                                     "Continue to review. Nothing is added until you confirm the batch.",
-                                    systemImage: "checkmark.shield"
+                                    icon: .security
                                 )
                                 .foregroundStyle(.secondary)
                             }
                             if case .createTarget = mode, chosenTargetOption(in: model) == nil {
                                 Section {
-                                    Label(referenceFieldHint, systemImage: "info.circle")
+                                    Label(referenceFieldHint, icon: .info)
                                         .foregroundStyle(.secondary)
                                 }
                             }

@@ -15,7 +15,7 @@ struct PhotoGridMatchIndicator: View {
             } else if state.matchState == .checking {
                 ProgressView().controlSize(.mini)
             } else {
-                Image(systemName: symbol).font(.caption.weight(.semibold))
+                Image(symbol).font(.caption.weight(.semibold))
             }
         }
         // A compact pill: at 28pt it dominated a ~100pt grid tile.
@@ -43,14 +43,14 @@ struct PhotoGridMatchIndicator: View {
         return PhotoCategoryTint.color(for: categories) ?? .gray
     }
 
-    private var symbol: String {
+    private var symbol: CubbyIcon {
         switch state.matchState {
-        case .unchecked: "questionmark.circle"
-        case .checking: "arrow.trianglehead.2.clockwise"
-        case .strong: "checkmark.circle.fill"
-        case .possible: "questionmark.circle.fill"
-        case .unmatched: "photo.badge.plus"
-        case .unavailable: "exclamationmark.triangle.fill"
+        case .unchecked: .unknown
+        case .checking: .sync
+        case .strong: .success
+        case .possible: .unknown
+        case .unmatched: .addPhoto
+        case .unavailable: .warning
         }
     }
 }

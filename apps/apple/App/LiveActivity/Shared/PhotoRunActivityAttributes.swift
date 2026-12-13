@@ -1,6 +1,11 @@
 import ActivityKit
 import Foundation
 
+// The widget extension compiles `CubbyIcon` from CubbyKit's source; the app imports it.
+#if !CUBBY_CONTROL_EXTENSION
+    import CubbyKit
+#endif
+
 nonisolated struct PhotoRunActivityAttributes: ActivityAttributes {
     nonisolated struct ContentState: Codable, Hashable {
         let phase: String
@@ -15,11 +20,11 @@ nonisolated struct PhotoRunActivityAttributes: ActivityAttributes {
                 || needsAttention
         }
 
-        var symbol: String {
-            if needsAttention || phase == "failed" { return "exclamationmark.circle" }
-            if phase == "cancelled" { return "xmark.circle" }
-            if shouldEnd { return "checkmark.circle" }
-            return "photo.stack"
+        var symbol: CubbyIcon {
+            if needsAttention || phase == "failed" { return .error }
+            if phase == "cancelled" { return .clear }
+            if shouldEnd { return .approve }
+            return .photos
         }
 
         /// Ending removes the Dynamic Island immediately; keep the final result briefly on the Lock Screen.

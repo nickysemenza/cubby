@@ -172,7 +172,7 @@ package struct EntityFieldControl: View {
         if (!inline && caption != nil) || !actions.isEmpty || explains {
             HStack(spacing: CubbyTokens.Space.xs) {
                 if !inline {
-                    Image(systemName: state.systemImage).imageScale(.small).accessibilityHidden(true)
+                    Image(state.icon).imageScale(.small).accessibilityHidden(true)
                     if let caption {
                         Text(caption).fixedSize(horizontal: false, vertical: true)
                     }
@@ -281,7 +281,7 @@ package struct EntityFieldControl: View {
 
     private func resolutionMenu(@ViewBuilder content: () -> some View) -> some View {
         Menu(content: content) {
-            Image(systemName: "ellipsis.circle")
+            Image(.more)
                 .imageScale(.large)
                 .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
                 .contentShape(Rectangle())
@@ -474,7 +474,7 @@ package struct EntityFieldControl: View {
         LabeledContent(label) {
             HStack(spacing: CubbyTokens.Space.sm) {
                 #if os(macOS)
-                    Button("Emoji & Symbols", systemImage: "face.smiling") {
+                    Button("Emoji & Symbols", systemImage: CubbyIcon.emoji.systemName) {
                         NSApp.orderFrontCharacterPalette(nil)
                     }
                     .labelStyle(.iconOnly)
@@ -547,7 +547,7 @@ package struct EntityFieldControl: View {
                     Button {
                         model.stageReferenceSelection(key, value: .null)
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
+                        Image(.clear)
                             .frame(minWidth: referenceActionTarget, minHeight: referenceActionTarget)
                             .contentShape(Rectangle())
                     }
@@ -613,7 +613,7 @@ package struct EntityFieldControl: View {
                     Button {
                         model.draft[key] = .array(ids.filter { $0 != id }.map(JSONValue.string))
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
+                        Image(.clear)
                             .frame(minWidth: referenceActionTarget, minHeight: referenceActionTarget)
                             .contentShape(Rectangle())
                     }
@@ -662,7 +662,7 @@ package struct EntityFieldControl: View {
     @ViewBuilder
     private func referenceIdentity(_ id: String, reference: FieldReference) -> some View {
         if selectionResolution.errors[id] != nil {
-            Label("Selection unavailable", systemImage: "exclamationmark.triangle")
+            Label("Selection unavailable", icon: .warning)
         } else {
             RecordSelectionIdentity(
                 id: id, descriptor: EntityCatalog[reference.entity], resolver: selectionResolution
@@ -820,7 +820,7 @@ package struct EntityFieldControl: View {
                 } label: {
                     HStack {
                         LabeledContent(label, value: EntityFieldValue.text(value, field: field) ?? "None")
-                        Image(systemName: editingRange ? "chevron.down" : "chevron.forward")
+                        Image(editingRange ? .chevronDown : .chevronRight)
                             .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                     }
                     .frame(minHeight: CubbyTokens.touchTarget)
@@ -937,7 +937,7 @@ private struct TokenListRow: View {
                     if let note {
                         // The whole token takes the warning tone, glyph and reason, never color alone.
                         VStack(alignment: .leading, spacing: 2) {
-                            Label(token, systemImage: "exclamationmark.triangle.fill")
+                            Label(token, icon: .warning).symbolVariant(.fill)
                                 .foregroundStyle(CubbyTokens.warningInk)
                             Text(note).font(.caption).foregroundStyle(.secondary)
                         }
@@ -946,7 +946,7 @@ private struct TokenListRow: View {
                         Text(token)
                     }
                     Spacer()
-                    Button("Remove", systemImage: "xmark.circle.fill") {
+                    Button("Remove", systemImage: CubbyIcon.clear.systemName) {
                         commit(tokens.filter { $0 != token })
                     }
                     .labelStyle(.iconOnly)

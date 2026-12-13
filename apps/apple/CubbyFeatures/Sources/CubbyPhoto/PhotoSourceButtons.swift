@@ -166,7 +166,7 @@ package struct PhotoSourceButtons: View {
                 showingLibrary = true
             } label: {
                 ActionTile(
-                    title: "Browse Photos", symbol: "photo.on.rectangle.angled",
+                    title: "Browse Photos", symbol: .photos,
                     detail: "See what is in Cubby")
             }
             .buttonStyle(.plain)
@@ -180,7 +180,7 @@ package struct PhotoSourceButtons: View {
             ) {
                 ActionTile(
                     title: pickerTitle,
-                    symbol: "photo.on.rectangle", detail: "From your library")
+                    symbol: .photos, detail: "From your library")
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("photo.source.systemPicker")
@@ -202,7 +202,7 @@ package struct PhotoSourceButtons: View {
                             }
                         }
                     } label: {
-                        ActionTile(title: "Take photo", symbol: "camera", detail: "Use the camera")
+                        ActionTile(title: "Take photo", symbol: .camera, detail: "Use the camera")
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("photo.source.camera")
@@ -215,7 +215,7 @@ package struct PhotoSourceButtons: View {
             } label: {
                 ActionTile(
                     title: maxSelectionCount == 1 ? "Choose file" : "Choose files",
-                    symbol: "folder", detail: "Import an image")
+                    symbol: .fileImport, detail: "Import an image")
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("photo.source.files")

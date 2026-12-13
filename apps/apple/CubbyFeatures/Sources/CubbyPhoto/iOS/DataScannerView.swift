@@ -47,7 +47,7 @@
                         .id(attempt)
                         if let error = startup.error {
                             ContentUnavailableView {
-                                Label("Camera could not start", systemImage: "camera")
+                                Label("Camera could not start", icon: .camera)
                             } description: {
                                 Text("\(error)\nType or paste a code below, or try again.")
                             } actions: {
@@ -64,7 +64,7 @@
                 case .denied, .restricted:
                     // The system prompt never reappears once answered; only Settings can grant access.
                     ContentUnavailableView {
-                        Label("Camera access is off", systemImage: "camera")
+                        Label("Camera access is off", icon: .camera)
                     } description: {
                         Text(
                             status == .restricted
@@ -84,7 +84,7 @@
                 default:
                     // The button asks the system; it never stands in for the system's own Allow choice.
                     ContentUnavailableView {
-                        Label("Scan with the camera", systemImage: "camera")
+                        Label("Scan with the camera", icon: .camera)
                     } description: {
                         Text(
                             "Cubby uses the camera to read barcodes and labels. You can also type a code below."
@@ -100,7 +100,7 @@
             } else {
                 ContentUnavailableView(
                     "No camera on this device",
-                    systemImage: "camera.metering.unknown",
+                    systemImage: CubbyIcon.noMatch.systemName,
                     description: Text("Type or paste a code below.")
                 )
                 .padding(messageInsets)

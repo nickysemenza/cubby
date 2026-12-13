@@ -256,6 +256,8 @@ nonisolated struct CubbyShortcuts: AppShortcutsProvider {
         ])
     }
 
+    // `systemImageName` is `_const String` (App Intents extracts shortcuts at build time), so these
+    // stay SF Symbol literals: the one place outside `CubbyIcon` (the icon lint skips the label).
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: WhereIsProductIntent(),

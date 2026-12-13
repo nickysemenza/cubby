@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// One photo in the review deck.
@@ -98,7 +99,7 @@ package struct StackedPhotoReviewDeckView: View {
                 )
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 Spacer()
-                Button("Undo", systemImage: "arrow.uturn.backward", action: undo)
+                Button("Undo", systemImage: CubbyIcon.undo.systemName, action: undo)
                     .labelStyle(.titleAndIcon)
                     .buttonStyle(.cubbyQuiet)
                     .disabled(!ledger.canUndo)
@@ -133,7 +134,7 @@ package struct StackedPhotoReviewDeckView: View {
         return ZStack {
             if remaining.isEmpty {
                 ContentUnavailableView(
-                    "Deck reviewed", systemImage: "checkmark.circle",
+                    "Deck reviewed", systemImage: CubbyIcon.approve.systemName,
                     description: Text("Accept the clean photos, or undo to change a decision."))
             }
             ForEach(Array(remaining.prefix(3).enumerated().reversed()), id: \.element.id) { depth, card in
@@ -155,21 +156,21 @@ package struct StackedPhotoReviewDeckView: View {
             ? AnyLayout(VStackLayout(spacing: CubbyTokens.Space.sm))
             : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
         return layout {
-            deckButton("Skip", symbol: "xmark", role: .secondary, decision: .skip, top: top)
-            deckButton("Edit", symbol: "pencil", role: .quiet, decision: .edit, top: top)
-            deckButton("Keep", symbol: "checkmark", role: .primary, decision: .keep, top: top)
+            deckButton("Skip", symbol: .close, role: .secondary, decision: .skip, top: top)
+            deckButton("Edit", symbol: .edit, role: .quiet, decision: .edit, top: top)
+            deckButton("Keep", symbol: .check, role: .primary, decision: .keep, top: top)
         }
         .disabled(top == nil)
     }
 
     private func deckButton(
-        _ title: String, symbol: String, role: CubbyButtonStyle.Role, decision: ReviewDeckDecision,
+        _ title: String, symbol: CubbyIcon, role: CubbyButtonStyle.Role, decision: ReviewDeckDecision,
         top: ReviewDeckCard?
     ) -> some View {
         Button {
             if let top { decide(decision, top) }
         } label: {
-            Label(title, systemImage: symbol)
+            Label(title, icon: symbol)
         }
         .buttonStyle(.cubby(role, fullWidth: true))
         .accessibilityIdentifier("photoDeck.\(title.lowercased())")
@@ -332,7 +333,7 @@ private struct DeckCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     if let tag = card.tag {
-                        Label(tag.title, systemImage: tag.symbol)
+                        Label(tag.title, icon: tag.symbol)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }

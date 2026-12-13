@@ -177,7 +177,7 @@ package struct WhyThisValueView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button(action: onClose) {
-                Image(systemName: "xmark")
+                Image(.close)
                     .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
                     .contentShape(Rectangle())
             }
@@ -413,7 +413,7 @@ package struct WhyThisValueView: View {
                     .font(.cubbyData.weight(.semibold))
                     .accessibilityIdentifier("field.explanation.effective-value")
                 Spacer(minLength: CubbyTokens.Space.sm)
-                Label(state.label, systemImage: state.systemImage)
+                Label(state.label, icon: state.icon)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(
                         state.tone == .redundant || state.tone == .unsupported
@@ -1020,7 +1020,7 @@ package struct DisplayImageChainView: View {
                     Text("Display image sources").font(.headline)
                     Spacer()
                     Button(action: onClose) {
-                        Image(systemName: "xmark")
+                        Image(.close)
                             .frame(
                                 minWidth: CubbyTokens.touchTarget,
                                 minHeight: CubbyTokens.touchTarget

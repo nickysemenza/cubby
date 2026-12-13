@@ -5,11 +5,11 @@ import CubbyRecordUI
 import SwiftUI
 
 package extension ListPresentationChoice {
-    var symbol: String {
+    var symbol: CubbyIcon {
         switch self {
-        case .list: "list.bullet"
-        case .cards: "square.grid.2x2"
-        case .compact: "square.grid.3x3"
+        case .list: .list
+        case .cards: .grid
+        case .compact: .contactSheet
         }
     }
 }
@@ -116,11 +116,13 @@ package struct EntityShelfView: View {
         ForEach(rows) { row in
             destination(for: row)
                 .contextMenu {
-                    Button("Copy link", systemImage: "link") {
+                    Button("Copy link", systemImage: CubbyIcon.link.systemName) {
                         Clipboard.copy(
                             appModel.webHandoff.url(.record(key: descriptor.key, id: row.id)).absoluteString)
                     }
-                    Button("Copy shortcode", systemImage: "number") { Clipboard.copy(row.id) }
+                    Button("Copy shortcode", systemImage: CubbyIcon.number.systemName) {
+                        Clipboard.copy(row.id)
+                    }
                     ShareLink(item: appModel.webHandoff.url(.record(key: descriptor.key, id: row.id)))
                 }
                 .accessibilityIdentifier(accessibilityIdentifier(for: row))
@@ -196,7 +198,7 @@ struct EntityCard: View {
     var subtitlePieces: [EntityRowPresentation.Fact]? = nil
     let identifier: String
     let imageURL: URL?
-    let symbol: String
+    let symbol: CubbyIcon
     var emoji: String? = nil
     let density: ListPresentationChoice
     var selected = false

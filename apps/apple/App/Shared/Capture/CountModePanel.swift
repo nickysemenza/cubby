@@ -41,7 +41,8 @@ private struct SweepPanel: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 if capture.location == nil {
                     Button(
-                        "Choose a location to sweep", systemImage: "mappin.and.ellipse", action: pickLocation
+                        "Choose a location to sweep", systemImage: CubbyIcon.location.systemName,
+                        action: pickLocation
                     )
                     .buttonStyle(.bordered)
                     .tint(CubbyTokens.interaction)
@@ -71,10 +72,10 @@ private struct SweepPanel: View {
         } label: {
             Label(
                 camera.sweeping ? "Pause sweep" : "Start sweep",
-                systemImage: camera.sweeping ? "pause.fill" : "barcode.viewfinder"
-            )
-            .font(.cubbyTitle)
-            .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 14)
+                icon: camera.sweeping ? .pause : .scanBarcode
+            ).symbolVariant(camera.sweeping ? .fill : .none)
+                .font(.cubbyTitle)
+                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 14)
         }
         .buttonStyle(.borderedProminent)
         .tint(CubbyTokens.interaction)
@@ -90,7 +91,10 @@ private struct SweepPanel: View {
             Text("\(capture.session.pendingCount) pending")
             Spacer(minLength: CubbyTokens.Space.sm)
             if !capture.session.strays.isEmpty {
-                Button("\(capture.session.strays.count) elsewhere", systemImage: "tray.full") {
+                Button(
+                    "\(capture.session.strays.count) elsewhere",
+                    systemImage: CubbyIcon.transactionImport.systemName
+                ) {
                     showingStrays = true
                 }
                 .buttonStyle(.borderless)
@@ -160,7 +164,7 @@ private struct SweepPanel: View {
                                 .buttonStyle(.borderless)
                             }
                         }
-                        Button("Recount the items too", systemImage: "checklist") {
+                        Button("Recount the items too", systemImage: CubbyIcon.task.systemName) {
                             camera.countWrite = .recount
                         }
                     }
@@ -207,7 +211,7 @@ private struct RecountPanel: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 if let error = session.duplicatesError {
                     Label(
-                        "Duplicate products are not marked: \(error)", systemImage: "exclamationmark.triangle"
+                        "Duplicate products are not marked: \(error)", icon: .warning
                     )
                     .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
@@ -215,7 +219,7 @@ private struct RecountPanel: View {
                     Button {
                         Task { await camera.startRecount() }
                     } label: {
-                        Label("Recount \(location.name)", systemImage: "checklist")
+                        Label("Recount \(location.name)", icon: .task)
                             .font(.cubbyTitle)
                             .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 14)
                     }
@@ -224,7 +228,7 @@ private struct RecountPanel: View {
                     .accessibilityIdentifier("camera.recount.start")
                 } else {
                     Button(
-                        "Choose a location to recount", systemImage: "mappin.and.ellipse",
+                        "Choose a location to recount", systemImage: CubbyIcon.location.systemName,
                         action: pickLocation
                     )
                     .buttonStyle(.bordered)
@@ -252,7 +256,7 @@ struct ScanChipRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
-            Image(systemName: symbol)
+            Image(symbol)
                 .font(.subheadline)
                 .foregroundStyle(tint)
                 .cubbyIconSlot()
@@ -301,13 +305,13 @@ struct ScanChipRow: View {
         }
     }
 
-    private var symbol: String {
+    private var symbol: CubbyIcon {
         switch chip.status {
-        case .pending: "circle.dotted"
-        case .added: "plus.circle.fill"
-        case .confirmed: "checkmark.circle"
-        case .queued: "arrow.triangle.branch"
-        case .failed: "exclamationmark.triangle.fill"
+        case .pending: .notStarted
+        case .added: .add
+        case .confirmed: .approve
+        case .queued: .pending
+        case .failed: .warning
         }
     }
 

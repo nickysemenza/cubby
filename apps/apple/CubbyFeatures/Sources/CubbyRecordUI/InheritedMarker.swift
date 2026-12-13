@@ -10,7 +10,7 @@ package struct InheritedMarker: View {
     }
 
     package var body: some View {
-        Image(systemName: FieldValueState.inheritedSymbol)
+        Image(.inherited)
             .font(.caption)
             .foregroundStyle(CubbyTokens.graphiteSecondary)
             .help("Inherited")
@@ -25,7 +25,7 @@ package struct InheritedMarker: View {
             let separator = index == 0 ? "" : ", "
             guard segment.inherited else { return Text("\(line)\(separator)\(segment.text)") }
             return Text(
-                "\(line)\(separator)\(segment.text) \(Image(systemName: FieldValueState.inheritedSymbol))"
+                "\(line)\(separator)\(segment.text) \(Image(.inherited))"
             )
         }
     }

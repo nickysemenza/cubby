@@ -63,7 +63,7 @@ package struct LoadFailureView: View {
 
     package var body: some View {
         ContentUnavailableView {
-            Label(title, systemImage: "exclamationmark.triangle")
+            Label(title, icon: .warning)
         } description: {
             DiagnosticMessage(diagnostic: diagnostic)
         } actions: {
@@ -103,7 +103,7 @@ package struct InlineLoadFailure: View {
             Label {
                 DiagnosticMessage(diagnostic: diagnostic)
             } icon: {
-                Image(systemName: "exclamationmark.triangle")
+                Image(.warning)
             }
             .font(.callout)
             .foregroundStyle(CubbyTokens.warning)
@@ -115,7 +115,7 @@ package struct InlineLoadFailure: View {
                 Button {
                     Task { await retry() }
                 } label: {
-                    Label("Retry", systemImage: "arrow.clockwise")
+                    Label("Retry", icon: .refresh)
                         .lineLimit(1)
                         .frame(
                             minWidth: retryTarget,
@@ -175,7 +175,7 @@ package struct ActionFailureNotice: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } icon: {
-                Image(systemName: "exclamationmark.octagon")
+                Image(.error)
             }
             .foregroundStyle(CubbyTokens.destructive)
             if let retry {
@@ -252,7 +252,7 @@ package struct DiagnosticMessage: View {
         }
         DiagnosticCopyButton(title: "Copy", text: diagnostic.copyableReport)
         if let url = diagnostic.serverSentryURL ?? diagnostic.clientSentryURL {
-            Link(destination: url) { Label("Sentry", systemImage: "arrow.up.right.square") }
+            Link(destination: url) { Label("Sentry", icon: .externalLink) }
         }
     }
 }
@@ -286,10 +286,10 @@ package struct LoadingIndicator: View {
 /// A shared shortcut: a compact horizontal label on Mac and a touch-sized tile on iOS.
 package struct ActionTile: View {
     package let title: String
-    package let symbol: String
+    package let symbol: CubbyIcon
     package var detail: String?
 
-    package nonisolated init(title: String, symbol: String, detail: String? = nil) {
+    package nonisolated init(title: String, symbol: CubbyIcon, detail: String? = nil) {
         self.title = title
         self.symbol = symbol
         self.detail = detail
@@ -302,7 +302,7 @@ package struct ActionTile: View {
             let layout = AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
         #endif
         layout {
-            Image(systemName: symbol)
+            Image(symbol)
                 .font(.body)
                 .foregroundStyle(CubbyTokens.interaction)
                 .accessibilityHidden(true)

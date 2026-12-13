@@ -99,7 +99,9 @@ package struct EntityRefPill: View {
         .opacity(disabled ? 0.5 : 1)
         .contextMenu {
             if allowsOpenRecord && reference.opens {
-                Button("Open \(EntityCatalog[reference.entity].singular)", systemImage: "arrow.up.right") {
+                Button(
+                    "Open \(EntityCatalog[reference.entity].singular)", systemImage: CubbyIcon.open.systemName
+                ) {
                     appModel.navigator.push(reference.route)
                 }
             }

@@ -172,7 +172,7 @@ package struct RecordReferenceMenuItems: View {
     package var body: some View {
         let url = appModel.webHandoff.url(.record(key: ref.entity, id: ref.targetID))
         if ref.opens {
-            Button("Open", systemImage: "arrow.right.circle") {
+            Button("Open", systemImage: CubbyIcon.open.systemName) {
                 if let openAction {
                     openAction()
                 } else {
@@ -184,12 +184,14 @@ package struct RecordReferenceMenuItems: View {
             #endif
         }
         Section {
-            Button("Copy link", systemImage: "link") { Clipboard.copy(url.absoluteString) }
+            Button("Copy link", systemImage: CubbyIcon.link.systemName) { Clipboard.copy(url.absoluteString) }
             if let shortcode = ref.shortcode {
-                Button("Copy shortcode", systemImage: "number") { Clipboard.copy(shortcode) }
+                Button("Copy shortcode", systemImage: CubbyIcon.number.systemName) {
+                    Clipboard.copy(shortcode)
+                }
             }
             ShareLink(item: url, subject: Text(ref.label)) {
-                Label("Share", systemImage: "square.and.arrow.up")
+                Label("Share", icon: .share)
             }
         }
     }

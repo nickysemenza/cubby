@@ -80,10 +80,10 @@ struct SettingsView: View {
 
         var body: some View {
             TabView {
-                Tab("Server", systemImage: "server.rack") {
+                Tab("Server", systemImage: CubbyIcon.server.systemName) {
                     pane { ServerSettingsSection() }
                 }
-                Tab("This device", systemImage: "laptopcomputer") {
+                Tab("This device", systemImage: CubbyIcon.laptop.systemName) {
                     pane {
                         ThisDeviceSettingsSection { selection in
                             model.navigator.openRecord(selection)
@@ -91,11 +91,11 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Tab("Notifications", systemImage: "bell.badge") {
+                Tab("Notifications", systemImage: CubbyIcon.notification.systemName) {
                     pane { NotificationSettingsSection() }
                 }
                 if model.phase == .signedIn {
-                    Tab("Advanced", systemImage: "gearshape.2") {
+                    Tab("Advanced", systemImage: CubbyIcon.settings.systemName) {
                         pane {
                             AdvancedSettingsSection {
                                 model.navigator.openDev()
@@ -105,7 +105,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Tab("About", systemImage: "info.circle") {
+                Tab("About", systemImage: CubbyIcon.info.systemName) {
                     pane { AboutSettingsSection() }
                 }
             }
@@ -392,10 +392,10 @@ private struct AdvancedSettingsSection: View {
             // Opens another screen, so it reads as a navigation row rather than a push button.
             Button(action: openDeveloperTools) {
                 HStack {
-                    Label("Developer tools", systemImage: "wrench.and.screwdriver")
+                    Label("Developer tools", icon: .maintenance)
                         .foregroundStyle(CubbyTokens.foreground)
                     Spacer(minLength: CubbyTokens.Space.sm)
-                    Image(systemName: "chevron.forward")
+                    Image(.chevronRight)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
@@ -537,7 +537,7 @@ private struct AboutSettingsSection: View {
                 OpenTestFlightButton()
             }
             Link(destination: model.webHandoff.url(.route(path: "/"))) {
-                Label("Open Cubby on the web", systemImage: "arrow.up.forward.app")
+                Label("Open Cubby on the web", icon: .externalLink)
             }
             .accessibilityIdentifier("settings.openOnWeb")
         } header: {

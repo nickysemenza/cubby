@@ -329,12 +329,12 @@ private struct LocationPill: View {
     var body: some View {
         Button(action: pick) {
             HStack(spacing: CubbyTokens.Space.sm) {
-                Image(systemName: "mappin.and.ellipse")
+                Image(.location)
                 if let path = location?.path, !path.isEmpty {
                     Text("\(path) ›").foregroundStyle(.secondary).lineLimit(1)
                 }
                 Text(location?.name ?? "Choose a location").lineLimit(1)
-                Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+                Image(.chevronDown).font(.caption.weight(.semibold))
             }
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, CubbyTokens.Space.md)

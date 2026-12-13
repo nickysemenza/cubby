@@ -30,7 +30,7 @@ package struct StatusPill: View {
     package enum Size { case row, header }
 
     private enum Voice {
-        case condition(text: String, tone: Tone, color: Color?, symbol: String?, category: Bool)
+        case condition(text: String, tone: Tone, color: Color?, symbol: CubbyIcon?, category: Bool)
         case state(RecordState, size: Size, trailing: String??)
         case kind(LabeledOption)
     }
@@ -39,7 +39,7 @@ package struct StatusPill: View {
 
     /// A condition in words and colour.
     package init(
-        text: String, tone: Tone = .neutral, color: Color? = nil, symbol: String? = nil,
+        text: String, tone: Tone = .neutral, color: Color? = nil, symbol: CubbyIcon? = nil,
         category: Bool = false
     ) {
         voice = .condition(text: text, tone: tone, color: color, symbol: symbol, category: category)
@@ -49,7 +49,7 @@ package struct StatusPill: View {
     package init?(text: String, option: LabeledOption) {
         guard let color = CubbyTokens.optionColor(option.color) else { return nil }
         self.init(
-            text: text, color: color, symbol: option.glyph?.sfSymbol,
+            text: text, color: color, symbol: option.glyph,
             category: option.role == "category")
     }
 
@@ -80,14 +80,14 @@ package struct StatusPill: View {
 private struct ConditionPill: View {
     let text: String
     let ink: Color
-    let symbol: String?
+    let symbol: CubbyIcon?
     let category: Bool
     let isNeutral: Bool
 
     var body: some View {
         HStack(spacing: 3) {
             if let symbol {
-                Image(systemName: symbol)
+                Image(symbol)
                     .imageScale(.small)
                     .foregroundStyle(ink)
                     .accessibilityHidden(true)
@@ -150,11 +150,11 @@ private struct StatePill: View {
             pill(
                 fill: CubbyTokens.warningSurface, ink: CubbyTokens.warningInk, font: font
             ) {
-                Image(systemName: "exclamationmark.triangle.fill").imageScale(.small)
+                Image(.warning).symbolVariant(.fill).imageScale(.small)
             }
         case .failed:
             pill(fill: CubbyTokens.destructiveSurface, ink: CubbyTokens.Work.failed, font: font) {
-                Image(systemName: "xmark").imageScale(.small).fontWeight(.bold)
+                Image(.close).imageScale(.small).fontWeight(.bold)
             }
         case .running, .queued, .paused, .done, .ended:
             HStack(spacing: 5) {
@@ -169,7 +169,7 @@ private struct StatePill: View {
     @ViewBuilder private var mark: some View {
         switch state.role {
         case .paused:
-            Image(systemName: "pause.fill").imageScale(.small).foregroundStyle(CubbyTokens.Work.paused)
+            Image(.pause).symbolVariant(.fill).imageScale(.small).foregroundStyle(CubbyTokens.Work.paused)
         case .queued:
             Circle().strokeBorder(CubbyTokens.Work.queued, lineWidth: 1.5).frame(width: 8, height: 8)
         default:
@@ -206,8 +206,8 @@ private struct KindPill: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if let symbol = option.glyph?.sfSymbol {
-                Image(systemName: symbol).imageScale(.small).foregroundStyle(.secondary)
+            if let symbol = option.glyph {
+                Image(symbol).imageScale(.small).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
             Text(option.label)

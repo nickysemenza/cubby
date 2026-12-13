@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// What a burst of photos is of. The tag rides along with each still so the review deck can show
@@ -16,12 +17,12 @@ package enum CaptureTag: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    package var symbol: String {
+    package var symbol: CubbyIcon {
         switch self {
-        case .receipt: "receipt"
-        case .pantry: "basket"
-        case .wardrobe: "tshirt"
-        case .label: "tag"
+        case .receipt: .receipt
+        case .pantry: .pantry
+        case .wardrobe: .apparel
+        case .label: .recognizeText
         }
     }
 }
@@ -110,7 +111,7 @@ package struct CameraCaptureTrayView: View {
                     Button {
                         tag = option
                     } label: {
-                        Label(option.title, systemImage: option.symbol)
+                        Label(option.title, icon: option.symbol)
                             .font(.subheadline.weight(selected ? .semibold : .regular))
                             .foregroundStyle(selected ? CubbyTokens.onAccent : CubbyTokens.foreground)
                             .padding(.horizontal, CubbyTokens.Space.md)
@@ -147,7 +148,7 @@ package struct CameraCaptureTrayView: View {
                                 RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
                             )
                             .overlay(alignment: .bottomTrailing) {
-                                Image(systemName: shot.tag.symbol)
+                                Image(shot.tag.symbol)
                                     .font(.system(size: 9, weight: .bold))
                                     .padding(3)
                                     .background(.ultraThinMaterial, in: Circle())

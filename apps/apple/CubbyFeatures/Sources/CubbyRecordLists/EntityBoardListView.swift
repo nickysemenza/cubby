@@ -103,7 +103,7 @@ struct EntityBoardListView: View {
                                             .disabled(index == rows.count - 1)
                                     }
                                 } label: {
-                                    Image(systemName: "arrow.up.arrow.down")
+                                    Image(.sort)
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(.secondary)
                                         .frame(width: 32, height: RecordRowMetrics.minHeight)

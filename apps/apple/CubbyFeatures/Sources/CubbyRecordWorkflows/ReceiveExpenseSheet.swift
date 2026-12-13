@@ -23,7 +23,7 @@ package struct ReceiveExpenseButton: View {
             receiving = ReceivingModel(
                 expenseID: expenseID, productID: ProductCode(productID), service: appModel.client)
         } label: {
-            Label("Receive into Inventory", systemImage: "tray.and.arrow.down")
+            Label("Receive into Inventory", icon: .inbox)
         }
         .accessibilityIdentifier("receive.open.\(expenseID)")
         .sheet(item: $receiving) { model in

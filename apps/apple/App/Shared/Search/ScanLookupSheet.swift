@@ -83,7 +83,7 @@ import SwiftUI
                 viewfinder
             } else {
                 Label(
-                    "No camera on this device. Type or paste a code.", systemImage: "camera.metering.unknown"
+                    "No camera on this device. Type or paste a code.", icon: .noMatch
                 )
                 .font(.footnote)
                 .foregroundStyle(.secondary)

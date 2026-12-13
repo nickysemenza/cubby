@@ -75,7 +75,7 @@ struct PhotoImportHero: View {
             Button {
                 showingFullScreen = true
             } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                Image(.maximize)
             }
             .buttonStyle(.glass)
             .controlSize(.small)
@@ -166,7 +166,7 @@ struct PhotoImportProgressiveImage: View {
                     .tint(.white)
                     .accessibilityLabel("Loading full-resolution photo")
             } else if failed {
-                Label("Preview unavailable", systemImage: "photo.badge.exclamationmark")
+                Label("Preview unavailable", icon: .brokenImage)
                     .font(.caption)
                     .foregroundStyle(.white)
                     .padding(8)
@@ -297,14 +297,14 @@ private struct PhotoImportFullScreenViewer: View {
                         .padding(CubbyTokens.Space.md)
                     }
                     HStack {
-                        Button("Previous", systemImage: "chevron.left") {
+                        Button("Previous", systemImage: CubbyIcon.chevronLeft.systemName) {
                             moveSelection(by: -1)
                         }
                         .disabled(selectedIndex == 0)
                         Spacer()
                         Text(title)
                         Spacer()
-                        Button("Next", systemImage: "chevron.right") {
+                        Button("Next", systemImage: CubbyIcon.chevronRight.systemName) {
                             moveSelection(by: 1)
                         }
                         .disabled(selectedIndex >= items.count - 1)

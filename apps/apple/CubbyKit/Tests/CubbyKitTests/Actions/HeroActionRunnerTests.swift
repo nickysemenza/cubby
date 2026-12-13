@@ -385,7 +385,7 @@ struct HeroActionRunnerTests {
             HeroActionPlan.self,
             from: Data(
                 """
-                {"kind":"create","label":"Add","symbol":"plus","entity":"task","entities":["product"],
+                {"kind":"create","label":"Add","icon":"add","entity":"task","entities":["product"],
                  "seed":{"productId":"$row.id"}}
                 """.utf8))
         guard case .create(_, _, let editor) = plan.kind else {

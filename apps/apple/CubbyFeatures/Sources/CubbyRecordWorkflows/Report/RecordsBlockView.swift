@@ -106,7 +106,7 @@ struct RecordRowView: View {
     /// The row's sole one-tap command when it is its entity's declared `list.rowCommand` (a
     /// task's Done): drawn leading with the declared verb's glyph, as list rows draw it, instead
     /// of a second line of buttons. Commands with inputs or a confirmation keep the bar.
-    private var leadingCommand: (command: ReportCommand, symbol: String)? {
+    private var leadingCommand: (command: ReportCommand, symbol: CubbyIcon)? {
         guard !informational, model != nil, row.commands.count == 1, let command = row.commands.first,
             (command.inputs ?? []).isEmpty, command.declaredConfirmation == nil,
             let entity = row.entity, EntityCatalog[entity].presentation.listRowCommand == command.id,
@@ -115,7 +115,7 @@ struct RecordRowView: View {
         else { return nil }
         // An open task's Done is an empty circle (Reminders), never the filled check that reads
         // as already done.
-        return (command, verb == .complete ? "circle" : plan.symbol)
+        return (command, verb == .complete ? .incomplete : plan.symbol)
     }
 
     /// An open task (its Done still offered) whose household day has passed. Compared as
@@ -134,25 +134,25 @@ struct RecordRowView: View {
 
     /// The row's other targets, ahead of nothing else: a long press never navigates.
     @ViewBuilder private func menu(
-        _ links: RecordRowLinks, leading: (command: ReportCommand, symbol: String)? = nil
+        _ links: RecordRowLinks, leading: (command: ReportCommand, symbol: CubbyIcon)? = nil
     ) -> some View {
         if let leading, let model {
-            Button(leading.command.label, systemImage: leading.symbol) {
+            Button(leading.command.label, systemImage: leading.symbol.systemName) {
                 Task { await model.run(leading.command, confirmed: false) }
             }
             .disabled(model.busyActionID != nil)
             Divider()
         }
         ForEach(links.references, id: \.record) { reference in
-            Button(reference.label, systemImage: EntityCatalog[reference.record.key].sfSymbol) {
+            Button(reference.label, systemImage: EntityCatalog[reference.record.key].icon.systemName) {
                 appModel.navigator.openRecord(reference.record)
             }
         }
         if let list = links.list {
-            Button(list.label, systemImage: "list.bullet") { appModel.navigator.push(list.route) }
+            Button(list.label, systemImage: CubbyIcon.list.systemName) { appModel.navigator.push(list.route) }
         }
         ForEach(links.urls, id: \.url) { web in
-            Link(destination: web.url) { Label(web.label, systemImage: "safari") }
+            Link(destination: web.url) { Label(web.label, icon: .openInBrowser) }
         }
     }
 
@@ -160,7 +160,7 @@ struct RecordRowView: View {
         CompactEntityRow(
             title: row.title,
             imageURL: row.imageURL,
-            symbol: row.entity.map { EntityCatalog[$0].sfSymbol } ?? "square.dashed",
+            symbol: row.entity.map { EntityCatalog[$0].icon } ?? .emptySlot,
             thumbnailSize: large ? 112 : RecordRowMetrics.thumbnail,
             // The leading command already supplies the row's glyph; real images still show.
             showsFallbackImage: leadingCommand == nil
@@ -275,7 +275,7 @@ private struct OverdueTone: ViewModifier {
 /// glyph in ink, a 44-point target on iPhone, and a label naming the row it acts on.
 private struct LeadingReportCommand: View {
     let command: ReportCommand
-    let symbol: String
+    let symbol: CubbyIcon
     let title: String
     let model: ReportSlotModel
 
@@ -283,7 +283,7 @@ private struct LeadingReportCommand: View {
         Button {
             Task { await model.run(command, confirmed: false) }
         } label: {
-            Image(systemName: symbol)
+            Image(symbol)
                 .font(.title3)
                 // A List row or toolbar can hand down `.fill`; an open task's circle stays empty.
                 .symbolVariant(.none)
@@ -688,9 +688,9 @@ struct RecordsBlockView: View {
         _ id: CollectionActionID, _ plan: HeroActionPlan, itemID: String?
     ) -> some View {
         if let host, let reason = HeroActionRunner.unmet(plan, in: host.row.raw) {
-            Label(reason, systemImage: "info.circle").font(.cubbyLabel).foregroundStyle(.secondary)
+            Label(reason, icon: .info).font(.cubbyLabel).foregroundStyle(.secondary)
         } else {
-            Button(plan.label, systemImage: plan.symbol) { start(plan, itemID: itemID) }
+            Button(plan.label, systemImage: plan.symbol.systemName) { start(plan, itemID: itemID) }
                 // Several tappable things share one list row: each must take only its own tap.
                 .buttonStyle(.borderless)
                 .disabled(busy)
@@ -732,7 +732,7 @@ struct RecordsBlockView: View {
                 receiving = ReceivingModel(
                     expenseID: host.row.id, productID: ProductCode(productID), service: appModel.client)
             } label: {
-                Label("Receive into Inventory", systemImage: "tray.and.arrow.down")
+                Label("Receive into Inventory", icon: .inbox)
             }
             .disabled(verb.disabledReason != nil || productID == nil)
             .accessibilityIdentifier("receive.open.\(host?.row.id ?? "")")

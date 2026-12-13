@@ -36,7 +36,7 @@ struct RecordHeaderFacts: View {
             }
             if let aiSummary {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label("AI-written summary", systemImage: "sparkles")
+                    Label("AI-written summary", icon: .ai)
                         .font(.cubbyLabel).foregroundStyle(.secondary)
                     Text(aiSummary).font(.subheadline).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)

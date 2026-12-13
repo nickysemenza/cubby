@@ -228,7 +228,7 @@ struct NeedsYouClusterTriageSheet: View {
 
     @ViewBuilder private var content: some View {
         if let notice = model.notice {
-            Label(notice, systemImage: "checkmark.circle")
+            Label(notice, icon: .approve)
                 .font(.subheadline)
                 .foregroundStyle(CubbyTokens.positive)
                 .accessibilityIdentifier("needsYou.cluster.notice")
@@ -243,7 +243,7 @@ struct NeedsYouClusterTriageSheet: View {
         } else if model.cards.isEmpty {
             ContentUnavailableView(
                 "Nothing left in this group",
-                systemImage: "checkmark.circle",
+                systemImage: CubbyIcon.approve.systemName,
                 description: Text(
                     model.unrecognizedCount > 0
                         ? "\(model.unrecognizedCount.formatted()) need an answer on web."
@@ -288,7 +288,7 @@ struct NeedsYouClusterTriageSheet: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(CubbyTokens.foreground)
             } icon: {
-                Image(systemName: "tray.and.arrow.down")
+                Image(.inbox)
                     .foregroundStyle(CubbyTokens.interaction)
             }
             Text(drop.text)
@@ -420,9 +420,10 @@ private struct NeedsYouQuestionCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let anomaly = question.anomaly {
                     StatusPill(
-                        text: anomaly.codeLabel, tone: .warning, symbol: "exclamationmark.triangle.fill")
+                        text: anomaly.codeLabel, tone: .warning, symbol: .warning
+                    ).symbolVariant(.fill)
                 } else if question.isAlert {
-                    StatusPill(text: "Alert", tone: .warning, symbol: "exclamationmark.triangle.fill")
+                    StatusPill(text: "Alert", tone: .warning, symbol: .warning).symbolVariant(.fill)
                 }
                 if let suggestion { NeedsYouAIBadge(confidence: suggestion.confidence) }
             }
@@ -494,11 +495,11 @@ private struct NeedsYouQuestionCard: View {
     private func actionLabel(_ action: NeedsYouAction, recommended: Bool) -> some View {
         HStack(spacing: 4) {
             if recommended, action.id == suggestion?.actionId {
-                Image(systemName: "sparkles").accessibilityHidden(true)
+                Image(.ai).accessibilityHidden(true)
             } else if action.kind == .acknowledgeAlert {
-                Image(systemName: "checkmark.shield").accessibilityHidden(true)
+                Image(.security).accessibilityHidden(true)
             } else if action.kind == .uploadEvidence {
-                Image(systemName: "tray.and.arrow.up").accessibilityHidden(true)
+                Image(.outbox).accessibilityHidden(true)
             }
             Text(question.label(for: action, naming: appModel.referenceName)).lineLimit(1)
         }
@@ -546,7 +547,7 @@ private struct NeedsYouMissingFactDetails: View {
                     .foregroundStyle(CubbyTokens.foreground)
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
-                Image(systemName: "questionmark.folder")
+                Image(.unfiled)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
             Text(detailLine)
@@ -584,7 +585,7 @@ struct NeedsYouAIBadge: View {
     var body: some View {
         StatusPill(
             text: "AI · \(confidence.formatted(.percent.precision(.fractionLength(0))))",
-            symbol: "sparkles"
+            symbol: .ai
         )
         .accessibilityLabel(
             "AI suggestion, \(confidence.formatted(.percent.precision(.fractionLength(0)))) confident")

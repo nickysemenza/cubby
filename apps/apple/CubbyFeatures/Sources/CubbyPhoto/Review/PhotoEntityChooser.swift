@@ -86,7 +86,7 @@ struct PhotoEntityChooser: View {
                 Button {
                     onSelect(proposedSource)
                 } label: {
-                    Label("Use \(proposedSource.title)", systemImage: "sparkles")
+                    Label("Use \(proposedSource.title)", icon: .ai)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .frame(minHeight: 44)
                 }
@@ -246,7 +246,8 @@ struct PhotoEntityChooser: View {
                 await model.refresh()
             }
         } else {
-            ContentUnavailableView("No \(descriptor.plural) yet", systemImage: entitySymbol(for: key))
+            ContentUnavailableView(
+                "No \(descriptor.plural) yet", systemImage: entitySymbol(for: key).systemName)
         }
     }
 
@@ -320,7 +321,8 @@ struct PhotoEntityChooser: View {
                         search.retry()
                     }
                 case .loaded:
-                    ContentUnavailableView("No matching \(descriptor.plural)", systemImage: "magnifyingglass")
+                    ContentUnavailableView(
+                        "No matching \(descriptor.plural)", systemImage: CubbyIcon.search.systemName)
                 }
             } else {
                 List {
@@ -341,7 +343,7 @@ struct PhotoEntityChooser: View {
                 .recordListStyle()
             }
         } else {
-            ContentUnavailableView("Search unavailable", systemImage: "magnifyingglass")
+            ContentUnavailableView("Search unavailable", systemImage: CubbyIcon.search.systemName)
         }
     }
 
@@ -387,7 +389,7 @@ struct PhotoEntityChooser: View {
             } label: {
                 // Sits above every load/search/empty state, so it stays outside the List.
                 HStack(spacing: CubbyTokens.Space.md) {
-                    Image(systemName: "plus.circle").cubbyIconSlot(width: 24)
+                    Image(.add).cubbyIconSlot(width: 24)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
                         if let disabledReason {

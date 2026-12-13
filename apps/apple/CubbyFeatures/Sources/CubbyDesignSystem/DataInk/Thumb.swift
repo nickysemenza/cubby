@@ -16,7 +16,7 @@ package struct Thumb: View {
     package var size: CGFloat = 56
     package var width: CGFloat? = nil
     package var height: CGFloat? = nil
-    package var symbol: String = "photo"
+    package var symbol: CubbyIcon = .image
     package var emoji: String? = nil
     package var contentMode: ContentMode = .fit
     package var isUploading = false
@@ -33,7 +33,7 @@ package struct Thumb: View {
         size: CGFloat = 56,
         width: CGFloat? = nil,
         height: CGFloat? = nil,
-        symbol: String = "photo",
+        symbol: CubbyIcon = .image,
         emoji: String? = nil,
         contentMode: ContentMode = .fit,
         isUploading: Bool = false
@@ -149,7 +149,7 @@ package struct Thumb: View {
             if let emoji, !emoji.isEmpty {
                 Text(emoji).font(.system(size: glyphSize))
             } else {
-                Image(systemName: symbol.isEmpty ? "square.dashed" : symbol)
+                Image(symbol)
                     .font(.system(size: glyphSize))
             }
         }.foregroundStyle(CubbyTokens.graphiteSecondary)

@@ -15,7 +15,7 @@ struct ConnectedRecordRow: View {
                 CompactEntityRow(
                     title: item.target.label,
                     imageURL: item.target.imageURL,
-                    symbol: EntityCatalog[item.target.entityKind].sfSymbol
+                    symbol: EntityCatalog[item.target.entityKind].icon
                 ) {
                     Text(EntityCatalog[item.target.entityKind].singular)
                 } rail: {
@@ -157,7 +157,7 @@ struct SimilarRecordsGroup: View {
                     let proposal = indexed.element
                     NavigationLink(value: Route.entityDetail(proposal.entity, id: proposal.shortcode)) {
                         CompactEntityRow(
-                            title: proposal.title, symbol: EntityCatalog[proposal.entity].sfSymbol
+                            title: proposal.title, symbol: EntityCatalog[proposal.entity].icon
                         ) {
                             Text(
                                 proposal.evidence.map { evidence in
@@ -249,7 +249,7 @@ package struct ConnectedRecordsListView: View {
                         .disabled(model.loading)
                 }
             } else if spec == nil {
-                ContentUnavailableView("Unknown connected view", systemImage: "link")
+                ContentUnavailableView("Unknown connected view", systemImage: CubbyIcon.link.systemName)
             }
         }
         .recordListStyle()

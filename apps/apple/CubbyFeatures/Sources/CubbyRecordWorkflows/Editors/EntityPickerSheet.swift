@@ -93,7 +93,7 @@ package struct EntityPickerSheet: View {
                                     Button {
                                         selected.removeAll { $0.id == pick.id }
                                     } label: {
-                                        Image(systemName: "xmark.circle.fill")
+                                        Image(.clear)
                                             .frame(
                                                 minWidth: selectionActionTarget,
                                                 minHeight: selectionActionTarget
@@ -116,7 +116,7 @@ package struct EntityPickerSheet: View {
                             Section {
                                 Label(
                                     "\(resolution.title(id, descriptor: descriptor)) is outside the available options",
-                                    systemImage: "info.circle"
+                                    icon: .info
                                 )
                                 .foregroundStyle(.secondary)
                             }
@@ -318,7 +318,7 @@ package struct EntityPickerSheet: View {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     if let status {
                         HStack(spacing: 2) {
-                            Image(systemName: status.option?.glyph?.sfSymbol ?? "circle.fill")
+                            Image(status.option?.glyph ?? .valuePresent)
                                 .imageScale(.small)
                             Text(status.text)
                         }
@@ -333,7 +333,7 @@ package struct EntityPickerSheet: View {
                 }
             } rail: {
                 if isSelected {
-                    Image(systemName: "checkmark")
+                    Image(.check)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(CubbyTokens.interaction)
                 }

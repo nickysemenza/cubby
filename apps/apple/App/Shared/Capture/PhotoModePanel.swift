@@ -50,7 +50,8 @@ struct PhotoModePanel: View {
                 }
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     if let location = camera.capture.location {
-                        Button("Add a photo of \(location.name)", systemImage: "mappin.and.ellipse") {
+                        Button("Add a photo of \(location.name)", systemImage: CubbyIcon.location.systemName)
+                        {
                             Task {
                                 if usesCamera {
                                     if let shot = await camera.takeStill() { onLocationPhoto(location, shot) }
@@ -62,13 +63,14 @@ struct PhotoModePanel: View {
                         .disabled(camera.takingPhoto)
                     }
                     NavigationLink(value: Route.locationPhotoPass(scope: camera.capture.location?.id)) {
-                        Label("Location photo pass", systemImage: "camera.on.rectangle")
+                        Label("Location photo pass", icon: .camera)
                     }
                     if LiveCamera.isSupported {
                         // The library sources bring their own camera, so the live one stops first.
                         Button(
                             camera.usingLibrary ? "Back to the camera" : "Choose from the library",
-                            systemImage: camera.usingLibrary ? "camera" : "photo.on.rectangle"
+                            systemImage: camera.usingLibrary
+                                ? CubbyIcon.camera.systemName : CubbyIcon.photos.systemName
                         ) {
                             camera.usingLibrary.toggle()
                         }

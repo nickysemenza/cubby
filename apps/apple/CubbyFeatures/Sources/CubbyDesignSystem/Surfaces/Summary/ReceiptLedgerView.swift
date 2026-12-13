@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// One line on a receipt or spec sheet.
@@ -35,9 +36,9 @@ package struct ReceiptLine: Identifiable, Hashable {
 package struct ReceiptStamp: Hashable {
     package let text: String
     package let tone: SummaryTone
-    package let symbol: String
+    package let symbol: CubbyIcon
 
-    package init(text: String, tone: SummaryTone, symbol: String = "checkmark.seal") {
+    package init(text: String, tone: SummaryTone, symbol: CubbyIcon = .verified) {
         self.text = text
         self.tone = tone
         self.symbol = symbol

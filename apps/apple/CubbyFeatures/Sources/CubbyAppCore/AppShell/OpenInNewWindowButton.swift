@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 #if os(macOS)
@@ -11,7 +12,7 @@ import SwiftUI
         }
 
         package var body: some View {
-            Button("Open in New Window", systemImage: "macwindow.badge.plus") {
+            Button("Open in New Window", systemImage: CubbyIcon.newWindow.systemName) {
                 openWindow(id: RecordSelection.windowID, value: record)
             }
         }

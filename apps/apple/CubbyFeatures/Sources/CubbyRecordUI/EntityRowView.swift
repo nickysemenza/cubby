@@ -262,7 +262,7 @@ package struct EntityRowView: View {
     private func statusMark(_ status: EntityRowPresentation.Status) -> some View {
         let tint = CubbyTokens.optionColor(status.option?.color) ?? CubbyTokens.graphiteSecondary
         return HStack(spacing: 2) {
-            Image(systemName: status.option?.glyph?.sfSymbol ?? "circle.fill")
+            Image(status.option?.glyph ?? .valuePresent)
                 .imageScale(.small)
                 .foregroundStyle(tint)
             Text(status.text)

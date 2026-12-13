@@ -180,11 +180,8 @@ struct EntityHeroView<Actions: View>: View {
                     showingImageChain = true
                 } label: {
                     HStack(spacing: 4) {
-                        Image(
-                            systemName: heroPhoto?.isBorrowed == true
-                                ? "arrow.turn.down.right" : "photo.stack"
-                        )
-                        .font(.caption2)
+                        Image(heroPhoto?.isBorrowed == true ? .inherited : .photos)
+                            .font(.caption2)
                         Text(heroSourcePillLabel)
                             .font(.caption2.weight(.medium))
                             .lineLimit(2)
@@ -377,7 +374,7 @@ struct RecordBreadcrumb: View {
                 ForEach(links, id: \.self) { link in
                     HStack(spacing: CubbyTokens.Space.xs) {
                         if link != links.first {
-                            Image(systemName: "chevron.forward").font(.caption2)
+                            Image(.chevronRight).font(.caption2)
                                 .foregroundStyle(.secondary).accessibilityHidden(true)
                         }
                         // A List row can activate every NavigationLink in the breadcrumb.
@@ -451,7 +448,7 @@ private struct ImageChainEntry: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content.contextMenu {
-                Button("Why this image", systemImage: "photo.stack") { isPresented = true }
+                Button("Why this image", systemImage: CubbyIcon.photos.systemName) { isPresented = true }
             }.accessibilityAction(named: Text("Why this image")) { isPresented = true }
         } else {
             content
@@ -603,7 +600,7 @@ struct FieldsSectionView: View {
     @ViewBuilder
     private func resolutionActions(_ field: FieldDescriptor) -> some View {
         if editsInline(field) {
-            Button("Edit \(field.label)", systemImage: "pencil") { beginEditing(field) }
+            Button("Edit \(field.label)", systemImage: CubbyIcon.edit.systemName) { beginEditing(field) }
                 .accessibilityIdentifier("detail.\(descriptor.key.rawValue).\(field.key).edit")
         }
         if field.applicabilityRefusal(in: row.raw) == nil,
@@ -834,11 +831,11 @@ struct FieldsSectionView: View {
                         showsMark: true,
                         alignment: .trailing, hasMenu: false)
                 } else {
-                    Label(title, systemImage: "book.closed")
+                    Label(title, icon: .cookbook)
                 }
             case .external(let host, let url):
                 Link(destination: url) {
-                    Label(host, systemImage: "arrow.up.right.square")
+                    Label(host, icon: .externalLink)
                 }
             }
         } label: {

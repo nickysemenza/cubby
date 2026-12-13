@@ -41,7 +41,7 @@ struct RecordWindow: View {
                 }
                 .toolbar {
                     ToolbarItem {
-                        Button("Refresh", systemImage: "arrow.clockwise") { refresh.refresh() }
+                        Button("Refresh", systemImage: CubbyIcon.refresh.systemName) { refresh.refresh() }
                             .disabled(!refresh.isEnabled)
                             .help("Refresh (⌘R)")
                     }
@@ -63,7 +63,7 @@ struct RecordWindow: View {
                 LoadingIndicator.screen(label: "Checking sign-in")
             } else {
                 ContentUnavailableView {
-                    Label("Sign in to Cubby", systemImage: "person.crop.circle")
+                    Label("Sign in to Cubby", icon: .account)
                 } actions: {
                     Button("Open Cubby") { openWindow(id: "main") }
                 }

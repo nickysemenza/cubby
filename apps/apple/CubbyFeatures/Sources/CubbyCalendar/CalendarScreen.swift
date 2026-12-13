@@ -202,7 +202,7 @@ private struct CalendarContent: View {
                 }
         } else if case .failed(let message) = model.phase {
             ContentUnavailableView {
-                Label("Calendar unavailable", systemImage: "calendar.badge.exclamationmark")
+                Label("Calendar unavailable", icon: .calendarProblem)
             } description: {
                 Text(message)
             } actions: {
@@ -506,7 +506,7 @@ private struct CalendarHeader: View {
             if showsCardToggle {
                 Button(
                     isCardShown ? "Hide Day Details" : "Show Day Details",
-                    systemImage: "sidebar.right", action: onToggleCard
+                    systemImage: CubbyIcon.inspector.systemName, action: onToggleCard
                 )
                 .labelStyle(.iconOnly)
                 .keyboardShortcut("i", modifiers: .command)
@@ -523,12 +523,12 @@ private struct CalendarStepper: View {
 
     var body: some View {
         HStack(spacing: CubbyTokens.Space.xs) {
-            Button("Previous", systemImage: "chevron.left") { model.step(-1) }
+            Button("Previous", systemImage: CubbyIcon.chevronLeft.systemName) { model.step(-1) }
                 .labelStyle(.iconOnly)
                 .help("Previous \(model.period.title.lowercased())")
             Button("Today") { model.goToToday() }
                 .help("Go to today")
-            Button("Next", systemImage: "chevron.right") { model.step(1) }
+            Button("Next", systemImage: CubbyIcon.chevronRight.systemName) { model.step(1) }
                 .labelStyle(.iconOnly)
                 .help("Next \(model.period.title.lowercased())")
         }
@@ -555,7 +555,7 @@ private struct CalendarKindsMenu: View {
                             }
                         })
                 ) {
-                    Label(CalendarStyle.label(kind), systemImage: CalendarStyle.symbol(kind))
+                    Label(CalendarStyle.label(kind), icon: CalendarStyle.symbol(kind))
                 }
             }
             if !model.hiddenKinds.isEmpty {
@@ -565,8 +565,8 @@ private struct CalendarKindsMenu: View {
         } label: {
             Label(
                 "Kinds",
-                systemImage: model.hiddenKinds.isEmpty
-                    ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                icon: .filter
+            ).symbolVariant(model.hiddenKinds.isEmpty ? .none : .fill)
         }
         .labelStyle(.iconOnly)
         .help("Choose which kinds show")
@@ -589,7 +589,7 @@ private struct CalendarPeriodMenu: View {
         } label: {
             HStack(spacing: 4) {
                 Text(title).font(.headline).monospacedDigit()
-                Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+                Image(.chevronDown).font(.caption.weight(.semibold))
             }
             .foregroundStyle(CubbyTokens.foreground)
             .frame(minHeight: CubbyTokens.touchTarget)

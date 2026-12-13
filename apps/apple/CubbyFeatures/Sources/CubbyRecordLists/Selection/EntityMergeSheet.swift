@@ -82,7 +82,7 @@ struct EntityMergeSheet: View {
                 if !model.blockers.isEmpty {
                     Section {
                         ForEach(model.blockers, id: \.self) { blocker in
-                            Label(blocker, systemImage: "exclamationmark.octagon")
+                            Label(blocker, icon: .error)
                                 .foregroundStyle(CubbyTokens.destructive)
                                 .fixedSize(horizontal: false, vertical: true)
                         }

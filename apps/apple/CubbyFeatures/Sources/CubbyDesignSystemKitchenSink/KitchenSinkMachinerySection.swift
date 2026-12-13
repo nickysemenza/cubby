@@ -89,7 +89,7 @@ private struct IridescentProposalSpecimen: View {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     CubbyButton(
                         isUnconfirmed ? "Confirm proposal" : "Reset to unconfirmed",
-                        systemImage: isUnconfirmed ? "checkmark" : "arrow.counterclockwise",
+                        icon: isUnconfirmed ? .check : .reset,
                         role: isUnconfirmed ? .primary : .secondary
                     ) {
                         withAnimation(.snappy(duration: 0.2)) {
@@ -159,7 +159,7 @@ private struct ProvenanceChipSpecimen: View {
             }
 
             HStack(spacing: CubbyTokens.Space.sm) {
-                CubbyButton("Open WhatIfSheet", systemImage: "arrow.triangle.branch", role: .secondary) {
+                CubbyButton("Open WhatIfSheet", icon: .branch, role: .secondary) {
                     showingSheet = true
                 }
                 if let lastAction {
@@ -381,7 +381,7 @@ private struct StackedPhotoReviewDeckSpecimen: View {
             .sunroomSurface(.tray)
 
             HStack(spacing: CubbyTokens.Space.sm) {
-                CubbyButton("Reset deck", systemImage: "arrow.counterclockwise", role: .quiet) {
+                CubbyButton("Reset deck", icon: .reset, role: .quiet) {
                     let fresh = Self.initialCards(worstCase: config.worstCase)
                     cards = fresh
                     ledger = ReviewDeckLedger(cards: fresh)

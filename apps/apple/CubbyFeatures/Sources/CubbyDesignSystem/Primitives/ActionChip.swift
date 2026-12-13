@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// The action colour channel: what confirming a pending decision will do. It never states a
@@ -23,12 +24,12 @@ package enum ActionOutcome: CaseIterable {
         }
     }
 
-    package var symbol: String {
+    package var symbol: CubbyIcon {
         switch self {
-        case .create: "plus"
-        case .link: "link"
-        case .change: "pencil"
-        case .remove: "minus.circle"
+        case .create: .add
+        case .link: .link
+        case .change: .edit
+        case .remove: .excluded
         }
     }
 }
@@ -45,7 +46,7 @@ package struct ActionChip: View {
 
     package var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: outcome.symbol)
+            Image(outcome.symbol)
                 .imageScale(.small)
                 .accessibilityHidden(true)
             Text(text)

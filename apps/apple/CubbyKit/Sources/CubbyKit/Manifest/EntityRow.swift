@@ -59,7 +59,7 @@ extension EntityDescriptor {
 
     /// The glyph for a record without an emoji or image: a declared option glyph (a product
     /// category's family), then the entity named by `recordIconEntityField`, then the type's own.
-    public func recordSymbol(in row: EntityRow) -> String {
+    public func recordSymbol(in row: EntityRow) -> CubbyIcon {
         if let glyph = recordGlyph,
             let value = row.raw.recordValue(glyph.field)?.stringValue,
             let symbol = glyph.symbols[value]
@@ -69,8 +69,8 @@ extension EntityDescriptor {
         guard let field = recordIconEntityField,
             let value = row.raw.recordValue(field)?.stringValue,
             let entity = EntityKey(rawValue: value)
-        else { return sfSymbol }
-        return EntityCatalog[entity].sfSymbol
+        else { return icon }
+        return EntityCatalog[entity].icon
     }
 
     public func recordEmoji(in row: EntityRow) -> String? {

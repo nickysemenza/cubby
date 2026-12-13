@@ -87,7 +87,7 @@ struct ReportChoiceView: View {
                         Label {
                             Text(pick.label)
                         } icon: {
-                            Image(systemName: ActionOutcome.link.symbol)
+                            Image(ActionOutcome.link.symbol)
                                 .foregroundStyle(ActionOutcome.link.ink)
                         }
                     }

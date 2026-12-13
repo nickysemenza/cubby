@@ -156,7 +156,7 @@ struct CalendarRangeSummary: View {
                 }
                 .accessibilityElement(children: .combine)
                 .listRowSeparator(.hidden)
-                Button("Show as weeks", systemImage: "calendar", action: onOpenWeeks)
+                Button("Show as weeks", systemImage: CubbyIcon.calendar.systemName, action: onOpenWeeks)
             }
             if !projects.isEmpty {
                 Section("Inside the range") {
@@ -197,7 +197,7 @@ struct CalendarDetailStack: View {
     #endif
 
     private var closeButton: some View {
-        Button("Close", systemImage: "xmark", action: onClose)
+        Button("Close", systemImage: CubbyIcon.close.systemName, action: onClose)
             .labelStyle(.iconOnly)
             .help("Close day details (Esc)")
     }
@@ -223,14 +223,16 @@ struct CalendarDetailStack: View {
                             // record's own lens picker, Share, More and Edit, so ↗ rides the bottom bar on iOS.
                             #if os(iOS)
                                 ToolbarItem(placement: .bottomBar) {
-                                    Button("Open full record", systemImage: "arrow.up.forward.square") {
+                                    Button("Open full record", systemImage: CubbyIcon.externalLink.systemName)
+                                    {
                                         onOpenFull(RecordSelection(key: key, id: id))
                                     }
                                     .labelStyle(.titleAndIcon)
                                 }
                             #else
                                 ToolbarItem(placement: .primaryAction) {
-                                    Button("Open full record", systemImage: "arrow.up.forward.square") {
+                                    Button("Open full record", systemImage: CubbyIcon.externalLink.systemName)
+                                    {
                                         onOpenFull(RecordSelection(key: key, id: id))
                                     }
                                     .help("Open the full record")
@@ -238,7 +240,8 @@ struct CalendarDetailStack: View {
                             #endif
                             #if os(macOS)
                                 ToolbarItem(placement: .primaryAction) {
-                                    Button("Open in New Window", systemImage: "macwindow.badge.plus") {
+                                    Button("Open in New Window", systemImage: CubbyIcon.newWindow.systemName)
+                                    {
                                         openWindow(
                                             id: RecordSelection.windowID,
                                             value: RecordSelection(key: key, id: id))

@@ -53,7 +53,7 @@ struct ActivityView: View {
                 localExecution()
                 Section {
                     activityDestination(.auditHistory) {
-                        Label("All changes", systemImage: "clock")
+                        Label("All changes", icon: .pending)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
@@ -61,7 +61,7 @@ struct ActivityView: View {
                     Button {
                         showingStandingRules = true
                     } label: {
-                        Label("Standing rules", systemImage: "checklist")
+                        Label("Standing rules", icon: .task)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
@@ -70,7 +70,7 @@ struct ActivityView: View {
                     Button {
                         showingHouseholdWork = true
                     } label: {
-                        Label("Review household work", systemImage: "tray.full")
+                        Label("Review household work", icon: .transactionImport)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
@@ -256,7 +256,7 @@ struct ActivityView: View {
             InlineLoadFailure(message: message) { await model.refresh() }
         case .unavailable(let message):
             // Not a transient failure: Retry would ask the same unsupported question again.
-            Label(message, systemImage: "exclamationmark.triangle")
+            Label(message, icon: .warning)
                 .font(.callout).foregroundStyle(CubbyTokens.warning)
         case .loaded:
             if let error = model.refreshError {
@@ -397,7 +397,7 @@ struct LocalActivityDetailView: View {
         }
         .overlay {
             if activity == nil {
-                ContentUnavailableView("Finished", systemImage: "checkmark.circle")
+                ContentUnavailableView("Finished", systemImage: CubbyIcon.approve.systemName)
             }
         }
         .cubbySectionStyle()

@@ -1,4 +1,5 @@
 import CubbyDesignSystem
+import CubbyKit
 import SwiftUI
 
 /// Pinned above the app once the server's version gate has answered 426. The server still serves
@@ -11,7 +12,7 @@ struct UpdateAvailableBanner: View {
             Label {
                 Text("This version of Cubby can't save changes. Update it from TestFlight.")
             } icon: {
-                Image(systemName: "arrow.down.app")
+                Image(.update)
             }
             .font(.footnote)
             Spacer(minLength: 0)

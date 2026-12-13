@@ -85,7 +85,7 @@ private struct DomainMarkSpecimen: View {
                         Text(domain.title)
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        Text(domain.symbol)
+                        Text(domain.symbol.rawValue)
                             .font(.caption2.monospaced())
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
@@ -153,7 +153,7 @@ private struct ErrorReportSheetSpecimen: View {
 
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 CubbyButton(
-                    "Open ErrorReportSheet", systemImage: "exclamationmark.octagon", role: .destructive
+                    "Open ErrorReportSheet", icon: .error, role: .destructive
                 ) {
                     retryTriggered = false
                     showingSheet = true

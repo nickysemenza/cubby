@@ -63,15 +63,15 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
         }
     }
 
-    package var symbol: String {
+    package var symbol: CubbyIcon {
         switch self {
-        case .today: "sun.horizon"
-        case .library: "square.grid.2x2"
-        case .find: "magnifyingglass"
-        case .work: "bolt"
-        case .capture: "camera"
-        case .settings: "gearshape"
-        case .calendar: "calendar"
+        case .today: .today
+        case .library: .grid
+        case .find: .search
+        case .work: .work
+        case .capture: .camera
+        case .settings: .settings
+        case .calendar: .calendar
         }
     }
 
@@ -120,23 +120,23 @@ package enum AppSection: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    package var symbol: String {
+    package var symbol: CubbyIcon {
         switch self {
-        case .today: "sun.horizon"
-        case .activity: "clock.arrow.trianglehead.counterclockwise.rotate.90"
+        case .today: .today
+        case .activity: .history
         case .capture:
             #if os(macOS)
-                "barcode.viewfinder"
+                .scanBarcode
             #else
-                "camera.viewfinder"
+                .scan
             #endif
-        case .photos: "photo.on.rectangle.angled"
-        case .browse: "square.grid.2x2"
-        case .search: "magnifyingglass"
-        case .dev: "wrench.and.screwdriver"
-        case .settings: "gearshape"
-        case .graph: "point.3.connected.trianglepath.dotted"
-        case .calendar: "calendar"
+        case .photos: .photos
+        case .browse: .grid
+        case .search: .search
+        case .dev: .maintenance
+        case .settings: .settings
+        case .graph: .graph
+        case .calendar: .calendar
         }
     }
 

@@ -65,7 +65,7 @@ struct BinRowView: View {
         CompactEntityRow(
             title: row.product.name,
             imageURL: row.product.coverImageURL,
-            symbol: "shippingbox"
+            symbol: .item
         ) {
             if let identityLine { Text(identityLine) }
         } rail: {
@@ -73,7 +73,7 @@ struct BinRowView: View {
         } supplement: {
             if let pending {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    Image(systemName: pending.symbol)
+                    Image(pending.symbol)
                     Text(pending.label)
                 }
                 .font(.caption.weight(.medium))
@@ -97,13 +97,13 @@ struct BinRowView: View {
         return stored
     }
 
-    private var pending: (label: String, symbol: String, tone: StatusPill.Tone)? {
+    private var pending: (label: String, symbol: CubbyIcon, tone: StatusPill.Tone)? {
         switch resolution {
         case nil: nil
-        case .verify: ("Verify pending", "checkmark.circle", .positive)
-        case .adjust: ("Count pending", "pencil.circle", .warning)
-        case .remove: ("Removal pending", "minus.circle", .destructive)
-        case .relocate(_, let name): ("Move to \(name) pending", "arrow.right.circle", .warning)
+        case .verify: ("Verify pending", .approve, .positive)
+        case .adjust: ("Count pending", .edit, .warning)
+        case .remove: ("Removal pending", .excluded, .destructive)
+        case .relocate(_, let name): ("Move to \(name) pending", .open, .warning)
         }
     }
 
@@ -144,7 +144,7 @@ private struct BinMoveToSheet: View {
                 } label: {
                     CompactEntityRow(
                         title: entry.node.name, imageURL: entry.node.coverImageURL,
-                        symbol: EntityCatalog[.location].sfSymbol
+                        symbol: EntityCatalog[.location].icon
                     ) {
                         // A filtered list loses the tree around a match, so say where it is.
                         if let path = parentPath(of: entry.node.id), !path.isEmpty {

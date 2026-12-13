@@ -70,12 +70,12 @@ struct EntityCardRenderingTests {
             return try #require(renderer.cgImage).height
         }
         let short = EntityTableTitleCell(
-            title: "Skillet", subtitle: "Kitchen", imageURL: nil, symbol: "shippingbox", emoji: nil,
+            title: "Skillet", subtitle: "Kitchen", imageURL: nil, symbol: .item, emoji: nil,
             shortcode: "INV-4K7M", domain: .pantry)
         let long = EntityTableTitleCell(
             title: "Extra-Long Household Inventory Record Name for Layout Review",
             subtitle: "Pantry shelf · extended descriptive caption", imageURL: nil,
-            symbol: "shippingbox", emoji: nil, shortcode: "INV-9Q2W", domain: .pantry)
+            symbol: .item, emoji: nil, shortcode: "INV-9Q2W", domain: .pantry)
         let naturalHeight = try height(long)
         let minimumHeight = Int(EntityTableLayout.cellContentHeight * 2)
         #expect(try height(short) == naturalHeight)
@@ -111,7 +111,7 @@ struct EntityCardRenderingTests {
                 subtitle: "Missing image fallback · extended descriptive caption",
                 identifier: "PRD-ACCESSIBILITY-1001",
                 imageURL: nil,
-                symbol: "shippingbox",
+                symbol: .item,
                 density: spec.density
             )
             .frame(width: spec.width)

@@ -1,3 +1,4 @@
+import CubbyKitCore
 import SwiftUI
 
 /// Where a value came from, as an inline symbol beside the value: Inherited
@@ -8,12 +9,12 @@ package enum Provenance: Hashable, CaseIterable {
     case inherited, aiSuggested, direct, conflict
 
     /// The SF Symbol drawn before the label.
-    package var symbol: String {
+    package var symbol: CubbyIcon {
         switch self {
-        case .inherited: "arrow.turn.down.right"
-        case .aiSuggested: "circle.dashed"
-        case .direct: "diamond.fill"
-        case .conflict: "exclamationmark.triangle.fill"
+        case .inherited: .inherited
+        case .aiSuggested: .notStarted
+        case .direct: .valuePresent
+        case .conflict: .warning
         }
     }
 
@@ -96,7 +97,7 @@ package struct ProvenanceChip: View {
             showingWhatIf = true
         } label: {
             HStack(spacing: 3) {
-                Image(systemName: explanation.provenance.symbol)
+                Image(explanation.provenance.symbol)
                     .imageScale(.small)
                     .accessibilityHidden(true)
                 Text(explanation.provenance.label)
@@ -146,7 +147,7 @@ package struct WhatIfSheet: View {
                             Text(explanation.field).cubbyEyebrow()
                             Spacer()
                             HStack(spacing: 3) {
-                                Image(systemName: explanation.provenance.symbol)
+                                Image(explanation.provenance.symbol)
                                     .imageScale(.small)
                                     .accessibilityHidden(true)
                                 Text(explanation.provenance.label)
@@ -157,10 +158,10 @@ package struct WhatIfSheet: View {
                         Text(explanation.value).font(.cubbyHeadline).monospacedDigit()
                     }
                     if !explanation.chain.isEmpty {
-                        TrayContainer("Inheritance chain", symbol: "arrow.turn.down.right") {
+                        TrayContainer("Inheritance chain", symbol: .inherited) {
                             ForEach(Array(explanation.chain.enumerated()), id: \.element.id) { index, step in
                                 HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
-                                    Image(systemName: index == 0 ? "diamond.fill" : "arrow.turn.down.right")
+                                    Image(index == 0 ? .valuePresent : .inherited)
                                         .font(.footnote.weight(.semibold))
                                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                                         .frame(width: 16)
@@ -184,7 +185,7 @@ package struct WhatIfSheet: View {
                         }
                     }
                     if onOverrideItem != nil || onUpdateRule != nil {
-                        TrayContainer("If you change it", symbol: "arrow.triangle.branch") {
+                        TrayContainer("If you change it", symbol: .branch) {
                             if let onOverrideItem {
                                 CubbyButton("Override this item only", role: .secondary, fullWidth: true) {
                                     onOverrideItem()

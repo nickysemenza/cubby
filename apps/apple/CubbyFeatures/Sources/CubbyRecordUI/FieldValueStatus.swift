@@ -34,7 +34,7 @@ package struct FieldValueStatus: View {
         }
         let unsupported = envelopes.flatMap(\.unsupportedKinds)
         if !unsupported.isEmpty {
-            Image(systemName: "questionmark.diamond")
+            Image(.unknown)
                 .font(.caption)
                 .foregroundStyle(CubbyTokens.warning)
                 .help("Unsupported field state: \(unsupported.joined(separator: ", "))")

@@ -121,7 +121,7 @@ package struct DesignSystemKitchenSinkView: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack(spacing: CubbyTokens.Space.sm) {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    Image(systemName: "magnifyingglass")
+                    Image(.search)
                         .font(.footnote)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .accessibilityHidden(true)
@@ -133,7 +133,7 @@ package struct DesignSystemKitchenSinkView: View {
                         Button {
                             searchText = ""
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
+                            Image(.clear)
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                         }
                         .buttonStyle(.plain)
@@ -243,8 +243,8 @@ package struct DesignSystemKitchenSinkView: View {
                 StatusPill(
                     text: scheme == .dark ? "Warm Dark" : "Light",
                     tone: .neutral,
-                    symbol: scheme == .dark ? "moon.fill" : "sun.max.fill"
-                )
+                    symbol: scheme == .dark ? .darkTheme : .lightTheme
+                ).symbolVariant(.fill)
             }
             .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, CubbyTokens.Space.xs)
@@ -296,7 +296,7 @@ package struct DesignSystemKitchenSinkView: View {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     KitchenSinkLayerHeader(
                         title: "Entity Chrome",
-                        symbol: "link.badge.plus",
+                        symbol: .link,
                         count: matchingEntityChrome.count,
                         subtitle:
                             "Curated controls from CubbyRecords & CubbyAppCore injected by the app target."
@@ -325,7 +325,7 @@ package struct DesignSystemKitchenSinkView: View {
             {
                 ContentUnavailableView(
                     "No matching specimens",
-                    systemImage: "magnifyingglass",
+                    systemImage: CubbyIcon.search.systemName,
                     description: Text("Try clearing the search query or switching back to All.")
                 )
             }
@@ -350,7 +350,7 @@ package struct DesignSystemKitchenSinkView: View {
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             KitchenSinkLayerHeader(
                 title: "Completeness Audit",
-                symbol: "checklist",
+                symbol: .task,
                 count: totalFiles,
                 subtitle:
                     "\(totalFiles) files · \(renderedFileCount) rendered · \(supportFileCount) internal-support (enforced by DesignSystemCatalogCompletenessTests)"
@@ -369,7 +369,7 @@ package struct DesignSystemKitchenSinkView: View {
                             StatusPill(
                                 text: entry.statusLabel,
                                 tone: entry.isRendered ? .positive : .neutral,
-                                symbol: entry.isRendered ? "checkmark.circle.fill" : "wrench.adjustable"
+                                symbol: entry.isRendered ? .success : .metalworking
                             )
                         }
                         HStack(spacing: CubbyTokens.Space.xs) {

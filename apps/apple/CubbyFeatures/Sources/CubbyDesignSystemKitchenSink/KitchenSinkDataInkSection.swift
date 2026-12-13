@@ -74,7 +74,7 @@ private struct CompactEntityRowSpecimen: View {
                 title: config.worstCase
                     ? "Organic Single-Estate First-Cold-Press Extra-Virgin Olive Oil (750 mL Tin)"
                     : "Extra-Virgin Olive Oil",
-                symbol: "basket",
+                symbol: .shoppingList,
                 emoji: "🫒"
             ) {
                 Text(
@@ -98,7 +98,7 @@ private struct CompactEntityRowSpecimen: View {
                 title: config.worstCase
                     ? "Replace Under-Sink Water Filter Cartridge & Flush Supply Line"
                     : "Replace water filter",
-                symbol: "checklist"
+                symbol: .task
             ) {
                 Text("House maintenance · Kitchen")
             } rail: {
@@ -113,7 +113,7 @@ private struct CompactEntityRowSpecimen: View {
 
             CompactEntityRow(
                 title: "Pantry Photo Import Batch",
-                symbol: "photo.stack"
+                symbol: .photos
             ) {
                 Text("16 photos · Receipt & Pantry tags")
             } rail: {
@@ -283,10 +283,10 @@ private struct ThumbSpecimen: View {
     var body: some View {
         WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
             labeled("Symbol") {
-                Thumb(url: nil, size: 48, symbol: "basket")
+                Thumb(url: nil, size: 48, symbol: .shoppingList)
             }
             labeled("Emoji") {
-                Thumb(url: nil, size: 48, symbol: "fork.knife", emoji: "🍲")
+                Thumb(url: nil, size: 48, symbol: .food, emoji: "🍲")
             }
             labeled("Local bitmap") {
                 Thumb(

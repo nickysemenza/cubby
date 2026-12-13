@@ -8,7 +8,7 @@ struct DeviceWorkWidget<Attributes: DeviceWorkActivityAttributes>: Widget {
             let state = context.attributes.presentation(for: context.state)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label(state.title, systemImage: state.symbol).font(.headline)
+                    Label(state.title, systemImage: state.systemName).font(.headline)
                     Spacer()
                     if let start = state.timerStart {
                         Text(start, style: .timer).font(.headline).monospacedDigit()
@@ -39,7 +39,7 @@ struct DeviceWorkWidget<Attributes: DeviceWorkActivityAttributes>: Widget {
             return
                 DynamicIsland {
                     DynamicIslandExpandedRegion(.leading) {
-                        Label(state.title, systemImage: state.symbol).font(.headline)
+                        Label(state.title, systemImage: state.systemName).font(.headline)
                     }
                     DynamicIslandExpandedRegion(.trailing) {
                         if let start = state.timerStart {
@@ -58,7 +58,7 @@ struct DeviceWorkWidget<Attributes: DeviceWorkActivityAttributes>: Widget {
                         }
                     }
                 } compactLeading: {
-                    Image(systemName: state.symbol)
+                    Image(systemName: state.systemName)
                         .accessibilityLabel(state.title)
                 } compactTrailing: {
                     if let start = state.timerStart {
@@ -69,7 +69,7 @@ struct DeviceWorkWidget<Attributes: DeviceWorkActivityAttributes>: Widget {
                         ProgressView()
                     }
                 } minimal: {
-                    Image(systemName: state.symbol)
+                    Image(systemName: state.systemName)
                         .accessibilityLabel(state.title)
                 }
                 .widgetURL(state.url)

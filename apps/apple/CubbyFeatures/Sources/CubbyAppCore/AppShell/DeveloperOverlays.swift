@@ -69,7 +69,7 @@ package struct CopyDiagnosticsButton<Payload: Encodable>: View {
                 Clipboard.copy(json)
             }
         } label: {
-            Label("Copy diagnostics", systemImage: "doc.on.clipboard")
+            Label("Copy diagnostics", icon: .copy)
         }
         .accessibilityIdentifier("dev.copyDiagnostics")
     }

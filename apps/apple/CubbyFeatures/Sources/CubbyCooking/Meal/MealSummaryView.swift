@@ -435,7 +435,7 @@ private struct MealMatrixGrid: View {
             if owned { have.remove(row.id) } else { have.insert(row.id) }
         } label: {
             HStack(spacing: 3) {
-                Image(systemName: owned ? "square.fill" : "square").font(.caption2)
+                Image(.checkbox).symbolVariant(owned ? .fill : .none).font(.caption2)
                 Text(owned ? "Have" : "Buy")
             }
             .font(.cubbyLabel)

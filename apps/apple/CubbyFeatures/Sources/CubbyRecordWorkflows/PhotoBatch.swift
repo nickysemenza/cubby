@@ -221,7 +221,7 @@ package struct PhotoAttachmentImage: View {
                         .aspectRatio(contentMode: contentMode)
                 } else if state.error != nil {
                     VStack(spacing: 6) {
-                        Image(systemName: "photo.badge.exclamationmark")
+                        Image(.brokenImage)
                             .foregroundStyle(.secondary)
                         Button("Retry photo") {
                             useCanonicalURL = true
@@ -379,7 +379,7 @@ package struct PhotoPreview: View {
                             Button {
                                 index -= 1
                             } label: {
-                                Label("Previous", systemImage: "chevron.left")
+                                Label("Previous", icon: .chevronLeft)
                             }
                             .disabled(index == 0)
                             .accessibilityIdentifier("photo.preview.previous")
@@ -387,7 +387,7 @@ package struct PhotoPreview: View {
                             Button {
                                 index += 1
                             } label: {
-                                Label("Next", systemImage: "chevron.right")
+                                Label("Next", icon: .chevronRight)
                             }
                             .disabled(index + 1 == photos.count)
                             .accessibilityIdentifier("photo.preview.next")
@@ -415,7 +415,7 @@ package struct PhotoPreview: View {
                         Menu {
                             photoActions(photo)
                         } label: {
-                            Label("Actions", systemImage: "ellipsis.circle")
+                            Label("Actions", icon: .more)
                         }
                         .disabled(mutating)
                         .accessibilityIdentifier("photo.preview.actions")
@@ -476,7 +476,7 @@ package struct PhotoPreview: View {
         {
             Button(
                 photo.isCover ? "Reset cover to auto" : "Pin as cover",
-                systemImage: photo.isCover ? "arrow.uturn.backward" : "pin"
+                systemImage: photo.isCover ? CubbyIcon.undo.systemName : CubbyIcon.pin.systemName
             ) {
                 Task {
                     await setCoverPreference(
@@ -486,35 +486,35 @@ package struct PhotoPreview: View {
                 }
             }
             if photo.isBorrowed {
-                Button("Hide from this record", systemImage: "eye.slash", role: .destructive) {
+                Button("Hide from this record", systemImage: CubbyIcon.hide.systemName, role: .destructive) {
                     Task {
                         await setImageHidden(
                             entity: subjectEntity, entityID: subjectID, imageID: ImageCode(imageID))
                     }
                 }
             }
-            Button("Inspect source", systemImage: "photo.stack") {
+            Button("Inspect source", systemImage: CubbyIcon.photos.systemName) {
                 showingImageChain = true
             }
         }
         if let imageID = photo.imageID {
             Button(
                 photo.useOriginal ? "Allow cutout" : "Use original",
-                systemImage: "photo"
+                systemImage: CubbyIcon.image.systemName
             ) {
                 Task { await toggleUseOriginal(imageID: imageID, useOriginal: !photo.useOriginal) }
             }
         }
         if let ownerRoute = photo.ownerRoute {
             NavigationLink(value: ownerRoute) {
-                Label("Open owner", systemImage: "arrow.up.right.square")
+                Label("Open owner", icon: .externalLink)
             }
         }
         if let imageID = photo.imageID {
             NavigationLink {
                 RouteDestinationView(route: .entityDetail(.image, id: imageID))
             } label: {
-                Label("View Image details", systemImage: "info.circle")
+                Label("View Image details", icon: .info)
             }
             .accessibilityIdentifier("photo.preview.details")
         }

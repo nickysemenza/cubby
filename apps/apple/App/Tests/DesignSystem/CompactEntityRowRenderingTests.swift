@@ -1,3 +1,4 @@
+import CubbyKit
 import SwiftUI
 import Testing
 
@@ -11,7 +12,7 @@ struct CompactEntityRowRenderingTests {
     // turning its wrapped text into hundreds of points of blank-looking row height.
     @Test(arguments: [CGFloat(320), CGFloat(640)])
     func statusAndDateRailKeepsRowsCompact(width: CGFloat) throws {
-        let row = CompactEntityRow(title: "Background", symbol: "arrow.triangle.2.circlepath") {
+        let row = CompactEntityRow(title: "Background", symbol: .sync) {
             Text("Background · AI Gateway")
         } rail: {
             Text("Completed")
@@ -29,7 +30,7 @@ struct CompactEntityRowRenderingTests {
     /// Narrow relation rows (inside grouped detail cards) keep compact trailing rails side-by-side
     /// without stacking below the title.
     @Test func narrowContainerKeepsCompactRailInline() throws {
-        let row = CompactEntityRow(title: "Replace furnace air filter", symbol: "checkmark.circle") {
+        let row = CompactEntityRow(title: "Replace furnace air filter", symbol: .approve) {
             Text("HVAC")
         } rail: {
             RecordRailColumns(cells: [
@@ -47,7 +48,7 @@ struct CompactEntityRowRenderingTests {
     /// Empty rail cells must collapse completely rather than reserving dead width or stacking "—"
     /// below the title in narrow detail containers.
     @Test func emptyRailCellsReserveNoSpaceOrHeight() throws {
-        let emptyRail = CompactEntityRow(title: "Replace furnace air filter", symbol: "checkmark.circle") {
+        let emptyRail = CompactEntityRow(title: "Replace furnace air filter", symbol: .approve) {
             Text("Done")
         } rail: {
             RecordRailColumns(cells: [
@@ -57,7 +58,7 @@ struct CompactEntityRowRenderingTests {
         .frame(width: 240)
         .environment(\.dynamicTypeSize, .large)
 
-        let noRail = CompactEntityRow(title: "Replace furnace air filter", symbol: "checkmark.circle") {
+        let noRail = CompactEntityRow(title: "Replace furnace air filter", symbol: .approve) {
             Text("Done")
         }
         .frame(width: 240)
@@ -73,7 +74,7 @@ struct CompactEntityRowRenderingTests {
     /// reserving width for the missing column.
     @Test func sparseTwoColumnRailOmitsMissingColumn() throws {
         let sparse = CompactEntityRow(
-            title: "Silicone Roasting Racks - 2 Pack - Black", symbol: "shippingbox"
+            title: "Silicone Roasting Racks - 2 Pack - Black", symbol: .item
         ) {
             Text("Needs data · Cookware & bakeware")
         } rail: {
@@ -86,7 +87,7 @@ struct CompactEntityRowRenderingTests {
         .environment(\.dynamicTypeSize, .large)
 
         let single = CompactEntityRow(
-            title: "Silicone Roasting Racks - 2 Pack - Black", symbol: "shippingbox"
+            title: "Silicone Roasting Racks - 2 Pack - Black", symbol: .item
         ) {
             Text("Needs data · Cookware & bakeware")
         } rail: {
@@ -104,7 +105,7 @@ struct CompactEntityRowRenderingTests {
 
     @Test func accessibilitySizeShowsWrappedContext() throws {
         func height(width: CGFloat) throws -> Int {
-            let row = CompactEntityRow(title: "Workshop drill", symbol: "wrench") {
+            let row = CompactEntityRow(title: "Workshop drill", symbol: .tools) {
                 Text(
                     "Garage shelf · Upper cabinet · Household tools · Long handled garden tools · Repair supplies"
                 )

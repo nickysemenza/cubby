@@ -120,7 +120,7 @@ struct DetailActivitySection: View {
         return CompactEntityRow(
             title: title,
             imageURL: isRecord ? event.imageURL : nil,
-            symbol: entity.sfSymbol,
+            symbol: entity.icon,
             thumbnailSize: 22
         ) {
             if isRecord {
@@ -169,7 +169,7 @@ private struct CubbyChangesRow<Row: View>: View {
         } label: {
             Label(
                 events.count == 1 ? "Cubby made 1 change" : "Cubby made \(events.count) changes",
-                systemImage: "sparkles"
+                icon: .ai
             )
             .font(.subheadline)
             .foregroundStyle(.secondary)
