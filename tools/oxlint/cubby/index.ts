@@ -24,6 +24,7 @@ import {
 } from "./rules/generic-paths.ts";
 import { noServerCoreDomainImportRule } from "./rules/server-core-boundaries.ts";
 import { noArbitraryDynamicImportRule } from "./rules/no-arbitrary-dynamic-import.ts";
+import { noDirectIconImportRule } from "./rules/no-direct-icon-import.ts";
 import { noDomainBarrelRule } from "./rules/no-domain-barrel.ts";
 import { noEntityRosterRule } from "./rules/no-entity-roster.ts";
 import { noModuleMockingRule } from "./rules/no-module-mocking.ts";
@@ -57,6 +58,7 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-direct-ai-provider-url": noDirectAiProviderUrlRule,
     "no-direct-clipboard-write": noDirectClipboardWriteRule,
     "no-direct-column-layout": noDirectColumnLayoutRule,
+    "no-direct-icon-import": noDirectIconImportRule,
     "no-disabled-or-retried-tests": noDisabledOrRetriedTestsRule,
     "no-domain-barrel": noDomainBarrelRule,
     "no-e2e-worker-scoped-use": noE2eWorkerScopedUseRule,
