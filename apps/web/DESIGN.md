@@ -56,6 +56,8 @@ Each role has one job and domain hues stay ≥15° OKLCH apart from state hues:
 
 Shared hooks live in `apps/web/src/lib/hooks/`. The month/fortnight/week event grid lives with its only consumer in `apps/web/src/features/calendar/event-calendar/` (it carries a CSS-grid ARIA `grid` with a continuous bar overlay per week row). Files under `ui/` never value-import from `~/features/`, `~/entity/` or `~/integrations/` (`cubby/domain-layers`).
 
+The web Kitchen Sink is under **System → UI** (`/system/ui`). It uses shared components with synthetic records and local state. Its Orchard colors and compact spacing are scoped to the gallery and its detail and summary overlays. Reset restores the sample data.
+
 ### Primitive contract
 
 - **Button.** It uses `rounded-control` and a warm hairline. Variants are `default` (Botanica CTA), `outline` (Sheet on hairline, Well on hover), `secondary` (Well), `ghost`, `destructive` (destructive surface + ink) and `link`. On phones, interactive controls keep their drawn size and extend a centred 44px `::after` hit target (`mobileSize="touch"`), so dense rows do not wrap. Only `default`/`lg` sizes get the 0.96 press scale.

@@ -52,6 +52,7 @@ export function Overlay({
   footer,
   bodyMode = "scroll",
   className,
+  "data-theme": theme,
   children,
 }: {
   open: boolean;
@@ -72,6 +73,8 @@ export function Overlay({
   footer?: ReactNode;
   bodyMode?: "scroll" | "form";
   className?: string;
+  /** Carry a locally scoped appearance across the portal. */
+  "data-theme"?: "light" | "dark";
   children?: ReactNode;
 }) {
   const isMobile = useIsMobile();
@@ -130,6 +133,7 @@ export function Overlay({
         {...(isMobile || placement === "panel"
           ? { side: isMobile ? ("bottom" as const) : ("right" as const) }
           : { size })}
+        data-theme={theme}
         showCloseButton={!phoneActions}
         closeDisabled={busy}
         aria-busy={busy || undefined}
