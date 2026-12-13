@@ -6,17 +6,22 @@
  * re-encoded to WebP (or JPEG) at most 1600 px on a side with
  * `OffscreenCanvas` when the browser can decode them, and sent as fetched when
  * small. Any failure (a CDN that refuses cross-origin reads, a decode error,
- * an upload error) leaves that image out: a clip never fails because of a
- * picture, and its `candidateImageUrls` still name it.
+ * an upload error) leaves that image out: a page clip never fails because of
+ * a picture, and its `candidateImageUrls` still name it.
+ *
+ * Every fetch is checked twice against the deny list: the URL asked for, and
+ * the URL a redirect ended on, before a single byte of the body is read.
  */
 import {
   cubby,
+  isHttpsUrl,
   MEDIA_CONTENT_TYPES,
   type MediaContentType,
   type MediaUploadRequest,
   type MediaUploadResponse,
 } from "./api.ts";
-import type { Connection } from "./state.ts";
+import { isDenied } from "./config-sync.ts";
+import { readState, type Connection } from "./state.ts";
 
 const MAX_IMAGE_EDGE = 1600;
 const MAX_RAW_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -73,16 +78,37 @@ async function encodeImage(
   }
 }
 
+/**
+ * Fetches `url` from the worker, or null when it or the URL a redirect ended
+ * on is not https or is denied. The body is left unread for the caller.
+ */
+async function readableFetch(
+  url: string,
+  init: RequestInit,
+): Promise<Response | null> {
+  const state = await readState();
+  if (!isHttpsUrl(url) || isDenied(url, state)) return null;
+  const response = await fetch(url, { ...init, redirect: "follow" });
+  if (
+    !response.ok ||
+    !isHttpsUrl(response.url) ||
+    isDenied(response.url, await readState())
+  ) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+  return response;
+}
+
 /** Fetches an image from the worker; null on any network or type failure. */
 export async function fetchImage(url: string): Promise<StagedFile | null> {
   try {
-    const response = await fetch(url, {
+    const response = await readableFetch(url, {
       credentials: "omit",
-      redirect: "follow",
       referrerPolicy: "no-referrer",
       signal: AbortSignal.timeout(FETCH_TIMEOUT),
     });
-    if (!response.ok) return null;
+    if (!response) return null;
     const blob = await response.blob();
     if (!blob.type.startsWith("image/") || blob.size === 0) return null;
     const encoded = await encodeImage(blob);
@@ -101,13 +127,17 @@ export async function fetchPdf(
   filename: string,
 ): Promise<StagedFile | null> {
   try {
-    const response = await fetch(url, {
+    const response = await readableFetch(url, {
       // The member's own download: the site's cookies may be needed.
       credentials: "include",
-      redirect: "follow",
       signal: AbortSignal.timeout(30_000),
     });
-    if (!response.ok) return null;
+    if (!response) return null;
+    const declared = Number(response.headers.get("content-length"));
+    if (declared > MAX_PDF_BYTES) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
     const blob = await response.blob();
     const head = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
     const isPdf = String.fromCharCode(...head) === "%PDF-";
@@ -200,15 +230,20 @@ export async function stageImages(
 /**
  * Crops `rect` (CSS pixels at `scale`) out of a screenshot of the visible tab.
  * Used for an explicit cover pick when the image itself cannot be fetched.
+ * `stillShowing` runs right before and right after the screenshot; when either
+ * says the member's page is no longer the one in front, nothing is kept.
  */
 export async function cropVisibleTab(
   windowId: number | undefined,
   rect: { x: number; y: number; width: number; height: number; scale: number },
+  stillShowing: () => Promise<boolean>,
 ): Promise<Blob | null> {
   try {
+    if (!(await stillShowing())) return null;
     const dataUrl = await chrome.tabs.captureVisibleTab(windowId, {
       format: "png",
     });
+    if (!(await stillShowing())) return null;
     const screenshot = await (await fetch(dataUrl)).blob();
     return await encodeImage(screenshot, {
       x: Math.round(rect.x * rect.scale),

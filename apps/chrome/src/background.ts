@@ -19,6 +19,7 @@ import {
   nudgeRunner,
   openTab,
   quietBackfill,
+  recoverInterruptedWork,
   runBackgroundTasks,
   syncMissingOrders,
 } from "./background-tasks.ts";
@@ -96,7 +97,9 @@ chrome.runtime.onStartup.addListener(() => {
   void startup().catch(() => {});
 });
 // Every worker start, not only install and browser start.
-void prepareStorage().catch(() => {});
+void prepareStorage()
+  .then(recoverInterruptedWork)
+  .catch(() => {});
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === CONFIG_ALARM) void refreshConfig().catch(() => {});
@@ -134,9 +137,9 @@ async function checkoutBadge(tabId: number, url: string) {
 async function onTabLoaded(tabId: number, tab: chrome.tabs.Tab) {
   const url = tab.url;
   if (!url) return;
-  const { runner } = await readSession();
-  // The runner's own tab is handled by the runner.
-  if (runner?.tabId === tabId) return;
+  const { runner, backfill } = await readSession();
+  // The runner's and the missing-orders sync's own tabs are theirs to read.
+  if (runner?.tabId === tabId || backfill?.workerTabId === tabId) return;
   if (retailerForOrderPage(url)) await captureOnce(tabId, url);
   else if (isOrderListPage(url)) {
     const state = await readState();
@@ -181,12 +184,11 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab?.id) return;
   if (info.menuItemId === COVER_MENU && info.srcUrl)
     void pickCover(tab, info.srcUrl)
-      .then(async (pending) => {
-        if (!pending) return;
+      .then(async (picked) => {
         await chrome.action
-          .setBadgeText({ tabId: tab.id, text: "1" })
+          .setBadgeText({ tabId: tab.id, text: picked.ok ? "1" : "!" })
           .catch(() => {});
-        await chrome.action.openPopup?.().catch(() => {});
+        if (picked.ok) await chrome.action.openPopup?.().catch(() => {});
       })
       .catch(() => {});
   if (info.menuItemId === SEND_MENU)
