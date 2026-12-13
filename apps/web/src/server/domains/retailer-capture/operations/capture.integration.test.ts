@@ -9,9 +9,9 @@ import { readCaptureConvergenceReceipt } from "~/server/domains/purchase-import/
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
-  resolveMemberBinding,
   insertMemberGrant,
-  readCaptureSettings,
+  listMemberGrants,
+  resolveRetailerBinding,
   revokeMemberGrant,
 } from "../repo/grants";
 import { captureForDatabase } from "./capture-routes";
@@ -42,17 +42,15 @@ describe("Member-bound capture", () => {
       vendorId: vendor.id,
     });
     const member = { userId: actor.userId, ledgerPartyId: party.id };
-    expect(
-      await resolveMemberBinding(db, member, "amazon", { id: foreign.id }),
-    ).toBeNull();
-    const binding = await resolveMemberBinding(db, member, "amazon", {
-      id: account.id,
+    // The key names a member, never an account: the member's own account binds.
+    expect(await resolveRetailerBinding(db, member, "amazon")).toMatchObject({
+      vendorAccountId: account.id,
     });
-    if (!binding) throw new Error("Missing test account");
     const token = mintCaptureToken();
     const grant = await insertMemberGrant(
       db,
-      binding,
+      member,
+      "Synthetic browser",
       await captureTokenHash(token),
     );
     const endpoint = captureForDatabase(db);
@@ -126,9 +124,7 @@ describe("Member-bound capture", () => {
         }),
       }),
     ]);
-    expect(
-      (await readCaptureSettings(db, member)).grants[0]?.captureCount,
-    ).toBe(1);
+    expect((await listMemberGrants(db, actor.userId))[0]?.captureCount).toBe(1);
     const paidId = "111-0000000-0000003";
     const paid = {
       orderId: paidId,

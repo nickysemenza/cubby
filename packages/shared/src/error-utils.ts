@@ -329,6 +329,8 @@ export const AppErrors = {
   // Attach validation (bad target id, unsupported content type, empty/absent
   // payload) — caller errors, so a 4xx that stays out of Sentry.
   IMAGE_ATTACH_FAILED: "BAD_REQUEST",
+  /** A Browser Companion upload, attachable only through its own browser key. */
+  IMAGE_UPLOAD_RESERVED: "FORBIDDEN",
 } as const;
 
 export type AppErrorReason = keyof typeof AppErrors;

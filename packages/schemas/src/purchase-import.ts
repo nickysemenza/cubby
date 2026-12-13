@@ -293,31 +293,45 @@ export type ExtractedOrderCandidate = z.infer<typeof extractedOrderCandidate>;
  * item prices; Cubby books the total as one aggregate Expense beside unpriced
  * item lines, with no review finding.
  */
-const importExtractionReviewReason = z.enum([
+export const importExtractionReviewReason = z.enum([
   "missing_currency",
   "sum_mismatch",
   "unpriced_itemization",
   "foreign_currency",
   "missing_total",
   "ambiguous_order",
+  /** A browser-read order that failed an auto-settle gate; a member reviews it. */
+  "browser_review_hold",
 ]);
+
+/**
+ * A Browser Companion clip that failed an auto-settle gate. It holds the
+ * observation whatever its status or review reason (an unpriced or foreign
+ * order would otherwise book on its own), until a member releases it.
+ */
+const browserReviewHold = z.object({
+  detail: z.string().trim().min(1).max(2_000),
+});
 
 export const importExtractionOutcome = z
   .discriminatedUnion("status", [
     z.object({
       status: z.literal("ready"),
       candidate: extractedOrderCandidate,
+      browserReviewHold: browserReviewHold.optional(),
     }),
     z.object({
       status: z.literal("needs_review"),
       candidate: extractedOrderCandidate,
       reason: importExtractionReviewReason,
       detail: z.string().trim().min(1).max(2_000),
+      browserReviewHold: browserReviewHold.optional(),
     }),
     z.object({
       status: z.literal("unreadable"),
       candidate: extractedOrderCandidate.optional(),
       detail: z.string().trim().min(1).max(2_000),
+      browserReviewHold: browserReviewHold.optional(),
     }),
   ])
   .superRefine((value, context) => {
@@ -361,6 +375,35 @@ export const importExtractionOutcome = z
 export type ImportExtractionOutcome = z.infer<typeof importExtractionOutcome>;
 
 /**
+ * Whether a member must release this extraction before it books anything:
+ * a durable Browser Companion hold, independent of the arithmetic.
+ */
+export const isBrowserReviewHeld = (
+  extraction: Pick<ImportExtractionOutcome, "browserReviewHold" | "status"> & {
+    reason?: string;
+  },
+): boolean =>
+  extraction.browserReviewHold !== undefined ||
+  (extraction.status === "needs_review" &&
+    extraction.reason === "browser_review_hold");
+
+/**
+ * The extraction with any Browser Companion hold dropped: an order held only
+ * by it reads as ready again, and any arithmetic reason stays. A hold is a
+ * gate on booking, never part of what the receipt says, so content identity
+ * (checksums, fingerprints) is computed from this form: re-clipping the same
+ * receipt without the hold finds the held observation instead of a new one.
+ */
+export function withoutBrowserReviewHold(
+  extraction: ImportExtractionOutcome,
+): ImportExtractionOutcome {
+  const { browserReviewHold: _held, ...rest } = extraction;
+  if (rest.status === "needs_review" && rest.reason === "browser_review_hold")
+    return { status: "ready", candidate: rest.candidate };
+  return rest;
+}
+
+/**
  * The agent-facing spelling of `importExtractionOutcome`: one candidate beside
  * status, reason and detail, so the candidate schema is advertised once instead
  * of once per union branch. It parses into the union, so stored shapes and the
@@ -388,7 +431,7 @@ export const importExtractionAgentInput = z
   .transform(
     (value) =>
       // SAFETY: the union parse piped next validates every branch's fields.
-      Object.fromEntries(
+      Object.fromEntries<unknown>(
         Object.entries(value).filter(([, field]) => field !== undefined),
       ) as z.input<typeof importExtractionOutcome>,
   )

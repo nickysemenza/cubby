@@ -10,8 +10,8 @@ const { definition, readSchemas } = defineEntityModel({
   key: "ledgerParty",
   edges: [
     fkEdge({
-      column: "RetailerCaptureGrant.ledgerPartyId",
-      from: "row:RetailerCaptureGrant",
+      column: "BrowserCompanionGrant.ledgerPartyId",
+      from: "row:BrowserCompanionGrant",
       to: "ledgerParty",
       ownership: {
         kind: "excluded",
@@ -19,26 +19,119 @@ const { definition, readSchemas } = defineEntityModel({
       },
       toEnd: {
         role: "history",
-        label: "retailer capture grants",
+        label: "browser companion grants",
         description:
-          "Capture permissions issued against the original account, retailer and member.",
+          "Browser Companion keys issued to this member's Chrome installations.",
         liveness: {
           kind: "allow-target-deleted",
           reason:
-            "A deleted subject invalidates the credential without transferring access.",
+            "A deleted member invalidates the key without transferring access.",
         },
       },
       order: 90,
       onDelete: {
-        code: "preserve-capture-binding",
+        code: "preserve-browser-companion",
         effect: "preserve",
         description:
-          "Keep the original identity so a deleted subject fails authorization.",
+          "Keep the original member so a deleted party fails authorization.",
       },
       onMerge: {
-        code: "preserve-capture-binding",
+        code: "preserve-browser-companion",
         effect: "preserve",
-        description: "Never transfer a credential to the surviving identity.",
+        description: "Never transfer a browser key to the surviving party.",
+      },
+    }),
+    fkEdge({
+      column: "MemberBrowserCompanionSettings.ledgerPartyId",
+      from: "row:MemberBrowserCompanionSettings",
+      to: "ledgerParty",
+      ownership: {
+        kind: "excluded",
+        reason: "Member preferences, not a relationship between entities.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser companion settings",
+        description: "This member's Browser Companion capture defaults.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason: "Defaults of a deleted member are never read.",
+        },
+      },
+      order: 91,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Keep the member's defaults with the party they were chosen for.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description: "Defaults stay with the party that chose them.",
+      },
+    }),
+    fkEdge({
+      column: "BrowserCaptureCoordination.ledgerPartyId",
+      from: "row:BrowserCaptureCoordination",
+      to: "ledgerParty",
+      ownership: {
+        kind: "excluded",
+        reason: "Ephemeral runner state, not a relationship between entities.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser capture coordination",
+        description:
+          "Background fetch claims, cooldowns and sign-in holds for this member.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason: "A deleted member issues no further claims.",
+        },
+      },
+      order: 92,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Keep ephemeral runner state; a deleted party issues no further claims.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description: "Runner state stays with the party it ran for.",
+      },
+    }),
+    fkEdge({
+      column: "BrowserMediaReservation.ledgerPartyId",
+      from: "row:BrowserMediaReservation",
+      to: "ledgerParty",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "An upload reservation is bound to the member that staged it, not a relationship between entities.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser media reservations",
+        description:
+          "Files this member's browsers staged for a clip to attach once.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason: "A deleted member attaches no further staged files.",
+        },
+      },
+      order: 93,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Keep the original member so a deleted party never attaches the file.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description: "Never transfer a staged upload to the surviving party.",
       },
     }),
     fkEdge({

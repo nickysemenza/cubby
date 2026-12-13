@@ -91,6 +91,13 @@ class MemoryImageStorage {
   deleteObjectError: Error | null = null;
   uploadError: Error | null = null;
   attachableEntityError: Error | null = null;
+  /** A Browser Companion reservation on the staged upload, if any. */
+  uploadReservation: {
+    userId: string;
+    ledgerPartyId: string;
+    grantId: string;
+    consumed: boolean;
+  } | null = null;
   existingAttachment: {
     shortcode: string;
     key: string;
@@ -155,6 +162,7 @@ class MemoryImageStorage {
         return this.stagedRow;
       },
       getImageByKey: async () => this.imageByKey,
+      readUploadReservation: async () => this.uploadReservation,
     },
     objectStorage: {
       contentTypeToExtension: (contentType) =>
@@ -776,5 +784,100 @@ describe("bindStagedImageUpload", () => {
       service.bindStagedImageUpload(database, stagedUploadCode, cover),
     ).rejects.toThrow("r2 down");
     expect(storage.deletedImageIds).toEqual([attachmentPendingImageId]);
+  });
+});
+
+describe("Browser Companion uploads", () => {
+  const browserKey = {
+    userId: "synthetic-user",
+    ledgerPartyId: testEntityId("ledgerParty", "synthetic-member"),
+    grantId: "00000000-0000-4000-8000-0000000000b1",
+  };
+  const bytes = Buffer.from(PNG_BASE64, "base64");
+
+  it("keeps a reserved upload out of every generic attach and promotion", async () => {
+    const { service, storage } = setup();
+    storage.uploadReservation = { ...browserKey, consumed: false };
+    await expect(
+      service.attachFileToEntity(database, {
+        ...attachmentTarget,
+        uploadId: stagedUploadCode,
+      }),
+    ).rejects.toMatchObject({ reason: "IMAGE_UPLOAD_RESERVED" });
+    await expect(
+      service.bindStagedImageUpload(database, stagedUploadCode, {
+        entityKind: "product",
+        folder: "uploads",
+      }),
+    ).rejects.toMatchObject({ reason: "IMAGE_UPLOAD_RESERVED" });
+    // Another member's or another browser's key, or a consumed reservation,
+    // never binds it either.
+    for (const [key, consumed] of [
+      [
+        { ...browserKey, grantId: "00000000-0000-4000-8000-0000000000b2" },
+        false,
+      ],
+      [{ ...browserKey, userId: "synthetic-other-user" }, false],
+      [browserKey, true],
+    ] as const) {
+      storage.uploadReservation = { ...browserKey, consumed };
+      await expect(
+        service.bindStagedImageUpload(database, stagedUploadCode, {
+          folder: "browser-companion",
+          browserKey: key,
+        }),
+      ).rejects.toMatchObject({ reason: "IMAGE_UPLOAD_RESERVED" });
+    }
+    expect(storage.createdPending).toEqual([]);
+    expect(storage.uploaded).toEqual([]);
+
+    // Only the reserving key binds it.
+    storage.uploadReservation = { ...browserKey, consumed: false };
+    storage.stagedObject = new Response(bytes);
+    const bound = await service.bindStagedImageUpload(
+      database,
+      stagedUploadCode,
+      { folder: "browser-companion", browserKey },
+    );
+    expect(bound.stagedImageId).toBe(stagedImageId);
+  });
+
+  it("refuses a browser bind of an upload that was never reserved", async () => {
+    const { service, storage } = setup();
+    await expect(
+      service.bindStagedImageUpload(database, stagedUploadCode, {
+        folder: "browser-companion",
+        browserKey,
+      }),
+    ).rejects.toMatchObject({ reason: "IMAGE_ATTACH_FAILED" });
+    expect(storage.uploaded).toEqual([]);
+  });
+
+  it("stages every upload at its own key, same-named PDFs included", async () => {
+    const { service, storage } = setup();
+    const stage = () =>
+      service.stageBrowserUpload(database, {
+        filename: "receipt.pdf",
+        contentType: "application/pdf",
+        size: 1_024,
+      });
+    const first = await stage();
+    const second = await stage();
+    expect(first.key).not.toBe(second.key);
+    for (const staged of [first, second])
+      expect(staged.key).toMatch(
+        /^cubby\/documents\/browser-companion\/receipt-[0-9a-f-]{36}\.pdf$/u,
+      );
+    expect(storage.createdPending.map((row) => row.key)).toEqual([
+      first.key,
+      second.key,
+    ]);
+    // Staging presigns nothing: the caller presigns after its fence commits.
+    expect(
+      await service.presignStagedUpload({
+        key: first.key,
+        contentType: "application/pdf",
+      }),
+    ).toBe("https://r2.example/put");
   });
 });

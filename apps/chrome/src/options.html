@@ -11,8 +11,11 @@
     <main>
       <header class="topbar">
         <h1>Cubby Capture</h1>
-        <a id="open" target="_blank" rel="noreferrer" hidden>Open Cubby ↗</a>
+        <a id="manage" target="_blank" rel="noreferrer" hidden
+          >Manage in Cubby →</a
+        >
       </header>
+
       <section id="connection" aria-label="Connection">
         <strong id="connection-status" role="status"
           >Checking connection…</strong
@@ -29,23 +32,101 @@
           />
           <button type="submit">Connect</button>
         </form>
-        <ul id="retailers" hidden></ul>
+        <label id="pause-row" class="switch" hidden>
+          <input type="checkbox" id="pause" />
+          <span>Pause this browser</span>
+        </label>
       </section>
       <p id="connect-error" role="alert" hidden></p>
-      <button id="grocery" type="button" hidden>
-        Allow Whole Foods receipts
-      </button>
+
+      <section id="handoffs" aria-labelledby="handoffs-heading" hidden>
+        <h2 id="handoffs-heading">Waiting for you</h2>
+        <ul id="handoff-list" class="card-list"></ul>
+      </section>
+
+      <section id="cover" aria-labelledby="cover-heading" hidden>
+        <h2 id="cover-heading">New cover photo</h2>
+        <div class="card">
+          <div class="cover-preview">
+            <span id="cover-image-slot"></span>
+            <p id="cover-source"></p>
+          </div>
+          <div id="cover-picker" class="picker"></div>
+          <div class="actions">
+            <button id="cover-save" type="button" disabled>Set cover</button>
+            <button id="cover-discard" class="secondary" type="button">
+              Discard
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section id="download" aria-labelledby="download-heading" hidden>
+        <h2 id="download-heading">Downloaded PDF</h2>
+        <div class="card">
+          <p id="download-name"></p>
+          <div id="download-picker" class="picker"></div>
+          <div class="actions">
+            <button id="download-send" type="button">Send to Cubby</button>
+            <button id="download-dismiss" class="secondary" type="button">
+              Not now
+            </button>
+          </div>
+        </div>
+      </section>
+
       <section id="current" aria-labelledby="current-heading" hidden>
         <h2 id="current-heading">Current page</h2>
-        <p id="result" role="status"></p>
+        <div id="memory" class="card" hidden></div>
         <ol id="orders" class="order-list"></ol>
+        <p id="result" role="status"></p>
         <button id="capture" type="button" hidden>Retry capture</button>
+        <div id="clipper" class="card" hidden>
+          <div class="clip-heading">
+            <span id="clip-kind" class="pill"></span>
+            <strong id="clip-title"></strong>
+          </div>
+          <span id="clip-image-slot"></span>
+          <fieldset id="clip-mode" hidden>
+            <legend>Save as</legend>
+            <label
+              ><input type="radio" name="clip-mode" value="product" checked />
+              Create Product</label
+            >
+            <label
+              ><input type="radio" name="clip-mode" value="project" /> Attach to
+              Project</label
+            >
+          </fieldset>
+          <div id="clip-picker" class="picker" hidden></div>
+          <label id="clip-note-row" class="field" hidden
+            >Variant or note
+            <input id="clip-note" type="text" maxlength="200" />
+          </label>
+          <label id="remember-row" class="check" hidden>
+            <input type="checkbox" id="remember" />
+            <span id="remember-label"></span>
+          </label>
+          <button id="clip-save" type="button"></button>
+          <p id="clip-result" role="status" hidden></p>
+        </div>
+        <div id="backfill" class="card" hidden>
+          <p id="backfill-status" role="status"></p>
+          <button id="backfill-sync" type="button" hidden></button>
+        </div>
       </section>
+
+      <section id="access" aria-labelledby="access-heading" hidden>
+        <h2 id="access-heading">Chrome access</h2>
+        <ul id="access-list" class="card-list"></ul>
+      </section>
+
       <section id="history" aria-labelledby="history-heading" hidden>
-        <h2 id="history-heading">Recent captures</h2>
+        <h2 id="history-heading">Recent activity</h2>
         <ol id="captures" class="order-list"></ol>
         <p id="captures-empty">Nothing captured yet.</p>
       </section>
+
       <details id="settings" hidden>
         <summary>Capture settings</summary>
         <ul id="permission-settings">

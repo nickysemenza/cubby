@@ -17,7 +17,7 @@ import {
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
-import { insertMemberGrant, resolveMemberBinding } from "../repo/grants";
+import { insertMemberGrant } from "../repo/grants";
 import { captureForDatabase } from "./capture-routes";
 
 // Every member, Vendor, order number, item and amount here is synthetic.
@@ -53,12 +53,13 @@ describe("Sibling retailer captures and observed Products", () => {
       vendorId: grocery.id,
     });
     const member = { userId: actor.userId, ledgerPartyId: party.id };
-    const binding = await resolveMemberBinding(db, member, "amazon", {
-      id: amazonAccount.id,
-    });
-    if (!binding) throw new Error("Missing synthetic account");
     const token = mintCaptureToken();
-    await insertMemberGrant(db, binding, await captureTokenHash(token));
+    await insertMemberGrant(
+      db,
+      member,
+      "Synthetic browser",
+      await captureTokenHash(token),
+    );
     const endpoint = captureForDatabase(db);
     const submit = async (order: Record<string, unknown>) => {
       const orderId = String(order.orderId);

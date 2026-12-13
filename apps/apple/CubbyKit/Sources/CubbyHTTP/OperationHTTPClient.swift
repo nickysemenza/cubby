@@ -253,17 +253,42 @@ package struct OperationHTTPClient: Sendable {
         }
     }
 
+    /// One authenticated JSON request to a REST route outside `/api/operations/`, such as
+    /// `api/capture/grants`. It carries the same credential, identity and response hooks as an
+    /// operation; a non-2xx status throws the bare body as `OperationHTTPFailure`.
+    package func exchangeREST(
+        method: String, path: String, body: Data?, operationName: String
+    ) async throws -> (Data, Int) {
+        try Task.checkCancellation()
+        guard path.hasPrefix("api/"), !path.hasPrefix("api/operations"), !path.contains("..") else {
+            throw URLError(.badURL)
+        }
+        return try await perform(
+            method: method, url: baseURL.appending(path: path), body: body, accept: "application/json",
+            operationName: operationName, idempotencyKey: nil)
+    }
+
     /// One authenticated POST under `/api/operations/`. `authorize` and its `receive` hook run
     /// once per HTTP request; a non-2xx status throws the bare `ApiError` body.
     private func post(
         path: String, body: Data, accept: String, operationName: String, idempotencyKey: String?
     ) async throws -> (Data, Int) {
-        let url = baseURL.appending(path: "api/operations/\(path)")
+        try await perform(
+            method: "POST", url: baseURL.appending(path: "api/operations/\(path)"), body: body,
+            accept: accept, operationName: operationName, idempotencyKey: idempotencyKey)
+    }
+
+    private func perform(
+        method: String, url: URL, body: Data?, accept: String, operationName: String,
+        idempotencyKey: String?
+    ) async throws -> (Data, Int) {
         var request = URLRequest(url: url)
-        request.httpMethod = "POST"
+        request.httpMethod = method
         request.setValue(accept, forHTTPHeaderField: "Accept")
-        request.httpBody = body
-        request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        }
         if let idempotencyKey {
             let validated = try Self.validatedIdempotencyKey(idempotencyKey)
             request.setValue(validated, forHTTPHeaderField: "Idempotency-Key")

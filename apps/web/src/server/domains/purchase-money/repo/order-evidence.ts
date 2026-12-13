@@ -1,6 +1,7 @@
 import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
+  withoutBrowserReviewHold,
   type RetainedImportWriterInput,
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
@@ -161,9 +162,11 @@ async function appendOrderEvidenceInTransaction(
             };
           },
         );
+        // A Browser Companion hold gates booking; it is not content. The
+        // same receipt clipped again, held or not, is this observation.
         const contentFingerprint = await sha256CanonicalJson(
           jsonSnapshot.parse({
-            extraction,
+            extraction: withoutBrowserReviewHold(extraction),
             productBindings,
             primaryDocumentImageId: input.primaryDocumentImageId,
             screenshotImageId: input.screenshotImageId,
@@ -228,8 +231,12 @@ async function appendOrderEvidenceInTransaction(
     row.checksum === values.checksum &&
     (row.contentFingerprint === values.contentFingerprint ||
       (unboundInputs.has(values) &&
-        canonicalJson(jsonSnapshot.parse(row.extraction)) ===
-          canonicalJson(jsonSnapshot.parse(values.extraction)) &&
+        canonicalJson(
+          jsonSnapshot.parse(withoutBrowserReviewHold(row.extraction)),
+        ) ===
+          canonicalJson(
+            jsonSnapshot.parse(withoutBrowserReviewHold(values.extraction)),
+          ) &&
         row.primaryDocumentImageId === values.primaryDocumentImageId &&
         row.screenshotImageId === values.screenshotImageId));
   const previous = await readCandidates();
