@@ -17,6 +17,7 @@ import {
   extractedOrderDate,
   extractedPaymentEvidence,
   extractedPurchaseLine,
+  extractedStoredValueRefund,
 } from "./purchase-import";
 import { shipmentEvidence } from "./shipment-evidence";
 import { tradeSchema } from "./task-fields";
@@ -133,6 +134,13 @@ const retailerCaptureOrderInput = z
     printedGrandTotal: z.number().finite().nullable().optional(),
     lines: z.array(extractedPurchaseLine).min(1).max(500),
     payments: z.array(extractedPaymentEvidence).max(100).default([]),
+    storedValueRefunds: z
+      .array(extractedStoredValueRefund)
+      .max(50)
+      .optional()
+      .describe(
+        "Completed refunds the receipt prints as credited to stored value (a gift card balance). Recorded on the observation; never a card payment.",
+      ),
     shipments: z.array(shipmentEvidence).max(50).optional(),
     primaryDocumentImageId: imageShortcode.nullable().default(null),
     screenshotImageId: imageShortcode.nullable().default(null),
@@ -345,7 +353,7 @@ export const captureConvergenceInput = z
   );
 export type CaptureConvergenceInput = z.infer<typeof captureConvergenceInput>;
 
-export const captureConvergenceItemOut = z.object({
+const captureConvergenceItemOut = z.object({
   externalKey: z.string(),
   orderId: z.string().nullable(),
   checksum: z.string(),

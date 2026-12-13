@@ -8,8 +8,8 @@ import {
   type RetailerIntakeDefinition,
 } from "./retailer-registry";
 import { plainDate } from "./base-entity";
-import { captureConvergenceItemOut } from "./retailer-capture";
-import { shipmentShortcode, vendorAccountShortcode } from "./identifier-fields";
+import { extractedStoredValueRefund } from "./purchase-import";
+import { vendorAccountShortcode } from "./identifier-fields";
 
 /**
  * The private Chrome extension sends only allowlisted order
@@ -116,105 +116,6 @@ const retailerIntakeCharge = z.strictObject({
   amount: money,
 });
 
-const amazonOrderNumber = z
-  .string()
-  .regex(RETAILER_INTAKE_RETAILERS.amazon.orderId);
-const giftCardRefund = z.strictObject({
-  reference: z.string().regex(/^[a-zA-Z0-9_-]{4,100}$/u),
-  amount: money.positive().max(1000000),
-  creditedAt: z.iso.date(),
-});
-
-const historySummary = z.strictObject({
-  orderId: amazonOrderNumber,
-  kind: z.enum(["Amazon", "Whole Foods", "Fresh"]),
-  returnStatus: z.enum(["started", "refunded"]).optional(),
-  orderedAt: z.iso.date().nullable(),
-  total: money.nonnegative().max(1000000).nullable(),
-  products: z.array(z.string().regex(/^[A-Z0-9]{10}$/u)).max(200),
-});
-export type HistorySummary = z.infer<typeof historySummary>;
-export const historySubmission = z.strictObject({
-  version: z.literal(1),
-  orders: z
-    .array(historySummary)
-    .min(1)
-    .max(50)
-    .refine(
-      (rows) => new Set(rows.map((row) => row.orderId)).size === rows.length,
-    ),
-});
-
-/**
- * Facts a retailer page prints about an order the member already has in
- * Cubby. Every item names its order and one stable identity inside it (ASIN,
- * tracking number or the page's own event reference). Evidence is stored and
- * read back; it never creates an order, posts money or edits a record.
- */
-const pageText = (max: number) =>
-  z
-    .string()
-    .trim()
-    .min(1)
-    .max(max)
-    // One printed line: no control characters.
-    .regex(/^\P{Cc}+$/u);
-const pageReference = z.string().regex(/^[a-zA-Z0-9_-]{4,100}$/u);
-const pageAmount = money.max(1000000);
-const pageEvidence = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("product"),
-    orderId: amazonOrderNumber,
-    asin: z.string().regex(/^[A-Z0-9]{10}$/u),
-    title: pageText(500),
-    brand: pageText(200).optional(),
-    imageUrl: imageUrl.optional(),
-    model: pageText(100).optional(),
-  }),
-  z.strictObject({
-    kind: z.literal("shipment"),
-    orderId: amazonOrderNumber,
-    tracking: z.string().regex(/^[A-Z0-9]{6,40}$/u),
-    status: z.enum([
-      "shipped",
-      "in_transit",
-      "out_for_delivery",
-      "delivered",
-      "delayed",
-    ]),
-  }),
-  z.strictObject({
-    kind: z.literal("return"),
-    orderId: amazonOrderNumber,
-    reference: pageReference,
-    status: z.enum(["started", "received", "refunded"]),
-    amount: pageAmount.positive().optional(),
-  }),
-  z.strictObject({
-    kind: z.literal("gift_card"),
-    orderId: amazonOrderNumber,
-    reference: pageReference,
-    /**
-     * Signed as the balance activity prints it: negative is balance spent on
-     * the order, positive is a credit back to the balance.
-     */
-    amount: pageAmount.min(-1000000).refine((value) => value !== 0),
-    occurredAt: z.iso.date(),
-  }),
-]);
-export type PageEvidence = z.infer<typeof pageEvidence>;
-export const pageEvidenceKind = z.enum([
-  "product",
-  "shipment",
-  "return",
-  "gift_card",
-]);
-
-export const pageEvidenceSubmission = z.strictObject({
-  version: z.literal(1),
-  items: z.array(pageEvidence).min(1).max(50),
-});
-
 const retailerIntakeOrder = z
   .strictObject({
     retailer: retailerIntakeKey,
@@ -230,7 +131,11 @@ const retailerIntakeOrder = z
     currency: z.string().trim().length(3).toUpperCase(),
     grandTotal: money.nullable(),
     giftCardApplied: money.positive().max(1000000).optional(),
-    giftCardRefunds: z.array(giftCardRefund).min(1).max(50).optional(),
+    giftCardRefunds: z
+      .array(extractedStoredValueRefund)
+      .min(1)
+      .max(50)
+      .optional(),
     lines: z.array(retailerIntakeLine).min(1).max(200),
     charges: z.array(retailerIntakeCharge).max(20).default([]),
     /** Last four digits of the card the order page names, when shown. */
@@ -252,7 +157,7 @@ const retailerIntakeOrder = z
         message: `Not a ${definition.label} order number.`,
       });
     const page = URL.parse(order.pageUrl);
-    // Receipt arithmetic and tender rules run in cubby-receipt, both in
+    // Receipt arithmetic and tender rules run in receipt-validator, both in
     // the Chrome worker and in the server's verifiedReceiptSubmission.
     if (
       !page ||
@@ -367,40 +272,3 @@ export type CreateRetailerCaptureGrantOut = z.infer<
  */
 export const CAPTURE_CONNECTION_PREFIX = "cubbycap1";
 export const CAPTURE_TOKEN_PATTERN = /^cct_[A-Za-z0-9_-]{43}$/u;
-
-export const capturedOrderInput = z.object({ orderId: amazonOrderNumber });
-export const capturedOrderOut = z
-  .object({
-    summary: historySummary.nullable(),
-    receipt: z
-      .object({
-        merchant: z.string(),
-        orderedAt: z.string().nullable(),
-        total: z.number().nullable(),
-        giftCardApplied: z.number(),
-        legacyGift: z.boolean(),
-        receivedAt: z.string(),
-        lines: z.array(
-          z.object({
-            lineId: z.string(),
-            title: z.string(),
-            amount: z.number().nullable(),
-            quantity: z.number().nullable(),
-            productUrl: z.string().nullable(),
-            imageUrl: z.string().nullable(),
-            kind: z.string(),
-          }),
-        ),
-        giftHold: z.string().nullable(),
-        refunds: z.array(giftCardRefund.extend({ posted: z.boolean() })),
-      })
-      .nullable(),
-    outcome: captureConvergenceItemOut.nullable(),
-    shipments: z.array(shipmentShortcode),
-    emails: z.number(),
-    /** Accepted page evidence for this member's order; held items never show. */
-    pageEvidence: z.array(pageEvidence).optional(),
-  })
-  .nullable();
-
-export type CapturedOrderDetail = NonNullable<z.infer<typeof capturedOrderOut>>;

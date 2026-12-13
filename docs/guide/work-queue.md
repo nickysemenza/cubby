@@ -75,10 +75,9 @@ In Laptop, preview an Amazon order-history export or eBay transaction report.
 Review every unmatched row, duplicate and conflicting itemization. eBay seller
 payouts, fees and refunds supply settlement evidence only. An approved Amazon
 visit can also supply order details through the [private Chrome package](../../apps/chrome/README.md).
-Visiting order history saves the supported summaries on that page. Cubby
-requests missing receipts, including changed return status, in background
-tabs. A summary never books a Purchase. Follow the order number to inspect
-the retained items, payment split, and any confirmed gift-card credits.
+Chrome reads only the receipt pages a member opens; it never crawls order
+history. Search the order number to inspect the retained items, payment
+split, and any confirmed gift-card credits.
 For a new item expense, Cubby checks the receipt's exact Amazon product ID
 against the catalog. A unique match can supply a Product link and a missing
 cover photo. Conflicting identifiers or variants stay unlinked. Reopening
@@ -89,12 +88,8 @@ Amazon Fresh uses the paired Amazon account. The receipt must balance after
 fees, tax and tip. Enable Whole Foods separately for in-store receipts hosted
 by Amazon. Cubby requires a single matching grocery
 account for the paired member. Turn off Amazon or revoke the pairing to stop
-all three readers. In **Capture settings**, choose which product, tracking,
-return and gift card pages Chrome can check. When you open **Your Orders**,
-Cubby identifies missing details for the orders on that page. Chrome opens
-approved pages one at a time and leaves any tab you take over open.
-Check the popup for progress and **Evidence** on the order for saved details.
-Check the payment section separately before treating a movement as posted.
+all three readers. Check the popup for progress. Check the payment section
+separately before treating a movement as posted.
 
 After authorized intake, read `work.capture_convergence` and check Purchase
 itemization, Product identity and payment allocations independently. An accepted

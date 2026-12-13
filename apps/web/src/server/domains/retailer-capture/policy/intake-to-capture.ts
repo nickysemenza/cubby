@@ -2,6 +2,7 @@ import type {
   VendorAccountShortcode,
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
+import { receiptRefusal } from "@cubby/schemas/receipt-validator";
 import {
   ingestRetailerCaptureInput,
   type IngestRetailerCaptureInput,
@@ -13,15 +14,18 @@ import {
   type RetailerIntakeOrder,
 } from "@cubby/schemas/retailer-intake";
 
-import { validateReceipt } from "./receipt-engine";
-
 // The shared schema owns the wire format. Run the same receipt arithmetic
 // here as in Chrome, even if the submitting client skipped its own checks.
-export const verifiedReceiptSubmission = retailerIntakeSubmission.refine(
-  ({ order }) => validateReceipt(order),
-  {
-    path: ["order"],
-    message: "Receipt amounts or product identifiers could not be verified.",
+export const verifiedReceiptSubmission = retailerIntakeSubmission.superRefine(
+  ({ order }, context) => {
+    const refusal = receiptRefusal(order);
+    if (refusal)
+      context.addIssue({
+        code: "custom",
+        path: ["order"],
+        message: `Receipt amounts or product identifiers could not be verified (${refusal}).`,
+        params: { refusal },
+      });
   },
 );
 
@@ -90,6 +94,9 @@ export function captureInputFromIntake(
                 : []),
             ]
           : [],
+        ...(order.giftCardRefunds
+          ? { storedValueRefunds: order.giftCardRefunds }
+          : {}),
       },
     ],
   });

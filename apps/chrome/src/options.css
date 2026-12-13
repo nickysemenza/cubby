@@ -180,26 +180,73 @@ button.secondary:hover {
   background: var(--brand-surface);
 }
 
-.order-list .captured-order__title {
+.order-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--brand-space-2) var(--brand-space-3);
+}
+
+.order-title {
+  font-family: var(--brand-font-heading);
   font-size: 1rem;
+  line-height: 1.25;
+  font-weight: 650;
+  overflow-wrap: anywhere;
 }
 
-.order-list .captured-order__meta {
+.order-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--brand-space-1) var(--brand-space-3);
   margin-top: var(--brand-space-1);
+  color: var(--brand-graphite-secondary);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
 }
 
-.order-list .captured-order__item {
+.order-link {
+  color: var(--brand-link);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.order-amount {
+  font-family: var(--brand-font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.order-item {
+  display: flex;
   align-items: center;
+  gap: var(--brand-space-3);
+  border-top: 1px solid var(--brand-hairline);
+  padding-block: var(--brand-space-2);
   font-size: 0.875rem;
 }
 
-.order-list .captured-order__item:last-child {
+.order-item:last-child {
   padding-bottom: 0;
 }
 
-.order-list .captured-order__thumb {
+.order-thumb {
+  box-sizing: border-box;
   width: 2.5rem;
   height: 2.5rem;
+  flex: none;
+  padding: var(--brand-space-1);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--brand-radius-well);
+  background: white;
+  object-fit: contain;
+}
+
+.order-item-body {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .order-products,
@@ -207,7 +254,7 @@ button.secondary:hover {
   margin-top: var(--brand-space-2);
 }
 
-.order-progress {
+.order-status {
   font-weight: 600;
 }
 
@@ -223,33 +270,4 @@ footer {
 
 #build {
   font-family: var(--brand-font-mono);
-}
-
-#page-access {
-  border: 0;
-  margin: var(--brand-space-3) 0;
-  padding: 0;
-  min-inline-size: 0;
-}
-#page-access legend {
-  padding: 0;
-  font-weight: 600;
-}
-#page-access p {
-  font-size: 0.875rem;
-  color: var(--brand-graphite-secondary);
-}
-#page-types label {
-  display: flex;
-  align-items: center;
-  gap: var(--brand-space-2);
-  min-height: 32px;
-  cursor: pointer;
-}
-#page-types input {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  margin: 0;
-  accent-color: var(--brand-link);
 }

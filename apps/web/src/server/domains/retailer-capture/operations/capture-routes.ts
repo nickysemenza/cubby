@@ -29,14 +29,7 @@ import {
   revokeGrantByToken,
   revokeMemberGrant,
 } from "../repo/grants";
-import {
-  acknowledgeHistoryReceipt,
-  recordHistory,
-  summaryConflict,
-} from "../repo/history";
-import { recordPageEvidence } from "../repo/page-evidence";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
-import { retainTenderEvidence } from "../repo/tender-evidence";
 import {
   createCaptureHandlers,
   type AuthenticatedMember,
@@ -60,14 +53,6 @@ async function memberFrom(
 
 export function captureForDatabase(db: Database) {
   return createCaptureHandlers({
-    recordPageEvidence: (binding, id, items) =>
-      withTransactionDatabase(db, (tx) =>
-        recordPageEvidence(tx, binding, id, items),
-      ),
-    recordHistory: (binding, id, orders) =>
-      withTransactionDatabase(db, (tx) =>
-        recordHistory(tx, binding, id, orders),
-      ),
     lookupGrant: (tokenHash) => lookupGrant(db, tokenHash),
     revokeGrantByToken: (tokenHash) => revokeGrantByToken(db, tokenHash),
 
@@ -111,15 +96,7 @@ export function captureForDatabase(db: Database) {
           current.vendorId !== binding.vendorId
         )
           return "account_conflict" as const;
-        if (
-          (await summaryConflict(
-            tx,
-            source,
-            order.orderId,
-            new URL(order.pageUrl).pathname.startsWith("/fopo/"),
-          )) ||
-          (await orderAccountConflict(tx, binding, key, order.orderId))
-        )
+        if (await orderAccountConflict(tx, binding, key, order.orderId))
           return "account_conflict" as const;
 
         const preview = await readRetailerPreview(
@@ -133,7 +110,7 @@ export function captureForDatabase(db: Database) {
           captureInputFromIntake(order, binding),
         );
         const item = out.items[0]!;
-        const settlement = await settleCapturedReceipt(tx, actor, {
+        await settleCapturedReceipt(tx, actor, {
           vendorId: binding.vendorId,
           vendorAccountId: binding.vendorAccountId,
           ledgerPartyId: binding.ledgerPartyId,
@@ -143,17 +120,6 @@ export function captureForDatabase(db: Database) {
           giftCardApplied: order.giftCardApplied,
           giftCardRefunds: order.giftCardRefunds,
         });
-        if (order.giftCardApplied || order.giftCardRefunds?.length)
-          await retainTenderEvidence(
-            tx,
-            grantId,
-            binding.ledgerPartyId,
-            item.externalKey,
-            order,
-            settlement,
-          );
-        if (settlement.status !== "missing_observation")
-          await acknowledgeHistoryReceipt(tx, item.externalKey);
         if (item.status === "ingested") await recordGrantCapture(tx, grantId);
         return {
           status: item.status,

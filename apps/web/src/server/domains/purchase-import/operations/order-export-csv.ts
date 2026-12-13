@@ -6,11 +6,11 @@ import {
   extractedOrderCandidate,
   type ExtractedOrderCandidate,
 } from "@cubby/schemas/purchase-import";
+import { parsePrintedUsd } from "@cubby/schemas/receipt-validator";
 import { minorToMoney } from "@cubby/shared";
 import { z } from "zod";
 
 import { parseSettlementMinor } from "~/server/domains/message-intake/policy/settlement-notice-amount";
-import { parsePrintedUsd } from "~/server/domains/retailer-capture/policy/receipt-engine";
 import { createAppError } from "~/server/errors/app-error";
 
 const csvError = (message: string): never => {

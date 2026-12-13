@@ -1,0 +1,191 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "827fd8c0-774e-47a1-a9f0-5bf5223531d9",
+  "prevIds": [
+    "59da224d-8b05-4276-878e-cf8eb7d30939"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerOrderSummary"
+      ],
+      "writes": [
+        "s|tbl|public.RetailerOrderSummary",
+        "n|tbl|public.RetailerOrderSummary",
+        "e|tbl|public.RetailerOrderSummary",
+        "n|rel|public.RetailerOrderSummary",
+        "n|type|public.RetailerOrderSummary"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerTenderEvidence"
+      ],
+      "writes": [
+        "s|tbl|public.RetailerTenderEvidence",
+        "n|tbl|public.RetailerTenderEvidence",
+        "e|tbl|public.RetailerTenderEvidence",
+        "n|rel|public.RetailerTenderEvidence",
+        "n|type|public.RetailerTenderEvidence"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "RetailerPageEvidence"
+      ],
+      "writes": [
+        "s|tbl|public.RetailerPageEvidence",
+        "n|tbl|public.RetailerPageEvidence",
+        "e|tbl|public.RetailerPageEvidence",
+        "n|rel|public.RetailerPageEvidence",
+        "n|type|public.RetailerPageEvidence"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"RetailerOrderSummary\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"RetailerTenderEvidence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"RetailerPageEvidence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerOrderSummary\",\"externalKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerOrderSummary\",\"grantId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerOrderSummary\",\"summary\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerOrderSummary\",\"needsReceipt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerOrderSummary\",\"observedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerTenderEvidence\",\"externalKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerTenderEvidence\",\"grantId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerTenderEvidence\",\"giftHold\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerTenderEvidence\",\"refunds\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerPageEvidence\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerPageEvidence\",\"externalKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerPageEvidence\",\"grantId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerPageEvidence\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerPageEvidence\",\"identity\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerPageEvidence\",\"evidence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerPageEvidence\",\"hold\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RetailerPageEvidence\",\"observedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RetailerOrderSummary_grantId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RetailerTenderEvidence_order\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RetailerPageEvidence_accepted_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RetailerPageEvidence_externalKey_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RetailerPageEvidence_grantId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"RetailerOrderSummary\",\"RetailerOrderSummary_grantId_RetailerCaptureGrant_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"RetailerTenderEvidence\",\"RetailerTenderEvidence_grantId_RetailerCaptureGrant_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"RetailerPageEvidence\",\"RetailerPageEvidence_grantId_RetailerCaptureGrant_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"RetailerOrderSummary\",\"RetailerOrderSummary_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"RetailerPageEvidence\",\"RetailerPageEvidence_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"RetailerPageEvidence\",\"RetailerPageEvidence_kind_check\"]"
+    }
+  ]
+}

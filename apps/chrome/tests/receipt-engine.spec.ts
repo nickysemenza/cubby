@@ -21,9 +21,9 @@ import { wholeFoodsReceipt } from "../src/grocery.ts";
 
 /**
  * The receipt engine inside a real MV3 service worker: the built extension,
- * its shipped content security policy and the compiled `cubby-receipt` module.
- * The vectors are the crate's own, so the extension, the Worker and the
- * native tests answer for the same payloads.
+ * its shipped content security policy and the copied
+ * `@cubby/schemas/receipt-validator` module. The Worker's unit tests read the
+ * same vectors, so the extension and Cubby answer for the same payloads.
  */
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(root, "dist");
@@ -46,8 +46,8 @@ type Golden = {
   receipts: Receipt[];
 };
 type Probe = {
-  validateReceipt(result: ExtractionResult): Promise<ExtractionResult>;
-  parsePrintedUsd(text: string): Promise<number>;
+  validateReceipt(result: ExtractionResult): ExtractionResult;
+  parsePrintedUsd(text: string): number;
 };
 
 let golden: Golden;
@@ -58,19 +58,27 @@ let scratch: string;
 test.beforeAll(async () => {
   golden = JSON.parse(
     await readFile(
-      join(root, "../../crates/cubby-receipt/fixtures/receipts.json"),
+      join(
+        root,
+        "../../packages/schemas/src/__fixtures__/receipt-vectors.json",
+      ),
       "utf8",
     ),
   ) as Golden;
   // The build exactly as shipped, except that the worker is a probe exposing
   // the engine: `background.js` keeps its imports private, and a service
   // worker cannot `import()` on request.
-  scratch = await mkdtemp(join(tmpdir(), "cubby-receipt-test-"));
+  scratch = await mkdtemp(join(tmpdir(), "cubby-receipt-vectors-"));
   const extension = join(scratch, "extension");
   await cp(dist, extension, { recursive: true });
   await writeFile(
     join(extension, "receipt-probe.js"),
-    'import * as engine from "./receipt-engine.js";\nself.receiptEngine = engine;\n',
+    [
+      'import { validateReceipt } from "./receipt-engine.js";',
+      'import { parsePrintedUsd } from "./receipt-validator.js";',
+      "self.receiptEngine = { validateReceipt, parsePrintedUsd };",
+      "",
+    ].join("\n"),
   );
   const manifestPath = join(extension, "manifest.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
@@ -122,9 +130,9 @@ function payload({ base, set = {}, unset = [] }: Receipt): Order {
 
 /** Runs the engine in the worker and reports whether it kept the object. */
 const validate = (result: ExtractionResult) =>
-  worker.evaluate(async (input) => {
+  worker.evaluate((input) => {
     const { receiptEngine } = self as unknown as { receiptEngine: Probe };
-    const output = await receiptEngine.validateReceipt(input);
+    const output = receiptEngine.validateReceipt(input);
     return { output, same: output === input };
   }, result);
 
@@ -147,11 +155,9 @@ test("golden receipts get the shared verdict in the service worker", async () =>
 
 test("golden printed USD amounts parse to their cents in the service worker", async () => {
   const cents = await worker.evaluate(
-    async (texts) => {
+    (texts) => {
       const { receiptEngine } = self as unknown as { receiptEngine: Probe };
-      const parsed = await Promise.all(
-        texts.map((text) => receiptEngine.parsePrintedUsd(text)),
-      );
+      const parsed = texts.map((text) => receiptEngine.parsePrintedUsd(text));
       // NaN does not survive the trip back to the test.
       return parsed.map((value) => (Number.isNaN(value) ? null : value));
     },

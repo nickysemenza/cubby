@@ -133,6 +133,24 @@ function buildExtractionOutcome(
     printedGrandTotal,
     lines: order.lines,
     payments: order.payments,
+    ...(order.storedValueRefunds?.length
+      ? {
+          storedValueRefunds: [...order.storedValueRefunds].sort(
+            (left, right) =>
+              (left.reference < right.reference
+                ? -1
+                : left.reference > right.reference
+                  ? 1
+                  : 0) ||
+              (left.creditedAt < right.creditedAt
+                ? -1
+                : left.creditedAt > right.creditedAt
+                  ? 1
+                  : 0) ||
+              left.amount - right.amount,
+          ),
+        }
+      : {}),
     ...(order.shipments?.length ? { shipments: order.shipments } : {}),
   };
 
