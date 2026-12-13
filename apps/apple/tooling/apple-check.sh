@@ -41,6 +41,12 @@ if grep -rnE --include='*.swift' 'rawValue [!=]= "' "${targets[@]}" | grep -v '/
   exit 1
 fi
 
+# Icons come from the generated `CubbyIcon` (packages/shared/src/icons.ts), never a symbol literal.
+if ! find "${targets[@]}" -name '*.swift' -print0 | xargs -0 perl apps/apple/tooling/check-icon-names.pl; then
+  echo "Draw icons with Image(_ icon:), Label(_:icon:) or systemImage: icon.systemName; add new ones to packages/shared/src/icons.ts." >&2
+  exit 1
+fi
+
 if grep -rnE --include='*.swift' '^\s*import\s+XCTest\b' "${targets[@]}"; then
   echo "Use Swift Testing (import Testing, @Test, #expect) instead of XCTest." >&2
   exit 1
