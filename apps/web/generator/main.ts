@@ -146,12 +146,8 @@ const main = async () => {
     ...declaredLinkEdges,
   ];
   const { renderIconArtifacts } = await import("./icons.ts");
-  const { collectOptionIconMaps, optionIconMapNames, renderOptionIconMaps } =
-    await import("./entities/render/option-glyphs.ts");
-  const optionIconMaps = collectOptionIconMaps(entities);
   await settle([
-    ...(await renderIconArtifacts(ROOT, optionIconMapNames(optionIconMaps))),
-    ...renderOptionIconMaps(optionIconMaps),
+    ...(await renderIconArtifacts(ROOT)),
     ...renderEntityArtifacts(entities),
     renderOverrideComparisonArtifact(declarations, entities),
     ...renderRelationArtifacts(entities),
