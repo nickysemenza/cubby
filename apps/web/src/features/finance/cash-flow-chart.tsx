@@ -1,7 +1,7 @@
 import type { CashFlowProjectionOut } from "@cubby/schemas/cash-flow";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { BarCustomLayerProps, BarDatum } from "@nivo/bar";
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import { RecordBucketLabel } from "~/entity/components/record-mark";
 import { monthLabel } from "~/features/project/project-formatting";
@@ -152,9 +152,12 @@ const netLineLayer = (rows: readonly MonthDatum[]) =>
 export function CashFlowChart({
   data,
   onOpen,
+  legend,
 }: {
   data: CashFlowProjectionOut;
   onOpen: (target: CashFlowSegmentTarget) => void;
+  /** The series key, drawn inside the card under the plot. */
+  legend?: ReactNode;
 }) {
   const view = useMemo(() => {
     const segments = cashFlowSegments(data);
@@ -223,6 +226,13 @@ export function CashFlowChart({
   const stride = Math.ceil(view.rows.length / 12);
   return (
     <NivoChartCard
+      title="Monthly outflow and net"
+      meta="Spending stacks above $0, scenario inflow sits below, and the line is each month's net."
+      legend={
+        legend == null ? undefined : (
+          <div className="mt-2 border-t border-border pt-2">{legend}</div>
+        )
+      }
       rows={view.totals.map(({ segment, value }) => ({
         key: segment.key,
         label: (
@@ -279,7 +289,10 @@ export function CashFlowChart({
             {
               axis: "y",
               value: 0,
-              lineStyle: { stroke: "var(--foreground)", strokeWidth: 1 },
+              lineStyle: {
+                stroke: "var(--muted-foreground)",
+                strokeWidth: 1,
+              },
             },
           ]}
           layers={["grid", "axes", "bars", "markers", view.netLine]}
@@ -309,8 +322,17 @@ export function CashFlowChart({
                     {formatCurrency(Math.abs(value ?? 0))}
                   </strong>
                 </div>
-                <div className="mt-1 text-xs text-muted-foreground tabular-nums">
-                  Net {formatCurrency(row.net)}
+                <div className="mt-1 border-t border-border pt-1 text-xs text-muted-foreground tabular-nums">
+                  Net{" "}
+                  <span
+                    className={
+                      row.net < 0
+                        ? "font-mono text-destructive"
+                        : "font-mono text-foreground"
+                    }
+                  >
+                    {formatCurrency(row.net)}
+                  </span>
                   {segment?.target ? " · Click to open" : ""}
                 </div>
               </ChartTooltip>

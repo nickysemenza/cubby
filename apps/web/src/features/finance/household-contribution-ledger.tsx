@@ -21,6 +21,7 @@ import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 function CheckMark({ ok }: { ok: boolean }) {
@@ -31,7 +32,27 @@ function CheckMark({ ok }: { ok: boolean }) {
   );
 }
 
-function AccountingChecks({ data }: { data: HouseholdContributionLedgerOut }) {
+/** The report's frame: the Insights page's gutter, wide enough for seven columns. */
+const FRAME = "mx-auto w-full max-w-6xl px-4 py-4 md:px-6";
+
+const AMOUNT_CELL = "text-right font-mono text-xs tabular-nums";
+
+/** A ledger column figure: blank when unknown, quiet at zero so movement stands out. */
+function ledgerAmount(value: number | undefined) {
+  if (value === undefined) return null;
+  const text = formatCurrency(value, 2, { fixedCents: true });
+  return Math.round(value * 100) === 0 ? (
+    <span className="text-muted-foreground">{text}</span>
+  ) : (
+    text
+  );
+}
+
+type AccountingCheck = { label: string; ok: boolean; value: string };
+
+function accountingChecks(
+  data: HouseholdContributionLedgerOut,
+): AccountingCheck[] {
   const consumptionComplete =
     Math.round(
       (data.checks.consumedTotal + data.unattributed.consumption) * 100,
@@ -43,7 +64,7 @@ function AccountingChecks({ data }: { data: HouseholdContributionLedgerOut }) {
   const positionMatches =
     Math.round(data.checks.positionNet * 100) ===
     Math.round((data.checks.fundedTotal - data.checks.consumedTotal) * 100);
-  const checks = [
+  return [
     {
       label: "Consumption allocation",
       ok: consumptionComplete,
@@ -65,9 +86,12 @@ function AccountingChecks({ data }: { data: HouseholdContributionLedgerOut }) {
       value: `${formatCurrency(data.checks.positionNet)} net position`,
     },
   ];
+}
 
+function AccountingChecks({ checks }: { checks: readonly AccountingCheck[] }) {
   return (
     <StaticTable
+      containerClassName="border border-border"
       rows={checks}
       rowKey={(check) => check.label}
       columns={[
@@ -78,7 +102,9 @@ function AccountingChecks({ data }: { data: HouseholdContributionLedgerOut }) {
           cell: (check) => (
             <Row align="center" gap="xs">
               <CheckMark ok={check.ok} />
-              <span>{check.label}</span>
+              <span className={check.ok ? undefined : "text-warning-ink"}>
+                {check.label}
+              </span>
             </Row>
           ),
         },
@@ -86,7 +112,7 @@ function AccountingChecks({ data }: { data: HouseholdContributionLedgerOut }) {
           id: "column-1",
           header: "Result",
           headClassName: "w-64 text-right",
-          cellClassName: "text-right font-mono text-2xs tabular-nums",
+          cellClassName: "text-right font-mono text-xs tabular-nums",
           cell: (check) => check.value,
         },
       ]}
@@ -99,10 +125,8 @@ function HouseholdContributionLedgerReport({
 }: {
   data: HouseholdContributionLedgerOut;
 }) {
-  const id = useId();
-  const partyHeadingId = `${id}-parties`;
-  const checksHeadingId = `${id}-checks`;
-  const gapsHeadingId = `${id}-gaps`;
+  const checks = accountingChecks(data);
+  const passing = checks.filter((check) => check.ok).length;
   return (
     <Stack gap="lg">
       <KeyNumbers
@@ -113,50 +137,43 @@ function HouseholdContributionLedgerReport({
             label: "Whole-group cost",
             value: formatCurrency(data.checks.expenseTotal),
             money: true,
+            context: `Through ${data.asOf}`,
           },
           {
             label: "Attributed consumption",
             value: formatCurrency(data.checks.consumedTotal),
             money: true,
+            context: `${formatCurrency(data.unattributed.consumption)} unattributed`,
           },
           {
             label: "Initial outlays",
             value: formatCurrency(data.checks.fundedTotal),
             money: true,
+            context: `${formatCurrency(data.unattributed.funding)} unattributed`,
           },
           {
             label: "Net position",
             value: formatCurrency(data.checks.positionNet),
             money: true,
+            context: `Across ${countLabel(data.parties.length, "party")}`,
           },
         ]}
       />
 
-      <section aria-labelledby={partyHeadingId}>
-        <div className="mb-2 flex items-baseline justify-between gap-2 border-b border-foreground pb-1">
-          <h2 id={partyHeadingId} className="my-0 eyebrow">
-            Household contribution by party
-          </h2>
-          <Row align="center" gap="sm">
-            {/* This report is the numbers; the records behind them live on
-                their own pages. */}
-            <Link
-              to="/ledger-parties"
-              className="text-2xs text-primary hover:underline"
-            >
-              Parties
-            </Link>
-            <Link
-              to="/ledger-transfers"
-              className="text-2xs text-primary hover:underline"
-            >
-              Transfers
-            </Link>
-            <span className="font-mono text-2xs text-muted-foreground">
-              {data.parties.length} parties
-            </span>
-          </Row>
-        </div>
+      <Section
+        headingAs="h2"
+        title="Contribution by party"
+        count={data.parties.length}
+        caption="Consumption, funding and transfers determine each party’s position."
+        actions={
+          // This report is the numbers; the records behind them live on
+          // their own pages.
+          <>
+            <Link to="/ledger-parties">Parties</Link>
+            <Link to="/ledger-transfers">Transfers</Link>
+          </>
+        }
+      >
         <StaticTable
           containerClassName="border border-border"
           rows={data.parties}
@@ -168,7 +185,10 @@ function HouseholdContributionLedgerReport({
               headClassName: "w-40",
               cell: (row) => (
                 <Stack gap="tight" className="min-w-0">
-                  <span className="truncate font-medium" title={row.party.name}>
+                  <span
+                    className="truncate font-medium text-foreground-strong"
+                    title={row.party.name}
+                  >
                     {row.party.name}
                   </span>
                   <FieldEnumValue
@@ -189,92 +209,68 @@ function HouseholdContributionLedgerReport({
               id: "column-1",
               header: "Consumed",
               headClassName: "w-28 text-right",
-              cellClassName: "text-right font-mono text-xs tabular-nums",
-              cell: (row) =>
-                row.consumed === undefined
-                  ? null
-                  : formatCurrency(row.consumed, 2, { fixedCents: true }),
+              cellClassName: AMOUNT_CELL,
+              cell: (row) => ledgerAmount(row.consumed),
             },
             {
               id: "column-2",
               header: "Initial outlay",
               headClassName: "w-32 text-right",
-              cellClassName: "text-right font-mono text-xs tabular-nums",
-              cell: (row) =>
-                row.initiallyOutlaid === undefined
-                  ? null
-                  : formatCurrency(row.initiallyOutlaid, 2, {
-                      fixedCents: true,
-                    }),
+              cellClassName: AMOUNT_CELL,
+              cell: (row) => ledgerAmount(row.initiallyOutlaid),
             },
             {
               id: "column-3",
               header: "Sent",
               headClassName: "w-24 text-right",
-              cellClassName: "text-right font-mono text-xs tabular-nums",
-              cell: (row) =>
-                row.transfersSent === undefined
-                  ? null
-                  : formatCurrency(row.transfersSent, 2, { fixedCents: true }),
+              cellClassName: AMOUNT_CELL,
+              cell: (row) => ledgerAmount(row.transfersSent),
             },
             {
               id: "column-4",
               header: "Received",
               headClassName: "w-24 text-right",
-              cellClassName: "text-right font-mono text-xs tabular-nums",
-              cell: (row) =>
-                row.transfersReceived === undefined
-                  ? null
-                  : formatCurrency(row.transfersReceived, 2, {
-                      fixedCents: true,
-                    }),
+              cellClassName: AMOUNT_CELL,
+              cell: (row) => ledgerAmount(row.transfersReceived),
             },
             {
               id: "column-5",
               header: "Contribution",
-              headClassName: "w-32 text-right",
-              cellClassName:
-                "text-right font-mono text-xs tabular-nums font-semibold text-foreground",
-              cell: (row) =>
-                row.netContribution === undefined
-                  ? null
-                  : formatCurrency(row.netContribution, 2, {
-                      fixedCents: true,
-                    }),
+              // A hairline sets the derived figures apart from their inputs.
+              headClassName: "w-32 border-s border-border text-right",
+              cellClassName: `${AMOUNT_CELL} border-s border-border font-semibold text-foreground-strong`,
+              cell: (row) => ledgerAmount(row.netContribution),
             },
             {
               id: "column-6",
               header: "Position",
               headClassName: "w-28 text-right",
-              cellClassName:
-                "text-right font-mono text-xs tabular-nums font-semibold text-foreground",
-              cell: (row) =>
-                row.position === undefined
-                  ? null
-                  : formatCurrency(row.position, 2, { fixedCents: true }),
+              cellClassName: `${AMOUNT_CELL} font-semibold text-foreground-strong`,
+              cell: (row) => ledgerAmount(row.position),
             },
           ]}
         />
-      </section>
+      </Section>
 
-      <section aria-labelledby={checksHeadingId}>
-        <div className="mb-2 border-b border-foreground pb-1">
-          <h2 id={checksHeadingId} className="my-0 eyebrow">
-            Accounting checks
-          </h2>
-        </div>
-        <AccountingChecks data={data} />
-      </section>
+      <Section
+        headingAs="h2"
+        title="Accounting checks"
+        count={`${passing}/${checks.length} pass`}
+        caption="Check attribution, transfers and the sum of all positions."
+      >
+        <AccountingChecks checks={checks} />
+      </Section>
 
-      <section aria-labelledby={gapsHeadingId}>
-        <div className="mb-2 flex items-baseline justify-between gap-2 border-b border-foreground pb-1">
-          <h2 id={gapsHeadingId} className="my-0 eyebrow">
-            Reconciliation gaps
-          </h2>
-          {data.gapsTruncated && (
+      <Section
+        headingAs="h2"
+        title="Reconciliation gaps"
+        count={data.gaps.length}
+        actions={
+          data.gapsTruncated ? (
             <Badge variant="warning">First 200 shown</Badge>
-          )}
-        </div>
+          ) : undefined
+        }
+      >
         {data.gaps.length === 0 ? (
           <Alert>
             <SuccessIcon className="size-3.5 text-positive" />
@@ -286,7 +282,7 @@ function HouseholdContributionLedgerReport({
         ) : (
           <ContributionGapsTable gaps={data.gaps} />
         )}
-      </section>
+      </Section>
     </Stack>
   );
 }
@@ -300,10 +296,10 @@ export function HouseholdContributionLedger() {
   );
 
   return (
-    <Stack gap="lg">
-      <Row align="end" wrap gap="sm" className="border-b border-border pb-2">
+    <Stack gap="lg" className={FRAME}>
+      <Row align="end" wrap gap="sm" className="border-b border-border pb-3">
         <label className="grid gap-1 text-xs" htmlFor={asOfId}>
-          <span className="eyebrow">As of</span>
+          <span className="text-muted-foreground">As of</span>
           <DatePickerInput
             id={asOfId}
             value={asOf}
@@ -350,16 +346,13 @@ function LedgerRead({
           onRetry={() => void refetch()}
         />
       )}
-      <p className="my-0 font-mono text-2xs text-muted-foreground">
-        Reporting through {data.asOf}
-      </p>
       <HouseholdContributionLedgerReport data={data} />
     </Stack>
   );
 }
 
 const LEDGER_SECTIONS = [
-  "Household contribution by party",
+  "Contribution by party",
   "Accounting checks",
   "Reconciliation gaps",
 ];
@@ -368,37 +361,31 @@ const LEDGER_SECTIONS = [
 function LedgerSkeleton() {
   return (
     <Stack
-      gap="sm"
+      gap="lg"
       aria-busy="true"
       aria-label="Loading household contribution ledger"
     >
-      <Skeleton className="h-3 w-40" />
-      <Stack gap="lg">
-        <KeyNumbers
-          layout="strip"
-          label="Contribution totals"
-          items={[]}
-          loadingCount={4}
-        />
-        {LEDGER_SECTIONS.map((title, index) => (
-          <section key={title} aria-label={title}>
-            <div className="mb-2 border-b border-foreground pb-1">
-              <h2 className="my-0 eyebrow">{title}</h2>
-            </div>
-            <div className="border border-border px-3">
-              {Array.from({ length: index === 1 ? 4 : 3 }, (_, row) => (
-                <div
-                  key={row}
-                  className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-4 border-b border-border py-2.5 last:border-b-0"
-                >
-                  <Skeleton className={row % 2 ? "h-3 w-2/5" : "h-3 w-3/5"} />
-                  <Skeleton className="h-3 w-full" />
-                </div>
-              ))}
-            </div>
-          </section>
-        ))}
-      </Stack>
+      <KeyNumbers
+        layout="strip"
+        label="Contribution totals"
+        items={[]}
+        loadingCount={4}
+      />
+      {LEDGER_SECTIONS.map((title, index) => (
+        <Section key={title} headingAs="h2" title={title}>
+          <div className="border border-border px-3">
+            {Array.from({ length: index === 1 ? 4 : 3 }, (_, row) => (
+              <div
+                key={row}
+                className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-4 border-b border-border py-2.5 last:border-b-0"
+              >
+                <Skeleton className={row % 2 ? "h-3 w-2/5" : "h-3 w-3/5"} />
+                <Skeleton className="h-3 w-full" />
+              </div>
+            ))}
+          </div>
+        </Section>
+      ))}
     </Stack>
   );
 }

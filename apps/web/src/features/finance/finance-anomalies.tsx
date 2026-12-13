@@ -7,6 +7,7 @@ import { observability } from "~/integrations/tanstack-query/generated/domains/o
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -102,8 +103,42 @@ function AnomalyGroups({ data: raw }: { data: Anomalies }) {
     data.unmatchedSettlements.length;
   if (total === 0)
     return <EmptyState size="inline">No anomalies detected</EmptyState>;
+  // One tally per check; a clear check stays on the strip, muted, so the
+  // reader sees what was checked as well as what tripped.
+  const tally = (label: string, count: number, context: string) => ({
+    label,
+    value: formatCount(count),
+    tone: count > 0 ? ("warning" as const) : ("muted" as const),
+    context,
+  });
   return (
     <Stack gap="md">
+      <KeyNumbers
+        layout="strip"
+        label="Anomaly counts"
+        items={[
+          tally(
+            "Missing bills",
+            data.missingRecurringBills.length,
+            "Past the expected date",
+          ),
+          tally(
+            "Spending spikes",
+            data.categorySpikes.length,
+            "Last 30 days vs 3 months",
+          ),
+          tally(
+            "Unsettled purchases",
+            data.unsettledPurchases.length,
+            "No settlement after 14 days",
+          ),
+          tally(
+            "Unmatched settlements",
+            data.unmatchedSettlements.length,
+            "No purchase after 7 days",
+          ),
+        ]}
+      />
       <Group
         title="Missing recurring bills"
         items={data.missingRecurringBills}
@@ -144,7 +179,7 @@ function AnomalyGroups({ data: raw }: { data: Anomalies }) {
               </>
             }
             trailing={
-              <span className="font-mono text-xs text-warning-ink tabular-nums">
+              <span className="font-mono text-xs font-medium text-warning-ink tabular-nums">
                 +{formatPercent(spike.deltaPct / 100)}
               </span>
             }

@@ -33,14 +33,28 @@ const MEAL_ROWS = 5;
 /** The recurring meal verbs: "What can I make?" and the shopping list. */
 const mealActions = actionsForSurface("home-quick");
 
-function MealsSection({ children }: { children: ReactNode }) {
+function MealsSection({
+  summary,
+  children,
+}: {
+  /** Today's count beside the title, so the sheet opens on the rows. */
+  summary?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <TodaySection
       id="today-meals"
       title="Meals"
+      count={
+        summary != null ? (
+          <span className="truncate text-xs text-muted-foreground">
+            {summary}
+          </span>
+        ) : null
+      }
       action={<Link to="/meals">Week plan</Link>}
     >
-      <SunroomSheet className="px-3.5 py-3">{children}</SunroomSheet>
+      <SunroomSheet className="px-3 py-1">{children}</SunroomSheet>
     </TodaySection>
   );
 }
@@ -82,8 +96,14 @@ function TodayMealsContent({
   const meals = mealsQuery.data ?? [];
   const later = meals.length - MEAL_ROWS;
   const tonight = meals.filter((item) => item.date === asOf.meals.from);
+  const summary =
+    mealsQuery.data === undefined || meals.length === 0
+      ? null
+      : tonight.length === 0
+        ? "Nothing planned for today yet"
+        : `${countLabel(tonight.length, "meal")} planned today`;
   return (
-    <MealsSection>
+    <MealsSection summary={summary}>
       {mealsQuery.isError ? (
         <ErrorDisplay
           error={mealsQuery.error}
@@ -94,7 +114,7 @@ function TodayMealsContent({
       ) : mealsQuery.data === undefined ? (
         <HomeRowsLoading label="Loading meals" rows={2} />
       ) : meals.length === 0 ? (
-        <EmptyState size="inline">
+        <EmptyState size="inline" className="py-1.5">
           Nothing planned this week. <Link to="/meals">Plan a meal</Link>.
         </EmptyState>
       ) : (
@@ -104,11 +124,6 @@ function TodayMealsContent({
             .map((item) => ({ entityKind: "meal", entityId: item.id }))}
         >
           <DenseCellContext.Provider value={{ linksTo: null }}>
-            <p className="mb-1.5 text-xs text-muted-foreground">
-              {tonight.length === 0
-                ? "Nothing planned for today yet."
-                : `${countLabel(tonight.length, "meal")} planned today`}
-            </p>
             <HomeList label="Meals ahead">
               {meals.slice(0, MEAL_ROWS).map((item) => {
                 const mealType = fieldValueOf(item.fields.mealType);
@@ -126,7 +141,7 @@ function TodayMealsContent({
                     className={cn(
                       "relative",
                       item.date === asOf.meals.from &&
-                        "font-medium text-foreground-strong",
+                        "font-medium text-foreground-strong [&>span:first-child]:font-medium [&>span:first-child]:text-foreground-strong",
                     )}
                     leading={
                       item.date === asOf.meals.from
@@ -151,10 +166,11 @@ function TodayMealsContent({
           </DenseCellContext.Provider>
         </EntityDisplayImagesProvider>
       )}
-      <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-        {later > 0 && (
-          <span className="me-1">{formatCount(later)} more this week</span>
-        )}
+      <p className="flex flex-wrap items-center gap-1.5 border-t border-hairline-soft py-1.5 text-xs text-muted-foreground">
+        {/* Always present, so the meal verbs keep the trailing edge. */}
+        <span className="me-auto">
+          {later > 0 ? `${formatCount(later)} more this week` : null}
+        </span>
         {mealActions.map((action) => (
           <Button
             key={action.id}

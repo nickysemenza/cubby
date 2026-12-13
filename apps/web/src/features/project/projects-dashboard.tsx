@@ -38,6 +38,7 @@ import { image } from "~/integrations/tanstack-query/generated/domains/image.gen
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
 import type { CubbyRow } from "~/ui/data-ink/table/table-features";
 import { Image } from "~/ui/domain/image";
 import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
@@ -332,7 +333,15 @@ function OverviewView({
   );
 
   return (
-    <Stack className="pt-4">
+    <Stack className="pt-3">
+      {/* Figures first: the portfolio at a glance, then what needs a hand,
+          then the work and the projects themselves. */}
+      <KeyNumbers
+        layout="strip"
+        label="Portfolio summary"
+        items={summaryItems}
+      />
+
       <NeedsAttention
         items={data.attention}
         incompleteCount={data.attentionIncompleteProjectIds.length}
@@ -340,27 +349,27 @@ function OverviewView({
 
       <NextWork tasks={data.nextTasks} />
 
-      <KeyNumbers
-        layout="strip"
-        label="Portfolio summary"
-        items={summaryItems}
-      />
-
       {/* "Projects", not "Active projects" — the summary tile above already
           says that; identical text on both would be a strict-mode-locator
           collision in e2e tests and a redundant label for a real reader. */}
-      <Section headingAs="h2" title="Projects">
+      <Section
+        headingAs="h2"
+        title="Projects"
+        count={data.projects.length}
+        actions={
+          data.completedCount > 0 ? (
+            <Link
+              to="/projects"
+              search={{ view: "table", statuses: "done" }}
+              className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+            >
+              {countLabel(data.completedCount, "completed project")} — view
+              completed →
+            </Link>
+          ) : undefined
+        }
+      >
         <ProjectCards projects={data.projects} coverImages={coverImages} />
-        {data.completedCount > 0 && (
-          <Link
-            to="/projects"
-            search={{ view: "table", statuses: "done" }}
-            className="text-xs text-muted-foreground hover:text-foreground hover:underline"
-          >
-            {countLabel(data.completedCount, "completed project")} — view
-            completed →
-          </Link>
-        )}
       </Section>
 
       <Section
@@ -394,58 +403,70 @@ function NextWork({ tasks }: { tasks: TaskOut[] }) {
     [tasks],
   );
   const projectImages = useEntityDisplayImages(projectRefs);
-  if (tasks.length === 0) return null;
 
   return (
     <Section
       headingAs="h2"
       title="Next work"
+      count={tasks.length}
       caption="Upcoming actionable tasks across your projects"
     >
-      <Stack gap="xs">
-        {tasks.map((task) => {
-          const effectiveTaskProjectId = fieldValueOf(task.fields.projectId);
-          return (
-            <Row key={task.id} align="center" gap="sm" className="text-sm">
-              <StatusIcon status={task.status} />
-              <EntityRefLink
-                entity="task"
-                id={task.id}
-                name={task.name}
-                bare
-                className="truncate"
-              />
-              {task.projectName && effectiveTaskProjectId && (
-                <span className="max-w-40 min-w-0 text-xs text-muted-foreground">
-                  <EntityRefLink
-                    displayImage={
-                      projectImages[
-                        entityDisplayImageKey({
-                          entityKind: "project",
-                          entityId: effectiveTaskProjectId,
-                        })
-                      ] ?? null
-                    }
-                    entity="project"
-                    data={{
-                      id: effectiveTaskProjectId,
-                      name: task.projectName,
-                    }}
-                  />
-                </span>
-              )}
-              {(task.due?.start ?? null) && (
-                <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-                  <DateDisplay
-                    start={task.due?.start ?? null}
-                    end={task.due?.end ?? null}
-                  />
-                </span>
-              )}
-            </Row>
-          );
-        })}
-      </Stack>
+      {tasks.length === 0 ? (
+        <EmptyState size="inline">
+          No upcoming actionable tasks in these projects.
+        </EmptyState>
+      ) : (
+        <ul className="divide-y divide-border">
+          {tasks.map((task) => {
+            const effectiveTaskProjectId = fieldValueOf(task.fields.projectId);
+            return (
+              <Row
+                key={task.id}
+                as="li"
+                align="center"
+                gap="sm"
+                className="min-h-(--table-row-height) py-1 text-sm"
+              >
+                <StatusIcon status={task.status} />
+                <EntityRefLink
+                  entity="task"
+                  id={task.id}
+                  name={task.name}
+                  bare
+                  className="truncate"
+                />
+                {task.projectName && effectiveTaskProjectId && (
+                  <span className="max-w-40 min-w-0 text-xs text-muted-foreground">
+                    <EntityRefLink
+                      displayImage={
+                        projectImages[
+                          entityDisplayImageKey({
+                            entityKind: "project",
+                            entityId: effectiveTaskProjectId,
+                          })
+                        ] ?? null
+                      }
+                      entity="project"
+                      data={{
+                        id: effectiveTaskProjectId,
+                        name: task.projectName,
+                      }}
+                    />
+                  </span>
+                )}
+                {(task.due?.start ?? null) && (
+                  <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                    <DateDisplay
+                      start={task.due?.start ?? null}
+                      end={task.due?.end ?? null}
+                    />
+                  </span>
+                )}
+              </Row>
+            );
+          })}
+        </ul>
+      )}
     </Section>
   );
 }
@@ -533,6 +554,9 @@ function ProjectCard({
   const estimate = rollup?.subtree.costEstimate;
   const hasEstimate = estimate != null;
   const overBudget = estimate != null && spent != null && spent > estimate;
+  // Same subtree scope as the spend badge: a parent card counts its
+  // sub-projects' tasks too, and says so in the meter's title.
+  const tasks = rollup?.subtree;
   const current =
     inspection != null && inspection.currentRowId === inspection.row.id;
   const selected = inspection?.row.getIsSelected() ?? false;
@@ -665,6 +689,30 @@ function ProjectCard({
           )}
         </FieldValueMark>
       </Row>
+      {tasks && tasks.taskCount > 0 && (
+        <div
+          className="mt-2 flex items-center gap-2 text-xs text-muted-foreground"
+          title={`${tasks.doneTaskCount} of ${tasks.taskCount} tasks done${
+            tasks.projectCount > 0 ? ", sub-projects included" : ""
+          }`}
+        >
+          <MeterBar
+            value={tasks.doneTaskCount}
+            max={tasks.taskCount}
+            size="xs"
+            className="flex-1"
+            fillClassName="bg-progress-done"
+          />
+          <FieldValueMark envelope={project.fields.rollup}>
+            <span className="shrink-0">
+              <span className="font-mono tabular-nums">
+                {tasks.doneTaskCount}/{tasks.taskCount}
+              </span>{" "}
+              tasks
+            </span>
+          </FieldValueMark>
+        </div>
+      )}
     </Panel>
   );
 }

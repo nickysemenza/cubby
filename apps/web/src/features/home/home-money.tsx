@@ -82,7 +82,7 @@ export function HomeMoney({ asOf }: { asOf: HomeAsOfWindow }) {
       title="Monthly spend"
       action={<Link to="/finance/expenses">Expenses</Link>}
     >
-      <SunroomSheet className="px-3.5 py-3">
+      <SunroomSheet className="px-3 py-2.5">
         <QuerySection
           title="recorded spend"
           fallback={<HomeRowsLoading label="Loading recorded spend" />}
@@ -108,14 +108,17 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
   const settled = Math.max(0, current.net - current.committed);
   const committed = Math.max(0, current.committed);
   const ahead = pace !== null && pace.delta > 0;
+  // Prior months oldest first, so the bars read left to right like a chart.
+  const priorMonths = monthly.slice(0, -1);
+  const busiest = Math.max(1, ...priorMonths.map((row) => row.net));
   return (
-    <div className="flex flex-col gap-2.5">
-      <div className="flex items-baseline justify-between gap-3">
-        <div>
-          <div className="font-mono text-[1.75rem] leading-none font-normal tracking-[-0.03em] text-foreground-strong tabular-nums">
+    <div className="flex flex-col gap-2">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="font-mono text-hero leading-none font-normal tracking-[-0.03em] text-foreground-strong tabular-nums">
             {formatCurrency(current.net)}
           </div>
-          <div className="mt-1 text-xs text-muted-foreground">
+          <div className="mt-1.5 text-xs text-muted-foreground">
             {formatCalendarDay(`${current.month}-01`, "monthShort")} to date ·{" "}
             {countLabel(current.count, "expense", { formatted: true })}
           </div>
@@ -123,8 +126,7 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
         {pace ? (
           <Badge
             variant={ahead ? "urgency" : "positive"}
-            size="lg"
-            className="font-mono tabular-nums"
+            className="mt-0.5 shrink-0 font-mono tabular-nums"
           >
             {ahead ? "+" : "−"}
             {Math.abs(Math.round(pace.delta * 100))}% vs pace
@@ -135,7 +137,7 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
         <>
           <div
             aria-hidden="true"
-            className="relative h-2.5 overflow-hidden rounded-full bg-well"
+            className="relative h-2 overflow-hidden rounded-full bg-well"
           >
             <span
               className="absolute inset-y-0 left-0 bg-domain-finance"
@@ -177,26 +179,44 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
       ) : null}
       <ul
         aria-label="Recorded spend by month"
-        className="grid grid-cols-5 gap-1 border-t border-hairline-soft pt-2"
+        className="grid grid-cols-5 gap-1.5 border-t border-hairline-soft pt-2"
       >
-        {monthly
-          .slice(0, -1)
-          .reverse()
-          .map((row) => (
-            <li key={row.month} className="min-w-0 text-center">
-              <div className="text-2xs text-muted-foreground">
+        {priorMonths.map((row) => (
+          <li
+            key={row.month}
+            className="flex min-w-0 flex-col gap-1 text-center"
+          >
+            {/* Each prior month's net against the busiest one shown. */}
+            <span
+              aria-hidden="true"
+              className="mx-auto flex h-5 w-full max-w-10 items-end border-b border-hairline-soft"
+            >
+              <span
+                className="block w-full rounded-t-[2px] bg-domain-finance/55"
+                style={{
+                  height: `${row.net > 0 ? Math.max(8, (row.net / busiest) * 100) : 0}%`,
+                }}
+              />
+            </span>
+            <span className="flex min-w-0 flex-col">
+              <span className="text-2xs text-muted-foreground">
                 {formatCalendarDay(`${row.month}-01`, "monthShort")}
-              </div>
-              <div
+              </span>
+              <span
                 className={cn(
                   "truncate font-mono text-xs tabular-nums",
-                  row.net < 0 ? "text-chart-negative" : "text-foreground",
+                  row.net < 0
+                    ? "text-chart-negative"
+                    : row.net === 0
+                      ? "text-muted-foreground"
+                      : "text-foreground",
                 )}
               >
                 {formatCurrency(row.net, 0)}
-              </div>
-            </li>
-          ))}
+              </span>
+            </span>
+          </li>
+        ))}
       </ul>
     </div>
   );
