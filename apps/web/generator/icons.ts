@@ -25,7 +25,7 @@ const SWIFT_ICON_PATH =
 const entries = Object.entries(ICONS) as [IconName, IconSpec][];
 
 /** `cashFlow` → `cash-flow`: the module file name. */
-const iconModuleName = (name: string): string =>
+export const iconModuleName = (name: string): string =>
   name.replaceAll(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`);
 
 /** `cashFlow` → `CashFlowIcon`: the module's export. */
@@ -225,11 +225,18 @@ ${apple.map(([name, spec]) => `        case .${swiftCase(name)}: ${JSON.stringif
   };
 };
 
+/**
+ * `generatedIconNames` are icons other artifacts of this same batch import
+ * (the option icon maps). The scan skips `.gen.ts`, so they arrive here
+ * instead of being read back from a previous run's output.
+ */
 export const renderIconArtifacts = async (
   root: string,
+  generatedIconNames: Iterable<string> = [],
 ): Promise<EntityArtifacts[]> => {
   validateIconRegistry();
   const used = await importedIconModules(root);
+  for (const name of generatedIconNames) used.add(iconModuleName(name));
   const byModule = new Map(
     entries.map(([name, spec]) => [
       iconModuleName(name),

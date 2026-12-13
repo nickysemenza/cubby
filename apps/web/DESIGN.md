@@ -85,6 +85,8 @@ When adding a component under `src/ui/`, register its file in `src/features/syst
 
 Every icon is named for what it means in `packages/shared/src/icons.ts`, which pairs a Phosphor glyph (web) with an SF Symbol (Apple). To add one, add an entry named for the meaning (`archive`, not `box`), mark a reused glyph with `sameGlyphAs`, and run `pnpm generate`. Web imports `~/ui/icons/<name>.gen` (`EditIcon`); schema data (option glyphs, entity and sidebar icons) stores the name. Only the registry modules import `@phosphor-icons/*`.
 
+Option glyphs load lazily through `ui/domain/option-glyphs.gen.ts`, except two rosters drawn synchronously. `pnpm generate` turns the `productCategory.feature` and `location.type` option glyphs into `CATEGORY_ICONS` and `LOCATION_ICONS` (`~/entity/generated/{category,location}-icons.gen`), value → component. It fails on a missing, extra or duplicate value. To change a category or location icon, edit the option's `glyph` in its declaration, never a web map.
+
 ## Do's and Don'ts
 
 ### Do
