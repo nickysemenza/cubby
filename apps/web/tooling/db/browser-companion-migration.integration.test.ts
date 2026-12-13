@@ -7,7 +7,7 @@ it("archives every retailer key without carrying any over as a member key", asyn
   await withMigrationDatabase(async (client) => {
     const db = drizzle({ client, paramsInErrors: true });
     await migrateDatabase(db, {
-      through: "20261213001919_retire_retailer_crawler_evidence",
+      through: "20261213183326_cooking_prep_tare_and_notes",
     });
     await client.query(`INSERT INTO "Entity" (id,kind,shortcode) VALUES
       (gen_random_uuid(),'vendor','VEN-ABCDE'),(gen_random_uuid(),'ledgerParty','LPY-ABCDE'),
@@ -33,7 +33,7 @@ it("archives every retailer key without carrying any over as a member key", asyn
       RETURNING *`);
     expect(grants.rows.filter((row) => row.revokedAt === null)).toHaveLength(2);
 
-    await migrateDatabase(db, { through: "20261213175931_browser_companion" });
+    await migrateDatabase(db, { through: "20261213212701_browser_companion" });
 
     expect(
       (

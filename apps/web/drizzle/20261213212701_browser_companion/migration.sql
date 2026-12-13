@@ -1,14 +1,3 @@
--- Browser Companion: one revocable key per member Chrome installation
--- (BrowserCompanionGrant) replaces one key per retailer account
--- (RetailerCaptureGrant), with member-wide defaults
--- (MemberBrowserCompanionSettings), ephemeral background-runner state
--- (BrowserCaptureCoordination) and three nullable VendorAccount overrides
--- that inherit those defaults, plus per-key media upload reservations
--- (BrowserMediaReservation).
--- No retailer key carries over: every member signs the extension in again, so
--- a revoked, reassigned or stale credential never regains access. The retired
--- table is retained evidence: it moves to the archive schema without its
--- foreign keys or secondary indexes.
 CREATE TABLE "BrowserCaptureCoordination" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 	"ledgerPartyId" uuid NOT NULL,
@@ -28,10 +17,10 @@ CREATE TABLE "BrowserCaptureCoordination" (
 	"attemptCount" integer DEFAULT 0 NOT NULL,
 	"createdAt" timestamp DEFAULT now() NOT NULL,
 	"updatedAt" timestamp DEFAULT now() NOT NULL,
+	CONSTRAINT "BrowserCaptureCoordination_pauseScopeKey_check" CHECK ("pauseScopeKey" ~ '^(account|domain):.+'),
 	CONSTRAINT "BrowserCaptureCoordination_targetKind_check" CHECK ("targetKind" IN ('order_detail', 'product_enrichment')),
 	CONSTRAINT "BrowserCaptureCoordination_status_check" CHECK ("status" IN ('active', 'needs_human', 'cooldown')),
-	CONSTRAINT "BrowserCaptureCoordination_reason_check" CHECK ("reason" IS NULL OR "reason" IN ('login_required', 'captcha', 'not_found', 'layout_changed', 'network', 'denied_domain', 'other')),
-	CONSTRAINT "BrowserCaptureCoordination_pauseScopeKey_check" CHECK ("pauseScopeKey" ~ '^(account|domain):.+')
+	CONSTRAINT "BrowserCaptureCoordination_reason_check" CHECK ("reason" IS NULL OR "reason" IN ('login_required', 'captcha', 'not_found', 'layout_changed', 'network', 'denied_domain', 'other'))
 );
 --> statement-breakpoint
 CREATE TABLE "BrowserCompanionGrant" (
