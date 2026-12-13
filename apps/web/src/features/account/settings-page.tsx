@@ -22,6 +22,7 @@ import { ChatGptPlanSettings } from "~/features/account/chatgpt-plan-card";
 import { ParcelConnection } from "~/features/account/parcel-connection";
 import { PurchaseImportAgentConnection } from "~/features/account/purchase-import-agent-connection";
 import { ShopConnection } from "~/features/account/shop-connection";
+import { BrowserCompanionSettings } from "~/features/browser-companion/browser-companion-settings";
 import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dialog";
 import { MailImportSettings } from "~/features/email/mail-import-card";
 import { MaintenanceSettings } from "~/features/maintenance/maintenance-settings";
@@ -94,6 +95,13 @@ export function SettingsPage({
                 id: "parcel",
                 title: "Parcel",
                 content: <ParcelConnection />,
+              },
+              {
+                id: "browser-companion",
+                title: "Browser Companion",
+                description:
+                  "Connected Chrome browsers, sign-in handoffs and capture defaults.",
+                content: <BrowserCompanionSettings />,
               },
             ],
           },

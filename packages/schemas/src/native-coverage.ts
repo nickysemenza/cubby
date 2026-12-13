@@ -462,6 +462,10 @@ export const nativeCoverage = {
     // The agent conversation is web-only on purpose: it streams from the import-run agent route (SSE
     // plus prompt and abort over its own protocol), not a Cubby operation, and CubbyKit has no
     // client, reconnect or transcript model for it.
+    "vendorAccount.browser-capture": handoff(
+      { section: "browser-capture", label: "Open browser capture on web" },
+      "Per-store capture overrides and Chrome access health are reviewed on web.",
+    ),
     "project.schedule": handoff(
       { section: "schedule", label: "Open schedule on web" },
       "Project schedules are reviewed on web.",
