@@ -1,0 +1,78 @@
+import Foundation
+import SwiftUI
+import CubbyDesignSystem
+import CubbyDesignSystemKitchenSink
+import CubbyCalendar
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+@MainActor func specimens() -> [String:AnyView] {
+    var views = exampleScreens()
+    views["taskForm"] = AnyView(taskExample().padding(16))
+    for id in ["compactEntityRow","cubbyButton","choiceStrip","sheetCard","trayContainer","wellInset","statusPill","cubbyField","cubbyOrchardStyle"] {
+        if let e = DesignSystemCatalog.entries.first(where:{$0.id==id}) {
+            views[id] = AnyView(e.makeBody(KitchenSinkConfig()).padding(16))
+        }
+    }
+    return views
+}
+#if os(macOS)
+@main struct Gallery {
+    @MainActor static func main() throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.finishLaunching()
+        for (key,view) in specimens() {
+            for dark in [false,true] {
+                let wide = ["month","floating"].contains(key)
+                let w:CGFloat = wide ? 1150 : ["day","range"].contains(key) ? 390:640
+                let h:CGFloat = wide ? 704:600
+                let rect = NSRect(x:0,y:0,width:w,height:h)
+                let win = NSWindow(contentRect:rect,styleMask:[.borderless],backing:.buffered,defer:false)
+                win.isReleasedWhenClosed=false
+                win.appearance=NSAppearance(named:dark ? .darkAqua:.aqua)
+                let v=NSHostingView(rootView:view.frame(width:w,height:h,alignment:.topLeading).background(CubbyTokens.canvas).environment(\.colorScheme,dark ? .dark:.light))
+                win.contentView=v
+                win.orderFrontRegardless()
+                RunLoop.current.run(until:Date().addingTimeInterval(0.32))
+                v.layoutSubtreeIfNeeded()
+                let rep=v.bitmapImageRepForCachingDisplay(in:v.bounds)!
+                v.cacheDisplay(in:v.bounds,to:rep)
+                let name = "mac-"+key+(dark ? "-dark":"-light")+".png"
+                try rep.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:ProcessInfo.processInfo.environment["SHOTS"]!).appendingPathComponent(name))
+                win.orderOut(nil)
+            }
+        }
+    }
+}
+#else
+@main struct Gallery:App {
+    var body:some Scene {WindowGroup {Runner()}}
+}
+struct Runner:View {
+    @State var current=AnyView(EmptyView())
+    @State var dark=false
+    var body:some View {
+        current.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top).background(CubbyTokens.canvas)
+            .preferredColorScheme(dark ? .dark:.light)
+            .task {await capture()}
+    }
+    @MainActor func capture() async {
+        let dir = URL.documentsDirectory
+        for (key,view) in specimens() {
+            for d in [false,true] {
+                dark=d
+                current=view
+                try? await Task.sleep(for:.milliseconds(600))
+                let win = (UIApplication.shared.connectedScenes.first as! UIWindowScene).windows.first(where:{$0.isKeyWindow})!
+                let image = UIGraphicsImageRenderer(bounds:win.bounds).image {_ in win.drawHierarchy(in:win.bounds,afterScreenUpdates:true)}
+                try! image.pngData()!.write(to:dir.appendingPathComponent("ios-"+key+(d ? "-dark":"-light")+".png"))
+            }
+        }
+        try! Data().write(to:dir.appendingPathComponent("done"))
+    }
+}
+#endif

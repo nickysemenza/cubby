@@ -1,0 +1,42 @@
+import Foundation
+
+extension CalendarContent {
+    fileprivate func floatingExample(_ day: EpochDay, _ window: CalendarWindow) -> some View {
+        card(.day(day), window: window)
+    }
+}
+package func exampleScreens() -> [String: AnyView] {
+    let today = CalendarDays.epochDay("2026-12-10")!
+    let client = CubbyClient(baseURL: URL(string:"https://example.invalid")!,credentials: CredentialProvider(host:"example.invalid",store:InMemorySessionTokenStore()),session: .shared)
+    let model = CalendarModel(client:client,period:.month,anchor:today,today:today)
+    model.selectedDay = today
+    let names = ["Order seeds","Check drip lines","Bake bread","Collect library books","Replace filter","Plan weekend hike","Water herbs","Test lights","Pick up supplies"]
+    var items = [CalendarEntry]()
+    var days = [EpochDay:CalendarDay]()
+    for i in -7...18 {
+        if i % 4 == 3 {continue}
+        let d = today + i
+        var list = [CalendarEntry]()
+        if i % 2 == 0 {list.append(CalendarEntry(key:"task-\(i)",kind:.task,recordID:"task-\(i)",title:names[(i+9)%9],start:d,end:d+1,isDone:i<0,dueDay:d))}
+        if i % 3 == 0 {list.append(CalendarEntry(key:"meal-\(i)",kind:.meal,recordID:"meal-\(i)",title:["Squash soup","Mushroom pasta","Garden salad","Lentil stew"][(i+8)%4],start:d,end:d+1,mealSlot:.dinner))}
+        if i == 0 {list.append(CalendarEntry(key:"box",kind:.shipment,recordID:"box",title:"Seed trays",start:d,end:d+1))}
+        if i == -2 || i == 6 {list.append(CalendarEntry(key:"project-\(i)",kind:.project,recordID:"project-\(i)",title:i<0 ? "Kitchen refresh":"Build raised beds",start:d,end:d+6))}
+        items += list
+        let meals = list.filter{$0.kind == .meal}.count
+        days[d] = CalendarDay(taskCount:list.filter{$0.kind == .task}.count,openTaskCount:i>=0 && i%2==0 ? 1:0,mealCount:meals,dinnerCount:meals,itemKeys:list.map(\.key))
+    }
+    let w = CalendarWindow(range:model.range.visible,entries:items,days:days)
+    let grid = CalendarWeekGrid(model:model,window:w,onSelect:{_ in})
+    var out = [String:AnyView]()
+    #if os(macOS)
+    out["month"] = AnyView(grid)
+    let host = CalendarContent(model:model,host:.section,isRegular:true)
+    out["floating"] = AnyView(grid.overlay(alignment:.trailing) {host.floatingExample(today,w)})
+    #else
+    out["month"] = AnyView(CalendarMonthDots(model:model,window:w,onOpen:{_,_ in}))
+    out["agenda"] = AnyView(CalendarAgenda(model:model,window:w,onSelectDay:{_ in},onOpen:{_,_ in}))
+    #endif
+    out["day"] = AnyView(NavigationStack {CalendarDayContent(day:today,window:w,model:model)})
+    out["range"] = AnyView(NavigationStack {CalendarRangeSummary(range:model.range.active,window:w,model:model,onOpenWeeks:{})})
+    return out
+}

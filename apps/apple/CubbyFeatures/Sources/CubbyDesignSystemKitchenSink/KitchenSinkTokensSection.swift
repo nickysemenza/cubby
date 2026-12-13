@@ -14,6 +14,14 @@ enum KitchenSinkTokensSection {
             summary:
                 "Generated colour groups (including input, menu-focus and proposal edges), 7 AppDomains, spacing rhythm, the flat paper-and-hairline radius ladder, and Dynamic Type styles from packages/design-tokens/tokens.json."
         ) { KitchenSinkTokensSpecimen(config: $0) },
+        .rendered(
+            "cubbyOrchardStyle",
+            layer: .tokens,
+            title: "CubbyOrchardStyle: Fixed-Scheme Palette & Density",
+            files: ["Tokens/CubbyOrchardStyle.swift"],
+            summary:
+                "The Orchard surface, ink and accent roles resolved for one colour scheme (Light and Warm Dark side by side, whatever the app appearance), with the shared control and row heights."
+        ) { _ in KitchenSinkOrchardStyleSpecimen() },
         .nonVisual(
             "cubbyMetrics",
             layer: .tokens,
@@ -23,6 +31,71 @@ enum KitchenSinkTokensSection {
                 "Generated numeric constants, colour role catalog, and asset lookup maps from packages/design-tokens/tokens.json; visually surfaced via CubbyTokens."
         ),
     ]
+}
+
+/// Both fixed schemes at once: each column paints its own ground, so the pair reads the same in
+/// Light, Warm Dark or side-by-side.
+private struct KitchenSinkOrchardStyleSpecimen: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            HStack(alignment: .top, spacing: CubbyOrchardStyle.cardGap) {
+                column("Light", style: CubbyOrchardStyle(colorScheme: .light))
+                column("Warm Dark", style: CubbyOrchardStyle(colorScheme: .dark))
+            }
+            Text(
+                "controlHeight \(Int(CubbyTokens.controlHeight)) pt · rowHeight \(Int(CubbyTokens.rowHeight)) pt · cardGap \(Int(CubbyOrchardStyle.cardGap)) pt"
+            )
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+
+    private func column(_ title: String, style: CubbyOrchardStyle) -> some View {
+        let roles: [(String, Color)] = [
+            ("canvas", style.canvas), ("tray", style.tray), ("sheet", style.sheet),
+            ("well", style.well), ("hairline", style.hairline), ("inputBorder", style.inputBorder),
+            ("ink", style.ink), ("secondaryInk", style.secondaryInk), ("accent", style.accent),
+        ]
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text(title)
+                .font(.cubbyLabel)
+                .foregroundStyle(style.ink)
+            ForEach(roles, id: \.0) { name, fill in
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
+                        .fill(fill)
+                        .frame(width: 28, height: 18)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
+                                .strokeBorder(style.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                        )
+                    Text(name)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(style.secondaryInk)
+                        .lineLimit(1)
+                }
+            }
+            Text("Add task")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(style.onAccent)
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .frame(minHeight: style.controlHeight)
+                .background(
+                    style.accent,
+                    in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
+                )
+                .accessibilityHidden(true)
+        }
+        .padding(CubbyTokens.Space.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(style.canvas, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                .strokeBorder(style.hairline, lineWidth: CubbyTokens.hairlineWidth)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title) Orchard palette")
+    }
 }
 
 private struct KitchenSinkTokensSpecimen: View {

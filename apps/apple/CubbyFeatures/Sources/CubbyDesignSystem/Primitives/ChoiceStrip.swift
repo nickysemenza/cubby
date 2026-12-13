@@ -52,7 +52,7 @@ package struct ChoiceStrip<Value: Hashable>: View {
                         Text(option.label)
                             .lineLimit(1)
                             .padding(.horizontal, CubbyTokens.Space.sm)
-                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .frame(minHeight: CubbyTokens.controlHeight - 4)
                             .foregroundStyle(
                                 isOn ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
                             )

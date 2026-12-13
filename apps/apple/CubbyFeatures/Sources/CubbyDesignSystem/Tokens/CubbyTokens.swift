@@ -151,6 +151,18 @@ package enum CubbyTokens {
     #else
         package static let hitTarget: CGFloat = 44
     #endif
+    /// Ink density, web's desktop metrics on Mac and the touch target on iOS. A control or text
+    /// input is at least `controlHeight` tall (30pt Mac, 44pt iOS); a list, table or checklist row
+    /// at least `rowHeight` (34pt Mac, 44pt iOS). Rows and controls grow with Dynamic Type.
+    #if os(macOS)
+        package static let controlHeight: CGFloat = 30
+        package static let rowHeight: CGFloat = 34
+    #else
+        package static let controlHeight: CGFloat = touchTarget
+        package static let rowHeight: CGFloat = touchTarget
+    #endif
+    /// The accent ring drawn inside a focused input's edge (web's 2px focus ring).
+    package static let focusRingWidth: CGFloat = 2
     /// Detail column reading width on Mac.
     package static let readingWidth: CGFloat = 720
 

@@ -87,6 +87,7 @@ private struct CalendarContent: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var detail: CalendarDetailSubject?
     @State private var detailPath: [Route] = []
     @State private var detent: PresentationDetent = .medium
@@ -96,6 +97,14 @@ private struct CalendarContent: View {
 
     private static let peekDetent = PresentationDetent.height(168)
     private static let cardWidth: CGFloat = 360
+    /// The card's inset from the grid: tight on Mac, a thumb's margin on iPad.
+    private static var cardInset: CGFloat {
+        #if os(macOS)
+            return CubbyTokens.Space.sm
+        #else
+            return CubbyTokens.Space.md
+        #endif
+    }
 
     /// A floating card needs a regular width and no enclosing stack; everywhere else it is a sheet.
     private var usesCard: Bool {
@@ -275,14 +284,18 @@ private struct CalendarContent: View {
 
     private func card(_ subject: CalendarDetailSubject, window: CalendarWindow) -> some View {
         let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+        let orchard = CubbyOrchardStyle(colorScheme: colorScheme)
         return detailStack(subject, window: window)
             .frame(width: Self.cardWidth)
             .frame(maxHeight: .infinity)
-            .background(CubbyTokens.surface)
+            .background(orchard.sheet)
             .clipShape(shape)
-            .overlay { shape.strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth) }
-            .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
-            .padding(CubbyTokens.Space.md)
+            .overlay {
+                shape.strokeBorder(orchard.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.32 : 0.10), radius: 14, y: 5)
+            .padding(Self.cardInset)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Day details")
     }

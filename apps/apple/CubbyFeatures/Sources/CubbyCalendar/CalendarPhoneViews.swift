@@ -503,21 +503,23 @@ struct CalendarDayHeading: View {
     let today: EpochDay
     var trailing: String? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let orchard = CubbyOrchardStyle(colorScheme: colorScheme)
         HStack(spacing: CubbyTokens.Space.sm) {
             if day == today {
                 Text("Today")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(CubbyTokens.onAccent)
+                    .foregroundStyle(orchard.onAccent)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Capsule().fill(CubbyTokens.cta))
+                    .background(Capsule().fill(orchard.accent))
             }
-            Text(CalendarStyle.shortDay(day)).font(.cubbyTitle).foregroundStyle(CubbyTokens.foreground)
+            Text(CalendarStyle.shortDay(day)).font(.cubbyTitle).foregroundStyle(orchard.ink)
             Spacer()
             if let trailing {
-                Text(trailing).font(.footnote.monospacedDigit()).foregroundStyle(
-                    CubbyTokens.graphiteSecondary)
+                Text(trailing).font(.footnote.monospacedDigit()).foregroundStyle(orchard.secondaryInk)
             }
         }
         .frame(minHeight: CubbyTokens.touchTarget)
@@ -532,7 +534,10 @@ struct CalendarMonthDots: View {
     let window: CalendarWindow
     let onOpen: (CalendarEntry, EpochDay) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var cellHeight: CGFloat = 52
+
+    private var orchard: CubbyOrchardStyle { CubbyOrchardStyle(colorScheme: colorScheme) }
 
     var body: some View {
         let day = shownDay
@@ -558,6 +563,8 @@ struct CalendarMonthDots: View {
             .id(day)
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(orchard.canvas)
     }
 
     /// The selected day while it sits in this month, else today in it, else the month's first.
@@ -578,10 +585,8 @@ struct CalendarMonthDots: View {
             HStack(spacing: 0) {
                 ForEach(Array(CalendarStyle.weekdaySymbols(short: true).enumerated()), id: \.offset) {
                     _, name in
-                    Text(name).font(.caption2.weight(.semibold)).foregroundStyle(
-                        CubbyTokens.graphiteSecondary
-                    )
-                    .frame(maxWidth: .infinity)
+                    Text(name).font(.caption2.weight(.semibold)).foregroundStyle(orchard.secondaryInk)
+                        .frame(maxWidth: .infinity)
                 }
             }
             .padding(.vertical, CubbyTokens.Space.xs)
@@ -592,7 +597,9 @@ struct CalendarMonthDots: View {
                         dayCell(cell.day ?? 0)
                     }
                 }
-                .overlay(alignment: .top) { Rectangle().fill(CubbyTokens.hairline).frame(height: 1) }
+                .overlay(alignment: .top) {
+                    Rectangle().fill(orchard.hairline).frame(height: CubbyTokens.hairlineWidth)
+                }
             }
         }
     }
@@ -610,16 +617,18 @@ struct CalendarMonthDots: View {
                     .font(.title3.weight(isToday ? .semibold : .regular).monospacedDigit())
                     .foregroundStyle(
                         isToday
-                            ? CubbyTokens.onInteraction
-                            : inMonth ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
+                            ? orchard.onAccent
+                            : inMonth ? orchard.ink : orchard.secondaryInk
                     )
                     .frame(width: 36, height: 36)
                     .background {
                         if isToday {
-                            Circle().fill(CubbyTokens.foreground)
+                            Circle().fill(orchard.accent)
+                        } else if selected {
+                            Circle().fill(orchard.well)
                         }
                         if selected {
-                            Circle().strokeBorder(CubbyTokens.interaction, lineWidth: 2).padding(-3)
+                            Circle().strokeBorder(orchard.accent, lineWidth: 2).padding(-3)
                         }
                     }
                 CalendarMarks(marks: window.marks(on: day, model: model))

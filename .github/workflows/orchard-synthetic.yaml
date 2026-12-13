@@ -1,0 +1,61 @@
+name: Orchard synthetic captures
+on:
+  push:
+    branches: [screenshots/orchard-native-run]
+permissions:
+  contents: read
+jobs:
+  inputs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/setup-node-with-deps
+        with:
+          workspace-filter: "cubby @cubby/schemas..."
+          postinstall-generate: "false"
+      - run: pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: apple-generated
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            apps/apple/CubbyKit/Sources/CubbyKit/Generated
+            apps/apple/CubbyKit/Sources/CubbyAPISupport/Generated
+            apps/apple/CubbyKit/Sources/CubbyAPI/Models
+            apps/apple/Generated
+  captures:
+    needs: inputs
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: apple-generated
+          path: apps/apple
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+      - uses: ./.github/actions/setup-apple
+        with:
+          node: "false"
+          ffi-targets: sim,mac
+          build-cache: "true"
+      - run: bash proof/capture.sh macOS
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macOS
+          path: proof/out
+          if-no-files-found: error
+      - run: bash proof/capture.sh iOS
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: iOS
+          path: proof/out/*/ios-*.png
+          if-no-files-found: error

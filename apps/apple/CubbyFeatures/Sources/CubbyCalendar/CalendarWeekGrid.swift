@@ -181,6 +181,20 @@ struct CalendarGridLayout {
     }
 }
 
+/// The grid's base metrics before Dynamic Type scales them: denser on Mac, where a pointer picks a
+/// day, and roomier on iPad, where a finger does.
+enum CalendarGridMetrics {
+    #if os(macOS)
+        static let lanePitch: CGFloat = 16
+        static let header: CGFloat = 28
+        static let gutterWidth: CGFloat = 72
+    #else
+        static let lanePitch: CGFloat = 18
+        static let header: CGFloat = 34
+        static let gutterWidth: CGFloat = 76
+    #endif
+}
+
 /// iPad and Mac Week, 2W, 4W, Month and Quarter: week rows, Sunday first, laned span bars over
 /// single-day items, "+N more" where a day runs out of room, and a trailing week gutter with
 /// Spent, Planned, Dinners x/7 and open tasks. The grid never reflows for the day card.
@@ -190,11 +204,12 @@ struct CalendarWeekGrid: View {
     let onSelect: (EpochDay) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @ScaledMetric(relativeTo: .caption) private var lanePitch: CGFloat = 18
-    @ScaledMetric(relativeTo: .subheadline) private var header: CGFloat = 34
-    @ScaledMetric(relativeTo: .caption) private var gutterWidth: CGFloat = 76
+    @ScaledMetric(relativeTo: .caption) private var lanePitch: CGFloat = CalendarGridMetrics.lanePitch
+    @ScaledMetric(relativeTo: .subheadline) private var header: CGFloat = CalendarGridMetrics.header
+    @ScaledMetric(relativeTo: .caption) private var gutterWidth: CGFloat = CalendarGridMetrics.gutterWidth
 
     private var showsGutter: Bool { model.period != .quarter }
+    private var orchard: CubbyOrchardStyle { CubbyOrchardStyle(colorScheme: colorScheme) }
 
     var body: some View {
         let range = model.period == .month ? model.range.visible : model.range.active
@@ -215,7 +230,7 @@ struct CalendarWeekGrid: View {
                             }
                             .frame(height: row.height)
                             .overlay(alignment: .bottom) {
-                                Rectangle().fill(CubbyTokens.hairline).frame(height: 1)
+                                Rectangle().fill(orchard.hairline).frame(height: CubbyTokens.hairlineWidth)
                             }
                         }
                     }
@@ -223,7 +238,7 @@ struct CalendarWeekGrid: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
-        .background(CubbyTokens.surface)
+        .background(orchard.canvas)
     }
 
     private var weekdayHeader: some View {
@@ -231,16 +246,20 @@ struct CalendarWeekGrid: View {
             ForEach(Array(CalendarStyle.weekdaySymbols(short: false).enumerated()), id: \.offset) { _, name in
                 Text(name.uppercased())
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .foregroundStyle(orchard.secondaryInk)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, CubbyTokens.Space.sm)
             }
             if showsGutter {
-                Text("WEEK").font(.caption2.weight(.semibold)).foregroundStyle(CubbyTokens.graphiteSecondary)
+                Text("WEEK").font(.caption2.weight(.semibold)).foregroundStyle(orchard.secondaryInk)
                     .frame(width: gutterWidth, alignment: .leading)
             }
         }
         .padding(.vertical, CubbyTokens.Space.xs)
+        .background(orchard.tray)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(orchard.hairline).frame(height: CubbyTokens.hairlineWidth)
+        }
         .accessibilityHidden(true)
     }
 
@@ -284,19 +303,21 @@ struct CalendarWeekGrid: View {
                 if overflow > 0 {
                     Text("+\(overflow) more")
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(CubbyTokens.interaction)
+                        .foregroundStyle(orchard.accent)
                         .frame(height: lanePitch, alignment: .leading)
                 }
             }
             .padding(.horizontal, CubbyTokens.Space.xs)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(inActive ? CubbyTokens.surface : CubbyTokens.well)
+            .background(selected ? orchard.well : inActive ? orchard.canvas : orchard.tray)
             .overlay {
                 if selected {
-                    Rectangle().strokeBorder(CubbyTokens.interaction, lineWidth: 2)
+                    Rectangle().strokeBorder(orchard.accent, lineWidth: 2)
                 }
             }
-            .overlay(alignment: .trailing) { Rectangle().fill(CubbyTokens.hairline).frame(width: 1) }
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(orchard.hairline).frame(width: CubbyTokens.hairlineWidth)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -315,15 +336,15 @@ struct CalendarWeekGrid: View {
             .font(.subheadline.weight(isToday ? .bold : .regular).monospacedDigit())
             .foregroundStyle(
                 isToday
-                    ? CubbyTokens.onInteraction
-                    : inActive ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
+                    ? orchard.onAccent
+                    : inActive ? orchard.ink : orchard.secondaryInk
             )
             .padding(.horizontal, isToday ? 6 : 0)
-            .background { if isToday { Capsule().fill(CubbyTokens.urgency) } }
+            .background { if isToday { Capsule().fill(orchard.accent) } }
         let money = Text(CalendarStyle.money(summary.actualSpend + summary.plannedSpend))
             .font(.caption2.monospacedDigit())
             .foregroundStyle(
-                summary.plannedSpend != 0 ? CubbyTokens.warningInk : CubbyTokens.graphiteSecondary
+                summary.plannedSpend != 0 ? CubbyTokens.warningInk : orchard.secondaryInk
             )
             .lineLimit(1)
         return ViewThatFits(in: .horizontal) {
@@ -348,7 +369,7 @@ struct CalendarWeekGrid: View {
         let totals = window.totals(DayRange(start: days.first ?? 0, end: (days.last ?? 0) + 1))
         return VStack(alignment: .leading, spacing: 2) {
             if totals.actualSpend != 0 {
-                Text(CalendarStyle.money(totals.actualSpend)).foregroundStyle(CubbyTokens.foreground)
+                Text(CalendarStyle.money(totals.actualSpend)).foregroundStyle(orchard.ink)
             }
             if totals.plannedSpend != 0 {
                 Text("\(CalendarStyle.money(totals.plannedSpend)) planned").foregroundStyle(
@@ -356,17 +377,16 @@ struct CalendarWeekGrid: View {
             }
             if model.showsDinners {
                 Text("Dinners \(totals.dinnerDays)/\(days.count)")
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .foregroundStyle(orchard.secondaryInk)
                 if totals.unslottedMealCount > 0 {
-                    Text("\(totals.unslottedMealCount) unslotted").foregroundStyle(
-                        CubbyTokens.graphiteSecondary)
+                    Text("\(totals.unslottedMealCount) unslotted").foregroundStyle(orchard.secondaryInk)
                 }
             }
             if totals.openTaskCount > 0 {
-                Text("\(totals.openTaskCount) open").foregroundStyle(CubbyTokens.graphiteSecondary)
+                Text("\(totals.openTaskCount) open").foregroundStyle(orchard.secondaryInk)
             }
             if row.hiddenSpans > 0 {
-                Text("+\(row.hiddenSpans) ongoing").foregroundStyle(CubbyTokens.graphiteSecondary)
+                Text("+\(row.hiddenSpans) ongoing").foregroundStyle(orchard.secondaryInk)
             }
         }
         .font(.caption2.monospacedDigit())
@@ -375,7 +395,7 @@ struct CalendarWeekGrid: View {
         .padding(.top, CubbyTokens.Space.xs)
         .padding(.leading, CubbyTokens.Space.xs)
         .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(CubbyTokens.well)
+        .background(orchard.well)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Week of \(CalendarStyle.monthDay(days.first ?? 0))")
         .accessibilityValue(gutterSpokenTotals(totals, dayCount: days.count, hiddenSpans: row.hiddenSpans))
@@ -400,6 +420,8 @@ struct CalendarWeekGrid: View {
 struct CalendarSpanBar: View {
     let bar: CalendarGridLayout.Bar
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: bar.clippedStart ? 0 : 4, bottomLeadingRadius: bar.clippedStart ? 0 : 4,
@@ -410,7 +432,7 @@ struct CalendarSpanBar: View {
             Spacer(minLength: 0)
             if bar.clippedEnd { Image(.chevronRight).font(.system(size: 7, weight: .bold)) }
         }
-        .foregroundStyle(CubbyTokens.foreground)
+        .foregroundStyle(CubbyOrchardStyle(colorScheme: colorScheme).ink)
         .padding(.horizontal, 6)
         .frame(maxHeight: .infinity)
         .background(shape.fill(bar.color.opacity(bar.dashed ? 0.08 : 0.2)))
@@ -429,8 +451,11 @@ struct CalendarChip: View {
     let chip: CalendarGridLayout.Chip
     let today: EpochDay
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         let entry = chip.entry
+        let orchard = CubbyOrchardStyle(colorScheme: colorScheme)
         HStack(spacing: 4) {
             Image(CalendarStyle.symbol(entry, today: today))
                 .font(.system(size: 9, weight: .semibold))
@@ -441,7 +466,7 @@ struct CalendarChip: View {
                 .foregroundStyle(
                     chip.late != nil
                         ? CubbyTokens.urgency
-                        : entry.isDone ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground
+                        : entry.isDone ? orchard.secondaryInk : orchard.ink
                 )
                 .strikethrough(entry.isDone && entry.kind == .task)
                 .lineLimit(1)

@@ -97,7 +97,7 @@ struct KitchenSinkLayerHeader: View {
     let count: Int
     var subtitle: String? = nil
 
-    @Environment(\.kitchenSinkStyle) private var style
+    @Environment(\.cubbyOrchardStyle) private var style
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -127,7 +127,7 @@ struct KitchenSinkLayerHeader: View {
 package struct KitchenSinkSpecimenCard<Content: View>: View {
     let entry: DesignSystemCatalogEntry
     private let content: Content
-    @Environment(\.kitchenSinkStyle) private var style
+    @Environment(\.cubbyOrchardStyle) private var style
 
     package init(entry: DesignSystemCatalogEntry, @ViewBuilder content: () -> Content) {
         self.entry = entry
@@ -135,7 +135,7 @@ package struct KitchenSinkSpecimenCard<Content: View>: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
+        VStack(alignment: .leading, spacing: CubbyOrchardStyle.cardGap) {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     Text(entry.title)
@@ -162,7 +162,7 @@ package struct KitchenSinkSpecimenCard<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(CubbyTokens.Space.md)
-        .kitchenSinkSheet(style)
+        .sunroomSurface(.sheet)
     }
 }
 

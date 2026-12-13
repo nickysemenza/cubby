@@ -10,6 +10,7 @@ package struct DesignSystemKitchenSinkView: View {
     private let entityChromeEntries: [DesignSystemCatalogEntry]
     @Environment(\.colorScheme) private var colorScheme
     @State private var searchText = ""
+    @FocusState private var searchIsFocused: Bool
     @State private var filter: KitchenSinkFilter
     @State private var appearance: KitchenSinkAppearance = .app
     @State private var textSize: KitchenSinkTextSize = .app
@@ -46,8 +47,8 @@ package struct DesignSystemKitchenSinkView: View {
         (appearance == .sideBySide && !supportsSideBySide) ? .app : appearance
     }
 
-    private var style: KitchenSinkStyle {
-        KitchenSinkStyle(colorScheme: effectiveAppearance.scheme ?? colorScheme)
+    private var style: CubbyOrchardStyle {
+        CubbyOrchardStyle(colorScheme: effectiveAppearance.scheme ?? colorScheme)
     }
 
     private var config: KitchenSinkConfig {
@@ -89,7 +90,7 @@ package struct DesignSystemKitchenSinkView: View {
             ScrollView {
                 Group {
                     if effectiveAppearance == .sideBySide {
-                        HStack(alignment: .top, spacing: KitchenSinkStyle.cardGap) {
+                        HStack(alignment: .top, spacing: CubbyOrchardStyle.cardGap) {
                             previewColumn(label: "Light", scheme: .light)
                             previewColumn(label: "Warm Dark", scheme: .dark)
                         }
@@ -123,7 +124,7 @@ package struct DesignSystemKitchenSinkView: View {
     // MARK: Sandbox controls bar
 
     private var sandboxControlsBar: some View {
-        VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
+        VStack(alignment: .leading, spacing: CubbyOrchardStyle.cardGap) {
             HStack(spacing: CubbyTokens.Space.sm) {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     Image(.search)
@@ -131,8 +132,7 @@ package struct DesignSystemKitchenSinkView: View {
                         .foregroundStyle(style.secondaryInk)
                         .accessibilityHidden(true)
                     TextField("Filter by title, layer, or file path", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.subheadline)
+                        .focused($searchIsFocused)
                         .accessibilityIdentifier("kitchenSink.search")
                     if !searchText.isEmpty {
                         Button {
@@ -145,20 +145,7 @@ package struct DesignSystemKitchenSinkView: View {
                         .accessibilityLabel("Clear search")
                     }
                 }
-                .padding(.horizontal, CubbyTokens.Space.sm)
-                .padding(.vertical, 6)
-                .frame(minHeight: style.controlHeight)
-                .background(
-                    style.well,
-                    in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
-                        .strokeBorder(
-                            style.inputBorder,
-                            lineWidth: CubbyTokens.hairlineWidth
-                        )
-                )
+                .cubbyField(isFocused: searchIsFocused)
             }
 
             ScrollView(.horizontal) {
@@ -245,9 +232,9 @@ package struct DesignSystemKitchenSinkView: View {
     // MARK: Preview columns
 
     private func previewColumn(label: String, scheme: ColorScheme) -> some View {
-        let style = KitchenSinkStyle(colorScheme: scheme)
+        let style = CubbyOrchardStyle(colorScheme: scheme)
 
-        return VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
+        return VStack(alignment: .leading, spacing: CubbyOrchardStyle.cardGap) {
             HStack {
                 Text(label)
                     .font(.cubbyTitle)
@@ -261,7 +248,7 @@ package struct DesignSystemKitchenSinkView: View {
             }
             .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, CubbyTokens.Space.xs)
-            .kitchenSinkSheet(style)
+            .sunroomSurface(.sheet)
 
             catalogStack(style: style)
         }
@@ -280,7 +267,7 @@ package struct DesignSystemKitchenSinkView: View {
 
     // MARK: Continuous un-virtualized catalog
 
-    private func catalogStack(style: KitchenSinkStyle) -> some View {
+    private func catalogStack(style: CubbyOrchardStyle) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.lg) {
             let matchingRenderedCount = filteredLayers.reduce(0) { total, layer in
                 total + renderedEntries(in: layer).count
@@ -294,7 +281,7 @@ package struct DesignSystemKitchenSinkView: View {
             ForEach(filteredLayers) { layer in
                 let entries = renderedEntries(in: layer)
                 if !entries.isEmpty {
-                    VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
+                    VStack(alignment: .leading, spacing: CubbyOrchardStyle.cardGap) {
                         KitchenSinkLayerHeader(
                             title: layer.title,
                             symbol: layer.symbol,
@@ -310,7 +297,7 @@ package struct DesignSystemKitchenSinkView: View {
             }
 
             if !matchingEntityChrome.isEmpty || showsEntityChromePlaceholder {
-                VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
+                VStack(alignment: .leading, spacing: CubbyOrchardStyle.cardGap) {
                     KitchenSinkLayerHeader(
                         title: "Entity Chrome",
                         symbol: .link,
@@ -360,13 +347,13 @@ package struct DesignSystemKitchenSinkView: View {
     // MARK: Completeness Audit Table
 
     private func completenessAuditSection(
-        filteredEntries: [DesignSystemCatalogEntry], style: KitchenSinkStyle
+        filteredEntries: [DesignSystemCatalogEntry], style: CubbyOrchardStyle
     ) -> some View {
         let totalFiles = DesignSystemCatalog.allRegisteredFiles.count
         let renderedFileCount = DesignSystemCatalog.renderedEntries.flatMap(\.files).count
         let supportFileCount = DesignSystemCatalog.nonVisualEntries.flatMap(\.files).count
 
-        return VStack(alignment: .leading, spacing: KitchenSinkStyle.cardGap) {
+        return VStack(alignment: .leading, spacing: CubbyOrchardStyle.cardGap) {
             KitchenSinkLayerHeader(
                 title: "Completeness Audit",
                 symbol: .task,
@@ -409,7 +396,7 @@ package struct DesignSystemKitchenSinkView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .kitchenSinkSheet(style)
+            .sunroomSurface(.sheet)
         }
     }
 }
