@@ -388,6 +388,13 @@ export async function loadDuplicatePurchaseCandidates(
     if (effectiveTotal === null || effectiveTotal <= 0n || row.date === null)
       return [];
     const lines = expensesBy.get(row.id) ?? [];
+    const itemizedVendorSumMinor = lines.reduce(
+      (acc, line) =>
+        line.economicRole === "vendor" && line.cost !== null
+          ? acc + line.cost
+          : acc,
+      0n,
+    );
     return [
       {
         ...row,
@@ -400,6 +407,7 @@ export async function loadDuplicatePurchaseCandidates(
           memberEditedExpenseIds,
         ),
         hasItemizedLines: lines.some((line) => line.lineBasis === "item_line"),
+        itemizedVendorSumMinor,
       },
     ];
   });
