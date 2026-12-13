@@ -48,6 +48,8 @@ const ORPHAN_HOSTED_RUN_LIMIT = 50;
 /** Same ten-minute cap as before, with half the idle gap between waves. */
 const MAIL_CAPACITY_BACKOFF_MS = 15_000;
 const MAX_MAIL_CAPACITY_WAITS = 40;
+/** Minimum remaining budget before starting a heavy finance convergence pass in the same invocation. */
+const HEAVY_PHASE_MIN_BUDGET_MS = 10_000;
 
 /**
  * Revive hosted `running` Runs whose post-commit `run_step` queue message was
@@ -133,6 +135,7 @@ const discoveryPhase = z.enum([
   "photo_proposals",
   "photo_duplicates",
   "finance_duplicates",
+  "p2p_reimbursements",
 ]);
 
 /**
@@ -195,6 +198,7 @@ export async function discoverPurchases(
         }
       : {}),
   });
+  let pageSteps = 0;
   for (;;) {
     switch (cursor.phase) {
       case "pending_emails":
@@ -305,12 +309,26 @@ export async function discoverPurchases(
         break;
       }
       case "finance_duplicates": {
-        const finance = await convergeFinanceDuplicatesPage(db);
+        if (
+          pageSteps > 0 &&
+          claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
+        )
+          return page(startPhase("finance_duplicates", cursor.deferredMail));
+        const finance = await convergeFinanceDuplicatesPage(db, { claim });
         if (finance.merged > 0 && finance.remaining > 0)
           return page(startPhase("finance_duplicates", cursor.deferredMail));
-        const p2p = await convergeP2pReimbursementsPage(db);
+        cursor = startPhase("p2p_reimbursements", cursor.deferredMail);
+        break;
+      }
+      case "p2p_reimbursements": {
+        if (
+          pageSteps > 0 &&
+          claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
+        )
+          return page(startPhase("p2p_reimbursements", cursor.deferredMail));
+        const p2p = await convergeP2pReimbursementsPage(db, { claim });
         if (p2p.booked > 0 && p2p.remaining > 0)
-          return page(startPhase("finance_duplicates", cursor.deferredMail));
+          return page(startPhase("p2p_reimbursements", cursor.deferredMail));
         if (
           cursor.deferredMail &&
           gmailOAuthConfigured() &&
@@ -325,6 +343,7 @@ export async function discoverPurchases(
         throw new Error(`Unhandled discovery phase: ${String(unreachable)}`);
       }
     }
+    pageSteps += 1;
     // A finished pass hands the rest of the chain to the next page once
     // this page's budget is spent.
     if (Date.now() >= claim.deadline.getTime()) return page(cursor);
