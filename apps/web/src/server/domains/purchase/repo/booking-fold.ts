@@ -333,6 +333,11 @@ function bookingsEquivalent(
   );
 }
 
+export type BookingFoldCarriedDefaults = {
+  defaultProjectId?: PurchaseHeader["defaultProjectId"];
+  defaultTrade?: PurchaseHeader["defaultTrade"];
+};
+
 export type BookingFold = {
   survivor: Booking;
   absorbed: Booking;
@@ -341,6 +346,7 @@ export type BookingFold = {
       rule: "a" | "b";
       after: Booking;
       carries: BookingLineCarry[];
+      carriedDefaults: BookingFoldCarriedDefaults;
       preservedInheritance: {
         expenseId: string;
         projectId?: string;
@@ -400,16 +406,22 @@ export function planFold(
 
   const itemization = (lines: BookingLine[]) =>
     lines.filter((line) => line.productId !== null).length;
+  const itemLineCount = (lines: BookingLine[]) =>
+    lines.filter((line) => line.lineBasis === "item_line").length;
   const itemizationDifference =
     itemization(absorbedLines) - itemization(survivorLines);
+  const itemLineDifference =
+    itemLineCount(absorbedLines) - itemLineCount(survivorLines);
   const keepAbsorbedLines =
     !sourceBindings &&
     (absorbedLines.length > survivorLines.length ||
       (absorbedLines.length === survivorLines.length &&
         (itemizationDifference > 0 ||
           (itemizationDifference === 0 &&
-            !survivor.allocations.length &&
-            absorbed.allocations.length > 0))));
+            (itemLineDifference > 0 ||
+              (itemLineDifference === 0 &&
+                !survivor.allocations.length &&
+                absorbed.allocations.length > 0))))));
   const lines = keepAbsorbedLines ? absorbedLines : survivorLines;
   const dropped = keepAbsorbedLines ? survivorLines : absorbedLines;
   const allocations = new Map(
@@ -455,6 +467,66 @@ export function planFold(
   reasons.push(...retirement.reasons);
   if (reasons.length) return { survivor, absorbed, rule: "c", reasons };
 
+  const afterLines = lines.map((line) => {
+    const carry = retirement.carries.find(({ to }) => to.id === line.id);
+    if (!carry) return line;
+    return {
+      ...line,
+      ...carry.values,
+      shares: [...line.shares, ...carry.shares],
+      decisions: [
+        ...line.decisions,
+        ...Object.entries(carry.values).map(([field, value]) => ({
+          channel: "assignment" as const,
+          field,
+          kind: value === null ? ("none" as const) : ("set" as const),
+          value: typeof value === "bigint" ? value.toString() : value,
+        })),
+        ...carry.vetoes.map(({ field, value }) => ({
+          channel: "veto" as const,
+          kind: "veto" as const,
+          field,
+          value,
+        })),
+      ],
+    };
+  });
+
+  // In a same-order fold, carry missing Purchase-level project/trade defaults
+  // from the absorbed Purchase when every surviving principal line agrees.
+  const canCarryDefault = (
+    field: "projectId" | "trade",
+    incoming: string | null,
+  ) =>
+    incoming !== null &&
+    afterLines
+      .filter((line) => line.lineKind === "principal")
+      .every((line) => {
+        const hasExplicitNone = line.decisions.some(
+          (choice) =>
+            choice.channel === "assignment" &&
+            choice.field === field &&
+            choice.kind === "none",
+        );
+        return (
+          !hasExplicitNone && (line[field] === null || line[field] === incoming)
+        );
+      });
+  const carriedDefaults: BookingFoldCarriedDefaults = {
+    ...(survivor.defaultProjectId === null &&
+    canCarryDefault("projectId", absorbed.defaultProjectId)
+      ? { defaultProjectId: absorbed.defaultProjectId }
+      : {}),
+    ...(survivor.defaultTrade === null &&
+    canCarryDefault("trade", absorbed.defaultTrade)
+      ? { defaultTrade: absorbed.defaultTrade }
+      : {}),
+  };
+  const nextDefaultProjectId =
+    carriedDefaults.defaultProjectId ?? survivor.defaultProjectId;
+  const nextDefaultTrade =
+    carriedDefaults.defaultTrade ?? survivor.defaultTrade;
+
   // The Purchase fold pins effective attribution when the source default
   // would otherwise be lost. Show that even when no retired line carries it.
   const preservedInheritance = keepAbsorbedLines
@@ -463,13 +535,13 @@ export function planFold(
         const projectId =
           !line.projectId &&
           !carry?.values.projectId &&
-          absorbed.defaultProjectId !== survivor.defaultProjectId
+          absorbed.defaultProjectId !== nextDefaultProjectId
             ? line.fallback.projectId
             : null;
         const trade =
           !line.trade &&
           !carry?.values.trade &&
-          absorbed.defaultTrade !== survivor.defaultTrade
+          absorbed.defaultTrade !== nextDefaultTrade
             ? line.fallback.trade
             : null;
         return projectId || trade
@@ -487,11 +559,14 @@ export function planFold(
     survivor,
     absorbed,
     preservedInheritance,
+    carriedDefaults,
     rule: emptySide ? "a" : "b",
     after: {
       ...survivor,
       statedTotal,
       ...fx.after,
+      defaultProjectId: nextDefaultProjectId,
+      defaultTrade: nextDefaultTrade,
       itemizationExpectation:
         survivor.itemizationExpectation ?? absorbed.itemizationExpectation,
       spendingCategoryId:
@@ -499,30 +574,7 @@ export function planFold(
       purchaserOverrideId:
         survivor.purchaserOverrideId ?? absorbed.purchaserOverrideId,
       dates,
-      lines: lines.map((line) => {
-        const carry = retirement.carries.find(({ to }) => to.id === line.id);
-        if (!carry) return line;
-        return {
-          ...line,
-          ...carry.values,
-          shares: [...line.shares, ...carry.shares],
-          decisions: [
-            ...line.decisions,
-            ...Object.entries(carry.values).map(([field, value]) => ({
-              channel: "assignment" as const,
-              field,
-              kind: value === null ? ("none" as const) : ("set" as const),
-              value: typeof value === "bigint" ? value.toString() : value,
-            })),
-            ...carry.vetoes.map(({ field, value }) => ({
-              channel: "veto" as const,
-              kind: "veto" as const,
-              field,
-              value,
-            })),
-          ],
-        };
-      }),
+      lines: afterLines,
       allocations: [...allocations].map(([transactionId, amountMinor]) => ({
         transactionId,
         amountMinor,

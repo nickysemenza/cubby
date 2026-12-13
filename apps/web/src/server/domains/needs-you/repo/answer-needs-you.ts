@@ -777,6 +777,7 @@ async function applyPairAction(
       {
         keepId: parseShortcodeFor("purchase", keeper.shortcode),
         mergeIds: [parseShortcodeFor("purchase", loser.shortcode)],
+        sameOrder: true,
       },
       actor,
     );
