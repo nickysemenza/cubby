@@ -38,7 +38,7 @@ export const relationshipSources = (
   })),
 ];
 
-const traversableProvenance = (
+export const traversableProvenance = (
   provenance: RelationshipProvenance,
 ): RelationshipProvenance => {
   if (provenance.kind !== "query") return provenance;

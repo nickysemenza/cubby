@@ -256,12 +256,127 @@ fn nutrition_mappings(food: &WFoodInput) -> impl Iterator<Item = WUnitMapping> +
         })
 }
 
-/// All mappings derivable from one USDA food: portions, the (guarded) branded
-/// serving edge, and per-nutrient edges — in that order, matching the TS port.
-pub fn mappings_from_food(food: &WFoodInput) -> Vec<WUnitMapping> {
+/// When a USDA food publishes a `medium` portion (e.g. `1 medium = 110 g` for
+/// raw yellow onion) without an explicit `whole` portion, synthesize a default
+/// `whole` edge so recipes written `"1 onion"` resolve weight and nutrition.
+fn default_whole_from_medium_portion(food: &WFoodInput) -> Option<WUnitMapping> {
+    let has_whole = food.portions.iter().any(|p| {
+        usda_portion_unit(p.modifier.as_deref().unwrap_or("portion")).eq_ignore_ascii_case("whole")
+    });
+    if has_whole {
+        return None;
+    }
+    let medium = food.portions.iter().find(|p| {
+        p.amount > 0.0
+            && p.gram_weight > 0.0
+            && usda_portion_unit(p.modifier.as_deref().unwrap_or("portion"))
+                .eq_ignore_ascii_case("medium")
+    })?;
+    Some(WUnitMapping {
+        a: amount(medium.amount, "whole"),
+        b: amount(medium.gram_weight, "g"),
+        source: Some("USDA portion (medium)".to_string()),
+        source_metadata: Some(WSourceMetadata::Food {
+            fdc_id: food.fdc_id,
+        }),
+    })
+}
+
+fn has_explicit_whole_mapping(product: &WProductInput) -> bool {
+    product
+        .unit_mappings
+        .iter()
+        .any(|m| m.a.unit.eq_ignore_ascii_case("whole") || m.b.unit.eq_ignore_ascii_case("whole"))
+}
+
+/// True when a product's catalog title explicitly identifies one individually
+/// sold loose item (`"Synthetic Yellow Onion, 1 Each"`) with no retail container
+/// or multi-item pack/weight qualifiers.
+fn is_single_loose_each_product(product: &WProductInput) -> bool {
+    if product.package_form.is_some() || has_explicit_whole_mapping(product) {
+        return false;
+    }
+    let Some(name) = product.name.as_deref() else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let has_one_each = tokens.windows(2).any(|w| w == ["1", "each"]);
+    if !has_one_each {
+        return false;
+    }
+    const PACK_WORDS: &[&str] = &[
+        "bag",
+        "bagged",
+        "box",
+        "pack",
+        "pk",
+        "jar",
+        "can",
+        "bottle",
+        "carton",
+        "pouch",
+        "tub",
+        "clamshell",
+        "container",
+        "bunch",
+        "g",
+        "oz",
+        "lb",
+        "lbs",
+        "kg",
+        "ml",
+        "qt",
+        "gal",
+        "liter",
+        "count",
+        "ct",
+    ];
+    !tokens.iter().any(|t| {
+        if PACK_WORDS.contains(t) {
+            return true;
+        }
+        let unit_part = t.trim_start_matches(|c: char| c.is_ascii_digit());
+        !unit_part.is_empty()
+            && unit_part.len() < t.len()
+            && matches!(
+                unit_part,
+                "g" | "kg" | "oz" | "lb" | "lbs" | "ml" | "l" | "qt" | "gal" | "ct" | "pk"
+            )
+    })
+}
+
+/// Per-product `1 whole = 1 each` bridge for single loose produce sold as
+/// `"…, 1 Each"`, keeping bagged/boxed retail products isolated from `whole`.
+fn single_item_whole_each_mapping(product: &WProductInput) -> Option<WUnitMapping> {
+    if !is_single_loose_each_product(product) {
+        return None;
+    }
+    Some(WUnitMapping {
+        a: amount(1.0, "whole"),
+        b: amount(1.0, "each"),
+        source: Some("title: 1 each".to_string()),
+        source_metadata: Some(WSourceMetadata::Product {
+            product_id: product.id.clone(),
+            inferred_zero: false,
+        }),
+    })
+}
+
+/// All mappings derivable from one USDA food: portions, optional medium→whole
+/// fallback, the (guarded) branded serving edge, and per-nutrient edges.
+fn mappings_from_food_inner(food: &WFoodInput, include_default_whole: bool) -> Vec<WUnitMapping> {
     food.portions
         .iter()
         .map(|p| portion_mapping(p, food.fdc_id))
+        .chain(
+            include_default_whole
+                .then(|| default_whole_from_medium_portion(food))
+                .flatten(),
+        )
         .chain(
             food.serving
                 .as_ref()
@@ -269,6 +384,12 @@ pub fn mappings_from_food(food: &WFoodInput) -> Vec<WUnitMapping> {
         )
         .chain(nutrition_mappings(food))
         .collect()
+}
+
+/// All mappings derivable from one USDA food: portions, the (guarded) branded
+/// serving edge, and per-nutrient edges — in that order, matching the TS port.
+pub fn mappings_from_food(food: &WFoodInput) -> Vec<WUnitMapping> {
+    mappings_from_food_inner(food, true)
 }
 
 /// The synthetic `1 each = $price` costing edge. Price lives on the scalar
@@ -294,17 +415,19 @@ fn price_mapping(price: Option<f64>, product_id: &str) -> Option<WUnitMapping> {
 }
 
 /// All unit mappings for a product: stored rows (verbatim, keeping their own
-/// metadata), food-derived edges, then the synthesized price edge.
+/// metadata), single-unit `1 Each` bridge, food-derived edges, then price.
 pub fn product_mappings(product: &WProductInput) -> Vec<WUnitMapping> {
+    let include_default_whole = !has_explicit_whole_mapping(product);
     product
         .unit_mappings
         .iter()
         .cloned()
+        .chain(single_item_whole_each_mapping(product))
         .chain(
             product
                 .food
                 .as_ref()
-                .map(mappings_from_food)
+                .map(|food| mappings_from_food_inner(food, include_default_whole))
                 .unwrap_or_default(),
         )
         .chain(price_mapping(product.price, &product.id))
@@ -369,6 +492,7 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
     let mut package = Vec::new();
     let mut shared = Vec::new();
 
+    let mut has_stored_whole = false;
     for mapping in &product.unit_mappings {
         if matches!(
             mapping.source_metadata,
@@ -385,6 +509,11 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
             continue;
         }
         let pair = mapping.to_pair();
+        if pair.0.unit().to_str().eq_ignore_ascii_case("whole")
+            || pair.1.unit().to_str().eq_ignore_ascii_case("whole")
+        {
+            has_stored_whole = true;
+        }
         if mentions_package_unit(&pair) {
             package.push(pair);
         } else {
@@ -392,10 +521,17 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
         }
     }
 
+    if let Some(single_each) = single_item_whole_each_mapping(product) {
+        package.push(single_each.to_pair());
+    }
+
     let mut usda_nutrition = Vec::new();
     if let Some(food) = product.food.as_ref() {
         for p in &food.portions {
             shared.push(portion_mapping(p, food.fdc_id).to_pair());
+        }
+        if !has_stored_whole && let Some(whole_fallback) = default_whole_from_medium_portion(food) {
+            shared.push(whole_fallback.to_pair());
         }
         if let Some(serving) = food
             .serving
@@ -1085,6 +1221,73 @@ mod tests {
         assert_eq!(
             serde_json::to_value(WSourceMetadata::Manual).unwrap(),
             serde_json::json!({"type": "manual"})
+        );
+    }
+
+    #[test]
+    fn usda_medium_portion_synthesizes_default_whole_unless_explicit_whole_exists() {
+        let food = food_with_portions(vec![
+            portion("small", 70.0),
+            portion("medium", 110.0),
+            portion("large", 150.0),
+        ]);
+        let mappings = mappings_from_food(&food);
+        let whole = mappings
+            .iter()
+            .find(|m| m.a.unit == "whole")
+            .expect("synthesizes 1 whole from medium");
+        assert_eq!(whole.a.value, 1.0);
+        assert_eq!(whole.b.value, 110.0);
+        assert_eq!(whole.b.unit, "g");
+
+        // Stored explicit `whole` (e.g. eggs: 1 whole = 1 large) suppresses the fallback.
+        let product_with_explicit_whole = WProductInput {
+            id: "prod-eggs".to_string(),
+            name: None,
+            package_form: Some("carton".to_string()),
+            price: Some(4.99),
+            unit_mappings: vec![WUnitMapping {
+                a: amount(1.0, "whole"),
+                b: amount(1.0, "large"),
+                source: Some("manual".to_string()),
+                source_metadata: Some(WSourceMetadata::Manual),
+            }],
+            food: Some(food),
+        };
+        let product_maps = product_mappings(&product_with_explicit_whole);
+        let whole_maps: Vec<_> = product_maps
+            .iter()
+            .filter(|m| m.a.unit == "whole")
+            .collect();
+        assert_eq!(whole_maps.len(), 1);
+        assert_eq!(whole_maps[0].b.unit, "large");
+    }
+
+    #[rstest]
+    #[case(Some("Synthetic Yellow Onion, 1 Each"), None, true)]
+    #[case(Some("Synthetic Green Cabbage, 1 Each"), None, true)]
+    #[case(Some("Synthetic Carrots, 2 lb Bag, 1 Each"), None, false)]
+    #[case(Some("Synthetic Tomatoes, 16oz, 1 Each"), None, false)]
+    #[case(Some("Synthetic Herbs, 1 Bunch, 1 Each"), None, false)]
+    #[case(Some("Synthetic Yellow Onion, 1 Each"), Some("bag"), false)]
+    #[case(None, None, false)]
+    fn single_loose_each_detection(
+        #[case] name: Option<&str>,
+        #[case] package_form: Option<&str>,
+        #[case] expected: bool,
+    ) {
+        let product = WProductInput {
+            id: "prod-1".to_string(),
+            name: name.map(str::to_string),
+            package_form: package_form.map(str::to_string),
+            price: Some(1.25),
+            unit_mappings: vec![],
+            food: None,
+        };
+        assert_eq!(
+            single_item_whole_each_mapping(&product).is_some(),
+            expected,
+            "name={name:?}, package_form={package_form:?}"
         );
     }
 }

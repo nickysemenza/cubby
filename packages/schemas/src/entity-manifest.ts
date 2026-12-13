@@ -1,4 +1,5 @@
 import { relatedRecordSignalSchema } from "./related-record-signals";
+import { traversableProvenance } from "./relationship-paths";
 import { z } from "zod";
 import { type Entity, entitySchema } from "./entity-core";
 export {
@@ -200,10 +201,11 @@ export const localRelationshipByKey = (
   key: string,
 ): LocalPathRelationship => {
   const relationship = relationshipByKey(source, key);
-  if (relationship.provenance.kind !== "local-path") {
+  const provenance = traversableProvenance(relationship.provenance);
+  if (provenance.kind !== "local-path") {
     throw new Error(`Unknown local relationship ${source}.${key}`);
   }
-  return { ...relationship, provenance: relationship.provenance };
+  return { ...relationship, provenance };
 };
 
 const isEntity = (value: string): value is Entity =>

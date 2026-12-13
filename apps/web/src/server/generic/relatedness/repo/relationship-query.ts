@@ -87,6 +87,29 @@ export function relationshipQueryTargets(
             AND ${job}."leaseUntil" IS NOT NULL
             AND di."deviceId" = ${sourceId}`;
   }
+  if (query.kind === "mealSourceMeals") {
+    return outgoing
+      ? sql`SELECT DISTINCT candidate.*
+          FROM "MealRecipePortion" mrp
+          JOIN "MealRecipe" mr
+            ON mr.id = mrp."mealRecipeId"
+           AND ${notDeleted("mr")}
+          JOIN "Meal" candidate
+            ON candidate.id = mr."mealId"
+          WHERE mrp."mealId" = ${sourceId}
+            AND ${notDeleted("mrp")}
+            AND candidate.id <> ${sourceId}`
+      : sql`SELECT DISTINCT candidate.*
+          FROM "MealRecipe" mr
+          JOIN "MealRecipePortion" mrp
+            ON mrp."mealRecipeId" = mr.id
+           AND ${notDeleted("mrp")}
+          JOIN "Meal" candidate
+            ON candidate.id = mrp."mealId"
+          WHERE mr."mealId" = ${sourceId}
+            AND ${notDeleted("mr")}
+            AND candidate.id <> ${sourceId}`;
+  }
   if (query.kind === "memberPurchases") {
     return outgoing
       ? sql`SELECT candidate.* FROM (${purchasePurchaserSetSql}) purchaser

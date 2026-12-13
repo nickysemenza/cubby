@@ -785,7 +785,18 @@ Rules:
         storage: "gallery",
         displaySources: [
           {
+            relationPath: ["sourceMeals"],
+            sourceClass: "subject-evidence",
+            ordering: "newest",
+            orderByField: "date",
+            galleryEligible: true,
+          },
+          {
             relationPath: ["recipes"],
+            sourceClass: "catalog-reference",
+          },
+          {
+            relationPath: ["sourceMeals", "recipes"],
             sourceClass: "catalog-reference",
           },
         ],
@@ -830,6 +841,65 @@ Rules:
           ...attachedImageInputs([
             { table: "Recipe", from: "id", to: "id" },
             { table: "MealRecipe", from: "recipeId", to: "mealId" },
+            { table: "Meal", from: "id", to: "id" },
+          ]),
+          {
+            table: "MealRecipePortion",
+            match: { mealId: "id" },
+            columns: ["deletedAt", "mealRecipeId"],
+            path: [{ table: "Meal", from: "id", to: "id" }],
+          },
+          {
+            table: "MealRecipe",
+            match: { id: "id" },
+            columns: ["deletedAt", "mealId", "recipeId"],
+            path: [
+              {
+                table: "MealRecipePortion",
+                from: "mealRecipeId",
+                to: "mealId",
+              },
+              { table: "Meal", from: "id", to: "id" },
+            ],
+          },
+          {
+            table: "Meal",
+            match: { id: "id" },
+            columns: ["deletedAt", "id"],
+            path: [
+              { table: "MealRecipe", from: "mealId", to: "id" },
+              {
+                table: "MealRecipePortion",
+                from: "mealRecipeId",
+                to: "mealId",
+              },
+              { table: "Meal", from: "id", to: "id" },
+            ],
+          },
+          ...attachedImageInputs([
+            { table: "Meal", from: "id", to: "id" },
+            { table: "MealRecipe", from: "mealId", to: "id" },
+            { table: "MealRecipePortion", from: "mealRecipeId", to: "mealId" },
+            { table: "Meal", from: "id", to: "id" },
+          ]),
+          {
+            table: "Recipe",
+            match: { id: "id" },
+            columns: ["deletedAt", "id"],
+            path: [
+              { table: "MealRecipe", from: "recipeId", to: "id" },
+              {
+                table: "MealRecipePortion",
+                from: "mealRecipeId",
+                to: "mealId",
+              },
+              { table: "Meal", from: "id", to: "id" },
+            ],
+          },
+          ...attachedImageInputs([
+            { table: "Recipe", from: "id", to: "id" },
+            { table: "MealRecipe", from: "recipeId", to: "id" },
+            { table: "MealRecipePortion", from: "mealRecipeId", to: "mealId" },
             { table: "Meal", from: "id", to: "id" },
           ]),
           { table: "MealRecipe", match: { mealId: "id" } },
@@ -973,6 +1043,16 @@ export default defineEntity(
             ],
           }),
         "ledgerParty.meals",
+      ),
+      r.declare(
+        r.query("mealSourceMeals", "many").named("sourceMeals", "Source meals"),
+        "meal.leftoverMeals",
+      ),
+      r.declare(
+        r
+          .query("mealSourceMeals", "many", true)
+          .named("leftoverMeals", "Leftover meals"),
+        "meal.sourceMeals",
       ),
       r.declare(r.images(), "image.meal.images"),
     ],

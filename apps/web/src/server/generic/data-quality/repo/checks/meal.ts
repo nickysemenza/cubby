@@ -18,7 +18,7 @@ const unavailableCost = sqlEnumConstant(
   costStatus.enum.unavailable,
 );
 
-const MEAL_QUALITY_RULES_VERSION = 1;
+const MEAL_QUALITY_RULES_VERSION = 2;
 
 type MealQualityRecord = Awaited<
   ReturnType<typeof loadMealQualityRecords>
@@ -33,7 +33,10 @@ export const mealChecks = defineStoredEntityChecks({
   rulesVersion: MEAL_QUALITY_RULES_VERSION,
   load: loadMealQualityRecords,
   checks: {
-    meal_display_image: qualityCheck.hasImage,
+    meal_display_image: when(
+      (record) => record.mealKind === "cooked",
+      qualityCheck.hasImage,
+    ),
     meal_recipe_cost_incomplete: observed(
       (record) => !record.hasIncompleteRecipeCost,
     ),
