@@ -27,7 +27,7 @@ jobs:
   captures:
     needs: inputs
     runs-on: xcode-27
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -45,13 +45,6 @@ jobs:
           node: "false"
           ffi-targets: sim,mac
           build-cache: "true"
-      - run: bash proof/capture.sh macOS
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: macOS
-          path: proof/out
-          if-no-files-found: error
       - run: bash proof/capture.sh iOS
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

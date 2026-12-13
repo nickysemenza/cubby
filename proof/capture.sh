@@ -1,14 +1,13 @@
-set -eu
+set -eux
 export CUBBY_GENERATE_DONE=1
 platform=$1
 destination='platform=macOS,arch=arm64'
 if [ "$platform" = iOS ];then
   destination='generic/platform=iOS Simulator'
-  runtime=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys;print([r["identifier"] for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and "iOS" in r["identifier"]][-1])')
+  runtime=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys;print([r["identifier"] for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and "iOS-27" in r["identifier"]][-1])')
   phone=$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys;print([r["identifier"] for r in json.load(sys.stdin)["devicetypes"] if r["name"]=="iPhone 17"][0])')
   device=$(xcrun simctl create OrchardFixture "$phone" "$runtime")
   trap 'xcrun simctl shutdown "$device" || true; xcrun simctl delete "$device"' EXIT
-  xcrun simctl boot "$device"
 fi
 sed -i '' '/^@main$/d' apps/apple/App/Shared/AppShell/CubbyApp.swift
 cp proof/App.fixture apps/apple/App/Shared/OrchardProof.swift
@@ -27,6 +26,7 @@ for side in before after; do
   else
     app=$(find apps/apple/DerivedData/Build/Products/Debug-iphonesimulator -maxdepth 1 -name '*.app' | head -1)
     bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+    xcrun simctl boot "$device"
     xcrun simctl bootstatus "$device" -b
     xcrun simctl install "$device" "$app"
     xcrun simctl launch "$device" "$bundle"
@@ -35,5 +35,6 @@ for side in before after; do
     cp "$dir"/*.png "$SHOTS"
     test -e "$dir/done"
     xcrun simctl uninstall "$device" "$bundle"
+    xcrun simctl shutdown "$device"
   fi
 done

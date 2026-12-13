@@ -10,7 +10,9 @@
   <body>
     <main>
       <header class="topbar">
-        <h1>Cubby Capture</h1>
+        <h1>
+          <span class="brand-mark" aria-hidden="true">C</span>Cubby Capture
+        </h1>
         <a id="manage" target="_blank" rel="noreferrer" hidden
           >Manage in Cubby →</a
         >
@@ -33,7 +35,7 @@
           <button type="submit">Connect</button>
         </form>
         <label id="pause-row" class="switch" hidden>
-          <input type="checkbox" id="pause" />
+          <input type="checkbox" id="pause" role="switch" />
           <span>Pause this browser</span>
         </label>
       </section>
@@ -83,10 +85,10 @@
         <button id="capture" type="button" hidden>Retry capture</button>
         <div id="clipper" class="card" hidden>
           <div class="clip-heading">
+            <span id="clip-image-slot"></span>
             <span id="clip-kind" class="pill"></span>
             <strong id="clip-title"></strong>
           </div>
-          <span id="clip-image-slot"></span>
           <fieldset id="clip-mode" hidden>
             <legend>Save as</legend>
             <label
