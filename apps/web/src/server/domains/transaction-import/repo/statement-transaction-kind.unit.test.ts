@@ -382,6 +382,57 @@ describe("statementTransactionKind", () => {
     ).toEqual({ kind: "refund", kindSource: "sign" });
   });
 
+  it("classifies credit-card bill payments as credit_card_payment even under income categories", () => {
+    for (const [merchant, rawDescription, sourceCategory] of [
+      ["Payment", "Payment Thank You - Web", "Other Income"],
+      ["Issuer", "Payment Thank You-Mobile", "Other Income"],
+      ["Issuer - Cards", "Payment Received", "Business Income"],
+      ["Autopay", "Automatic Payment - Thank You", null],
+    ] as const) {
+      expect(
+        statementTransactionKind({
+          sourceCategory,
+          amount: -1250,
+          accountKind: "credit_card",
+          merchant,
+          rawDescription,
+        }),
+      ).toEqual({ kind: "credit_card_payment", kindSource: "rule" });
+    }
+  });
+
+  it("refuses income category rules for non-reward retail returns on credit cards", () => {
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Paychecks",
+        amount: -240,
+        accountKind: "credit_card",
+        merchant: "Harbor Outfitters",
+        rawDescription: "SP HARBOR OUTFITTERS RETURN",
+      }),
+    ).toEqual({ kind: "refund", kindSource: "sign" });
+
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Other Income",
+        amount: -50,
+        accountKind: "credit_card",
+        merchant: "Card Perk",
+        rawDescription: "Platinum Dining Credit",
+      }),
+    ).toEqual({ kind: "income", kindSource: "rule" });
+
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Other Income",
+        amount: -5,
+        accountKind: "credit_card",
+        merchant: "Deals Cashback",
+        rawDescription: "DEALS CASHBACK",
+      }),
+    ).toEqual({ kind: "income", kindSource: "rule" });
+  });
+
   it("never books an unclassified loan movement as spending", () => {
     for (const movementClass of [undefined, "loan_unknown"] as const)
       for (const sourceCategory of [null, "Groceries", "Mortgage & Rent"])

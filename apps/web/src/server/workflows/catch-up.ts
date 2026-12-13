@@ -15,6 +15,7 @@ import { run as runTable } from "~/server/db/retained-tables";
 import {
   convergeFinanceDuplicatesPage,
   convergeP2pReimbursementsPage,
+  convergeRefundsPage,
 } from "~/server/domains/financial-transaction/operations/converge-finance-duplicates";
 import { convergeOpenPhotoProposalsPage } from "~/server/domains/photo-import/repo/run/converge-open-proposals";
 import { convergePhotoPurchaseDuplicatesPage } from "~/server/domains/product/operations/converge-duplicates";
@@ -136,6 +137,7 @@ const discoveryPhase = z.enum([
   "photo_duplicates",
   "finance_duplicates",
   "p2p_reimbursements",
+  "refunds",
 ]);
 
 /**
@@ -329,6 +331,18 @@ export async function discoverPurchases(
         const p2p = await convergeP2pReimbursementsPage(db, { claim });
         if (p2p.booked > 0 && p2p.remaining > 0)
           return page(startPhase("p2p_reimbursements", cursor.deferredMail));
+        cursor = startPhase("refunds", cursor.deferredMail);
+        break;
+      }
+      case "refunds": {
+        if (
+          pageSteps > 0 &&
+          claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
+        )
+          return page(startPhase("refunds", cursor.deferredMail));
+        const refunds = await convergeRefundsPage(db, { claim });
+        if (refunds.booked > 0 && refunds.remaining > 0)
+          return page(startPhase("refunds", cursor.deferredMail));
         if (
           cursor.deferredMail &&
           gmailOAuthConfigured() &&
