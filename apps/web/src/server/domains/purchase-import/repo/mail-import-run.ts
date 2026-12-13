@@ -530,7 +530,8 @@ const unresolvedOutcome = (
   sql`EXISTS (
   SELECT 1 FROM "RunOperation" outcome
   WHERE outcome."runId" = ${run.id}
-    AND outcome.kind = ${"target_outcome"} AND outcome.state = ${runStatus.enum.completed}
+    AND outcome.kind = 'target_outcome' AND outcome.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
+    AND left(outcome.result #>> '{target,entityId}', 64) = left(${emailTable.id}::text, 64)
     AND outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityKind' = ${"email"}
     AND outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityId' = ${emailTable.id}::text
     AND outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'state' = ${"unresolved"}
@@ -544,7 +545,7 @@ const unresolvedOutcome = (
         AND outcome."completedAt" >= ${emailTable.updatedAt}`
     }
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
-      WHERE newer."runId" = outcome."runId" AND newer.kind = outcome.kind
+      WHERE newer."runId" = outcome."runId" AND newer.kind = 'target_outcome'
         AND newer.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityId' = ${emailTable.id}::text
         AND newer."completedAt" > outcome."completedAt")
     AND ${newEvidenceAt ? sql`outcome."completedAt" < ${evidenceInstant(newEvidenceAt)}` : sql`true`}
@@ -1568,13 +1569,13 @@ const capabilityRevision = () =>
 
 /** The holder Run's newest outcome for the Email, when it is an unresolved one at the current checksum. */
 export const newestUnresolvedOutcome = sql`SELECT o.result, o."completedAt" FROM "RunOperation" o
-  WHERE o."runId" = ${run.id} AND o.kind = ${"target_outcome"} AND o.state = ${runStatus.enum.completed}
+  WHERE o."runId" = ${run.id} AND o.kind = 'target_outcome' AND o.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
     AND (o.result->'mailOutcome') IS NOT NULL
     AND o.result #>> '{target,entityId}' = ${emailTable.id}::text
     AND o.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
     AND o.result #>> '{mailOutcome,judgment,kind}' = ${"unresolved"}
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
-      WHERE newer."runId" = o."runId" AND newer.kind = o.kind
+      WHERE newer."runId" = o."runId" AND newer.kind = 'target_outcome'
         AND newer.result #>> '{target,entityId}' = ${emailTable.id}::text
         AND newer."completedAt" > o."completedAt")
   ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
@@ -1583,18 +1584,22 @@ export const newestUnresolvedOutcome = sql`SELECT o.result, o."completedAt" FROM
  * The Email's newest outcome from any Run, when it is an Evidence wait at the
  * current checksum: a Mail import's, or a Member session's recorded on its
  * receipt Run, which never takes the Email's Run stamp.
+ * Literal kind/state and the `left(..., 64)` target prefix let the anti-join
+ * use `RunOperation_completed_target_idx` instead of scanning every completed
+ * target outcome per Email.
  */
 const newestUnresolvedOf = (
   narrow: SQL,
 ) => sql`SELECT o."runId", o.result, o."completedAt" FROM "RunOperation" o
-  WHERE o.kind = ${"target_outcome"} AND o.state = ${runStatus.enum.completed}
+  WHERE o.kind = 'target_outcome' AND o.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
     AND (o.result->'mailOutcome') IS NOT NULL
     AND o.result #>> '{target,entityId}' = ${emailTable.id}::text
     AND o.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
     AND o.result #>> '{mailOutcome,judgment,kind}' = ${"unresolved"}
     AND ${narrow}
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
-      WHERE newer.kind = o.kind AND newer.state = ${runStatus.enum.completed}
+      WHERE newer.kind = 'target_outcome' AND newer.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
+        AND left(newer.result #>> '{target,entityId}', 64) = left(${emailTable.id}::text, 64)
         AND newer.result #>> '{target,entityId}' = ${emailTable.id}::text
         AND newer."completedAt" > o."completedAt")
   ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
