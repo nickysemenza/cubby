@@ -38,10 +38,12 @@ import { withinPostingDateWindow } from "~/server/domains/financial-transaction/
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
 import {
   assumedBookingSignal,
+  assumedSignalDescriptor,
   collectBankReconcileAiPrompts,
   loadBankReconcilePageCache,
   loadLiveEnrichedAccounts,
   openBookingSignals,
+  p2pRowHasCounterpartyAndMemo,
   reconcileBankTransaction,
   type EnrichedAccount,
   type ReconcileBankTransactionResult,
@@ -801,11 +803,20 @@ async function reconcileAssumedTransactions(
       ...account.institutions,
       ...account.sourceAliases.map((alias) => alias.alias),
     ];
-    const descriptor = row.merchant ?? row.rawDescription ?? "";
+    const p2pApp = isStoredValueP2pAccount({
+      kind: account.identity.kind,
+      names,
+    })
+      ? paymentAppVendorName(names)
+      : null;
+    const descriptor = assumedSignalDescriptor(
+      row.merchant,
+      row.rawDescription,
+    );
     const signal = assumedBookingSignal({
       clusterKey: financeClusterKey({
         accountShortcode: account.shortcode,
-        descriptor,
+        descriptor: row.merchant ?? row.rawDescription ?? "",
         direction: amount > 0n ? "outflow" : "inflow",
       }),
       transaction: { id: row.id, shortcode: row.shortcode },
@@ -813,9 +824,14 @@ async function reconcileAssumedTransactions(
       effectiveAmount: amount,
       descriptor,
       accountName: account.name,
-      p2pApp: isStoredValueP2pAccount({ kind: account.identity.kind, names })
-        ? paymentAppVendorName(names)
-        : null,
+      p2pApp,
+      hasP2pDetails: p2pApp
+        ? p2pRowHasCounterpartyAndMemo({
+            merchant: row.merchant,
+            rawDescription: row.rawDescription,
+            p2pApp,
+          })
+        : false,
       memberPartyId: account.ledgerPartyId ?? null,
     });
     if (signal) await openBookingSignals(tx, [signal]);

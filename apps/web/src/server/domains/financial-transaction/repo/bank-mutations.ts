@@ -17,6 +17,7 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { reconcileBankTransaction } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
+import { dismissNeedsYouByDedupeKey } from "~/server/domains/needs-you/repo/needs-you";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -305,6 +306,15 @@ export async function updateBankTransactions(
       const patch = Object.fromEntries(definedEntries) as Partial<
         typeof financialTransaction.$inferInsert
       >;
+      if (
+        before.proofTier === "assumed" &&
+        actorKind === "member" &&
+        patch.kind !== undefined &&
+        patch.proofTier === undefined
+      ) {
+        patch.proofTier = "member_pinned";
+      }
+      const patchEntries = Object.entries(patch);
 
       for (const [field, value] of definedEntries) {
         if (!isBankTransactionColumn(field)) continue;
@@ -324,7 +334,7 @@ export async function updateBankTransactions(
       const beforeAudit: Record<string, unknown> = {};
       const afterAudit: Record<string, unknown> = {};
       const auditFields: string[] = [];
-      for (const [field, value] of definedEntries) {
+      for (const [field, value] of patchEntries) {
         auditFields.push(field);
         beforeAudit[field] = serializeAuditValue(beforeEntries.get(field));
         afterAudit[field] = serializeAuditValue(value);
@@ -343,6 +353,14 @@ export async function updateBankTransactions(
         action: "update",
         changes: diff,
       });
+
+      const nextProofTier = patch.proofTier ?? before.proofTier;
+      if (before.proofTier === "assumed" && nextProofTier !== "assumed") {
+        await Promise.all([
+          dismissNeedsYouByDedupeKey(tx, `anomaly:large_assumed_charge:${id}`),
+          dismissNeedsYouByDedupeKey(tx, `missing-fact:row:${id}`),
+        ]);
+      }
 
       // Keep local snapshot fresh in case the same transaction appears twice in `changes`.
       rowById.set(id, { ...before, ...patch, updatedAt: now });
