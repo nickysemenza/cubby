@@ -80,32 +80,23 @@ recovery when Code Mode is unavailable.
      member selects those records for a Member session.
      `disposition` is always an object, never a bare word:
      `{"kind":"unresolved","category":"missing_evidence","reason":"what is missing","waitingOn":{"kind":"order","orderId":"…","vendorId":"VEN-…"}}`.
-     The claim's `known` holds the lookups an Email usually starts with:
-     `senderVendor`, the Vendor its sender proves (null when none), and
-     `known.purchases` lists the order phase’s candidates. `basis: "order_id"`
-     names a live Purchase (at most 5) whose order id is one of
-     `orderIds`, the order identifiers Cubby recognized in the Email, with
-     `imported` true when an import already itemized it. Use them instead of
-     repeating those lookups; look up only what they lack, such as an order id
-     Cubby did not recognize. Advisory entries are Purchases of the sender's
-     Vendor that may already be this order: `basis: "thread"` when
-     another Email in this Gmail thread produced or links it, and
-     `basis: "statement_lump"` when a card or bank booking holds it as one
-     unitemized line near this Email's date. Compare identifiers, lines,
-     totals and dates. A nearby statement entry alone does not prove a match
-     or require a member decision. If only statement candidates with different
-     amounts appear, submit the printed total to prepare for the full duplicate
-     check. Leave an absent printed order date null. Cubby can use the
-     verified Email's received date.
+     Reuse the claim's `known` facts. Look up only missing facts.
+     `senderVendor` is the proven sender Vendor or null. `orderIds` lists
+     recognized IDs. In `known.purchases`, `basis: "order_id"` identifies
+     up to five live matches. `imported` means already itemized by import.
+     Other same-Vendor candidates are advisory. `thread` shares a Gmail
+     thread with a linked or imported Email. `statement_lump` is a nearby
+     unitemized card or bank booking. Compare identifiers, lines, totals
+     and dates. Date and amount alone cannot prove identity. If only
+     different-amount statement entries appear, submit the printed total
+     to prepare for duplicate checks. Leave a missing order date null.
+     Cubby can use the verified Email's received date.
 
-     A delegated Run cannot mark candidates distinct. Omit `distinctFromPurchases`
-     even when a shared tool describes it. Use a proven target. If prepare
-     identifies a plausible duplicate and the link remains ambiguous, use
-     the typed Purchase question above when the Email proves a sole order
-     and Vendor. Never create a second Purchase to bypass review.
-     For a candidate returned by prepare or commit, compare the accepted source,
-     purchaser and exact line evidence before linking it. Preserve existing
-     member decisions. A similar total and a nearby date cannot prove identity.
+     Delegated Runs must omit `distinctFromPurchases`. Preserve member
+     decisions. Link only a proven target after comparing accepted source,
+     purchaser and exact lines. If prepare or commit identifies a plausible
+     duplicate and linking remains ambiguous, use the typed Purchase question
+     above for a sole order and Vendor. Never create a duplicate to bypass review.
 3. Decide what the Email is:
    - **A pre-payment notice** that says it is not a receipt and that a
      receipt follows (a charge summary, payment pending): resolve it
@@ -156,6 +147,10 @@ recovery when Code Mode is unavailable.
      An operation_error may follow a committed write; replay identical input to
      recover its durable receipt before changing facts. Incomplete evidence must
      stay incomplete, never a generic invented merchandise line.
+
+     If printed line amounts disagree with the grand total, preserve both.
+     Use `needs_review` with reason `sum_mismatch` and detail the difference.
+     Never infer tax, fees or payments to balance the order.
 
      Copy a line's optional `productUrl` verbatim from the claimed
      `read.content.links[].href` or omit it. Never reconstruct it from a
@@ -289,21 +284,15 @@ and checksum explicit, including on retries after another Email is claimed.
 The host records progress when claiming work; use `mail_resolve` for an Email's
 unresolved gap and the stop tool only for a Run-wide provider failure.
 
-Before calling an action whose input fields are not in the tool's published
-schema, call that tool with `action: "describe", input: { actions: ["<action>"] }`.
-Use that live schema for the entire payload, including optional/nullable facts;
-do not infer field names from an older example. Only tools whose published
-input offers `_runExecution` accept that envelope.
+For unpublished fields call the tool with
+`action: "describe", input: { actions: ["<action>"] }` first. Follow the live
+schema, including optional and nullable fields. Send `_runExecution` only
+where offered. On validation failure correct the payload using `input_schema`
+or `describe` before retrying. Record any remaining blocker and move on.
 
-On input validation failure, use the returned `input_schema` recovery contract
-(or call `describe`) and correct the payload before another call. An unchanged
-payload repeats the same failure. Repair schema errors. When an Email remains
-unresolved, record its concrete blocker and claim the next Email.
-
-A `prepare` under a new `operationId` that repeats orders this Run already
-prepared (a retried coordinator) returns that earlier preparation, whose
-`operationId` is the one `commit` names. Changed orders reusing a prepared
-`itemOperationId` conflict; prepare changed evidence under new item ids.
+Repeated orders return the original preparation even under a new `operationId`.
+Use the original ID for `commit`. Changed evidence requires fresh
+`itemOperationId` values to avoid conflicts.
 Line `candidates` list only Products sharing the item's identity; tax,
 shipping and other non-principal lines have none.
 Input rejection has not prepared an order. For an interrupted write whose
