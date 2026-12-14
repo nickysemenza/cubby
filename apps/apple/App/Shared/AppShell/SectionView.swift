@@ -25,7 +25,7 @@ struct SectionView: View {
             case .browse:
                 // The Mac split view draws Browse's lists itself; only iOS has a catalog.
                 #if os(iOS)
-                    BrowseRootView()
+                    BrowseRootView { HealthArchiveView() }
                 #endif
             case .search: SearchView()
             case .dev: DevView()
@@ -52,7 +52,7 @@ struct SectionView: View {
             Group {
                 switch tab {
                 case .today: TodayView()
-                case .library: BrowseRootView(title: "Library")
+                case .library: BrowseRootView(title: "Library") { HealthArchiveView() }
                 case .find: SearchView()
                 case .work: ActivityView()
                 case .capture: CameraView()

@@ -1,62 +1,48 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import Foundation
 import SwiftUI
 
 /// Values stay local to this screen and are discarded on account changes.
 struct HealthArchiveView: View {
     @Environment(AppModel.self) private var model
     @State private var status: HealthStatus?
-    @State private var member: String?
+    @State private var member: LedgerPartyShortcode?
     @State private var filter = ""
     @State private var showAll = false
     @State private var failed = false
+    @State private var refreshFailed = false
     @State private var confirmErase = false
     @State private var confirmDisconnect = false
     @State private var busy = false
+    @State private var liveProgress: HealthLiveSyncProgress?
+    #if os(iOS)
+        @State private var liveSnapshot: HealthSyncSnapshot?
+    #endif
+
+    private var summary: HealthArchiveSummary? {
+        status.map { HealthArchiveSummary(status: $0, live: liveProgress) }
+    }
+
+    private var shouldPollRemoteSync: Bool {
+        guard let status, let summary else { return false }
+        return status.connected && !summary.isUsingLiveSession && summary.isSyncing
+    }
 
     var body: some View {
-        List {
-            if failed {
-                Button("Couldn’t load Health. Try again") { Task { await refresh() } }
-            }
-            if let status {
-                Section {
-                    Picker("Member", selection: Binding(get: { status.member }, set: { member = $0 })) {
-                        ForEach(status.members, id: \.id) { item in
-                            Text(item.name).tag(item.id)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    LabeledContent("Apple Health", value: status.connected ? "Connected" : "Disconnected")
-                    if status.owner {
-                        #if os(iOS)
-                            HealthConnectionControls(status: status, refresh: refresh)
-                        #else
-                            Text("Manage read access in Cubby on your iPhone.").foregroundStyle(.secondary)
-                        #endif
-                    }
-                } footer: {
-                    Text(
-                        "Cubby saves all history and updates you allow to your household archive, including sensitive records. Apple Health access is read-only."
-                    )
+        Group {
+            if status == nil && failed {
+                LoadFailureView(
+                    title: "Couldn’t load Health",
+                    message: "Check your connection and try again."
+                ) {
+                    await refresh(silent: false)
                 }
-                measurements(status)
-                if status.owner && (status.connected || !status.coverage.isEmpty) {
-                    Section {
-                        if status.connected {
-                            Button("Disconnect iPhone") { confirmDisconnect = true }
-                        }
-                        Button("Erase my Health archive", role: .destructive) { confirmErase = true }
-                    } footer: {
-                        Text(
-                            "Disconnecting stops updates and revokes client access. Saved history remains shared until you erase it."
-                        )
-                    }
-                    .disabled(busy)
-                }
-            } else if !failed {
-                ProgressView("Loading Health")
+            } else if status == nil {
+                LoadingIndicator.screen(label: "Loading Health")
+            } else if let status, let summary {
+                archiveList(status: status, summary: summary)
             }
         }
         .navigationTitle("Health")
@@ -65,9 +51,26 @@ struct HealthArchiveView: View {
             status = nil
             filter = ""
             showAll = false
-            await refresh()
+            failed = false
+            refreshFailed = false
+            await refresh(silent: false)
         }
-        .refreshable { await refresh() }
+        #if os(iOS)
+            .task {
+                await observeLocalSync()
+            }
+        #endif
+        .task(id: shouldPollRemoteSync) {
+            guard shouldPollRemoteSync else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled else { return }
+                await refresh(silent: true)
+            }
+        }
+        .refreshable {
+            await refresh(silent: false)
+        }
         .confirmationDialog("Disconnect and keep saved history?", isPresented: $confirmDisconnect) {
             Button("Disconnect") { Task { await disconnect(erase: false) } }
         }
@@ -81,88 +84,258 @@ struct HealthArchiveView: View {
         }
     }
 
-    @ViewBuilder private func measurements(_ status: HealthStatus) -> some View {
-        let coverage = Dictionary(uniqueKeysWithValues: status.coverage.map { ($0.type, $0) })
-        let known = Set(status.types).union(coverage.keys)
-        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-        let empty = known.filter { (coverage[$0]?.count ?? 0) == 0 }
-        let types = known.filter {
-            query.isEmpty
-                ? (showAll || !empty.contains($0))
-                : measurementTitle($0).localizedCaseInsensitiveContains(query)
-        }.sorted {
-            let lhs = coverage[$0]?.count ?? 0
-            let rhs = coverage[$1]?.count ?? 0
-            return lhs == rhs ? measurementTitle($0) < measurementTitle($1) : lhs > rhs
-        }
-        Section("Measurements") {
-            if query.isEmpty && !empty.isEmpty {
-                if !showAll
-                    && status.checks.contains(where: {
-                        empty.contains($0.type)
-                            && ($0.state == .failed || $0.state == .unavailable
-                                || $0.state == .waitingForUnlock)
-                    })
-                {
-                    Text("Some measurements couldn’t sync. Show all to review them.").foregroundStyle(
-                        .secondary)
+    private func archiveList(status: HealthStatus, summary: HealthArchiveSummary) -> some View {
+        List {
+            if refreshFailed {
+                Section {
+                    InlineLoadFailure(message: "Couldn’t refresh Health status.") {
+                        await refresh(silent: false)
+                    }
+                    .sunroomRowOnPhone()
                 }
-                Button(showAll ? "Hide empty measurements" : "Show all measurements") { showAll.toggle() }
             }
-            if types.isEmpty {
-                Text(query.isEmpty ? "No measurements synced yet." : "No matching measurements.")
-                    .foregroundStyle(.secondary)
+
+            if status.members.count > 1 {
+                Section {
+                    ChoiceStrip(
+                        "Member",
+                        selection: Binding(get: { status.member }, set: { member = $0 }),
+                        options: status.members.map { ($0.id, $0.name) }
+                    )
+                    .sunroomRowOnPhone()
+                }
             }
-            ForEach(types, id: \.self) { type in
-                NavigationLink {
-                    MeasurementHistory(type: type, member: status.member)
-                } label: {
-                    VStack(alignment: .leading) {
-                        LabeledContent(measurementTitle(type)) {
-                            if let row = coverage[type] { Text(row.count, format: .number).monospacedDigit() }
-                        }
-                        let check = status.checks.first { $0.type == type }
-                        if let limit = check?.earliestAuthorized {
-                            Text("Access from \(limit, style: .date)").font(.caption).foregroundStyle(
-                                .secondary)
-                        }
-                        if check?.state == .failed || check?.state == .unavailable {
-                            Text("Sync unavailable").font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let row = coverage[type] {
-                            let checked = max(check?.checkedAt ?? row.checkedAt, row.checkedAt)
-                            let stale = Date.now.timeIntervalSince(checked) > 86400
-                            let active = status.connected && status.types.contains(type)
-                            let label =
-                                !active
-                                ? "Saved"
-                                : !row.complete ? "Backfill incomplete" : stale ? "Possibly stale" : "Checked"
-                            Text("\(label) · \(checked, style: .relative) ago")
-                                .font(.caption).foregroundStyle(.secondary)
-                            if row.count == 0 {
-                                Text("No samples returned").font(.caption).foregroundStyle(.secondary)
-                            }
-                        } else {
-                            Text(
-                                type == "HKDocumentTypeIdentifierCDA"
-                                    ? "Requires document selection on iPhone" : "Waiting for first sync"
-                            ).font(.caption).foregroundStyle(.secondary)
+
+            overviewSection(status: status, summary: summary)
+            measurementsSection(status: status)
+
+            if status.owner && (status.connected || !status.coverage.isEmpty) {
+                Section {
+                    if status.connected {
+                        Button("Disconnect iPhone") { confirmDisconnect = true }
+                            .sunroomRowOnPhone()
+                    }
+                    Button("Erase my Health archive", role: .destructive) { confirmErase = true }
+                        .sunroomRowOnPhone()
+                } footer: {
+                    Text(
+                        "Disconnecting stops updates and revokes client access. Saved history remains shared until you erase it."
+                    )
+                }
+                .disabled(busy)
+            }
+        }
+        .sunroomListCanvas()
+        .cubbyScreen()
+    }
+
+    @ViewBuilder private func overviewSection(status: HealthStatus, summary: HealthArchiveSummary)
+        -> some View
+    {
+        let badge = summary.statusBadge
+        Section {
+            LabeledContent {
+                StatusPill(text: badge.text, tone: badge.tone, symbol: badge.icon)
+            } label: {
+                Label("Apple Health", icon: .health)
+                    .foregroundStyle(CubbyTokens.foreground)
+            }
+            .sunroomRowOnPhone()
+
+            if let fraction = summary.progressFraction, let headline = summary.progressHeadline {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    ProgressMeter(fraction: fraction, label: headline)
+                    if summary.isSyncing, let activeTitle = summary.activeTypeTitle {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            ProgressView().controlSize(.mini).accessibilityHidden(true)
+                            Text("Updating \(activeTitle)…")
+                                .font(.caption)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
                         }
                     }
+                    if let attention = summary.attentionSummary {
+                        Text(attention)
+                            .font(.caption)
+                            .foregroundStyle(
+                                summary.hasIssues || summary.incompleteTypes > 0
+                                    ? CubbyTokens.warningInk : CubbyTokens.graphiteSecondary
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .padding(.vertical, 2)
+                .sunroomRowOnPhone()
             }
+
+            HealthMetricsStrip(summary: summary)
+                .sunroomRowOnPhone()
+
+            if status.owner {
+                #if os(iOS)
+                    HealthConnectionControls(
+                        status: status,
+                        snapshot: liveSnapshot,
+                        refresh: { await refresh(silent: true) }
+                    )
+                #else
+                    Text("Manage Apple Health access and sync in Cubby on your iPhone.")
+                        .font(.subheadline)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .sunroomRowOnPhone()
+                #endif
+            }
+        } footer: {
+            Text(
+                "Cubby saves history and updates you allow to your household archive, including sensitive records. Apple Health access is read-only."
+            )
         }
     }
 
-    private func refresh() async {
+    @ViewBuilder private func measurementsSection(status: HealthStatus) -> some View {
+        let coverageByType = Dictionary(uniqueKeysWithValues: status.coverage.map { ($0.type, $0) })
+        let checksByType = Dictionary(uniqueKeysWithValues: status.checks.map { ($0.type, $0) })
+        let liveByType =
+            liveProgress.flatMap { progress in
+                status.connected && progress.isRunning && progress.generation == status.generation
+                    ? progress.typesByIdentifier : nil
+            } ?? [:]
+        let known = Set(status.types).union(coverageByType.keys)
+        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        let empty = known.filter { (coverageByType[$0]?.count ?? 0) == 0 }
+        let types = known.filter {
+            query.isEmpty
+                ? (showAll || !empty.contains($0))
+                : HealthPresentation.measurementTitle($0).localizedCaseInsensitiveContains(query)
+        }.sorted {
+            let lhs = coverageByType[$0]?.count ?? 0
+            let rhs = coverageByType[$1]?.count ?? 0
+            if lhs != rhs { return lhs > rhs }
+            return HealthPresentation.measurementTitle($0) < HealthPresentation.measurementTitle($1)
+        }
+        let hasHiddenIssues =
+            query.isEmpty && !showAll && !empty.isEmpty
+            && status.checks.contains {
+                empty.contains($0.type)
+                    && ($0.state == .failed || $0.state == .unavailable || $0.state == .waitingForUnlock)
+            }
+
+        Section {
+            if hasHiddenIssues {
+                Label(
+                    "Some empty measurements couldn’t sync. Show all to review them.",
+                    icon: .warning
+                )
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.warningInk)
+                .sunroomRowOnPhone()
+            }
+
+            if query.isEmpty && !empty.isEmpty {
+                Button(
+                    showAll
+                        ? "Hide empty measurements"
+                        : "Show all measurements (\(empty.count) empty)"
+                ) {
+                    showAll.toggle()
+                }
+                .sunroomRowOnPhone()
+            }
+
+            if types.isEmpty {
+                Text(query.isEmpty ? "No measurements synced yet." : "No matching measurements.")
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .sunroomRowOnPhone()
+            } else {
+                ForEach(types, id: \.self) { type in
+                    let coverage = coverageByType[type]
+                    let check = checksByType[type]
+                    let liveType = liveByType[type]
+                    let isActive = status.connected && status.types.contains(type)
+                    NavigationLink {
+                        HealthMeasurementDetailView(
+                            type: type,
+                            member: status.member,
+                            coverage: coverage,
+                            check: check,
+                            liveType: liveType,
+                            connected: status.connected,
+                            isActiveType: isActive
+                        )
+                    } label: {
+                        HealthMeasurementRow(
+                            type: type,
+                            coverage: coverage,
+                            check: check,
+                            liveType: liveType,
+                            connected: status.connected,
+                            isActiveType: isActive
+                        )
+                    }
+                    .sunroomRowOnPhone()
+                }
+            }
+        } header: {
+            Text(query.isEmpty ? "Measurements" : "Matching measurements (\(types.count))")
+        }
+    }
+
+    #if os(iOS)
+        private func observeLocalSync() async {
+            var lastRefreshAt: Date = .distantPast
+            var lastSignature: Int?
+            var wasRefreshing = false
+
+            for await update in await HealthSyncEngine.shared.statusUpdates() {
+                guard !Task.isCancelled else { return }
+                let progress = HealthLiveSyncProgress(snapshot: update)
+                let finished = wasRefreshing && !update.isRefreshing
+                wasRefreshing = update.isRefreshing
+                liveSnapshot = update
+                liveProgress = progress
+
+                guard update.isRunning, let currentStatus = status,
+                    currentStatus.connected, update.scope?.generation == currentStatus.generation
+                else { continue }
+
+                if finished {
+                    lastRefreshAt = .now
+                    lastSignature = progress.progressSignature
+                    await refresh(silent: true)
+                    continue
+                }
+
+                guard update.isRefreshing else { continue }
+                let signature = progress.progressSignature
+                let elapsed = Date.now.timeIntervalSince(lastRefreshAt)
+                let minInterval: TimeInterval = lastSignature == nil ? 3 : 10
+                if signature != lastSignature && elapsed >= minInterval {
+                    lastRefreshAt = .now
+                    lastSignature = signature
+                    await refresh(silent: true)
+                }
+            }
+        }
+    #endif
+
+    private func refresh(silent: Bool) async {
         let requested = member
-        failed = false
+        if !silent {
+            failed = false
+            refreshFailed = false
+        }
         do {
             let result = try await model.client.healthStatus(.init(member: requested))
             guard member == requested, !Task.isCancelled else { return }
             status = result
+            failed = false
+            refreshFailed = false
         } catch {
-            if !Task.isCancelled, member == requested { failed = true }
+            guard !Task.isCancelled, member == requested else { return }
+            if status == nil {
+                failed = true
+            } else if !silent {
+                refreshFailed = true
+            }
         }
     }
 
@@ -175,90 +348,120 @@ struct HealthArchiveView: View {
             #if os(iOS)
                 await HealthSyncCoordinator.shared.stop()
             #endif
-            await refresh()
-        } catch { failed = true }
+            await refresh(silent: false)
+        } catch {
+            refreshFailed = true
+        }
     }
 }
 
-private func measurementTitle(_ identifier: String) -> String {
-    #if os(iOS)
-        if let descriptor = HealthKitCatalog.descriptor(for: identifier) { return descriptor.displayName }
-    #endif
-    let suffix = identifier.components(separatedBy: "TypeIdentifier").last ?? identifier
-    return (suffix.isEmpty ? identifier : suffix).replacingOccurrences(
-        of: "^HK", with: "", options: .regularExpression
-    )
-    .replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
-}
+private struct HealthMetricsStrip: View {
+    let summary: HealthArchiveSummary
 
-private struct MeasurementHistory: View {
-    @Environment(AppModel.self) private var model
-    let type: String
-    let member: String
-    @State private var samples: [HealthPageSamplesItem] = []
-    @State private var more = true
-    @State private var cursor: String?
-    @State private var loading = false
-    @State private var failed = false
+    private var oldestSampleText: String {
+        summary.oldestSample.map { DatePresentation.format($0, as: .dateShort) } ?? "None yet"
+    }
 
     var body: some View {
-        List {
-            ForEach(samples, id: \.uuid) { sample in
-                NavigationLink {
-                    HealthReadingDetail(type: type, sample: sample)
-                } label: {
-                    VStack(alignment: .leading) {
-                        if case .value(let label?) = sample.label { Text(label) }
-                        if let value = sample.value {
-                            Text("\(value.formatted()) \(sample.unit ?? "")").monospacedDigit()
-                        }
-                        Text(DatePresentation.absolute(sample.start))
-                        Text(sample.source).font(.caption).foregroundStyle(.secondary)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: CubbyTokens.Space.lg) {
+                metric(label: "Samples", value: summary.totalSamples.formatted(.number))
+                metric(label: "With data", value: summary.measurementsWithSamples.formatted(.number))
+                metric(label: "Oldest sample", value: oldestSampleText)
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                HStack(alignment: .top, spacing: CubbyTokens.Space.lg) {
+                    metric(label: "Samples", value: summary.totalSamples.formatted(.number))
+                    metric(label: "With data", value: summary.measurementsWithSamples.formatted(.number))
+                }
+                metric(label: "Oldest sample", value: oldestSampleText)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func metric(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.cubbyLabel)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+            Text(value)
+                .font(.cubbyData.weight(.medium))
+                .foregroundStyle(CubbyTokens.foreground)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct HealthMeasurementRow: View {
+    let type: String
+    let coverage: HealthStatusCoverageItem?
+    let check: HealthStatusChecksItem?
+    let liveType: HealthLiveTypeSnapshot?
+    let connected: Bool
+    let isActiveType: Bool
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let rowState = HealthMeasurementRowState(
+                type: type,
+                connected: connected,
+                isActiveType: isActiveType,
+                coverage: coverage,
+                check: check,
+                liveType: liveType,
+                now: context.date
+            )
+            let count = coverage.map { max(0, Int($0.count.rounded())) }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    Text(HealthPresentation.measurementTitle(type))
+                        .font(.cubbyTitle)
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    if let count {
+                        Text(count, format: .number)
+                            .font(.cubbyData)
+                            .foregroundStyle(
+                                count > 0 ? CubbyTokens.foregroundSecondary : CubbyTokens.graphiteSecondary
+                            )
                     }
                 }
-            }
-            if loading {
-                ProgressView("Loading measurements")
-            } else if more {
-                Button(failed ? "Couldn’t load measurements. Retry" : "Load older") { Task { await load() } }
-            } else if samples.isEmpty {
-                Text("No samples returned.").foregroundStyle(.secondary)
-            }
-        }
-        .navigationTitle(measurementTitle(type))
-        .task { if samples.isEmpty { await load() } }
-    }
 
-    private func load() async {
-        guard !loading else { return }
-        loading = true
-        defer { loading = false }
-        do {
-            let page = try await model.client.browseHealth(.init(member: member, type: type, cursor: cursor))
-            samples.append(contentsOf: page.samples)
-            cursor = page.nextCursor
-            more = cursor != nil
-            failed = false
-        } catch { failed = true }
-    }
-}
-
-private struct HealthReadingDetail: View {
-    let type: String
-    let sample: HealthPageSamplesItem
-
-    var body: some View {
-        List {
-            Section("Measurement") {
-                if case .value(let label?) = sample.label { Text(label).font(.headline) }
-                if let value = sample.value {
-                    Text("\(value.formatted()) \(sample.unit ?? "")").monospacedDigit()
+                if let span = rowState.dateSpan {
+                    Text(span)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
                 }
-                LabeledContent("Start") { Text(DatePresentation.absolute(sample.start)) }
-                LabeledContent("End") { Text(DatePresentation.absolute(sample.end)) }
+
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    if rowState.isSyncing {
+                        ProgressView().controlSize(.mini).accessibilityHidden(true)
+                    }
+                    Text(statusLine(rowState, now: context.date))
+                        .font(.caption)
+                        .foregroundStyle(
+                            rowState.tone == .warning
+                                ? CubbyTokens.warningInk : CubbyTokens.graphiteSecondary
+                        )
+                }
+
+                if let earliestAuthorized = rowState.earliestAuthorized {
+                    Text("Access from \(DatePresentation.format(earliestAuthorized, as: .dateShort))")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
             }
-            Section("Source") { Text(sample.source) }
+            .padding(.vertical, 2)
         }
-        .navigationTitle(measurementTitle(type))
+    }
+
+    private func statusLine(_ state: HealthMeasurementRowState, now: Date) -> String {
+        guard !state.isSyncing, let checkedAt = state.checkedAt else {
+            return state.label
+        }
+        return "\(state.label) · \(HealthPresentation.relativeCheckedText(checkedAt, now: now))"
     }
 }

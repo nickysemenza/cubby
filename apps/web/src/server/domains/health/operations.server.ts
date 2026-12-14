@@ -9,6 +9,7 @@ import {
   disconnectHealth,
   healthDetail,
   healthStatus,
+  healthSeries,
   uploadHealth,
 } from "./repo/archive";
 
@@ -18,6 +19,12 @@ async function acknowledge(write: Promise<void>) {
 }
 export const healthHandlers = implementOperationDomain(healthContract, {
   status: (context, input) => healthStatus(context, input.member),
+  series: async (context, input) =>
+    healthSeries(
+      context.db,
+      (await archiveMember(context, input.member)).id,
+      input,
+    ),
   browse: async (context, input) =>
     browseHealth(
       context.db,

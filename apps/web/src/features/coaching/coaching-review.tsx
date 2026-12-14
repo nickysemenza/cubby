@@ -95,7 +95,11 @@ export function UncertainDaysReview({
   onMutated: () => void;
 }) {
   const [notesByDate, setNotesByDate] = useState<Record<string, string>>({});
+  const [noteOpenByDate, setNoteOpenByDate] = useState<Record<string, boolean>>(
+    {},
+  );
   const [allDaysOpen, setAllDaysOpen] = useState(false);
+  const noteListId = useId();
 
   const saveReview = useMutation(
     coaching.saveDayReview.mutationOptions({
@@ -103,6 +107,14 @@ export function UncertainDaysReview({
         toast.success(
           `Saved ${formatCalendarDay(result.review.date, "monthDay")} as ${REVIEW_CHOICE_LABELS[result.review.completeness]}`,
         );
+        setNotesByDate((prev) => {
+          const { [result.review.date]: _, ...rest } = prev;
+          return rest;
+        });
+        setNoteOpenByDate((prev) => {
+          const { [result.review.date]: _, ...rest } = prev;
+          return rest;
+        });
         onMutated();
       },
     }),
@@ -148,100 +160,138 @@ export function UncertainDaysReview({
       title="Uncertain days review"
       headingAs="h3"
       count={uncertainDays.length}
-      caption="Only days with low, partial, or missing calories are flagged. Untracked days stay blank; only explicit fasting counts as 0 kcal."
+      caption="Days with low or incomplete calories are flagged here. Only explicit fasting counts as 0 kcal."
     >
       {uncertainDays.length === 0 ? (
         <EmptyState size="inline">
           No uncertain days need review in the current weekly window.
         </EmptyState>
       ) : (
-        <Stack gap="sm">
-          {uncertainDays.map((day) => {
-            const noteValue = notesByDate[day.date] ?? "";
-            const busy = saveReview.isPending;
-            const foodCounts = [
-              `${formatCount(day.eatenFoodCount)} eaten`,
-              day.plannedFoodCount > 0
-                ? `${formatCount(day.plannedFoodCount)} planned`
-                : null,
-              day.skippedFoodCount > 0
-                ? `${formatCount(day.skippedFoodCount)} skipped`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ");
+        <Stack gap="xs">
+          <ul
+            aria-label="Uncertain days needing review"
+            className="divide-y divide-border border-y border-border"
+          >
+            {uncertainDays.map((day) => {
+              const noteValue = notesByDate[day.date] ?? "";
+              const noteOpen = Boolean(noteOpenByDate[day.date]);
+              const noteInputId = `${noteListId}-note-${day.date}`;
+              const busy = saveReview.isPending;
+              const foodCounts = [
+                `${formatCount(day.eatenFoodCount)} eaten`,
+                day.plannedFoodCount > 0
+                  ? `${formatCount(day.plannedFoodCount)} planned`
+                  : null,
+                day.skippedFoodCount > 0
+                  ? `${formatCount(day.skippedFoodCount)} skipped`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ");
 
-            return (
-              <SunroomSheet key={day.date} className="p-3">
-                <Stack gap="sm">
-                  <Row justify="between" align="center" gap="sm" wrap>
-                    <Row align="center" gap="sm" wrap>
-                      <span className="font-medium text-foreground-strong">
-                        {formatCalendarDay(day.date, "weekdayMonthDay")}
-                      </span>
-                      <Badge variant="warning" size="sm">
-                        {COMPLETENESS_LABELS[day.completeness]}
-                      </Badge>
-                      {day.hasEstimates && (
-                        <Badge variant="secondary" size="sm">
-                          Includes estimates
-                        </Badge>
-                      )}
-                    </Row>
-                    <span className="font-mono text-sm text-foreground-strong tabular-nums">
-                      {day.loggedKcal != null
-                        ? formatKcal(day.loggedKcal)
-                        : "No calories"}
-                    </span>
-                  </Row>
-
-                  <Description size="xs">
-                    {day.reason
-                      ? DAY_REVIEW_REASON_LABELS[day.reason]
-                      : "Flagged for owner review"}{" "}
-                    · {foodCounts}
-                  </Description>
-
-                  {isOwner ? (
-                    <Stack gap="sm">
-                      <Input
-                        aria-label={`Optional note for ${formatCalendarDay(day.date, "dateShort")}`}
-                        placeholder="Optional note (e.g. restaurant dinner unlogged, intentional fast)"
-                        value={noteValue}
-                        disabled={busy}
-                        onChange={(event) =>
-                          setNotesByDate((prev) => ({
-                            ...prev,
-                            [day.date]: event.target.value,
-                          }))
-                        }
-                      />
-                      <Row gap="xs" wrap>
-                        {REVIEW_CHOICES.map((choice) => (
-                          <Button
-                            key={choice}
-                            type="button"
-                            size="sm"
-                            variant={
-                              choice === "complete" ? "secondary" : "outline"
-                            }
-                            disabled={busy}
-                            onClick={() => handleClassify(day.date, choice)}
-                          >
-                            {REVIEW_CHOICE_LABELS[choice]}
-                          </Button>
-                        ))}
+              return (
+                <li key={day.date} className="py-2.5">
+                  <Stack gap="xs">
+                    <Row justify="between" align="center" gap="sm" wrap>
+                      <Row align="center" gap="xs" wrap>
+                        <span className="text-sm font-medium text-foreground-strong">
+                          {formatCalendarDay(day.date, "weekdayMonthDay")}
+                        </span>
+                        {day.completeness !== "uncertain" && (
+                          <Badge variant="warning" size="xs">
+                            {COMPLETENESS_LABELS[day.completeness]}
+                          </Badge>
+                        )}
+                        {day.hasEstimates && (
+                          <Badge variant="secondary" size="xs">
+                            Includes estimates
+                          </Badge>
+                        )}
                       </Row>
-                    </Stack>
-                  ) : (
+                      <span className="font-mono text-sm text-foreground-strong tabular-nums">
+                        {day.loggedKcal != null
+                          ? formatKcal(day.loggedKcal)
+                          : "No calories"}
+                      </span>
+                    </Row>
+
                     <Description size="xs">
-                      Owner review required to classify this day.
+                      {day.reason
+                        ? DAY_REVIEW_REASON_LABELS[day.reason]
+                        : "Needs classification"}{" "}
+                      · {foodCounts}
                     </Description>
-                  )}
-                </Stack>
-              </SunroomSheet>
-            );
-          })}
+
+                    {isOwner && (
+                      <Stack gap="xs" className="pt-0.5">
+                        <Row justify="between" align="center" gap="xs" wrap>
+                          <Row gap="xs" wrap>
+                            {REVIEW_CHOICES.map((choice) => (
+                              <Button
+                                key={choice}
+                                type="button"
+                                size="xs"
+                                variant={
+                                  choice === "complete"
+                                    ? "secondary"
+                                    : "outline"
+                                }
+                                disabled={busy}
+                                onClick={() => handleClassify(day.date, choice)}
+                              >
+                                {REVIEW_CHOICE_LABELS[choice]}
+                              </Button>
+                            ))}
+                          </Row>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={busy}
+                            aria-expanded={noteOpen}
+                            aria-controls={noteInputId}
+                            onClick={() =>
+                              setNoteOpenByDate((prev) => ({
+                                ...prev,
+                                [day.date]: !prev[day.date],
+                              }))
+                            }
+                          >
+                            {noteOpen
+                              ? "Hide note"
+                              : noteValue.trim().length > 0
+                                ? "Edit note"
+                                : "Add note"}
+                          </Button>
+                        </Row>
+
+                        {noteOpen && (
+                          <Input
+                            id={noteInputId}
+                            aria-label={`Optional note for ${formatCalendarDay(day.date, "dateShort")}`}
+                            placeholder="Optional note (e.g. unlogged dinner, intentional fast)"
+                            value={noteValue}
+                            disabled={busy}
+                            onChange={(event) =>
+                              setNotesByDate((prev) => ({
+                                ...prev,
+                                [day.date]: event.target.value,
+                              }))
+                            }
+                          />
+                        )}
+                      </Stack>
+                    )}
+                  </Stack>
+                </li>
+              );
+            })}
+          </ul>
+          {!isOwner && (
+            <Description size="xs">
+              Only the profile owner can classify these days.
+            </Description>
+          )}
         </Stack>
       )}
 
@@ -261,7 +311,7 @@ export function UncertainDaysReview({
       )}
 
       <Disclosure
-        summary="Inspect trailing 14-day day classifications"
+        summary="Inspect 14-day classifications"
         keepFolded
         open={allDaysOpen}
         onOpenChange={setAllDaysOpen}
@@ -384,12 +434,13 @@ function ProposalBreakdown({
           <Badge variant={proposal.isHeld ? "warning" : "secondary"} size="sm">
             {CHECK_IN_RECOMMENDATION_LABELS[proposal.recommendation]}
           </Badge>
-          <Badge variant="outline" size="sm">
-            {CONFIDENCE_LABELS[proposal.confidence]}
-          </Badge>
-          {proposal.isHeld && proposal.holdReason && (
+          {proposal.isHeld && proposal.holdReason ? (
             <Badge variant="warning" size="sm">
-              Held: {HOLD_REASON_LABELS[proposal.holdReason]}
+              Paused: {HOLD_REASON_LABELS[proposal.holdReason]}
+            </Badge>
+          ) : (
+            <Badge variant="outline" size="sm">
+              {CONFIDENCE_LABELS[proposal.confidence]}
             </Badge>
           )}
         </Row>
@@ -514,6 +565,7 @@ export function WeeklyCheckInSection({
     "accept",
   );
   const [reason, setReason] = useState("");
+  const [acceptNoteOpen, setAcceptNoteOpen] = useState(false);
   const [editedKcal, setEditedKcal] = useState(() =>
     pendingCheckIn?.proposedTargetKcal != null
       ? String(pendingCheckIn.proposedTargetKcal)
@@ -544,6 +596,7 @@ export function WeeklyCheckInSection({
           `Check-in ${CHECK_IN_STATUS_LABELS[saved.status].toLowerCase()} for ${formatCalendarDay(saved.checkInDate, "dateShort")}`,
         );
         setReason("");
+        setAcceptNoteOpen(false);
         setValidationError(null);
         onDecided();
       },
@@ -641,7 +694,7 @@ export function WeeklyCheckInSection({
       headingAs="h3"
       caption={
         program
-          ? `Scheduled every ${weekdayLabelFromIndex(program.checkInWeekday)} · Strictly causal through check-in date`
+          ? `Every ${weekdayLabelFromIndex(program.checkInWeekday)} · Uses history logged through check-in day`
           : "Configure a coaching program to receive weekly check-in proposals"
       }
     >
@@ -665,7 +718,7 @@ export function WeeklyCheckInSection({
             <Stack gap="sm" className="pt-2">
               {previewQuery.isLoading && (
                 <output className="text-xs text-muted-foreground">
-                  Computing causal preview…
+                  Computing preview…
                 </output>
               )}
               {previewQuery.isError && (
@@ -719,8 +772,8 @@ export function WeeklyCheckInSection({
                   in this window
                 </AlertTitle>
                 <AlertDescription>
-                  Review uncertain days above before deciding so expenditure
-                  reflects complete vs partial or fasting days accurately.
+                  Classify uncertain days first so expenditure reflects
+                  complete, partial, or fasting days accurately.
                 </AlertDescription>
               </Alert>
             )}
@@ -822,28 +875,62 @@ export function WeeklyCheckInSection({
                   </div>
                 )}
 
-                <Field>
-                  <FieldLabel htmlFor={reasonInputId}>
-                    {actionMode === "accept"
-                      ? "Note (optional)"
-                      : actionMode === "edit"
-                        ? "Reason for editing target"
-                        : "Reason for skipping check-in"}
-                  </FieldLabel>
-                  <Textarea
-                    id={reasonInputId}
-                    rows={2}
-                    placeholder={
-                      actionMode === "accept"
-                        ? "Optional context recorded alongside this decision"
-                        : actionMode === "edit"
-                          ? "e.g. Travel week ahead, keeping calories slightly higher"
-                          : "e.g. Illness or travel week, keeping current targets unchanged"
-                    }
-                    value={reason}
-                    onChange={(event) => setReason(event.target.value)}
-                  />
-                </Field>
+                {actionMode === "accept" &&
+                !acceptNoteOpen &&
+                reason.length === 0 ? (
+                  <Row justify="start">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      aria-expanded={false}
+                      aria-controls={reasonInputId}
+                      onClick={() => setAcceptNoteOpen(true)}
+                    >
+                      Add note (optional)
+                    </Button>
+                  </Row>
+                ) : (
+                  <Field>
+                    <Row justify="between" align="center" gap="sm">
+                      <FieldLabel htmlFor={reasonInputId}>
+                        {actionMode === "accept"
+                          ? "Note (optional)"
+                          : actionMode === "edit"
+                            ? "Reason for editing target"
+                            : "Reason for skipping check-in"}
+                      </FieldLabel>
+                      {actionMode === "accept" && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          aria-expanded={true}
+                          aria-controls={reasonInputId}
+                          onClick={() => {
+                            setReason("");
+                            setAcceptNoteOpen(false);
+                          }}
+                        >
+                          Hide note
+                        </Button>
+                      )}
+                    </Row>
+                    <Textarea
+                      id={reasonInputId}
+                      rows={2}
+                      placeholder={
+                        actionMode === "accept"
+                          ? "Optional context recorded alongside this decision"
+                          : actionMode === "edit"
+                            ? "e.g. Travel week ahead, keeping calories slightly higher"
+                            : "e.g. Illness or travel week, keeping current targets unchanged"
+                      }
+                      value={reason}
+                      onChange={(event) => setReason(event.target.value)}
+                    />
+                  </Field>
+                )}
 
                 {validationError && <FieldError>{validationError}</FieldError>}
                 {decide.isError && (
@@ -919,8 +1006,7 @@ function PastCheckInReplayNote({
   if (!preview.data.recomputedDiffersFromDecision) {
     return (
       <Description size="xs">
-        Live causal replay matches the frozen proposal recorded at decision
-        time.
+        Live replay matches the saved proposal from decision time.
       </Description>
     );
   }

@@ -46,7 +46,6 @@ import {
   HOLD_REASON_DETAILS,
   HOLD_REASON_LABELS,
   INTAKE_SOURCE_LABELS,
-  WEIGHT_SOURCE_LABELS,
   type WeightUnit,
   formatGrams,
   formatKcal,
@@ -291,29 +290,31 @@ function OverviewSummaryNumbers({
       ? [
           latest.weightVelocityKgPerWeek != null
             ? formatWeightVelocity(latest.weightVelocityKgPerWeek, unit)
-            : "Velocity needs 5+ day span",
+            : "Velocity needs 5+ days",
           latestScale
-            ? `Scale ${formatWeight(latestScale.scaleWeightKg, unit, 1)} (${formatCalendarDay(latestScale.date, "monthDay")}${latestScale.weightSource ? ` · ${WEIGHT_SOURCE_LABELS[latestScale.weightSource]}` : ""})`
+            ? `Scale ${formatWeight(latestScale.scaleWeightKg, unit, 1)} · ${formatCalendarDay(latestScale.date, "monthDay")}`
             : null,
         ]
           .filter(Boolean)
           .join(" · ")
       : "No scale readings yet";
 
+  const expenditureUncertainty =
+    latest?.expenditureUncertaintyKcal != null
+      ? `±${formatCount(Math.round(latest.expenditureUncertaintyKcal))} kcal`
+      : null;
+
   const expenditureContext =
     latest?.expenditureKcal != null
       ? [
-          latest.expenditureUncertaintyKcal != null
-            ? `±${formatCount(Math.round(latest.expenditureUncertaintyKcal))} kcal`
-            : null,
-          CONFIDENCE_LABELS[latest.confidence],
           latest.isHeld && latest.holdReason
-            ? `Held (${HOLD_REASON_LABELS[latest.holdReason]})`
-            : null,
+            ? `Paused · ${HOLD_REASON_LABELS[latest.holdReason]}`
+            : CONFIDENCE_LABELS[latest.confidence],
+          expenditureUncertainty,
         ]
           .filter(Boolean)
           .join(" · ")
-      : "Needs 7+ days of intake & weight";
+      : "Needs 7+ days of intake & weigh-ins";
 
   const targetValue = overview.todayTarget
     ? formatKcal(overview.todayTarget.kcal)
@@ -333,6 +334,21 @@ function OverviewSummaryNumbers({
     coverage.weighInDays < 3
       ? ("warning" as const)
       : undefined;
+
+  const coverageContext = [
+    `${formatCount(coverage.weighInDays)} ${coverage.weighInDays === 1 ? "weigh-in" : "weigh-ins"}`,
+    coverage.partialOrUncertainDays > 0
+      ? `${formatCount(coverage.partialOrUncertainDays)} partial/uncertain`
+      : null,
+    coverage.fastingDays > 0
+      ? `${formatCount(coverage.fastingDays)} fasting`
+      : null,
+    coverage.validIntakeDays < 8 && coverage.partialOrUncertainDays === 0
+      ? "needs 8+ logged days"
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <KeyNumbers
@@ -359,7 +375,7 @@ function OverviewSummaryNumbers({
           label: "14-day coverage",
           value: `${formatCount(coverage.validIntakeDays)}/14d`,
           tone: coverageTone,
-          context: `${formatCount(coverage.weighInDays)} weigh-ins · ${formatCount(coverage.partialOrUncertainDays)} partial/uncertain · ${formatCount(coverage.fastingDays)} fasting`,
+          context: coverageContext,
         },
       ]}
     />
@@ -383,9 +399,7 @@ function CoachingMemberContent({
   const recompute = useMutation(
     coaching.recompute.mutationOptions({
       onSuccess: (result) => {
-        toast.success(
-          `Recomputed ${formatCount(result.recomputedDays)} causal days`,
-        );
+        toast.success(`Recomputed ${formatCount(result.recomputedDays)} days`);
         onRefresh();
       },
     }),
@@ -427,7 +441,7 @@ function CoachingMemberContent({
             variant="ghost"
             disabled={recompute.isPending}
             onClick={() => recompute.mutate({ memberId: overview.member.id })}
-            title="Deterministically rebuild cached causal trend and expenditure without changing accepted check-ins"
+            title="Rebuild cached weight trend and expenditure from history without changing accepted check-ins"
           >
             <RefreshIcon className="size-3.5" />
             {recompute.isPending ? "Recomputing…" : "Recompute"}
@@ -444,7 +458,7 @@ function CoachingMemberContent({
         </Alert>
       )}
 
-      {!program && (
+      {!program && !needsOwnerAttention && !latest?.isHeld && (
         <Alert variant="info">
           <AlertTitle>
             {isOwner
@@ -459,10 +473,10 @@ function CoachingMemberContent({
         </Alert>
       )}
 
-      {latest?.isHeld && latest.holdReason && (
+      {!needsOwnerAttention && latest?.isHeld && latest.holdReason && (
         <Alert variant="warning">
           <AlertTitle>
-            Adaptive updates held · {HOLD_REASON_LABELS[latest.holdReason]}
+            Expenditure updates paused · {HOLD_REASON_LABELS[latest.holdReason]}
           </AlertTitle>
           <AlertDescription>
             {HOLD_REASON_DETAILS[latest.holdReason]}
@@ -474,18 +488,17 @@ function CoachingMemberContent({
         <Alert variant="default">
           <AlertTitle>
             {overview.pendingCheckIn
-              ? "Weekly check-in ready for review"
-              : `${overview.uncertainDays.length} uncertain ${overview.uncertainDays.length === 1 ? "day" : "days"} need review`}
+              ? "Weekly check-in ready"
+              : `${formatCount(overview.uncertainDays.length)} uncertain ${overview.uncertainDays.length === 1 ? "day needs" : "days need"} review`}
           </AlertTitle>
           <AlertDescription>
             <Row justify="between" align="center" gap="sm" wrap>
               <span>
-                {overview.uncertainDays.length > 0
-                  ? `${formatCount(overview.uncertainDays.length)} uncertain ${overview.uncertainDays.length === 1 ? "day" : "days"} flagged`
-                  : "All trailing days classified"}
                 {overview.pendingCheckIn
-                  ? ` · Check-in proposal for ${formatCalendarDay(overview.pendingCheckIn.checkInDate, "dateShort")}`
-                  : ""}
+                  ? overview.uncertainDays.length > 0
+                    ? `Proposal for ${formatCalendarDay(overview.pendingCheckIn.checkInDate, "dateShort")} · ${formatCount(overview.uncertainDays.length)} uncertain ${overview.uncertainDays.length === 1 ? "day" : "days"} to classify first.`
+                    : `Proposal for ${formatCalendarDay(overview.pendingCheckIn.checkInDate, "dateShort")} is ready to accept, edit, or skip.`
+                  : "Classify each day below so expenditure updates stay accurate."}
               </span>
               <a
                 href={`#${reviewSectionId}`}

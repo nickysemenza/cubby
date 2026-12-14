@@ -72,3 +72,55 @@ it("distinguishes a stale empty read from denial and clears the filter when swit
   view.unmount();
   client.clear();
 });
+
+it("shows an unlock pause even when an incomplete batch just arrived", () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { refetchOnMount: false } },
+  });
+  const first = testShortcode("ledgerParty", "LPY-2222");
+  const second = testShortcode("ledgerParty", "LPY-3333");
+  const members = [
+    { id: first, name: "First" },
+    { id: second, name: "Second" },
+  ];
+  const type = "HKQuantityTypeIdentifierBodyMass";
+  const status = {
+    member: first,
+    members,
+    owner: true,
+    generation: null,
+    grants: [],
+    checks: [{ type, state: "waitingForUnlock" }],
+    connected: true,
+    types: [type],
+    coverage: [
+      {
+        type,
+        count: 0,
+        earliest: null,
+        latest: null,
+        complete: false,
+        checkedAt: new Date().toISOString(),
+      },
+    ],
+  };
+  client.setQueryData(health.status.queryKey({ member: undefined }), status);
+  client.setQueryData(health.status.queryKey({ member: second }), {
+    ...status,
+    member: second,
+    owner: false,
+    checks: [],
+    types: [],
+    coverage: [],
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <HealthArchive />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText(/Sync paused · Unlock iPhone/)).toBeTruthy();
+  expect(screen.queryByText("Syncing from iPhone")).toBeNull();
+  expect(screen.queryByText("No samples returned")).toBeNull();
+  view.unmount();
+  client.clear();
+});

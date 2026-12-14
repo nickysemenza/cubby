@@ -11,6 +11,12 @@ export const healthContract = defineContract(
       output: h.healthStatus,
       note: "Inspect Health sync coverage and this installation's connection.",
     }),
+    series: query({
+      native: { method: "healthSeries" },
+      input: h.healthSeriesInput,
+      output: h.healthSeriesOut,
+      note: "Chart daily readings from the shared Health archive.",
+    }),
     browse: query({
       native: { method: "browseHealth" },
       exposure: "capability",
