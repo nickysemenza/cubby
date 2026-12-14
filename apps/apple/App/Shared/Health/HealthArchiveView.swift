@@ -36,7 +36,9 @@ struct HealthArchiveView: View {
                         #endif
                     }
                 } footer: {
-                    Text("Cubby reads measurements from Apple Health. Nothing is written back.")
+                    Text(
+                        "Cubby saves all history and updates you allow to your household archive, including sensitive records. Apple Health access is read-only."
+                    )
                 }
                 measurements(status)
                 if status.owner && (status.connected || !status.coverage.isEmpty) {
@@ -88,7 +90,7 @@ struct HealthArchiveView: View {
         }
         Section("Measurements") {
             if types.isEmpty {
-                Text(filter.isEmpty ? "No measurements shared yet." : "No matching measurements.")
+                Text(filter.isEmpty ? "No measurements synced yet." : "No matching measurements.")
                     .foregroundStyle(.secondary)
             }
             ForEach(types, id: \.self) { type in

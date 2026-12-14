@@ -1,4 +1,5 @@
 import CubbyAppCore
+import CubbyDesignSystem
 import CubbyKit
 import Foundation
 import SwiftUI
@@ -67,7 +68,7 @@ final class HealthSyncCoordinator {
         }
     }
 
-    func connect(_ model: AppModel, member: String, selected: [String]) async throws {
+    func connect(_ model: AppModel, member: String) async throws {
         guard let install = model.registeredDevice?.deviceInstallId, model.phase == .signedIn else {
             throw HealthSyncControlError.unauthorized
         }
@@ -77,6 +78,8 @@ final class HealthSyncCoordinator {
         let scope = HealthSyncScope(
             origin: model.baseURL.absoluteString, loginID: member,
             installationID: install, generation: UUID().uuidString.lowercased())
+        let selected = HealthKitCatalog.connectionIdentifiers(
+            supportsHealthRecords: engine.supportsHealthRecords())
         let result = try await engine.requestAuthorization(for: selected, requestPerObjectTypes: true)
         let types = selected.filter { !result.skippedUnavailableIdentifiers.contains($0) }
         guard attempt == token, model.client === client, model.phase == .signedIn, !types.isEmpty,
@@ -171,134 +174,69 @@ struct HealthConnectionControls: View {
     @Environment(AppModel.self) private var model
     let status: HealthStatus
     let refresh: () async -> Void
-    @State private var choosing = false
+    @State private var connecting = false
+    @State private var failed = false
     @State private var snapshot: HealthSyncSnapshot?
     var body: some View {
-        if HealthSyncEngine.shared.isHealthDataAvailable() {
-            Button(status.connected ? "Manage iPhone connection" : "Connect this iPhone") { choosing = true }
-                .sheet(isPresented: $choosing) {
-                    HealthConsentView(status: status, refresh: refresh)
-                }
-                .task {
-                    for await update in await HealthSyncEngine.shared.statusUpdates() {
-                        guard !Task.isCancelled else { return }
-                        snapshot = update
-                    }
-                }
-            if status.connected, let snapshot, snapshot.scope?.generation == status.generation,
-                snapshot.isRunning
-            {
-                if snapshot.isRefreshing {
-                    ProgressView("Updating measurements")
-                } else if snapshot.waitingForUnlockCount > 0 {
-                    Text("Unlock your iPhone to resume syncing.")
-                } else if snapshot.failedCount > 0 {
-                    Text("Some measurements couldn’t sync. Saved readings may be stale.")
-                }
-                Button("Sync now") {
-                    Task {
-                        await HealthSyncEngine.shared.syncNow(allowInteractiveQueries: true)
-                        await refresh()
-                    }
-                }.disabled(snapshot.isRefreshing)
-            }
-        } else {
-            Text("Apple Health is unavailable on this device.")
-        }
-    }
-}
-
-private struct HealthConsentView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    let status: HealthStatus
-    let refresh: () async -> Void
-    @State private var selected: Set<String> = []
-    @State private var share = false
-    @State private var working = false
-    @State private var failed = false
-    private let types = HealthKitCatalog.selectableDescriptors.filter {
-        $0.availability != .requiresClinicalRecords || HealthSyncEngine.shared.supportsHealthRecords()
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Text(
-                        "Cubby will save the available history and future updates for the types you choose on its server. Everyone in your household can see them, including sensitive records. You can disconnect or erase your archive at any time."
-                    )
-                    if status.connected {
-                        Text(
-                            "This replaces your current connection. Deselecting a type stops updates and keeps its shared history."
-                        )
-                    }
-                    Toggle("Share my selected data with my household", isOn: $share)
-                }
-                Section {
-                    Button("Select all available types") { selected = Set(types.map(\.id)) }
-                    Button("Clear selection") { selected.removeAll() }
-                } footer: {
-                    Text(
-                        "Apple Health may ask separately about individual records. Only allow data you want to share."
-                    )
-                }
-                ForEach(HealthTypeGroup.allCases, id: \.self) { group in
-                    let entries = types.filter { $0.group == group }
-                    if !entries.isEmpty {
-                        DisclosureGroup(
-                            group.rawValue.replacingOccurrences(
-                                of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression
-                            ).capitalized
-                        ) {
-                            ForEach(entries) { entry in
-                                Toggle(
-                                    entry.displayName,
-                                    isOn: Binding(
-                                        get: { selected.contains(entry.id) },
-                                        set: {
-                                            if $0 {
-                                                selected.insert(entry.id)
-                                            } else {
-                                                selected.remove(entry.id)
-                                            }
-                                        }))
+        Group {
+            if HealthSyncEngine.shared.isHealthDataAvailable() {
+                if !status.connected || snapshot?.scope?.generation != status.generation
+                    || snapshot?.isRunning != true
+                {
+                    Button {
+                        guard !connecting else { return }
+                        connecting = true
+                        Task {
+                            defer { connecting = false }
+                            do {
+                                try await HealthSyncCoordinator.shared.connect(model, member: status.member)
+                                await refresh()
+                            } catch {
+                                failed = true
                             }
                         }
+                    } label: {
+                        if connecting {
+                            ProgressView("Connecting…")
+                        } else {
+                            Label(
+                                status.connected ? "Reconnect on this iPhone" : "Connect Apple Health",
+                                systemImage: CubbyIcon.health.systemName)
+                        }
+                    }
+                    .disabled(connecting)
+                    .alert("Couldn’t connect this iPhone", isPresented: $failed) {
+                        Button("OK") {}
+                    } message: {
+                        Text("Check your account and internet connection, then try again.")
                     }
                 }
-            }
-            .navigationTitle("Share Health data")
-            .onAppear { selected = Set(status.types).intersection(types.map(\.id)) }
-            .disabled(working)
-            .interactiveDismissDisabled(working)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(working)
+                if status.connected, let snapshot, snapshot.scope?.generation == status.generation,
+                    snapshot.isRunning
+                {
+                    if snapshot.isRefreshing {
+                        ProgressView("Updating measurements")
+                    } else if snapshot.waitingForUnlockCount > 0 {
+                        Text("Unlock your iPhone to resume syncing.")
+                    } else if snapshot.failedCount > 0 {
+                        Text("Some measurements couldn’t sync. Saved readings may be stale.")
+                    }
+                    Button("Sync now") {
+                        Task {
+                            await HealthSyncEngine.shared.syncNow(allowInteractiveQueries: true)
+                            await refresh()
+                        }
+                    }.disabled(snapshot.isRefreshing)
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Connect (\(selected.count))") { Task { await submit() } }
-                        .disabled(!share || selected.isEmpty || working)
-                }
-            }
-            .alert("Couldn’t connect this iPhone", isPresented: $failed) {
-                Button("OK") {}
-            } message: {
-                Text(
-                    "Check that this phone is linked to your member account and that you have a connection. Then try again."
-                )
+            } else {
+                Text("Apple Health is unavailable on this device.")
             }
         }
-    }
-
-    private func submit() async {
-        working = true
-        defer { working = false }
-        do {
-            try await HealthSyncCoordinator.shared.connect(
-                model, member: status.member, selected: selected.sorted())
-            await refresh()
-            dismiss()
-        } catch { failed = true }
+        .task {
+            for await update in await HealthSyncEngine.shared.statusUpdates() {
+                guard !Task.isCancelled else { return }
+                snapshot = update
+            }
+        }
     }
 }
