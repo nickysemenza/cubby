@@ -58,12 +58,13 @@ package struct DailyNutritionView: View {
                 LoadingIndicator.screen(label: "Loading nutrition diary")
             }
         }
-        .navigationTitle(displayDate)
+        .navigationTitle("Diary")
         .navigationSubtitle(subtitleText)
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar { dayControls }
+        .safeAreaInset(edge: .top, spacing: 0) { dateControls }
         .task(id: selectedDay) {
             if let existing = diary {
                 await existing.load(day: selectedDay)
@@ -265,7 +266,11 @@ package struct DailyNutritionView: View {
         case .repeatSheet(let focusedMeal):
             RepeatMealDaySheet(model: diary, focusedMeal: focusedMeal)
         case .targets:
-            NavigationStack { NutritionTrendView(initialMemberId: diary.activePersonID) }.onDisappear {
+            NavigationStack {
+                NutritionTrendView(initialMemberId: diary.activePersonID).toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Done") { activeSheet = nil } }
+                }
+            }.onDisappear {
                 Task { await diary.load() }
             }
         }
@@ -331,11 +336,16 @@ package struct DailyNutritionView: View {
     // MARK: - Toolbar & Date Helpers
 
     /// Previous and next day (⌘← and ⌘→), Today, calendar picker, and Quick Log (⌘N).
-    @ToolbarContentBuilder private var dayControls: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
+    private var dateControls: some View {
+        HStack {
             Button("Previous day", systemImage: CubbyIcon.chevronLeft.systemName) { moveDay(by: -1) }
                 .keyboardShortcut(.leftArrow, modifiers: .command)
-            Button("Choose date", systemImage: CubbyIcon.calendar.systemName) { choosingDate = true }
+            Spacer(minLength: 0)
+            Button {
+                choosingDate = true
+            } label: {
+                Text(displayDate).font(.headline).multilineTextAlignment(.center)
+            }.accessibilityHint("Choose date")
                 .popover(isPresented: $choosingDate) {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         DatePicker("Date", selection: selectedDate, displayedComponents: .date)
@@ -353,8 +363,19 @@ package struct DailyNutritionView: View {
                     .presentationCompactAdaptation(.popover)
                     .restorePresentationColorScheme()
                 }
+            Spacer(minLength: 0)
             Button("Next day", systemImage: CubbyIcon.chevronRight.systemName) { moveDay(by: 1) }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.large)
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .frame(minHeight: CubbyTokens.hitTarget)
+        .background(.bar)
+    }
+
+    @ToolbarContentBuilder private var dayControls: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
             Button("Log food", systemImage: CubbyIcon.add.systemName) {
                 activeSheet = .quickLog(mode: .search, slot: defaultSlot, mealID: nil, editing: nil)
             }

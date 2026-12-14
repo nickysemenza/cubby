@@ -347,7 +347,7 @@ struct SharedPortionAndLeftoversSheet: View {
                 .padding(.vertical, 2)
             }
 
-            Toggle("Confirmed eaten", isOn: $confirmed)
+            Toggle("Mark all portions eaten", isOn: $confirmed)
         }
     }
 
@@ -449,26 +449,32 @@ struct SharedPortionAndLeftoversSheet: View {
         isSaving = true
         defer { isSaving = false }
 
-        var portionUpdates: [(personID: String, amount: (value: Double, unit: String)?, confirmed: Bool)] = []
+        var portionUpdates: [(personID: String, amount: (value: Double, unit: String)?, confirmed: Bool?)] =
+            []
         for person in model.people {
             let text = portionTexts[person.id]?.trimmingCharacters(in: .whitespaces) ?? ""
-            if let value = Double(text), value > 0 {
-                portionUpdates.append((person.id, (value, portionUnit), confirmed))
-            } else {
-                // Only emit remove if this person already had a portion on today's meal.
-                let hadExisting =
-                    model.summary?.people
-                    .first(where: { $0.id == person.id })?
-                    .foods.contains(where: { food in
-                        if case .recipe(let r) = food {
-                            return r.mealRecipeId == prep.mealRecipeID && r.meal.id == targetMealID
-                        }
-                        return false
-                    }) ?? false
-                if hadExisting {
-                    portionUpdates.append((person.id, nil, false))
-                }
+            let hadExisting =
+                model.summary?.people.first(where: { $0.id == person.id })?.foods.contains(where: { food in
+                    if case .recipe(let recipe) = food {
+                        return recipe.mealRecipeId == prep.mealRecipeID && recipe.meal.id == targetMealID
+                    }
+                    return false
+                }) ?? false
+            if text.isEmpty {
+                if hadExisting { portionUpdates.append((person.id, nil, nil)) }
+                continue
             }
+            guard let value = try? Double(text, format: .number), value.isFinite, value >= 0 else {
+                errorMessage = "Enter a valid portion for " + person.name + "."
+                return
+            }
+            if value == 0 {
+                if hadExisting { portionUpdates.append((person.id, nil, nil)) }
+                continue
+            }
+            // Editing an amount must preserve this person's logged, planned or skipped state.
+            let markEaten: Bool? = confirmed ? true : (hadExisting ? nil : false)
+            portionUpdates.append((person.id, (value, portionUnit), markEaten))
         }
 
         let parsedYield = Int(yieldGramsText.trimmingCharacters(in: .whitespaces))

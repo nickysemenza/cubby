@@ -540,7 +540,7 @@ final class NutritionDiaryModel {
         estimatedYieldGrams: Int? = nil,
         sharedGrams: Int? = nil,
         closed: Bool? = nil,
-        portions: [(personID: String, amount: (value: Double, unit: String)?, confirmed: Bool)]
+        portions: [(personID: String, amount: (value: Double, unit: String)?, confirmed: Bool?)]
     ) async throws {
         isMutating = true
         defer { isMutating = false }
@@ -555,18 +555,17 @@ final class NutritionDiaryModel {
         var changes: [JSONValue] = []
         for entry in portions {
             if let amount = entry.amount, amount.value > 0 {
-                changes.append(
-                    .object([
-                        "action": .string("set"),
-                        "mealId": .string(resolvedTargetMealID),
-                        "ledgerPartyId": .string(entry.personID),
-                        "amount": .object([
-                            "value": .number(amount.value),
-                            "unit": .string(amount.unit),
-                        ]),
-                        "confirmed": .bool(entry.confirmed),
-                    ])
-                )
+                var change: [String: JSONValue] = [
+                    "action": .string("set"),
+                    "mealId": .string(resolvedTargetMealID),
+                    "ledgerPartyId": .string(entry.personID),
+                    "amount": .object([
+                        "value": .number(amount.value),
+                        "unit": .string(amount.unit),
+                    ]),
+                ]
+                if let confirmed = entry.confirmed { change["confirmed"] = .bool(confirmed) }
+                changes.append(.object(change))
             } else {
                 changes.append(
                     .object([

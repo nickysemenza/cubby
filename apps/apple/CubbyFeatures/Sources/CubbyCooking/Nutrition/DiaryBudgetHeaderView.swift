@@ -43,14 +43,23 @@ struct DiaryBudgetHeaderView: View {
     @ViewBuilder private var topControlRow: some View {
         if !scopeOptions.isEmpty {
             HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-                ChoiceStrip(
-                    "Person",
-                    selection: Binding(
-                        get: { model.scope },
-                        set: { model.selectScope($0) }),
-                    options: scopeOptions
-                )
-                .accessibilityIdentifier("nutrition.diary.scope")
+                let selection = Binding(get: { model.scope }, set: { model.selectScope($0) })
+                if dynamicTypeSize.isAccessibilitySize
+                    || scopeOptions.contains(where: { $0.label.count > 10 })
+                {
+                    Picker("Person", selection: selection) {
+                        ForEach(scopeOptions, id: \.value) { option in
+                            Text(option.label).tag(option.value)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .accessibilityIdentifier("nutrition.diary.scope")
+                    Spacer(minLength: 0)
+                } else {
+                    ChoiceStrip("Person", selection: selection, options: scopeOptions)
+                        .accessibilityIdentifier("nutrition.diary.scope")
+                }
 
                 Button {
                     onEditTargets()
