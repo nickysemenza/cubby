@@ -1,0 +1,48 @@
+[package]
+name = "cubby-capture"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+# Pure post-DOM capture logic shared by the Chrome companion's service worker
+# (`packages/wasm/capture-web`, `--target web`) and the Cubby server
+# (`packages/wasm/capture`, `--target bundler`): redaction, strict URL
+# sanitizing, order-number ranking, settlement cues, JSON-LD/OpenGraph
+# scrubbing and the receipt fingerprint. No DOM, no I/O, no async, so the same
+# bytes give the same answer in both runtimes. Live DOM traversal stays in the
+# extension's page-world JavaScript (`apps/chrome/src/compact-bundle.ts`).
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Small regex build: no Unicode class tables (patterns spell JavaScript's ASCII
+# `\d`/`\w`/`\b` explicitly), only case folding for `(?i)`, and no `perf`
+# (inputs are page lines; it cost ~250 KB of wasm).
+regex = { version = "1.13", default-features = false, features = ["std", "unicode-case"] }
+serde.workspace = true
+# `preserve_order` keeps JSON-LD and OpenGraph keys in page order, as
+# `Object.entries` reads them in the extension.
+serde_json = { version = "1.0", features = ["preserve_order"] }
+sha2 = "0.11"
+url = "2"
+
+# The JavaScript boundary, all behind `wasm`.
+wasm-bindgen = { workspace = true, optional = true }
+tsify-next = { version = "0.5", features = ["js"], optional = true }
+serde-wasm-bindgen = { version = "0.6", optional = true }
+console_error_panic_hook = { workspace = true, optional = true }
+
+[features]
+default = []
+wasm = [
+  "dep:wasm-bindgen",
+  "dep:tsify-next",
+  "dep:serde-wasm-bindgen",
+  "dep:console_error_panic_hook",
+]
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
+
+[lints]
+workspace = true

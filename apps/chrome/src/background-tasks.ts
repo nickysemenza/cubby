@@ -398,7 +398,7 @@ function taskBlocked(
  */
 async function stillShowsOrder(tabId: number, orderId: string) {
   const bundle = await readBundle(tabId, true).catch(() => null);
-  return Boolean(bundle && showsOrder(inspectBundle(bundle), orderId));
+  return Boolean(bundle && showsOrder(await inspectBundle(bundle), orderId));
 }
 
 /** Whether any order task could run: the default or any one account. */
@@ -675,7 +675,7 @@ async function scanOrderList(
     return { ok: false, message: "Cubby doesn’t read this page." };
   const config = sync.config.config;
   const bundle = await readBundle(tabId, true).catch(() => null);
-  const visible = bundle ? inspectBundle(bundle).visibleOrders : [];
+  const visible = bundle ? (await inspectBundle(bundle)).visibleOrders : [];
   const quiet =
     domainApproved(config, tab.url) &&
     storePolicy(config, tab.url).quietBackfill;

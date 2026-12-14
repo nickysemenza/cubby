@@ -1,0 +1,1035 @@
+//! Generic page inspection: what a page bundle read by the extension's
+//! `compactPageBundle` is, which order it names, and what it can tell Cubby,
+//! for any store. A line-for-line port of `apps/chrome/src/inspect.ts`.
+//!
+//! Order identity is ranked, strongest first: JSON-LD `Order.orderNumber`; a
+//! labeled heading or line (`Order #501234`) or the page title; an order-id
+//! query parameter the page also shows. A query parameter the page does not
+//! show, or a path id, is only a weak candidate. Two different strong order
+//! numbers on one page are a conflict. An opaque detail path naming another
+//! id is a navigation locator, kept apart as `orderLocatorUrl`.
+
+use crate::order_id::{
+    add_order_id, extract_order_numbers, normalize_order_key, plausible_order_id,
+};
+use crate::{js, lazy_regex};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::sync::LazyLock;
+use url::Url;
+
+#[cfg(feature = "wasm")]
+use tsify_next::Tsify;
+
+/// One visible table.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default)]
+pub struct BundleTable {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub caption: Option<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+/// One order row the page printed, with the link and picture it carries.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default, rename_all = "camelCase")]
+pub struct BundleLine {
+    pub title: String,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub variant: Option<String>,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub quantity: Option<f64>,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub amount: Option<f64>,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub sku: Option<String>,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub product_url: Option<String>,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub image_src: Option<String>,
+}
+
+/// One order card or row of an order list, with its own detail link.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default, rename_all = "camelCase")]
+pub struct BundleOrderRow {
+    pub order_id: String,
+    pub detail_url: String,
+}
+
+/// An order-number query parameter of the page URL.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default)]
+pub struct QueryOrderId {
+    pub value: String,
+    /// Whether the page also shows it.
+    pub shown: bool,
+}
+
+/// The post-DOM part of a page bundle that inspection reads. Unknown fields
+/// (compact text, OpenGraph, recipe HTML, links) are ignored.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default, rename_all = "camelCase")]
+pub struct PageBundle {
+    pub page_url: String,
+    pub title: String,
+    /// What the page itself suggests: order, product, recipe, pdf or page.
+    pub kind: String,
+    pub tables: Vec<BundleTable>,
+    #[cfg_attr(feature = "wasm", tsify(type = "unknown[]"))]
+    pub json_ld: Vec<Value>,
+    #[cfg_attr(feature = "wasm", tsify(type = "Record<string, string>"))]
+    pub identifiers: Map<String, Value>,
+    pub lines: Vec<String>,
+    pub order_lines: Vec<BundleLine>,
+    pub order_rows: Vec<BundleOrderRow>,
+    pub query_order_ids: Vec<QueryOrderId>,
+    pub challenge: bool,
+    pub checkout_form: bool,
+}
+
+/// A product identifier as the clip contract takes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+pub struct ProductIdentifier {
+    pub kind: String,
+    pub value: String,
+}
+
+/// One order line as the worker keeps it: wire fields plus its fetchable
+/// thumbnail (`imageSrc`, never sent).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default, rename_all = "camelCase")]
+pub struct InspectedLine {
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub variant: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub quantity: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub amount: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub sku: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub product_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub image_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub image_src: Option<String>,
+}
+
+/// What a page is and what it can tell Cubby.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default, rename_all = "camelCase")]
+pub struct PageInspection {
+    /// pdf, recipe, order, order_list, product or page.
+    pub kind: String,
+    pub title: String,
+    /// The single unambiguous strong order number.
+    #[cfg_attr(feature = "wasm", tsify(type = "string | null"))]
+    pub order_id: Option<String>,
+    /// Strong order numbers, strongest first; more than one is a conflict.
+    pub strong_order_ids: Vec<String>,
+    pub conflicting_order_ids: bool,
+    /// Up to 5 order numbers, strongest first, for Cubby's context lookup.
+    pub candidate_order_ids: Vec<String>,
+    /// The opaque same-origin detail URL, origin and path only.
+    #[cfg_attr(feature = "wasm", tsify(type = "string | null"))]
+    pub order_locator_url: Option<String>,
+    pub identifiers: Vec<ProductIdentifier>,
+    /// Row-associated order lines (order pages only), at most 100.
+    pub line_evidence: Vec<InspectedLine>,
+    /// Same-row order numbers and detail links of an order list.
+    pub visible_orders: Vec<BundleOrderRow>,
+    /// The order's printed total.
+    #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
+    pub total: Option<f64>,
+    /// The page's store host, without a leading `www.`.
+    #[cfg_attr(feature = "wasm", tsify(type = "string | null"))]
+    pub store_host: Option<String>,
+    /// Refund, return, cancellation, adjustment and status lines, normalized.
+    pub status_cues: Vec<String>,
+    /// Every JSON-LD Order's and Invoice's facts.
+    #[cfg_attr(feature = "wasm", tsify(type = "unknown[]"))]
+    pub order_facts: Vec<Value>,
+    /// The page reads as a finished receipt: lines, an Order, or a total.
+    pub receipt_signals: bool,
+    pub challenge: bool,
+    pub checkout_form: bool,
+}
+
+/// The settlement and lifecycle cues a page's text and JSON-LD carry.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(rename_all = "camelCase")]
+pub struct SettlementCues {
+    /// Cue kinds in a fixed order: refund, return, cancel, void, chargeback,
+    /// split_tender, gift_card, store_credit, points, adjustment, status.
+    pub cues: Vec<String>,
+    /// A lifecycle, refund or tender word a clean receipt never carries
+    /// (Cubby's page-conflict cue); `status` alone never sets it.
+    pub conflict: bool,
+}
+
+/// A line about what happened to the order after it was placed.
+pub(crate) const STATUS_CUE_SOURCE: &str = r"(?i)(?-u:\b)(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment|substitut(?:ed|ion)|adjust(?:ed|ment)s?|credit(?:ed)?|replace(?:d|ment)|status|shipped|delivered|partially)(?-u:\b)";
+lazy_regex!(STATUS_CUE, STATUS_CUE_SOURCE);
+
+/// Lifecycle, refund and tender words a receipt page should not carry clean.
+pub(crate) const PAGE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:cancel(?:l)?ed|cancellations?|refund(?:ed|s)?|returned|returns? (?:started|initiated|received|processed)|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment)(?-u:\b)";
+lazy_regex!(PAGE_CONFLICT, PAGE_CONFLICT_SOURCE);
+
+/// Each cue kind and the words that print it.
+static CUE_KINDS: LazyLock<Vec<(&'static str, regex::Regex)>> = LazyLock::new(|| {
+    [
+        ("refund", r"refund(?:ed|s)?"),
+        ("return", r"return(?:ed|s)?"),
+        ("cancel", r"cancel(?:l?ed|lations?)?"),
+        ("void", r"void(?:ed)?"),
+        ("chargeback", r"charge ?back"),
+        ("split_tender", r"split (?:payment|tender)"),
+        ("gift_card", r"gift ?cards?|e-?gift"),
+        ("store_credit", r"store ?credit|promo(?:tional)? credit|credit(?:ed)?"),
+        ("points", r"reward points|points (?:applied|redeemed)|balance (?:applied|used)"),
+        (
+            "adjustment",
+            r"additional charges?|price adjustment|substitut(?:ed|ion)|adjust(?:ed|ment)s?|replace(?:d|ment)",
+        ),
+        ("status", r"status|shipped|delivered|partially"),
+    ]
+    .into_iter()
+    .map(|(kind, words)| (kind, crate::pattern(&format!(r"(?i)(?-u:\b)(?:{words})(?-u:\b)"))))
+    .collect()
+});
+
+/// A printed `Total` line: sign and amount.
+pub(crate) static TOTAL_LINE_SOURCE: LazyLock<String> = LazyLock::new(|| {
+    let ws = js::WS;
+    format!(
+        r"(?i)^(?:order[{ws}]+|grand[{ws}]+)?total(?:[{ws}]+paid)?[{ws}]*:?[{ws}]*(?:USD[{ws}]*)?(-?)[{ws}]*[$€£]?[{ws}]*([0-9][0-9,]*\.[0-9]{{2}})"
+    )
+});
+lazy_regex!(TOTAL_LINE, *TOTAL_LINE_SOURCE);
+lazy_regex!(
+    LIST_PATH,
+    r"(?i)/(?:orders?|order-history|purchases|purchase-history)/?$|/account/?$"
+);
+lazy_regex!(
+    IDENTITY_PARAM,
+    r"(?i)^(?:id|order|orderid|order_id|ordernumber|order_number|number|code)$"
+);
+lazy_regex!(PATH_ID, r"/orders?/([A-Za-z0-9-]{3,64})/?$");
+lazy_regex!(TYPE_PREFIX, format!("^{}*[/:#]", js::DOT));
+lazy_regex!(SCHEMA_PREFIX, r"^https?://(?:www\.)?schema\.org/");
+
+/// JSON-LD fields followed into nested nodes.
+const NESTED: [&str; 4] = ["@graph", "mainEntity", "partOfInvoice", "referencesOrder"];
+
+/// Fields of a JSON-LD order that say what was bought, paid and changed.
+const ORDER_FACT_FIELDS: [&str; 35] = [
+    "@type",
+    "@id",
+    "@value",
+    "orderNumber",
+    "confirmationNumber",
+    "orderDate",
+    "orderStatus",
+    "orderItemStatus",
+    "orderItemNumber",
+    "orderQuantity",
+    "orderedItem",
+    "itemOffered",
+    "acceptedOffer",
+    "paymentMethod",
+    "paymentStatus",
+    "paymentDueDate",
+    "price",
+    "totalPrice",
+    "priceCurrency",
+    "currency",
+    "value",
+    "totalPaymentDue",
+    "priceSpecification",
+    "discount",
+    "discountCurrency",
+    "orderDelivery",
+    "deliveryStatus",
+    "name",
+    "alternateName",
+    "url",
+    "sku",
+    "seller",
+    "merchant",
+    "partOfInvoice",
+    "referencesOrder",
+];
+
+/// Every `orderNumber` / `confirmationNumber` of a node tree, plausible only.
+fn json_ld_order_numbers(node: &Value, found: &mut Vec<String>, depth: usize) {
+    if depth > 8 {
+        return;
+    }
+    match node {
+        Value::Array(items) => {
+            for item in items {
+                json_ld_order_numbers(item, found, depth + 1);
+            }
+        }
+        Value::Object(record) => {
+            for field in ["orderNumber", "confirmationNumber"] {
+                let values: Vec<&Value> = match record.get(field) {
+                    Some(Value::Array(items)) => items.iter().collect(),
+                    Some(value) => vec![value],
+                    None => vec![],
+                };
+                for value in values {
+                    let text = match value {
+                        Value::String(text) => text.clone(),
+                        Value::Number(number) => {
+                            js::number_string(number.as_f64().unwrap_or(f64::NAN))
+                        }
+                        _ => continue,
+                    };
+                    let trimmed = js::trim(&text);
+                    let id = trimmed.strip_prefix('#').unwrap_or(trimmed);
+                    if plausible_order_id(id) {
+                        found.push(id.to_owned());
+                    }
+                }
+            }
+            for key in NESTED {
+                if let Some(child) = record.get(key) {
+                    json_ld_order_numbers(child, found, depth + 1);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn order_numbers_of(json_ld: &[Value]) -> Vec<String> {
+    let mut found = Vec::new();
+    for item in json_ld {
+        json_ld_order_numbers(item, &mut found, 1);
+    }
+    found
+}
+
+/// A JSON-LD value reduced to its order facts: objects become sorted
+/// `[key, value]` pairs of the fact fields, strings are lower-cased without
+/// the schema.org prefix.
+fn order_facts(node: &Value, depth: usize) -> Value {
+    if depth > 8 {
+        return Value::Null;
+    }
+    match node {
+        Value::Null => Value::Null,
+        Value::String(text) => {
+            let lower = js::trim(text).to_lowercase();
+            Value::String(SCHEMA_PREFIX.replace(&lower, "").into_owned())
+        }
+        Value::Number(_) | Value::Bool(_) => node.clone(),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .take(100)
+                .map(|item| order_facts(item, depth + 1))
+                .collect(),
+        ),
+        Value::Object(record) => {
+            let mut keys: Vec<&String> = record
+                .keys()
+                .filter(|key| ORDER_FACT_FIELDS.contains(&key.as_str()))
+                .collect();
+            keys.sort();
+            Value::Array(
+                keys.into_iter()
+                    .map(|key| {
+                        let value = record
+                            .get(key)
+                            .map_or(Value::Null, |v| order_facts(v, depth + 1));
+                        Value::Array(vec![Value::String(key.clone()), value])
+                    })
+                    .collect(),
+            )
+        }
+    }
+}
+
+/// The lower-cased local names of a node's `@type`.
+fn type_names(record: &Map<String, Value>) -> Vec<String> {
+    let types: Vec<&Value> = match record.get("@type") {
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(value) => vec![value],
+        None => vec![],
+    };
+    types
+        .into_iter()
+        .filter_map(Value::as_str)
+        .map(|name| TYPE_PREFIX.replace(name, "").to_lowercase())
+        .collect()
+}
+
+/// Whether a JSON-LD node is an Order or Invoice.
+fn is_order_node(record: &Map<String, Value>) -> bool {
+    record.contains_key("orderNumber")
+        || type_names(record)
+            .iter()
+            .any(|name| name == "order" || name == "invoice")
+}
+
+/// The facts of every JSON-LD Order and Invoice, at most 20.
+fn json_ld_order_facts(node: &Value, found: &mut Vec<Value>, depth: usize) {
+    if depth > 8 || found.len() >= 20 {
+        return;
+    }
+    match node {
+        Value::Array(items) => {
+            for item in items {
+                json_ld_order_facts(item, found, depth + 1);
+            }
+        }
+        Value::Object(record) => {
+            if is_order_node(record) {
+                found.push(order_facts(node, 0));
+            }
+            for key in NESTED {
+                if let Some(child) = record.get(key) {
+                    json_ld_order_facts(child, found, depth + 1);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The printed order total from JSON-LD or the last `Total` line.
+fn order_total(bundle: &PageBundle) -> Option<f64> {
+    fn from_ld(node: &Value, depth: usize) -> Option<f64> {
+        if depth > 6 {
+            return None;
+        }
+        match node {
+            Value::Array(items) => items.iter().find_map(|item| from_ld(item, depth + 1)),
+            Value::Object(record) => {
+                if record.contains_key("orderNumber") {
+                    // `due?.price ?? due?.value ?? record.price`
+                    let due = match record.get("totalPaymentDue") {
+                        Some(Value::Object(due)) => Some(due),
+                        _ => None,
+                    };
+                    let nullish = |value: Option<&Value>| matches!(value, None | Some(Value::Null));
+                    let price = due.and_then(|due| due.get("price"));
+                    let value = due.and_then(|due| due.get("value"));
+                    let chosen = if !nullish(price) {
+                        price
+                    } else if !nullish(value) {
+                        value
+                    } else {
+                        record.get("price")
+                    };
+                    if let Some(chosen) = chosen {
+                        let amount = js::to_number(chosen);
+                        if amount.is_finite() {
+                            return Some(amount);
+                        }
+                    }
+                }
+                record
+                    .get("@graph")
+                    .and_then(|graph| from_ld(graph, depth + 1))
+            }
+            _ => None,
+        }
+    }
+    if let Some(total) = from_ld(&Value::Array(bundle.json_ld.clone()), 0) {
+        return Some(total);
+    }
+    let mut total = None;
+    for line in &bundle.lines {
+        if let Some(captures) = TOTAL_LINE.captures(line) {
+            let negative = captures
+                .get(1)
+                .is_some_and(|sign| !sign.as_str().is_empty());
+            let digits = captures.get(2).map_or("", |m| m.as_str()).replace(',', "");
+            if let Ok(amount) = digits.parse::<f64>() {
+                total = Some(if negative { -amount } else { amount });
+            }
+        }
+    }
+    total
+}
+
+/// JSON-LD, OpenGraph and URL identifier fields and the kind each names.
+fn identifier_kind(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "asin" => "asin",
+        "gtin" | "gtin8" | "gtin14" => "gtin",
+        "gtin12" => "upc",
+        "gtin13" => "ean",
+        "isbn" => "isbn",
+        "mpn" => "mpn",
+        "sku" => "sku",
+        "variant_id" => "variant_id",
+        _ => return None,
+    })
+}
+
+fn product_identifiers(bundle: &PageBundle) -> Vec<ProductIdentifier> {
+    let mut identifiers: Vec<ProductIdentifier> = Vec::new();
+    for (key, raw) in &bundle.identifiers {
+        let (Some(kind), Some(raw)) = (identifier_kind(key), raw.as_str()) else {
+            continue;
+        };
+        let value = js::trim(raw);
+        if !value.is_empty()
+            && js::len16(value) <= 64
+            && !identifiers
+                .iter()
+                .any(|id| id.kind == kind && id.value == value)
+        {
+            identifiers.push(ProductIdentifier {
+                kind: kind.to_owned(),
+                value: value.to_owned(),
+            });
+        }
+    }
+    identifiers.truncate(10);
+    identifiers
+}
+
+/// Whether `value` is an absolute `https:` URL the clip contract accepts.
+pub fn is_https_url(value: Option<&str>) -> bool {
+    let Some(value) = value else { return false };
+    if value.is_empty() || js::len16(value) > 2_000 {
+        return false;
+    }
+    Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+    })
+}
+
+/// `value` as origin and path only; `None` for anything not https.
+pub fn bare_url(value: Option<&str>) -> Option<String> {
+    if !is_https_url(value) {
+        return None;
+    }
+    let url = Url::parse(value?).ok()?;
+    Some(format!(
+        "{}{}",
+        url.origin().ascii_serialization(),
+        url.path()
+    ))
+}
+
+/// An order row as the clip contract takes it, keeping its fetchable image.
+fn line_evidence(line: &BundleLine) -> Option<InspectedLine> {
+    let title = js::slice16(&js::collapse(&line.title), 500);
+    if title.is_empty() {
+        return None;
+    }
+    let variant = line
+        .variant
+        .as_deref()
+        .map(|variant| js::slice16(js::trim(variant), 200))
+        .filter(|variant| !variant.is_empty());
+    let sku = line
+        .sku
+        .as_deref()
+        .map(|sku| js::slice16(js::trim(sku), 100))
+        .filter(|sku| !sku.is_empty());
+    let image = line
+        .image_src
+        .as_deref()
+        .filter(|src| is_https_url(Some(src)))
+        .map(str::to_owned);
+    // Cubby learns where a picture lives, never its signed query.
+    let image_url = bare_url(image.as_deref()).filter(|url| is_https_url(Some(url)));
+    Some(InspectedLine {
+        title,
+        variant,
+        quantity: line
+            .quantity
+            .filter(|quantity| *quantity > 0.0 && *quantity <= 10_000.0),
+        amount: line.amount.filter(|amount| amount.is_finite()),
+        sku,
+        product_url: line
+            .product_url
+            .clone()
+            .filter(|url| is_https_url(Some(url))),
+        image_url,
+        image_src: image,
+    })
+}
+
+fn path_of(url: &Url) -> String {
+    let trimmed = url.path().trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// A URL's path and its order-identity query parameters, sorted, so
+/// `/orders` and `/orders?id=AB123` differ while a tracking parameter does not.
+fn page_identity(url: &Url) -> String {
+    let mut identity: Vec<String> = url
+        .query_pairs()
+        .filter(|(key, _)| IDENTITY_PARAM.is_match(key))
+        .map(|(key, value)| format!("{}={}", key.to_lowercase(), js::trim(&value)))
+        .collect();
+    identity.sort();
+    let mut parts = vec![path_of(url)];
+    parts.extend(identity);
+    parts.join("&")
+}
+
+/// Whether order rows make the page an order list: two or more rows, or one
+/// row on a list path whose detail link leads elsewhere or that names no
+/// single strong order.
+fn is_order_list(rows: &[BundleOrderRow], page: Option<&Url>, strong_count: usize) -> bool {
+    if rows.len() >= 2 {
+        return true;
+    }
+    let (Some(only), Some(page)) = (rows.first(), page) else {
+        return false;
+    };
+    if !LIST_PATH.is_match(page.path()) {
+        return false;
+    }
+    let links_elsewhere = Url::parse(&only.detail_url)
+        .is_ok_and(|detail| page_identity(&detail) != page_identity(page));
+    strong_count != 1 || links_elsewhere
+}
+
+/// The page's refund, return, cancellation, adjustment and status lines,
+/// lower-cased and collapsed, distinct, at most 40.
+fn status_cues<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut cues: Vec<String> = Vec::new();
+    for line in lines {
+        if STATUS_CUE.is_match(line) {
+            let cue = js::collapse(&line.to_lowercase());
+            if !cues.contains(&cue) {
+                cues.push(cue);
+            }
+        }
+    }
+    cues.truncate(40);
+    cues
+}
+
+/// The settlement cues `text` and `json_ld` print: which kinds, and whether
+/// any is a page conflict (a cancellation, refund, void, stored-value, split
+/// tender or extra charge) that keeps a receipt from reading clean.
+pub fn detect_settlement_cues(text: &str, json_ld: &[Value]) -> SettlementCues {
+    let json_text = if json_ld.is_empty() {
+        String::new()
+    } else {
+        js::stringify(&Value::Array(json_ld.to_vec()))
+    };
+    let sources = [text, json_text.as_str()];
+    let cues = CUE_KINDS
+        .iter()
+        .filter(|(_, words)| sources.iter().any(|source| words.is_match(source)))
+        .map(|(kind, _)| (*kind).to_owned())
+        .collect();
+    SettlementCues {
+        cues,
+        conflict: sources.iter().any(|source| PAGE_CONFLICT.is_match(source)),
+    }
+}
+
+/// Ranks a page bundle's evidence into one generic inspection.
+pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
+    let ld_numbers = order_numbers_of(&bundle.json_ld);
+    let mut strong: Vec<String> = Vec::new();
+    for id in &ld_numbers {
+        add_order_id(&mut strong, id);
+    }
+    for id in extract_order_numbers(&bundle.title) {
+        add_order_id(&mut strong, &id);
+    }
+    for line in &bundle.lines {
+        for id in extract_order_numbers(line) {
+            add_order_id(&mut strong, &id);
+        }
+    }
+    for query in &bundle.query_order_ids {
+        if query.shown && plausible_order_id(&query.value) {
+            add_order_id(&mut strong, &query.value);
+        }
+    }
+
+    let visible_orders: Vec<BundleOrderRow> = bundle.order_rows.iter().take(100).cloned().collect();
+    let page = Url::parse(&bundle.page_url).ok();
+    let is_list = is_order_list(&visible_orders, page.as_ref(), strong.len());
+
+    // On a list every card names its own order; none of them is the page's.
+    let strong_ids = if is_list { Vec::new() } else { strong };
+    let conflicting = strong_ids.len() > 1;
+    let order_id = if strong_ids.len() == 1 {
+        strong_ids.first().cloned()
+    } else {
+        None
+    };
+
+    let mut candidates = strong_ids.clone();
+    for query in &bundle.query_order_ids {
+        if plausible_order_id(&query.value) {
+            add_order_id(&mut candidates, &query.value);
+        }
+    }
+    let path_id = page.as_ref().and_then(|page| {
+        PATH_ID
+            .captures(page.path())
+            .and_then(|captures| captures.get(1))
+            .map(|id| id.as_str().to_owned())
+    });
+    if let Some(path_id) = path_id.as_deref()
+        && !is_list
+        && strong_ids.is_empty()
+        && plausible_order_id(path_id)
+    {
+        add_order_id(&mut candidates, path_id);
+    }
+
+    let total = order_total(bundle);
+    let has_order_ld = !ld_numbers.is_empty();
+    let lines: Vec<InspectedLine> = bundle
+        .order_lines
+        .iter()
+        .filter_map(line_evidence)
+        .collect();
+    let receipt_signals =
+        has_order_ld || (!strong_ids.is_empty() && (!lines.is_empty() || total.is_some()));
+
+    let kind = if bundle.kind == "pdf" || bundle.kind == "recipe" {
+        bundle.kind.as_str()
+    } else if is_list {
+        "order_list"
+    } else if !bundle.checkout_form && receipt_signals {
+        "order"
+    } else if bundle.kind == "product" {
+        "product"
+    } else if bundle.kind == "order" || !strong_ids.is_empty() {
+        "order"
+    } else {
+        "page"
+    };
+
+    // An opaque detail path is a locator, never the order number itself.
+    let order_locator_url = match (kind, order_id.as_deref(), path_id.as_deref()) {
+        ("order", Some(order_id), Some(path_id)) => {
+            let path_key = normalize_order_key(path_id);
+            let order_key = normalize_order_key(order_id);
+            if path_key != order_key && !path_key.ends_with(&order_key) {
+                bare_url(Some(&bundle.page_url))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    let store_host = page.as_ref().and_then(Url::host_str).map(|host| {
+        let host = host.to_lowercase();
+        host.strip_prefix("www.").map(str::to_owned).unwrap_or(host)
+    });
+
+    let cue_sources = std::iter::once(bundle.title.as_str())
+        .filter(|title| !title.is_empty())
+        .chain(
+            bundle
+                .tables
+                .iter()
+                .filter_map(|table| table.caption.as_deref())
+                .filter(|caption| !caption.is_empty()),
+        )
+        .chain(bundle.lines.iter().map(String::as_str));
+
+    let mut order_facts = Vec::new();
+    for item in &bundle.json_ld {
+        json_ld_order_facts(item, &mut order_facts, 1);
+    }
+
+    let is_order = kind == "order";
+    PageInspection {
+        kind: kind.to_owned(),
+        title: bundle.title.clone(),
+        order_id,
+        strong_order_ids: strong_ids,
+        conflicting_order_ids: conflicting,
+        candidate_order_ids: candidates.into_iter().take(5).collect(),
+        order_locator_url,
+        identifiers: product_identifiers(bundle),
+        line_evidence: if is_order {
+            lines.into_iter().take(100).collect()
+        } else {
+            Vec::new()
+        },
+        visible_orders: if kind == "order_list" {
+            visible_orders
+        } else {
+            Vec::new()
+        },
+        total,
+        store_host,
+        status_cues: status_cues(cue_sources),
+        order_facts,
+        receipt_signals: is_order && receipt_signals,
+        challenge: bundle.challenge,
+        checkout_form: bundle.checkout_form,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn bundle(value: Value) -> PageBundle {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn labeled_order_with_lines_is_an_order() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://www.shop.example/orders/9000001234567",
+            "title": "Order #501234 - Synthetic Shop",
+            "kind": "page",
+            "lines": ["Order #501234", "Order total: $42.50"],
+            "orderLines": [{
+                "title": "  Widget \n Deluxe ",
+                "quantity": 2,
+                "amount": 21.25,
+                "productUrl": "https://shop.example/p/widget",
+                "imageSrc": "https://cdn.shop.example/w.jpg?sig=abc"
+            }],
+            "orderRows": [],
+            "queryOrderIds": [],
+            "identifiers": {"sku": " W-1 ", "gtin13": "0012345678905", "color": "red"}
+        })));
+        assert_eq!(inspection.kind, "order");
+        assert_eq!(inspection.order_id.as_deref(), Some("501234"));
+        assert!(!inspection.conflicting_order_ids);
+        assert_eq!(inspection.total, Some(42.5));
+        assert_eq!(inspection.store_host.as_deref(), Some("shop.example"));
+        assert!(inspection.receipt_signals);
+        // The opaque detail path is a locator.
+        assert_eq!(
+            inspection.order_locator_url.as_deref(),
+            Some("https://www.shop.example/orders/9000001234567")
+        );
+        let line = &inspection.line_evidence[0];
+        assert_eq!(line.title, "Widget Deluxe");
+        assert_eq!(line.quantity, Some(2.0));
+        assert_eq!(
+            line.image_url.as_deref(),
+            Some("https://cdn.shop.example/w.jpg")
+        );
+        assert_eq!(
+            line.image_src.as_deref(),
+            Some("https://cdn.shop.example/w.jpg?sig=abc")
+        );
+        assert_eq!(
+            inspection.identifiers,
+            [
+                ProductIdentifier {
+                    kind: "sku".into(),
+                    value: "W-1".into()
+                },
+                ProductIdentifier {
+                    kind: "ean".into(),
+                    value: "0012345678905".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn two_strong_numbers_conflict() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/account/orders/view",
+            "title": "Orders",
+            "lines": ["Order #SYN-1001", "Order #SYN-1002", "Order #syn-1001"],
+        })));
+        assert_eq!(inspection.strong_order_ids, ["SYN-1001", "SYN-1002"]);
+        assert!(inspection.conflicting_order_ids);
+        assert_eq!(inspection.order_id, None);
+        assert_eq!(inspection.kind, "order");
+    }
+
+    #[test]
+    fn json_ld_order_is_strongest_and_sets_total() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/thanks",
+            "title": "Thanks",
+            "jsonLd": [{"@context": "https://schema.org", "@graph": [{
+                "@type": "Order",
+                "orderNumber": "#A-77",
+                "orderStatus": "https://schema.org/OrderCancelled",
+                "totalPaymentDue": {"@type": "MonetaryAmount", "value": "19.99"},
+                "customer": {"name": "never read"}
+            }]}],
+        })));
+        assert_eq!(inspection.order_id.as_deref(), Some("A-77"));
+        assert_eq!(inspection.total, Some(19.99));
+        assert_eq!(inspection.kind, "order");
+        assert_eq!(
+            inspection.order_facts,
+            [json!([
+                ["@type", "order"],
+                ["orderNumber", "#a-77"],
+                ["orderStatus", "ordercancelled"],
+                [
+                    "totalPaymentDue",
+                    [["@type", "monetaryamount"], ["value", "19.99"]]
+                ],
+            ])]
+        );
+    }
+
+    #[test]
+    fn order_list_names_no_order() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/orders",
+            "title": "Your orders",
+            "lines": ["Order #111222"],
+            "orderRows": [
+                {"orderId": "111222", "detailUrl": "https://shop.example/orders/111222"},
+                {"orderId": "333444", "detailUrl": "https://shop.example/orders/333444"}
+            ],
+        })));
+        assert_eq!(inspection.kind, "order_list");
+        assert!(inspection.strong_order_ids.is_empty());
+        assert_eq!(inspection.visible_orders.len(), 2);
+        assert!(inspection.line_evidence.is_empty());
+    }
+
+    #[test]
+    fn single_card_on_list_path_linking_elsewhere_is_a_list() {
+        let base = json!({
+            "pageUrl": "https://shop.example/orders",
+            "title": "Your orders",
+            "lines": ["Order #111222"],
+            "orderRows": [{"orderId": "111222", "detailUrl": "https://shop.example/orders?id=111222"}],
+        });
+        assert_eq!(inspect_page_bundle(&bundle(base)).kind, "order_list");
+        let same = json!({
+            "pageUrl": "https://shop.example/orders?id=111222&utm=x",
+            "title": "Order",
+            "lines": ["Order #111222"],
+            "orderRows": [{"orderId": "111222", "detailUrl": "https://shop.example/orders/?id=111222"}],
+        });
+        assert_eq!(inspect_page_bundle(&bundle(same)).kind, "order");
+    }
+
+    #[test]
+    fn weak_candidates_and_checkout() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/order/AB-12345?orderId=Q-999",
+            "title": "Checkout",
+            "kind": "page",
+            "checkoutForm": true,
+            "queryOrderIds": [{"value": "Q-999", "shown": false}],
+            "lines": ["Total: $10.00"],
+        })));
+        assert_eq!(inspection.kind, "page");
+        assert_eq!(inspection.order_id, None);
+        assert_eq!(inspection.candidate_order_ids, ["Q-999", "AB-12345"]);
+        assert!(!inspection.receipt_signals);
+        assert_eq!(inspection.total, Some(10.0));
+    }
+
+    #[test]
+    fn shown_query_id_is_strong() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/order?orderID=Q-999",
+            "title": "Details",
+            "kind": "order",
+            "queryOrderIds": [{"value": "Q-999", "shown": true}],
+        })));
+        assert_eq!(inspection.order_id.as_deref(), Some("Q-999"));
+        assert_eq!(inspection.kind, "order");
+        assert!(!inspection.receipt_signals);
+    }
+
+    #[test]
+    fn totals_read_the_last_total_line_with_sign() {
+        let total = |lines: Value| order_total(&bundle(json!({ "lines": lines })));
+        assert_eq!(
+            total(json!(["Subtotal $5.00", "Grand Total: USD -$1,234.56"])),
+            Some(-1234.56)
+        );
+        assert_eq!(
+            total(json!(["Order total paid €9.99", "Total £1.00"])),
+            Some(1.0)
+        );
+        assert_eq!(total(json!(["Total items 3"])), None);
+    }
+
+    #[test]
+    fn status_cues_are_normalized_and_distinct() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/o/1",
+            "title": "Refunded order",
+            "tables": [{"caption": "Gift Card applied", "rows": []}],
+            "lines": ["Item   Returned", "item returned", "Order #ABC123"],
+        })));
+        assert_eq!(
+            inspection.status_cues,
+            ["refunded order", "gift card applied", "item returned"]
+        );
+    }
+
+    #[test]
+    fn settlement_cues_kinds_and_conflict() {
+        let cues = detect_settlement_cues("Your order shipped. Gift card applied.", &[]);
+        assert_eq!(cues.cues, ["gift_card", "status"]);
+        assert!(cues.conflict);
+        let clean = detect_settlement_cues("Your order shipped.", &[]);
+        assert_eq!(clean.cues, ["status"]);
+        assert!(!clean.conflict);
+        let ld = detect_settlement_cues(
+            "",
+            &[
+                json!({"@type": "Order", "orderStatus": "OrderRefunded", "paymentMethod": "store credit"}),
+            ],
+        );
+        assert_eq!(ld.cues, ["store_credit"]);
+        assert!(ld.conflict);
+        // Word boundaries: no cue inside another word.
+        assert!(
+            detect_settlement_cues("unrefundable avoidance", &[])
+                .cues
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn bare_url_and_https_checks() {
+        assert_eq!(
+            bare_url(Some("https://shop.example:8443/a/b?x=1#y")).as_deref(),
+            Some("https://shop.example:8443/a/b")
+        );
+        assert_eq!(bare_url(Some("http://shop.example/a")), None);
+        assert!(!is_https_url(Some("https://u@shop.example/")));
+        assert!(!is_https_url(None));
+    }
+}

@@ -44,6 +44,7 @@ import {
   showsOrder,
   type PageInspection,
 } from "./inspect.ts";
+import { captureWasm } from "./wasm.ts";
 import {
   cropVisibleTab,
   fetchImage,
@@ -336,10 +337,20 @@ async function clipPayload(
       ),
       destination === "recipe" || destination === "product" ? 3 : 1,
     ));
+  // The page reader already redacted and allowlisted the page; the worker
+  // applies the same `cubby-capture` rules again before anything leaves, so
+  // a page reader that missed one never sends it.
+  const wasm = await captureWasm();
   const note = targets.note?.trim();
   const compactText = (
-    (note ? `Member note: ${note}\n` : "") + bundle.compactText
+    (note ? `Member note: ${note}\n` : "") +
+    wasm.redact_text(bundle.compactText)
   ).slice(0, 60_000);
+  const jsonLd = wasm.scrub_json_ld(
+    bundle.jsonLd.slice(0, 20),
+    bundle.pageUrl,
+  ) as NonNullable<ClipPayload["jsonLd"]>;
+  const openGraph = wasm.scrub_open_graph(bundle.openGraph, bundle.pageUrl);
   // A PDF link is often signed in its query: Cubby gets only where it lives.
   const pdf = isPdfBundle(bundle);
   const pageUrl = pdf
@@ -366,16 +377,8 @@ async function clipPayload(
     ...(compactText ? { compactText } : {}),
     ...(bundle.tables.length ? { tables: bundle.tables.slice(0, 20) } : {}),
     // Parsed with JSON.parse in the page, so every entry is plain JSON.
-    ...(bundle.jsonLd.length
-      ? {
-          jsonLd: bundle.jsonLd.slice(0, 20) as NonNullable<
-            ClipPayload["jsonLd"]
-          >,
-        }
-      : {}),
-    ...(Object.keys(bundle.openGraph).length
-      ? { openGraph: bundle.openGraph }
-      : {}),
+    ...(jsonLd.length ? { jsonLd } : {}),
+    ...(Object.keys(openGraph).length ? { openGraph } : {}),
     ...(bundle.recipeHtml ? { recipeHtml: bundle.recipeHtml } : {}),
     ...(bundle.links.length
       ? {
@@ -507,7 +510,7 @@ export async function clipBundle(
   bundle: PageBundle,
   request: Omit<ClipRequest, "tabId">,
 ): Promise<ClipResult> {
-  const inspection = inspectBundle(bundle);
+  const inspection = await inspectBundle(bundle);
   const live = await chrome.tabs.get(tabId).catch(() => null);
   const mismatch = identityProblem(request, bundle, inspection, live?.url);
   if (mismatch) return failure("identity_mismatch", mismatch);
@@ -571,7 +574,7 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
       await clipPayload(
         connection,
         bundle,
-        inspectBundle(bundle),
+        await inspectBundle(bundle),
         request,
         staged,
       ),
