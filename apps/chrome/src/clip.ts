@@ -273,22 +273,104 @@ const bareHost = (host: string | null) => host?.replace(/^www\./u, "") ?? null;
  */
 async function orderFields(
   connection: Connection,
+  bundle: PageBundle,
   inspection: PageInspection,
   pageUrl: string,
 ) {
   const sources = inspection.lineEvidence.map((line) => line.imageSrc ?? null);
   const images = new Set(sources.filter((src): src is string => Boolean(src)));
-  // Each line its own staged copy, even when lines share a thumbnail; only
-  // thumbnails on the page's own store are ever fetched.
+  // Each line its own staged copy, even when lines share a thumbnail.
   const staged = images.size
     ? await stageEachImage(connection, sources, pageUrl, MAX_LINE_IMAGES)
     : sources.map(() => null);
+  const stagedByBareUrl = new Map<string, string[]>();
   const lineEvidence: LineEvidence[] = inspection.lineEvidence.map(
-    ({ imageSrc: _src, ...line }, index) => {
+    ({ imageSrc, ...line }, index) => {
       const key = staged[index];
-      return key ? { ...line, stagedMediaKey: key } : line;
+      if (key) {
+        const bare = bareUrl(imageSrc) ?? line.imageUrl ?? null;
+        if (bare) {
+          const queue = stagedByBareUrl.get(bare) ?? [];
+          queue.push(key);
+          stagedByBareUrl.set(bare, queue);
+        }
+        return { ...line, stagedMediaKey: key };
+      }
+      return line;
     },
   );
+  // Stage any structured-evidence images not already covered by `lineEvidence`,
+  // reusing staged keys for matching URLs so no image is uploaded twice.
+  let evidenceDoc: ClipPayload["evidenceDoc"] | undefined;
+  if (bundle.evidenceDoc?.blocks.length) {
+    const rawDoc = bundle.evidenceDoc;
+    const rawSources = bundle.evidenceImageSources ?? {};
+    const validLinks = rawDoc.links
+      .filter((link) => isHttpsUrl(link.href))
+      .slice(0, 120);
+    const validLinkIds = new Set(validLinks.map((link) => link.id));
+    const preparedImages = rawDoc.images
+      .map((image) => {
+        const safe = bareUrl(image.url);
+        if (!safe) return null;
+        const fullSrc = rawSources[image.id] ?? safe;
+        const reusedKey = stagedByBareUrl.get(safe)?.shift() ?? null;
+        return { image, safe, fullSrc, reusedKey };
+      })
+      .filter(
+        (
+          entry,
+        ): entry is {
+          image: (typeof rawDoc.images)[number];
+          safe: string;
+          fullSrc: string;
+          reusedKey: string | null;
+        } => entry !== null,
+      )
+      .slice(0, 60);
+    const missingSources = preparedImages.map((entry) =>
+      entry.reusedKey ? null : entry.fullSrc,
+    );
+    const extraStaged = missingSources.some(Boolean)
+      ? await stageEachImage(
+          connection,
+          missingSources,
+          pageUrl,
+          MAX_LINE_IMAGES,
+        )
+      : missingSources.map(() => null);
+    for (const src of missingSources) if (src) images.add(src);
+    const validImages = preparedImages.map((entry, index) => {
+      const stagedMediaKey = entry.reusedKey ?? extraStaged[index] ?? null;
+      return {
+        id: entry.image.id,
+        url: entry.safe,
+        ...(entry.image.alt ? { alt: entry.image.alt } : {}),
+        ...(entry.image.groupId ? { groupId: entry.image.groupId } : {}),
+        ...(stagedMediaKey ? { stagedMediaKey } : {}),
+      };
+    });
+    const validImageIds = new Set(validImages.map((img) => img.id));
+    const validBlocks = rawDoc.blocks.slice(0, 160).map((block) => {
+      const linkIds = block.linkIds?.filter((id) => validLinkIds.has(id));
+      const imageIds = block.imageIds?.filter((id) => validImageIds.has(id));
+      return {
+        id: block.id,
+        text: block.text,
+        ...(block.groupId ? { groupId: block.groupId } : {}),
+        ...(linkIds?.length ? { linkIds } : {}),
+        ...(imageIds?.length ? { imageIds } : {}),
+        ...(block.collapsed ? { collapsed: true } : {}),
+      };
+    });
+    if (validBlocks.length) {
+      evidenceDoc = {
+        blocks: validBlocks,
+        links: validLinks,
+        images: validImages,
+      };
+    }
+  }
   const fingerprint = await receiptFingerprint(inspection);
   return {
     lineImages: images,
@@ -301,6 +383,7 @@ async function orderFields(
         : {}),
       ...(fingerprint ? { receiptFingerprint: fingerprint } : {}),
       ...(lineEvidence.length ? { lineEvidence } : {}),
+      ...(evidenceDoc ? { evidenceDoc } : {}),
     },
   };
 }
@@ -322,7 +405,7 @@ async function clipPayload(
   const order = isOrderClip(destination, inspection);
   const images = staged ? [] : candidateUrls(bundle.candidateImageUrls);
   const orderPart = order
-    ? await orderFields(connection, inspection, bundle.pageUrl)
+    ? await orderFields(connection, bundle, inspection, bundle.pageUrl)
     : null;
   // A line's photo is staged once, on its line, never again for the page.
   const stagedMediaKeys =
@@ -419,7 +502,10 @@ function findScrubbedRecipe(
     .filter((item): item is string => typeof item === "string")
     .map((item) => item.replace(/^.*[/:#]/u, "").toLowerCase());
   if (types.includes("recipe")) return record;
-  return findScrubbedRecipe(record["@graph"], depth + 1);
+  return (
+    findScrubbedRecipe(record["@graph"], depth + 1) ??
+    findScrubbedRecipe(record["mainEntity"], depth + 1)
+  );
 }
 
 /** Sanitize `href` and `src` attributes in retained recipe HTML markup. */

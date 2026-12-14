@@ -229,6 +229,9 @@ const line = (
   unitPrice: null,
   amount: 10,
   sku: null,
+  sourceBlockIds: [],
+  productLinkId: null,
+  imageId: null,
   ...patch,
 });
 

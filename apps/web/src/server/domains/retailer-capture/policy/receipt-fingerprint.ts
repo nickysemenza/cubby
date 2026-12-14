@@ -74,7 +74,12 @@ function orderMarkup(jsonLd: readonly unknown[] | undefined): string[] {
 export async function receiptFingerprint(
   input: Pick<
     BrowserClipInput,
-    "title" | "compactText" | "tables" | "jsonLd" | "lineEvidence"
+    | "title"
+    | "compactText"
+    | "tables"
+    | "jsonLd"
+    | "lineEvidence"
+    | "evidenceDoc"
   >,
   orderId: string | null,
 ): Promise<string | null> {
@@ -85,7 +90,11 @@ export async function receiptFingerprint(
       ),
     )
     .join("\n");
-  const text = `${input.title ?? ""}\n${input.compactText ?? ""}\n${tableText}`;
+  const collapsedEvidenceText = (input.evidenceDoc?.blocks ?? [])
+    .filter((block) => block.collapsed)
+    .map((block) => block.text)
+    .join("\n");
+  const text = `${input.title ?? ""}\n${input.compactText ?? ""}\n${tableText}${collapsedEvidenceText ? `\n${collapsedEvidenceText}` : ""}`;
   const amounts = moneyTokens(text);
   const lines = (input.lineEvidence ?? []).map((line) => [
     collapse(line.title),

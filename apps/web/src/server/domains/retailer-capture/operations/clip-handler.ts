@@ -9,6 +9,7 @@ import {
   type BrowserClipTrigger,
   type BrowserCompanionSettings,
   type BrowserEnrichmentOutcome,
+  type BrowserEvidenceDocument,
   type BrowserLineEvidence,
 } from "@cubby/schemas/browser-companion";
 import type { ImageShortcode, VendorId } from "@cubby/schemas/identifiers";
@@ -38,6 +39,10 @@ import {
   type LineLinks,
 } from "../policy/ai-receipt-extraction";
 import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
+import {
+  canFirstVisitEnrich,
+  decidePreReadOrderRoute,
+} from "../policy/order-clip-route";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
@@ -67,6 +72,8 @@ export type ClipPurchase = {
   shortcode: string;
   orderId: string | null;
   vendorId: string;
+  /** Booked stated total in minor units (cents), when recorded. */
+  totalMinor?: bigint | null;
   state: PurchaseState;
 };
 
@@ -227,11 +234,13 @@ export type ClipPorts = {
     sourceUrl: string;
   }): Promise<{ shortcode: string; name: string }>;
   importRecipe(input: {
-    html: string;
+    html?: string;
+    text?: string;
     url: string;
+    hasStagedImages?: boolean;
   }): Promise<{ shortcode: string; title: string }>;
   attachStaged(input: {
-    entityKind: "product" | "purchase" | "project";
+    entityKind: "product" | "purchase" | "project" | "recipe";
     entityId: string;
     uploadId: ImageShortcode;
     sourcePageUrl: string;
@@ -278,6 +287,49 @@ const lineRowsOf = (lines: readonly BrowserLineEvidence[] | undefined) =>
     )
     .join("\n");
 
+/**
+ * Compact indexed representation of `evidenceDoc` for Tier-2 order extraction:
+ * every block carries its `[b#]` ID, optional `g=#` item-group scope, and
+ * inline `[L#]` / `[I#]` asset IDs, followed by a concise legend of link labels
+ * and image alt text (never raw URLs).
+ */
+export function formatEvidenceDoc(doc: BrowserEvidenceDocument): string {
+  const lines: string[] = [];
+  for (const block of doc.blocks) {
+    const header = [
+      block.id,
+      block.groupId ? `g=${block.groupId}` : null,
+      block.collapsed ? "collapsed" : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const refs = [
+      ...(block.linkIds ?? []).map((id) => `[${id}]`),
+      ...(block.imageIds ?? []).map((id) => `[${id}]`),
+    ].join(" ");
+    lines.push(`[${header}]${refs ? ` ${refs}` : ""} ${block.text}`);
+  }
+  const linkLegend = doc.links
+    .filter((link) => link.text)
+    .map(
+      (link) =>
+        `[${link.id}${link.groupId ? ` g=${link.groupId}` : ""}] ${link.text}`,
+    );
+  if (linkLegend.length) {
+    lines.push("", "Links:", ...linkLegend);
+  }
+  const imageLegend = doc.images
+    .filter((img) => img.alt)
+    .map(
+      (img) =>
+        `[${img.id}${img.groupId ? ` g=${img.groupId}` : ""}] ${img.alt}`,
+    );
+  if (imageLegend.length) {
+    lines.push("", "Images:", ...imageLegend);
+  }
+  return lines.join("\n").slice(0, 24_000);
+}
+
 const bundleOf = (input: BrowserClipInput): BrowserClipBundle => ({
   pageUrl: input.canonicalUrl ?? input.pageUrl,
   title: input.title,
@@ -291,6 +343,9 @@ const bundleOf = (input: BrowserClipInput): BrowserClipBundle => ({
     .join("\n\n"),
   ...(input.lineEvidence?.length
     ? { lineRows: lineRowsOf(input.lineEvidence) }
+    : {}),
+  ...(input.evidenceDoc?.blocks.length
+    ? { evidence: formatEvidenceDoc(input.evidenceDoc) }
     : {}),
 });
 
@@ -597,6 +652,136 @@ export function lineLinksFor(
 }
 
 /**
+ * Deterministically resolve and verify LLM-cited `sourceBlockIds`,
+ * `productLinkId`, and `imageId` against `evidenceDoc`.
+ *
+ * Security & provenance invariants:
+ * - A line must cite at least one valid block in `evidenceDoc.blocks`.
+ * - A cited `productLinkId` or `imageId` must appear directly in one of the
+ *   line's cited blocks OR belong to the line's single cited `groupId` (never
+ *   across groups or invented).
+ * - Every `productUrl` must pass `safeStoreUrl` (same-store HTTPS, undenied).
+ * - Every `imageUrl` must pass `safeImageUrl` (public HTTPS, undenied), and
+ *   `stagedMediaKey` is kept only beside a verified `imageUrl` and assigned to
+ *   at most one line (one-time reservation safety).
+ */
+export function resolveEvidenceBindings(
+  order: BrowserExtractedOrder,
+  evidenceDoc: BrowserEvidenceDocument,
+  pageHost: string,
+  store: {
+    vendorDomains: readonly string[];
+    deniedDomains: readonly string[];
+  } = { vendorDomains: [], deniedDomains: [] },
+): {
+  lineLinks: Map<number, LineLinks>;
+  boundLines: BrowserLineEvidence[];
+} {
+  const blocksById = new Map(
+    evidenceDoc.blocks.map((block) => [block.id, block] as const),
+  );
+  const linksById = new Map(
+    evidenceDoc.links.map((link) => [link.id, link] as const),
+  );
+  const imagesById = new Map(
+    evidenceDoc.images.map((image) => [image.id, image] as const),
+  );
+
+  const lineLinks = new Map<number, LineLinks>();
+  const boundLines: BrowserLineEvidence[] = [];
+  const usedStagedKeys = new Set<string>();
+
+  order.lines.forEach((line, lineIndex) => {
+    const citedBlocks = (line.sourceBlockIds ?? [])
+      .map((id) => blocksById.get(id))
+      .filter(
+        (block): block is BrowserEvidenceDocument["blocks"][number] =>
+          block !== undefined,
+      );
+    if (!citedBlocks.length) return;
+
+    const directLinkIds = new Set<string>();
+    const directImageIds = new Set<string>();
+    const citedGroups = new Set<string>();
+    for (const block of citedBlocks) {
+      if (block.groupId) citedGroups.add(block.groupId);
+      for (const id of block.linkIds ?? []) directLinkIds.add(id);
+      for (const id of block.imageIds ?? []) directImageIds.add(id);
+    }
+    const singleGroup =
+      citedGroups.size === 1 ? [...citedGroups][0]! : undefined;
+
+    let productUrl: string | undefined;
+    if (line.productLinkId) {
+      const candidate = linksById.get(line.productLinkId);
+      const authorized =
+        candidate !== undefined &&
+        (directLinkIds.has(candidate.id) ||
+          (singleGroup !== undefined && candidate.groupId === singleGroup));
+      if (authorized) {
+        const verified = safeStoreUrl(
+          candidate.href,
+          pageHost,
+          store.deniedDomains,
+        );
+        if (verified) productUrl = verified;
+      }
+    }
+
+    let imageUrl: string | undefined;
+    let stagedMediaKey: ImageShortcode | undefined;
+    if (line.imageId) {
+      const candidate = imagesById.get(line.imageId);
+      const authorized =
+        candidate !== undefined &&
+        (directImageIds.has(candidate.id) ||
+          (singleGroup !== undefined && candidate.groupId === singleGroup));
+      if (authorized) {
+        const verified = safeImageUrl(candidate.url, store.deniedDomains);
+        if (verified) {
+          imageUrl = verified;
+          if (
+            candidate.stagedMediaKey &&
+            !usedStagedKeys.has(candidate.stagedMediaKey)
+          ) {
+            usedStagedKeys.add(candidate.stagedMediaKey);
+            stagedMediaKey = candidate.stagedMediaKey;
+          }
+        }
+      }
+    }
+
+    if (productUrl || imageUrl) {
+      lineLinks.set(lineIndex, {
+        ...(productUrl ? { productUrl } : {}),
+        ...(imageUrl ? { imageUrl } : {}),
+      });
+    }
+
+    if (productUrl || stagedMediaKey || line.sku) {
+      const title = line.title.trim().slice(0, 500);
+      if (title) {
+        boundLines.push({
+          title,
+          ...(line.quantity !== null && line.quantity > 0
+            ? { quantity: line.quantity }
+            : {}),
+          ...(line.amount !== null && Number.isFinite(line.amount)
+            ? { amount: line.amount }
+            : {}),
+          ...(line.sku ? { sku: line.sku.trim().slice(0, 100) } : {}),
+          ...(productUrl ? { productUrl } : {}),
+          ...(imageUrl ? { imageUrl } : {}),
+          ...(stagedMediaKey ? { stagedMediaKey } : {}),
+        });
+      }
+    }
+  });
+
+  return { lineLinks, boundLines };
+}
+
+/**
  * Line evidence as enrichment may read it: a product link kept only on the
  * store's own origin, an image link on any verified non-denied public HTTPS
  * host (so store CDNs like `cdn.shopify.com` work out of the box), and a
@@ -669,10 +854,6 @@ function safeImageUrl(
 
 const hasLineLinks = (lines: readonly BrowserLineEvidence[] | undefined) =>
   !!lines?.some((line) => line.productUrl || line.stagedMediaKey || line.sku);
-
-const needsEnrichment = (state: PurchaseState) =>
-  state.itemized &&
-  (state.unlinkedItemCount > 0 || state.missingCoverCount > 0);
 
 const emptyMemory: ClipOrderMemory = {
   locatedOrderId: null,
@@ -763,6 +944,10 @@ async function enrichExisting(
   vendor: ClipStoreVendor | null,
   existing: ClipPurchase | null,
   detailUrl: string,
+  options: {
+    recordFingerprint?: string | null;
+    totalLineCount?: number;
+  } = {},
 ): Promise<ClipBody> {
   if (!vendor || !existing?.state.itemized)
     throw new ClipRefusal(
@@ -784,13 +969,14 @@ async function enrichExisting(
       orderId: existing.orderId,
       purchaseId: existing.id,
       detailUrl,
-      fingerprint: null,
+      fingerprint: options.recordFingerprint ?? null,
     });
+  const totalLines = options.totalLineCount ?? input.lineEvidence?.length ?? 0;
   return {
     stage: "updated",
     entity: purchaseEntity(existing.shortcode),
     preview: {
-      summary: `${enrichment.matchedLineCount} of ${input.lineEvidence?.length ?? 0} lines matched`,
+      summary: `${enrichment.matchedLineCount} of ${totalLines} lines matched`,
     },
     attachedMedia,
     reviewReasons: [],
@@ -826,7 +1012,8 @@ async function readOrder(
   const readable =
     !!input.compactText ||
     !!input.tables?.length ||
-    !!input.lineEvidence?.length;
+    !!input.lineEvidence?.length ||
+    !!input.evidenceDoc?.blocks.length;
   if (tier1?.confidence === "high" && (tier1.payments.length > 0 || !readable))
     return tier1;
   if (!readable) return tier1;
@@ -963,27 +1150,6 @@ async function afterBooking(
   return { attachedMedia, enrichment };
 }
 
-/**
- * Enrich an order Cubby itemized, asked or implied by line links on a save.
- * A save (passive or not) is enrichment only when its receipt is provably
- * unchanged: the fingerprint Cubby recorded for the order equals this
- * page's. Any change (a new refund or cancellation, a new total or line), or
- * no recorded fingerprint to compare, is read and ingested as a receipt.
- */
-const wantsEnrichment = (
-  intent: BrowserClipIntent,
-  existing: ClipPurchase | null,
-  input: BrowserClipInput,
-  receipt: { fingerprint: string | null; recorded: string | null },
-) =>
-  intent === "enrich" ||
-  (intent === "save" &&
-    !!existing &&
-    needsEnrichment(existing.state) &&
-    hasLineLinks(input.lineEvidence) &&
-    receipt.fingerprint !== null &&
-    receipt.recorded === receipt.fingerprint);
-
 const cannotIngest = (reasons: readonly string[]) =>
   reasons.includes("no_lines") || reasons.includes("missing_currency");
 
@@ -1044,9 +1210,8 @@ async function answerBeforeRead(
   },
 ): Promise<ClipBody | null> {
   const intent: BrowserClipIntent = input.intent ?? "save";
-  const passive = (input.trigger ?? "manual") === "passive";
+  const trigger: BrowserClipTrigger = input.trigger ?? "manual";
   const { memory, vendor, fingerprint } = page;
-  const unchanged = fingerprint !== null && memory.fingerprint === fingerprint;
   const foundHold =
     vendor !== null &&
     (await ports.findHold({
@@ -1055,42 +1220,76 @@ async function answerBeforeRead(
       aliases: page.aliases,
     }));
   const held = memory.held || foundHold;
-  if (held)
-    return passive && unchanged
-      ? dedupedRevisit({ ...memory, held: true })
-      : heldBody(["existing_browser_hold"], page.printed);
-  // A page carrying a conflict cue is never metadata-only enrichment: it is
-  // read and ingested as a receipt, and held.
-  if (
-    page.cues.length === 0 &&
-    wantsEnrichment(intent, page.existing, input, {
-      fingerprint,
-      recorded: memory.fingerprint,
-    })
-  )
-    return enrichExisting(
-      ports,
-      input,
-      safeLineEvidence(input.lineEvidence ?? [], host, {
-        vendorDomains: [
-          ...(vendor?.domains ?? []),
-          ...settings.approvedDomains,
-        ],
-        deniedDomains,
-      }),
-      vendor,
-      page.existing,
-      page.detailUrl,
-    );
-  // A passive revisit of an order Cubby already holds, with the same receipt
-  // facts (conflict cues included in the fingerprint, so a new cue is never
-  // the same receipt), is answered here, before any AI call.
-  if (passive && unchanged && memory.purchase) return dedupedRevisit(memory);
-  // Nothing an unknown store's order could be filed under: a passive visit
-  // stops here rather than paying for a read that can only be a preview.
-  if (!vendor && passive)
-    return heldBody([`vendor_${page.storeKind}`], page.tier1);
-  return null;
+  const route = decidePreReadOrderRoute({
+    intent,
+    trigger,
+    held,
+    cues: page.cues,
+    fingerprint,
+    recordedFingerprint: memory.fingerprint,
+    hasExistingPurchase: memory.purchase !== null,
+    existingState: page.existing?.state ?? null,
+    hasLineLinks: hasLineLinks(input.lineEvidence),
+    vendorResolved: vendor !== null,
+    storeKind: page.storeKind,
+  });
+  switch (route.kind) {
+    case "dedupe":
+      return dedupedRevisit(route.held ? { ...memory, held: true } : memory);
+    case "hold":
+      return heldBody(
+        route.reasons,
+        route.useTier1Preview ? page.tier1 : page.printed,
+      );
+    case "enrich_existing":
+      return enrichExisting(
+        ports,
+        input,
+        safeLineEvidence(input.lineEvidence ?? [], host, {
+          vendorDomains: [
+            ...(vendor?.domains ?? []),
+            ...settings.approvedDomains,
+          ],
+          deniedDomains,
+        }),
+        vendor,
+        page.existing,
+        page.detailUrl,
+      );
+    case "read_order":
+      return null;
+  }
+}
+
+/**
+ * Merge deterministic `evidenceDoc` bindings (preferred when cited) with
+ * `lineEvidence` fallbacks, returning both the intake `lineLinks` map and the
+ * verified lines to pass into Product enrichment.
+ */
+function resolveOrderAssets(
+  extracted: BrowserExtractedOrder,
+  input: BrowserClipInput,
+  host: string,
+  storeHosts: {
+    vendorDomains: readonly string[];
+    deniedDomains: readonly string[];
+  },
+) {
+  const lineLinks = new Map<number, LineLinks>(
+    lineLinksFor(extracted, input.lineEvidence ?? [], host, storeHosts),
+  );
+  const evidenceBindings = input.evidenceDoc?.blocks.length
+    ? resolveEvidenceBindings(extracted, input.evidenceDoc, host, storeHosts)
+    : null;
+  if (evidenceBindings) {
+    for (const [index, entry] of evidenceBindings.lineLinks)
+      lineLinks.set(index, entry);
+  }
+  const enrichmentLines =
+    evidenceBindings && hasLineLinks(evidenceBindings.boundLines)
+      ? evidenceBindings.boundLines
+      : safeLineEvidence(input.lineEvidence ?? [], host, storeHosts);
+  return { lineLinks, enrichmentLines };
 }
 
 async function clipOrder(
@@ -1220,6 +1419,55 @@ async function clipOrder(
   const conservation = conservationRefusal(extracted);
 
   if (!vendor) return heldBody([`vendor_${store.kind}`], extracted);
+  const storeHosts = {
+    vendorDomains: [...vendor.domains, ...settings.approvedDomains],
+    deniedDomains,
+  };
+  const { lineLinks, enrichmentLines } = resolveOrderAssets(
+    extracted,
+    input,
+    host,
+    storeHosts,
+  );
+
+  const effectiveFingerprint =
+    extracted.orderId && extracted.orderId !== knownOrderId
+      ? ((await receiptFingerprint(input, extracted.orderId)) ?? fingerprint)
+      : fingerprint;
+
+  // First passive visit to an already-itemized Purchase needing enrichment:
+  // when the AI read + deterministic checks confirm financial equivalence
+  // (matching grand total, zero conflicts/refunds/warnings, clean conservation),
+  // enrich directly without money-lock settlement and record the fingerprint so
+  // any later receipt change still triggers full ingestion.
+  if (
+    canFirstVisitEnrich({
+      trigger: input.trigger ?? "manual",
+      intent: input.intent ?? "save",
+      recordedFingerprint: memory.fingerprint,
+      existing: existing
+        ? { state: existing.state, totalMinor: existing.totalMinor ?? null }
+        : null,
+      extracted,
+      cues,
+      conservation,
+      hasEnrichmentData: hasLineLinks(enrichmentLines),
+    })
+  ) {
+    return enrichExisting(
+      ports,
+      input,
+      enrichmentLines,
+      vendor,
+      existing,
+      detailUrl,
+      {
+        recordFingerprint: effectiveFingerprint,
+        totalLineCount: enrichmentLines.length,
+      },
+    );
+  }
+
   const account = await ports.ensureAccount(vendor);
   if (account.kind !== "resolved")
     return heldBody([`vendor_${account.kind}`], extracted);
@@ -1243,10 +1491,6 @@ async function clipOrder(
     warnings: extracted.warnings,
     refundPresent: extracted.refunds.length > 0,
   });
-  const storeHosts = {
-    vendorDomains: [...account.vendor.domains, ...settings.approvedDomains],
-    deniedDomains,
-  };
   const outcome = await ports.ingestOrder({
     vendor: account,
     order: extracted,
@@ -1267,12 +1511,7 @@ async function clipOrder(
       ...decision.reasons,
       ...cues.filter((cue) => !decision.reasons.includes(cue)),
     ],
-    lineLinks: lineLinksFor(
-      extracted,
-      input.lineEvidence ?? [],
-      host,
-      storeHosts,
-    ),
+    lineLinks,
   });
   if (outcome.kind === "refused")
     throw new ClipRefusal(outcome.reason, refusalMessage(outcome.reason));
@@ -1286,15 +1525,12 @@ async function clipOrder(
     detailUrl: extracted.orderId ? detailUrl : null,
     // Recorded under the order number the read established, as a revisit
     // through the now-recorded locator will compute it.
-    fingerprint:
-      extracted.orderId && extracted.orderId !== knownOrderId
-        ? ((await receiptFingerprint(input, extracted.orderId)) ?? fingerprint)
-        : fingerprint,
+    fingerprint: effectiveFingerprint,
   });
   const { attachedMedia, enrichment } = await afterBooking(
     ports,
     input,
-    safeLineEvidence(input.lineEvidence ?? [], host, storeHosts),
+    enrichmentLines,
     account.vendor,
     outcome.purchaseShortcode,
   );
@@ -1313,7 +1549,7 @@ async function clipOrder(
 
 async function attachAll(
   ports: ClipPorts,
-  entityKind: "product" | "purchase" | "project",
+  entityKind: "product" | "purchase" | "project" | "recipe",
   entityId: string,
   input: BrowserClipInput,
 ): Promise<ImageShortcode[]> {
@@ -1441,15 +1677,21 @@ async function clipRecipe(
   { ports }: ClipContext,
   input: BrowserClipInput,
 ): Promise<ClipBody> {
-  if (!input.recipeHtml)
+  if (!input.recipeHtml && !input.compactText)
     throw new ClipRefusal(
       "invalid_payload",
-      "A recipe clip needs the page's recipe markup.",
+      "A recipe clip needs the page's recipe markup or text.",
     );
+  const hasStagedImages = Boolean(input.stagedMediaKeys?.length);
   const recipe = await ports.importRecipe({
-    html: input.recipeHtml,
+    ...(input.recipeHtml ? { html: input.recipeHtml } : {}),
+    ...(input.compactText ? { text: input.compactText } : {}),
     url: input.canonicalUrl ?? input.pageUrl,
+    hasStagedImages,
   });
+  const attachedMedia = hasStagedImages
+    ? await attachAll(ports, "recipe", recipe.shortcode, input)
+    : [];
   return {
     stage: "created",
     entity: {
@@ -1458,7 +1700,7 @@ async function clipRecipe(
       title: recipe.title,
     },
     preview: { summary: recipe.title },
-    attachedMedia: [],
+    attachedMedia,
     reviewReasons: [],
   };
 }

@@ -39,7 +39,11 @@ import {
   sendDownload,
   usableConnection,
 } from "./clip.ts";
-import { coverCandidates, looksLikeCheckout } from "./compact-bundle.ts";
+import {
+  coverCandidates,
+  looksLikeCheckout,
+  waitForStableDom,
+} from "./compact-bundle.ts";
 import {
   domainApproved,
   hasBroadAccess,
@@ -70,8 +74,9 @@ const COVER_MENU = "cubby-cover";
 const SEND_MENU = "cubby-send";
 /** How long a page or an in-page route change settles before it is read. */
 const SETTLE_MS = 600;
-/** Bounded retry delays after a settled page showed no order yet (slow SPAs). */
-const RETRY_DELAYS_MS = [2_000, 5_000] as const;
+/** Bounded MutationObserver settle window for slow-hydrating SPAs. */
+const DOM_QUIET_MS = 400;
+const DOM_MAX_WAIT_MS = 6_000;
 /** A receipt passive capture sent is not sent again within this window. */
 const PASSIVE_DEDUPE_MS = 6 * 60 * 60_000;
 const MAX_PASSIVE_SENT = 200;
@@ -318,8 +323,13 @@ async function onPageSettled(
     inspection.kind !== "order" ||
     !inspection.orderId ||
     !inspection.receiptSignals
-  )
-    return policy.passiveCapture ? url : null;
+  ) {
+    // Pages already classified as products, recipes or PDFs do not need SPA
+    // hydration waiting; generic shells or incomplete order pages do.
+    const mayHydrateOrder =
+      inspection.kind === "page" || inspection.kind === "order";
+    return policy.passiveCapture && mayHydrateOrder ? url : null;
+  }
   const fingerprint = await receiptFingerprint(inspection);
   if (!fingerprint || !(await claimFingerprint(fingerprint))) return null;
   const orderId = inspection.orderId;
@@ -348,29 +358,65 @@ async function onPageSettled(
 }
 
 /**
- * One settle timer per tab: the latest load, route change or title change
- * wins, and cancels a pending retry. A read that found no order yet gets up
- * to `RETRY_DELAYS_MS.length` bounded retries on the same URL so slow SPAs
- * finish hydrating before giving up.
+ * One settle pipeline per tab: the latest load, route change or title change
+ * bumps the tab's generation and cancels any earlier timer or DOM wait. When
+ * the initial read finds a hydrating SPA shell with no order yet, a bounded
+ * `MutationObserver` wait (`DOM_MAX_WAIT_MS` max, resolving `DOM_QUIET_MS`
+ * after mutations settle) triggers one clean re-read without polling.
  */
 const settling = new Map<number, ReturnType<typeof setTimeout>>();
-function scheduleSettled(tabId: number, retryUrl?: string, attempt = 0) {
+const tabGeneration = new Map<number, number>();
+
+function cancelSettling(tabId: number) {
   clearTimeout(settling.get(tabId));
-  const delay =
-    retryUrl === undefined ? SETTLE_MS : RETRY_DELAYS_MS[attempt - 1]!;
-  const timer = setTimeout(() => {
-    void onPageSettled(tabId, retryUrl)
-      .then((again) => {
-        // Only the timer that ran may schedule; a newer event replaced it.
-        if (settling.get(tabId) !== timer) return;
-        settling.delete(tabId);
-        if (again && attempt < RETRY_DELAYS_MS.length)
-          scheduleSettled(tabId, again, attempt + 1);
+  settling.delete(tabId);
+  tabGeneration.set(tabId, (tabGeneration.get(tabId) ?? 0) + 1);
+}
+
+async function waitAndRetrySpa(tabId: number, url: string, gen: number) {
+  const startedAt = Date.now();
+  let remaining = DOM_MAX_WAIT_MS;
+  for (let attempt = 0; attempt < 3 && remaining >= DOM_QUIET_MS; attempt++) {
+    if (tabGeneration.get(tabId) !== gen) return;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab || tab.url !== url || tab.pendingUrl) return;
+    const state = await readState();
+    if (!passivePolicy(state, url)?.passiveCapture) return;
+    const [res] = await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        func: waitForStableDom,
+        args: [
+          {
+            quietMs: DOM_QUIET_MS,
+            maxWaitMs: remaining,
+            waitForMutation: true,
+          },
+        ],
       })
-      .catch(() => {
-        if (settling.get(tabId) === timer) settling.delete(tabId);
-      });
-  }, delay);
+      .catch(() => []);
+    if (tabGeneration.get(tabId) !== gen) return;
+    const outcome = res?.result;
+    if (!outcome || outcome.url !== url || !outcome.mutated) return;
+    const again = await onPageSettled(tabId, url).catch(() => null);
+    if (!again) return;
+    remaining = DOM_MAX_WAIT_MS - (Date.now() - startedAt);
+  }
+}
+
+function scheduleSettled(tabId: number) {
+  cancelSettling(tabId);
+  const gen = tabGeneration.get(tabId)!;
+  const timer = setTimeout(() => {
+    if (tabGeneration.get(tabId) !== gen) return;
+    settling.delete(tabId);
+    void onPageSettled(tabId)
+      .then((again) => {
+        if (again && tabGeneration.get(tabId) === gen)
+          return waitAndRetrySpa(tabId, again, gen);
+      })
+      .catch(() => {});
+  }, SETTLE_MS);
   settling.set(tabId, timer);
 }
 
@@ -387,8 +433,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  clearTimeout(settling.get(tabId));
-  settling.delete(tabId);
+  cancelSettling(tabId);
+  tabGeneration.delete(tabId);
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
