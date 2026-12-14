@@ -9,6 +9,7 @@ struct HealthArchiveView: View {
     @State private var status: HealthStatus?
     @State private var member: String?
     @State private var filter = ""
+    @State private var showAll = false
     @State private var failed = false
     @State private var confirmErase = false
     @State private var confirmDisconnect = false
@@ -63,6 +64,7 @@ struct HealthArchiveView: View {
         .task(id: member) {
             status = nil
             filter = ""
+            showAll = false
             await refresh()
         }
         .refreshable { await refresh() }
@@ -81,16 +83,34 @@ struct HealthArchiveView: View {
 
     @ViewBuilder private func measurements(_ status: HealthStatus) -> some View {
         let coverage = Dictionary(uniqueKeysWithValues: status.coverage.map { ($0.type, $0) })
-        let types = Set(status.types).union(coverage.keys).filter {
-            filter.isEmpty || measurementTitle($0).localizedCaseInsensitiveContains(filter)
+        let known = Set(status.types).union(coverage.keys)
+        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        let empty = known.filter { (coverage[$0]?.count ?? 0) == 0 }
+        let types = known.filter {
+            query.isEmpty
+                ? (showAll || !empty.contains($0))
+                : measurementTitle($0).localizedCaseInsensitiveContains(query)
         }.sorted {
             let lhs = coverage[$0]?.count ?? 0
             let rhs = coverage[$1]?.count ?? 0
-            return lhs == rhs ? $0 < $1 : lhs > rhs
+            return lhs == rhs ? measurementTitle($0) < measurementTitle($1) : lhs > rhs
         }
         Section("Measurements") {
+            if query.isEmpty && !empty.isEmpty {
+                if !showAll
+                    && status.checks.contains(where: {
+                        empty.contains($0.type)
+                            && ($0.state == .failed || $0.state == .unavailable
+                                || $0.state == .waitingForUnlock)
+                    })
+                {
+                    Text("Some measurements couldn’t sync. Show all to review them.").foregroundStyle(
+                        .secondary)
+                }
+                Button(showAll ? "Hide empty measurements" : "Show all measurements") { showAll.toggle() }
+            }
             if types.isEmpty {
-                Text(filter.isEmpty ? "No measurements synced yet." : "No matching measurements.")
+                Text(query.isEmpty ? "No measurements synced yet." : "No matching measurements.")
                     .foregroundStyle(.secondary)
             }
             ForEach(types, id: \.self) { type in
@@ -123,7 +143,10 @@ struct HealthArchiveView: View {
                                 Text("No samples returned").font(.caption).foregroundStyle(.secondary)
                             }
                         } else {
-                            Text("Waiting for first sync").font(.caption).foregroundStyle(.secondary)
+                            Text(
+                                type == "HKDocumentTypeIdentifierCDA"
+                                    ? "Requires document selection on iPhone" : "Waiting for first sync"
+                            ).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -158,9 +181,14 @@ struct HealthArchiveView: View {
 }
 
 private func measurementTitle(_ identifier: String) -> String {
+    #if os(iOS)
+        if let descriptor = HealthKitCatalog.descriptor(for: identifier) { return descriptor.displayName }
+    #endif
     let suffix = identifier.components(separatedBy: "TypeIdentifier").last ?? identifier
-    return suffix.replacingOccurrences(of: "^HK", with: "", options: .regularExpression)
-        .replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
+    return (suffix.isEmpty ? identifier : suffix).replacingOccurrences(
+        of: "^HK", with: "", options: .regularExpression
+    )
+    .replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
 }
 
 private struct MeasurementHistory: View {

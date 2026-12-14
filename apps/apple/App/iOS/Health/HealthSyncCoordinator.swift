@@ -68,7 +68,7 @@ final class HealthSyncCoordinator {
         }
     }
 
-    func connect(_ model: AppModel, member: String) async throws {
+    func connect(_ model: AppModel, member: String, existingTypes: [String]? = nil) async throws {
         guard let install = model.registeredDevice?.deviceInstallId, model.phase == .signedIn else {
             throw HealthSyncControlError.unauthorized
         }
@@ -78,10 +78,21 @@ final class HealthSyncCoordinator {
         let scope = HealthSyncScope(
             origin: model.baseURL.absoluteString, loginID: member,
             installationID: install, generation: UUID().uuidString.lowercased())
-        let selected = HealthKitCatalog.connectionIdentifiers(
-            supportsHealthRecords: engine.supportsHealthRecords())
-        let result = try await engine.requestAuthorization(for: selected, requestPerObjectTypes: true)
-        let types = selected.filter { !result.skippedUnavailableIdentifiers.contains($0) }
+        // A provider login must never gate the ordinary Health permission sheet.
+        let types: [String]
+        if let existingTypes {
+            let clinical = HealthKitCatalog.connectionIdentifiers(
+                supportsHealthRecords: engine.supportsHealthRecords()
+            ).filter { HealthKitCatalog.descriptor(for: $0)?.kind == .clinicalRecord }
+            guard !clinical.isEmpty else { return }
+            let records = try await engine.requestAuthorization(for: clinical)
+            types = existingTypes + records.requestedIdentifiers
+        } else {
+            let regular = HealthKitCatalog.connectionIdentifiers(supportsHealthRecords: false)
+            types = try await engine.requestAuthorization(for: regular)
+                .requestedIdentifiers
+        }
+        try Task.checkCancellation()
         guard attempt == token, model.client === client, model.phase == .signedIn, !types.isEmpty,
             try await client.healthStatus(.init()).member == member,
             attempt == token, model.client === client
@@ -92,11 +103,11 @@ final class HealthSyncCoordinator {
             throw HealthSyncControlError.scopeSuperseded
         }
         UserDefaults.standard.set(try JSONEncoder().encode(scope), forKey: key)
-        await start(scope, types, client, interactive: true)
+        await start(scope, types, client)
     }
 
     private func start(
-        _ scope: HealthSyncScope, _ types: [String], _ client: CubbyClient, interactive: Bool = false
+        _ scope: HealthSyncScope, _ types: [String], _ client: CubbyClient
     ) async {
         let token = UUID()
         active = token
@@ -140,7 +151,7 @@ final class HealthSyncCoordinator {
                 }
             }), runInitialSync: false)
         guard token == active else { return }
-        Task { await engine.syncNow(allowInteractiveQueries: interactive) }
+        Task { await engine.syncNow() }
     }
 
     private nonisolated static func envelope(_ batch: HealthSyncBatch, _ generation: String) throws
@@ -184,17 +195,7 @@ struct HealthConnectionControls: View {
                     || snapshot?.isRunning != true
                 {
                     Button {
-                        guard !connecting else { return }
-                        connecting = true
-                        Task {
-                            defer { connecting = false }
-                            do {
-                                try await HealthSyncCoordinator.shared.connect(model, member: status.member)
-                                await refresh()
-                            } catch {
-                                failed = true
-                            }
-                        }
+                        connect()
                     } label: {
                         if connecting {
                             ProgressView("Connecting…")
@@ -205,11 +206,6 @@ struct HealthConnectionControls: View {
                         }
                     }
                     .disabled(connecting)
-                    .alert("Couldn’t connect this iPhone", isPresented: $failed) {
-                        Button("OK") {}
-                    } message: {
-                        Text("Check your account and internet connection, then try again.")
-                    }
                 }
                 if status.connected, let snapshot, snapshot.scope?.generation == status.generation,
                     snapshot.isRunning
@@ -221,9 +217,43 @@ struct HealthConnectionControls: View {
                     } else if snapshot.failedCount > 0 {
                         Text("Some measurements couldn’t sync. Saved readings may be stale.")
                     }
+                    Menu("Additional records") {
+                        ForEach(
+                            HealthKitCatalog.selectableDescriptors.filter {
+                                $0.availability == .requiresPerObjectAuthorization
+                                    && status.types.contains($0.id)
+                            }
+                        ) { record in
+                            Button(record.displayName) {
+                                Task {
+                                    let engine = HealthSyncEngine.shared
+                                    do {
+                                        if record.kind != .cdaDocument {
+                                            try await engine.requestPerObjectAuthorization(for: record.id)
+                                        }
+                                        let ids = status.types.filter { id in
+                                            id == record.id
+                                                || (record.kind == .userAnnotatedMedication
+                                                    && HealthKitCatalog.descriptor(for: id)?.kind
+                                                        == .medicationDoseEvent)
+                                        }
+                                        await engine.syncNow(identifiers: ids, allowInteractiveQueries: true)
+                                        await refresh()
+                                    } catch { failed = true }
+                                }
+                            }
+                        }
+                        if snapshot.supportsHealthRecords,
+                            !status.types.contains(where: {
+                                HealthKitCatalog.descriptor(for: $0)?.kind == .clinicalRecord
+                            })
+                        {
+                            Button("Clinical records") { connect(existingTypes: status.types) }
+                        }
+                    }.disabled(connecting)
                     Button("Sync now") {
                         Task {
-                            await HealthSyncEngine.shared.syncNow(allowInteractiveQueries: true)
+                            await HealthSyncEngine.shared.syncNow()
                             await refresh()
                         }
                     }.disabled(snapshot.isRefreshing)
@@ -232,11 +262,31 @@ struct HealthConnectionControls: View {
                 Text("Apple Health is unavailable on this device.")
             }
         }
+        .alert("Couldn’t connect to Apple Health", isPresented: $failed) {
+            Button("OK") {}
+        } message: {
+            Text("Check your Health permissions and internet connection, then try again.")
+        }
         .task {
             for await update in await HealthSyncEngine.shared.statusUpdates() {
                 guard !Task.isCancelled else { return }
+                let finished = snapshot?.isRefreshing == true && !update.isRefreshing
                 snapshot = update
+                if finished && update.isRunning { await refresh() }
             }
+        }
+    }
+
+    private func connect(existingTypes: [String]? = nil) {
+        guard !connecting else { return }
+        connecting = true
+        Task {
+            defer { connecting = false }
+            do {
+                try await HealthSyncCoordinator.shared.connect(
+                    model, member: status.member, existingTypes: existingTypes)
+                await refresh()
+            } catch { failed = true }
         }
     }
 }

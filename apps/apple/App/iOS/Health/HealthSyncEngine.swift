@@ -279,15 +279,15 @@ public actor HealthSyncEngine {
         for identifier: String,
         predicate: NSPredicate? = nil
     ) async throws {
-        guard HKHealthStore.isHealthDataAvailable(),
-            let objectType = HealthKitCatalog.objectType(for: identifier)
-        else {
-            return
+        guard HKHealthStore.isHealthDataAvailable() else { return }
+        let resolved = HealthKitCatalog.authorizationReadTypes(
+            for: [identifier], supportsHealthRecords: healthStore.supportsHealthRecords())
+        guard resolved.skippedUnavailable.isEmpty else { return }
+        if !resolved.bulkTypes.isEmpty {
+            try await healthStore.requestAuthorization(toShare: [], read: resolved.bulkTypes)
         }
-        if objectType.requiresPerObjectAuthorization() {
+        for objectType in resolved.perObjectTypes {
             try await healthStore.requestPerObjectReadAuthorization(for: objectType, predicate: predicate)
-        } else {
-            try await healthStore.requestAuthorization(toShare: [], read: [objectType])
         }
         if let scope = activeScope {
             var cp = loadCheckpoint(scope: scope, identifier: identifier)
@@ -944,7 +944,7 @@ public actor HealthSyncEngine {
             case .verifiableClinicalRecord:
                 return false
             case .quantity, .category, .correlation, .workout, .workoutRoute, .heartbeatSeries,
-                .electrocardiogram, .audiogram, .stateOfMind, .scoredAssessment, .visionPrescription,
+                .electrocardiogram, .audiogram, .stateOfMind, .scoredAssessment,
                 .medicationDoseEvent, .clinicalRecord:
                 guard let sampleType = HealthKitCatalog.sampleType(for: identifier) else {
                     return false

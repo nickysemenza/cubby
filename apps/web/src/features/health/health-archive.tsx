@@ -15,13 +15,20 @@ import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 function title(type: string) {
-  return type
-    .replace(
-      /^HK(?:Quantity|Category|Characteristic|Clinical|Correlation|Document)?TypeIdentifier/,
-      "",
-    )
-    .replace(/^HK/, "")
-    .replace(/([a-z])([A-Z])/g, "$1 $2");
+  if (type === "HKQuantityTypeIdentifierBodyMass") return "Weight";
+  if (type === "CubbyHealthTypeWorkoutEffortRelationship")
+    return "Workout Effort Relationships";
+  if (type === "HKDocumentTypeIdentifierCDA") return "Clinical Documents";
+  return (
+    type
+      .replace(
+        /^HK(?:Quantity|Category|Characteristic|Clinical|Correlation|Document)?TypeIdentifier/,
+        "",
+      )
+      .replace(/^HK|TypeIdentifier$/g, "")
+      .replace(/([a-z])([A-Z])/g, "$1 $2") ||
+    type.replace(/^HK|TypeIdentifier$/g, "")
+  );
 }
 const ephemeral = {
   gcTime: 0,
@@ -64,6 +71,7 @@ function ArchiveForMember({
   member?: LedgerPartyShortcode;
   status: ReturnType<typeof useHealthStatus>;
 }) {
+  const [showAll, setShowAll] = useState(false);
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<string>();
   if (status.isError)
@@ -96,9 +104,14 @@ function ArchiveForMember({
       </Stack>
     );
   const known = new Map(coverage.map((row) => [row.type, row]));
-  const visible = [...new Set([...known.keys(), ...types])]
+  const all = [...new Set([...known.keys(), ...types])];
+  const query = filter.trim().toLowerCase();
+  const empty = new Set(all.filter((type) => !known.get(type)?.count));
+  const visible = all
     .filter((type) =>
-      title(type).toLowerCase().includes(filter.trim().toLowerCase()),
+      query
+        ? title(type).toLowerCase().includes(query)
+        : showAll || !empty.has(type),
     )
     .sort(
       (a, b) =>
@@ -132,8 +145,33 @@ function ArchiveForMember({
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
             />
+            {!query && empty.size > 0 && (
+              <Row gap="sm">
+                <Button variant="ghost" onClick={() => setShowAll(!showAll)}>
+                  {showAll
+                    ? "Hide empty measurements"
+                    : "Show all measurements"}
+                </Button>
+                {!showAll &&
+                  checks.some(
+                    (check) =>
+                      empty.has(check.type) &&
+                      ["failed", "unavailable", "waitingForUnlock"].includes(
+                        check.state,
+                      ),
+                  ) && (
+                    <Description>
+                      Some measurements couldn’t sync. Show all to review them.
+                    </Description>
+                  )}
+              </Row>
+            )}
             {visible.length === 0 && (
-              <EmptyState size="inline">No matching measurements.</EmptyState>
+              <EmptyState size="inline">
+                {query
+                  ? "No matching measurements."
+                  : "No measurements synced yet."}
+              </EmptyState>
             )}
             <div className="divide-y divide-border">
               {visible.map((type) => {
@@ -162,7 +200,9 @@ function ArchiveForMember({
                           ? `${formatInstant(record.earliest, "dateShort")} – ${formatInstant(record.latest, "dateShort")}`
                           : record
                             ? "No samples returned"
-                            : "Waiting for first sync"}
+                            : type === "HKDocumentTypeIdentifierCDA"
+                              ? "Requires document selection on iPhone"
+                              : "Waiting for first sync"}
                       </Description>
                       {check?.earliestAuthorized && (
                         <Description size="xs">

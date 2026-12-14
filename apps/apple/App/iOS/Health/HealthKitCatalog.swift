@@ -36,7 +36,6 @@ public nonisolated enum HealthTypeKind: String, Sendable, Hashable, Codable {
     case activitySummary
     case stateOfMind
     case scoredAssessment
-    case visionPrescription
     case medicationDoseEvent
     case userAnnotatedMedication
     case cdaDocument
@@ -245,8 +244,6 @@ public nonisolated enum HealthKitCatalog {
             return HKObjectType.stateOfMindType()
         case .scoredAssessment:
             return HKScoredAssessmentType(HKScoredAssessmentTypeIdentifier(rawValue: identifier))
-        case .visionPrescription:
-            return HKObjectType.visionPrescriptionType()
         case .medicationDoseEvent:
             return HKObjectType.medicationDoseEventType()
         case .userAnnotatedMedication:
@@ -271,6 +268,7 @@ public nonisolated enum HealthKitCatalog {
     /// Rules enforced:
     /// - Never passes `HKCorrelationType` directly (HealthKit throws `NSInvalidArgumentException`);
     ///   instead expands `.bloodPressure` and `.food` to their constituent quantity types.
+    /// - Requests medications on behalf of dose events before checking the authorization mode.
     /// - Routes types using the runtime `HKObjectType.requiresPerObjectAuthorization()` check:
     ///   types returning `true` go to `perObjectTypes` (never `bulkTypes`, where HealthKit fails
     ///   with `errorInvalidArgument`), while types returning `false` go to `bulkTypes`.
@@ -308,7 +306,7 @@ public nonisolated enum HealthKitCatalog {
             }
 
             switch descriptor.kind {
-            case .correlation, .workoutEffortRelationship:
+            case .correlation, .workoutEffortRelationship, .medicationDoseEvent:
                 for constituent in constituentReadTypes(for: identifier) {
                     if constituent.requiresPerObjectAuthorization() {
                         if seenPerObject.insert(constituent.identifier).inserted {
@@ -338,9 +336,13 @@ public nonisolated enum HealthKitCatalog {
         return (bulkTypes, perObjectTypes, skipped)
     }
 
-    /// Returns the constituent `HKObjectType`s authorized on behalf of composite catalog entries
-    /// (correlations and workout effort relationships). Empty for non-composite types.
+    /// Returns the types that grant access indirectly to correlations, workout effort or doses.
     static func constituentReadTypes(for identifier: String) -> [HKObjectType] {
+        // Dose events are queryable samples, but requesting them directly raises
+        // NSInvalidArgumentException. Access follows each authorized medication.
+        if identifier == HKObjectType.medicationDoseEventType().identifier {
+            return [HKObjectType.userAnnotatedMedicationType()]
+        }
         if identifier == HKCorrelationTypeIdentifier.bloodPressure.rawValue {
             return [
                 HKQuantityType(.bloodPressureSystolic),
@@ -1156,22 +1158,7 @@ public nonisolated enum HealthKitCatalog {
             )
         )
 
-        // 8. Vision Prescriptions (per-object authorization)
-        list.append(
-            HealthTypeDescriptor(
-                identifier: HKObjectType.visionPrescriptionType().identifier,
-                displayName: "Vision Prescriptions",
-                group: .bodyMeasurements,
-                kind: .visionPrescription,
-                canonicalUnit: nil,
-                backgroundCadence: .none,
-                supportsAnchoredQuery: true,
-                availability: .requiresPerObjectAuthorization,
-                notes: "Requires interactive per-object authorization via requestPerObjectReadAuthorization."
-            )
-        )
-
-        // 9. Medications (iOS 26+)
+        // 8. Medications (iOS 26+)
         list.append(
             HealthTypeDescriptor(
                 identifier: HKObjectType.medicationDoseEventType().identifier,
@@ -1199,7 +1186,7 @@ public nonisolated enum HealthKitCatalog {
             )
         )
 
-        // 10. CDA Clinical Document (per-object authorization via HKDocumentQuery)
+        // 9. CDA Clinical Document (per-object authorization via HKDocumentQuery)
         list.append(
             HealthTypeDescriptor(
                 identifier: HKDocumentTypeIdentifier.CDA.rawValue,
@@ -1214,7 +1201,7 @@ public nonisolated enum HealthKitCatalog {
             )
         )
 
-        // 11. Clinical Health Records (9 FHIR-backed types, gated by supportsHealthRecords & entitlement)
+        // 10. Clinical Health Records (9 FHIR-backed types, gated by supportsHealthRecords & entitlement)
         let clinicalRecords: [(HKClinicalTypeIdentifier, String)] = [
             (.allergyRecord, "Allergies (Clinical)"),
             (.clinicalNoteRecord, "Clinical Notes"),
@@ -1243,7 +1230,7 @@ public nonisolated enum HealthKitCatalog {
             )
         }
 
-        // 12. Explicitly Documented Unavailable / Deprecated SDK Types
+        // 11. Explicitly Documented Unavailable / Deprecated SDK Types
         list.append(
             HealthTypeDescriptor(
                 identifier: HealthSyntheticTypeIdentifier.verifiableClinicalRecord,
