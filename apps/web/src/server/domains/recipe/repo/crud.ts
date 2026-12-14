@@ -1070,8 +1070,6 @@ const recipeReader = createEntityReader<
 >({ entity: "recipe", scaffold: recipeScaffold, output: rawRecipeOutput });
 /** One live Recipe by internal id, or null. */
 export const readRecipeById = recipeReader.getByIDOrNull;
-/** One live Recipe by public code, or null. */
-export const readRecipe = recipeReader.getByShortcode;
 
 export type CookbookRef = {
   id: CookbookId;

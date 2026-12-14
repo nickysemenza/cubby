@@ -11,8 +11,8 @@ import {
 
 const GRANT_VERSION = 1;
 const GRANT_DOMAIN_PREFIX = "cubby-r2-grant-v1:";
-export const R2_UPLOAD_GRANT_PATH = "/api/uploads";
-export const R2_DOWNLOAD_GRANT_PATH = "/api/media-grants";
+const R2_UPLOAD_GRANT_PATH = "/api/uploads";
+const R2_DOWNLOAD_GRANT_PATH = "/api/media-grants";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -39,8 +39,6 @@ const grantPayloadSchema = z.discriminatedUnion("purpose", [
 ]);
 
 export type R2GrantPayload = z.infer<typeof grantPayloadSchema>;
-export type R2UploadGrantPayload = z.infer<typeof uploadGrantPayloadSchema>;
-export type R2DownloadGrantPayload = z.infer<typeof downloadGrantPayloadSchema>;
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = "";
@@ -100,7 +98,7 @@ function resolveGrantOrigin(explicitOrigin?: string): string {
   return new URL(origin).origin;
 }
 
-export function isValidObjectKey(key: string, keyPrefix: string): boolean {
+function isValidObjectKey(key: string, keyPrefix: string): boolean {
   if (!key || key.startsWith("/") || key.includes("\0")) return false;
   const segments = key.split("/");
   if (

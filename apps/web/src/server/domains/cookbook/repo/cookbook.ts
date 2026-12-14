@@ -435,7 +435,7 @@ const cookbookCrud = createEntityCrud({
 });
 
 /** One live cookbook by public code, or null. */
-export const readCookbook = cookbookCrud.getByShortcode;
+const readCookbook = cookbookCrud.getByShortcode;
 
 const cookbookSummaryOrThrow = async (db: Database, shortcode: string) => {
   const summary = await readCookbook(db, shortcode);
