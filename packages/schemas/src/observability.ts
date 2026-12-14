@@ -4,7 +4,7 @@ import {
   googleCalendarKindSchema,
   googleCalendarReceiptStatusSchema,
   googleCalendarSyncTriggerSchema,
-} from "./calendar";
+} from "./calendar-kinds";
 import { entityQualityCheckState, qualityCounts } from "./data-quality-shape";
 import {
   ledgerPartyShortcode,
