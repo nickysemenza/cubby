@@ -1,20 +1,21 @@
 import { stackIntervals } from "@cubby/shared/calendar-layout/layout";
 import { cn } from "cn";
-import type { CSSProperties, ReactNode } from "react";
+import { memo, type CSSProperties, type ReactNode } from "react";
 
 import type { ScheduleRow, ScheduleSegment } from "./schedule-grid";
 
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- Rows keep the grid's flex layout, with a pinned label beside independently scrolling dates. */
 
-const LANE_HEIGHT = 24;
+const LANE_HEIGHT = 30;
 const BLOCK_PADDING = 8;
 /** A group's name and its meta line always fit. */
 const MIN_BLOCK_HEIGHT = 48;
 /** Room a record's name asks for, per character of 12px text. */
-const NAME_CHAR_PX = 6.6;
+const NAME_CHAR_PX = 7;
 const NAME_MAX_PX = 240;
 const MARK_PX = 18;
-const GAP_PX = 12;
+const GAP_PX = 8;
+const LABEL_GAP = 4;
 
 type Block = { group: ScheduleRow | null; records: ScheduleRow[] };
 
@@ -34,13 +35,7 @@ function blocksOf(rows: readonly ScheduleRow[]): Block[] {
 
 type Extent = {
   row: ScheduleRow;
-  /** The record's bar, in pixels from the window's start. */
-  left: number;
-  width: number;
-  /** One day and no milestones: a mark and a name, no bar. */
-  point: boolean;
-  /** The name sits in the bar, after it, or before it when the window ends. */
-  name: "inside" | "after" | "before";
+  nameLeft: number;
   nameWidth: number;
   ranges: { segment: ScheduleSegment; left: number; width: number }[];
   milestones: { segment: ScheduleSegment; left: number }[];
@@ -55,6 +50,7 @@ interface SchedulePackedLanesProps {
   dayWidth: number;
   labelWidth: number;
   timelineWidth: number;
+  dateAreaWidth?: number;
   dayIndex: (date: string) => number | null;
   describe: (segment: ScheduleSegment) => string;
   rowLabel: (row: ScheduleRow) => ReactNode;
@@ -67,18 +63,20 @@ interface SchedulePackedLanesProps {
  * so a project or a garden bed reads as one band of work. Records with no
  * date list under their group's lanes.
  */
-export function SchedulePackedLanes({
+export const SchedulePackedLanes = memo(function SchedulePackedLanes({
   rows,
   startDay,
   endDay,
   dayWidth,
   labelWidth,
   timelineWidth,
+  dateAreaWidth,
   dayIndex,
   describe,
   rowLabel,
   onRowActivate,
 }: SchedulePackedLanesProps) {
+  const markSize = Math.min(8, dayWidth / Math.SQRT2);
   const extentOf = (row: ScheduleRow): Extent | null => {
     const ranges: Extent["ranges"] = [];
     const milestones: Extent["milestones"] = [];
@@ -108,30 +106,38 @@ export function SchedulePackedLanes({
     if (!Number.isFinite(first)) return null;
     const left = (first - startDay) * dayWidth;
     const width = (last - first + 1) * dayWidth;
-    const point = first === last && milestones.length === 0;
-    const nameWidth =
+    const preferredWidth =
       Math.min(NAME_MAX_PX, Math.ceil(row.name.length * NAME_CHAR_PX)) +
-      (row.mark ? MARK_PX : 0);
-    const barEnd = point ? left : left + width;
-    const name: Extent["name"] =
-      !point && width >= nameWidth + 16
-        ? "inside"
-        : barEnd + 6 + nameWidth <= timelineWidth
-          ? "after"
-          : "before";
-    const start = name === "before" ? Math.max(0, left - 6 - nameWidth) : left;
-    const end = name === "after" ? barEnd + 6 + nameWidth : left + width;
+      (row.mark ? MARK_PX : 0) +
+      8;
+    const right = left + width;
+    const before = Math.max(0, left - LABEL_GAP);
+    const after = Math.max(0, timelineWidth - right - LABEL_GAP);
+    const inside = width;
+    // Prefer the bar, then the reading direction. If the full label won't
+    // fit anywhere, keep the largest usable piece on one side of the dates.
+    const largest = Math.max(inside, after, before);
+    const available =
+      inside >= preferredWidth
+        ? inside
+        : after >= preferredWidth
+          ? after
+          : largest;
+    const nameWidth = Math.min(preferredWidth, available);
+    const nameLeft =
+      available === inside
+        ? left
+        : available === after
+          ? right + LABEL_GAP
+          : before - nameWidth;
     return {
       row,
-      left,
-      width,
-      point,
-      name,
+      nameLeft,
       nameWidth,
       ranges,
       milestones,
-      start,
-      end: Math.max(end, start + MARK_PX),
+      start: Math.min(left, nameLeft),
+      end: Math.max(right, nameLeft + nameWidth),
     };
   };
 
@@ -177,7 +183,7 @@ export function SchedulePackedLanes({
           )}
         </div>
         <div
-          className="relative z-0 shrink-0"
+          className="relative z-0 min-w-0 shrink-0"
           style={{ width: timelineWidth }}
           role="gridcell"
         >
@@ -189,6 +195,8 @@ export function SchedulePackedLanes({
                 BLOCK_PADDING + (stacked.placed[index]?.lane ?? 0) * LANE_HEIGHT
               }
               describe={describe}
+              dayWidth={dayWidth}
+              markSize={markSize}
               onRowActivate={onRowActivate}
             />
           ))}
@@ -198,7 +206,10 @@ export function SchedulePackedLanes({
               style={{
                 left: labelWidth,
                 paddingTop: BLOCK_PADDING + lanesHeight,
-                maxWidth: `min(${timelineWidth}px, 60rem)`,
+                width:
+                  dateAreaWidth && dateAreaWidth > 0
+                    ? Math.min(dateAreaWidth, timelineWidth)
+                    : `min(${timelineWidth}px, 60rem)`,
               }}
             >
               {undated.map((row) => (
@@ -206,6 +217,7 @@ export function SchedulePackedLanes({
                   key={row.id}
                   row={row}
                   label={`${row.name}, ${row.noDateLabel ?? "No date"}`}
+                  className="max-w-full"
                   onRowActivate={onRowActivate}
                 />
               ))}
@@ -215,7 +227,7 @@ export function SchedulePackedLanes({
       </div>
     );
   });
-}
+});
 
 const TONE = {
   muted: "text-muted-foreground",
@@ -278,11 +290,15 @@ function PackedRecord({
   extent,
   top,
   describe,
+  dayWidth,
+  markSize,
   onRowActivate,
 }: {
   extent: Extent;
   top: number;
   describe: (segment: ScheduleSegment) => string;
+  dayWidth: number;
+  markSize: number;
   onRowActivate?: (row: ScheduleRow) => void;
 }) {
   const { row } = extent;
@@ -293,65 +309,48 @@ function PackedRecord({
   ]
     .filter(Boolean)
     .join(", ");
-  const startsOnMilestone = extent.milestones.some(
-    (milestone) => milestone.left - extent.left < 16,
-  );
-  const nameStyle: CSSProperties =
-    extent.name === "inside"
-      ? {
-          // Clear of a milestone that sits on the bar's first day.
-          left: extent.left + (startsOnMilestone ? 18 : 6),
-          maxWidth: extent.width - (startsOnMilestone ? 24 : 12),
-        }
-      : extent.name === "after"
-        ? {
-            left: (extent.point ? extent.left : extent.left + extent.width) + 4,
-            maxWidth: extent.nameWidth + 4,
-          }
-        : {
-            left: extent.start,
-            width: extent.left - 4 - extent.start,
-            justifyContent: "flex-end",
-          };
+  const markCenter = top + 23;
   return (
     <>
-      {!extent.point &&
-        extent.ranges.map(({ segment, left, width }) => {
-          const color = segment.color ?? "var(--chart-1)";
-          return (
-            <span
-              key={segment.id}
-              aria-hidden
-              className={cn(
-                "absolute rounded-chip",
-                segment.variant === "reference" && "border border-dashed",
-              )}
-              style={{
-                left,
-                width,
-                top: top + 2,
-                height: LANE_HEIGHT - 6,
-                ...(segment.variant === "reference"
-                  ? { borderColor: color }
-                  : {
-                      backgroundColor: `color-mix(in oklab, ${color} 14%, var(--card))`,
-                      boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${color} 36%, transparent)`,
-                    }),
-              }}
-            />
-          );
-        })}
+      {extent.ranges.map(({ segment, left, width }) => {
+        const color = segment.color ?? "var(--chart-1)";
+        return (
+          <span
+            key={segment.id}
+            aria-hidden
+            className={cn(
+              "absolute rounded-chip",
+              segment.variant === "reference" && "border border-dashed",
+            )}
+            style={{
+              left,
+              width,
+              top: markCenter - 2,
+              height: 4,
+              ...(segment.variant === "reference"
+                ? { borderColor: color }
+                : {
+                    backgroundColor:
+                      width <= dayWidth
+                        ? color
+                        : `color-mix(in oklab, ${color} 62%, var(--card))`,
+                  }),
+            }}
+          />
+        );
+      })}
       {extent.milestones.map(({ segment, left }) => (
         <span
           key={segment.id}
           role="img"
           aria-label={describe(segment)}
           title={describe(segment)}
-          className="absolute z-[1] size-2 -translate-x-1/2 rotate-45 border bg-card"
+          className="absolute z-[1] -translate-x-1/2 rotate-45 bg-card"
           style={{
             left,
-            top: top + LANE_HEIGHT / 2 - 5,
-            borderColor: segment.color ?? "var(--chart-1)",
+            top: markCenter - markSize / 2,
+            width: markSize,
+            height: markSize,
             backgroundColor: segment.color ?? "var(--chart-1)",
           }}
         />
@@ -361,7 +360,12 @@ function PackedRecord({
         label={label}
         onRowActivate={onRowActivate}
         className="absolute z-[2] px-1"
-        style={{ ...nameStyle, top: top + 1, height: LANE_HEIGHT - 4 }}
+        style={{
+          left: extent.nameLeft,
+          width: extent.nameWidth,
+          top,
+          height: 18,
+        }}
       />
     </>
   );
