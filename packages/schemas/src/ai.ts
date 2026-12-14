@@ -215,6 +215,43 @@ export const productIdentificationInput = z.object({
   imageUrls: z.array(z.string().url()).min(1).max(5),
 });
 
+const MAX_MEAL_FOOD_DESCRIPTION_CHARS = 2_000;
+/** 10 MiB JPEG as base64, with headroom for an optional data URL prefix and line breaks. */
+const MAX_MEAL_FOOD_JPEG_BASE64_CHARS = 14_000_000;
+
+export const mealFoodEstimateInput = z
+  .object({
+    description: z
+      .string()
+      .trim()
+      .max(MAX_MEAL_FOOD_DESCRIPTION_CHARS)
+      .optional(),
+    jpegBase64: z.string().max(MAX_MEAL_FOOD_JPEG_BASE64_CHARS).optional(),
+  })
+  .refine(
+    (input) =>
+      Boolean(input.description?.trim()) || Boolean(input.jpegBase64?.trim()),
+    {
+      message: "Provide a food description, a JPEG photo, or both.",
+    },
+  )
+  .meta({
+    mockValue: {
+      description: "Synthetic bowl of oatmeal with sliced banana",
+    },
+  });
+export type MealFoodEstimateInput = z.infer<typeof mealFoodEstimateInput>;
+
+export const mealFoodEstimateOut = z.object({
+  name: z.string().trim().min(1),
+  kcal: z.number().finite().nonnegative(),
+  protein: z.number().finite().nonnegative(),
+  carbs: z.number().finite().nonnegative(),
+  fat: z.number().finite().nonnegative(),
+  assumptions: z.string().trim(),
+});
+export type MealFoodEstimateOut = z.infer<typeof mealFoodEstimateOut>;
+
 export const usdaFoodSuggestionInput = z.object({
   ingredientName: z.string().min(1),
 });
