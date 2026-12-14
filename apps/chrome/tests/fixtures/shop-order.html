@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Order #{{ORDER}} - Shop Example - Account</title>
+    <meta name="csrf-token" content="csrf-SECRET-value" />
+  </head>
+  <body>
+    <header>
+      <nav><a href="/orders">Orders</a> <a href="/profile">Profile</a></nav>
+    </header>
+    <main>
+      <h1>Order #{{ORDER}}</h1>
+      <p>Confirmed January 15, 2026</p>
+      <section class="fulfillment">
+        <p>
+          Tracking number:
+          <a href="https://carrier.example/track/1Z999AA10123456784"
+            >1Z999AA10123456784</a
+          >
+        </p>
+        <p>Carrier reference 9400111899223197428490</p>
+      </section>
+      <table class="order-items">
+        <tr>
+          <th>Product</th>
+          <th>Quantity</th>
+          <th>Total</th>
+        </tr>
+        <tr class="line-item">
+          <td>
+            <a href="/products/synthetic-mug?variant=40001&utm_source=mail"
+              ><img
+                src="https://cdn.shop.example/files/mug.png?v=1&sig=SIGNED-image"
+                width="64"
+                height="64"
+                alt=""
+            /></a>
+            <a
+              href="/products/synthetic-mug?variant=40001&utm_source=mail&sig=SIGNED-product"
+              >Synthetic Mug</a
+            >
+            <span class="variant">Large / Blue</span>
+            <span>SKU: SYN-MUG-L</span>
+          </td>
+          <td>× 2</td>
+          <td>$24.00</td>
+        </tr>
+        <tr class="line-item">
+          <td>
+            <a href="/products/synthetic-tea"
+              ><img
+                src="https://cdn.shop.example/files/tea.png"
+                width="64"
+                height="64"
+                alt=""
+            /></a>
+            <a href="/products/synthetic-tea">Synthetic Tea Tin</a>
+          </td>
+          <td>× 1</td>
+          <td>$8.50</td>
+        </tr>
+        <tr class="line-item" hidden>
+          <td>SECRET hidden line</td>
+          <td>× 1</td>
+          <td>$1.00</td>
+        </tr>
+      </table>
+      <dl class="totals">
+        <dt>Subtotal</dt>
+        <dd>$32.50</dd>
+        <dt>Shipping</dt>
+        <dd>$5.00</dd>
+        <dt>Tax</dt>
+        <dd>$2.60</dd>
+      </dl>
+      <p class="total">Total $40.10 USD</p>
+      <p>Questions? Write to help@shop.example</p>
+      <form>
+        <input name="note" value="SECRET-input" />
+      </form>
+    </main>
+  </body>
+</html>

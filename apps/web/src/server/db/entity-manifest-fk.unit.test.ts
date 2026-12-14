@@ -393,6 +393,30 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     reason:
       "binds a staged Browser Companion upload to the member that staged it",
   },
+  "BrowserOrderLocator.ledgerPartyId": {
+    classification: "metadata",
+    reason: "scopes Browser Companion order memory to one member",
+  },
+  "BrowserOrderLocator.vendorId": {
+    classification: "metadata",
+    reason: "names the Vendor a verified order locator belongs to",
+  },
+  "BrowserOrderLocator.purchaseId": {
+    classification: "metadata",
+    reason: "links advisory order memory to the Purchase it was read for",
+  },
+  "BrowserProductEvidence.ledgerPartyId": {
+    classification: "metadata",
+    reason: "scopes observed product pages to one member",
+  },
+  "BrowserProductEvidence.vendorId": {
+    classification: "metadata",
+    reason: "names the Vendor whose site a product page was observed on",
+  },
+  "BrowserProductEvidence.productId": {
+    classification: "metadata",
+    reason: "links an observed product page to its Product",
+  },
   "BrowserCaptureCoordination.vendorAccountId": {
     classification: "metadata",
     reason:

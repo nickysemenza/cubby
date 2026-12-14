@@ -74,24 +74,36 @@ async function readRunAccount(
   };
 }
 
+/** A durable Browser Companion hold: why, and the receipt's replay aliases. */
+export type CaptureReviewHold = {
+  detail: string;
+  aliases?: readonly string[];
+};
+
 function buildExtractionOutcome(
   order: RetailerCaptureOrderInput,
   vendorName: string,
-  reviewHold?: string,
+  reviewHold?: CaptureReviewHold,
 ): ImportExtractionOutcome {
   const outcome = conservedExtractionOutcome(order, vendorName);
   if (!reviewHold) return outcome;
   // A held capture keeps its candidate for review and never books money,
   // whatever its arithmetic says: the hold is recorded on every status, so an
-  // unpriced or foreign order that would otherwise book alone waits too.
-  const browserReviewHold = { detail: reviewHold };
+  // unpriced or foreign order that would otherwise book alone waits too. Its
+  // replay aliases let a later clip from any of the receipt's URLs find it.
+  const browserReviewHold = {
+    detail: reviewHold.detail,
+    ...(reviewHold.aliases?.length
+      ? { aliases: [...new Set(reviewHold.aliases)].slice(0, 100) }
+      : {}),
+  };
   return importExtractionOutcome.parse(
     outcome.status === "ready"
       ? {
           status: "needs_review",
           candidate: outcome.candidate,
           reason: "browser_review_hold",
-          detail: reviewHold,
+          detail: reviewHold.detail,
           browserReviewHold,
         }
       : { ...outcome, browserReviewHold },
@@ -230,7 +242,7 @@ export async function ingestRetailerCapture(
      * settle (Browser Companion clips that failed a gate). The hold is
      * durable: no later reconcile books it until a member releases it.
      */
-    reviewHold?: string;
+    reviewHold?: CaptureReviewHold;
   },
 ): Promise<IngestRetailerCaptureOut> {
   // Set-based ref resolution: at most one SELECT per distinct entity kind
@@ -386,7 +398,9 @@ export async function ingestRetailerCapture(
     });
     // The hold is no part of the receipt's identity: the same receipt
     // clipped again, held or not, is the same observation (see
-    // `withoutBrowserReviewHold`).
+    // `withoutBrowserReviewHold`). A newly conflicting replay persists its
+    // hold onto the observation in `appendOrderEvidence`, while a clean
+    // replay never lifts an existing hold.
     const checksum =
       order.source.checksum ??
       (await sha256CanonicalJson(

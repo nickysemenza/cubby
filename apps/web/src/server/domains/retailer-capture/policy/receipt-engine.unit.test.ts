@@ -9,8 +9,6 @@ import {
 import { type RetailerIntakeOrder } from "@cubby/schemas/retailer-intake";
 import { describe, expect, it } from "vite-plus/test";
 
-import { verifiedReceiptSubmission } from "./intake-to-capture";
-
 /**
  * The shared validator's vectors, which the extension's service worker spec
  * (`apps/chrome/tests/receipt-engine.spec.ts`) also runs: the same payloads
@@ -70,36 +68,11 @@ const receipts = golden.receipts.map(
   },
 );
 
-const submitted = (order: unknown) =>
-  verifiedReceiptSubmission.safeParse({
-    version: 1,
-    client: "chrome_extension",
-    order,
-  });
-
 describe("receipt validator", () => {
   it("gives every golden receipt its refusal code, or none", () => {
     expect(
       receipts.map(({ name, order }) => [name, receiptRefusal(order)]),
     ).toEqual(receipts.map(({ name, refusal }) => [name, refusal]));
-  });
-
-  it("enforces every golden verdict at the server intake boundary", () => {
-    expect(
-      receipts.map(({ name, order }) => [name, submitted(order).success]),
-    ).toEqual(receipts.map(({ name, refusal }) => [name, refusal === null]));
-  });
-
-  it("names the refusal in the intake issue", () => {
-    const refused = receipts.find(
-      ({ refusal }) => refusal === "unsupported_payment",
-    )!;
-    expect(submitted(refused.order).error?.issues).toContainEqual(
-      expect.objectContaining({
-        path: ["order"],
-        params: { refusal: "unsupported_payment" },
-      }),
-    );
   });
 
   it("refuses what is not an order payload", () => {

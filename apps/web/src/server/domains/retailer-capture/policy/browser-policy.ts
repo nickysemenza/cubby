@@ -9,8 +9,9 @@ import {
   type BrowserPolicyResolution,
   type VendorAccountBrowserOverrideField,
 } from "@cubby/schemas/browser-companion";
-import { RETAILER_INTAKE_RETAILERS } from "@cubby/schemas/retailer-intake";
 import { sha256Hex } from "@cubby/shared/sha256";
+
+import { isApprovableDomain } from "./domain-scope";
 
 /** A stored settings row, or none: a missing row reads as the defaults. */
 export type SettingsRow = Partial<BrowserCompanionSettings> | null | undefined;
@@ -28,11 +29,36 @@ const domainList = (values: unknown): string[] =>
       ].sort()
     : [];
 
-/** The member's effective defaults, with domain lists normalized. */
+/**
+ * Only approvals that are safe to act on: a real registrable or tenant
+ * domain (never a bare suffix, a private-suffix root like `cloudfront.net`
+ * or a whole shared platform) that no built-in or member deny list covers.
+ * Applied on every read, so an entry stored before a rule tightened grants
+ * nothing.
+ */
+function safeApprovals(
+  approved: readonly string[],
+  memberDenied: readonly string[],
+): string[] {
+  const denied = [
+    ...BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
+    ...memberDenied,
+  ];
+  return approved.filter(
+    (domain) =>
+      isApprovableDomain(domain) && !isDeniedBrowserHost(domain, denied),
+  );
+}
+
+/**
+ * The member's effective defaults, with domain lists normalized and unsafe
+ * approvals dropped (see {@link safeApprovals}).
+ */
 export function resolveBrowserSettings(
   row: SettingsRow,
 ): BrowserCompanionSettings {
   const merged = { ...DEFAULT_BROWSER_COMPANION_SETTINGS, ...row };
+  const deniedDomains = domainList(merged.deniedDomains);
   return {
     passiveOrderCapture: merged.passiveOrderCapture,
     quietOrderListBackfill: merged.quietOrderListBackfill,
@@ -44,8 +70,11 @@ export function resolveBrowserSettings(
     backgroundOrderFetch: merged.backgroundOrderFetch,
     backgroundDailyCap: merged.backgroundDailyCap,
     macSignInNotifications: merged.macSignInNotifications,
-    approvedDomains: domainList(merged.approvedDomains),
-    deniedDomains: domainList(merged.deniedDomains),
+    approvedDomains: safeApprovals(
+      domainList(merged.approvedDomains),
+      deniedDomains,
+    ),
+    deniedDomains,
   };
 }
 
@@ -80,13 +109,20 @@ export function isApprovedHost(
   );
 }
 
-/** Add a page's domain to the approved list, unless any deny list holds it. */
+/**
+ * Add one store scope (see `approvalScope`) to the approved list, unless any
+ * deny list holds it or it is a whole shared platform.
+ */
 export function approveDomain(
   settings: BrowserCompanionSettings,
-  pageUrl: string,
+  scope: string,
 ): { settings: BrowserCompanionSettings; approved: boolean } {
-  const domain = normalizeBrowserDomain(pageUrl);
-  if (!domain || isDeniedBrowserHost(domain, effectiveDeniedDomains(settings)))
+  const domain = normalizeBrowserDomain(scope);
+  if (
+    !domain ||
+    !isApprovableDomain(domain) ||
+    isDeniedBrowserHost(domain, effectiveDeniedDomains(settings))
+  )
     return { settings, approved: false };
   if (settings.approvedDomains.includes(domain))
     return { settings, approved: true };
@@ -121,13 +157,16 @@ export type OverrideColumns = Record<
   boolean | null
 >;
 
-/** Non-denied domains for a vendor; empty when every domain is denied. */
+/** Non-denied, PSL-safe domains for a vendor; empty when every domain is unsafe or denied. */
 export function allowedVendorDomains(
   vendorDomains: readonly string[],
   settings: BrowserCompanionSettings,
 ): string[] {
   const denied = effectiveDeniedDomains(settings);
-  return vendorDomains.filter((domain) => !isDeniedBrowserHost(domain, denied));
+  return vendorDomains.filter(
+    (domain) =>
+      isApprovableDomain(domain) && !isDeniedBrowserHost(domain, denied),
+  );
 }
 
 export function resolveAccountPolicy(
@@ -187,41 +226,6 @@ export function etagMatches(header: string | null, etag: string): boolean {
     .some(
       (candidate) => candidate.trim() === "*" || bare(candidate) === bare(etag),
     );
-}
-
-// ---------------------------------------------------------------------------
-// Verified order-detail URLs
-// ---------------------------------------------------------------------------
-
-const AMAZON = RETAILER_INTAKE_RETAILERS.amazon;
-
-/**
- * The order-detail page Cubby may open for an order: only for a vendor whose
- * domains prove it is Amazon or Whole Foods Market, and only for an order id
- * in Amazon's printed format. Never a link read from mail.
- */
-export function orderDetailUrl(
-  vendorDomains: readonly string[],
-  orderId: string,
-): string | null {
-  if (!AMAZON.orderId.test(orderId)) return null;
-  const has = (domain: string) =>
-    vendorDomains.some((value) => browserHostMatchesDomain(value, domain));
-  const path = has("wholefoodsmarket.com")
-    ? "/fopo/order-details"
-    : has("amazon.com")
-      ? "/gp/your-account/order-details"
-      : null;
-  return path
-    ? `https://www.amazon.com${path}?orderID=${encodeURIComponent(orderId)}`
-    : null;
-}
-
-/** The canonical Amazon product page of an ASIN, or null. */
-export function amazonProductUrl(asin: string): string | null {
-  return /^[A-Z0-9]{10}$/u.test(asin)
-    ? `https://www.amazon.com/dp/${asin}`
-    : null;
 }
 
 /** The domains a Vendor's recorded website and browser domains name. */

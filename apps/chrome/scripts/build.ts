@@ -1,7 +1,7 @@
 /**
  * Build the unpacked extension with Node 24+: each source file has its types
- * stripped, and the two shared modules it imports from `@cubby/schemas` are
- * copied beside it.
+ * stripped. The extension imports only types from `@cubby/schemas`, which the
+ * strip removes, so no shared runtime module is copied into the build.
  *
  * `CUBBY_CAPTURE_ORIGINS` (comma-separated `https://` origins) names the Cubby
  * deployments a connection code may point at. Unset, only a local development
@@ -20,10 +20,7 @@ const dist = join(root, "dist");
 const toJs = async (file: string) =>
   stripTypeScriptTypes(await readFile(file, "utf8"), {
     mode: "strip",
-  })
-    .replaceAll("@cubby/schemas/retailer-registry", "./retailer-registry.js")
-    .replaceAll("@cubby/schemas/receipt-validator", "./receipt-validator.js")
-    .replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2");
+  }).replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2");
 
 function gitBuildLabel() {
   const git = (...args: string[]) =>
@@ -58,11 +55,6 @@ for (const origin of captureOrigins)
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
-for (const shared of ["retailer-registry", "receipt-validator"])
-  await writeFile(
-    join(dist, shared + ".js"),
-    await toJs(join(repo, "packages/schemas/src", shared + ".ts")),
-  );
 for (const name of await readdir(src)) {
   const from = join(src, name);
   if (name.endsWith(".d.ts")) continue;

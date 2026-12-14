@@ -281,6 +281,40 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "BrowserOrderLocator.purchaseId",
+      from: "row:BrowserOrderLocator",
+      to: "purchase",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Browser Companion memory about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser order locators",
+        description:
+          "The verified order detail page a member's browser read for this purchase.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Order memory is advisory; purchase state is always read from the Purchase itself.",
+        },
+      },
+      order: 12,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Order memory is advisory; purchase state is always read from the Purchase itself.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Order memory is advisory; lookups match the surviving purchase by its order number.",
+      },
+    }),
+    fkEdge({
       column: "ImportSourceOrder.purchaseId",
       from: "row:ImportSourceOrder",
       to: "purchase",

@@ -2,12 +2,10 @@ import type {
   VendorAccountShortcode,
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
-import { receiptRefusal } from "@cubby/schemas/receipt-validator";
 import {
   ingestRetailerCaptureInput,
   type IngestRetailerCaptureInput,
 } from "@cubby/schemas/retailer-capture";
-import { isRetailerOrderPage } from "@cubby/schemas/retailer-intake";
 
 import type {
   BrowserExtractedOrder,
@@ -39,18 +37,27 @@ const typeIs = (node: JsonObject, type: string) =>
       typeof value === "string" && value.replace(/^.*[/:]/u, "") === type,
   );
 
-/** Every JSON-LD node, flattening `@graph` and nested arrays. */
-function jsonLdNodes(documents: readonly unknown[]): JsonObject[] {
+/**
+ * Every JSON-LD node, flattening `@graph`, arrays and nested objects (such as
+ * `Invoice.referencesOrder` or `partOfOrder`), with a cycle guard and depth
+ * cap so nested `Order` nodes are never missed.
+ */
+export function jsonLdNodes(documents: readonly unknown[]): JsonObject[] {
   const out: JsonObject[] = [];
+  const seen = new WeakSet<object>();
   const visit = (value: unknown, depth: number) => {
-    if (depth > 4) return;
+    if (depth > 8 || value === null || typeof value !== "object") return;
+    if (seen.has(value)) return;
+    seen.add(value);
     if (Array.isArray(value)) {
       for (const item of value) visit(item, depth + 1);
       return;
     }
-    if (!isObject(value)) return;
-    out.push(value);
-    if (value["@graph"]) visit(value["@graph"], depth + 1);
+    const node = value as JsonObject;
+    out.push(node);
+    for (const child of Object.values(node)) {
+      if (child !== null && typeof child === "object") visit(child, depth + 1);
+    }
   };
   for (const document of documents) visit(document, 0);
   return out;
@@ -109,38 +116,103 @@ const CLEAN_PAYMENT_METHODS = new Set([
 const PAYMENT_METHOD_VOCABULARY =
   /^(?:https?:\/\/schema\.org\/|https?:\/\/purl\.org\/goodrelations\/v1#)/iu;
 
-/** One `paymentMethod` value's normalized name, or null when it names none. */
-const paymentMethodName = (method: unknown): string | null => {
-  const raw = isObject(method)
-    ? text(method["@id"] ?? method.name ?? method["@value"])
-    : text(method);
-  if (!raw) return null;
-  const cleaned = raw
-    .replace(PAYMENT_METHOD_VOCABULARY, "")
-    .trim()
-    .toLowerCase();
-  if (!cleaned) return null;
-  // Only plain letters, spaces and hyphens name a clean payment method;
-  // digits or punctuation like "Visa 50%" or "Visa/Gift" never collapse to
-  // "visa", and still count as a named tender so split checks keep them.
-  if (!/^[a-z]+(?:[\s-]+[a-z]+)*$/u.test(cleaned)) return cleaned;
-  return cleaned.replace(/[\s-]+/gu, "");
+/** Every `paymentMethod` name spelled on a JSON-LD value, normalized. */
+const paymentMethodNames = (method: unknown): string[] => {
+  const rawValues = texts(method);
+  return rawValues
+    .map((raw) => {
+      const cleaned = raw
+        .replace(PAYMENT_METHOD_VOCABULARY, "")
+        .trim()
+        .toLowerCase();
+      if (!cleaned) return null;
+      if (!/^[a-z]+(?:[\s-]+[a-z]+)*$/u.test(cleaned)) return cleaned;
+      return cleaned.replace(/[\s-]+/gu, "");
+    })
+    .filter((name): name is string => name !== null);
 };
 
 /**
  * Whether one `paymentMethod` names a clean single tender, on an exact match
- * of the allowlist: "Visa gift card" or "GiftCard" never passes as Visa.
+ * of the allowlist: "Visa gift card", "GiftCard" or a contradictory object
+ * (`{"@id": ".../Visa", "name": "GiftCard"}`) never passes as Visa.
  */
 export const isCleanPaymentMethod = (method: unknown): boolean => {
-  const name = paymentMethodName(method);
-  return name !== null && CLEAN_PAYMENT_METHODS.has(name);
+  const names = paymentMethodNames(method);
+  return (
+    names.length > 0 && names.every((name) => CLEAN_PAYMENT_METHODS.has(name))
+  );
 };
+
+/**
+ * Every schema.org `Order` node, anywhere in the page's JSON-LD — including
+ * untyped objects under `referencesOrder` or nodes carrying order identity/
+ * status fields (`orderNumber`, `confirmationNumber`, `orderStatus`) so an
+ * untyped `Invoice.referencesOrder` carrying `OrderCancelled` is never missed.
+ */
+export const jsonLdOrders = (documents: readonly unknown[]): JsonObject[] => {
+  const nodes = jsonLdNodes(documents);
+  const out = new Set<JsonObject>();
+  for (const node of nodes) {
+    if (
+      typeIs(node, "Order") ||
+      node.orderNumber !== undefined ||
+      node.confirmationNumber !== undefined ||
+      node.orderStatus !== undefined
+    )
+      out.add(node);
+    for (const ref of asArray(node.referencesOrder)) {
+      if (isObject(ref)) out.add(ref);
+    }
+  }
+  return [...out];
+};
+
+/** The strings a JSON-LD value spells: plain, in arrays, or across `@value`/`value`/`@id`/`name`/`url`/`alternateName`. */
+const texts = (value: unknown, depth = 0): string[] => {
+  if (depth > 3) return [];
+  if (Array.isArray(value))
+    return value.flatMap((item) => texts(item, depth + 1));
+  if (isObject(value)) {
+    const fields = [
+      value["@value"],
+      value.value,
+      value["@id"],
+      value.name,
+      value.url,
+      value.alternateName,
+    ].filter((entry) => entry !== undefined && entry !== null && entry !== "");
+    return [...new Set(fields.flatMap((entry) => texts(entry, depth + 1)))];
+  }
+  const one = text(value);
+  return one ? [one] : [];
+};
+
+/**
+ * Every strong order identity the page's own markup names: each `Order`
+ * node's `orderNumber` and `confirmationNumber`, however spelled (a string,
+ * an array, a nested value), as printed. Two distinct ones mean the page
+ * names two orders.
+ */
+export function jsonLdOrderIds(documents: readonly unknown[]): string[] {
+  return [
+    ...new Set(
+      jsonLdOrders(documents).flatMap((order) => [
+        ...texts(order.orderNumber),
+        ...texts(order.confirmationNumber),
+      ]),
+    ),
+  ];
+}
 
 /** Tier 1: a schema.org `Order` the page itself publishes. */
 export function orderFromJsonLd(
   documents: readonly unknown[],
 ): BrowserExtractedOrder | null {
-  const order = jsonLdNodes(documents).find((node) => typeIs(node, "Order"));
+  const orders = jsonLdOrders(documents);
+  // Prefer an explicit schema.org Order (e.g. nested under Invoice.referencesOrder)
+  // over a bare enclosing Invoice that only carries orderNumber.
+  const order = orders.find((node) => typeIs(node, "Order")) ?? orders[0];
   if (!order) return null;
   const items = [
     ...asArray(order.acceptedOffer),
@@ -157,6 +229,8 @@ export function orderFromJsonLd(
     return {
       title: text(offered.name) ?? text(item.name) ?? "Item",
       quantity,
+      unit: null,
+      unitPrice: unit,
       amount: unit === null ? null : Math.round(unit * quantity * 100) / 100,
       sku: text(offered.sku ?? offered.gtin ?? offered.mpn),
     };
@@ -173,17 +247,25 @@ export function orderFromJsonLd(
     ) ??
     text(order.priceCurrency ?? order.currency) ??
     null;
-  const orderId = text(order.orderNumber ?? order.confirmationNumber);
+  const orderId =
+    texts(order.orderNumber)[0] ?? texts(order.confirmationNumber)[0] ?? null;
   const orderedAt = isoDay(order.orderDate);
-  // The page's own markup names its tender only through `paymentMethod`:
-  // one allowlisted method is one plain payment; several (even if one is
-  // unparseable or an array-valued object) are a split; one stored-value or
-  // unrecognized method is never clean; none says nothing.
-  const paymentMethods = asArray(order.paymentMethod).filter(
-    (method) => method !== null && method !== undefined && method !== "",
-  );
-  const singleClean =
-    paymentMethods.length === 1 && isCleanPaymentMethod(paymentMethods[0]);
+  // The page's own markup names its tender only through `paymentMethod`,
+  // which never states an amount: it is a note for review, never a payment.
+  // Nothing here manufactures a payment of the total from a method's name,
+  // so a Tier 1 read is never tender-clean on its own.
+  const paymentMethods = orders
+    .flatMap((node) => asArray(node.paymentMethod))
+    .filter(
+      (method) => method !== null && method !== undefined && method !== "",
+    );
+  // Every Order node's lifecycle counts, and every status each one prints.
+  const lifecycleWarnings = lifecycleCues(orders);
+  const identityWarnings =
+    distinctOrderKeys(jsonLdOrderIds(documents)) > 1
+      ? ["order_identity_conflict"]
+      : [];
+  const warnings = [...lifecycleWarnings, ...identityWarnings];
   const complete =
     !!orderId &&
     !!orderedAt &&
@@ -197,19 +279,143 @@ export function orderFromJsonLd(
     // Never assumed: a page that does not state its currency is held.
     currency: currency?.toUpperCase() ?? null,
     total,
+    subtotal: null,
     lines,
     charges: [],
-    tenderNotes: singleClean
-      ? []
-      : paymentMethods.flatMap((method) => text(method) ?? []).slice(0, 5),
-    tender: singleClean
-      ? "single_payment"
-      : paymentMethods.length > 0
+    // No printed payment amount: a `paymentMethod` alone (even "Visa") is
+    // not evidence that it paid the whole total, and "Cash" is never a card.
+    payments: [],
+    refunds: [],
+    tenderNotes: paymentMethods.flatMap((method) => texts(method)).slice(0, 5),
+    tender:
+      paymentMethods.length > 1 ||
+      paymentMethods.some((method) => !isCleanPaymentMethod(method))
         ? "split_or_stored_value"
         : "not_printed",
-    confidence: complete ? "high" : "medium",
-    warnings: [],
+    // A cancelled, returned, refunded or problem order, or markup naming two
+    // orders, is never read as a clean receipt: it is no longer high
+    // confidence and carries a warning.
+    confidence: complete && !warnings.length ? "high" : "medium",
+    warnings,
   };
+}
+
+/** How many distinct orders these printed ids name, compared normalized. */
+const distinctOrderKeys = (ids: readonly string[]) =>
+  new Set(
+    ids
+      .map((id) => id.trim().replace(/^#\s*/u, "").toUpperCase())
+      .filter(Boolean),
+  ).size;
+
+/** The lifecycle cue of every unsettled status any Order node prints. */
+function lifecycleCues(orders: readonly JsonObject[]): string[] {
+  return [
+    ...new Set(
+      orders.flatMap((node) =>
+        orderStatusNames(node.orderStatus).flatMap((status) =>
+          SETTLED_ORDER_STATUSES.has(status)
+            ? []
+            : [`order_status_${status.toLowerCase()}`],
+        ),
+      ),
+    ),
+  ];
+}
+
+/**
+ * schema.org `OrderStatus` values of an order that went through as placed.
+ * Any other printed status (`OrderCancelled`, `OrderReturned`,
+ * `OrderProblem`, `OrderPaymentDue`, or one Cubby does not know) holds it.
+ */
+const SETTLED_ORDER_STATUSES: ReadonlySet<string> = new Set([
+  "OrderDelivered",
+  "OrderInTransit",
+  "OrderPickupAvailable",
+  "OrderProcessing",
+]);
+
+/**
+ * Every `orderStatus` an Order prints, vocabulary prefix dropped: a string,
+ * a schema.org URL (`https://schema.org/OrderCancelled`), an array of them or
+ * a nested object carrying any combination of `@id`/`name`/`@value`/`value`/
+ * `url`/`alternateName`. Every populated field on an object is inspected so a
+ * contradictory status (e.g. delivered `@id` + cancelled `name`) is never
+ * hidden behind the first populated key. A status present but unreadable is
+ * `Unknown`, which is never settled.
+ */
+function orderStatusNames(value: unknown, depth = 0): string[] {
+  if (value === undefined || value === null || value === "") return [];
+  if (depth > 4) return ["Unknown"];
+  if (Array.isArray(value))
+    return value.flatMap((item) => orderStatusNames(item, depth + 1));
+  if (isObject(value)) {
+    const fields = [
+      value["@id"],
+      value.name,
+      value["@value"],
+      value.value,
+      value.url,
+      value.alternateName,
+    ].filter((entry) => entry !== undefined && entry !== null && entry !== "");
+    if (!fields.length) return ["Unknown"];
+    return fields.flatMap((entry) => orderStatusNames(entry, depth + 1));
+  }
+  const raw = text(value);
+  if (!raw) return ["Unknown"];
+  const name = raw.replace(/^.*[/:#]/u, "").replace(/[^A-Za-z]/gu, "");
+  return [name || "Unknown"];
+}
+
+/** Lifecycle, refund and tender words a receipt page should not carry clean. */
+const PAGE_CONFLICT_CUES =
+  /\b(cancel(?:l)?ed|cancellations?|refund(?:ed|s)?|returned|returns? (?:started|initiated|received|processed)|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment)\b/iu;
+
+/**
+ * The deterministic conflicts of a page bundle, read straight from it before
+ * and independently of any model read: every unsettled lifecycle status any
+ * JSON-LD Order prints, markup naming two orders, several printed payment
+ * methods, or a cancellation, refund, void, stored-value, split tender or
+ * extra charge cue anywhere in the compact bundle (text, tables or JSON-LD).
+ * No extraction, Tier 1 or Tier 2, ever clears one. Empty when nothing on
+ * the page contradicts a clean receipt.
+ */
+export function pageConflictCues(bundle: {
+  title?: string | undefined;
+  compactText?: string | undefined;
+  tables?:
+    | readonly {
+        caption?: string | undefined;
+        rows: readonly (readonly string[])[];
+      }[]
+    | undefined;
+  jsonLd?: readonly unknown[] | undefined;
+}): string[] {
+  const orders = jsonLdOrders(bundle.jsonLd ?? []);
+  const cues: string[] = lifecycleCues(orders);
+  if (distinctOrderKeys(jsonLdOrderIds(bundle.jsonLd ?? [])) > 1)
+    cues.push("order_identity_conflict");
+  const paymentMethods = orders
+    .flatMap((node) => asArray(node.paymentMethod))
+    .flatMap((method) => texts(method));
+  if (new Set(paymentMethods.map((method) => method.toLowerCase())).size > 1)
+    cues.push("split_payment_method");
+  const tableText = (bundle.tables ?? [])
+    .map((table) =>
+      [table.caption ?? "", ...table.rows.map((row) => row.join(" "))].join(
+        "\n",
+      ),
+    )
+    .join("\n");
+  const jsonText = bundle.jsonLd?.length ? JSON.stringify(bundle.jsonLd) : "";
+  if (
+    PAGE_CONFLICT_CUES.test(bundle.title ?? "") ||
+    PAGE_CONFLICT_CUES.test(bundle.compactText ?? "") ||
+    PAGE_CONFLICT_CUES.test(tableText) ||
+    PAGE_CONFLICT_CUES.test(jsonText)
+  )
+    cues.push("page_conflict_cue");
+  return [...new Set(cues)];
 }
 
 /** Tier 1: a schema.org `Product` the page publishes. */
@@ -254,6 +460,9 @@ export type ConservationRefusal =
   | "unpriced_line"
   | "fractional_cents"
   | "sum_mismatch"
+  | "subtotal_mismatch"
+  | "line_arithmetic"
+  | "payment_mismatch"
   | "no_lines";
 
 /** The order's stated ISO 4217 currency, or null when absent or malformed. */
@@ -265,7 +474,10 @@ const statedCurrency = (order: BrowserExtractedOrder): string | null => {
 /**
  * Exact-cent conservation: every line and charge is printed in whole cents,
  * in explicitly stated US dollars, and they add up to the printed total to
- * the cent. A missing currency is never read as dollars.
+ * the cent. A printed subtotal must equal the lines, a weighed line's printed
+ * unit price times its weight must round to its charge, and printed payment
+ * amounts (gift cards included) must cover the total exactly. A missing
+ * currency is never read as dollars.
  */
 export function conservationRefusal(
   order: BrowserExtractedOrder,
@@ -282,10 +494,42 @@ export function conservationRefusal(
     ...order.charges.map((charge) => charge.amount),
   ];
   if (!amounts.every(wholeCents)) return "fractional_cents";
+  const lineSum = order.lines.reduce(
+    (acc, line) => acc + cents(line.amount!),
+    0,
+  );
   const sum =
-    order.lines.reduce((acc, line) => acc + cents(line.amount!), 0) +
+    lineSum +
     order.charges.reduce((acc, charge) => acc + cents(charge.amount), 0);
-  return sum === cents(order.total) ? null : "sum_mismatch";
+  if (sum !== cents(order.total)) return "sum_mismatch";
+  if (order.subtotal !== null) {
+    if (!wholeCents(order.subtotal)) return "fractional_cents";
+    if (cents(order.subtotal) !== lineSum) return "subtotal_mismatch";
+  }
+  // A weighed, measured or multi-unit line's printed unit price times its
+  // quantity is its charge, within two cents of rounding. A unit price equal
+  // to the line amount never excuses a quantity other than one. An unprinted
+  // quantity is one, as the line is booked.
+  for (const line of order.lines) {
+    if (line.unitPrice === null) continue;
+    const quantity = line.quantity ?? 1;
+    if (
+      !(quantity > 0) ||
+      Math.abs(line.unitPrice * quantity * 100 - cents(line.amount!)) > 2.000001
+    )
+      return "line_arithmetic";
+  }
+  const payments = order.payments.filter((payment) => payment.amount !== null);
+  if (payments.length && payments.length === order.payments.length) {
+    if (!payments.every((payment) => wholeCents(payment.amount!)))
+      return "fractional_cents";
+    const paid = payments.reduce(
+      (acc, payment) => acc + cents(payment.amount!),
+      0,
+    );
+    if (paid !== cents(order.total)) return "payment_mismatch";
+  }
+  return null;
 }
 
 const TENDER_PATTERN =
@@ -307,12 +551,33 @@ export function previewOnlyReasons(
   ];
 }
 
+const CLEAN_TENDERS = new Set(["card", "bank", "wallet"]);
+const NON_CARD_LABEL =
+  /\b(cash|cheque|check|money ?order|cod|cash on delivery|pay on delivery)\b/iu;
+
 /**
- * Single plain tender, on positive evidence: the page shows exactly one card
- * or bank payment, and nothing mentions a gift card, points, store credit or
- * a pending refund. An order that does not show its payment is not clean.
+ * Single plain tender, on positive evidence only: the page prints exactly one
+ * card, wallet or bank payment whose printed amount is the whole total, and
+ * nothing mentions a gift card, points, store credit or a refund. A
+ * `single_payment` label with no printed payment, or a payment with no
+ * amount, is not evidence: the order is not clean.
  */
 export function tenderClean(order: BrowserExtractedOrder): boolean {
+  if (order.refunds.length || order.total === null) return false;
+  const [only] = order.payments;
+  if (
+    order.payments.length !== 1 ||
+    !only ||
+    !CLEAN_TENDERS.has(only.tender) ||
+    TENDER_PATTERN.test(only.label) ||
+    // A card or wallet payment labelled cash, a check or a money order is
+    // not the card it claims to be.
+    (only.tender !== "bank" && NON_CARD_LABEL.test(only.label)) ||
+    only.amount === null ||
+    !wholeCents(only.amount) ||
+    cents(only.amount) !== cents(order.total)
+  )
+    return false;
   return (
     order.tender === "single_payment" &&
     order.tenderNotes.length === 0 &&
@@ -322,44 +587,9 @@ export function tenderClean(order: BrowserExtractedOrder): boolean {
   );
 }
 
-/**
- * An Amazon order page has its own deterministic intake and validator; an AI
- * read of one must still satisfy that validator's arithmetic.
- */
-export function amazonReceiptRefusal(
-  order: BrowserExtractedOrder,
-  pageUrl: string,
-): string | null {
-  if (!isRetailerOrderPage("amazon", pageUrl) || !order.orderId) return null;
-  const currency = statedCurrency(order);
-  if (!currency) return "missing_currency";
-  const page = new URL(pageUrl);
-  return receiptRefusal({
-    retailer: "amazon",
-    orderId: order.orderId,
-    pageUrl: `${page.origin}${page.pathname}?orderID=${order.orderId}`,
-    orderedAt: order.orderedAt,
-    currency,
-    grandTotal: order.total,
-    lines: order.lines.map((line) => ({
-      title: line.title,
-      quantity: line.quantity ?? 1,
-      amount: line.amount,
-    })),
-    charges: order.charges.map((charge) => ({
-      kind: charge.kind,
-      label: charge.label,
-      amount: charge.amount,
-    })),
-    cardLastFour: null,
-    extractorVersion: "browser-clip",
-  });
-}
-
 export type AutoSettleFacts = {
   autoSettleEnabled: boolean;
   conservation: ConservationRefusal | null;
-  validatorRefusal: string | null;
   vendor: "resolved" | "unknown" | "ambiguous";
   tenderClean: boolean;
   /**
@@ -369,6 +599,8 @@ export type AutoSettleFacts = {
   corroboratedByLedger: boolean;
   confidence: BrowserExtractedOrder["confidence"];
   warnings: readonly string[];
+  /** The page prints a refund or return for this order. */
+  refundPresent: boolean;
 };
 
 /**
@@ -383,18 +615,33 @@ export function autoSettleDecision(facts: AutoSettleFacts): {
   const reasons: string[] = [];
   if (!facts.autoSettleEnabled) reasons.push("auto_settle_disabled");
   if (facts.conservation) reasons.push(facts.conservation);
-  if (facts.validatorRefusal) reasons.push(facts.validatorRefusal);
   if (facts.vendor !== "resolved") reasons.push(`vendor_${facts.vendor}`);
   if (!facts.tenderClean) reasons.push("ambiguous_tender");
   if (facts.confidence !== "high") reasons.push("low_confidence");
   if (facts.warnings.length) reasons.push("extraction_warnings");
+  if (facts.refundPresent) reasons.push("refund_present");
   if (!facts.corroboratedByLedger) reasons.push("uncorroborated");
   return { settle: reasons.length === 0, reasons };
 }
 
+/** Literal per-line links the browser read from the same order row. */
+export type LineLinks = { productUrl?: string; imageUrl?: string };
+
+const STORED_VALUE_TENDERS = new Set(["gift_card", "store_credit", "points"]);
+
+const paymentTenderOf = (tender: string) =>
+  STORED_VALUE_TENDERS.has(tender)
+    ? ("stored_value" as const)
+    : tender === "card" || tender === "wallet"
+      ? ("card" as const)
+      : ("unknown" as const);
+
 /**
  * The ingest payload for an extracted order. The caller ingests only an
  * order with lines and a stated currency (see {@link conservationRefusal}).
+ * Printed payments (gift cards as stored value) and stored-value refunds with
+ * a printed reference are kept on the observation for settlement and review;
+ * Product links come only from `lineLinks`, literal browser evidence.
  */
 export function captureInputFromExtraction(
   order: BrowserExtractedOrder,
@@ -403,8 +650,40 @@ export function captureInputFromExtraction(
     vendorName: string;
     vendorAccountShortcode: VendorAccountShortcode;
     externalKey: string;
+    lineLinks?: ReadonlyMap<number, LineLinks>;
   },
 ): IngestRetailerCaptureInput {
+  const payments = order.payments.flatMap((payment) =>
+    payment.amount !== null && wholeCents(payment.amount) && payment.amount > 0
+      ? [
+          {
+            amount: payment.amount,
+            tender: paymentTenderOf(payment.tender),
+            ...(payment.cardLastFour && /^\d{4}$/u.test(payment.cardLastFour)
+              ? { cardLastFour: payment.cardLastFour }
+              : {}),
+            description: payment.label.slice(0, 500) || payment.tender,
+          },
+        ]
+      : [],
+  );
+  const storedValueRefunds = order.refunds.flatMap((refund) =>
+    refund.toStoredValue &&
+    refund.reference &&
+    /^[a-zA-Z0-9_-]{4,100}$/u.test(refund.reference) &&
+    refund.creditedAt &&
+    /^\d{4}-\d{2}-\d{2}$/u.test(refund.creditedAt) &&
+    wholeCents(refund.amount) &&
+    refund.amount > 0
+      ? [
+          {
+            reference: refund.reference,
+            amount: refund.amount,
+            creditedAt: refund.creditedAt,
+          },
+        ]
+      : [],
+  );
   return ingestRetailerCaptureInput.parse({
     orders: [
       {
@@ -420,19 +699,33 @@ export function captureInputFromExtraction(
         currency: statedCurrency(order),
         printedGrandTotal: order.total,
         lines: [
-          ...order.lines.map((line) => ({
-            title: line.title,
-            amount: line.amount,
-            lineKind: "principal" as const,
-            quantity: line.quantity ?? 1,
-          })),
+          ...order.lines.map((line, index) => {
+            const links = target.lineLinks?.get(index);
+            // A weighed or measured line keeps its printed measure in the
+            // title, as the receipt reads (`Apples (1.2 lb)`).
+            const measured =
+              line.unit && line.quantity !== null && line.quantity > 0
+                ? ` (${line.quantity} ${line.unit.slice(0, 20)})`
+                : "";
+            return {
+              title: `${line.title}${measured}`,
+              amount: line.amount,
+              lineKind: "principal" as const,
+              quantity:
+                line.quantity !== null && line.quantity > 0 ? line.quantity : 1,
+              ...(line.sku ? { sku: line.sku.slice(0, 200) } : {}),
+              ...(links?.productUrl ? { productUrl: links.productUrl } : {}),
+              ...(links?.imageUrl ? { imageUrl: links.imageUrl } : {}),
+            };
+          }),
           ...order.charges.map((charge) => ({
             title: charge.label,
             amount: charge.amount,
             lineKind: charge.kind,
           })),
         ],
-        payments: [],
+        payments,
+        ...(storedValueRefunds.length ? { storedValueRefunds } : {}),
       },
     ],
   });

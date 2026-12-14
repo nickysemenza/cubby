@@ -4,36 +4,13 @@ import {
   RETAILER_INTAKE_RETAILERS,
   isRetailerOrderPage,
   retailerKeys,
-  type RetailerIntakeKey,
   type RetailerIntakeDefinition,
 } from "./retailer-registry";
 import { plainDate } from "./base-entity";
 import { extractedStoredValueRefund } from "./purchase-import";
-import { purchaseShortcode } from "./identifier-fields";
-import { browserOrderStage } from "./browser-companion";
 
-/**
- * The private Chrome extension sends only allowlisted order
- * facts read from an order page the member is viewing: never cookies,
- * credentials, page HTML, screenshots or unrelated browsing. The server binds
- * every submission to a member and a VendorAccount it already verified; a
- * client can never choose a Purchase, Project or Product resolution here.
- */
-const RETAILER_INTAKE_VERSION = 1 as const;
-
-/** Retailers whose order pages a client may read. Each starts off per member. */
+/** Legacy retailer keys kept for historical observation replay. */
 export const retailerIntakeKey = z.enum(retailerKeys);
-export type { RetailerIntakeKey } from "./retailer-registry";
-export {
-  RETAILER_INTAKE_RETAILERS,
-  isRetailerOrderPage,
-} from "./retailer-registry";
-
-/** The capture identity: one order of one retailer, whatever client saw it. */
-export const retailerIntakeExternalKey = (
-  retailer: RetailerIntakeKey,
-  orderId: string,
-) => `${retailer}:${orderId}`;
 
 /** The hosts a Vendor's recorded website and browser domains name. */
 function vendorHosts(vendor: {
@@ -68,21 +45,6 @@ export function vendorHasDomain(
   domain: string,
 ): boolean {
   return vendorHosts(vendor).some((host) => hostMatchesDomain(host, domain));
-}
-
-/**
- * Whether a Vendor's recorded domains prove it is this retailer. A Vendor with
- * no recorded domain is never assumed to be one.
- */
-export function vendorMatchesRetailer(
-  retailer: RetailerIntakeKey,
-  vendor: { website: string | null; browserDomains: readonly string[] | null },
-): boolean {
-  const definition: RetailerIntakeDefinition =
-    RETAILER_INTAKE_RETAILERS[retailer];
-  return definition.vendorDomains.some((domain) =>
-    vendorHasDomain(vendor, domain),
-  );
 }
 
 const money = z
@@ -194,42 +156,6 @@ const retailerIntakeOrder = z
       });
   });
 export type RetailerIntakeOrder = z.infer<typeof retailerIntakeOrder>;
-
-/**
- * The member's Browser Companion grant identifies the member; the server
- * resolves the VendorAccount from the retailer and page.
- */
-export const retailerIntakeSubmission = z.strictObject({
-  version: z.literal(RETAILER_INTAKE_VERSION),
-  client: z.literal("chrome_extension"),
-  order: retailerIntakeOrder,
-});
-
-const retailerIntakeResult = z.object({
-  status: z.enum(["ingested", "replayed"]),
-  externalKey: z.string(),
-  /** Stored but not conserving (lines vs printed total): it waits for review. */
-  extractionStatus: z.enum(["ok", "needs_review"]),
-  extractionReason: z.string().nullable(),
-  /** The existing preview's reading of the order before this capture. */
-  match: z.enum([
-    "already_captured",
-    "matched_purchase",
-    "matched_payment_candidate",
-    "new_order",
-    "ambiguous",
-    "unknown",
-  ]),
-  /** How far the order has converged in Cubby after this capture. */
-  stage: browserOrderStage,
-  /** The Purchase the order converged on, once materialized. */
-  purchaseShortcode: purchaseShortcode.nullable(),
-  /** Share of the Purchase's quality checks that pass (0..1), once assessed. */
-  completenessScore: z.number().min(0).max(1).nullable(),
-  openGapCount: z.int().nonnegative().nullable(),
-});
-export type RetailerIntakeResult = z.infer<typeof retailerIntakeResult>;
-export { retailerIntakeResult };
 
 /**
  * `cubbycap1.<base64url origin>.<token>`: everything the extension needs to

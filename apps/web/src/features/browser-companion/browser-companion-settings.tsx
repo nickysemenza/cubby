@@ -33,9 +33,10 @@ export function BrowserCompanionSettings() {
   return (
     <Stack gap="lg">
       <Description size="xs" className="max-w-prose">
-        The Cubby Capture extension records order pages you open on approved
-        stores and saves pages you clip. Each Chrome browser gets its own key,
-        and you can revoke any of them here.
+        The Cubby Capture extension works on any store you approve: it records
+        order pages you open, finds orders Cubby is missing, and saves pages you
+        clip. Each Chrome browser gets its own key, and you can revoke any of
+        them here.
       </Description>
       <Section
         headingAs="h3"
@@ -52,9 +53,9 @@ export function BrowserCompanionSettings() {
         <Section
           headingAs="h3"
           compact
-          title="Waiting for you to sign in"
+          title="Waiting for you"
           count={handoffs.length}
-          caption="Background work for these stores is paused. Sign in, then resume."
+          caption="Background work for these stores is paused. Sign in or check the page, then resume."
         >
           <SignInHandoffList handoffs={handoffs} />
         </Section>

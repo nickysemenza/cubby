@@ -12,6 +12,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import {
   HANDOFF_TARGET_LABELS,
+  handoffNeedsSignIn,
   handoffReason,
   safeResumeUrl,
   useResumeBrowserHandoff,
@@ -19,8 +20,9 @@ import {
 
 /**
  * Background work that stopped for the member: a store wants a sign-in or a
- * check only a person can pass. Cubby keeps at most one per account; Resume
- * lets the extension try again once the member has signed in.
+ * check only a person can pass, or the page didn't match the order Cubby
+ * expected. Cubby keeps at most one per account; Resume lets the extension
+ * try again once the member has dealt with it.
  */
 export function SignInHandoffList({
   handoffs,
@@ -70,7 +72,9 @@ export function SignInHandoffList({
               <Row align="center" gap="sm">
                 {url ? (
                   <ExternalLinkText href={url} className="text-sm">
-                    Open sign-in page
+                    {handoffNeedsSignIn(handoff)
+                      ? "Open sign-in page"
+                      : "Open page"}
                   </ExternalLinkText>
                 ) : null}
                 <Button

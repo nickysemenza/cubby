@@ -10,9 +10,9 @@ import UserNotifications
     import AppKit
 #endif
 
-/// Raises one local "sign in to finish" notification per retailer account when the Browser
+/// Raises one local "sign in to finish" notification per store account when the Browser
 /// Companion pauses a background capture (`GET /api/capture/handoffs`). Mac only: the extension
-/// runs in this Mac's Chrome, so the notification's tap opens the retailer's own sign-in page there.
+/// runs in this Mac's Chrome, so the notification's tap opens the store's own page there.
 /// Nothing here signs in or gets past a CAPTCHA; the member does that in Chrome.
 ///
 /// Checks on sign-in, on app activation, and every `pollInterval` while signed in, only when the
@@ -36,7 +36,7 @@ package final class BrowserCompanionNotificationCoordinator {
     package static var notificationCategory: UNNotificationCategory {
         UNNotificationCategory(
             identifier: categoryIdentifier,
-            actions: [UNNotificationAction(identifier: openActionIdentifier, title: "Open to sign in")],
+            actions: [UNNotificationAction(identifier: openActionIdentifier, title: "Open in Chrome")],
             intentIdentifiers: [])
     }
 
@@ -172,12 +172,17 @@ package final class BrowserCompanionNotificationCoordinator {
         for handoff in plan.deliver {
             let content = UNMutableNotificationContent()
             let name = handoff.displayName
-            content.title = "Sign in to \(name)"
+            let noun = handoff.targetKind.noun
+            content.title = handoff.title
             content.body =
-                handoff.reasonDescription.map {
-                    "\($0) Sign in to \(name) in Chrome so Cubby can finish this \(handoff.targetKind.noun)."
+                if handoff.needsSignIn {
+                    handoff.reasonDescription.map {
+                        "\($0) Sign in to \(name) in Chrome so Cubby can finish this \(noun)."
+                    }
+                        ?? "Cubby paused a \(noun) capture until you sign in to \(name) in Chrome."
+                } else {
+                    "\(handoff.reasonDescription ?? "Cubby paused a \(noun) capture.") Check it in Cubby, then resume."
                 }
-                ?? "Cubby paused a \(handoff.targetKind.noun) capture until you sign in to \(name) in Chrome."
             content.categoryIdentifier = Self.categoryIdentifier
             content.threadIdentifier = "browser-companion"
             var userInfo: [String: String] = ["handoffId": handoff.id]
@@ -215,7 +220,7 @@ package final class BrowserCompanionNotificationCoordinator {
         defaults.set(try? JSONEncoder().encode(ledger), forKey: Self.ledgerDefaultsKey)
     }
 
-    /// A tap on the notification or its "Open to sign in" action opens the retailer page in
+    /// A tap on the notification or its "Open in Chrome" action opens the store's page in
     /// Chrome. A missing resume URL, or one that is not a plain `https` URL, is never opened;
     /// Cubby shows the handoff in Settings instead.
     package func handle(actionIdentifier: String, handoffID: String?, resumeURL: String?) {
@@ -229,7 +234,7 @@ package final class BrowserCompanionNotificationCoordinator {
         }
     }
 
-    /// Opens a retailer page in Chrome when it is installed, else the default browser.
+    /// Opens a store page in Chrome when it is installed, else the default browser.
     package static func openInBrowser(_ url: URL) {
         #if os(macOS)
             let workspace = NSWorkspace.shared

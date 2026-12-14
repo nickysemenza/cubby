@@ -12,7 +12,7 @@ struct BrowserCompanionTests {
     ) -> BrowserCaptureHandoff {
         BrowserCaptureHandoff(
             id: id, vendorAccountId: account, vendorName: vendor, accountLabel: vendor,
-            targetKind: .orderDetail, reason: "login_required", resumeUrl: url,
+            targetKind: .orderDetail, reason: .loginRequired, resumeUrl: url,
             createdAt: Date(timeIntervalSince1970: 1_800_000_000 + Double(minute * 60)),
             notifiedAt: nil)
     }
@@ -29,7 +29,7 @@ struct BrowserCompanionTests {
           "backgroundOrderFetch": true,
           "backgroundDailyCap": 15,
           "macSignInNotifications": true,
-          "approvedDomains": ["shop.example"],
+          "approvedDomains": [],
           "deniedDomains": []
         }
         """
@@ -41,7 +41,7 @@ struct BrowserCompanionTests {
                 {
                   "id": "00000000-0000-4000-8000-000000000001",
                   "deviceLabel": "Example Mac Chrome",
-                  "extensionVersion": "0.8.0",
+                  "extensionVersion": "0.9.0",
                   "grantedOrigins": ["https://www.shop.example/*"],
                   "createdAt": "2026-12-01T10:00:00.000Z",
                   "revokedAt": null,
@@ -113,7 +113,7 @@ struct BrowserCompanionTests {
         #expect(overview.vendorAccounts.first?.health.needsHumanCount == 1)
         #expect(overview.handoffs.map(\.displayName) == ["Example Shop"])
         #expect(overview.activeGrants.map(\.deviceLabel) == ["Example Mac Chrome"])
-        #expect(overview.grants[0].extensionVersion == "0.8.0")
+        #expect(overview.grants[0].extensionVersion == "0.9.0")
         #expect(overview.grants[1].revokedAt != nil)
         #expect(overview.settings.backgroundDailyCap == 15)
         #expect(overview.settings.macSignInNotifications)
@@ -145,9 +145,12 @@ struct BrowserCompanionTests {
             .handoffs
         #expect(handoffs.map(\.targetKind) == [.orderDetail, .productEnrichment, .other("something_new")])
         #expect(handoffs.map(\.accountKey) == ["VACCT-EXAMPLE1", "handoff:h2", "handoff:h3"])
-        #expect(handoffs.map(\.displayName) == ["Example Shop", "Other Shop", "Retailer"])
+        #expect(handoffs.map(\.displayName) == ["Example Shop", "Other Shop", "Store"])
         #expect(handoffs.map(\.safeResumeURL?.absoluteString) == ["https://shop.example/", nil, nil])
-        #expect(handoffs[0].reasonDescription == "The retailer asked you to sign in.")
+        #expect(handoffs.map(\.reason) == [.loginRequired, .captcha, nil])
+        #expect(handoffs[0].reasonDescription == "The store asked you to sign in.")
+        #expect(
+            handoffs.map(\.title) == ["Sign in to Example Shop", "Sign in to Other Shop", "Sign in to Store"])
         #expect(handoffs[2].reasonDescription == nil)
         #expect(handoffs[1].notifiedAt != nil)
     }
@@ -157,10 +160,42 @@ struct BrowserCompanionTests {
         let settings = try JSONDecoder.cubby().decode(
             BrowserCompanionSettingsState.self, from: Data(Self.settingsJSON.utf8))
         #expect(settings.backgroundDailyCap == 15)
-        #expect(settings.approvedDomains == ["shop.example"])
+        // New members start with nothing approved.
+        #expect(settings.approvedDomains.isEmpty)
         let resumed = try JSONDecoder.cubby().decode(
             BrowserCaptureHandoffResumeResult.self, from: Data(#"{"resumed":true}"#.utf8))
         #expect(resumed.resumed)
+    }
+
+    @Test func pausesThatAreNotSignInsDecodeAndReadAsChecks() throws {
+        let list = """
+            {"handoffs":[
+              {"id":"h1","vendorAccountId":"VACCT-EXAMPLE1","vendorName":"Example Shop","accountLabel":"Example Shop",
+               "targetKind":"order_detail","reason":"held_for_review","resumeUrl":"https://shop.example/orders/1",
+               "createdAt":"2026-12-01T10:00:00.000Z","notifiedAt":null},
+              {"id":"h2","vendorAccountId":null,"vendorName":"Other Shop","accountLabel":null,
+               "targetKind":"order_detail","reason":"identity_mismatch","resumeUrl":null,
+               "createdAt":"2026-12-01T10:00:00Z","notifiedAt":null},
+              {"id":"h3","vendorAccountId":null,"vendorName":"Third Shop","accountLabel":null,
+               "targetKind":"product_enrichment","reason":"something_new","resumeUrl":null,
+               "createdAt":"2026-12-01T10:00:00Z","notifiedAt":null}
+            ]}
+            """
+        let handoffs = try JSONDecoder.cubby().decode(BrowserCaptureHandoffList.self, from: Data(list.utf8))
+            .handoffs
+        #expect(handoffs.map(\.reason) == [.heldForReview, .identityMismatch, .unknown("something_new")])
+        #expect(handoffs.map(\.needsSignIn) == [false, false, false])
+        #expect(handoffs.map(\.title) == ["Check Example Shop", "Check Other Shop", "Check Third Shop"])
+        #expect(
+            handoffs.map(\.reasonLabel) == ["Held for review", "Page didn't match order", "Needs a look"])
+        #expect(handoffs[0].reasonDescription == "Cubby is holding this order for your review.")
+        #expect(handoffs[1].reasonDescription == "The page that opened wasn't the order Cubby expected.")
+        #expect(handoffs[2].reasonDescription == nil)
+        // Unknown reasons round-trip as sent.
+        let encoded = try JSONEncoder.cubby().encode(handoffs[2].reason)
+        #expect(String(decoding: encoded, as: UTF8.self) == #""something_new""#)
+        #expect(BrowserCaptureHandoff.Reason(rawValue: "identity_mismatch") == .identityMismatch)
+        #expect(BrowserCaptureHandoff.Reason.heldForReview.rawValue == "held_for_review")
     }
 
     @Test func captureRefusalsDecodeTheirCode() {

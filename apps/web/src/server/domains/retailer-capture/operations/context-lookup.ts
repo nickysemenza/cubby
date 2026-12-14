@@ -6,18 +6,19 @@ import {
   type BrowserContextOut,
   type VendorAccountBrowserPolicy,
 } from "@cubby/schemas/browser-companion";
-import {
-  parseEntityId,
-  parseShortcodeFor,
-  type VendorId,
-} from "@cubby/schemas/identifiers";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { parseShortcodeFor, type VendorId } from "@cubby/schemas/identifiers";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { entityExternalId } from "~/server/db/external-identifier-tables";
+import {
+  entityExternalId,
+  externalSource,
+} from "~/server/db/external-identifier-tables";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { entityAttachment, expense } from "~/server/db/schema";
-import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
+import { expense } from "~/server/db/schema";
+import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
+import { loadVendorDomains } from "~/server/domains/purchase-money/repo/sibling-vendors";
+import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   project,
   purchase,
@@ -25,65 +26,154 @@ import {
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
 import { isApprovedHost, vendorDomainsOf } from "../policy/browser-policy";
-import { memberAccounts, type CaptureMember } from "../repo/grants";
+import type { CaptureMember } from "../repo/grants";
+import {
+  classifyOrder,
+  findMemberPurchasesByOrder,
+  heldOrderKeys,
+  locatorsByUrl,
+  observedOrderKeys,
+  readMemberPurchase,
+  type KnownPurchase,
+} from "../repo/order-memory";
+import { productsByEvidence } from "../repo/product-evidence";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
-import { readPurchaseStates } from "../repo/purchase-state";
+import { orderStatusOf, recommendedActionOf } from "../repo/purchase-state";
+import {
+  resolveStoreVendor,
+  storeApprovalScope,
+  type StoreResolution,
+} from "../repo/store-resolver";
 
 const RECENT_LIMIT = 8;
 
-/** The ASIN an Amazon product page names in its path, if any. */
-function asinFromUrl(url: string): string | null {
-  const parsed = URL.parse(url);
-  if (!parsed || !/(^|\.)amazon\.com$/u.test(parsed.hostname)) return null;
-  return (
-    /\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:[/?]|$)/u.exec(
-      parsed.pathname,
-    )?.[1] ?? null
-  );
-}
-
 /** A barcode spelled as the GTIN-14 Cubby stores. */
-const gtin14 = (value: string) =>
-  /^\d{8,14}$/u.test(value) ? value.padStart(14, "0") : null;
+const gtin14 = (value: string) => {
+  const digits = value.replace(/[\s-]/gu, "");
+  return /^\d{8,14}$/u.test(digits) ? digits.padStart(14, "0") : null;
+};
+
+const BARCODE_KINDS = new Set(["gtin", "upc", "ean", "isbn"]);
+/** Identifiers a store issues: compared only within the page's Vendor. */
+const VENDOR_SCOPED_KINDS = new Set(["sku", "variant_id", "mpn"]);
+
+type ProductQuery = {
+  url: string;
+  canonicalUrl?: string | undefined;
+  identifiers?: BrowserContextInput["identifiers"];
+  title?: string | undefined;
+};
 
 /**
- * The Product a page names, with the member's own history of it: purchase
- * count, last date and last price come only from Purchases the member owns.
+ * Live Products carrying one of these store-issued identifiers (SKU, item or
+ * internet number, MPN) that the page's Vendor itself issued: the
+ * identifier's source belongs to one of these Vendors, or its recorded URL is
+ * on one of their domains. That the member once bought the Product there is
+ * not enough: another store's identical SKU names another item.
  */
-export async function matchProduct(
+async function vendorIssuedProducts(
+  db: Database,
+  vendorIds: readonly VendorId[],
+  values: readonly string[],
+): Promise<string[]> {
+  const rows = await repositoryQueries(db)
+    .select({
+      id: product.id,
+      url: entityExternalId.url,
+      sourceVendorId: externalSource.vendorId,
+    })
+    .from(entityExternalId)
+    .innerJoin(product, eq(product.id, entityExternalId.entityId))
+    .innerJoin(externalSource, eq(externalSource.slug, entityExternalId.source))
+    .where(
+      and(
+        isNull(entityExternalId.deletedAt),
+        isNull(product.deletedAt),
+        inArray(entityExternalId.kind, [
+          "retailer_sku",
+          "item_number",
+          "internet_number",
+          "manufacturer_part",
+        ]),
+        inArray(entityExternalId.externalId, [...values]),
+      ),
+    )
+    .limit(20);
+  if (!rows.length) return [];
+  const vendorSet = new Set<string>(vendorIds);
+  const domains = [
+    ...(await loadVendorDomains(db, vendorIds)).values(),
+  ].flatMap(vendorDomainsOf);
+  const onVendorSite = (url: string | null) => {
+    const host = url ? normalizeBrowserDomain(url) : null;
+    return (
+      !!host && domains.some((domain) => browserHostMatchesDomain(host, domain))
+    );
+  };
+  return [
+    ...new Set(
+      rows
+        .filter(
+          (row) =>
+            (row.sourceVendorId !== null &&
+              vendorSet.has(row.sourceVendorId)) ||
+            onVendorSite(row.url),
+        )
+        .map((row) => row.id as string),
+    ),
+  ];
+}
+
+/**
+ * The Vendors a Product match may read: the page's Vendor family (siblings
+ * included) for listing-URL evidence, and exactly the page's own Vendor for
+ * store-issued SKU, MPN and variant ids.
+ */
+export type ProductMatchScope = {
+  vendorIds: readonly VendorId[];
+  exactVendorIds: readonly VendorId[];
+};
+
+const NO_VENDOR: ProductMatchScope = { vendorIds: [], exactVendorIds: [] };
+
+/**
+ * The live Products a page names, by identity that holds across stores
+ * (ASIN, barcode, a recorded listing URL) or, within exactly the page's own
+ * Vendor (never a sibling), by a store-issued SKU, MPN or variant id.
+ */
+async function productCandidates(
   db: Database,
   member: CaptureMember,
-  input: BrowserContextInput,
-): Promise<BrowserContextOut["product"]> {
+  input: ProductQuery,
+  scope: ProductMatchScope,
+): Promise<string[]> {
   const q = repositoryQueries(db);
-  const asins = new Set(
-    (input.identifiers ?? [])
-      .filter((id) => id.kind === "asin")
-      .map((id) => id.value.toUpperCase()),
-  );
-  const fromUrl = asinFromUrl(input.url);
-  if (fromUrl) asins.add(fromUrl);
-  const barcodes = (input.identifiers ?? []).flatMap((id) =>
-    ["gtin", "upc", "ean", "isbn"].includes(id.kind)
-      ? [gtin14(id.value)].filter((value): value is string => !!value)
-      : [],
-  );
-  const conditions = [
-    asins.size
-      ? and(
-          eq(entityExternalId.kind, "asin"),
-          inArray(entityExternalId.externalId, [...asins]),
-        )
-      : undefined,
-    barcodes.length
-      ? and(
-          eq(entityExternalId.kind, "gtin_14"),
-          inArray(entityExternalId.externalId, barcodes),
-        )
-      : undefined,
-    eq(entityExternalId.url, input.url),
-  ].filter(Boolean);
-  const byIdentifier = await q
+  const identifiers = input.identifiers ?? [];
+  const asins = [
+    ...new Set(
+      identifiers
+        .filter((id) => id.kind === "asin")
+        .map((id) => id.value.toUpperCase()),
+    ),
+  ];
+  const barcodes = [
+    ...new Set(
+      identifiers.flatMap((id) =>
+        BARCODE_KINDS.has(id.kind) ? [gtin14(id.value)].filter(Boolean) : [],
+      ) as string[],
+    ),
+  ];
+  const urls = [
+    ...new Set([input.url, input.canonicalUrl].filter(Boolean) as string[]),
+  ];
+  const skus = [
+    ...new Set(
+      identifiers
+        .filter((id) => VENDOR_SCOPED_KINDS.has(id.kind))
+        .map((id) => id.value),
+    ),
+  ];
+  const global = await q
     .selectDistinct({ id: product.id })
     .from(entityExternalId)
     .innerJoin(product, eq(product.id, entityExternalId.entityId))
@@ -91,15 +181,48 @@ export async function matchProduct(
       and(
         isNull(entityExternalId.deletedAt),
         isNull(product.deletedAt),
-        sql`(${sql.join(
-          conditions.map((condition) => sql`(${condition})`),
-          sql` OR `,
-        )})`,
+        or(
+          asins.length
+            ? and(
+                eq(entityExternalId.kind, "asin"),
+                inArray(entityExternalId.externalId, asins),
+              )
+            : undefined,
+          barcodes.length
+            ? and(
+                eq(entityExternalId.kind, "gtin_14"),
+                inArray(entityExternalId.externalId, barcodes),
+              )
+            : undefined,
+          inArray(entityExternalId.url, urls),
+        ),
       ),
     )
-    .limit(2);
-  let productId = byIdentifier.length === 1 ? byIdentifier[0]!.id : null;
-  if (!productId && byIdentifier.length === 0 && input.title) {
+    .limit(3);
+  const scoped = [
+    ...(await productsByEvidence(db, member, scope, { urls, skus })),
+    ...(skus.length && scope.exactVendorIds.length
+      ? await vendorIssuedProducts(db, scope.exactVendorIds, skus)
+      : []),
+  ];
+  return [...new Set([...global.map((row) => row.id as string), ...scoped])];
+}
+
+/**
+ * The Product a page names, with the member's own history of it: purchase
+ * count, last date and last price come only from Purchases the member owns.
+ * Two candidate Products are ambiguous and match nothing.
+ */
+export async function matchProduct(
+  db: Database,
+  member: CaptureMember,
+  input: ProductQuery,
+  scope: ProductMatchScope = NO_VENDOR,
+): Promise<BrowserContextOut["product"]> {
+  const q = repositoryQueries(db);
+  const candidates = await productCandidates(db, member, input, scope);
+  let productId = candidates.length === 1 ? candidates[0]! : null;
+  if (!productId && candidates.length === 0 && input.title) {
     const byName = await q
       .select({ id: product.id })
       .from(product)
@@ -114,16 +237,20 @@ export async function matchProduct(
   }
   if (!productId) return null;
   const ownedExpense = and(
-    eq(expense.productId, productId),
+    eq(expense.productId, productId as never),
     isNull(expense.deletedAt),
     isNull(purchase.deletedAt),
     memberOwnsPurchase(member),
   );
-  const [[row], [history], [latest], [cover]] = await Promise.all([
+  const [[row], [history], [latest]] = await Promise.all([
     q
-      .select({ shortcode: product.shortcode, name: product.name })
+      .select({
+        shortcode: product.shortcode,
+        name: product.name,
+        hasCover: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
+      })
       .from(product)
-      .where(eq(product.id, productId)),
+      .where(eq(product.id, productId as never)),
     q
       .select({
         purchaseCount: sql<number>`count(DISTINCT ${expense.purchaseId})::int`,
@@ -138,11 +265,6 @@ export async function matchProduct(
       .where(ownedExpense)
       .orderBy(desc(expense.date))
       .limit(1),
-    q
-      .select({ id: entityAttachment.id })
-      .from(entityAttachment)
-      .where(eq(entityAttachment.entityId, productId))
-      .limit(1),
   ]);
   if (!row) return null;
   return {
@@ -150,48 +272,113 @@ export async function matchProduct(
     name: row.name,
     purchaseCount: history?.purchaseCount ?? 0,
     lastPurchasedAt: latest?.date ?? null,
-    lastPrice: latest?.cost === undefined ? null : Number(latest.cost) / 100,
-    hasCover: !!cover,
+    lastPrice:
+      latest?.cost === undefined || latest.cost === null
+        ? null
+        : Number(latest.cost) / 100,
+    hasCover: !!row.hasCover,
   };
 }
 
-async function matchPurchase(
+const purchaseOut = (
+  known: KnownPurchase,
+): NonNullable<BrowserContextOut["purchase"]> => ({
+  shortcode: known.shortcode,
+  title: known.label,
+  date: known.date,
+  amount: known.total === null ? null : Number(known.total) / 100,
+  stage: known.state.stage,
+  completenessScore: known.state.completenessScore,
+  openGapCount: known.state.openGapCount,
+  openGaps: known.state.openGaps,
+  itemized: known.state.itemized,
+  unlinkedItemCount: known.state.unlinkedItemCount,
+  missingCoverCount: known.state.missingCoverCount,
+  hasHeldEvidence: known.state.hasHeldEvidence,
+  recommendedAction: recommendedActionOf(known.state),
+});
+
+/**
+ * The member's order this page names at its Vendor: by a verified locator
+ * the browser recorded for this detail URL, then by the order number (and,
+ * only without one, the weaker candidates), compared normalized. Two
+ * Purchases for one order are ambiguous and match nothing.
+ */
+async function matchOrder(
   db: Database,
   member: CaptureMember,
   vendorIds: readonly VendorId[],
-  orderId: string | undefined,
-): Promise<BrowserContextOut["purchase"]> {
-  if (!orderId || !vendorIds.length) return null;
-  const rows = await repositoryQueries(db)
-    .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      label: purchase.displayLabel,
-      date: purchase.date,
-      total: purchase.statedTotal,
-    })
-    .from(purchase)
-    .where(
-      and(
-        eq(purchase.orderId, orderId),
-        inArray(purchase.vendorId, [...vendorIds]),
-        isNull(purchase.deletedAt),
-        memberOwnsPurchase(member),
-      ),
-    )
-    .limit(1);
-  const row = rows[0];
-  if (!row) return null;
-  const state = (await readPurchaseStates(db, [row.id])).get(row.id)!;
+  input: BrowserContextInput,
+): Promise<{
+  purchase: KnownPurchase | null;
+  status: BrowserContextOut["orderStatus"];
+}> {
+  if (!vendorIds.length) return { purchase: null, status: null };
+  const locators = await locatorsByUrl(
+    db,
+    member,
+    vendorIds,
+    [input.orderLocatorUrl, input.url, input.canonicalUrl].filter(
+      Boolean,
+    ) as string[],
+  );
+  const locatorOrderIds = [
+    ...new Set(locators.flatMap((row) => (row.orderId ? [row.orderId] : []))),
+  ];
+  const locatorPurchaseIds = [
+    ...new Set(
+      locators.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
+    ),
+  ];
+  const strong = input.orderId
+    ? [input.orderId]
+    : locatorOrderIds.length === 1
+      ? locatorOrderIds
+      : [];
+  const orderIds = strong.length ? strong : (input.candidateOrderIds ?? []);
+  const byOrder = await findMemberPurchasesByOrder(
+    db,
+    member,
+    vendorIds,
+    orderIds,
+  );
+  const matchedKeys = [...byOrder.keys()];
+  if (!strong.length && matchedKeys.length > 1)
+    return { purchase: null, status: null };
+  const key = strong.length
+    ? normalizeOrderKey(strong[0]!)
+    : (matchedKeys[0] ?? null);
+  let purchases = key ? (byOrder.get(key) ?? []) : [];
+  if (!purchases.length && !key && locatorPurchaseIds.length === 1) {
+    const located = await readMemberPurchase(
+      db,
+      member,
+      locatorPurchaseIds[0]!,
+    );
+    purchases = located ? [located] : [];
+  }
+  if (!key) {
+    const [only] = purchases;
+    return only
+      ? { purchase: only, status: orderStatusOf(only.state) }
+      : { purchase: null, status: null };
+  }
+  const [held, observed] = await Promise.all([
+    heldOrderKeys(db, member, vendorIds),
+    observedOrderKeys(db, member, vendorIds, [key]),
+  ]);
+  const status = classifyOrder({
+    purchases,
+    held: held.has(key),
+    observed: observed.has(key),
+  });
+  if (status === "ambiguous") return { purchase: null, status: null };
+  const only = purchases[0] ?? null;
+  if (only && held.has(key) && !only.state.hasHeldEvidence)
+    only.state = { ...only.state, hasHeldEvidence: true };
   return {
-    shortcode: parseShortcodeFor("purchase", row.shortcode),
-    title: row.label ?? null,
-    date: row.date ?? null,
-    amount: row.total === null ? null : Number(row.total) / 100,
-    stage: state.stage,
-    completenessScore: state.completenessScore,
-    openGapCount: state.openGapCount,
-    openGaps: state.openGaps,
+    purchase: only,
+    status: only && held.has(key) ? "held" : status,
   };
 }
 
@@ -216,8 +403,10 @@ async function recentTargets(db: Database) {
 
 /**
  * What Cubby already knows about the page the member opened the popup on:
- * the Purchase for an order id at this vendor (or its sibling), the Product
- * for its identifiers or URL, and quick picker targets. Nothing is stored.
+ * the member's Purchase for the order at this Vendor (or its sibling), with
+ * what it still lacks, the Product for its identifiers or URL, the store
+ * scope "Remember" would approve, and quick picker targets. A known Vendor
+ * answers even before the member has an account there. Nothing is stored.
  */
 export async function lookupContext(
   db: Database,
@@ -227,36 +416,43 @@ export async function lookupContext(
   policies: readonly VendorAccountBrowserPolicy[],
 ): Promise<BrowserContextOut> {
   const host = normalizeBrowserDomain(input.url);
-  const accounts = host
-    ? (await memberAccounts(db, member)).filter((row) =>
-        vendorDomainsOf(row).some((domain) =>
-          browserHostMatchesDomain(host, domain),
-        ),
-      )
-    : [];
-  const account = accounts.length === 1 ? accounts[0]! : null;
-  const vendorIds: VendorId[] = account
-    ? [
-        parseEntityId("vendor", account.vendorId),
-        ...(await loadSiblingVendorIds(db, account.vendorId)),
-      ]
-    : [];
-  const [purchaseMatch, productMatch, recent] = await Promise.all([
-    matchPurchase(db, member, vendorIds, input.orderId),
-    matchProduct(db, member, input),
+  const store: StoreResolution = host
+    ? await resolveStoreVendor(db, member, host)
+    : { kind: "unknown" };
+  const resolved = store.kind === "resolved" ? store : null;
+  const vendorIds = resolved?.vendor.vendorIds ?? [];
+  const [order, productMatch, recent] = await Promise.all([
+    matchOrder(db, member, vendorIds, input),
+    matchProduct(db, member, input, {
+      vendorIds,
+      exactVendorIds: resolved ? [resolved.vendor.vendorId] : [],
+    }),
     recentTargets(db),
   ]);
+  const account = resolved?.account ?? null;
   const policy = account
     ? (policies.find(
         (candidate) =>
           candidate.vendorAccountId === account.vendorAccountShortcode,
       ) ?? null)
     : null;
+  const domainApproved = host ? isApprovedHost(host, settings) : false;
   return {
-    purchase: purchaseMatch,
+    purchase: order.purchase ? purchaseOut(order.purchase) : null,
+    orderStatus: order.status,
     product: productMatch,
+    vendor: resolved
+      ? {
+          vendorId: resolved.vendor.vendorShortcode,
+          vendorName: resolved.vendor.vendorName,
+        }
+      : null,
     ...recent,
-    domainApproved: host ? isApprovedHost(host, settings) : false,
+    domainApproved,
+    suggestedApprovalDomain:
+      host && !domainApproved
+        ? storeApprovalScope(host, store, settings)
+        : null,
     vendorAccount: policy,
   };
 }

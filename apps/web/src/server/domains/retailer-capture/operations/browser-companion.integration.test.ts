@@ -33,12 +33,14 @@ import {
   insertMemberGrant,
   lockCapture,
   lookupGrant,
-  resolveRetailerBinding,
+  memberAccounts,
   revokeMemberGrant,
+  toBinding,
 } from "../repo/grants";
 import { updateMemberSettings } from "../repo/settings";
-import { captureForDatabase } from "./capture-routes";
-import { findMissingOrders } from "./missing-orders";
+import { createCaptureHandlers } from "./capture-endpoint";
+import { captureDepsForDatabase } from "./capture-routes";
+import { printedReceiptReader } from "./printed-receipt.fixtures";
 
 const ORIGIN = "https://cubby.example.test";
 const EXTENSION = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
@@ -54,13 +56,13 @@ describe("Browser Companion", () => {
       userId: actor.userId,
       name: "Synthetic member",
     });
-    const amazon = await insert(db, "vendor", {
+    const market = await insert(db, "vendor", {
       name: "Synthetic marketplace",
-      website: "https://www.amazon.com",
+      website: "https://www.market.example.test",
     });
     const account = await insert(db, "vendorAccount", {
       ledgerPartyId: party.id,
-      vendorId: amazon.id,
+      vendorId: market.id,
     });
     const shop = await insert(db, "vendor", {
       name: "Synthetic shop",
@@ -79,7 +81,12 @@ describe("Browser Companion", () => {
       "Synthetic laptop",
       tokenHash,
     );
-    const endpoint = captureForDatabase(db);
+    const printed = new Map<string, Record<string, unknown>>();
+    const endpoint = createCaptureHandlers(
+      captureDepsForDatabase(db, {
+        extractOrder: printedReceiptReader(printed),
+      }),
+    );
     const headers = {
       authorization: `CubbyCapture ${token}`,
       origin: EXTENSION,
@@ -114,13 +121,14 @@ describe("Browser Companion", () => {
       db,
       actor,
       party,
-      amazon,
+      market,
       account,
       shop,
       shopAccount,
       member,
       grant,
       tokenHash,
+      printed,
       endpoint,
       getConfig,
       postJson,
@@ -145,7 +153,7 @@ describe("Browser Companion", () => {
     });
     const otherAccount = await insert(t.db, "vendorAccount", {
       ledgerPartyId: otherParty.id,
-      vendorId: t.amazon.id,
+      vendorId: t.market.id,
     });
 
     const config = (await (
@@ -162,14 +170,17 @@ describe("Browser Companion", () => {
     // The key was live when the request was authenticated, then revoked
     // before the capture took its locks: nothing is written.
     expect((await lookupGrant(t.db, t.tokenHash)).kind).toBe("active");
-    const binding = await resolveRetailerBinding(t.db, t.member, "amazon");
-    if (!binding || binding === "ambiguous") throw new Error("Missing binding");
+    const [row] = await memberAccounts(t.db, t.member, {
+      vendorIds: [t.market.id],
+    });
+    if (!row) throw new Error("Missing account");
+    const binding = toBinding(t.member, row);
     expect(await revokeMemberGrant(t.db, t.actor.userId, t.grant.id)).toBe(
       true,
     );
     expect(
       await withMoneyLock(t.db, (tx) =>
-        lockCapture(tx, binding, binding, ["synthetic-order"], t.grant.id),
+        lockCapture(tx, binding, ["synthetic-order"], t.grant.id),
       ),
     ).toBe("grant_revoked");
     expect((await t.getConfig()).status).toBe(401);
@@ -177,6 +188,10 @@ describe("Browser Companion", () => {
 
   it("serves config with an ETag and resolves account overrides by inheritance", async () => {
     const t = await setup();
+    // A new member approves no store until they choose one.
+    await updateMemberSettings(t.db, t.member, {
+      approvedDomains: ["market.example.test"],
+    });
     const first = await t.getConfig();
     expect(first.status).toBe(200);
     const etag = first.headers.get("etag")!;
@@ -248,9 +263,11 @@ describe("Browser Companion", () => {
       targetEntityId: `00000000-0000-4000-8000-00000000010${n}`,
       targetKey: `synthetic-order-${n}`,
       targetShortcode: `PUR-SYN${n}`,
-      url: `https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-000000${n}`,
+      url: `https://www.market.example.test/orders/SYN-000${n}`,
       vendorAccountId: parseEntityId("vendorAccount", t.account.id),
       pauseScopeKey: accountPauseScope(t.account.id),
+      expectedHost: "www.market.example.test",
+      expectedOrderId: `SYN-000${n}`,
     });
     const candidates = [candidate(1), candidate(2)];
     const now = new Date("2026-03-01T12:00:00Z");
@@ -333,52 +350,6 @@ describe("Browser Companion", () => {
     expect((await claim(t.grant.id, at(9), 4)).kind).toBe("claimed");
   });
 
-  it("names only the visible orders Cubby lacks", async () => {
-    const t = await setup();
-    const capturedId = "111-0000000-0000001";
-    const captured = await t.postJson(
-      t.endpoint.retailer,
-      "/api/capture/retailer",
-      {
-        version: 1,
-        client: "chrome_extension",
-        order: {
-          retailer: "amazon",
-          orderId: capturedId,
-          pageUrl: `https://www.amazon.com/gp/your-account/order-details?orderID=${capturedId}`,
-          orderedAt: "2026-01-15",
-          currency: "USD",
-          grandTotal: 10,
-          lines: [{ title: "Synthetic Widget", quantity: 1, amount: 10 }],
-          extractorVersion: "amazon-1",
-        },
-      },
-    );
-    expect(captured.status).toBe(200);
-    expect(await captured.json()).toMatchObject({
-      status: "ingested",
-      purchaseShortcode: expect.stringMatching(/^PUR-/u),
-    });
-    const missingId = "111-0000000-0000009";
-    const out = await findMissingOrders(t.db, t.member, {
-      vendorDomain: "www.amazon.com",
-      orderIds: [capturedId, missingId, "not-an-order"],
-    });
-    expect(out.missingOrders).toEqual([
-      {
-        orderId: missingId,
-        reason: "not_captured",
-        detailUrl: `https://www.amazon.com/gp/your-account/order-details?orderID=${missingId}`,
-      },
-    ]);
-    const viaRoute = await t.postJson(
-      t.endpoint.missingOrders,
-      "/api/capture/missing-orders",
-      { vendorDomain: "unknown.example.test", orderIds: [missingId] },
-    );
-    expect(await viaRoute.json()).toEqual({ missingOrders: [] });
-  });
-
   it("settles a corroborated clipped order and holds an unbalanced one for review", async () => {
     const t = await setup();
     // The member's own posted card charge at the shop corroborates the read.
@@ -396,30 +367,33 @@ describe("Browser Companion", () => {
       postedDate: "2026-02-01",
       merchant: "Synthetic shop",
     });
-    const clip = (orderId: string, total: string) =>
-      t.postJson(t.endpoint.clip, "/api/capture/clip", {
-        destination: "auto",
-        pageUrl: `https://shop.example.test/orders/${orderId}`,
-        title: `Order ${orderId}`,
-        jsonLd: [
+    // The page prints its receipt, card payment amount included, as text;
+    // the synthetic model reads it (a `paymentMethod` alone never pays).
+    const clip = (orderId: string, total: string) => {
+      const pageUrl = `https://shop.example.test/orders/${orderId}`;
+      t.printed.set(pageUrl, {
+        "@context": "https://schema.org",
+        "@type": "Order",
+        orderNumber: orderId,
+        orderDate: "2026-02-01",
+        seller: { "@type": "Organization", name: "Synthetic shop" },
+        totalPaymentDue: { price: total, priceCurrency: "USD" },
+        acceptedOffer: [
           {
-            "@context": "https://schema.org",
-            "@type": "Order",
-            orderNumber: orderId,
-            orderDate: "2026-02-01",
-            seller: { "@type": "Organization", name: "Synthetic shop" },
-            paymentMethod: "https://schema.org/CreditCard",
-            totalPaymentDue: { price: total, priceCurrency: "USD" },
-            acceptedOffer: [
-              {
-                "@type": "Offer",
-                price: "10.00",
-                itemOffered: { "@type": "Product", name: "Synthetic gadget" },
-              },
-            ],
+            "@type": "Offer",
+            price: "10.00",
+            itemOffered: { "@type": "Product", name: "Synthetic gadget" },
           },
         ],
       });
+      return t.postJson(t.endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        pageUrl,
+        title: `Order ${orderId}`,
+        orderId,
+        compactText: `Order ${orderId} Synthetic gadget $10.00 Total $${total}`,
+      });
+    };
 
     const clean = await clip("SYN-1001", "10.00");
     expect(clean.status).toBe(200);

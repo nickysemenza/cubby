@@ -8,21 +8,22 @@
  * - `paused`: this browser's local pause switch;
  * - `activity`: the last few captures and clips, each with Cubby's stage and
  *   entity shortcode;
- * - `pendingDownload`: a finished PDF download waiting for the member;
- * - `captureAttempts`: throttle for automatic retries of a failing receipt;
+ * - `pendingDownload`: a finished PDF download waiting for the member, as
+ *   Chrome's download id, its file name and its site's origin; never the
+ *   download's URL, which may be signed (it is looked up when sent);
  * - `runnerClaims`: when each background task tab of the last 24 hours
  *   opened, for the local rolling daily cap.
  *
  * `chrome.storage.session` (cleared when Chrome quits) holds only in-flight
  * work: the background runner's open tab, a staged cover photo awaiting a
- * Product, and the progress counter of a missing-orders sync.
+ * Product, the progress counters of an order-list sync, and the receipt
+ * fingerprints passive capture sent recently (hashes, never order numbers).
  *
- * Every policy (which retailers capture, background work, deny list) lives in
+ * Every policy (which stores capture, background work, deny list) lives in
  * Cubby and arrives through `config`; there is no local copy to drift.
  */
 import type { CaptureConfig, Stage } from "./api.ts";
 import { CAPTURE_ORIGINS } from "./capture-origins.ts";
-import type { RetailerKey } from "./retailers.ts";
 
 export type Connection = {
   origin: string;
@@ -35,7 +36,7 @@ export type Connection = {
 };
 
 export type ActivityRecord = {
-  /** `order:<orderId>` for receipts, otherwise a unique id. */
+  /** `order:<host>:<order key>` for orders, otherwise a unique id. */
   key: string;
   kind: "order" | "clip" | "background";
   at: string;
@@ -52,12 +53,14 @@ export type ActivityRecord = {
   entityShortcode?: string | null;
   completenessScore?: number | null;
   openGapCount?: number | null;
-  retailer?: RetailerKey;
   orderId?: string;
   /** SHA-256 of the receipt facts read from the page. */
   fingerprint?: string;
+  /** What an enrich clip attached: `2 products enriched · 1 photo added`. */
+  enrichment?: string;
   total?: number | null;
   productCount?: number;
+  /** Order lines with their HTTPS thumbnails, origin and path only. */
   previews?: { title: string; imageUrl?: string }[];
 };
 
@@ -67,12 +70,33 @@ export type CachedConfig = {
   syncedAt: string;
 };
 
+/**
+ * A finished PDF download: Chrome's download id, the file's base name and the
+ * origin it came from. The URL itself, often signed, is never stored; sending
+ * looks it up with `chrome.downloads.search({ id })`.
+ */
 export type PendingDownload = {
   id: number;
   filename: string;
-  url: string;
+  /** The download's origin, for the popup's host permission prompt. */
+  origin: string | null;
   at: string;
 };
+
+/** Only a pending download's safe fields, whatever an older build stored. */
+function pendingDownloadOf(value: unknown): PendingDownload | null {
+  const stored = value as Partial<PendingDownload> | undefined;
+  if (!stored || typeof stored.id !== "number") return null;
+  return {
+    id: stored.id,
+    filename:
+      typeof stored.filename === "string" && stored.filename
+        ? stored.filename
+        : "document.pdf",
+    origin: typeof stored.origin === "string" ? stored.origin : null,
+    at: typeof stored.at === "string" ? stored.at : new Date(0).toISOString(),
+  };
+}
 
 export type ExtensionState = {
   connection: Connection | null;
@@ -89,8 +113,8 @@ const LOCAL_KEYS = [
   "activity",
   "pendingDownload",
 ] as const;
-/** Keys from 0.7.0 and earlier, removed on upgrade. */
-const LEGACY_KEYS = ["approvals", "captures"];
+/** Keys from 0.8.0 and earlier, removed on upgrade. */
+const LEGACY_KEYS = ["approvals", "captures", "captureAttempts"];
 const MAX_ACTIVITY = 40;
 
 export async function readState(): Promise<ExtensionState> {
@@ -108,8 +132,7 @@ export async function readState(): Promise<ExtensionState> {
     activity: connection
       ? ((stored["activity"] as ActivityRecord[] | undefined) ?? [])
       : [],
-    pendingDownload:
-      (stored["pendingDownload"] as PendingDownload | undefined) ?? null,
+    pendingDownload: pendingDownloadOf(stored["pendingDownload"]),
   };
 }
 
@@ -130,7 +153,7 @@ function currentCachedConfig(value: unknown): CachedConfig | null {
     : null;
 }
 
-/** Restricts storage to trusted contexts and drops 0.7.0 keys. */
+/** Restricts storage to trusted contexts and drops keys of earlier builds. */
 export async function prepareStorage() {
   await chrome.storage.local
     .setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
@@ -139,9 +162,13 @@ export async function prepareStorage() {
     .setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
     .catch(() => {});
   await chrome.storage.local.remove(LEGACY_KEYS);
+  // An earlier build kept the download's full URL; keep only safe fields.
+  const { pendingDownload } = await chrome.storage.local.get("pendingDownload");
+  if (pendingDownload && typeof pendingDownload === "object")
+    await setPendingDownload(pendingDownloadOf(pendingDownload));
 }
 
-const sameConnection = (
+export const sameConnection = (
   left: Pick<Connection, "origin" | "token"> | null | undefined,
   right: Pick<Connection, "origin" | "token"> | null | undefined,
 ) => left?.token === right?.token && left?.origin === right?.origin;
@@ -154,32 +181,117 @@ export async function writeConnection(connection: Connection | null) {
     if (connection?.refusedAt && current.connection?.token !== connection.token)
       return;
     if (!sameConnection(current.connection, connection)) {
+      // Advance the monotonic sequence watermark across connection changes so
+      // an A -> B -> A switch never lets a delayed response from an earlier
+      // session overwrite a fresher config (even if B never synced).
+      const storedSeq = await chrome.storage.local.get([
+        "configSyncSeq",
+        "configWrittenSeq",
+      ]);
+      const nextSeq =
+        Math.max(
+          typeof storedSeq["configSyncSeq"] === "number" &&
+            Number.isFinite(storedSeq["configSyncSeq"])
+            ? storedSeq["configSyncSeq"]
+            : 0,
+          typeof storedSeq["configWrittenSeq"] === "number" &&
+            Number.isFinite(storedSeq["configWrittenSeq"])
+            ? storedSeq["configWrittenSeq"]
+            : 0,
+        ) + 1;
       await chrome.storage.local.remove([
         "activity",
         "config",
         "connection",
-        "captureAttempts",
         "pendingDownload",
         ...LEGACY_KEYS,
       ]);
-      await chrome.storage.session.remove(["pendingCover", "backfill"]);
+      await chrome.storage.local.set({
+        configSyncSeq: nextSeq,
+        configWrittenSeq: nextSeq,
+      });
+      await chrome.storage.session.remove([
+        "pendingCover",
+        "backfill",
+        "passiveSent",
+      ]);
     }
     if (connection) await chrome.storage.local.set({ connection });
   });
 }
 
-/** Saves a config answer, only if it belongs to the current connection. */
-export function writeConfig(source: Connection, cached: CachedConfig) {
+/**
+ * Allocates a monotonically increasing sync sequence number persisted in
+ * `chrome.storage.local` so popup and service-worker contexts share one
+ * total order and a delayed response never overwrites a newer forced sync.
+ */
+export function nextConfigSyncSeq(): Promise<number> {
+  return writeInOrder(async () => {
+    const { configSyncSeq } = await chrome.storage.local.get("configSyncSeq");
+    const next =
+      (typeof configSyncSeq === "number" && Number.isFinite(configSyncSeq)
+        ? configSyncSeq
+        : 0) + 1;
+    await chrome.storage.local.set({ configSyncSeq: next });
+    return next;
+  });
+}
+
+/**
+ * Records a sync revocation at `seq` only if `source` is still the active
+ * connection and no newer sync has written since.
+ */
+export function recordConfigSyncRevoked(
+  source: Connection,
+  seq: number,
+): Promise<void> {
   return writeInOrder(async () => {
     const { connection } = await readState();
-    if (!sameConnection(connection, source) || connection?.refusedAt) return;
+    if (!sameConnection(connection, source)) return;
+    const { configWrittenSeq } =
+      await chrome.storage.local.get("configWrittenSeq");
+    const written =
+      typeof configWrittenSeq === "number" && Number.isFinite(configWrittenSeq)
+        ? configWrittenSeq
+        : 0;
+    if (seq >= written)
+      await chrome.storage.local.set({ configWrittenSeq: seq });
+  });
+}
+
+/**
+ * Saves a config answer, only if it belongs to the current connection and no
+ * newer sync (`seq < configWrittenSeq`) has already written to storage.
+ * Returns `true` if written, `false` if skipped as stale.
+ */
+export function writeConfig(
+  source: Connection,
+  cached: CachedConfig,
+  seq?: number,
+): Promise<boolean> {
+  return writeInOrder(async () => {
+    const { connection } = await readState();
+    if (!sameConnection(connection, source) || connection?.refusedAt)
+      return false;
+    if (seq !== undefined) {
+      const { configWrittenSeq } =
+        await chrome.storage.local.get("configWrittenSeq");
+      const written =
+        typeof configWrittenSeq === "number" &&
+        Number.isFinite(configWrittenSeq)
+          ? configWrittenSeq
+          : 0;
+      if (seq < written) return false;
+    }
     const deviceLabel = cached.config.grant.deviceLabel || null;
     await chrome.storage.local.set({
       config: cached,
+      ...(seq !== undefined ? { configWrittenSeq: seq } : {}),
       ...(connection && connection.deviceLabel !== deviceLabel
         ? { connection: { ...connection, deviceLabel } }
         : {}),
     });
+    return true;
   });
 }
 
@@ -189,7 +301,14 @@ export function setPaused(paused: boolean) {
 
 export function setPendingDownload(pending: PendingDownload | null) {
   return pending
-    ? chrome.storage.local.set({ pendingDownload: pending })
+    ? chrome.storage.local.set({
+        pendingDownload: {
+          id: pending.id,
+          filename: pending.filename,
+          origin: pending.origin,
+          at: pending.at,
+        },
+      })
     : chrome.storage.local.remove("pendingDownload");
 }
 
@@ -215,85 +334,6 @@ export function appendActivity(source: Connection, record: ActivityRecord) {
   });
 }
 
-type Attempt = {
-  version: string;
-  firstAt: number;
-  lastAt: number;
-  count: number;
-};
-const ATTEMPT_WINDOW = 24 * 60 * 60_000;
-const ATTEMPT_COOLDOWN = 60_000;
-const MAX_ATTEMPTS = 3;
-const MAX_RECENT_FAILED_ORDERS = 500;
-
-/** Reserve before automatically reading a receipt. A successful capture
- * clears the reservation, including a server replay. */
-export function updateCaptureAttempts(
-  connection: Connection,
-  orderId: string,
-  reserve: boolean,
-) {
-  return writeInOrder(async () => {
-    const stored = await chrome.storage.local.get([
-      "connection",
-      "captureAttempts",
-    ]);
-    const latest = stored["connection"] as Connection | undefined;
-    if (
-      !sameConnection(latest, connection) ||
-      !latest ||
-      !isAllowedCaptureOrigin(latest.origin) ||
-      latest.refusedAt
-    )
-      return false;
-
-    const now = Date.now();
-    const attempts =
-      (stored["captureAttempts"] as Record<string, Attempt> | undefined) ?? {};
-    const prior = attempts[orderId];
-    if (!reserve) {
-      if (prior) {
-        delete attempts[orderId];
-        await chrome.storage.local.set({ captureAttempts: attempts });
-      }
-      return true;
-    }
-    const version = chrome.runtime.getManifest().version;
-    const current =
-      prior && prior.version === version && now - prior.firstAt < ATTEMPT_WINDOW
-        ? prior
-        : null;
-    if (
-      current &&
-      (current.count >= MAX_ATTEMPTS || now - current.lastAt < ATTEMPT_COOLDOWN)
-    )
-      return false;
-
-    const recent = Object.entries(attempts)
-      .filter(
-        ([id, attempt]) =>
-          id !== orderId && now - attempt.firstAt < ATTEMPT_WINDOW,
-      )
-      .sort(([, left], [, right]) => right.lastAt - left.lastAt)
-      .slice(0, MAX_RECENT_FAILED_ORDERS - 1);
-    await chrome.storage.local.set({
-      captureAttempts: Object.fromEntries([
-        ...recent,
-        [
-          orderId,
-          {
-            version,
-            firstAt: current?.firstAt ?? now,
-            lastAt: now,
-            count: (current?.count ?? 0) + 1,
-          },
-        ],
-      ]),
-    });
-    return true;
-  });
-}
-
 /** A staged cover photo waiting for the member to pick its Product. */
 export type PendingCover = {
   pageUrl: string;
@@ -314,12 +354,17 @@ type RunnerTab = {
   startedAt: number;
 };
 
-/** Progress of a missing-orders sync; counts only, never order numbers. */
+/**
+ * Progress of an order-list sync; counts only, never order numbers or
+ * detail links.
+ */
 type BackfillProgress = {
-  /** The Your Orders tab the sync started from. */
+  /** The order-list tab the sync started from. */
   tabId: number;
-  /** That tab's Your Orders page, as `orderListKey` gives it. */
+  /** That tab's order list page, as `orderListKey` gives it. */
   listUrl: string;
+  /** `sync` saves missing and itemizes unitemized orders; `enrich` enriches. */
+  mode: "sync" | "enrich";
   /** The sync's own background tab while it runs. */
   workerTabId?: number;
   total: number;
@@ -335,7 +380,7 @@ type BackfillProgress = {
 };
 
 /**
- * A Your Orders page as a sync remembers it: origin, path and query, so
+ * An order list page as a sync remembers it: origin, path and query, so
  * another page or filter of the list in the same tab is a different page.
  */
 export function orderListKey(rawUrl: string | undefined): string | null {
@@ -348,6 +393,8 @@ export type SessionState = {
   pendingCover: PendingCover | null;
   runner: RunnerTab | null;
   backfill: BackfillProgress | null;
+  /** Receipt fingerprint → when passive capture sent it. */
+  passiveSent: Record<string, number> | null;
 };
 
 export async function readSession(): Promise<SessionState> {
@@ -355,11 +402,14 @@ export async function readSession(): Promise<SessionState> {
     "pendingCover",
     "runner",
     "backfill",
+    "passiveSent",
   ]);
   return {
     pendingCover: (stored["pendingCover"] as PendingCover | undefined) ?? null,
     runner: (stored["runner"] as RunnerTab | undefined) ?? null,
     backfill: (stored["backfill"] as BackfillProgress | undefined) ?? null,
+    passiveSent:
+      (stored["passiveSent"] as Record<string, number> | undefined) ?? null,
   };
 }
 

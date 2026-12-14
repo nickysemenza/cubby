@@ -46,6 +46,10 @@ export type TaskCandidate = {
   targetKey: string;
   targetShortcode: string;
   url: string;
+  /** The host the landed page must still be on. */
+  expectedHost: string;
+  /** For `order_detail`: the order number the landed page must show. */
+  expectedOrderId: string | null;
   vendorAccountId: VendorAccountId | null;
   /** What a sign-in hold on this target pauses; see {@link accountPauseScope}. */
   pauseScopeKey: string;
@@ -188,6 +192,9 @@ export async function claimNextTask(
         lastClaimedAt: now,
         claimHistory: [now],
         pauseScopeKey: candidate.pauseScopeKey,
+        expectedHost: candidate.expectedHost,
+        expectedUrl: candidate.url,
+        expectedOrderId: candidate.expectedOrderId,
         status: "active",
         attemptCount: 1,
       })
@@ -205,6 +212,11 @@ export async function claimNextTask(
           // Drop loads older than the window, then record this one.
           claimHistory: sql`array_append(ARRAY(SELECT issued FROM unnest(${browserCaptureCoordination.claimHistory}) AS issued WHERE issued > ${since.toISOString()}::timestamp), ${now.toISOString()}::timestamp)`,
           pauseScopeKey: candidate.pauseScopeKey,
+          // The claim records exactly the page it issues: a clip answering
+          // it is revalidated against these, server-side.
+          expectedHost: candidate.expectedHost,
+          expectedUrl: candidate.url,
+          expectedOrderId: candidate.expectedOrderId,
           status: "active",
           reason: null,
           cooldownUntil: null,
@@ -241,6 +253,31 @@ export async function readHeldClaim(
   return row ?? null;
 }
 
+/**
+ * Mark this browser's live claim as answered by a page held for review (or
+ * not the claimed page): reporting it completed then parks it as held.
+ */
+export async function markClaimHeld(
+  db: Database,
+  member: CaptureMember,
+  grantId: string,
+  coordinationId: string,
+  now = new Date(),
+): Promise<void> {
+  await repositoryQueries(db)
+    .update(browserCaptureCoordination)
+    .set({ reason: "held_for_review", updatedAt: now })
+    .where(
+      and(
+        memberScope(member),
+        eq(browserCaptureCoordination.id, coordinationId),
+        eq(browserCaptureCoordination.claimedByGrantId, grantId),
+        eq(browserCaptureCoordination.status, "active"),
+        gt(browserCaptureCoordination.claimExpiresAt, now),
+      ),
+    );
+}
+
 const failureCooldown = (attempts: number) =>
   Math.min(
     60 * 60 * 1000 * 2 ** Math.max(0, attempts - 1),
@@ -261,6 +298,7 @@ export async function settleClaim(
   report: BrowserTaskReportInput,
   stillEligible: boolean,
   now = new Date(),
+  options: { heldForReview?: boolean } = {},
 ): Promise<BrowserTaskReportOut> {
   const q = repositoryQueries(db);
   const released = {
@@ -269,6 +307,29 @@ export async function settleClaim(
     updatedAt: now,
   } as const;
   const where = eq(browserCaptureCoordination.id, row.id);
+  // A page that read back as a receipt Cubby held for the member's review
+  // parks the target with that reason until the member decides, whether the
+  // browser reported it completed or (as it does) failed `held_for_review`.
+  if (
+    options.heldForReview &&
+    (report.outcome === "completed" || report.outcome === "failed")
+  ) {
+    await q
+      .update(browserCaptureCoordination)
+      .set({
+        ...released,
+        status: "cooldown",
+        reason: "held_for_review",
+        cooldownUntil: new Date(now.getTime() + SKIPPED_COOLDOWN_MS),
+      })
+      .where(where);
+    return {
+      accepted: true,
+      stillEligible: false,
+      status: "cooldown",
+      heldForReview: true,
+    };
+  }
   switch (report.outcome) {
     case "completed": {
       if (!stillEligible) {
@@ -286,7 +347,12 @@ export async function settleClaim(
         // that scope or captures the held target by hand: a completion
         // racing in from a page loaded before the hold proves nothing about
         // the login now.
-        return { accepted: true, stillEligible: false, status: "closed" };
+        return {
+          accepted: true,
+          stillEligible: false,
+          status: "closed",
+          heldForReview: false,
+        };
       }
       await q
         .update(browserCaptureCoordination)
@@ -297,7 +363,12 @@ export async function settleClaim(
           cooldownUntil: new Date(now.getTime() + STILL_OPEN_COOLDOWN_MS),
         })
         .where(where);
-      return { accepted: true, stillEligible: true, status: "cooldown" };
+      return {
+        accepted: true,
+        stillEligible: true,
+        status: "cooldown",
+        heldForReview: false,
+      };
     }
     case "needs_human": {
       await lockMemberRunner(db, member);
@@ -326,7 +397,12 @@ export async function settleClaim(
           cooldownUntil: null,
         })
         .where(where);
-      return { accepted: true, stillEligible, status: "needs_human" };
+      return {
+        accepted: true,
+        stillEligible,
+        status: "needs_human",
+        heldForReview: false,
+      };
     }
     case "failed":
     case "skipped": {
@@ -344,7 +420,12 @@ export async function settleClaim(
           cooldownUntil: new Date(now.getTime() + wait),
         })
         .where(where);
-      return { accepted: true, stillEligible, status: "cooldown" };
+      return {
+        accepted: true,
+        stillEligible,
+        status: "cooldown",
+        heldForReview: false,
+      };
     }
   }
 }

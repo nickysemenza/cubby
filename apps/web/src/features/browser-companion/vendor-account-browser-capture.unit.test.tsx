@@ -111,6 +111,10 @@ describe("VendorAccount browser capture", () => {
   it("warns when Chrome lacks access Cubby's policy expects, with a resume", async () => {
     stubCaptureServer(
       overview({
+        settings: {
+          ...overview().settings,
+          approvedDomains: ["example-store.test"],
+        },
         grants: [grant({ grantedOrigins: [] })],
         vendorAccounts: [
           policy({
@@ -138,6 +142,44 @@ describe("VendorAccount browser capture", () => {
     expect(
       screen.getByRole("link", { name: "Browser Companion settings" }),
     ).toHaveAttribute("href", "/settings#browser-companion");
+  });
+
+  it("flags a store that isn't approved, and clears once a parent domain is", async () => {
+    stubCaptureServer(
+      overview({
+        grants: [grant()],
+        vendorAccounts: [policy({ passiveCapture: resolution(null, false) })],
+      }),
+    );
+    renderPanel(vi.fn<WriteOverride>(async () => {}));
+    expect(
+      await screen.findByText(
+        /example-store\.test isn.t an approved store yet/u,
+      ),
+    ).toBeVisible();
+    expect(
+      within(modeRow("Capture order pages")).getByText(
+        "Inherited from member default",
+      ),
+    ).toBeVisible();
+  });
+
+  it("treats a store under an approved parent domain as approved", async () => {
+    stubCaptureServer(
+      overview({
+        settings: {
+          ...overview().settings,
+          approvedDomains: ["example-store.test"],
+        },
+        grants: [grant()],
+        vendorAccounts: [
+          policy({ vendorDomains: ["shop.example-store.test"] }),
+        ],
+      }),
+    );
+    renderPanel(vi.fn<WriteOverride>(async () => {}));
+    expect(await screen.findByText("Chrome access granted")).toBeVisible();
+    expect(screen.queryByText(/isn.t an approved store yet/u)).toBeNull();
   });
 
   it("still offers overrides for an account Cubby resolved no policy for", async () => {

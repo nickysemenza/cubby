@@ -366,6 +366,73 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "BrowserOrderLocator.vendorId",
+      from: "row:BrowserOrderLocator",
+      to: "vendor",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Browser Companion memory about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser order locators",
+        description:
+          "Verified order detail pages and receipt fingerprints at this Vendor.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Order memory keeps the Vendor it was verified at; a deleted Vendor resolves no store.",
+        },
+      },
+      order: 13,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Order memory keeps the Vendor it was verified at; a deleted Vendor resolves no store.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Order memory keeps the Vendor it was verified at; the next clip at the survivor records it again.",
+      },
+    }),
+    fkEdge({
+      column: "BrowserProductEvidence.vendorId",
+      from: "row:BrowserProductEvidence",
+      to: "vendor",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Browser Companion memory about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser product evidence",
+        description: "Product pages observed on this Vendor's own site.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Product evidence keeps the Vendor it was observed at; a deleted Vendor resolves no store.",
+        },
+      },
+      order: 14,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Product evidence keeps the Vendor it was observed at; a deleted Vendor resolves no store.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Product evidence keeps the Vendor it was observed at; the next clip at the survivor records it again.",
+      },
+    }),
+    fkEdge({
       column: "OrderMail.vendorId",
       from: "row:OrderMail",
       to: "vendor",

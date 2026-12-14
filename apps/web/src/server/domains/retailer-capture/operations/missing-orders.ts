@@ -1,118 +1,90 @@
 import {
-  browserHostMatchesDomain,
   normalizeBrowserDomain,
   type BrowserMissingOrdersInput,
   type BrowserMissingOrdersOut,
+  type BrowserOrderClassification,
 } from "@cubby/schemas/browser-companion";
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, isNull } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { sourceOrderObservation } from "~/server/db/schema";
-import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
-import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
-import { purchase } from "~/server/generated/entity-table-definitions.gen";
+import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 
-import { orderDetailUrl, vendorDomainsOf } from "../policy/browser-policy";
-import { memberAccounts, type CaptureMember } from "../repo/grants";
-import { memberOwnsPurchase } from "../repo/purchase-scope";
-import { readPurchaseStates } from "../repo/purchase-state";
+import type { CaptureMember } from "../repo/grants";
+import {
+  classifyOrder,
+  findMemberPurchasesByOrder,
+  heldOrderKeys,
+  observedOrderKeys,
+} from "../repo/order-memory";
+import { resolveStoreVendor } from "../repo/store-resolver";
+
+const empty: BrowserMissingOrdersOut = {
+  vendor: null,
+  items: [],
+  missingOrderIds: [],
+  unitemizedOrderIds: [],
+  enrichableOrderIds: [],
+  heldOrderIds: [],
+};
 
 /**
- * Which visible order ids Cubby lacks for this member, read statelessly: the
- * submitted list is checked against the member's observations and Purchases
- * at the page's vendor and its sibling retailer, then discarded. Only orders
- * whose detail page Cubby can construct itself are returned.
+ * What Cubby still needs for each order number visible on any store's order
+ * list, read statelessly: the page's host resolves its Vendor through the
+ * shared store resolver, each id is compared normalized against the member's
+ * Purchases, observations and holds at that Vendor and its sibling retailer,
+ * and the list is discarded. Detail URLs never leave the extension. An id
+ * two Purchases claim is left out rather than guessed.
  */
 export async function findMissingOrders(
   db: Database,
   member: CaptureMember,
   input: BrowserMissingOrdersInput,
 ): Promise<BrowserMissingOrdersOut> {
-  const domain = normalizeBrowserDomain(input.vendorDomain);
-  if (!domain) return { missingOrders: [] };
-  const accounts = (await memberAccounts(db, member)).filter((row) =>
-    vendorDomainsOf(row).some(
-      (vendorDomain) =>
-        browserHostMatchesDomain(domain, vendorDomain) ||
-        browserHostMatchesDomain(vendorDomain, domain),
-    ),
-  );
-  if (accounts.length !== 1) return { missingOrders: [] };
-  const account = accounts[0]!;
-  const domains = vendorDomainsOf(account);
-  const orderIds = [...new Set(input.orderIds)].filter(
-    (orderId) => orderDetailUrl(domains, orderId) !== null,
-  );
-  if (!orderIds.length) return { missingOrders: [] };
-
-  const vendorIds = [
-    parseEntityId("vendor", account.vendorId),
-    ...(await loadSiblingVendorIds(db, account.vendorId)),
-  ];
-  const q = repositoryQueries(db);
-  const keyToOrder = new Map(
-    vendorIds.flatMap((vendorId) =>
-      orderIds.map((orderId) => [
-        sourceOrderKey({ vendorId, orderId }),
-        orderId,
-      ]),
-    ),
-  );
-  const [observed, purchases] = await Promise.all([
-    q
-      .select({ orderKey: sourceOrderObservation.orderKey })
-      .from(sourceOrderObservation)
-      .where(
-        and(
-          eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
-          inArray(sourceOrderObservation.orderKey, [...keyToOrder.keys()]),
-        ),
-      ),
-    q
-      .select({ id: purchase.id, orderId: purchase.orderId })
-      .from(purchase)
-      .where(
-        and(
-          inArray(purchase.orderId, orderIds),
-          inArray(purchase.vendorId, vendorIds),
-          isNull(purchase.deletedAt),
-          memberOwnsPurchase(member),
-        ),
-      ),
-  ]);
-  const observedOrders = new Set(
-    observed.flatMap((row) => {
-      const orderId = keyToOrder.get(row.orderKey);
-      return orderId ? [orderId] : [];
-    }),
-  );
-  const states = await readPurchaseStates(
-    db,
-    purchases.map((row) => row.id),
-  );
-  const purchaseByOrder = new Map<string, string[]>();
-  for (const row of purchases) {
-    if (!row.orderId) continue;
-    purchaseByOrder.set(row.orderId, [
-      ...(purchaseByOrder.get(row.orderId) ?? []),
-      row.id,
-    ]);
+  const host = normalizeBrowserDomain(input.url ?? input.hostname ?? "");
+  if (!host) return empty;
+  const store = await resolveStoreVendor(db, member, host);
+  if (store.kind !== "resolved") return empty;
+  const { vendorIds } = store.vendor;
+  const submitted = new Map<string, string>();
+  for (const raw of input.orderIds) {
+    const orderId = raw.trim();
+    const key = normalizeOrderKey(orderId);
+    if (key && !submitted.has(key)) submitted.set(key, orderId);
   }
+  const keys = [...submitted.keys()];
+  const [purchases, held, observed] = await Promise.all([
+    findMemberPurchasesByOrder(db, member, vendorIds, keys),
+    heldOrderKeys(db, member, vendorIds),
+    observedOrderKeys(db, member, vendorIds, keys),
+  ]);
+  const items: BrowserOrderClassification[] = [];
+  for (const [key, orderId] of submitted) {
+    const found = purchases.get(key) ?? [];
+    const status = classifyOrder({
+      purchases: found,
+      held: held.has(key),
+      observed: observed.has(key),
+    });
+    if (status === "ambiguous") continue;
+    const only = found[0];
+    items.push({
+      orderId,
+      status: only && held.has(key) ? "held" : status,
+      purchaseShortcode: only?.shortcode ?? null,
+      unlinkedItemCount: only ? only.state.unlinkedItemCount : null,
+      missingCoverCount: only ? only.state.missingCoverCount : null,
+    });
+  }
+  const idsWith = (status: BrowserOrderClassification["status"]) =>
+    items.filter((item) => item.status === status).map((item) => item.orderId);
   return {
-    missingOrders: orderIds.flatMap((orderId) => {
-      if (observedOrders.has(orderId)) return [];
-      const ids = purchaseByOrder.get(orderId) ?? [];
-      const reason =
-        ids.length === 0
-          ? ("not_captured" as const)
-          : ids.some((id) => states.get(id)?.itemized)
-            ? null
-            : ("not_itemized" as const);
-      return reason
-        ? [{ orderId, detailUrl: orderDetailUrl(domains, orderId)!, reason }]
-        : [];
-    }),
+    vendor: {
+      vendorId: store.vendor.vendorShortcode,
+      vendorName: store.vendor.vendorName,
+    },
+    items,
+    missingOrderIds: idsWith("missing"),
+    unitemizedOrderIds: idsWith("unitemized"),
+    enrichableOrderIds: idsWith("needs_enrichment"),
+    heldOrderIds: idsWith("held"),
   };
 }

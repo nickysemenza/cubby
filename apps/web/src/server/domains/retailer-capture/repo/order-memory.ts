@@ -1,0 +1,429 @@
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type PurchaseShortcode,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+
+import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
+import type { Database } from "~/server/db";
+import {
+  browserOrderLocator,
+  type BrowserLineLinkProposal,
+} from "~/server/db/browser-companion-schema";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { sourceOrderObservation } from "~/server/db/schema";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/server/domains/purchase-money/repo/order-identity";
+import { purchase } from "~/server/generated/entity-table-definitions.gen";
+
+import type { CaptureMember } from "./grants";
+import { memberOwnsPurchase } from "./purchase-scope";
+import {
+  browserHoldSql,
+  orderStatusOf,
+  readPurchaseStates,
+  type PurchaseState,
+} from "./purchase-state";
+
+/** `order:<NORMALIZED>`, or null for an empty order number. */
+export function orderMemoryKey(orderId: string): string | null {
+  const key = normalizeOrderKey(orderId);
+  return key ? `order:${key}` : null;
+}
+
+export type KnownPurchase = {
+  id: string;
+  shortcode: PurchaseShortcode;
+  orderId: string | null;
+  label: string | null;
+  date: string | null;
+  total: bigint | null;
+  vendorId: string;
+  state: PurchaseState;
+};
+
+/**
+ * The member's own live Purchases at these Vendors (a Vendor and its sibling
+ * retailers) for each order number, matched as `normalizeOrderKey` compares
+ * them. Keyed by normalized order key; several Purchases for one key are all
+ * returned so callers refuse the ambiguity instead of picking one.
+ */
+export async function findMemberPurchasesByOrder(
+  db: Database,
+  member: CaptureMember,
+  vendorIds: readonly VendorId[],
+  orderIds: readonly string[],
+): Promise<Map<string, KnownPurchase[]>> {
+  const keys = [...new Set(orderIds.map(normalizeOrderKey).filter(Boolean))];
+  if (!keys.length || !vendorIds.length) return new Map();
+  const rows = await repositoryQueries(db)
+    .select({
+      id: purchase.id,
+      shortcode: purchase.shortcode,
+      orderId: purchase.orderId,
+      label: purchase.displayLabel,
+      date: purchase.date,
+      total: purchase.statedTotal,
+      vendorId: purchase.vendorId,
+    })
+    .from(purchase)
+    .where(
+      and(
+        inArray(purchase.vendorId, [...vendorIds]),
+        vendorOrderIdsSql(purchase.orderId, keys),
+        isNull(purchase.deletedAt),
+        memberOwnsPurchase(member),
+      ),
+    )
+    .limit(keys.length * 4 + 10);
+  const states = await readPurchaseStates(
+    db,
+    rows.map((row) => row.id),
+  );
+  const out = new Map<string, KnownPurchase[]>();
+  for (const row of rows) {
+    if (!row.orderId) continue;
+    const key = normalizeOrderKey(row.orderId);
+    out.set(key, [
+      ...(out.get(key) ?? []),
+      {
+        id: row.id,
+        shortcode: parseShortcodeFor("purchase", row.shortcode),
+        orderId: row.orderId,
+        label: row.label ?? null,
+        date: row.date ?? null,
+        total: row.total,
+        vendorId: row.vendorId as string,
+        state: states.get(row.id)!,
+      },
+    ]);
+  }
+  return out;
+}
+
+/** One member-owned live Purchase by id, with its state, or null. */
+export async function readMemberPurchase(
+  db: Database,
+  member: CaptureMember,
+  purchaseId: string,
+): Promise<KnownPurchase | null> {
+  const [row] = await repositoryQueries(db)
+    .select({
+      id: purchase.id,
+      shortcode: purchase.shortcode,
+      orderId: purchase.orderId,
+      label: purchase.displayLabel,
+      date: purchase.date,
+      total: purchase.statedTotal,
+      vendorId: purchase.vendorId,
+    })
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.id, parseEntityId("purchase", purchaseId)),
+        isNull(purchase.deletedAt),
+        memberOwnsPurchase(member),
+      ),
+    )
+    .limit(1);
+  if (!row) return null;
+  const state = (await readPurchaseStates(db, [row.id])).get(row.id)!;
+  return {
+    id: row.id,
+    shortcode: parseShortcodeFor("purchase", row.shortcode),
+    orderId: row.orderId,
+    label: row.label ?? null,
+    date: row.date ?? null,
+    total: row.total,
+    vendorId: row.vendorId as string,
+    state,
+  };
+}
+
+/** The member-owned live Purchase with this shortcode, or null. */
+export async function readMemberPurchaseByShortcode(
+  db: Database,
+  member: CaptureMember,
+  shortcode: string,
+): Promise<KnownPurchase | null> {
+  const [row] = await repositoryQueries(db)
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.shortcode, shortcode),
+        isNull(purchase.deletedAt),
+        memberOwnsPurchase(member),
+      ),
+    )
+    .limit(1);
+  return row ? readMemberPurchase(db, member, row.id) : null;
+}
+
+const MAX_HELD = 500;
+
+/**
+ * Normalized order keys of the member's unreleased Browser Companion holds
+ * at these Vendors: a held receipt has no Purchase yet, so it is found by
+ * its order key.
+ */
+export async function heldOrderKeys(
+  db: Database,
+  member: CaptureMember,
+  vendorIds: readonly VendorId[],
+): Promise<Set<string>> {
+  if (!vendorIds.length) return new Set();
+  const rows = await repositoryQueries(db)
+    .select({ orderKey: sourceOrderObservation.orderKey })
+    .from(sourceOrderObservation)
+    .where(
+      and(
+        eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
+        inArray(sourceOrderObservation.vendorId, [...vendorIds]),
+        browserHoldSql(),
+      ),
+    )
+    .orderBy(desc(sourceOrderObservation.createdAt))
+    .limit(MAX_HELD);
+  return new Set(
+    rows.flatMap((row) => {
+      const marker = row.orderKey.indexOf("/order/");
+      if (marker < 0) return [];
+      const key = normalizeOrderKey(row.orderKey.slice(marker + 7));
+      return key ? [key] : [];
+    }),
+  );
+}
+
+/**
+ * Order numbers the member's mail or other imports already observed at these
+ * Vendors without a Purchase yet: an observed order is not missing, it is
+ * unitemized until a Purchase with lines exists.
+ */
+export async function observedOrderKeys(
+  db: Database,
+  member: CaptureMember,
+  vendorIds: readonly VendorId[],
+  orderIds: readonly string[],
+): Promise<Set<string>> {
+  const keys = [...new Set(orderIds.map(normalizeOrderKey).filter(Boolean))];
+  if (!keys.length || !vendorIds.length) return new Set();
+  const suffix = sql`substring(${sourceOrderObservation.orderKey} from position('/order/' in ${sourceOrderObservation.orderKey}) + 7)`;
+  const rows = await repositoryQueries(db)
+    .select({ orderKey: sourceOrderObservation.orderKey })
+    .from(sourceOrderObservation)
+    .where(
+      and(
+        eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
+        inArray(sourceOrderObservation.vendorId, [...vendorIds]),
+        sql`position('/order/' in ${sourceOrderObservation.orderKey}) > 0`,
+        vendorOrderIdsSql(suffix, keys),
+      ),
+    )
+    .limit(keys.length * 4 + 10);
+  return new Set(
+    rows.map((row) =>
+      normalizeOrderKey(
+        row.orderKey.slice(row.orderKey.indexOf("/order/") + 7),
+      ),
+    ),
+  );
+}
+
+export type OrderLocatorRow = typeof browserOrderLocator.$inferSelect;
+
+/** The member's verified locators at these Vendors for a detail URL. */
+export async function locatorsByUrl(
+  db: Database,
+  member: CaptureMember,
+  vendorIds: readonly VendorId[],
+  urls: readonly string[],
+): Promise<OrderLocatorRow[]> {
+  const verified = [
+    ...new Set(
+      urls.map(verifiedPageUrl).filter((url): url is string => url !== null),
+    ),
+  ];
+  if (!verified.length || !vendorIds.length) return [];
+  return repositoryQueries(db)
+    .select()
+    .from(browserOrderLocator)
+    .where(
+      and(
+        eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+        inArray(browserOrderLocator.vendorId, [...vendorIds]),
+        inArray(browserOrderLocator.detailUrl, verified),
+        isNotNull(browserOrderLocator.verifiedAt),
+      ),
+    )
+    .limit(5);
+}
+
+/** The member's memory rows at these Vendors for these keys. */
+export async function locatorsByKey(
+  db: Database,
+  member: CaptureMember,
+  vendorIds: readonly VendorId[],
+  orderKeys: readonly string[],
+): Promise<OrderLocatorRow[]> {
+  if (!orderKeys.length || !vendorIds.length) return [];
+  return repositoryQueries(db)
+    .select()
+    .from(browserOrderLocator)
+    .where(
+      and(
+        eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+        inArray(browserOrderLocator.vendorId, [...vendorIds]),
+        inArray(browserOrderLocator.orderKey, [...orderKeys]),
+      ),
+    );
+}
+
+/**
+ * Remember what the browser verified about one order: its detail URL (only a
+ * verified HTTPS page; signed, tokenized, redirect and tracking links are
+ * dropped), the Purchase it converged on, and the receipt fingerprint. An
+ * existing detail URL or Purchase is never cleared by a later, emptier read.
+ */
+export async function recordOrderMemory(
+  db: Database,
+  member: CaptureMember,
+  input: {
+    vendorId: VendorId;
+    orderKey: string;
+    orderId: string | null;
+    purchaseId: string | null;
+    detailUrl: string | null;
+    fingerprint: string | null;
+  },
+): Promise<void> {
+  const now = new Date();
+  const detailUrl = input.detailUrl ? verifiedPageUrl(input.detailUrl) : null;
+  await repositoryQueries(db)
+    .insert(browserOrderLocator)
+    .values({
+      ledgerPartyId: member.ledgerPartyId,
+      vendorId: input.vendorId,
+      orderKey: input.orderKey,
+      orderId: input.orderId,
+      purchaseId: input.purchaseId
+        ? parseEntityId("purchase", input.purchaseId)
+        : null,
+      detailUrl,
+      verifiedAt: detailUrl ? now : null,
+      receiptFingerprint: input.fingerprint,
+      fingerprintedAt: input.fingerprint ? now : null,
+    })
+    .onConflictDoUpdate({
+      target: [
+        browserOrderLocator.ledgerPartyId,
+        browserOrderLocator.vendorId,
+        browserOrderLocator.orderKey,
+      ],
+      set: {
+        orderId: sql`coalesce(excluded."orderId", ${browserOrderLocator.orderId})`,
+        purchaseId: sql`coalesce(excluded."purchaseId", ${browserOrderLocator.purchaseId})`,
+        detailUrl: sql`coalesce(excluded."detailUrl", ${browserOrderLocator.detailUrl})`,
+        verifiedAt: sql`coalesce(excluded."verifiedAt", ${browserOrderLocator.verifiedAt})`,
+        receiptFingerprint: sql`coalesce(excluded."receiptFingerprint", ${browserOrderLocator.receiptFingerprint})`,
+        fingerprintedAt: sql`coalesce(excluded."fingerprintedAt", ${browserOrderLocator.fingerprintedAt})`,
+        updatedAt: now,
+      },
+    });
+}
+
+const MAX_LINE_PROPOSALS = 100;
+
+/**
+ * Stage nonfinancial Product-link proposals for an order's unlinked item
+ * lines on the order's memory row: one per Expense line and listing URL, the
+ * newest replacing an older one for the same line. Advisory evidence only;
+ * nothing here writes an Expense, Purchase, allocation or settlement. The
+ * number of proposals that are new or changed.
+ */
+export async function recordLineLinkProposals(
+  db: Database,
+  member: CaptureMember,
+  input: {
+    vendorId: VendorId;
+    orderKey: string;
+    orderId: string | null;
+    purchaseId: string;
+    proposals: readonly Omit<BrowserLineLinkProposal, "observedAt">[];
+  },
+): Promise<number> {
+  if (!input.proposals.length) return 0;
+  const [current] = await repositoryQueries(db)
+    .select({ proposals: browserOrderLocator.lineLinkProposals })
+    .from(browserOrderLocator)
+    .where(
+      and(
+        eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+        eq(browserOrderLocator.vendorId, input.vendorId),
+        eq(browserOrderLocator.orderKey, input.orderKey),
+      ),
+    )
+    .for("update");
+  const now = new Date();
+  const byLine = new Map(
+    (current?.proposals ?? []).map((row) => [row.expenseId, row]),
+  );
+  let changed = 0;
+  for (const proposal of input.proposals) {
+    const before = byLine.get(proposal.expenseId);
+    if (
+      before &&
+      before.productUrl === proposal.productUrl &&
+      before.stagedMediaKey === proposal.stagedMediaKey &&
+      before.sku === proposal.sku
+    )
+      continue;
+    byLine.set(proposal.expenseId, {
+      ...proposal,
+      observedAt: now.toISOString(),
+    });
+    changed++;
+  }
+  if (!changed) return 0;
+  const proposals = [...byLine.values()].slice(-MAX_LINE_PROPOSALS);
+  await repositoryQueries(db)
+    .insert(browserOrderLocator)
+    .values({
+      ledgerPartyId: member.ledgerPartyId,
+      vendorId: input.vendorId,
+      orderKey: input.orderKey,
+      orderId: input.orderId,
+      purchaseId: parseEntityId("purchase", input.purchaseId),
+      lineLinkProposals: proposals,
+    })
+    .onConflictDoUpdate({
+      target: [
+        browserOrderLocator.ledgerPartyId,
+        browserOrderLocator.vendorId,
+        browserOrderLocator.orderKey,
+      ],
+      set: {
+        purchaseId: sql`coalesce(${browserOrderLocator.purchaseId}, excluded."purchaseId")`,
+        lineLinkProposals: sql`excluded."lineLinkProposals"`,
+        updatedAt: now,
+      },
+    });
+  return changed;
+}
+
+/** The order status of a known order key: Purchase first, then hold, then mail. */
+export function classifyOrder(input: {
+  purchases: readonly KnownPurchase[];
+  held: boolean;
+  observed: boolean;
+}): ReturnType<typeof orderStatusOf> | "ambiguous" {
+  if (input.purchases.length > 1) return "ambiguous";
+  const [only] = input.purchases;
+  if (only) return orderStatusOf(only.state);
+  if (input.held) return "held";
+  return input.observed ? "unitemized" : "missing";
+}

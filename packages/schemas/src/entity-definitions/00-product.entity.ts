@@ -302,6 +302,40 @@ export const { definition, readSchemas } = defineEntityModel(
         },
       }),
       fkEdge({
+        column: "BrowserProductEvidence.productId",
+        from: "row:BrowserProductEvidence",
+        to: "product",
+        ownership: {
+          kind: "excluded",
+          reason:
+            "Browser Companion memory about entities, not a relationship between them.",
+        },
+        toEnd: {
+          role: "metadata",
+          label: "browser product evidence",
+          description:
+            "Merchant product pages a member's browser observed for this Product.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason:
+              "Product evidence is advisory and is read only for live Products.",
+          },
+        },
+        order: 15,
+        onDelete: {
+          code: "preserve-browser-companion",
+          effect: "preserve",
+          description:
+            "Product evidence is advisory and is read only for live Products.",
+        },
+        onMerge: {
+          code: "preserve-browser-companion",
+          effect: "preserve",
+          description:
+            "Product evidence keeps the Product it was observed for; the survivor gathers its own.",
+        },
+      }),
+      fkEdge({
         column: "ImportSourceProduct.productId",
         from: "row:ImportSourceProduct",
         to: "product",

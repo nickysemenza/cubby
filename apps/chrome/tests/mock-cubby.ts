@@ -17,22 +17,18 @@ import {
   browserTaskReportInput,
   browserTaskReportOut,
   resumeBrowserHandoffOut,
+  type BrowserClipInput,
+  type BrowserOrderStatus,
   type BrowserTaskReportInput,
 } from "@cubby/schemas/browser-companion";
-import {
-  retailerIntakeExternalKey,
-  retailerIntakeResult,
-  retailerIntakeSubmission,
-  type RetailerIntakeOrder,
-} from "@cubby/schemas/retailer-intake";
 
 /**
  * A local stand-in for Cubby's browser-companion endpoints. Every request body
- * is parsed with the server's own schema from `@cubby/schemas` (receipts with
- * the real intake schema), and every answer is parsed with the server's
- * output schema before it is sent, so drift on either side fails the test
- * that hit it. It keeps everything in memory and writes nothing anywhere.
- * All data is synthetic.
+ * is parsed with the server's own schema from
+ * `@cubby/schemas/browser-companion`, and every answer is parsed with the
+ * server's output schema before it is sent, so drift on either side fails the
+ * test that hit it. It keeps everything in memory and writes nothing
+ * anywhere. All data is synthetic.
  */
 type WireInput<Schema extends { _zod: { input: unknown } }> =
   Schema["_zod"]["input"];
@@ -41,6 +37,14 @@ export type MockConfig = WireInput<typeof browserCompanionConfig>;
 export type MockVendorAccount = MockConfig["vendorAccounts"][number];
 export type MockHandoff = MockConfig["activeHandoffs"][number];
 export type MockContext = WireInput<typeof browserContextOut>;
+export type MockClipAnswer = WireInput<typeof browserClipOut>;
+/** What Cubby holds for one order number, for missing-orders and context. */
+export type MockOrder = {
+  status: BrowserOrderStatus;
+  purchaseShortcode?: string;
+  unlinkedItemCount?: number;
+  missingCoverCount?: number;
+};
 export type MockTask = NonNullable<
   WireInput<typeof browserTaskClaimOut>["task"]
 >;
@@ -57,12 +61,12 @@ export type MockCubby = {
   origin: string;
   token: string;
   connectionCode: string;
-  /** Every accepted receipt capture, in order. */
-  requests: RetailerIntakeOrder[];
-  /** Raw receipt bodies, to prove nothing beyond the contract was sent. */
-  rawBodies: string[];
-  /** Distinct orders recorded (what convergence would see). */
-  orders: Map<string, RetailerIntakeOrder>;
+  /** Every accepted clip, parsed, in order. */
+  clips: ClipInput[];
+  /** Orders Cubby holds, by normalized order number; others are missing. */
+  orders: Map<string, MockOrder>;
+  /** Overrides for the next clip answers, first first. */
+  clipAnswers: Partial<MockClipAnswer>[];
   /** Every authorized call, in order. */
   calls: Call[];
   callsTo(path: string): Call[];
@@ -76,6 +80,8 @@ export type MockCubby = {
   /** Tasks handed out by `POST /tasks/next`, first first. */
   tasks: MockTask[];
   reports: { id: string; body: BrowserTaskReportInput }[];
+  /** What Cubby answered each report, in order. */
+  reportAnswers: WireInput<typeof browserTaskReportOut>[];
   configResponses: number[];
   /** Requests and answers that broke the wire contract; must stay empty. */
   violations: ContractViolation[];
@@ -95,12 +101,59 @@ const readBody = (request: IncomingMessage) =>
 /** Shortcode body characters (no 0/O, 1/I/L), as Cubby mints them. */
 const SHORTCODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
+/**
+ * An order number as Cubby compares it: trimmed, leading `#` dropped,
+ * upper-cased, hyphens kept (`#SYN-1001` is `SYN-1001`, never `SYN1001`).
+ */
+export const orderKey = (orderId: string) =>
+  orderId.trim().replace(/^#\s*/u, "").toUpperCase();
+
+type ClipInput = BrowserClipInput;
+
+/**
+ * The clip rules Cubby's clip handler enforces beyond the schema, checked on
+ * the raw body: `approveDomain: true` always names its `approveDomainScope`,
+ * which never keeps a leading `www.`; a `background` clip names its `taskId`
+ * and no other trigger does; a `backfill` clip (a quiet backfill) is only for
+ * an approved store whose effective quiet backfill is on. A member-clicked
+ * sync is `manual`.
+ */
+function clipRuleIssues(raw: Record<string, unknown>, config: MockConfig) {
+  const issues: string[] = [];
+  const scope = raw["approveDomainScope"];
+  if (raw["approveDomain"] === true && typeof scope !== "string")
+    issues.push("approveDomain without approveDomainScope");
+  if (typeof scope === "string" && /^www\./iu.test(scope.trim()))
+    issues.push("approveDomainScope keeps www.");
+  if (raw["approveDomain"] !== true && scope !== undefined)
+    issues.push("approveDomainScope without approveDomain");
+  const trigger = raw["trigger"];
+  if ((trigger === "background") !== (raw["taskId"] !== undefined))
+    issues.push("taskId goes with trigger background only");
+  if (trigger === "backfill") {
+    const host = URL.canParse(String(raw["pageUrl"]))
+      ? new URL(String(raw["pageUrl"])).hostname
+      : "";
+    const account = config.vendorAccounts.find((candidate) =>
+      covers(candidate.vendorDomains, host),
+    );
+    const quiet =
+      account?.quietBackfill.value ?? config.settings.quietOrderListBackfill;
+    if (!covers(config.approvedDomains, host) || !quiet)
+      issues.push("backfill on a store without quiet backfill");
+  }
+  return issues;
+}
+
 /** The synthetic Purchase shortcode the mock files an order under. */
 export const purchaseShortcodeFor = (orderId: string) =>
   "PUR-" +
-  orderId
-    .replaceAll("-", "")
+  orderKey(orderId)
+    .replaceAll(/[^A-Z0-9]/gu, "")
+    .padStart(5, "2")
     .slice(-5)
+    .replaceAll(/[01]/gu, "2")
+    .replaceAll(/[ILO]/gu, "X")
     .replaceAll(/\d/gu, (digit) => SHORTCODE_CHARS[Number(digit)]!);
 
 /** A VendorAccount override set explicitly to `value`. */
@@ -147,29 +200,17 @@ const health = () => ({
   chromePermissionHealthy: true,
 });
 
-export const amazonAccount: MockVendorAccount = {
-  vendorAccountId: "VACCT-AMZ22",
-  vendorId: "VEN-AMZ22",
-  vendorName: "Amazon",
+/** The synthetic store's account: known to Cubby, not yet approved. */
+export const shopAccount: MockVendorAccount = {
+  vendorAccountId: "VACCT-SHP22",
+  vendorId: "VEN-SHP22",
+  vendorName: "Example Shop",
   accountLabel: "Example Member",
-  vendorDomains: ["amazon.com"],
-  siblingDomains: ["wholefoodsmarket.com"],
+  vendorDomains: ["shop.example"],
+  siblingDomains: [],
   passiveCapture: policy(true),
   quietBackfill: policy(false),
   backgroundFetch: inherited(false),
-  health: health(),
-};
-
-export const wholeFoodsAccount: MockVendorAccount = {
-  vendorAccountId: "VACCT-WFM22",
-  vendorId: "VEN-WFM22",
-  vendorName: "Whole Foods Market",
-  accountLabel: "Example Member",
-  vendorDomains: ["wholefoodsmarket.com"],
-  siblingDomains: ["amazon.com"],
-  passiveCapture: policy(true),
-  quietBackfill: policy(false),
-  backgroundFetch: policy(false),
   health: health(),
 };
 
@@ -192,24 +233,19 @@ export function defaultConfig(): MockConfig {
       backgroundOrderFetch: false,
       backgroundDailyCap: 15,
       macSignInNotifications: true,
-      approvedDomains: ["amazon.com", "wholefoodsmarket.com"],
+      approvedDomains: [],
       deniedDomains: [],
     },
-    vendorAccounts: [structuredClone(amazonAccount)],
-    approvedDomains: ["amazon.com", "wholefoodsmarket.com"],
+    vendorAccounts: [structuredClone(shopAccount)],
+    approvedDomains: [],
     effectiveDeniedDomains: ["blocked.example"],
     activeHandoffs: [],
   };
 }
 
-const emptyContext = (): MockContext => ({
-  purchase: null,
-  product: null,
-  recentProjects: [],
-  recentProducts: [],
-  domainApproved: false,
-  vendorAccount: null,
-});
+/** Whether `host` falls under one of `domains`. */
+const covers = (domains: readonly string[], host: string) =>
+  domains.some((domain) => host === domain || host.endsWith("." + domain));
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
@@ -223,9 +259,10 @@ const ENTITY_PREFIX = {
 export async function startMockCubby(): Promise<MockCubby> {
   const token = `cct_${"T".repeat(43)}`;
   const state = {
-    requests: [] as RetailerIntakeOrder[],
-    rawBodies: [] as string[],
-    orders: new Map<string, RetailerIntakeOrder>(),
+    clips: [] as ClipInput[],
+    orders: new Map<string, MockOrder>(),
+    clipAnswers: [] as Partial<MockClipAnswer>[],
+    fingerprints: new Set<string>(),
     calls: [] as Call[],
     uploads: new Map<string, { contentType: string; bytes: number }>(),
     config: defaultConfig(),
@@ -233,6 +270,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     contexts: new Map<string, Partial<MockContext>>(),
     tasks: [] as MockTask[],
     reports: [] as { id: string; body: BrowserTaskReportInput }[],
+    reportAnswers: [] as WireInput<typeof browserTaskReportOut>[],
     configResponses: [] as number[],
     violations: [] as ContractViolation[],
     revokedBy: null as MockCubby["revokedBy"],
@@ -305,12 +343,182 @@ export async function startMockCubby(): Promise<MockCubby> {
     return "IMG-" + body;
   };
 
+  /** `POST /api/capture/clip`. */
+  const answerClip = (path: string, body: unknown, send: Send) => {
+    const issues = clipRuleIssues(
+      (body ?? {}) as Record<string, unknown>,
+      state.config,
+    );
+    if (issues.length) {
+      state.violations.push({ path, side: "request", issues });
+      return send(422, {
+        error: "invalid_payload",
+        message: "The clip breaks the Browser Companion clip rules.",
+        issues,
+      });
+    }
+    const input: ClipInput | null = accept(path, browserClipInput, body, send);
+    if (!input) return;
+    state.clips.push(input);
+    const resolved =
+      input.destination === "auto" ? "document" : input.destination;
+    const attachedTo = input.targetProductId
+      ? ("product" as const)
+      : input.targetProjectId
+        ? ("project" as const)
+        : input.targetPurchaseId
+          ? ("purchase" as const)
+          : null;
+    const kind =
+      resolved === "recipe"
+        ? ("recipe" as const)
+        : resolved === "order"
+          ? ("purchase" as const)
+          : resolved === "product"
+            ? ("product" as const)
+            : attachedTo;
+    const intent = input.intent ?? "save";
+    const order = resolved === "order";
+    const lines = input.lineEvidence ?? [];
+    // A passive revisit with the same receipt facts reads nothing.
+    const deduped =
+      order &&
+      input.trigger === "passive" &&
+      input.receiptFingerprint !== undefined &&
+      state.fingerprints.has(input.receiptFingerprint);
+    if (input.receiptFingerprint)
+      state.fingerprints.add(input.receiptFingerprint);
+    const shortcode =
+      kind === "purchase"
+        ? (input.targetPurchaseId ??
+          (input.orderId ? purchaseShortcodeFor(input.orderId) : "PUR-SYN22"))
+        : kind
+          ? `${ENTITY_PREFIX[kind]}-SYN22`
+          : null;
+    if (order && input.orderId && !deduped)
+      state.orders.set(orderKey(input.orderId), {
+        status: "complete",
+        purchaseShortcode: shortcode!,
+      });
+    return reply(
+      path,
+      browserClipOut,
+      {
+        destination: resolved,
+        intent,
+        stage: order
+          ? "itemized"
+          : resolved === "document" || resolved === "product_cover"
+            ? "attached"
+            : "created",
+        entity:
+          kind && shortcode ? { kind, shortcode, title: input.title } : null,
+        preview: { summary: `Saved ${resolved} to Cubby.` },
+        attachedMedia: input.stagedMediaKeys ?? [],
+        domainApproved: input.approveDomain ?? false,
+        reviewReasons: [],
+        deduped,
+        enrichment:
+          order && intent === "enrich"
+            ? {
+                matchedLineCount: lines.length,
+                ambiguousLineCount: 0,
+                unmatchedLineCount: 0,
+                enrichedProductsCount: lines.filter((line) => line.productUrl)
+                  .length,
+                attachedCoversCount: lines.filter((line) => line.stagedMediaKey)
+                  .length,
+                queuedEnrichmentCount: 0,
+              }
+            : null,
+        ...state.clipAnswers.shift(),
+      },
+      send,
+    );
+  };
+
+  /** `POST /api/capture/context`. */
+  const answerContext = (path: string, body: unknown, send: Send) => {
+    const input = accept(path, browserContextInput, body, send);
+    if (!input) return;
+    const match = [...state.contexts.entries()].find(([prefix]) =>
+      input.url.startsWith(prefix),
+    );
+    const host = new URL(input.url).hostname;
+    const approved = covers(state.config.approvedDomains, host);
+    const account = state.config.vendorAccounts.find((candidate) =>
+      covers(candidate.vendorDomains, host),
+    );
+    return reply(
+      path,
+      browserContextOut,
+      {
+        purchase: null,
+        orderStatus: input.orderId ? "missing" : null,
+        product: null,
+        vendor: account
+          ? { vendorId: account.vendorId, vendorName: account.vendorName }
+          : null,
+        recentProjects: [],
+        recentProducts: [],
+        domainApproved: approved,
+        // The registrable store domain, as Cubby proposes it.
+        suggestedApprovalDomain: approved
+          ? null
+          : host.split(".").slice(-2).join("."),
+        vendorAccount: account ?? null,
+        ...match?.[1],
+      },
+      send,
+    );
+  };
+
+  /** `POST /api/capture/missing-orders`. */
+  const answerMissingOrders = (path: string, body: unknown, send: Send) => {
+    const input = accept(path, browserMissingOrdersInput, body, send);
+    if (!input) return;
+    const host = input.url ? new URL(input.url).hostname : input.hostname!;
+    const account = state.config.vendorAccounts.find((candidate) =>
+      covers(candidate.vendorDomains, host),
+    );
+    const items = [...new Set(input.orderIds.map((id) => id.trim()))].map(
+      (orderId) => {
+        const known = state.orders.get(orderKey(orderId));
+        return {
+          orderId,
+          status: known?.status ?? ("missing" as const),
+          purchaseShortcode: known?.purchaseShortcode ?? null,
+          unlinkedItemCount: known?.unlinkedItemCount ?? null,
+          missingCoverCount: known?.missingCoverCount ?? null,
+        };
+      },
+    );
+    const ids = (status: BrowserOrderStatus) =>
+      items
+        .filter((item) => item.status === status)
+        .map((item) => item.orderId);
+    return reply(
+      path,
+      browserMissingOrdersOut,
+      {
+        vendor: account
+          ? { vendorId: account.vendorId, vendorName: account.vendorName }
+          : null,
+        items,
+        missingOrderIds: ids("missing"),
+        unitemizedOrderIds: ids("unitemized"),
+        enrichableOrderIds: ids("needs_enrichment"),
+        heldOrderIds: ids("held"),
+      },
+      send,
+    );
+  };
+
   /** Answers an authorized capture-API call. */
   const answer = (
     path: string,
     method: string,
     body: Record<string, unknown> | null,
-    raw: string,
     ifNoneMatch: string | undefined,
     send: Send,
   ) => {
@@ -335,36 +543,6 @@ export async function startMockCubby(): Promise<MockCubby> {
       if (!accept(path, browserCompanionHeartbeatInput, body, send)) return;
       return send(204);
     }
-    if (path === "/api/capture/retailer") {
-      state.rawBodies.push(raw);
-      const parsed = retailerIntakeSubmission.safeParse(body);
-      if (!parsed.success)
-        return send(422, {
-          error: "invalid_payload",
-          message: JSON.stringify(parsed.error.issues),
-        });
-      const { order } = parsed.data;
-      state.requests.push(order);
-      const key = retailerIntakeExternalKey(order.retailer, order.orderId);
-      const replayed = state.orders.has(key);
-      state.orders.set(key, order);
-      return reply(
-        path,
-        retailerIntakeResult,
-        {
-          status: replayed ? "replayed" : "ingested",
-          externalKey: key,
-          extractionStatus: "ok",
-          extractionReason: null,
-          match: replayed ? "already_captured" : "new_order",
-          stage: "itemized",
-          purchaseShortcode: purchaseShortcodeFor(order.orderId),
-          completenessScore: 0.8,
-          openGapCount: 1,
-        },
-        send,
-      );
-    }
     if (path === "/api/capture/media-upload") {
       const input = accept(path, browserMediaUploadInput, body, send);
       if (!input) return;
@@ -384,86 +562,10 @@ export async function startMockCubby(): Promise<MockCubby> {
         send,
       );
     }
-    if (path === "/api/capture/clip") {
-      const input = accept(path, browserClipInput, body, send);
-      if (!input) return;
-      const resolved =
-        input.destination === "auto" ? "document" : input.destination;
-      const attachedTo = input.targetProductId
-        ? ("product" as const)
-        : input.targetProjectId
-          ? ("project" as const)
-          : input.targetPurchaseId
-            ? ("purchase" as const)
-            : null;
-      const kind =
-        resolved === "recipe"
-          ? ("recipe" as const)
-          : resolved === "order"
-            ? ("purchase" as const)
-            : resolved === "product"
-              ? ("product" as const)
-              : attachedTo;
-      return reply(
-        path,
-        browserClipOut,
-        {
-          destination: resolved,
-          stage:
-            resolved === "order"
-              ? "needs_review"
-              : resolved === "document" || resolved === "product_cover"
-                ? "attached"
-                : "created",
-          entity: kind
-            ? {
-                kind,
-                shortcode: `${ENTITY_PREFIX[kind]}-SYN22`,
-                title: input.title,
-              }
-            : null,
-          preview: { summary: `Saved ${resolved} to Cubby.` },
-          attachedMedia: input.stagedMediaKeys ?? [],
-          domainApproved: input.approveDomain ?? false,
-          reviewReasons: resolved === "order" ? ["synthetic_review"] : [],
-        },
-        send,
-      );
-    }
-    if (path === "/api/capture/context") {
-      const input = accept(path, browserContextInput, body, send);
-      if (!input) return;
-      const match = [...state.contexts.entries()].find(([prefix]) =>
-        input.url.startsWith(prefix),
-      );
-      return reply(
-        path,
-        browserContextOut,
-        { ...emptyContext(), ...match?.[1] },
-        send,
-      );
-    }
-    if (path === "/api/capture/missing-orders") {
-      const input = accept(path, browserMissingOrdersInput, body, send);
-      if (!input) return;
-      return reply(
-        path,
-        browserMissingOrdersOut,
-        {
-          missingOrders: input.orderIds
-            .filter(
-              (id) =>
-                !state.orders.has(retailerIntakeExternalKey("amazon", id)),
-            )
-            .map((id) => ({
-              orderId: id,
-              detailUrl: `https://www.amazon.com/gp/your-account/order-details?orderID=${id}`,
-              reason: "not_captured",
-            })),
-        },
-        send,
-      );
-    }
+    if (path === "/api/capture/clip") return answerClip(path, body, send);
+    if (path === "/api/capture/context") return answerContext(path, body, send);
+    if (path === "/api/capture/missing-orders")
+      return answerMissingOrders(path, body, send);
     if (path === "/api/capture/tasks/next") {
       const input = accept(path, browserTaskClaimInput, body, send);
       if (!input) return;
@@ -495,21 +597,25 @@ export async function startMockCubby(): Promise<MockCubby> {
       const input = accept(path, browserTaskReportInput, body, send);
       if (!input) return;
       state.reports.push({ id, body: input });
-      return reply(
-        path,
-        browserTaskReportOut,
-        {
-          accepted: true,
-          stillEligible: input.outcome !== "completed",
-          status:
-            input.outcome === "completed"
-              ? "closed"
-              : input.outcome === "needs_human"
-                ? "needs_human"
-                : "active",
-        },
-        send,
-      );
+      // A receipt Cubby holds for review cools the gap down: it is not
+      // eligible again until the member settles it.
+      const held =
+        input.outcome === "failed" && input.reason === "held_for_review";
+      const answer = {
+        accepted: true,
+        stillEligible: input.outcome !== "completed" && !held,
+        status:
+          input.outcome === "completed"
+            ? ("closed" as const)
+            : input.outcome === "needs_human"
+              ? ("needs_human" as const)
+              : held
+                ? ("cooldown" as const)
+                : ("active" as const),
+        heldForReview: held,
+      };
+      state.reportAnswers.push(answer);
+      return reply(path, browserTaskReportOut, answer, send);
     }
     const resumeMatch = /^\/api\/capture\/handoffs\/([^/]+)\/resume$/u.exec(
       path,
@@ -599,7 +705,6 @@ export async function startMockCubby(): Promise<MockCubby> {
         path,
         request.method ?? "",
         body,
-        raw,
         request.headers["if-none-match"],
         send,
       );
@@ -614,14 +719,14 @@ export async function startMockCubby(): Promise<MockCubby> {
     origin,
     token,
     connectionCode: `cubbycap1.${encodedOrigin}.${token}`,
-    get requests() {
-      return state.requests;
-    },
-    get rawBodies() {
-      return state.rawBodies;
+    get clips() {
+      return state.clips;
     },
     get orders() {
       return state.orders;
+    },
+    get clipAnswers() {
+      return state.clipAnswers;
     },
     get calls() {
       return state.calls;
@@ -647,6 +752,9 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     get reports() {
       return state.reports;
+    },
+    get reportAnswers() {
+      return state.reportAnswers;
     },
     get configResponses() {
       return state.configResponses;

@@ -47,8 +47,47 @@ describe("JSON-LD tender", () => {
     "Cash",
     { "@id": "http://purl.org/goodrelations/v1#VISA" },
     { "@type": "PaymentMethod", name: "Debit card" },
-  ])("passes one plain tender %j as clean", (method) => {
-    expect(tenderOf(method)).toEqual({ clean: true, tender: "single_payment" });
+  ])(
+    "never manufactures a payment from one plain tender %j alone",
+    (method) => {
+      // `paymentMethod` names a method, never an amount paid: no payment is
+      // made up for the total, so the order is never tender-clean on it.
+      expect(isCleanPaymentMethod(method)).toBe(true);
+      expect(tenderOf(method)).toEqual({ clean: false, tender: "not_printed" });
+      expect(orderFromJsonLd([order(method)])!.payments).toEqual([]);
+    },
+  );
+
+  it("never turns cash into a card payment", () => {
+    const extracted = orderFromJsonLd([order("Cash")])!;
+    expect(extracted.payments).toEqual([]);
+    expect(extracted.tenderNotes).toEqual(["Cash"]);
+    // A model read claiming a card paid in cash is not clean either.
+    expect(
+      tenderClean({
+        ...extracted,
+        tender: "single_payment",
+        tenderNotes: [],
+        payments: [
+          { tender: "card", label: "Cash", amount: 10, cardLastFour: null },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      tenderClean({
+        ...extracted,
+        tender: "single_payment",
+        tenderNotes: [],
+        payments: [
+          {
+            tender: "card",
+            label: "Card ending 0000",
+            amount: 10,
+            cardLastFour: "0000",
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 
   it.each([

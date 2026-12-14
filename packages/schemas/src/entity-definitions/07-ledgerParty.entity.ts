@@ -135,6 +135,73 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "BrowserOrderLocator.ledgerPartyId",
+      from: "row:BrowserOrderLocator",
+      to: "ledgerParty",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Browser Companion memory about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser order locators",
+        description:
+          "Order detail pages and receipt fingerprints this member's browsers verified.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason: "A deleted member's browsers read no further order memory.",
+        },
+      },
+      order: 94,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "A deleted member's browsers read no further order memory.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Browser order memory stays with the member whose browser verified it.",
+      },
+    }),
+    fkEdge({
+      column: "BrowserProductEvidence.ledgerPartyId",
+      from: "row:BrowserProductEvidence",
+      to: "ledgerParty",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Browser Companion memory about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "history",
+        label: "browser product evidence",
+        description:
+          "Product pages this member's browsers observed on a merchant's own site.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "A deleted member's browsers record no further product evidence.",
+        },
+      },
+      order: 95,
+      onDelete: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "A deleted member's browsers record no further product evidence.",
+      },
+      onMerge: {
+        code: "preserve-browser-companion",
+        effect: "preserve",
+        description:
+          "Browser product evidence stays with the member whose browser observed it.",
+      },
+    }),
+    fkEdge({
       column: "SourceOrderObservation.ledgerPartyId",
       from: "row:SourceOrderObservation",
       to: "ledgerParty",

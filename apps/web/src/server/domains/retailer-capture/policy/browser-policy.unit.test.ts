@@ -1,6 +1,7 @@
 import { DEFAULT_BROWSER_COMPANION_SETTINGS } from "@cubby/schemas/browser-companion";
 import { describe, expect, it } from "vite-plus/test";
 
+import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import { purchaseStateOf } from "../repo/purchase-state";
@@ -8,6 +9,7 @@ import {
   autoSettleDecision,
   conservationRefusal,
   orderFromJsonLd,
+  pageConflictCues,
   tenderClean,
   type AutoSettleFacts,
 } from "./ai-receipt-extraction";
@@ -15,10 +17,17 @@ import {
   approveDomain,
   etagMatches,
   isApprovedHost,
-  orderDetailUrl,
   originCoversDomain,
   resolveAccountPolicy,
 } from "./browser-policy";
+import {
+  approvalScope,
+  bestVendorMatch,
+  isApprovableDomain,
+  registrableDomain,
+  requestedApprovalScope,
+  sameStoreOrigin,
+} from "./domain-scope";
 
 const settings = DEFAULT_BROWSER_COMPANION_SETTINGS;
 
@@ -74,8 +83,13 @@ describe("VendorAccount browser overrides", () => {
       browserQuietBackfillOverride: null,
       browserBackgroundFetchOverride: null,
     };
+    const approved = {
+      ...settings,
+      approvedDomains: ["example-retailer.test"],
+    };
     expect(
-      resolveAccountPolicy(empty, settings, ["amazon.com"]).passiveCapture,
+      resolveAccountPolicy(empty, approved, ["example-retailer.test"])
+        .passiveCapture,
     ).toMatchObject({ mode: "inherit", value: true, fallbackValue: true });
     expect(
       resolveAccountPolicy(empty, settings, ["shop.example"]).passiveCapture,
@@ -98,46 +112,101 @@ describe("VendorAccount browser overrides", () => {
 });
 
 describe("domains", () => {
+  it("starts new members with no approved stores", () => {
+    expect(settings.approvedDomains).toEqual([]);
+    expect(isApprovedHost("www.example-retailer.test", settings)).toBe(false);
+  });
+
   it("never approves a built-in or member-denied domain", () => {
+    const approved = approveDomain(settings, "example-retailer.test").settings;
+    expect(approved.approvedDomains).toContain("example-retailer.test");
+    expect(isApprovedHost("smile.example-retailer.test", approved)).toBe(true);
     expect(
-      approveDomain(settings, "https://www.example-retailer.test/item").settings
-        .approvedDomains,
-    ).toContain("example-retailer.test");
-    const denied = { ...settings, deniedDomains: ["example-retailer.test"] };
-    expect(
-      approveDomain(denied, "https://shop.example-retailer.test/item"),
-    ).toEqual({ settings: denied, approved: false });
-    expect(isApprovedHost("smile.amazon.com", settings)).toBe(true);
-    expect(
-      isApprovedHost("smile.amazon.com", {
-        ...settings,
-        deniedDomains: ["amazon.com"],
+      isApprovedHost("smile.example-retailer.test", {
+        ...approved,
+        deniedDomains: ["example-retailer.test"],
       }),
     ).toBe(false);
+    const denied = { ...settings, deniedDomains: ["example-retailer.test"] };
+    expect(approveDomain(denied, "example-retailer.test")).toEqual({
+      settings: denied,
+      approved: false,
+    });
+  });
+
+  it("never approves a whole shared platform", () => {
+    for (const platform of ["myshopify.com", "etsy.com", "square.site"])
+      expect(approveDomain(settings, platform).approved).toBe(false);
+    expect(isApprovableDomain("acme.myshopify.com")).toBe(true);
+  });
+
+  it("never approves a private suffix root", () => {
+    for (const root of ["pages.dev", "github.io", "myshopify.com"]) {
+      expect(registrableDomain(root)).toBeNull();
+      expect(isApprovableDomain(root)).toBe(false);
+    }
+    expect(isApprovableDomain("acme.pages.dev")).toBe(true);
+  });
+
+  it("approves exactly the displayed scope, never a broader one", () => {
+    const options = { computedScope: "shop.example.com", deniedDomains: [] };
+    expect(
+      requestedApprovalScope(
+        "orders.shop.example.com",
+        "shop.example.com",
+        options,
+      ),
+    ).toEqual({ kind: "ok", scope: "shop.example.com" });
+    expect(
+      requestedApprovalScope(
+        "orders.shop.example.com",
+        "orders.shop.example.com",
+        options,
+      ),
+    ).toEqual({ kind: "ok", scope: "orders.shop.example.com" });
+    expect(
+      requestedApprovalScope("orders.shop.example.com", "example.com", options),
+    ).toEqual({ kind: "invalid" });
+    expect(
+      requestedApprovalScope(
+        "orders.shop.example.com",
+        "other.example",
+        options,
+      ),
+    ).toEqual({ kind: "invalid" });
+    expect(
+      requestedApprovalScope("acme.pages.dev", "pages.dev", {
+        computedScope: "acme.pages.dev",
+        deniedDomains: [],
+      }),
+    ).toEqual({ kind: "invalid" });
+    expect(
+      requestedApprovalScope("orders.shop.example.com", "shop.example.com", {
+        ...options,
+        deniedDomains: ["shop.example.com"],
+      }),
+    ).toEqual({ kind: "denied" });
   });
 
   it("reads Chrome host permission patterns", () => {
-    expect(originCoversDomain("https://*.amazon.com/*", "amazon.com")).toBe(
-      true,
-    );
-    expect(originCoversDomain("https://www.amazon.com/*", "amazon.com")).toBe(
-      true,
-    );
-    expect(originCoversDomain("https://example.test/*", "amazon.com")).toBe(
+    expect(
+      originCoversDomain(
+        "https://*.example-retailer.test/*",
+        "example-retailer.test",
+      ),
+    ).toBe(true);
+    expect(
+      originCoversDomain(
+        "https://www.example-retailer.test/*",
+        "example-retailer.test",
+      ),
+    ).toBe(true);
+    expect(
+      originCoversDomain("https://example.test/*", "example-retailer.test"),
+    ).toBe(false);
+    expect(originCoversDomain("<all_urls>", "example-retailer.test")).toBe(
       false,
     );
-    expect(originCoversDomain("<all_urls>", "amazon.com")).toBe(false);
-  });
-
-  it("builds order URLs only for proven vendors and printed order ids", () => {
-    expect(orderDetailUrl(["amazon.com"], "111-0000000-0000001")).toBe(
-      "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000001",
-    );
-    expect(
-      orderDetailUrl(["wholefoodsmarket.com"], "111-0000000-0000001"),
-    ).toContain("/fopo/order-details");
-    expect(orderDetailUrl(["example.test"], "111-0000000-0000001")).toBeNull();
-    expect(orderDetailUrl(["amazon.com"], "../../evil")).toBeNull();
   });
 
   it("matches weak and strong ETags in If-None-Match", () => {
@@ -149,6 +218,18 @@ describe("domains", () => {
   });
 });
 
+const line = (
+  patch: Partial<BrowserExtractedOrder["lines"][number]> = {},
+): BrowserExtractedOrder["lines"][number] => ({
+  title: "x",
+  quantity: 1,
+  unit: null,
+  unitPrice: null,
+  amount: 10,
+  sku: null,
+  ...patch,
+});
+
 const order = (
   patch: Partial<BrowserExtractedOrder> = {},
 ): BrowserExtractedOrder => ({
@@ -157,8 +238,18 @@ const order = (
   merchantName: "Synthetic shop",
   currency: "USD",
   total: 12.5,
-  lines: [{ title: "Synthetic widget", quantity: 1, amount: 10, sku: null }],
+  subtotal: 10,
+  lines: [line({ title: "Synthetic widget", amount: 10 })],
   charges: [{ kind: "tax", label: "Tax", amount: 2.5 }],
+  payments: [
+    {
+      tender: "card",
+      label: "Card ending 0000",
+      amount: 12.5,
+      cardLastFour: "0000",
+    },
+  ],
+  refunds: [],
   tenderNotes: [],
   tender: "single_payment",
   confidence: "high",
@@ -177,7 +268,7 @@ describe("AI receipt gates", () => {
     expect(
       conservationRefusal(
         order({
-          lines: [{ title: "x", quantity: 1, amount: null, sku: null }],
+          lines: [line({ amount: null })],
         }),
       ),
     ).toBe("unpriced_line");
@@ -186,7 +277,7 @@ describe("AI receipt gates", () => {
         order({
           total: 10.005,
           charges: [],
-          lines: [{ title: "x", quantity: 1, amount: 10.005, sku: null }],
+          lines: [line({ amount: 10.005 })],
         }),
       ),
     ).toBe("fractional_cents");
@@ -220,7 +311,7 @@ describe("AI receipt gates", () => {
   const clean: AutoSettleFacts = {
     autoSettleEnabled: true,
     conservation: null,
-    validatorRefusal: null,
+    refundPresent: false,
     vendor: "resolved",
     tenderClean: true,
     corroboratedByLedger: true,
@@ -306,9 +397,51 @@ describe("AI receipt gates", () => {
     ]);
     expect(unstated).toMatchObject({
       currency: null,
-      tender: "single_payment",
+      // A named method is a note, never a payment of the total.
+      tender: "not_printed",
+      payments: [],
     });
     expect(conservationRefusal(unstated!)).toBe("missing_currency");
+  });
+});
+
+describe("Tier 1 lifecycle and bundle cues", () => {
+  it("never trusts a cancelled, returned or problem Order as high confidence", () => {
+    for (const status of [
+      "https://schema.org/OrderCancelled",
+      "OrderReturned",
+      { "@id": "https://schema.org/OrderProblem" },
+    ]) {
+      const tier1 = orderFromJsonLd([
+        {
+          "@type": "Order",
+          orderNumber: "SYN-3003",
+          orderDate: "2026-02-01",
+          orderStatus: status,
+          totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
+          acceptedOffer: [{ price: "10.00", itemOffered: { name: "x" } }],
+        },
+      ])!;
+      expect(tier1.confidence).toBe("medium");
+      expect(tier1.warnings).toHaveLength(1);
+    }
+    expect(
+      pageConflictCues({
+        jsonLd: [{ "@type": "Order", orderStatus: "OrderCancelled" }],
+      }),
+    ).toEqual(["order_status_ordercancelled"]);
+    expect(
+      pageConflictCues({
+        compactText: "Order total $10.00",
+        tables: [{ rows: [["Gift card", "-$5.00"]] }],
+      }),
+    ).toEqual(["page_conflict_cue"]);
+    expect(
+      pageConflictCues({
+        compactText: "Order total $10.00",
+        jsonLd: [{ "@type": "Order", orderStatus: "OrderDelivered" }],
+      }),
+    ).toEqual([]);
   });
 });
 
@@ -352,5 +485,229 @@ describe("purchase stage", () => {
         checks: {},
       }).stage,
     ).toBe("needs_review");
+  });
+});
+
+describe("store scope", () => {
+  it("reads registrable domains with private suffixes", () => {
+    expect(registrableDomain("account.shop.example.com")).toBe("example.com");
+    expect(registrableDomain("acme.myshopify.com")).toBe("acme.myshopify.com");
+    expect(registrableDomain("www.example.co.uk")).toBe("example.co.uk");
+  });
+
+  it("lets the most specific recorded domain win and refuses other ties", () => {
+    const parent = { id: "parent", domains: ["example.com"] };
+    const child = { id: "child", domains: ["fresh.example.com"] };
+    expect(bestVendorMatch("www.fresh.example.com", [parent, child])).toBe(
+      child,
+    );
+    expect(bestVendorMatch("www.example.com", [parent, child])).toBe(parent);
+    const twin = { id: "twin", domains: ["example.com"] };
+    expect(bestVendorMatch("www.example.com", [parent, twin])).toBe(
+      "ambiguous",
+    );
+    // A Vendor that lists the domain only as its sibling's yields to its owner.
+    expect(
+      bestVendorMatch("www.example.com", [parent, twin], (row) =>
+        row.id === "twin" ? ["example.com"] : [],
+      ),
+    ).toBe(parent);
+    expect(bestVendorMatch("www.other.example", [parent])).toBeNull();
+  });
+
+  it("never identifies a Vendor by a bare hosting platform", () => {
+    const hosted = { domains: ["myshopify.com"] };
+    expect(bestVendorMatch("acme.myshopify.com", [hosted])).toBeNull();
+    const tenant = { domains: ["acme.myshopify.com"] };
+    expect(bestVendorMatch("acme.myshopify.com", [hosted, tenant])).toBe(
+      tenant,
+    );
+  });
+
+  it("approves the verified Vendor domain, else the registrable domain", () => {
+    const deniedDomains: string[] = [];
+    expect(
+      approvalScope("orders.shop.example.com", {
+        vendorDomains: ["shop.example.com"],
+        deniedDomains,
+      }),
+    ).toBe("shop.example.com");
+    expect(approvalScope("account.example.com", { deniedDomains })).toBe(
+      "example.com",
+    );
+    expect(
+      approvalScope("account.example.com", {
+        deniedDomains: ["account.example.com"],
+      }),
+    ).toBeNull();
+  });
+
+  it("scopes shared platforms to the tenant", () => {
+    const deniedDomains: string[] = [];
+    expect(approvalScope("acme.myshopify.com", { deniedDomains })).toBe(
+      "acme.myshopify.com",
+    );
+    expect(approvalScope("myshopify.com", { deniedDomains })).toBeNull();
+    expect(approvalScope("shop.acme.square.site", { deniedDomains })).toBe(
+      "acme.square.site",
+    );
+    expect(
+      approvalScope("www.etsy.com", {
+        vendorDomains: ["etsy.com"],
+        deniedDomains,
+      }),
+    ).toBeNull();
+    expect(sameStoreOrigin("acme.myshopify.com", "other.myshopify.com")).toBe(
+      false,
+    );
+    expect(sameStoreOrigin("www.example.com", "orders.example.com")).toBe(true);
+  });
+
+  it("stores only plain HTTPS pages", () => {
+    expect(verifiedPageUrl("https://shop.example.com/orders/5550001#top")).toBe(
+      "https://shop.example.com/orders/5550001",
+    );
+    expect(
+      verifiedPageUrl("https://shop.example.com/order-details?orderID=555"),
+    ).toBe("https://shop.example.com/order-details?orderID=555");
+    for (const url of [
+      "https://shop.example.com/orders/1?accessToken=abc",
+      "https://shop.example.com/orders/1?action=cancel",
+      "https://shop.example.com/orders/1?email=member%40example.com",
+      "https://shop.example.com/orders/1/cancel",
+      "http://shop.example.com/orders/1",
+      "https://user:pw@shop.example.com/orders/1",
+      "https://shop.example.com:8443/orders/1",
+      "https://shop.example.com/redirect?to=x",
+      "https://shop.example.com/orders/1?token=abc",
+      "https://shop.example.com/orders/1?utm_source=mail",
+      "https://shop.example.com/orders/1?X-Amz-Signature=abc",
+    ])
+      expect(verifiedPageUrl(url)).toBeNull();
+  });
+});
+
+describe("payment and refund gates", () => {
+  it("settles a single card payment equal to the total only", () => {
+    const card = {
+      tender: "card" as const,
+      label: "Card ending 0000",
+      amount: 12.5,
+      cardLastFour: "0000",
+    };
+    expect(tenderClean(order({ payments: [card] }))).toBe(true);
+    expect(
+      tenderClean(
+        order({
+          payments: [
+            { ...card, amount: 7.5 },
+            // (split tender)
+            {
+              tender: "gift_card",
+              label: "Gift card",
+              amount: 5,
+              cardLastFour: null,
+            },
+          ],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      conservationRefusal(order({ payments: [{ ...card, amount: 11 }] })),
+    ).toBe("payment_mismatch");
+    expect(
+      tenderClean(
+        order({
+          refunds: [
+            {
+              label: "Refund",
+              amount: 2,
+              toStoredValue: false,
+              reference: null,
+              creditedAt: null,
+            },
+          ],
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("never reads single_payment without a full-total printed payment", () => {
+    const card = {
+      tender: "card" as const,
+      label: "Card ending 0000",
+      amount: 12.5,
+      cardLastFour: "0000",
+    };
+    expect(tenderClean(order({ payments: [] }))).toBe(false);
+    expect(tenderClean(order({ payments: [{ ...card, amount: null }] }))).toBe(
+      false,
+    );
+    expect(tenderClean(order({ payments: [{ ...card, amount: 10 }] }))).toBe(
+      false,
+    );
+  });
+
+  it("never excuses weighed arithmetic because the unit price is the amount", () => {
+    // 3 lb at $10/lb is $30, never a $10 line.
+    expect(
+      conservationRefusal(
+        order({
+          lines: [line({ quantity: 3, unit: "lb", unitPrice: 10, amount: 10 })],
+          subtotal: 10,
+          total: 12.5,
+        }),
+      ),
+    ).toBe("line_arithmetic");
+    expect(
+      conservationRefusal(
+        order({
+          lines: [line({ quantity: 3, unitPrice: 3.33, amount: 10 })],
+          subtotal: 10,
+          total: 12.5,
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("checks weighted line arithmetic and the printed subtotal", () => {
+    expect(
+      conservationRefusal(
+        order({
+          lines: [line({ quantity: 1.5, unit: "lb", unitPrice: 4, amount: 6 })],
+          subtotal: 6,
+          total: 8.5,
+          payments: [],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      conservationRefusal(
+        order({
+          lines: [line({ quantity: 1.5, unit: "lb", unitPrice: 4, amount: 7 })],
+          subtotal: 7,
+          total: 9.5,
+          payments: [],
+        }),
+      ),
+    ).toBe("line_arithmetic");
+    expect(conservationRefusal(order({ subtotal: 11 }))).toBe(
+      "subtotal_mismatch",
+    );
+  });
+
+  it("holds an order that carries a refund", () => {
+    expect(
+      autoSettleDecision({
+        autoSettleEnabled: true,
+        conservation: null,
+        vendor: "resolved",
+        tenderClean: true,
+        corroboratedByLedger: true,
+        confidence: "high",
+        warnings: [],
+        refundPresent: true,
+      }).reasons,
+    ).toContain("refund_present");
   });
 });

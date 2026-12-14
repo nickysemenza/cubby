@@ -498,9 +498,51 @@ section > .card:first-of-type,
 
 /* Current page: clipper */
 
-#current > #result,
-#current > #capture {
+#current > #result {
   margin-top: var(--brand-space-2);
+}
+
+.memory-gaps {
+  color: var(--brand-graphite-secondary);
+  font-size: var(--text-meta);
+}
+
+.memory-actions {
+  align-items: center;
+}
+
+.memory-result {
+  font-size: var(--text-meta);
+}
+
+.memory-result.problem {
+  color: var(--brand-destructive);
+}
+
+/* A link that carries a primary action ("View in Cubby"). */
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-height);
+  padding: 0 var(--brand-space-3);
+  border: 1px solid var(--brand-interaction);
+  border-radius: var(--brand-radius-control);
+  background: var(--brand-interaction);
+  color: var(--brand-on-accent);
+  font-size: var(--text-body);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.button-link:hover {
+  border-color: var(--brand-interaction-hover);
+  background: var(--brand-interaction-hover);
+}
+
+.order-enrichment {
+  margin-top: var(--brand-space-1);
+  color: var(--brand-graphite-secondary);
+  font-size: var(--text-meta);
 }
 
 #result {
@@ -699,9 +741,11 @@ button.cover-choice:hover:not(:disabled) {
 /* Import: backfill and order lists */
 
 #backfill {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: var(--brand-space-3);
+  row-gap: var(--brand-space-2);
+}
+
+#backfill .actions:not(:has(button:not([hidden]))) {
+  display: none;
 }
 
 #backfill-status {

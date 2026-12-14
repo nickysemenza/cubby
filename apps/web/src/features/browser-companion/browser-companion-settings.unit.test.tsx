@@ -1,3 +1,4 @@
+import { DEFAULT_BROWSER_COMPANION_SETTINGS } from "@cubby/schemas/browser-companion";
 import {
   fireEvent,
   render,
@@ -58,7 +59,7 @@ describe("BrowserCompanionSettings", () => {
     const live = await screen.findByRole("listitem", { name: "Laptop Chrome" });
     expect(within(live).getByText("1 site allowed")).toBeVisible();
     expect(within(live).getByText(/Missing access: 1 store/u)).toBeVisible();
-    expect(within(live).getByText(/v0\.8\.0/u)).toBeVisible();
+    expect(within(live).getByText(/v0\.9\.0/u)).toBeVisible();
     const revoked = screen.getByRole("listitem", { name: "Old Chrome" });
     expect(within(revoked).getByText("Revoked")).toBeVisible();
     expect(
@@ -132,6 +133,30 @@ describe("BrowserCompanionSettings", () => {
     ]);
   });
 
+  it("starts a new member with no approved stores", async () => {
+    expect(DEFAULT_BROWSER_COMPANION_SETTINGS.approvedDomains).toEqual([]);
+    stubCaptureServer(overview());
+    renderSettings();
+    expect(
+      await screen.findByText(
+        "No stores yet. Nothing is captured automatically until you approve a store.",
+      ),
+    ).toBeVisible();
+    // Approval gates automatic capture only; a member's own save needs none.
+    expect(
+      screen.getByText(
+        /Saving a page yourself from the extension works on any site that isn't blocked/u,
+      ),
+    ).toBeVisible();
+    // Quiet backfill opens only missing and unitemized orders.
+    expect(
+      screen.getByText(
+        /open each order Cubby is missing or hasn't itemized in a background tab, up to your daily page limit\. Other orders aren't opened\./u,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("list", { name: "Approved stores" })).toBeNull();
+  });
+
   it("adds and removes approved and blocked domains, refusing blocked ones", async () => {
     const server = stubCaptureServer(
       overview({
@@ -180,6 +205,39 @@ describe("BrowserCompanionSettings", () => {
       },
     ]);
     expect(screen.getByText("Always blocked")).toBeVisible();
+  });
+
+  it("labels pauses that are not sign-ins and offers the page, not a sign-in", async () => {
+    stubCaptureServer(
+      overview({
+        handoffs: [
+          handoff({ reason: "held_for_review" }),
+          handoff({
+            id: "00000000-0000-4000-8000-0000000000ab",
+            vendorAccountId: null,
+            vendorName: "Second Store",
+            accountLabel: null,
+            reason: "identity_mismatch",
+            resumeUrl: "https://second-store.test/orders/5550001",
+          }),
+        ],
+      }),
+    );
+    renderSettings();
+    const held = await screen.findByRole("listitem", {
+      name: "Example Store handoff",
+    });
+    expect(within(held).getByText("Held for review")).toBeVisible();
+    expect(
+      within(held).getByRole("link", { name: /Open page/u }),
+    ).toBeVisible();
+    const mismatch = screen.getByRole("listitem", {
+      name: "Second Store handoff",
+    });
+    expect(within(mismatch).getByText("Page didn't match order")).toBeVisible();
+    expect(
+      within(mismatch).queryByRole("link", { name: /sign-in/u }),
+    ).toBeNull();
   });
 
   it("links a sign-in handoff to its account and resumes it", async () => {

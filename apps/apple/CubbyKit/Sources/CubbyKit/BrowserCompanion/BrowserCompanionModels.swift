@@ -123,7 +123,7 @@ public struct VendorAccountBrowserPolicy: Codable, Sendable, Hashable, Identifia
     public let vendorName: String
     public let accountLabel: String
     public let vendorDomains: [String]
-    /// Domains of the vendor's known sibling retailer.
+    /// Domains of the vendor's known sibling store.
     public let siblingDomains: [String]
     public let passiveCapture: BrowserPolicyResolution
     public let quietBackfill: BrowserPolicyResolution
@@ -192,7 +192,7 @@ public struct CreateBrowserCompanionGrantResult: Codable, Sendable, Hashable {
     }
 }
 
-/// A background capture paused because the retailer needs a person (`needs_human`), at most one
+/// A background capture paused because the store needs a person (`needs_human`), at most one
 /// per Vendor account. It holds no order data; resuming lets the extension retry the same target.
 public struct BrowserCaptureHandoff: Codable, Sendable, Hashable, Identifiable {
     public enum TargetKind: Sendable, Hashable, Codable {
@@ -229,22 +229,64 @@ public struct BrowserCaptureHandoff: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
+    /// Why the extension stopped (`BrowserTaskFailureReason` on the wire).
+    public enum Reason: Sendable, Hashable, Codable {
+        case loginRequired
+        case captcha
+        case notFound
+        case layoutChanged
+        case network
+        case deniedDomain
+        /// The page read back as a receipt Cubby held for the member's review.
+        case heldForReview
+        /// The landed page was not the order or Product the task expected.
+        case identityMismatch
+        /// The server's own catch-all (`other`).
+        case other
+        /// A reason this build does not know; the handoff still shows and opens.
+        case unknown(String)
+
+        private static let wire: [(Reason, String)] = [
+            (.loginRequired, "login_required"), (.captcha, "captcha"), (.notFound, "not_found"),
+            (.layoutChanged, "layout_changed"), (.network, "network"), (.deniedDomain, "denied_domain"),
+            (.heldForReview, "held_for_review"), (.identityMismatch, "identity_mismatch"),
+            (.other, "other"),
+        ]
+
+        public init(rawValue: String) {
+            self = Self.wire.first { $0.1 == rawValue }?.0 ?? .unknown(rawValue)
+        }
+
+        public var rawValue: String {
+            if case .unknown(let raw) = self { return raw }
+            return Self.wire.first { $0.0 == self }?.1 ?? "other"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            try container.encode(rawValue)
+        }
+    }
+
     public let id: String
     public let vendorAccountId: String?
     public let vendorName: String?
     public let accountLabel: String?
     public let targetKind: TargetKind
-    /// `login_required`, `captcha`, `not_found`, `layout_changed`, `network`, `denied_domain`,
-    /// `other`, or null.
-    public let reason: String?
-    /// A verified retailer URL to open for sign-in; never a link from mail.
+    /// Null when the server gave no specific reason.
+    public let reason: Reason?
+    /// A verified store URL to open; never a link from mail.
     public let resumeUrl: String?
     public let createdAt: Date
     public let notifiedAt: Date?
 
     public init(
         id: String, vendorAccountId: String?, vendorName: String?, accountLabel: String?,
-        targetKind: TargetKind, reason: String?, resumeUrl: String?, createdAt: Date, notifiedAt: Date?
+        targetKind: TargetKind, reason: Reason?, resumeUrl: String?, createdAt: Date, notifiedAt: Date?
     ) {
         self.id = id
         self.vendorAccountId = vendorAccountId
@@ -257,27 +299,60 @@ public struct BrowserCaptureHandoff: Codable, Sendable, Hashable, Identifiable {
         self.notifiedAt = notifiedAt
     }
 
-    /// The name to show: the account's label, else its vendor's, else a generic retailer.
+    /// The name to show: the account's label, else its vendor's, else a generic store.
     public var displayName: String {
         for name in [accountLabel, vendorName] {
             if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
                 return name
             }
         }
-        return "Retailer"
+        return "Store"
+    }
+
+    /// Whether signing in (or passing the store's person check) is what clears this pause. A
+    /// pause with no reason is treated as one, as the server defaults a `needs_human` to
+    /// `login_required`.
+    public var needsSignIn: Bool {
+        switch reason {
+        case nil, .loginRequired, .captcha: true
+        default: false
+        }
+    }
+
+    /// A short label for the pause, matching Cubby web.
+    public var reasonLabel: String {
+        switch reason {
+        case nil: "Paused"
+        case .loginRequired: "Sign-in required"
+        case .captcha: "Verification check"
+        case .notFound: "Page not found"
+        case .layoutChanged: "Page layout changed"
+        case .network: "Network error"
+        case .deniedDomain: "Blocked domain"
+        case .heldForReview: "Held for review"
+        case .identityMismatch: "Page didn't match order"
+        case .other, .unknown: "Needs a look"
+        }
     }
 
     /// Why the capture paused, as a sentence; nil when the server gave no specific reason.
     public var reasonDescription: String? {
         switch reason {
-        case "login_required": "The retailer asked you to sign in."
-        case "captcha": "The retailer asked you to confirm you're a person."
-        case "not_found": "The retailer page wasn't found."
-        case "layout_changed": "The retailer page looked different than expected."
-        case "network": "The retailer page didn't load."
-        case "denied_domain": "That site is on your deny list."
-        default: nil
+        case .loginRequired: "The store asked you to sign in."
+        case .captcha: "The store asked you to confirm you're a person."
+        case .notFound: "The store's page wasn't found."
+        case .layoutChanged: "The store's page looked different than expected."
+        case .network: "The store's page didn't load."
+        case .deniedDomain: "That site is on your block list."
+        case .heldForReview: "Cubby is holding this order for your review."
+        case .identityMismatch: "The page that opened wasn't the order Cubby expected."
+        case nil, .other, .unknown: nil
         }
+    }
+
+    /// The row and notification title: a sign-in prompt, or a check for anything else.
+    public var title: String {
+        needsSignIn ? "Sign in to \(displayName)" : "Check \(displayName)"
     }
 
     /// The account this handoff pauses: its Vendor account, else the handoff itself, as the

@@ -12,9 +12,12 @@
  */
 import type {
   BrowserClipDestination,
+  BrowserClipIntent,
   BrowserClipOut,
+  BrowserClipTrigger,
   BrowserCompanionConfig,
   BrowserContextOut,
+  BrowserEnrichmentOutcome,
   BrowserHandoff,
   BrowserMediaUploadOut,
   BrowserMissingOrdersOut,
@@ -31,7 +34,6 @@ import type {
   browserTaskClaimInput,
   browserTaskReportInput,
 } from "@cubby/schemas/browser-companion";
-import type { RetailerIntakeResult } from "@cubby/schemas/retailer-intake";
 
 import {
   isAllowedCaptureOrigin,
@@ -48,10 +50,20 @@ export type Stage = BrowserOrderStage;
 export type CaptureConfig = BrowserCompanionConfig;
 export type VendorAccountPolicy = VendorAccountBrowserPolicy;
 export type Handoff = BrowserHandoff;
-export type RetailerCaptureResponse = RetailerIntakeResult;
 export type ClipDestination = BrowserClipDestination;
-export type ClipPayload = WireInput<typeof browserClipInput>;
+export type ClipIntent = BrowserClipIntent;
+export type ClipTrigger = BrowserClipTrigger;
+export type EnrichmentOutcome = BrowserEnrichmentOutcome;
+/**
+ * `approveDomainScope` names the exact store scope the member saw next to
+ * "Remember"; spelled out here as well so this build typechecks against a
+ * schema with or without it.
+ */
+export type ClipPayload = WireInput<typeof browserClipInput> & {
+  approveDomainScope?: string;
+};
 export type ClipResponse = BrowserClipOut;
+export type LineEvidence = NonNullable<ClipPayload["lineEvidence"]>[number];
 export type ContextRequest = WireInput<typeof browserContextInput>;
 export type PageContext = BrowserContextOut;
 export type ProductIdentifier = NonNullable<
@@ -64,7 +76,6 @@ export type MediaContentType =
   MediaUploadRequest["files"][number]["contentType"];
 export type MissingOrdersRequest = WireInput<typeof browserMissingOrdersInput>;
 export type MissingOrdersResponse = BrowserMissingOrdersOut;
-export type MissingOrder = MissingOrdersResponse["missingOrders"][number];
 export type TaskClaimRequest = WireInput<typeof browserTaskClaimInput>;
 export type TaskClaimResponse = BrowserTaskClaimOut;
 export type CaptureTask = NonNullable<TaskClaimResponse["task"]>;
@@ -82,9 +93,38 @@ export const MEDIA_CONTENT_TYPES: readonly MediaContentType[] = [
   "application/pdf",
 ];
 
+const plural = (count: number, one: string, many = one + "s") =>
+  `${count} ${count === 1 ? one : many}`;
+
+/**
+ * What an enrich clip did, in plain words: `2 products enriched · 1 photo
+ * added`. Empty when nothing was attached, queued or held.
+ */
+export function enrichmentSummary(outcome: EnrichmentOutcome | null) {
+  if (!outcome) return "";
+  return [
+    outcome.enrichedProductsCount > 0
+      ? plural(outcome.enrichedProductsCount, "product") + " enriched"
+      : "",
+    outcome.attachedCoversCount > 0
+      ? plural(outcome.attachedCoversCount, "photo") + " added"
+      : "",
+    outcome.queuedEnrichmentCount > 0
+      ? plural(outcome.queuedEnrichmentCount, "lookup") + " queued"
+      : "",
+    outcome.ambiguousLineCount > 0
+      ? plural(outcome.ambiguousLineCount, "item") + " to review"
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 /** The line the popup and activity list show for a saved clip. */
 export function clipSummary(response: ClipResponse) {
-  return response.preview.summary || "Saved to Cubby.";
+  const enriched = enrichmentSummary(response.enrichment);
+  if (response.deduped) return "Already in Cubby; nothing changed.";
+  return enriched || response.preview.summary || "Saved to Cubby.";
 }
 
 /** Whether `value` is an absolute `https:` URL the clip contract accepts. */

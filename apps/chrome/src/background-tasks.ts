@@ -1,5 +1,6 @@
 /**
- * The MV3-safe background runner and the stateless missing-orders sync.
+ * The MV3-safe background runner and the stateless order-list sync, for any
+ * store.
  *
  * Neither assumes a long-lived worker. The runner wakes on `chrome.alarms`
  * (one minute or more apart) and on tab loads, claims one task at a time from
@@ -9,28 +10,34 @@
  * task `skipped` on its next wake.
  *
  * Guardrails: at most one quiet background tab at a time (a Web Lock shared
- * with the missing-orders sync), 3–5 s between tasks, a local cap of
+ * with the order-list sync), 3–5 s between tasks, a local cap of
  * `backgroundDailyCap` tabs in any rolling 24 hours (kept in
  * `chrome.storage.local`, so neither a browser restart nor midnight resets
  * it; a quiet backfill's detail pages count too), 15 s to load, read-only,
  * and an immediate close with `needs_human` on a sign-in, CAPTCHA or
  * bot-challenge page. Before any script runs in a task's tab, the URL it
- * landed on must still be readable and still be the order or product the
- * task named; a redirect anywhere else closes the tab unread. After each
- * read, the live tab and the URL the page reported are checked again, so a
- * late navigation sends nothing.
+ * landed on must still be on the task's `expectedHost` (and, for a Product,
+ * the same page); a redirect anywhere else closes the tab unread. An order
+ * task's page must then show `expectedOrderId` alone. After each read, the
+ * live tab and the URL the page reported are checked again, so a late
+ * navigation sends nothing. Every task goes through the one clip coordinator
+ * (`trigger: "background"`, `taskId`); a receipt Cubby holds for review is
+ * reported `held_for_review`, never `completed`.
  *
- * The missing-orders sync reads the order numbers on the Your Orders page the
- * member has open, asks Cubby which it lacks, and reads only those detail
- * pages. It keeps no list of orders; the next visit asks Cubby again. Its tab
- * is tracked apart from server tasks, and a worker restart marks the sync
- * interrupted so the popup offers to retry.
+ * The order-list sync reads the same-row order numbers and detail links on
+ * the order list the member has open, asks Cubby which orders it lacks,
+ * holds without lines or could enrich, and reads only those detail pages,
+ * through the links the list itself carries. It keeps no list of orders or
+ * links; the next visit asks Cubby again. Its tab is tracked apart from
+ * server tasks, and a worker restart marks the sync interrupted so the popup
+ * offers to retry.
  */
 import {
+  bareUrl,
   cubby,
   type CaptureConfig,
   type CaptureTask,
-  type MissingOrder,
+  type ClipIntent,
   type MissingOrdersRequest,
   type MissingOrdersResponse,
   type TaskClaimRequest,
@@ -40,28 +47,27 @@ import {
   type TaskReportRequest,
   type TaskReportResponse,
 } from "./api.ts";
-import { captureOnce } from "./capture.ts";
-import { clipPayload, readBundle, sendClip } from "./clip.ts";
-import { isChallengePage, visibleOrderIds } from "./compact-bundle.ts";
-import { displayDomain, hostMatches, hostOf } from "./deny-list.ts";
+import { clipTab, readBundle, type ClipResult } from "./clip.ts";
+import { isChallengePage } from "./compact-bundle.ts";
 import {
+  deniedDomains,
+  domainApproved,
   hasHostPermission,
   isDenied,
+  storePolicy,
   syncConfig,
-  vendorAccountForUrl,
 } from "./config-sync.ts";
-import {
-  orderNumber,
-  retailerByKey,
-  retailerForOrderPage,
-} from "./retailers.ts";
+import { displayDomain, hostOf, safeOrderDetailUrl } from "./deny-list.ts";
+import { inspectBundle, orderKey, showsOrder } from "./inspect.ts";
 import {
   appendActivity,
   orderListKey,
   readSession,
   readState,
+  sameConnection,
   writeSession,
   type Connection,
+  type ExtensionState,
 } from "./state.ts";
 
 const RUNNER_LOCK = "cubby-runner";
@@ -70,13 +76,6 @@ const MAX_TASKS_PER_WAKE = 3;
 const MIN_POLL_GAP = 60_000;
 const TASK_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-
-const amazon = retailerByKey("amazon");
-const ORDER_LIST_PATHS = [
-  /^\/gp\/css\/order-history\/?$/u,
-  /^\/your-orders\/orders\/?$/u,
-  /^\/gp\/your-account\/order-history\/?$/u,
-];
 
 /** 3–5 s between pages of one batch. */
 const pacing = { min: 3_000, max: 5_000 };
@@ -91,7 +90,7 @@ function isSignInUrl(rawUrl: string | undefined) {
   try {
     const { pathname, hostname } = new URL(rawUrl);
     return (
-      /\/(?:ap\/signin|signin|sign-in|login|challenge)\b|captcha/iu.test(
+      /\/(?:signin|sign-in|login|log-in|challenge)\b|captcha/iu.test(
         pathname,
       ) ||
       /^(?:login|signin|auth|accounts)\./u.test(hostname) ||
@@ -297,49 +296,43 @@ export function recoverInterruptedWork(): Promise<void> {
   );
 }
 
+/** A host without a leading `www.`, so `www.shop.example` is `shop.example`. */
+const bareHost = (host: string | null | undefined) =>
+  host?.toLowerCase().replace(/^www\./u, "") ?? null;
+
+const pagePath = (url: URL) => url.pathname.replace(/\/+$/u, "") || "/";
+
 /**
- * Whether a URL the task's tab landed on is the order or product the task
- * named: the same site, and the same order number, ASIN or product path. A
- * redirect to a home page, a search or a different item fails the check.
+ * Whether a URL the task's tab landed on is still the task's page: on the
+ * task's `expectedHost` (redirects to another host fail), and for a Product,
+ * or an order task without an expected order number, the same path. An order
+ * task's identity is otherwise checked on the page itself, by the order
+ * number it shows.
  */
 function verifyTaskUrl(task: CaptureTask, finalUrl: string): boolean {
   if (!URL.canParse(finalUrl) || !URL.canParse(task.url)) return false;
-  const wanted = new URL(task.url);
   const landed = new URL(finalUrl);
-  const site = displayDomain(task.url);
-  const landedHost = hostOf(finalUrl);
-  if (!site || !landedHost || !hostMatches(landedHost, site)) return false;
-  const path = (url: URL) =>
-    url.pathname.replace(/\/ref=[^/]*\/?$/u, "").replace(/\/+$/u, "");
-  if (task.kind === "order_detail") {
-    const retailer = retailerForOrderPage(task.url);
-    if (retailer) {
-      const expected = orderNumber(task.url);
-      return (
-        retailerForOrderPage(finalUrl)?.key === retailer.key &&
-        (!expected || orderNumber(finalUrl) === expected)
-      );
-    }
-    return path(landed) === path(wanted);
-  }
-  const asin = (url: URL) =>
-    /\/(?:dp|gp\/product|gp\/aw\/d|exec\/obidos\/asin)\/([A-Z0-9]{10})(?:[/?#]|$)/iu
-      .exec(url.pathname + "/")?.[1]
-      ?.toUpperCase() ?? null;
-  const expectedAsin = asin(wanted);
-  if (expectedAsin) return asin(landed) === expectedAsin;
-  return path(landed) === path(wanted);
+  if (
+    landed.protocol !== "https:" ||
+    bareHost(landed.hostname) !== bareHost(task.expectedHost)
+  )
+    return false;
+  if (task.kind === "order_detail" && task.expectedOrderId) return true;
+  return pagePath(landed) === pagePath(new URL(task.url));
 }
 
 /**
  * Why a task's tab is no longer the task's page once it has been read, or
  * null when it still is. The page can move on while a script reads it (a
  * late redirect, a script or a click), so both the live tab and the URL the
- * page reported for itself must still be the task's own readable page.
+ * page reported for itself must still be the readable page the task landed
+ * on: same store host and same path, even where an order task let the
+ * landing path differ from the task URL.
  */
 async function strayedAfterRead(
   task: CaptureTask,
   tabId: number,
+  landedUrl: string,
   readUrl: string,
 ): Promise<TaskResult | null> {
   const live = await chrome.tabs.get(tabId).catch(() => null);
@@ -349,34 +342,63 @@ async function strayedAfterRead(
   );
   if (urls.some((url) => isDenied(url, state)))
     return { outcome: "skipped", reason: "denied_domain" };
-  if (!live?.url || !urls.every((url) => verifyTaskUrl(task, url)))
-    return task.kind === "order_detail"
-      ? { outcome: "failed", reason: "layout_changed", detail: "navigated" }
-      : { outcome: "failed", reason: "not_found", detail: "navigated" };
+  const landedPath = pagePath(new URL(landedUrl));
+  const stayed = (url: string) =>
+    verifyTaskUrl(task, url) && pagePath(new URL(url)) === landedPath;
+  if (!live?.url || !urls.every(stayed))
+    return {
+      outcome: "failed",
+      reason: "identity_mismatch",
+      detail: "navigated",
+    };
   return null;
 }
 
-/** The task's VendorAccount: Cubby's id first, else the one its URL names. */
-function taskAccount(config: CaptureConfig, task: CaptureTask) {
-  return (
-    config.vendorAccounts.find(
-      (account) => account.vendorAccountId === task.vendorAccountId,
-    ) ?? vendorAccountForUrl(config, task.url)
-  );
-}
-
 /**
- * Whether this browser runs `task`. An order task follows its VendorAccount's
- * `backgroundFetch`, which already folds in the member default, so an account
- * turned on overrides a default that is off and the other way round.
+ * Whether this browser runs `task`. An order task follows its store's
+ * effective `backgroundFetch` (the VendorAccount's value, which already folds
+ * in the member default), so an account turned on overrides a default that
+ * is off and the other way round.
  */
 function taskEnabled(config: CaptureConfig, task: CaptureTask) {
   if (task.kind === "product_enrichment")
     return config.settings.backgroundProductEnrichment;
-  const account = taskAccount(config, task);
+  const account = config.vendorAccounts.find(
+    (candidate) => candidate.vendorAccountId === task.vendorAccountId,
+  );
   return account
     ? account.backgroundFetch.value
-    : config.settings.backgroundOrderFetch;
+    : storePolicy(config, task.url).backgroundFetch;
+}
+
+/**
+ * Why `task` may not run now, from the current state, or null when it may:
+ * its mode must be on (the member default or the account's override), its
+ * store approved for capture in Cubby, and its page not denied. Checked
+ * before the tab opens and again before anything is sent.
+ */
+function taskBlocked(
+  state: ExtensionState,
+  task: CaptureTask,
+): TaskResult | null {
+  const config = state.config?.config;
+  if (state.paused || !config || !taskEnabled(config, task))
+    return { outcome: "skipped", reason: "other", detail: "disabled" };
+  if (isDenied(task.url, state))
+    return { outcome: "skipped", reason: "denied_domain" };
+  if (!domainApproved(config, task.url))
+    return { outcome: "skipped", reason: "other", detail: "not_approved" };
+  return null;
+}
+
+/**
+ * Whether the page in `tabId` still shows exactly `orderId`: read again
+ * after the pictures were staged, so a page that changed order in the
+ * meantime sends nothing.
+ */
+async function stillShowsOrder(tabId: number, orderId: string) {
+  const bundle = await readBundle(tabId, true).catch(() => null);
+  return Boolean(bundle && showsOrder(inspectBundle(bundle), orderId));
 }
 
 /** Whether any order task could run: the default or any one account. */
@@ -384,21 +406,42 @@ const orderFetchEnabled = (config: CaptureConfig) =>
   config.settings.backgroundOrderFetch ||
   config.vendorAccounts.some((account) => account.backgroundFetch.value);
 
+/** What a clip's answer tells Cubby about its task. */
+function clipOutcome(result: ClipResult): TaskResult {
+  if (result.ok)
+    return result.response.stage === "needs_review"
+      ? { outcome: "failed", reason: "held_for_review" }
+      : { outcome: "completed" };
+  switch (result.reason) {
+    case "identity_mismatch":
+      return { outcome: "failed", reason: "identity_mismatch", detail: "page" };
+    case "navigated":
+      return {
+        outcome: "failed",
+        reason: "identity_mismatch",
+        detail: "navigated",
+      };
+    case "denied":
+      return { outcome: "skipped", reason: "denied_domain" };
+    case "unavailable":
+      return { outcome: "failed", reason: "network", detail: result.message };
+    default:
+      return { outcome: "failed", reason: "other", detail: result.message };
+  }
+}
+
 /**
  * Runs one claimed task in a quiet tab. What it read goes to Cubby first,
- * through `POST /api/capture/retailer` for a receipt or `POST
- * /api/capture/clip` for anything else; the result says what to report.
+ * through the one clip coordinator; the result says what to report.
  */
 async function runTask(
   connection: Connection,
   task: CaptureTask,
 ): Promise<TaskResult> {
-  const state = await readState();
-  const config = state.config?.config;
-  if (!config || !taskEnabled(config, task))
-    return { outcome: "skipped", reason: "other", detail: "disabled" };
-  if (isDenied(task.url, state))
-    return { outcome: "skipped", reason: "denied_domain" };
+  const blocked = taskBlocked(await readState(), task);
+  if (blocked) return blocked;
+  if (!verifyTaskUrl(task, task.url))
+    return { outcome: "skipped", reason: "other", detail: "unverified_url" };
   if (!(await hasHostPermission(task.url)))
     return {
       outcome: "skipped",
@@ -425,52 +468,67 @@ async function runTask(
         reason: "login_required",
         detail: "redirected",
       };
-    // Everything below reads only the URL until the page is known to be the
-    // one the task named; no script runs anywhere else.
+    // Everything below reads only the URL until the page is known to be on
+    // the task's store; no script runs anywhere else.
     const fromUrl = humanUrl(loaded.url);
     if (fromUrl) return { outcome: "needs_human", reason: fromUrl };
     if (isDenied(loaded.url, await readState()))
       return { outcome: "skipped", reason: "denied_domain" };
     if (!verifyTaskUrl(task, loaded.url))
-      return task.kind === "order_detail"
-        ? { outcome: "failed", reason: "layout_changed", detail: "redirected" }
-        : { outcome: "failed", reason: "not_found", detail: "redirected" };
+      return {
+        outcome: "failed",
+        reason: "identity_mismatch",
+        detail: "redirected",
+      };
     const human = await needsHuman(loaded);
     if (human) return { outcome: "needs_human", reason: human };
     // The challenge check ran a script; the page may have moved since.
-    const movedEarly = await strayedAfterRead(task, tabId, loaded.url);
+    const movedEarly = await strayedAfterRead(
+      task,
+      tabId,
+      loaded.url,
+      loaded.url,
+    );
     if (movedEarly) return movedEarly;
-    if (task.kind === "order_detail" && retailerForOrderPage(loaded.url)) {
-      const record = await captureOnce(tabId, loaded.url, "background");
-      if (record?.outcome === "ingested" || record?.outcome === "replayed")
-        return { outcome: "completed" };
-      return {
-        outcome: "failed",
-        // The reader could not verify the page it was sent to.
-        reason: record?.outcome === "failed" ? "layout_changed" : "other",
-        detail: record?.detail || "receipt_unreadable",
-      };
-    }
-    const bundle = await readBundle(tabId);
-    if (!bundle) return { outcome: "skipped", reason: "denied_domain" };
-    // Nothing is staged or clipped unless the tab and what was read are
-    // still the task's own page.
-    const moved = await strayedAfterRead(task, tabId, bundle.pageUrl);
-    if (moved) return moved;
-    const sent = await sendClip(
+    let strayed: TaskResult | null = null;
+    const landedUrl = loaded.url;
+    const expectedOrderId =
+      task.kind === "order_detail" ? task.expectedOrderId : null;
+    const result = await clipTab({
+      tabId,
+      destination: task.kind === "product_enrichment" ? "product" : "order",
+      trigger: "background",
+      taskId: task.id,
       connection,
-      await clipPayload(
-        connection,
-        bundle,
-        task.kind === "product_enrichment" ? "product" : "order",
+      expectedHost: task.expectedHost,
+      expectedOrderId,
+      targets:
         task.kind === "product_enrichment"
           ? { targetProductId: task.targetShortcode }
           : { targetPurchaseId: task.targetShortcode },
-      ),
-    );
-    return sent.ok
-      ? { outcome: "completed" }
-      : { outcome: "failed", reason: "other", detail: sent.message };
+      // Nothing is staged or clipped unless the task is still allowed, and
+      // the tab and what was read are still the task's own page, showing
+      // the task's order.
+      stillValid: async (readUrl) => {
+        strayed =
+          taskBlocked(await readState(), task) ??
+          (await strayedAfterRead(task, tabId, landedUrl, readUrl));
+        if (
+          !strayed &&
+          expectedOrderId &&
+          !(await stillShowsOrder(tabId, expectedOrderId))
+        )
+          strayed = {
+            outcome: "failed",
+            reason: "identity_mismatch",
+            detail: "page",
+          };
+        return strayed
+          ? (strayed.detail ?? strayed.reason ?? "navigated")
+          : null;
+      },
+    });
+    return strayed ?? clipOutcome(result);
   } catch {
     return { outcome: "failed", reason: "other", detail: "runner_error" };
   } finally {
@@ -520,8 +578,9 @@ export function runBackgroundTasks(): Promise<void> {
         await report(connection, task.id, result);
         if (result.outcome === "needs_human") {
           const name =
-            taskAccount(sync.config.config, task)?.vendorName ??
-            displayDomain(task.url);
+            sync.config.config.vendorAccounts.find(
+              (account) => account.vendorAccountId === task.vendorAccountId,
+            )?.vendorName ?? displayDomain(task.url);
           await appendActivity(connection, {
             key: "task:" + task.id,
             kind: "background",
@@ -544,114 +603,257 @@ export function nudgeRunner() {
   void runBackgroundTasks().catch(() => {});
 }
 
-export function isOrderListPage(rawUrl: string | undefined) {
-  if (!rawUrl || !URL.canParse(rawUrl)) return false;
-  const url = new URL(rawUrl);
-  return (
-    url.protocol === "https:" &&
-    amazon.hosts.includes(url.hostname) &&
-    ORDER_LIST_PATHS.some((pattern) => pattern.test(url.pathname))
-  );
-}
+/** One order of an order list, with the detail link the list itself carries. */
+type ListedOrder = { orderId: string; detailUrl: string; intent: ClipIntent };
 
 export type MissingOrdersResult =
   | {
       ok: true;
-      orders: MissingOrder[];
+      /** Orders with a same-row detail link on the page. */
       visible: number;
+      /** Missing orders, then orders Cubby holds without lines. */
+      syncOrderIds: string[];
+      /** Itemized orders whose lines lack Product links or photos. */
+      enrichOrderIds: string[];
+      held: number;
+      /** Whether quiet backfill is on for this store. */
       quiet: boolean;
-      /** The Your Orders page read, as `orderListKey` gives it. */
+      /** The order list page read, as `orderListKey` gives it. */
       listUrl: string;
     }
   | { ok: false; message: string };
 
-/** Asks Cubby which orders on the open Your Orders page it lacks. */
-export async function findMissingOrders(
+/**
+ * Reads the order list open in `tabId` and asks Cubby which of its orders
+ * are missing, unitemized or enrichable. The detail links stay here; Cubby
+ * gets the page's origin and path and the order numbers alone.
+ */
+async function scanOrderList(
   tabId: number,
-): Promise<MissingOrdersResult> {
+  pinnedBinding?: Binding,
+): Promise<
+  | {
+      ok: true;
+      result: Extract<MissingOrdersResult, { ok: true }>;
+      orders: Map<string, ListedOrder>;
+    }
+  | { ok: false; message: string }
+> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
-  const { connection, paused } = state;
+  const connection = pinnedBinding?.connection ?? state.connection;
+  const paused = state.paused;
   const listUrl = orderListKey(tab?.url);
-  if (!tab?.url || !listUrl || !isOrderListPage(tab.url))
-    return { ok: false, message: "Open Your Orders first." };
+  const pageUrl = bareUrl(tab?.url);
+  const hostname = tab?.url ? hostOf(tab.url) : null;
+  if (!tab?.url || !listUrl || !pageUrl || !hostname)
+    return { ok: false, message: "Open an order list first." };
   if (!connection || connection.refusedAt || paused)
+    return { ok: false, message: "Connect Cubby first." };
+  if (pinnedBinding && (await bindingBroken(pinnedBinding)))
     return { ok: false, message: "Connect Cubby first." };
   const sync = await syncConfig(connection);
   if (sync.status !== "ok") return { ok: false, message: "Cubby unreachable." };
-  const account = vendorAccountForUrl(sync.config.config, tab.url);
-  if (
-    isDenied(tab.url, state) ||
-    !account?.passiveCapture.value ||
-    !(await hasHostPermission(tab.url))
-  )
-    return { ok: false, message: "Amazon capture is off for this browser." };
-  const [injected] = await chrome.scripting.executeScript({
-    target: { tabId },
-    func: visibleOrderIds,
-    args: [amazon.orderId.source],
-  });
-  const orderIds = injected?.result ?? [];
-  if (!orderIds.length)
-    return {
-      ok: true,
-      orders: [],
-      visible: 0,
-      quiet: account.quietBackfill.value,
-      listUrl,
-    };
-  const request: MissingOrdersRequest = {
-    vendorDomain: "amazon.com",
-    orderIds: orderIds.slice(0, 100),
+  if (pinnedBinding && (await bindingBroken(pinnedBinding)))
+    return { ok: false, message: "Connect Cubby first." };
+  if (isDenied(tab.url, state) || !(await hasHostPermission(tab.url)))
+    return { ok: false, message: "Cubby doesn’t read this page." };
+  const config = sync.config.config;
+  const bundle = await readBundle(tabId, true).catch(() => null);
+  const visible = bundle ? inspectBundle(bundle).visibleOrders : [];
+  const quiet =
+    domainApproved(config, tab.url) &&
+    storePolicy(config, tab.url).quietBackfill;
+  const empty = {
+    ok: true as const,
+    visible: 0,
+    syncOrderIds: [],
+    enrichOrderIds: [],
+    held: 0,
+    quiet,
+    listUrl,
   };
-  const { ok, body } = await cubby<MissingOrdersResponse>(
+  // Only same-origin HTTPS detail links the list itself carries, that only
+  // show a page: never an action, sign-in, secret or email in the link.
+  const origin = new URL(tab.url).origin;
+  const listed = visible.filter(
+    (row) =>
+      URL.canParse(row.detailUrl) &&
+      new URL(row.detailUrl).origin === origin &&
+      !isDenied(row.detailUrl, state) &&
+      safeOrderDetailUrl(
+        row.detailUrl,
+        tab.url!,
+        deniedDomains(state.config?.config),
+      ),
+  );
+  if (!listed.length) return { ok: true, result: empty, orders: new Map() };
+  const request: MissingOrdersRequest = {
+    url: pageUrl,
+    hostname,
+    orderIds: listed.map((row) => row.orderId).slice(0, 100),
+  };
+  const answer = await cubby<MissingOrdersResponse>(
     connection,
     "missing-orders",
     { body: request },
-  );
-  if (!ok || !Array.isArray(body.missingOrders))
+  ).catch(() => null);
+  if (!answer?.ok || !Array.isArray(answer.body.items))
     return {
       ok: false,
-      message: body.message ?? "Cubby couldn’t check orders.",
+      message: answer?.body.message ?? "Cubby couldn’t check orders.",
     };
-  // Only detail pages of orders actually on this page are ever opened.
-  const orders = body.missingOrders.filter(
-    (order) =>
-      orderIds.includes(order.orderId) &&
-      retailerForOrderPage(order.detailUrl) !== null &&
-      orderNumber(order.detailUrl) === order.orderId,
-  );
+  const byKey = new Map(listed.map((row) => [orderKey(row.orderId), row]));
+  const orders = new Map<string, ListedOrder>();
+  const pick = (ids: readonly string[], intent: ClipIntent) =>
+    ids.flatMap((id) => {
+      const row = byKey.get(orderKey(id));
+      if (!row || orders.has(orderKey(id))) return [];
+      orders.set(orderKey(id), { ...row, intent });
+      return [row.orderId];
+    });
+  const missing = pick(answer.body.missingOrderIds, "save");
+  const unitemized = pick(answer.body.unitemizedOrderIds, "itemize");
+  const enrich = pick(answer.body.enrichableOrderIds, "enrich");
   return {
     ok: true,
     orders,
-    visible: orderIds.length,
-    quiet: account.quietBackfill.value,
-    listUrl,
+    result: {
+      ...empty,
+      visible: listed.length,
+      syncOrderIds: [...missing, ...unitemized],
+      enrichOrderIds: enrich,
+      held: answer.body.heldOrderIds.length,
+    },
   };
 }
 
+/** Asks Cubby which orders on the open order list it lacks or could enrich. */
+export async function findMissingOrders(
+  tabId: number,
+): Promise<MissingOrdersResult> {
+  const scan = await scanOrderList(tabId);
+  return scan.ok ? scan.result : scan;
+}
+
 /**
- * Reads each missing order's detail page in one reusable background tab.
- * Stops at the first sign-in or challenge page. A quiet backfill, which the
- * member did not start, also counts each detail page against the rolling
- * `dailyCap` the background runner keeps, and stops when it is reached.
+ * Re-reads the order list open in `tabId`, asks Cubby again, and syncs
+ * (`sync`: save missing, itemize unitemized) or enriches (`enrich`) the
+ * orders it still reports, limited to `wanted` when given.
  */
-export function syncMissingOrders(
+export async function startOrderSync(
+  tabId: number,
+  mode: "sync" | "enrich",
+  wanted: readonly string[] | null,
+  quiet: { dailyCap: number } | null = null,
+): Promise<{ ok: true; started: number } | { ok: false; message: string }> {
+  // Bound before the asynchronous order-list scan AND before waiting on the
+  // runner lock: a connection switch during the scan or queue never inherits
+  // this batch's discovered orders.
+  const binding = await currentBinding();
+  if (!binding) return { ok: false, message: "Connect Cubby first." };
+  const scan = await scanOrderList(tabId, binding);
+  if (!scan.ok) return scan;
+  if (await bindingBroken(binding))
+    return { ok: false, message: "Connect Cubby first." };
+  const ids =
+    mode === "sync" ? scan.result.syncOrderIds : scan.result.enrichOrderIds;
+  const keys = wanted ? new Set(wanted.map(orderKey)) : null;
+  const orders = ids
+    .filter((id) => !keys || keys.has(orderKey(id)))
+    .map((id) => scan.orders.get(orderKey(id))!)
+    .filter(Boolean);
+  if (!orders.length) return { ok: true, started: 0 };
+  const run = syncOrders(
+    binding,
+    tabId,
+    scan.result.listUrl,
+    mode,
+    orders,
+    quiet,
+  );
+  if (quiet) await run.catch(() => {});
+  else void run.catch(() => {});
+  return { ok: true, started: orders.length };
+}
+
+/** The connection a batch started under: its key, origin and grant. */
+type Binding = { connection: Connection; grantId: string };
+
+/** The current connection as a batch binds to it, or null. */
+async function currentBinding(): Promise<Binding | null> {
+  const { connection, config, paused } = await readState();
+  const grantId = config?.config.grant.id;
+  if (!connection || connection.refusedAt || paused || !grantId) return null;
+  return { connection, grantId };
+}
+
+/**
+ * Why a batch's connection no longer holds: paused, disconnected, switched
+ * to another account or key, or revoked. Null while it does.
+ */
+async function bindingBroken(binding: Binding): Promise<string | null> {
+  const { connection, config, paused } = await readState();
+  if (paused) return "paused";
+  if (
+    !connection ||
+    connection.refusedAt ||
+    !sameConnection(connection, binding.connection) ||
+    config?.config.grant.id !== binding.grantId
+  )
+    return "disconnected";
+  return null;
+}
+
+/** `url` is on exactly `landed`'s origin and path. */
+function samePage(url: string, landed: URL) {
+  if (!URL.canParse(url)) return false;
+  const parsed = new URL(url);
+  return (
+    parsed.origin === landed.origin && pagePath(parsed) === pagePath(landed)
+  );
+}
+
+/**
+ * Reads each order's detail page, through the link its list row carries, in
+ * one reusable background tab, and clips it with the order's intent
+ * (`trigger: "manual"` for a sync the member clicked, `"backfill"` for a
+ * quiet backfill). Each link is checked again before it opens: same store,
+ * HTTPS, and no action, sign-in, secret or email in it. A page that lands
+ * elsewhere or shows another
+ * order is never clipped, and the page is checked again after its pictures
+ * are staged: same origin and path it landed on, same order shown. Stops at
+ * the first sign-in or challenge page. The batch is bound to the connection
+ * it started under: a disconnect, account switch, revocation or pause stops
+ * it at once, and nothing is ever sent under a replacement connection: the
+ * binding is taken before the batch waits on the runner lock and checked
+ * the moment it gets it. A
+ * quiet backfill, which the member did not start, also counts each detail
+ * page against the rolling `dailyCap` the background runner keeps, and
+ * stops when it is reached.
+ */
+function syncOrders(
+  binding: Binding,
   sourceTabId: number,
   listUrl: string,
-  orders: MissingOrder[],
-  quiet: { dailyCap: number } | null = null,
+  mode: "sync" | "enrich",
+  orders: ListedOrder[],
+  quiet: { dailyCap: number } | null,
 ): Promise<{ synced: number; stopped: string | null }> {
   return navigator.locks.request(RUNNER_LOCK, async () => {
-    const { connection } = await readState();
-    if (!connection || !orders.length) return { synced: 0, stopped: null };
+    // The connection may have changed while the batch waited on the lock.
+    const lostWaiting = await bindingBroken(binding);
+    if (lostWaiting) return { synced: 0, stopped: lostWaiting };
+    if (!orders.length) return { synced: 0, stopped: null };
+    const { connection } = binding;
     let stopped: string | null = null;
     let tabId: number | undefined;
-    // Counts only, never order numbers. The backfill's own tab is recorded
-    // here, never as a server task in `runner`.
+    // Counts only, never order numbers or links. The sync's own tab is
+    // recorded here, never as a server task in `runner`.
     const progress = {
       tabId: sourceTabId,
       listUrl,
+      mode,
       total: orders.length,
       done: 0,
       succeeded: 0,
@@ -665,12 +867,31 @@ export function syncMissingOrders(
           ? { workerTabId: tabId }
           : {}),
       });
+    const failed = async (index: number) => {
+      progress.done = index + 1;
+      progress.failed += 1;
+      await save();
+      if (index + 1 < orders.length) await pause();
+    };
     await save();
     try {
       for (const [index, order] of orders.entries()) {
-        if ((await readState()).paused) {
-          stopped = "paused";
+        const broken = await bindingBroken(binding);
+        if (broken) {
+          stopped = broken;
           break;
+        }
+        // Checked again right before the link opens, against the deny list
+        // as it is now.
+        if (
+          !safeOrderDetailUrl(
+            order.detailUrl,
+            listUrl,
+            deniedDomains((await readState()).config?.config),
+          )
+        ) {
+          await failed(index);
+          continue;
         }
         if (quiet) {
           if ((await recentClaims()).length >= quiet.dailyCap) {
@@ -679,6 +900,7 @@ export function syncMissingOrders(
           }
           await recordClaim(Date.now());
         }
+        const host = hostOf(order.detailUrl);
         let loading: Promise<chrome.tabs.Tab | null>;
         if (tabId === undefined) {
           const opened = await openTab(order.detailUrl, false, async (id) => {
@@ -701,13 +923,10 @@ export function syncMissingOrders(
         if (
           !fromUrl &&
           (isDenied(loaded.url, await readState()) ||
-            orderNumber(loaded.url) !== order.orderId)
+            bareHost(hostOf(loaded.url)) !== bareHost(host))
         ) {
-          // Redirected somewhere that is not this order: never read it.
-          progress.done = index + 1;
-          progress.failed += 1;
-          await save();
-          if (index + 1 < orders.length) await pause();
+          // Redirected off the store: never read it.
+          await failed(index);
           continue;
         }
         if (fromUrl || (await needsHuman(loaded))) {
@@ -716,15 +935,51 @@ export function syncMissingOrders(
             key: "backfill:" + sourceTabId,
             kind: "background",
             at: new Date().toISOString(),
-            title: "Amazon needs you to sign in",
+            title: `${displayDomain(listUrl)} needs you to sign in`,
             outcome: "needs_human",
-            detail: "Sign in to Amazon, then sync again.",
+            detail: "Sign in to the store, then sync again.",
           });
           break;
         }
-        const record = await captureOnce(tabId, loaded.url, "background");
-        if (record?.outcome === "ingested" || record?.outcome === "replayed")
-          progress.succeeded += 1;
+        const pageTab = tabId;
+        const landed = new URL(loaded.url);
+        const result = await clipTab({
+          tabId: pageTab,
+          destination: "order",
+          intent: order.intent,
+          // A quiet backfill Cubby enabled is `backfill`; a sync the member
+          // clicked in the popup is `manual`.
+          trigger: quiet ? "backfill" : "manual",
+          expectedHost: host,
+          expectedOrderId: order.orderId,
+          connection,
+          // Right after the read and again after staging: still this batch's
+          // connection, still the page it landed on, still this order.
+          stillValid: async (readUrl) => {
+            const lost = await bindingBroken(binding);
+            if (lost) return lost;
+            const live = await chrome.tabs.get(pageTab).catch(() => null);
+            const state = await readState();
+            const urls = [live?.url, live?.pendingUrl, readUrl].filter(
+              (url): url is string => Boolean(url),
+            );
+            if (
+              !live?.url ||
+              urls.some((url) => isDenied(url, state)) ||
+              !urls.every((url) => samePage(url, landed))
+            )
+              return "navigated";
+            return (await stillShowsOrder(pageTab, order.orderId))
+              ? null
+              : "The page shows a different order.";
+          },
+        });
+        const lost = await bindingBroken(binding);
+        if (lost) {
+          stopped = lost;
+          break;
+        }
+        if (result.ok) progress.succeeded += 1;
         else progress.failed += 1;
         progress.done = index + 1;
         await save();
@@ -733,24 +988,31 @@ export function syncMissingOrders(
     } finally {
       if (tabId !== undefined) await closeTab(tabId);
       progress.running = false;
-      await writeSession("backfill", {
-        ...progress,
-        ...(stopped ? { stopped } : {}),
-      });
+      // Another connection's popup never sees this batch's progress.
+      if (await bindingBroken(binding).then((lost) => lost === "disconnected"))
+        await writeSession("backfill", null);
+      else
+        await writeSession("backfill", {
+          ...progress,
+          ...(stopped ? { stopped } : {}),
+        });
     }
     return { synced: progress.succeeded, stopped };
   });
 }
 
 const quietRuns = new Map<string, number>();
-/** With quiet backfill on, a loaded Your Orders page syncs by itself. */
+/**
+ * With quiet backfill on for an approved store, a loaded order list syncs
+ * its missing and unitemized orders by itself.
+ */
 export async function quietBackfill(tabId: number, url: string) {
   const key = tabId + url;
   if (Date.now() - (quietRuns.get(key) ?? 0) < 10 * 60_000) return;
   quietRuns.set(key, Date.now());
   const found = await findMissingOrders(tabId);
-  if (!found.ok || !found.quiet || !found.orders.length) return;
+  if (!found.ok || !found.quiet || !found.syncOrderIds.length) return;
   const dailyCap =
     (await readState()).config?.config.settings.backgroundDailyCap ?? 0;
-  await syncMissingOrders(tabId, found.listUrl, found.orders, { dailyCap });
+  await startOrderSync(tabId, "sync", found.syncOrderIds, { dailyCap });
 }

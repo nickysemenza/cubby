@@ -29,6 +29,7 @@ import {
   resolveBrowserSettings,
   vendorDomainsOf,
 } from "../policy/browser-policy";
+import { isApprovableDomain } from "../policy/domain-scope";
 import { accountLabelOf, memberAccounts, type CaptureMember } from "./grants";
 
 const settingsColumns = {
@@ -95,7 +96,11 @@ export async function lockMemberSettings(
   return resolveBrowserSettings(row);
 }
 
-/** Approved domains on a built-in or member deny list never stand. */
+/**
+ * Approved domains on a built-in or member deny list never stand, and no
+ * entry is ever a whole shared platform (`shopify.com`), a private-suffix
+ * root or a bare suffix: nothing stored is grandfathered.
+ */
 const withoutDeniedApprovals = (
   settings: BrowserCompanionSettings,
 ): BrowserCompanionSettings => ({
@@ -103,20 +108,42 @@ const withoutDeniedApprovals = (
   approvedDomains: settings.approvedDomains.filter(
     (domain) =>
       !isBuiltInDeniedDomain(domain) &&
-      !settings.deniedDomains.includes(domain),
+      !settings.deniedDomains.includes(domain) &&
+      isApprovableDomain(domain),
   ),
 });
 
-/** Write only the columns whose value changed, under the caller's row lock. */
+/** The approved list exactly as stored, before any read-time filtering. */
+async function storedApprovedDomains(
+  db: Database,
+  member: CaptureMember,
+): Promise<unknown> {
+  const [row] = await repositoryQueries(db)
+    .select({ approvedDomains: memberBrowserCompanionSettings.approvedDomains })
+    .from(memberBrowserCompanionSettings)
+    .where(memberRow(member))
+    .limit(1);
+  return row?.approvedDomains ?? [];
+}
+
+/**
+ * Write only the columns whose value changed, under the caller's row lock.
+ * The approved list is compared with the stored row, so an unsafe entry the
+ * read already ignores is also stripped from storage on the next write.
+ */
 async function writeChangedSettings(
   db: Database,
   member: CaptureMember,
   current: BrowserCompanionSettings,
   next: BrowserCompanionSettings,
 ) {
+  const stored = {
+    ...current,
+    approvedDomains: await storedApprovedDomains(db, member),
+  };
   const changed = Object.fromEntries(
     (Object.keys(next) as (keyof BrowserCompanionSettings)[]).flatMap((key) =>
-      JSON.stringify(next[key]) === JSON.stringify(current[key])
+      JSON.stringify(next[key]) === JSON.stringify(stored[key])
         ? []
         : [[key, next[key]]],
     ),
@@ -156,18 +183,20 @@ export function updateMemberSettings(
 }
 
 /**
- * Add a page's domain to the member's approved list under the settings row
- * lock, leaving every other setting as the latest writer left it. False when
- * the domain is denied (built in or by the member) or unreadable.
+ * Add one store scope to the member's approved list under the settings row
+ * lock, leaving every other setting as the latest writer left it. The scope
+ * is the server's own (`storeApprovalScope`), never the client's. False when
+ * the scope is denied (built in or by the member), unreadable or a whole
+ * shared platform.
  */
 export function approveBrowserDomain(
   db: Database,
   member: CaptureMember,
-  pageUrl: string,
+  scope: string,
 ): Promise<boolean> {
   return withTransactionDatabase(db, async (tx) => {
     const current = await lockMemberSettings(tx, member, "update");
-    const next = approveDomain(current, pageUrl);
+    const next = approveDomain(current, scope);
     if (next.approved)
       await writeChangedSettings(tx, member, current, next.settings);
     return next.approved;

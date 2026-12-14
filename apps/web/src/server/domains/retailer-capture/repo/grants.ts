@@ -11,12 +11,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import {
-  retailerIntakeExternalKey,
-  vendorHasDomain,
-  vendorMatchesRetailer,
-  type RetailerIntakeKey,
-} from "@cubby/schemas/retailer-intake";
-import {
   and,
   desc,
   eq,
@@ -34,6 +28,7 @@ import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
+import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import {
@@ -46,9 +41,11 @@ import { vendor } from "~/server/generated/identity-storage-tables.gen";
 /** The member a Browser Companion key or Cubby session speaks for. */
 export type CaptureMember = { userId: UserId; ledgerPartyId: LedgerPartyId };
 
-/** The member and account a capture is filed under, re-read per request. */
+/**
+ * The member and account a capture is filed under, re-read per request. Any
+ * store: the Vendor is whichever one the page's host resolved to.
+ */
 export type CaptureBinding = CaptureMember & {
-  retailer: RetailerIntakeKey;
   vendorId: VendorId;
   vendorShortcode: VendorShortcode;
   vendorName: string;
@@ -66,6 +63,7 @@ export type AccountRow = {
   vendorName: string;
   website: string | null;
   browserDomains: string[];
+  orderUrlTemplate: string | null;
   memberName: string;
   browserPassiveCaptureOverride: boolean | null;
   browserQuietBackfillOverride: boolean | null;
@@ -81,6 +79,7 @@ const accountColumns = {
   vendorName: vendor.name,
   website: vendor.website,
   browserDomains: vendor.browserDomains,
+  orderUrlTemplate: vendor.orderUrlTemplate,
   memberName: ledgerParty.name,
   browserPassiveCaptureOverride: vendorAccount.browserPassiveCaptureOverride,
   browserQuietBackfillOverride: vendorAccount.browserQuietBackfillOverride,
@@ -132,12 +131,10 @@ export const accountLabelOf = (row: AccountRow) =>
 
 export const toBinding = (
   member: CaptureMember,
-  retailer: RetailerIntakeKey,
   row: AccountRow,
 ): CaptureBinding => ({
   userId: member.userId,
   ledgerPartyId: member.ledgerPartyId,
-  retailer,
   vendorId: parseEntityId("vendor", row.vendorId),
   vendorShortcode: parseShortcodeFor("vendor", row.vendorShortcode),
   vendorName: row.vendorName,
@@ -149,77 +146,15 @@ export const toBinding = (
   accountLabel: accountLabelOf(row),
 });
 
-/**
- * The member's own live account for a retailer, or null. A Vendor that does
- * not record the retailer's domain is never treated as that retailer, and two
- * matching accounts are ambiguous: the capture is refused, never guessed.
- */
-export async function resolveRetailerBinding(
-  db: Database,
-  member: CaptureMember,
-  retailer: RetailerIntakeKey,
-): Promise<CaptureBinding | "ambiguous" | null> {
-  const matches = (await memberAccounts(db, member)).filter((row) =>
-    vendorMatchesRetailer(retailer, row),
-  );
-  if (matches.length > 1) return "ambiguous";
-  return matches[0] ? toBinding(member, retailer, matches[0]) : null;
-}
-
-/**
- * Re-read one bound account, still the member's and still this retailer's.
- * A clip binds whatever Vendor the page's host named, so it checks only
- * ownership and the Vendor.
- */
+/** Re-read one bound account: still live, still the member's, same Vendor. */
 async function bindingStillValid(
   db: Database,
   binding: CaptureBinding,
-  anyVendor = false,
 ): Promise<boolean> {
   const [row] = await memberAccounts(db, binding, {
     vendorAccountIds: [binding.vendorAccountId],
   });
-  return (
-    !!row &&
-    row.vendorId === binding.vendorId &&
-    (anyVendor || vendorMatchesRetailer(binding.retailer, row))
-  );
-}
-
-/** Live Vendors whose recorded domains prove they are this retailer. */
-export async function retailerVendors(
-  db: Database,
-  retailer: RetailerIntakeKey,
-): Promise<{ id: VendorId; shortcode: VendorShortcode }[]> {
-  const rows = await repositoryQueries(db)
-    .select({
-      id: vendor.id,
-      shortcode: vendor.shortcode,
-      website: vendor.website,
-      browserDomains: vendor.browserDomains,
-    })
-    .from(vendor)
-    .where(
-      and(
-        isNull(vendor.deletedAt),
-        isNull(vendor.systemKey),
-        or(
-          sql`lower(coalesce(${vendor.website}, '')) LIKE '%amazon.com%'`,
-          sql`EXISTS (SELECT 1 FROM unnest(${vendor.browserDomains}) AS d WHERE lower(d) LIKE '%amazon.com%')`,
-        ),
-      ),
-    );
-  return rows
-    .filter((row) => vendorMatchesRetailer(retailer, row))
-    .filter(
-      // A Whole Foods Market vendor that also lists amazon.com is the
-      // sibling, not Amazon itself.
-      (row) => !vendorHasDomain(row, "wholefoodsmarket.com"),
-    )
-    .map((row) => ({
-      id: parseEntityId("vendor", row.id),
-      shortcode: parseShortcodeFor("vendor", row.shortcode),
-    }));
+  return !!row && row.vendorId === binding.vendorId;
 }
 
 /** The member's member party, if the login is still linked to one. */
@@ -280,27 +215,6 @@ export async function lookupGrant(
     member: { userId: grant.userId, ledgerPartyId: party.id },
     memberName: party.name,
   };
-}
-
-/**
- * Amazon hosts both its own receipts and in-store grocery receipts. The
- * server maps supported paths to merchants: a `/fopo/` receipt files under the
- * member's one Whole Foods Market account. No client-selected account IDs.
- */
-export async function receiptBinding(
-  db: Database,
-  source: CaptureBinding,
-  pageUrl: string,
-) {
-  if (!new URL(pageUrl).pathname.startsWith("/fopo/")) return source;
-  const matches = (await memberAccounts(db, source)).filter(
-    (row) =>
-      row.vendorId !== source.vendorId &&
-      vendorHasDomain(row, "wholefoodsmarket.com"),
-  );
-  return matches.length === 1
-    ? toBinding(source, source.retailer, matches[0]!)
-    : null;
 }
 
 export type GrantFenceRefusal = "grant_revoked" | "binding_invalid";
@@ -380,15 +294,13 @@ export function withGrantFence<T>(
   });
 }
 
-/** Serialize simultaneous captures of one retailer order, then revalidate the
- * member grant and both accounts' ownership under lock. */
+/** Serialize simultaneous captures of one order, then revalidate the member
+ * grant and the account's ownership under lock. */
 export async function lockCapture(
   db: Database,
   binding: CaptureBinding,
-  destination: CaptureBinding,
   orderKeys: string[],
   grantId: string,
-  options: { anyVendor?: boolean } = {},
 ) {
   const q = repositoryQueries(db);
   const locks = orderKeys.map((k) => sql`${"retailer:" + k}::text`);
@@ -398,9 +310,7 @@ export async function lockCapture(
   const refusal = await lockLiveGrant(db, binding, grantId);
   if (refusal === "grant_revoked") return refusal;
   if (refusal) return "binding_invalid" as const;
-  const accountIds = [
-    ...new Set([binding.vendorAccountId, destination.vendorAccountId]),
-  ];
+  const accountIds = [binding.vendorAccountId];
   const owners = await q
     .select({ id: vendorAccount.id })
     .from(vendorAccount)
@@ -417,7 +327,7 @@ export async function lockCapture(
     .for("share");
   if (
     owners.length !== accountIds.length ||
-    !(await bindingStillValid(db, binding, options.anyVendor))
+    !(await bindingStillValid(db, binding))
   )
     return "binding_invalid" as const;
   return null;
@@ -566,7 +476,7 @@ export async function orderAccountConflict(
   binding: CaptureBinding,
   orderKey: string,
   orderId: string,
-  captureKey: string = retailerIntakeExternalKey(binding.retailer, orderId),
+  captureKey: string,
 ): Promise<boolean> {
   const q = repositoryQueries(db);
   const siblingVendorIds = await loadSiblingVendorIds(db, binding.vendorId);
@@ -646,7 +556,7 @@ export async function orderAccountConflict(
       )
       .where(
         and(
-          eq(purchase.orderId, orderId),
+          vendorOrderIdsSql(purchase.orderId, [orderId]),
           isNull(purchase.deletedAt),
           or(
             // Unrelated cross-vendor orderId collisions stay held: only a

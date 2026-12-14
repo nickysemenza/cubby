@@ -97,7 +97,7 @@ struct BrowserCompanionSettingsSection: View {
         Section {
             ForEach(handoffs) { handoff in
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Text("Sign in to \(handoff.displayName)")
+                    Text(handoff.title)
                     Text(handoff.reasonDescription ?? "Paused a \(handoff.targetKind.noun) capture")
                         .font(.cubbyLabel)
                         .foregroundStyle(.secondary)
@@ -117,10 +117,10 @@ struct BrowserCompanionSettingsSection: View {
                 .listRowBackground(handoff.id == focusedHandoffID ? CubbyTokens.warningSurface : nil)
             }
         } header: {
-            Text("Sign-in needed")
+            Text("Waiting for you")
         } footer: {
             Text(
-                "Sign in on the retailer's own page in Chrome, then choose Resume so the extension tries again."
+                "Sign in or check the store's own page in Chrome, then choose Resume so the extension tries again."
             )
         }
     }
@@ -183,7 +183,7 @@ struct BrowserCompanionSettingsSection: View {
             }
         } footer: {
             Text(
-                "When a retailer asks you to sign in, your Mac shows one notification per account that opens the sign-in page in Chrome."
+                "When a store asks you to sign in, your Mac shows one notification per account that opens the store's page in Chrome. Per-store capture and approved stores are on the web."
             )
         }
     }

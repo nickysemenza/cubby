@@ -34,7 +34,7 @@ export const grant = (
 ): BrowserCompanionGrantSummary => ({
   id: "00000000-0000-4000-8000-000000000001",
   deviceLabel: "Test Laptop Chrome",
-  extensionVersion: "0.8.0",
+  extensionVersion: "0.9.0",
   grantedOrigins: ["https://*.example-store.test/*"],
   createdAt: "2026-12-01T10:00:00.000Z",
   revokedAt: null,
@@ -82,7 +82,8 @@ export const handoff = (
 export const overview = (
   overrides: Partial<BrowserCompanionOverview> = {},
 ): BrowserCompanionOverview => ({
-  settings: { ...DEFAULT_BROWSER_COMPANION_SETTINGS, approvedDomains: [] },
+  // New members start with nothing approved.
+  settings: { ...DEFAULT_BROWSER_COMPANION_SETTINGS },
   builtInDeniedDomains: [...BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS],
   grants: [],
   vendorAccounts: [],

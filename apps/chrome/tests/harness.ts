@@ -17,28 +17,47 @@ export const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const dist = join(root, "dist");
 export const fixtures = join(root, "tests", "fixtures");
 
-export const FIRST_ORDER = "111-0000000-0000001";
-export const SECOND_ORDER = "111-0000000-0000002";
-export const ORDER_URL = `https://www.amazon.com/gp/your-account/order-details?orderID=${FIRST_ORDER}&ref=ppx_yo_dt_b_order_details_o00`;
-export const HISTORY_URL = "https://www.amazon.com/gp/css/order-history";
-export const SEARCH_URL = "https://www.amazon.com/s?k=synthetic";
+/** A Shopify-style customer account: opaque detail paths, printed numbers. */
+export const ACCOUNT = "https://account.shop.example";
+export const LIST_URL = `${ACCOUNT}/orders`;
+/** Printed order number → the opaque id its detail path carries. */
+export const ORDERS: Record<string, string> = {
+  "501234": "9000001234567",
+  "501235": "9000001234568",
+  "501236": "9000001234569",
+};
+export const FIRST_ORDER = "501234";
+export const SECOND_ORDER = "501235";
+export const THIRD_ORDER = "501236";
+export const orderUrl = (orderId: string) =>
+  `${ACCOUNT}/orders/${ORDERS[orderId] ?? orderId}`;
+export const ORDER_URL = orderUrl(FIRST_ORDER);
 /** Long enough for an unwanted request to have reached the mock. */
 export const QUIET_MS = 1_500;
 
-/** A Your Orders card: an order the member has not opened. */
-export const historyCard = (
-  id: string,
-  path = "/gp/your-account/order-details",
-) => `
+/** An order-list card: its number, a detail link and action links. */
+export const orderCard = (orderId: string, locator = ORDERS[orderId]) => `
 <div class="order-card">
-  <div class="order-header">
-    <span class="aok-break-word">January 15, 2026</span>
-    <span class="aok-break-word">$26.47</span>
-    ${id}<a href="${path}?orderID=${id}">Details</a>
-  </div>
-  <a href="/dp/B000000001"><img width="50" height="50" alt=""></a>
-  <a href="/progress-tracker/package?orderId=${id}">Track package</a>
+  <h2>Order #${orderId}</h2>
+  <p>Delivered January 15, 2026 · $40.10</p>
+  <a href="/orders/${locator}">View order</a>
+  <a href="/orders/${locator}/reorder">Buy again</a>
+  <a href="https://carrier.example/track/1Z999AA10123456784">Track package</a>
 </div>`;
+
+/** The order list page with a card per order. */
+export const orderList = async (orderIds: string[]) =>
+  (await readFile(join(fixtures, "shop-orders.html"), "utf8")).replace(
+    "{{CARDS}}",
+    orderIds.map((id) => orderCard(id)).join(""),
+  );
+
+/** The detail page of `orderId`, as the store prints it. */
+export const orderPage = async (orderId: string) =>
+  (await readFile(join(fixtures, "shop-order.html"), "utf8")).replaceAll(
+    "{{ORDER}}",
+    orderId,
+  );
 
 export type Harness = {
   context: BrowserContext;
@@ -53,6 +72,10 @@ export type Harness = {
   ): Promise<void>;
   cleanup(): Promise<void>;
 };
+
+/** Every clip the mock accepted from passive capture. */
+export const passiveClips = (harness: Harness) =>
+  harness.mock.clips.filter((clip) => clip.trigger === "passive");
 
 /**
  * `consented`: the packaged build with its broad HTTPS host permission (plus
@@ -96,30 +119,27 @@ export async function launch(
       ],
     },
   );
-  const [orderHtml, searchHtml] = await Promise.all([
-    readFile(join(fixtures, "amazon-order-details.html"), "utf8"),
-    readFile(join(fixtures, "amazon-search.html"), "utf8"),
-  ]);
-  // Synthetic retailer pages; nothing leaves the machine.
-  await context.route("https://www.amazon.com/**", (route) => {
+  const locators = new Map(
+    Object.entries(ORDERS).map(([id, locator]) => [locator, id]),
+  );
+  const listHtml = await orderList(Object.keys(ORDERS));
+  // Synthetic store pages; nothing leaves the machine.
+  await context.route(`${ACCOUNT}/**`, async (route) => {
     const url = new URL(route.request().url());
-    if (url.pathname === "/gp/your-account/order-details") {
-      const id = url.searchParams.get("orderID") ?? "";
+    if (url.pathname === "/orders")
+      return route.fulfill({ contentType: "text/html", body: listHtml });
+    const id = locators.get(/^\/orders\/(\d+)$/u.exec(url.pathname)?.[1] ?? "");
+    if (id)
       return route.fulfill({
         contentType: "text/html",
-        body: orderHtml.replaceAll(FIRST_ORDER, id),
+        body: await orderPage(id),
       });
-    }
-    if (url.pathname === "/gp/css/order-history")
-      return route.fulfill({
-        contentType: "text/html",
-        body: historyCard(FIRST_ORDER) + historyCard(SECOND_ORDER),
-      });
-    if (url.pathname === "/s")
-      return route.fulfill({ contentType: "text/html", body: searchHtml });
     return route.fulfill({ status: 404, body: "" });
   });
-  await context.route("https://m.media-amazon.com/images/I/**", (route) =>
+  await context.route("https://cdn.shop.example/**", (route) =>
+    route.fulfill({ contentType: "image/png", body: PNG }),
+  );
+  await context.route("https://carrier.example/**", (route) =>
     route.fulfill({ status: 404, body: "" }),
   );
   const worker =
@@ -188,10 +208,13 @@ export const storedActivity = (harness: Harness) =>
     const { activity } = await chrome.storage.local.get("activity");
     return (activity ?? []) as Array<{
       key: string;
+      title: string;
       orderId?: string;
       outcome: string;
+      detail: string;
       stage?: string | null;
       entityShortcode?: string | null;
+      enrichment?: string;
     }>;
   });
 
@@ -200,6 +223,42 @@ export const fireAlarm = (harness: Harness, name: string) =>
   harness.worker.evaluate(
     (alarm) => chrome.alarms.create(alarm, { when: Date.now() + 50 }),
     name,
+  );
+
+/**
+ * Starts a real download of `url` and records it as the pending PDF the way
+ * the downloads listener does: Chrome's id, the file name and the origin,
+ * never the URL. Chrome for Testing cancels downloads of routed responses,
+ * but the item stays in its history with its URL, which is all sending needs.
+ */
+export const pendPdfDownload = (
+  harness: Harness,
+  url: string,
+  filename = "synthetic-manual.pdf",
+) =>
+  harness.worker.evaluate(
+    async ({ url, filename }) => {
+      const downloads = chrome.downloads as unknown as {
+        download(options: { url: string; filename?: string }): Promise<number>;
+      };
+      const id = await downloads.download({ url, filename });
+      for (let waited = 0; waited < 5_000; waited += 50) {
+        const [item] = await chrome.downloads.search({ id });
+        if (item?.url) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await chrome.storage.local.set({
+        pendingDownload: {
+          id,
+          filename,
+          origin: new URL(url).origin,
+          at: new Date().toISOString(),
+        },
+      });
+      await chrome.action.setBadgeText({ text: "PDF" });
+      return id;
+    },
+    { url, filename },
   );
 
 export const quiet = (ms = QUIET_MS) =>
