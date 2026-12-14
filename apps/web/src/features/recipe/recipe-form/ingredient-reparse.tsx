@@ -9,13 +9,12 @@ import {
   trackedItemName,
 } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
-import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { SplitIcon } from "~/ui/icons/split.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { formatAmounts } from "~/ui/primitives/format-amount";
 
-import { DriftIndicator } from "../parse-drift-indicator";
+import { ParseSuggestion } from "../parse-drift-indicator";
 import {
   ingredientNameKey,
   useResolveIngredientNames,
@@ -199,49 +198,30 @@ export function IngredientReparse({
   return (
     <div className="mt-1 flex flex-col gap-y-1 pl-6">
       <span
-        className="truncate text-xs text-muted-foreground italic"
+        className="text-xs [overflow-wrap:anywhere] text-muted-foreground"
         title={rawLine}
       >
-        from: {rawLine}
+        Original line: {rawLine}
       </span>
       {/* Re-parsing a compound row would keep only one item; Split replaces it. */}
       {drifted && splitItems.length < 2 && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-          {drift.name !== null && (
-            <DriftIndicator
-              axis="name"
-              before={currentName ?? ""}
-              after={drift.name}
-            />
-          )}
-          {drift.amounts !== null && (
-            <DriftIndicator
-              axis="amount"
-              before={formatAmounts(persistedAmounts)}
-              after={formatAmounts(drift.amounts)}
-            />
-          )}
-          {drift.modifier !== null && (
-            <DriftIndicator
-              axis="modifier"
-              before={modifier ?? ""}
-              after={drift.modifier}
-              className="max-w-[20rem]"
-            />
-          )}
+        <ParseSuggestion
+          editing
+          drift={drift}
+          name={currentName ?? ""}
+          amount={formatAmounts(persistedAmounts)}
+          modifier={modifier}
+        >
           <Button
             type="button"
-            variant="ghost"
+            variant="outline"
             size="sm"
-            className="h-5 shrink-0 gap-1 px-1 text-xs"
             disabled={applying}
             onClick={apply}
-            title="Re-parse this line with the current parser and apply"
           >
-            <RefreshIcon className="size-3" />
-            Re-parse
+            {applying ? "Applying…" : "Use suggestion"}
           </Button>
-        </div>
+        </ParseSuggestion>
       )}
       {splitItems.length > 1 && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">

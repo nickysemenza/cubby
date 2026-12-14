@@ -1,37 +1,68 @@
-import { cn } from "cn";
+import type { ReactNode } from "react";
 
-import {
-  INGREDIENT_PART_COLOR,
-  type IngredientPart,
-} from "~/lib/ingredient-part-colors";
-import { InlineTextDiff } from "~/ui/primitives/inline-text-diff";
+import type { ParseDrift } from "~/lib/parse-drift";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { formatAmounts } from "~/ui/primitives/format-amount";
 
-type DriftAxis = IngredientPart;
-
-/**
- * One parser-drift axis, rendered identically everywhere (ingredient detail table,
- * recipe editor, problems panel): the red/green word diff of before→after, with a
- * colored underline marking which part it is. All axes are equal — no icon, no priority;
- * the underline color is the only section label.
- */
-export function DriftIndicator({
-  axis,
-  before,
-  after,
-  className,
+/** Show only changes. An empty suggestion removes a saved value. */
+export function ParseSuggestion({
+  drift,
+  name,
+  amount,
+  modifier,
+  children,
+  editing = false,
 }: {
-  axis: DriftAxis;
-  before: string;
-  after: string;
-  className?: string;
+  drift: ParseDrift;
+  name: string;
+  amount: string;
+  modifier?: string | null;
+  children?: ReactNode;
+  editing?: boolean;
 }) {
+  const changes = [
+    { label: "Ingredient", before: name, after: drift.name },
+    {
+      label: "Amount",
+      before: amount,
+      after: drift.amounts === null ? null : formatAmounts(drift.amounts),
+    },
+    { label: "Note", before: modifier, after: drift.modifier },
+  ].filter((change) => change.after !== null);
+  if (!changes.length) return null;
   return (
-    <span
-      className={cn("inline-block border-b-2 pb-px", className)}
-      style={{ borderBottomColor: INGREDIENT_PART_COLOR[axis] }}
-      title={axis}
-    >
-      <InlineTextDiff before={before} after={after} />
-    </span>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 bg-muted/60 px-3 py-2 text-xs text-foreground">
+      <div className="min-w-0 grow basis-72">
+        <p className="font-medium">Cubby reads the original line differently</p>
+        <StaticTable
+          aria-label="Suggested recipe changes"
+          rows={changes}
+          rowKey={(change) => change.label}
+          headClassName="px-1 whitespace-normal"
+          cellClassName="px-1 align-top whitespace-normal [overflow-wrap:anywhere]"
+          columns={[
+            {
+              id: "field",
+              header: "Field",
+              width: "28%",
+              rowHeader: true,
+              cell: (change) => change.label,
+            },
+            {
+              id: "before",
+              header: editing ? "In form" : "Saved",
+              cell: (change) => change.before || "None",
+            },
+            {
+              id: "after",
+              header: "Suggested",
+              cell: (change) =>
+                change.after || `Remove ${change.label.toLowerCase()}`,
+            },
+          ]}
+        />
+      </div>
+      {children}
+    </div>
   );
 }

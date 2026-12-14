@@ -6,6 +6,7 @@ import {
   shouldContainImageFit,
   type ImageUrlSummary,
 } from "@cubby/schemas/image-summary";
+import { recipeMeta, recipeSource } from "@cubby/schemas/recipe-shared";
 import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
 import { dataTypeLabel } from "@cubby/usda";
 import {
@@ -37,6 +38,10 @@ import {
 } from "~/entity/entity-references";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
+import {
+  RecipeSourceLink,
+  sourceLabel,
+} from "~/entity/presentation/recipe-source";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
@@ -261,6 +266,26 @@ function PreviewRelatedRecords({
   );
 }
 
+/** Structured sources supplement the manifest's ordinary parent references. */
+function previewSource(entity: ManifestPreviewEntity, data: object) {
+  if (entity !== "recipe") return null;
+  const source = readRecordField(data, "source", recipeSource.nullish());
+  if (!sourceLabel(source)) return null;
+  const page =
+    source?.type === "book"
+      ? readRecordField(data, "meta", recipeMeta.nullish())?.page
+      : null;
+  return (
+    <div className="flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground">
+      <RecipeSourceLink
+        source={source}
+        className="[&>span]:[overflow-wrap:anywhere] [&>span]:whitespace-normal"
+      />
+      {page && <span className="shrink-0">p. {page}</span>}
+    </div>
+  );
+}
+
 function manifestPreviewCard<E extends ManifestPreviewEntity>(
   queryClient: QueryClient,
   entity: E,
@@ -332,6 +357,7 @@ function manifestPreviewCard<E extends ManifestPreviewEntity>(
     ),
     name,
     tag: entity,
+    source: previewSource(entity, data),
     identity: chipField
       ? (heroChipLabel(queryClient, entity, data, chipField) ?? undefined)
       : undefined,
