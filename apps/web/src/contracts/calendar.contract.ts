@@ -34,6 +34,12 @@ export const calendarContract = defineContract(
       operationWire: { input: calendarWindowInput, output: calendarRangeOut },
       input: calendarRangeInput,
       output: calendarRangeOut,
+      cache: {
+        tags: [
+          ["calendar", "range"],
+          ["calendar", "events"],
+        ],
+      },
     }),
     schedule: query({
       exposure: "capability",
@@ -98,13 +104,13 @@ export const calendarContract = defineContract(
       note: "Refresh the calendar list of every connected Google account",
       input: z.undefined(),
       output: listGoogleCalendarsOut,
-      invalidates: ["calendarGoogle", "calendarRange"],
+      invalidates: ["calendarGoogle", "calendarEvents"],
     }),
     updateGoogleCalendar: mutation({
       note: "Enable a Google calendar or assign it to a member",
       input: updateGoogleCalendarInput,
       output: listGoogleCalendarsOut,
-      invalidates: ["calendarGoogle", "calendarRange"],
+      invalidates: ["calendarGoogle", "calendarEvents"],
     }),
     refreshStale: mutation({
       exposure: "view",
@@ -119,7 +125,7 @@ export const calendarContract = defineContract(
       note: "Sync enabled Google calendars now; an interactive refresh, not an agent action",
       input: syncGoogleCalendarsInput,
       output: syncGoogleCalendarsOut,
-      invalidates: ["calendarGoogle", "calendarRange"],
+      invalidates: ["calendarGoogle", "calendarEvents"],
     }),
     rotateFeed: mutation({
       input: z.undefined(),

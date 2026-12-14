@@ -205,7 +205,7 @@ function SignInSettings() {
               accounts.refetch(),
               invalidateOperationTags(
                 queryClient,
-                rippleFor(["calendarGoogle", "calendarRange"]),
+                rippleFor(["calendarGoogle", "calendarEvents"]),
               ),
             ]);
           }}

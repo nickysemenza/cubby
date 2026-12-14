@@ -220,6 +220,8 @@ export const ripple = {
   calendarGoogle: exactRippleTags([["calendar", "google"]]),
   /** The unified calendar window and schedule reads. */
   calendarRange: exactRippleTags([["calendar", "range"]]),
+  /** Event imports cannot affect the task and planting timeline. */
+  calendarEvents: exactRippleTags([["calendar", "events"]]),
   projectOnly: exactRippleTags([["project"]]),
   /** The Run record the generic run detail page reads (`run.detail`). */
   email: rippleTags([["email"], ["run"], ["dashboard"]]),

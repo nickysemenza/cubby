@@ -4,7 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
-import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import {
+  rereadQueries,
+  matchesTags,
+} from "~/integrations/tanstack-query/operation-cache";
 import { formatInstant } from "~/lib/date-format";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -54,9 +57,7 @@ export function CalendarGoogleControls({
     calendar.refreshStale.mutationOptions({
       onSuccess: ({ changed }) => {
         if (changed)
-          void invalidateOperationTags(queryClient, ripple.calendarRange, {
-            removeInactive: true,
-          });
+          void rereadQueries(queryClient, matchesTags(ripple.calendarEvents));
       },
     }),
   );
