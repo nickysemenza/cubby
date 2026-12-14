@@ -165,7 +165,7 @@ function textWidth(text: string, style: TextStyle = "sans"): number {
     return text.length * (style === "mono" ? 7 : style === "bold" ? 7 : 6.5);
   const font = (fonts[style] ??=
     style === "mono"
-      ? `11px ${probeFamily("font-mono")}`
+      ? `600 11px ${probeFamily("font-mono")}`
       : style === "bold"
         ? `700 11px ${getComputedStyle(document.body).fontFamily}`
         : `500 11px ${getComputedStyle(document.body).fontFamily}`);
@@ -685,11 +685,15 @@ function monthTotalsOf(
         (sum, { day, summary }) => sum + spec.value(summary, day, today),
         0,
       );
+      const planned = held.reduce(
+        (sum, { day, summary }) => sum + spec.planned(summary, day, today),
+        0,
+      );
       totals.set(month, {
         label,
         figure: spec.format(count),
-        planned: null,
-        spoken: `${name}: ${spec.spoken(count)}`,
+        planned: planned ? `+${spec.format(planned)}` : null,
+        spoken: `${name}: ${spec.spoken(count)}${planned ? `, ${spec.spoken(planned)} planned` : ""}`,
       });
       continue;
     }
@@ -701,8 +705,8 @@ function monthTotalsOf(
     totals.set(month, {
       label,
       figure,
-      planned: planned ? `+${planned}` : null,
-      spoken: `${name}: ${formatCurrency(total.actualSpend)} spent${planned ? `, ${formatCurrency(total.plannedSpend)} planned` : ""}`,
+      planned: planned && total.plannedSpend > 0 ? `+${planned}` : planned,
+      spoken: `${name}: ${CALENDAR_HEAT.spend.spoken(total.actualSpend)}${planned ? `, ${formatCurrency(total.plannedSpend)} planned` : ""}`,
     });
   }
   return totals;
@@ -1033,7 +1037,11 @@ function LongPeriodFrame({
               key={col}
               role="columnheader"
               aria-label={
-                placement.kind === "weeks" ? WEEKDAYS[col % 7] : undefined
+                placement.kind === "weeks"
+                  ? WEEKDAYS[col % 7]
+                  : placement.kind === "continuous"
+                    ? `Day column ${col + 1}`
+                    : undefined
               }
               className={cn(
                 "flex items-center justify-center font-semibold",
@@ -1215,7 +1223,7 @@ function longPeriodDayModel({
     layoutKind === "continuous" ? weekdayLabel(weekday, cellWidth) : "";
   // Reserve the grid line and fractional column rounding. Tabular digits
   // take the same space even when the proportional glyph (e.g. 1) is narrow.
-  const fit = fitDayHeader(cellWidth - 2, {
+  const fit = fitDayHeader(cellWidth, {
     month: monthLabel ? textWidth(monthLabel, "bold") : 0,
     date: 7 * String(dayOfMonth).length + (isToday && cellWidth >= 40 ? 8 : 0),
     today: isToday,
@@ -1431,7 +1439,7 @@ const LongPeriodDay = memo(function LongPeriodDay({
             style={{
               width: DAY_MARK_PX,
               height: DAY_MARK_PX,
-              ...(cellWidth < 40 && fit.month
+              ...(fit.corner
                 ? { position: "absolute", right: 1, top: 14 }
                 : {}),
             }}
@@ -1635,7 +1643,12 @@ function LongPeriodChip({
   // An amount shows whole or not at all: the label and title still say it.
   const room = chip.span * cellWidth - 3 - CHIP_CHROME_PX;
   const showsAmount =
-    draw.amount !== null && textWidth(draw.amount, "mono") <= room;
+    draw.amount !== null && textWidth(draw.amount, "mono") + 4 <= room;
+  const suffixRoom =
+    room -
+    (showsAmount && draw.amount ? textWidth(draw.amount, "mono") + 4 : 0);
+  const showsSuffix =
+    draw.suffix && textWidth(draw.suffix, "mono") + 6 <= suffixRoom;
   return (
     <button
       type="button"
@@ -1686,7 +1699,7 @@ function LongPeriodChip({
         </span>
       )}
       <span className="min-w-0 truncate">{chipTitle(draw.item)}</span>
-      {draw.suffix && (
+      {showsSuffix && (
         <span className="flex-none font-mono tabular-nums">{draw.suffix}</span>
       )}
     </button>

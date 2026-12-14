@@ -1,3 +1,4 @@
+import { CALENDAR_SHARED_MEMBER } from "@cubby/schemas/calendar";
 import { calendarSourceEntity } from "@cubby/schemas/calendar-kinds";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
@@ -66,6 +67,9 @@ export const Route = createFileRoute("/_authenticated/calendar")({
     });
     if (
       !abortController.signal.aborted &&
+      // Exclusions may hide everyone. Let the mounted page check its roster
+      // before starting a read if shared records are also excluded.
+      !read.input.membersExclude?.includes(CALENDAR_SHARED_MEMBER) &&
       visibleCalendarKinds(read.input, read.kind === "timeline").length
     )
       void prefetchCalendarRead(context.queryClient, read);

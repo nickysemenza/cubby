@@ -3,8 +3,8 @@ import type {
   CalendarPlantingSeason,
   CalendarRangeInput,
 } from "@cubby/schemas/calendar";
+import { calendarSourceMatches } from "@cubby/schemas/calendar";
 import type { RawCalendarItem as CalendarItem } from "@cubby/schemas/calendar-raw-read";
-import { matchesIncludeExclude } from "@cubby/schemas/filter-sentinel-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { AnyColumn, SQL } from "drizzle-orm";
 import {
@@ -71,7 +71,7 @@ export const loadCalendarPlantings = (
   sourceCondition?: SQL,
   page?: { limit: number; offset: number },
 ) => {
-  if (!matchesIncludeExclude("planting", input.kinds, input.kindsExclude)) {
+  if (!calendarSourceMatches("planting", input)) {
     return Promise.resolve([]);
   }
   const query = getDb(db)
@@ -145,6 +145,7 @@ export const loadTimelinePlantings = async (
 ) => {
   const rows = await getDb(db)
     .select({
+      status: planting.status,
       shortcode: planting.shortcode,
       plantName: plant.name,
       gardenGuideKey: plant.gardenGuideKey,
@@ -169,6 +170,7 @@ export const loadTimelinePlantings = async (
       ),
     );
   return rows.map((row) => ({
+    finished: row.status === "finished",
     id: parseShortcodeFor("planting", row.shortcode),
     displayName: plantingDisplayName({
       name: row.plantName,

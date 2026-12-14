@@ -298,6 +298,7 @@ async function expandOnDemand(
   db: Database,
   source: { id: string; timeZone: string | null; generation: number },
   window: ExpansionWindow,
+  signal?: AbortSignal,
 ): Promise<ExpandedOccurrence[]> {
   // Every master starting before the window ends (RDATEs and multi-day
   // slots can outrun an RRULE UNTIL, so masters are never pruned by it),
@@ -331,6 +332,7 @@ async function expandOnDemand(
       ),
     ),
   );
+  signal?.throwIfAborted();
   return expandCalendarEvents(records, {
     window,
     calendarTimeZone: source.timeZone,
@@ -352,6 +354,7 @@ const loadHouseholdMembers = async (db: Database) =>
 export async function loadCalendarEventItems(
   db: Database,
   input: CalendarRangeInput,
+  signal?: AbortSignal,
 ): Promise<CalendarEventItem[]> {
   if (!calendarSourceMatches("event", input)) return [];
   const q = getDb(db);
@@ -390,6 +393,7 @@ export async function loadCalendarEventItems(
         isNull(googleCalendarSource.unavailableAt),
       ),
     );
+  signal?.throwIfAborted();
   const sources = sourceRows.filter((source) =>
     calendarSelected(input, source.id),
   );
@@ -476,6 +480,7 @@ export async function loadCalendarEventItems(
     // materialized; everything else (all of it when unrecorded) expands on
     // demand. Overlapping copies merge by occurrence id. Sources expand side
     // by side; their results join in source order, as one at a time did.
+    signal?.throwIfAborted();
     const expanded = await Promise.all(
       synced.flatMap((source) => {
         const horizon =
@@ -487,7 +492,7 @@ export async function loadCalendarEventItems(
             : null;
         return outsideHorizon(window, horizon).map(async (part) => ({
           source,
-          occurrences: await expandOnDemand(db, source, part),
+          occurrences: await expandOnDemand(db, source, part, signal),
         }));
       }),
     );
@@ -495,6 +500,7 @@ export async function loadCalendarEventItems(
       for (const occurrence of occurrences)
         contributions.push({ source: refOf(source), occurrence });
   }
+  signal?.throwIfAborted();
   const filtered = contributions.filter(
     ({ occurrence }) =>
       (input.includeTimed !== false || occurrence.allDay) &&

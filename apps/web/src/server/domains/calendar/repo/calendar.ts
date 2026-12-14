@@ -239,6 +239,7 @@ const compactTaskRead = rawTaskOut.pick({
   status: true,
   assigneeId: true,
 });
+const compactTaskUnassignedRead = compactTaskRead.omit({ assigneeId: true });
 const compactExpenseRead = rawExpenseOut.pick({
   id: true,
   name: true,
@@ -1064,6 +1065,8 @@ const hasMemberFilter = (input: CalendarRangeInput) =>
   Boolean(input.members?.length || input.membersExclude?.length);
 
 type CalendarReadOptions = {
+  /** Late cohorts contain only tasks and planned expenses. */
+  lateOnly?: boolean;
   page?: CalendarPage;
   /** Stops the read between stages once the caller has gone. */
   signal?: AbortSignal;
@@ -1086,8 +1089,10 @@ async function loadCalendarSources<
   db: Database,
   input: CalendarRangeInput,
   reads: { meal: SourceRead<M>; task: SourceRead<T>; expense: SourceRead<E> },
-  page?: CalendarPage,
+  options: CalendarReadOptions,
 ) {
+  const { page, signal } = options;
+  signal?.throwIfAborted();
   const endInclusive = shiftPlainDate(input.endDateExclusive, -1);
   const wants = (kind: CalendarSourceKind) =>
     calendarSourceMatches(kind, input);
@@ -1104,7 +1109,7 @@ async function loadCalendarSources<
     loadCalendarMeals(db, input, endInclusive, reads.meal, page),
     loadCalendarTasks(db, input, endInclusive, reads.task, page),
     loadCalendarExpenses(db, input, endInclusive, reads.expense),
-    loadCalendarPurchaseItems(db, input),
+    options.lateOnly ? [] : loadCalendarPurchaseItems(db, input),
     loadCalendarProjects(db, input),
     calendarSourceWhere(db, input, "planting").then((condition) =>
       loadCalendarPlantings(db, input, endInclusive, condition, page),
@@ -1169,7 +1174,7 @@ const loadMemberLookup = async (
 };
 
 const taskAssigneesOf = (
-  rows: readonly { id: string; assigneeId: string | null }[],
+  rows: readonly { id: string; assigneeId?: string | null }[],
 ) =>
   new Map(
     rows.flatMap((row) =>
@@ -1203,7 +1208,7 @@ async function getCalendarItems(
       task: { schema: calendarTaskRead, fieldReads: true },
       expense: { schema: calendarExpenseRead, fieldReads: true },
     },
-    options.page,
+    options,
   );
   options.signal?.throwIfAborted();
   const mealItems = await mapMealItems(mealPage.rows);
@@ -1458,11 +1463,21 @@ async function getCompactCalendarItems(
   input: CalendarRangeInput,
   options: CalendarReadOptions = {},
 ): Promise<{ items: CompactCalendarItem[] }> {
-  const sources = await loadCalendarSources(db, input, {
-    meal: { schema: compactMealRead, fieldReads: false },
-    task: { schema: compactTaskRead, fieldReads: false },
-    expense: { schema: compactExpenseRead, fieldReads: false },
-  });
+  const sources = await loadCalendarSources(
+    db,
+    input,
+    {
+      meal: { schema: compactMealRead, fieldReads: false },
+      task: {
+        schema: hasMemberFilter(input)
+          ? compactTaskRead
+          : compactTaskUnassignedRead,
+        fieldReads: false,
+      },
+      expense: { schema: compactExpenseRead, fieldReads: false },
+    },
+    options,
+  );
   options.signal?.throwIfAborted();
   const items: CompactCalendarItem[] = [
     ...sources.mealPage.rows.map((row): CompactCalendarItem => ({
@@ -1756,9 +1771,15 @@ const loadRolledForwardItems = async <
 >(
   db: Database,
   input: CalendarRangeInput,
-  read: (db: Database, input: CalendarRangeInput) => Promise<{ items: T[] }>,
+  read: (
+    db: Database,
+    input: CalendarRangeInput,
+    options: CalendarReadOptions,
+  ) => Promise<{ items: T[] }>,
+  signal?: AbortSignal,
 ): Promise<{ items: T[]; overflowCount: number }> => {
   const late = await loadLateBeforeWindow(db, input);
+  signal?.throwIfAborted();
   const oldest = (rows: readonly { date: string }[]) =>
     rows.reduce(
       (first, row) => (row.date < first ? row.date : first),
@@ -1772,38 +1793,47 @@ const loadRolledForwardItems = async <
   const none: { items: T[] } = { items: [] };
   const [tasks, expenses] = await Promise.all([
     late.tasks.length
-      ? read(db, {
-          ...before,
-          startDate: oldest(late.tasks),
-          kinds: ["task"],
-          filters: {
-            task: {
-              ...input.filters?.task,
-              ids: late.tasks.map((row) => parseShortcodeFor("task", row.code)),
+      ? read(
+          db,
+          {
+            ...before,
+            startDate: oldest(late.tasks),
+            kinds: ["task"],
+            filters: {
+              task: {
+                ...input.filters?.task,
+                ids: late.tasks.map((row) =>
+                  parseShortcodeFor("task", row.code),
+                ),
+              },
             },
           },
-        })
+          { signal, lateOnly: true },
+        )
       : none,
     late.expenses.length
-      ? read(db, {
-          ...before,
-          startDate: oldest(late.expenses),
-          kinds: ["spending"],
-          filters: {
-            spending: {
-              ...input.filters?.spending,
-              ids: late.expenses.map((row) =>
-                parseShortcodeFor("expense", row.code),
-              ),
+      ? read(
+          db,
+          {
+            ...before,
+            startDate: oldest(late.expenses),
+            kinds: ["spending"],
+            filters: {
+              spending: {
+                ...input.filters?.spending,
+                ids: late.expenses.map((row) =>
+                  parseShortcodeFor("expense", row.code),
+                ),
+              },
             },
           },
-        })
+          { signal, lateOnly: true },
+        )
       : none,
   ]);
   return {
     items: [
       ...tasks.items.filter((item) => item.kind === "task"),
-      // The spending read also returns the Purchases those lines belong to.
       ...expenses.items.filter(
         (item) => item.kind === "expense" && item.future,
       ),
@@ -1813,7 +1843,11 @@ const loadRolledForwardItems = async <
 };
 
 /** Every planting in the ground during the window, for the season bars. */
-const loadPlantingSeasons = async (db: Database, input: CalendarRangeInput) => {
+const loadPlantingSeasons = async (
+  db: Database,
+  input: CalendarRangeInput,
+  signal?: AbortSignal,
+) => {
   if (!calendarSourceMatches("planting", input)) return undefined;
   // A planting belongs to the household, never to one member.
   if (
@@ -1826,12 +1860,15 @@ const loadPlantingSeasons = async (db: Database, input: CalendarRangeInput) => {
     )
   )
     return [];
+  signal?.throwIfAborted();
+  const condition = await calendarSourceWhere(db, input, "planting");
+  signal?.throwIfAborted();
   return mapPlantingSeasons(
     await loadCalendarPlantingSeasons(
       db,
       input,
       shiftPlainDate(input.endDateExclusive, -1),
-      await calendarSourceWhere(db, input, "planting"),
+      condition,
     ),
     input,
   );
@@ -1846,16 +1883,18 @@ const loadPlantingSeasons = async (db: Database, input: CalendarRangeInput) => {
 export async function getCalendarRange(
   db: Database,
   input: CalendarRangeInput,
+  options: { signal?: AbortSignal } = {},
 ): Promise<CalendarRangeOut> {
   const rollTo = rollForwardDay(input);
   const [window, late, plantingSeasons, events] = await Promise.all([
-    getCalendarItems(db, input),
+    getCalendarItems(db, input, options),
     rollTo === null
       ? null
-      : loadRolledForwardItems(db, input, getCalendarItems),
-    loadPlantingSeasons(db, input),
-    loadCalendarEventItems(db, input),
+      : loadRolledForwardItems(db, input, getCalendarItems, options.signal),
+    loadPlantingSeasons(db, input, options.signal),
+    loadCalendarEventItems(db, input, options.signal),
   ]);
+  options.signal?.throwIfAborted();
   const items =
     late?.items.length || events.length
       ? sortCalendarItems(
@@ -2057,13 +2096,18 @@ export async function getCalendarOverview(
   options: { signal?: AbortSignal } = {},
 ): Promise<CalendarOverviewOut> {
   const rollTo = rollForwardDay(input);
-  const read = (readDb: Database, readInput: CalendarRangeInput) =>
-    getCompactCalendarItems(readDb, readInput, options);
   const [window, late, plantingSeasons, events] = await Promise.all([
-    read(db, input),
-    rollTo === null ? null : loadRolledForwardItems(db, input, read),
-    loadPlantingSeasons(db, input),
-    loadCalendarEventItems(db, input),
+    getCompactCalendarItems(db, input, options),
+    rollTo === null
+      ? null
+      : loadRolledForwardItems(
+          db,
+          input,
+          getCompactCalendarItems,
+          options.signal,
+        ),
+    loadPlantingSeasons(db, input, options.signal),
+    loadCalendarEventItems(db, input, options.signal),
   ]);
   options.signal?.throwIfAborted();
   const items = sortCalendarItems(
@@ -2143,6 +2187,7 @@ const loadLateBetween = async (
   rollTo: string,
   startDate: string,
   endDateExclusive: string,
+  signal?: AbortSignal,
 ): Promise<CalendarItem[]> => {
   const [taskCondition, expenseCondition] = await Promise.all([
     calendarSourceMatches("task", input)
@@ -2189,6 +2234,7 @@ const loadLateBetween = async (
           )
       : [],
   ]);
+  signal?.throwIfAborted();
   const window = {
     startDate,
     endDateExclusive,
@@ -2197,30 +2243,38 @@ const loadLateBetween = async (
   };
   const [taskItems, expenseItems] = await Promise.all([
     tasks.length
-      ? getCalendarItems(db, {
-          ...window,
-          kinds: ["task"],
-          filters: {
-            task: {
-              ...input.filters?.task,
-              ids: tasks.map((row) => parseShortcodeFor("task", row.code)),
+      ? getCalendarItems(
+          db,
+          {
+            ...window,
+            kinds: ["task"],
+            filters: {
+              task: {
+                ...input.filters?.task,
+                ids: tasks.map((row) => parseShortcodeFor("task", row.code)),
+              },
             },
           },
-        })
+          { signal, lateOnly: true },
+        )
       : { items: [] },
     expenses.length
-      ? getCalendarItems(db, {
-          ...window,
-          kinds: ["spending"],
-          filters: {
-            spending: {
-              ...input.filters?.spending,
-              ids: expenses.map((row) =>
-                parseShortcodeFor("expense", row.code),
-              ),
+      ? getCalendarItems(
+          db,
+          {
+            ...window,
+            kinds: ["spending"],
+            filters: {
+              spending: {
+                ...input.filters?.spending,
+                ids: expenses.map((row) =>
+                  parseShortcodeFor("expense", row.code),
+                ),
+              },
             },
           },
-        })
+          { signal, lateOnly: true },
+        )
       : { items: [] },
   ]);
   return [...taskItems.items, ...expenseItems.items].filter(
@@ -2257,12 +2311,19 @@ export async function getCalendarDetail(
       getCalendarItems(db, days, options),
       rollHere === null
         ? null
-        : loadRolledForwardItems(db, parent, getCalendarItems),
+        : loadRolledForwardItems(db, parent, getCalendarItems, options.signal),
       rollHere !== null && parent.startDate < startDate
-        ? loadLateBetween(db, parent, rollHere, parent.startDate, startDate)
+        ? loadLateBetween(
+            db,
+            parent,
+            rollHere,
+            parent.startDate,
+            startDate,
+            options.signal,
+          )
         : [],
-      loadPlantingSeasons(db, days),
-      loadCalendarEventItems(db, days),
+      loadPlantingSeasons(db, days, options.signal),
+      loadCalendarEventItems(db, days, options.signal),
     ]);
   options.signal?.throwIfAborted();
   const late = (item: CalendarItem) =>

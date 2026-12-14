@@ -188,7 +188,12 @@ const relationMutationRipple = (
  * rather than a catch-all prefix.
  */
 export const ripple = {
-  planting: rippleTags([["planting"], ["gardenEntry"], ["dashboard"]]),
+  planting: rippleTags([
+    ["planting"],
+    ["gardenEntry"],
+    ["dashboard"],
+    ["calendar"],
+  ]),
   /** A plant's own photos and its garden surfaces. */
   plant: rippleTags([["plant"], ["planting"], ["image"]]),
   gardenEntry: rippleTags([

@@ -7,7 +7,30 @@ import {
   continuousColumns,
   DAY_HEADER_PADDING_PX,
   fitDayHeader,
+  overviewChipPriority,
 } from "./calendar-overview-model";
+
+it("orders repeated local hours by instant and keeps all-day events below appointments", () => {
+  const priority = (startAt: string | null) =>
+    overviewChipPriority(
+      {
+        kind: "event",
+        id: "sample",
+        title: "Appointment",
+        startDate: "2026-11-01",
+        endDateExclusive: "2026-11-02",
+        allDay: !startAt,
+        recurring: false,
+        startAt,
+        calendars: [{ id: "demo", name: "Demo", color: "#008000" }],
+      },
+      "2026-11-01",
+    );
+  expect(priority("2026-11-01T08:45:00Z")).toBeGreaterThan(
+    priority("2026-11-01T09:15:00Z"),
+  );
+  expect(priority("2026-11-01T09:15:00Z")).toBeGreaterThan(priority(null));
+});
 
 describe("continuousColumns", () => {
   it("adds columns with room and never narrows a day below its content", () => {
@@ -42,7 +65,7 @@ describe("fitDayHeader", () => {
       figure: "whole",
     });
     // Room for date + figure + one dot only.
-    const tight = DAY_HEADER_PADDING_PX + 14 + 3 + 34 + 3 + 4;
+    const tight = 2 + DAY_HEADER_PADDING_PX + 14 + 3 + 34 + 3 + 4;
     expect(fitDayHeader(tight, parts)).toEqual({
       month: false,
       date: true,
@@ -68,7 +91,7 @@ describe("fitDayHeader", () => {
 
   it("lets the month name stand for the 1st, except on today", () => {
     const first = { ...parts, month: 24, figure: 0, dots: 0, weekday: 0 };
-    const narrow = DAY_HEADER_PADDING_PX + 30;
+    const narrow = DAY_HEADER_PADDING_PX + 33;
     expect(fitDayHeader(narrow, first)).toMatchObject({
       month: true,
       date: false,

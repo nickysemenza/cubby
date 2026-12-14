@@ -173,11 +173,13 @@ export function CalendarRecordInspector({
   record,
   seedName,
   event,
+  status,
   onClose,
 }: {
   record: CalendarRecordRef;
   seedName?: string;
   event?: CalendarEventItem;
+  status?: CalendarPanelStatus;
   onClose?: () => void;
 }) {
   if (record.kind === "event")
@@ -186,7 +188,13 @@ export function CalendarRecordInspector({
     ) : (
       <SidePanel title={seedName ?? "Event"} label="Event" onClose={onClose}>
         <p className="p-4 text-sm text-muted-foreground">
-          Event details are unavailable.
+          {status?.kind === "loading" ? (
+            <output>Loading event…</output>
+          ) : status?.kind === "error" ? (
+            <Button onClick={status.onRetry}>Retry loading event</Button>
+          ) : (
+            "Event details are unavailable."
+          )}
         </p>
       </SidePanel>
     );
@@ -229,11 +237,13 @@ function useCalendarRecordDrill({
   record,
   seedName,
   event,
+  status,
   onRecordChange,
 }: {
   record?: CalendarRecordRef;
   seedName: string | undefined;
   event?: CalendarEventItem;
+  status?: CalendarPanelStatus;
   onRecordChange: (record: CalendarRecordRef | undefined) => void;
 }) {
   const level = useInspectorLevel();
@@ -245,8 +255,15 @@ function useCalendarRecordDrill({
   const applied = useRef<string | undefined>(undefined);
   const previousFirst = useRef(firstKey);
   const anchor = useRef<HTMLSpanElement>(null);
-  const latest = useRef({ record, seedName, event, onRecordChange, close });
-  latest.current = { record, seedName, event, onRecordChange, close };
+  const latest = useRef({
+    record,
+    seedName,
+    event,
+    status,
+    onRecordChange,
+    close,
+  });
+  latest.current = { record, seedName, event, status, onRecordChange, close };
 
   useLayoutEffect(() => {
     if (!drill) return;
@@ -273,6 +290,7 @@ function useCalendarRecordDrill({
               record={target}
               seedName={name}
               event={selectedEvent}
+              status={latest.current.status}
               onClose={closeAll}
             />
           ),
@@ -298,6 +316,7 @@ function useCalendarRecordDrill({
   // the name once the day's items arrive.
   const firstTitle = first?.title;
   const appliedEvent = useRef(event);
+  const appliedStatus = useRef(status?.kind);
   const depth = drill?.stack.length ?? 0;
   useLayoutEffect(() => {
     const {
@@ -306,26 +325,41 @@ function useCalendarRecordDrill({
       event: selectedEvent,
       close: closeAll,
     } = latest.current;
-    if (!drill || !target || !name || depth !== 1) return;
+    if (!drill || !target || depth !== 1) return;
+    const title = name ?? (target.kind === "event" ? "Event" : undefined);
+    if (!title) return;
     if (
       firstKey !== wanted ||
-      (firstTitle === name && appliedEvent.current === selectedEvent)
+      (firstTitle === title &&
+        appliedEvent.current === selectedEvent &&
+        appliedStatus.current === status?.kind)
     )
       return;
+    appliedStatus.current = status?.kind;
     appliedEvent.current = selectedEvent;
     drill.push({
       key: recordDrillKey(target),
-      title: name,
+      title,
       content: (
         <CalendarRecordInspector
           record={target}
           seedName={name}
           event={selectedEvent}
+          status={latest.current.status}
           onClose={closeAll}
         />
       ),
     });
-  }, [depth, drill, event, firstKey, firstTitle, seedName, wanted]);
+  }, [
+    depth,
+    drill,
+    event,
+    firstKey,
+    firstTitle,
+    seedName,
+    status?.kind,
+    wanted,
+  ]);
 
   return <span ref={anchor} hidden />;
 }
@@ -442,6 +476,7 @@ export function CalendarDayInspector({
   const drill = useCalendarRecordDrill({
     record,
     seedName: record ? calendarRecordSeedName(record, data?.items) : undefined,
+    status,
     event: findCalendarEvent(record, data?.items),
     onRecordChange,
   });
@@ -510,6 +545,7 @@ export function CalendarRangeInspector({
   const drill = useCalendarRecordDrill({
     record,
     seedName: record ? calendarRecordSeedName(record, data?.items) : undefined,
+    status,
     event: findCalendarEvent(record, data?.items),
     onRecordChange,
   });

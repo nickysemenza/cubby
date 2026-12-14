@@ -75,25 +75,27 @@ function calendarScheduleRows(
     segments: plantingSegments(planting, windowEnd),
     noDateLabel: "No milestone date",
   }));
+  const group = (
+    id: string,
+    name: string,
+    rows: ScheduleRow[],
+  ): ScheduleRow[] =>
+    rows.length
+      ? [
+          {
+            id,
+            name,
+            depth: 0,
+            group: true,
+            meta: String(rows.length),
+            segments: [],
+          },
+          ...rows,
+        ]
+      : [];
   return [
-    {
-      id: "group:tasks",
-      name: "Tasks",
-      depth: 0,
-      group: true,
-      meta: `${tasks.length}`,
-      segments: [],
-    },
-    ...tasks,
-    {
-      id: "group:plantings",
-      name: "Plantings",
-      depth: 0,
-      group: true,
-      meta: `${plantings.length}`,
-      segments: [],
-    },
-    ...plantings,
+    ...group("group:tasks", "Tasks", tasks),
+    ...group("group:plantings", "Plantings", plantings),
   ];
 }
 
@@ -106,8 +108,9 @@ function plantingSegments(
 ): ScheduleSegment[] {
   const segments: ScheduleSegment[] = [];
   const seasonStart = planting.season?.start ?? planting.transplantedOn;
-  const seasonEnd = planting.season?.end ?? windowEnd;
-  if (seasonStart && seasonStart <= seasonEnd) {
+  const seasonEnd =
+    planting.season?.end ?? (planting.finished ? null : windowEnd);
+  if (seasonStart && seasonEnd && seasonStart <= seasonEnd) {
     segments.push({
       id: `planting:${planting.id}:season`,
       label: "In the ground",

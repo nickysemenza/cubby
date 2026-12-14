@@ -97,11 +97,14 @@ function ReadyCalendarBody() {
 
   const onFilterChange = useCallback(
     (params: Record<string, string | undefined>) => {
-      if (
-        search.period !== "schedule" ||
-        !("kinds" in params || "kindsExclude" in params)
-      )
+      if (!("kinds" in params || "kindsExclude" in params))
         return onSearchChange(params);
+      if (search.period !== "schedule")
+        return onSearchChange({
+          ...params,
+          scheduleKinds: undefined,
+          scheduleKindsExclude: undefined,
+        });
       const { kinds, kindsExclude, ...rest } = params;
       onSearchChange({
         ...rest,

@@ -314,6 +314,10 @@ describe("calendar overview, detail and timeline reads", () => {
       start: "2026-11-04",
       end: null,
     });
+    const finishedUnknown = await planting("finished", {
+      start: "2026-11-05",
+      end: null,
+    });
     const finishedBefore = await planting("finished", {
       start: "2026-03-01",
       end: "2026-10-01",
@@ -344,11 +348,15 @@ describe("calendar overview, detail and timeline reads", () => {
       expect.arrayContaining([straddles, openSeason, undated, inside]),
     );
     expect(timelineIds).not.toContain(finishedBefore);
+    expect(
+      timeline.plantings.find((row) => row.id === finishedUnknown)?.finished,
+    ).toBe(true);
     for (const row of timeline.plantings) {
       const rich = schedule.plantings.find((other) => other.id === row.id);
       if (!rich) continue;
       expect(row).toEqual({
         id: rich.id,
+        finished: rich.status === "finished",
         displayName: rich.displayName,
         locationName: rich.locationName,
         plannedWindow: rich.plannedWindow,

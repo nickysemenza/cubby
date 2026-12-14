@@ -140,7 +140,7 @@ export function CalendarGoogleControls({
           ? "All-day events only"
           : options.onResetTimed && "Timed included",
         options.hideRecurring && "No repeats",
-        query.isSuccess && !visibleSources.length
+        query.isSuccess && sources.length > 0 && !visibleSources.length
           ? "None visible"
           : (options.includes || options.excludes.length > 0) && "Filtered",
       ]

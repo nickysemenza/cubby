@@ -26,7 +26,7 @@ import {
   type ReactNode,
   Suspense,
   useCallback,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -735,7 +735,7 @@ export function UnifiedCalendar({
     overview,
     timeline,
     recordSeedName,
-    loadingEvent,
+    eventStatus,
     eventDetail,
   } = useCalendarSummary(
     read,
@@ -780,15 +780,9 @@ export function UnifiedCalendar({
             : undefined
         }
       />
-    ) : loadingEvent ? (
-      <output>Loading event…</output>
-    ) : eventDetail?.isError ? (
-      <CalendarRangeError
-        error={eventDetail.error}
-        onRetry={() => void eventDetail.refetch()}
-      />
     ) : (
       <CalendarRecordInspector
+        status={eventStatus}
         record={inspectorRoot.record}
         seedName={recordSeedName}
         event={findCalendarEvent(
@@ -1020,18 +1014,23 @@ function useCalendarSummary(
       selectedItem?.title ??
       calendarRecordSeedName(selectedRecord, cachedRange?.items))
     : undefined;
+  const eventRead = eventDetail ?? overviewQuery ?? rangeQuery;
+  const eventStatus =
+    direct &&
+    selectedRecord?.kind === "event" &&
+    eventRead &&
+    (!hydrated || !eventRead.data)
+      ? eventRead.isError
+        ? { kind: "error" as const, onRetry: () => void eventRead.refetch() }
+        : { kind: "loading" as const }
+      : undefined;
   return {
     cachedRange,
     overview,
     timeline: hydrated ? timelineQuery?.data : undefined,
     recordSeedName,
     eventDetail,
-    loadingEvent:
-      direct &&
-      read.kind === "overview" &&
-      selectedRecord?.kind === "event" &&
-      ((!overview && !overviewQuery?.isError) ||
-        (selectedItem && eventDetail?.isPending)),
+    eventStatus,
   };
 }
 
@@ -1119,9 +1118,10 @@ function CalendarToolbar({
       : PERIOD_NOUNS[period];
   const toolbarRef = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const host = toolbarRef.current;
     if (!host || typeof ResizeObserver === "undefined") return;
+    setNarrow(host.clientWidth < 1150);
     const observer = new ResizeObserver(([entry]) => {
       if (entry) setNarrow(entry.contentRect.width < 1150);
     });
@@ -1248,6 +1248,7 @@ function EmptyCalendarPeriod({ input }: { input: CalendarRangeInput }) {
     input.membersExclude ||
     input.calendars ||
     input.calendarsExclude ||
+    input.includeTimed === false ||
     input.includeRecurring === false ||
     Object.keys(input.filters ?? {}).length > 0;
   return (

@@ -969,6 +969,7 @@ const calendarTimelineTask = z.object({
 });
 /** A Planting as the Schedule timeline lays it out. */
 const calendarTimelinePlanting = z.object({
+  finished: z.boolean(),
   id: plantingShortcode,
   displayName: z.string(),
   locationName: z.string().nullable(),

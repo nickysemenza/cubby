@@ -71,6 +71,7 @@ export type DayHeaderFit = {
   dots: number;
   /** The figure whole, a presence mark in its place, or nothing to show. */
   figure: "whole" | "mark" | "none";
+  corner?: boolean;
 };
 
 /**
@@ -84,13 +85,14 @@ export function fitDayHeader(
   cellWidth: number,
   parts: DayHeaderParts,
 ): DayHeaderFit {
-  const room = cellWidth - DAY_HEADER_PADDING_PX;
+  const compact = cellWidth < 40;
+  const room = cellWidth - (compact ? 2 : DAY_HEADER_PADDING_PX) - 2;
   const sum = (widths: readonly number[]) =>
     widths
       .filter((part) => part > 0)
       .reduce(
         (total, part, index) =>
-          total + part + (index > 0 ? DAY_HEADER_GAP_PX : 0),
+          total + part + (index > 0 ? (compact ? 1 : DAY_HEADER_GAP_PX) : 0),
         0,
       );
   let month = parts.month > 0;
@@ -126,7 +128,14 @@ export function fitDayHeader(
   }
   let dots = parts.dots;
   while (dots > 0 && width(false, dots, DAY_MARK_PX) > room) dots -= 1;
-  return { month, date, weekday: false, dots, figure: "mark" };
+  return {
+    month,
+    date,
+    weekday: false,
+    dots,
+    figure: "mark",
+    corner: width(false, dots, DAY_MARK_PX) > room,
+  };
 }
 
 /** A compact event's colour: its first calendar's. */
@@ -209,29 +218,18 @@ export const overviewSpendOf = (item: CalendarOverviewItem) =>
       ? (item.cost ?? 0)
       : 0;
 
-/** Minutes after midnight in the household's day, from a formatted clock. */
-const minuteOfDay = (instant: string) => {
-  const match = /(\d{1,2}):(\d{2})\s*([AP]M)?/i.exec(eventTime(instant));
-  if (!match) return 0;
-  const raw = Number(match[1]);
-  const meridiem = match[3]?.toUpperCase();
-  const hours = meridiem ? (raw % 12) + (meridiem === "PM" ? 12 : 0) : raw;
-  return hours * 60 + Number(match[2]);
-};
-
-/**
- * Which single-day record takes a line first, the desktop day order:
- * appointments (all-day, then timed by start), then what is overdue, planned
- * spend, open tasks, larger money, and the rest.
- */
+/** Rank appointments by the instant relative to their civil date. This
+ * preserves both occurrences of a repeated hour when daylight time ends. */
 export function overviewChipPriority(
   item: CalendarOverviewItem,
   today: string,
 ): number {
-  if (item.kind === "event")
-    return item.allDay || !item.startAt
-      ? 99
-      : 91 + 7.99 * (1 - minuteOfDay(item.startAt) / 1440);
+  if (item.kind === "event") {
+    if (item.allDay || !item.startAt) return 60;
+    const hours =
+      (Date.parse(item.startAt) - Date.parse(item.startDate)) / 3_600_000;
+    return 98 - hours / 10;
+  }
   if (calendarItemLateDays(item, today) !== null) return 90;
   if (item.kind === "expense" && item.future) return 80;
   if (item.kind === "task" && item.status !== "done") return 70;

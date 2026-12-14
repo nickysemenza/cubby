@@ -28,7 +28,8 @@ const calendarClient = (context: { headers: Headers }) =>
   );
 
 export const calendarHandlers = implementOperationDomain(calendarContract, {
-  range: (context, input) => getCalendarRange(context.db, input),
+  range: (context, input) =>
+    getCalendarRange(context.db, input, { signal: context.signal }),
   overview: (context, input) =>
     getCalendarOverview(context.db, input, { signal: context.signal }),
   detail: (context, input) =>
