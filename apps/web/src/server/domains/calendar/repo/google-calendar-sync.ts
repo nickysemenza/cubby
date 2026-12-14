@@ -472,6 +472,16 @@ async function incrementalSync(
   const rematerializeAll =
     sync.materializedStartDate !== horizon.startDate ||
     sync.materializedEndDateExclusive !== horizon.endDateExclusive;
+  // Nonfinal pages keep the currently recorded bounds until the final page
+  // rebuilds every master against the new horizon, so a paused rollover never
+  // leaves earlier years missing inside the still-recorded bounds.
+  const pageHorizon: ExpansionWindow | null =
+    sync.materializedStartDate && sync.materializedEndDateExclusive
+      ? {
+          startDate: sync.materializedStartDate,
+          endDateExclusive: sync.materializedEndDateExclusive,
+        }
+      : null;
   let pageToken = sync.mode === "incremental" ? sync.pageToken : null;
   let upserted = 0;
   let deleted = 0;
@@ -532,7 +542,7 @@ async function incrementalSync(
           zone,
           horizon,
         );
-      } else if (masters.size) {
+      } else if (masters.size && pageHorizon) {
         const ids = [...masters];
         await getDb(tx)
           .delete(googleCalendarOccurrence)
@@ -558,7 +568,7 @@ async function incrementalSync(
           generation,
           affected,
           zone,
-          horizon,
+          pageHorizon,
         );
       }
       const now = new Date();

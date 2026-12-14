@@ -247,27 +247,34 @@ export async function writeGoogleOAuthTokens(
   patch: GoogleOAuthTokenPatch,
   usedRefreshToken: string,
 ): Promise<boolean> {
-  const rows = await getDb(db)
-    .update(account)
-    .set({
-      accessToken: patch.accessToken,
-      accessTokenExpiresAt: patch.accessTokenExpiresAt,
-      ...(patch.refreshToken ? { refreshToken: patch.refreshToken } : {}),
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(account.id, accountId),
-        eq(account.providerId, "google"),
-        eq(account.refreshToken, usedRefreshToken),
-        or(
-          isNull(account.accessTokenExpiresAt),
-          lt(account.accessTokenExpiresAt, patch.accessTokenExpiresAt),
+  // Drizzle includes query parameters (which carry raw OAuth tokens here) in
+  // thrown error messages; sanitize at the write boundary so no caller or
+  // diagnostic response can ever leak tokens.
+  try {
+    const rows = await getDb(db)
+      .update(account)
+      .set({
+        accessToken: patch.accessToken,
+        accessTokenExpiresAt: patch.accessTokenExpiresAt,
+        ...(patch.refreshToken ? { refreshToken: patch.refreshToken } : {}),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(account.id, accountId),
+          eq(account.providerId, "google"),
+          eq(account.refreshToken, usedRefreshToken),
+          or(
+            isNull(account.accessTokenExpiresAt),
+            lt(account.accessTokenExpiresAt, patch.accessTokenExpiresAt),
+          ),
         ),
-      ),
-    )
-    .returning({ id: account.id });
-  return rows.length > 0;
+      )
+      .returning({ id: account.id });
+    return rows.length > 0;
+  } catch {
+    throw new Error("Failed to persist Google OAuth tokens.");
+  }
 }
 
 /** @public */
@@ -320,13 +327,11 @@ export async function resolveAndPersistGoogleAccessToken(
   let record = await load();
   if (!record) throw fail("No Google account is connected");
   const accountId = record.id;
-  let attempted: GoogleAccessToken | null = null;
   for (let attempt = 0; attempt < MAX_REFRESH_ATTEMPTS; attempt += 1) {
     const { token, patch } = await resolveGoogleAccessToken(record, options);
     if (!patch || options.readOnly) return token;
     // `resolveGoogleAccessToken` refreshes only with a usable refresh token.
     if (await write(accountId, patch, record.refreshToken!)) return token;
-    attempted = token;
     const latest = await load();
     if (!latest || latest.id !== accountId)
       throw fail("The connected Google account was removed");
@@ -337,8 +342,9 @@ export async function resolveAndPersistGoogleAccessToken(
       };
     record = latest;
   }
-  // Google issued `attempted`; it is valid even though another write won.
-  return attempted!;
+  throw fail(
+    "Google OAuth credentials changed while refreshing; retry the request.",
+  );
 }
 
 /** @public */

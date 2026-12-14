@@ -233,11 +233,10 @@ public final class CalendarModel {
         defer { isSyncingGoogle = false }
         do {
             let list = try await client.listGoogleCalendars()
-            // A source enabled, disabled or imported since the last listing (a cron pass, or
-            // another member's refresh) changes what the cached windows should show.
+            // A source enabled, disabled, renamed, recolored, reassigned or imported since the
+            // last listing changes what the cached windows should show.
             let listingChanged =
                 lastGoogleListing.map { $0.readSignature != list.readSignature } ?? false
-            lastGoogleListing = list
             googleCalendars = list.sources
             try Task.checkCancellation()
             let result = try await client.syncGoogle(list, force: force, staleAfterMinutes: 5)
@@ -246,6 +245,9 @@ public final class CalendarModel {
             // An explicit refresh always re-reads: an empty replacement import reports no
             // upserted or deleted events but still changes the calendar.
             if force || listingChanged || result.changed { await refresh() }
+            // Advance the recorded listing only after sync and any cache refresh complete so a
+            // cancelled or failed sync never swallows a pending listing change.
+            lastGoogleListing = list
         } catch  where error.isCancellation {
             return
         } catch {

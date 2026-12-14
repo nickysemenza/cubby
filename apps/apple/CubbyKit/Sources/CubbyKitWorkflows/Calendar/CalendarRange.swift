@@ -73,7 +73,7 @@ public struct GoogleCalendarList: Hashable, Sendable {
         self.ownSourceIDs = ownSourceIDs
     }
 
-    /// What a calendar read depends on: which sources show, and when each last imported.
+    /// What a calendar read depends on: which sources show, their metadata, and when each last imported.
     var readSignature: [String: String] {
         Dictionary(
             uniqueKeysWithValues: sources.map { source in
@@ -81,6 +81,9 @@ public struct GoogleCalendarList: Hashable, Sendable {
                     source.id,
                     [
                         source.enabled ? "1" : "0",
+                        source.name,
+                        source.color,
+                        source.memberId ?? "",
                         source.unavailableAt.map { "\($0.timeIntervalSince1970)" } ?? "",
                         source.sync?.lastSuccessAt.map { "\($0.timeIntervalSince1970)" } ?? "",
                     ].joined(separator: "|")

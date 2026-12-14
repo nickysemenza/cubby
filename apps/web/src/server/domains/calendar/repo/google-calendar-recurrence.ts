@@ -503,6 +503,7 @@ const exactInstant = (value: ParsedValue, zone: string): number | null => {
 /** Every slot of a timed master, up to `stopAfterKey` (series wall-clock). */
 function* timedSlots(
   startWall: Wall,
+  startMs: number,
   lines: RecurrenceLines,
   zone: string,
   stopAfterKey: string,
@@ -525,7 +526,7 @@ function* timedSlots(
   const emit = function* (slot: TimedSlot) {
     const key = wallKey(slot.wall);
     if (
-      key < startKey ||
+      slot.ms < startMs ||
       seen.has(slot.ms) ||
       excludedInstants.has(slot.ms) ||
       excludedTimes.has(key) ||
@@ -537,9 +538,11 @@ function* timedSlots(
   };
   const atWall = (wall: Wall): TimedSlot => ({
     wall,
-    ms: wallToInstant(wall, zone),
+    // Preserve the master's exact start instant across ambiguous fall-back
+    // wall-clock hours so explicit UTC EXDATEs match the true first slot.
+    ms: wallKey(wall) === startKey ? startMs : wallToInstant(wall, zone),
   });
-  if (!lines.rrules.length) yield* emit(atWall(startWall));
+  if (!lines.rrules.length) yield* emit({ wall: startWall, ms: startMs });
   for (const rule of lines.rrules) {
     const { recur, until } = prepareRule(rule, startWall);
     const untilKey = (() => {
@@ -652,6 +655,7 @@ function expandMaster(
   const stopAfterKey = `${shiftPlainDate(window.endDateExclusive, 2)}T00:00:00`;
   for (const { ms: startMs } of timedSlots(
     startWall,
+    master.startAt.getTime(),
     lines,
     zone,
     stopAfterKey,

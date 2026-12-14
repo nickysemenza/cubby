@@ -189,6 +189,10 @@ export function consolidateCalendarEvents(
   });
   const byTime = new Map<string, number[]>();
   for (const root of calendarsByRoot.keys()) {
+    // Keep Birthdays-calendar entries out of the generic title/time fallback so
+    // an unrelated all-day event sharing a person's name never merges without
+    // affirmative birthday evidence; birthday dedupe below handles real copies.
+    if (isBirthdaySource(sorted[root]!)) continue;
     const key = exactTimeKey(sorted[root]!.occurrence);
     byTime.set(key, [...(byTime.get(key) ?? []), root]);
   }

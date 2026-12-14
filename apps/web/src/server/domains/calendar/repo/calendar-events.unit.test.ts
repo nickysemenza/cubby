@@ -273,6 +273,24 @@ describe("consolidateCalendarEvents", () => {
     ]);
     expect(item!.calendars[0]!.color).toBe("#4285f4");
   });
+
+  it("does not merge an unrelated all-day event into a Birthdays entry without birthday evidence", () => {
+    const items = consolidateCalendarEvents([
+      contribution(
+        source("bday", {
+          kind: "birthdays",
+          remoteCalendarId: "addressbook#contacts@group.v.calendar.google.com",
+          name: "Birthdays",
+        }),
+        occurrence("b1", { summary: "Sam Example", eventType: "birthday" }),
+      ),
+      contribution(
+        source("personal", { name: "Personal" }),
+        occurrence("p1", { summary: "Sam Example", eventType: "default" }),
+      ),
+    ]);
+    expect(items).toHaveLength(2);
+  });
 });
 
 describe("eventMatchesMembers", () => {

@@ -161,4 +161,23 @@ describe("shared Google OAuth token resolver", () => {
       SyntheticCalendarError,
     );
   });
+
+  it("fails closed when successive writes keep losing the refresh fence", async () => {
+    const find = vi
+      .fn<(id: string) => Promise<GoogleOAuthAccount | null>>()
+      .mockResolvedValueOnce(account({ refreshToken: "refresh-1" }))
+      .mockResolvedValueOnce(account({ refreshToken: "refresh-2" }))
+      .mockResolvedValueOnce(account({ refreshToken: "refresh-3" }));
+    const resolve = createGoogleAccessTokenResolver({
+      store: { find, write: async () => false },
+      clientId: "client-placeholder",
+      clientSecret: "secret-placeholder",
+      now: () => NOW,
+      fetcher: refreshed({ access_token: "access-stale", expires_in: 600 }),
+    });
+
+    await expect(resolve("account-two")).rejects.toBeInstanceOf(
+      GoogleOAuthAuthorizationError,
+    );
+  });
 });

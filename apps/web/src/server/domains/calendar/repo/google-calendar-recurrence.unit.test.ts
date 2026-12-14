@@ -401,6 +401,49 @@ describe("rules and filters", () => {
     );
     expect(out.map((o) => o.remoteEventId)).toEqual(["kept"]);
   });
+
+  it("preserves ambiguous fall-back master instants and later UTC RDATEs", () => {
+    // 2026-11-01 fall-back in America/Los_Angeles: 01:00–02:00 occurs twice
+    // (08:00Z PDT and 09:00Z PST).
+    const rdateOut = expand(
+      [
+        timed(
+          "fallback-rdate",
+          "2026-11-01T08:45:00Z",
+          "2026-11-01T09:00:00Z",
+          {
+            startTimeZone: "America/Los_Angeles",
+            recurrence: ["RDATE:20261101T091500Z"],
+          },
+        ),
+      ],
+      "2026-11-01",
+      "2026-11-02",
+    );
+    expect(rdateOut.map((o) => o.startAt?.toISOString())).toEqual([
+      "2026-11-01T08:45:00.000Z",
+      "2026-11-01T09:15:00.000Z",
+    ]);
+
+    const exdateOut = expand(
+      [
+        timed(
+          "fallback-exdate",
+          "2026-11-01T09:30:00Z",
+          "2026-11-01T10:30:00Z",
+          {
+            startTimeZone: "America/Los_Angeles",
+            recurrence: ["RRULE:FREQ=DAILY;COUNT=2", "EXDATE:20261101T093000Z"],
+          },
+        ),
+      ],
+      "2026-11-01",
+      "2026-11-03",
+    );
+    expect(exdateOut.map((o) => o.startAt?.toISOString())).toEqual([
+      "2026-11-02T09:30:00.000Z",
+    ]);
+  });
 });
 
 describe("company holidays", () => {
