@@ -1,10 +1,29 @@
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { describe, expect, it } from "vite-plus/test";
 
-import { mailAttempts } from "./mail-attempts";
+import { mailAttempts, mailClaimTools } from "./mail-attempts";
 
 // A stale claim must never authorize ordinary extraction for the next source.
 describe("Mail extraction attempts", () => {
+  it("hides the ordinary writer on omitted links and restores it for the next complete Email", () => {
+    const loaded = "mcp__cubby__entity_read";
+    const previous = { add: [loaded], remove: ["unrelated"] };
+    const exception = mailClaimTools(previous, new Set([loaded]), false);
+    expect(exception).toEqual({
+      add: [],
+      remove: ["unrelated", EXTRACT_ORDER_TOOL],
+    });
+    expect(mailClaimTools(exception, new Set(), false)).toEqual(exception);
+    expect(mailClaimTools(exception, new Set(), true)).toEqual({
+      add: [],
+      remove: ["unrelated"],
+    });
+    expect(mailClaimTools(undefined, new Set(), false)).toEqual({
+      add: [],
+      remove: [EXTRACT_ORDER_TOOL],
+    });
+  });
+
   it("requires a current checksum-bound claim and clears it when no readable work remains", () => {
     const data = new Map<string, string>();
     const store = {

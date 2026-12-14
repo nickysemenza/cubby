@@ -98,6 +98,7 @@ import {
   isMailExtractionCall,
   type MailAttemptEvidence,
   mailAttempts,
+  mailClaimTools,
 } from "./mail-attempts";
 import { readPiModelUsage } from "./model-usage";
 import { readCodeExtension } from "./read-code";
@@ -862,24 +863,21 @@ export class PurchaseImportRunAgent
                             .filter((tool) => tool.deferred)
                             .map((tool) => tool.name),
                         );
-                        if (loaded.size)
-                          await conversation.commit(async (tx) => {
-                            const state = await tx.doc(
-                              AgentDoc,
-                              api.conversationId,
-                            );
-                            if (Array.isArray(state.modelTools))
-                              state.modelTools = state.modelTools.filter(
-                                (name) => !loaded.has(name),
-                              );
-                            else if (state.modelTools?.add)
-                              state.modelTools = {
-                                ...state.modelTools,
-                                add: state.modelTools.add.filter(
-                                  (name) => !loaded.has(name),
-                                ),
-                              };
-                          }, context);
+                        const ordinary =
+                          attempts.ordinaryEvidence() !== undefined;
+                        await conversation.commit(async (tx) => {
+                          const state = await tx.doc(
+                            AgentDoc,
+                            api.conversationId,
+                          );
+                          // Pi validates arguments before the writer guard. Only
+                          // advertise the ordinary writer for a complete claim.
+                          state.modelTools = mailClaimTools(
+                            state.modelTools,
+                            loaded,
+                            ordinary,
+                          );
+                        }, context);
                       }
                     }
                     webResearch.afterTool(call, result);
