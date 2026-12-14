@@ -1,7 +1,7 @@
 import { emailProvider } from "@cubby/schemas/email-fields";
 import { entityRefKey } from "@cubby/schemas/entity";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
-import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
 import { nutrientKey } from "@cubby/schemas/nutrition";
 import { householdPulseData } from "@cubby/schemas/observability";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
@@ -30,6 +30,7 @@ import {
 import { readPhotoRunProgress } from "~/server/domains/photo-import/repo/run/lifecycle";
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
+import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import {
   etaCandidateSchema,
   resolveEtaWindow,
@@ -56,7 +57,7 @@ const facts = z.object({
   paidAiWeekCents: z.int(),
   activeRuns: z.int(),
   stalledRuns: z.int(),
-  retryingRuns: z.int(),
+  pausedWorkCount: z.int(),
   photo: z.string().nullable(),
 });
 
@@ -64,28 +65,31 @@ const facts = z.object({
 const isoText = (expression: SQL): SQL =>
   sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
-async function blockedProviderCount(nowMs: number): Promise<number> {
+async function blockedProviderCount(nowMs: number): Promise<number | null> {
   try {
     const gate = await readCronGateStatus(getCronGateStub());
-    return (gate?.gates ?? []).filter(
-      (entry) =>
-        entry.status !== "open" &&
-        entry.blockedUntilMs !== null &&
-        entry.blockedUntilMs > nowMs,
-    ).length;
+    return (
+      gate?.gates.filter(
+        (entry) =>
+          entry.status !== "open" &&
+          entry.blockedUntilMs !== null &&
+          entry.blockedUntilMs > nowMs,
+      ).length ?? null
+    );
   } catch {
-    return 0;
+    return null;
   }
 }
 
 export async function pulseFacts(
   db: Database,
   member: LedgerPartyId | null,
+  user: UserId,
   now: Date,
 ) {
   const billing = aiCostEvidenceSchema.shape.billingReason.enum;
   const memberRun = sql`("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid)`;
-  const [{ retryingRuns, ...row }, blockedProviders] = await Promise.all([
+  const [row, blockedProviders] = await Promise.all([
     reportRow(
       db,
       facts,
@@ -102,14 +106,22 @@ export async function pulseFacts(
        WHERE "createdAt">=${now.toISOString()}::timestamp-interval '7 days' AND "createdAt"<=${now.toISOString()}::timestamp
        AND coalesce("costEvidence"->>'billingReason','') NOT IN (${billing.subscriber_credit},${billing.plan},${billing.included},${billing.cache},${billing.local})) AS "paidAiWeekCents",
       (SELECT count(*)::int FROM runs) AS "activeRuns",(SELECT count(*)::int FROM runs WHERE stalled) AS "stalledRuns",
-      (SELECT count(*)::int FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL AND r.status=${runStatus.enum.paused} AND ${memberRun}
-        AND NOT coalesce(${parkedMailDiscoveryPredicate({ purpose: sql`r.purpose`, status: sql`r.status`, failureCode: sql`r."failureCode"` })}, false)) AS "retryingRuns",
+      (SELECT count(*)::int FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
+        AND r.status IN (${runStatus.enum.paused}, ${runStatus.enum.paused_auth}, ${runStatus.enum.paused_offline})
+        AND ${workRunVisibleTo(sql`r`, user)}
+        AND NOT coalesce(${parkedMailDiscoveryPredicate({ purpose: sql`r.purpose`, status: sql`r.status`, failureCode: sql`r."failureCode"` })}, false)) AS "pausedWorkCount",
       (SELECT shortcode FROM "Run" r WHERE ${notDeleted("r")} AND purpose=${runPurpose.enum.photo_inventory} AND "retiredAt" IS NULL AND ${memberRun} ORDER BY "updatedAt" DESC,shortcode LIMIT 1) AS photo`,
     ),
     blockedProviderCount(now.getTime()),
   ]);
 
-  return { ...row, retryingCount: retryingRuns + blockedProviders };
+  // Run waitingUntil is written before scheduling succeeds. This read has no
+  // confirmation from the queue or account alarm for those proposed wakes.
+  return {
+    ...row,
+    blockedProviderCount: blockedProviders,
+    retryingCount: null,
+  };
 }
 export function readVitals(db: Database, now: Date) {
   const day = sql`${householdLocalDate(now)}::date`;

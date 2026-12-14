@@ -26,9 +26,15 @@ export const Route = createFileRoute("/_authenticated/work/")({
     /** Arrived from a retired Jobs link, which the page explains once. */
     from: z.literal("jobs").optional().catch(undefined),
   }),
-  loaderDeps: ({ search }) => ({ cluster: search.cluster }),
+  loaderDeps: ({ search }) => ({
+    cluster: search.cluster,
+    decide:
+      !search.piRecord &&
+      !search.piRun &&
+      (!search.tab || search.tab === "decide"),
+  }),
   loader: ({ context, deps }) => {
-    if (!deps.cluster) void prefetchWorkPage(context.queryClient);
+    if (!deps.cluster) void prefetchWorkPage(context.queryClient, deps.decide);
   },
   head: () => ({ meta: [{ title: pageTitle("Work") }] }),
   component: WorkRoute,

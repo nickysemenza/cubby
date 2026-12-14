@@ -8,6 +8,7 @@ import { Fragment, useMemo } from "react";
 import {
   AuditOrigin,
   auditChangeFieldLabel,
+  useAuditFieldLabels,
   summarizeChanges,
 } from "~/entity/audit-log/audit-log-entry";
 import { foldAuditEntries } from "~/entity/audit-log/audit-log-fold";
@@ -194,6 +195,10 @@ function DayAge({ day, today }: { day: string; today: string }) {
 
 function ChangeLine({ group }: { group: AuditEntry[] }) {
   const [entry] = group;
+  const labelFields = useAuditFieldLabels(
+    entry?.entityKind,
+    group.some((item) => !!item.changes),
+  );
   if (!entry) return null;
   const action = getStatusBadgeProps("audit", entry.action).label;
   const changes =
@@ -205,7 +210,7 @@ function ChangeLine({ group }: { group: AuditEntry[] }) {
       : entry.changes;
   const summary = entry.action === "update" ? summarizeChanges(changes) : null;
   const fields = summary?.shown.map((field) =>
-    auditChangeFieldLabel(field.field),
+    auditChangeFieldLabel(field.field, labelFields),
   );
   return (
     <li className="flex min-w-0 items-center justify-between gap-2 border-b border-hairline-soft py-1 text-sm/4.5 last:border-b-0">

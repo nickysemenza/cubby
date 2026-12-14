@@ -498,7 +498,7 @@ export function BackgroundWorkPage() {
         {data ? (
           <span className="text-xs text-muted-foreground">
             Observed {age === 0 ? "just now" : `${age} min ago`}
-            {live ? " · updating while work runs" : null}
+            {live && !query.isError ? " · updating while work runs" : null}
           </span>
         ) : null}
         <Button
@@ -536,7 +536,7 @@ export function BackgroundWorkPage() {
               .
             </p>
             <p className="text-muted-foreground">
-              Exhausted work appears in{" "}
+              Failed Runs and provider blocks appear in{" "}
               <Link to="/system/pipelines" search={{}} className="underline">
                 Stuck work
               </Link>
@@ -571,12 +571,17 @@ export function BackgroundWorkPage() {
               again.
             </output>
           ) : data.count === 0 ? (
-            <p>No background work is pending.</p>
+            <p>
+              {data.partialReason || query.isError
+                ? "The available checks found no pending work."
+                : "No background work is pending."}
+            </p>
           ) : (
             <>
               <BackgroundWorkSummary
                 groups={data.groups}
                 total={data.count}
+                partial={Boolean(data.partialReason)}
                 filter={filter}
                 onFilterChange={setFilter}
               />
@@ -634,6 +639,11 @@ export function BackgroundWorkPage() {
               </p>
             </>
           )}
+          {data.count !== undefined && data.partialReason ? (
+            <p className="text-xs text-muted-foreground">
+              Background work counts are partial.
+            </p>
+          ) : null}
         </>
       ) : null}
     </div>

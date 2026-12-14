@@ -115,7 +115,7 @@ const runProgress = (run: RecentRunRow): ScheduledJobProgress | null =>
       }
     : null;
 
-function summarizeJobRuns(runs: readonly RecentRunRow[]) {
+function summarizeJobRuns(runs: readonly RecentRunRow[], now: Date) {
   const active = runs.filter(
     (run) => run.status !== "cancelled" && run.failureCode !== "user_cancelled",
   );
@@ -153,9 +153,9 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
   if (latest.status === "paused_auth") {
     return {
       ...base,
-      outcome: "failed" as const,
-      consecutiveFailures: 1,
-      waitCause: latest.failureCode ?? latest.status,
+      outcome: "waiting" as const,
+      consecutiveFailures: 0,
+      waitCause: latest.status,
       lastError: `${latest.purpose} run ${latest.shortcode} paused for auth: ${rawError ?? "Authorization required"}`,
     };
   }
@@ -166,7 +166,10 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
         outcome: "waiting" as const,
         consecutiveFailures: 0,
         waitCause: "rate_limited",
-        availableAt: latest.waitingUntil,
+        availableAt:
+          latest.waitingUntil && Date.parse(latest.waitingUntil) > now.getTime()
+            ? latest.waitingUntil
+            : null,
         lastError: null,
       };
     }
@@ -177,7 +180,11 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
       lastError: null,
     };
   }
-  if (latest.status === "paused" || latest.status === "needs_review") {
+  if (
+    latest.status === "paused" ||
+    latest.status === "paused_offline" ||
+    latest.status === "needs_review"
+  ) {
     return {
       ...base,
       outcome: "waiting" as const,
@@ -188,7 +195,10 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
   }
   return {
     ...base,
-    outcome: "done" as const,
+    outcome:
+      latest.status === "completed"
+        ? ("done" as const)
+        : ("unobserved" as const),
     consecutiveFailures: 0,
     lastError: null,
   };
@@ -251,7 +261,8 @@ async function readCronGate(): Promise<CronGateStatus | null> {
 }
 
 const runOutcome = (status: string): ScheduledJobOutcome => {
-  if (status === "completed" || status === "cancelled") return "done";
+  if (status === "completed") return "done";
+  if (status === "cancelled") return "cancelled";
   if (status === "running") return "running";
   if (status === "failed" || status === "dispatch_failed") return "failed";
   return "waiting";
@@ -382,6 +393,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     if (job.cadence === "every_two_hours")
       return nextTwoHourTick(now).toISOString();
     if (job.cadence === "twice_daily") return nextTickAt.toISOString();
+    if (!gate) return null;
     const pending = staggeredUntil(job);
     if (pending !== null) return new Date(pending).toISOString();
     if (job.cadence === "weekly_upkeep") {
@@ -402,7 +414,9 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     const record = cronJobs.get(job.key);
     if (job.carrier === "run") {
       if (!latestRun) {
-        return record ? projectCronJob(record) : { ...EMPTY, outcome: "never" };
+        return record
+          ? projectCronJob(record)
+          : { ...EMPTY, outcome: gate ? "never" : "unobserved" };
       }
       const outcome = runOutcome(latestRun.status);
       const durations = maintenanceRuns
@@ -435,7 +449,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
 
     const runPurposeKey = JOB_RUN_PURPOSES[job.key];
     const runSummary = runPurposeKey
-      ? summarizeJobRuns(runsByPurpose.get(runPurposeKey) ?? [])
+      ? summarizeJobRuns(runsByPurpose.get(runPurposeKey) ?? [], now)
       : null;
     // Jobs CronGateDO does not track keep no row Cubby can read.
     if (!record && !runSummary) {
@@ -542,6 +556,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
 
   return {
     observedAt: now.toISOString(),
+    schedulerAvailable: gate !== null,
     timeZone: HOUSEHOLD_TIMEZONE,
     quietHours: {
       startHour: QUIET_HOURS_START,

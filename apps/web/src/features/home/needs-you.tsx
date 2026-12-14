@@ -1,3 +1,4 @@
+import { countLabel } from "@cubby/shared/pluralize";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
@@ -8,8 +9,8 @@ import {
   needsYouTriageQueryOptions,
   useNeedsYouDecision,
 } from "~/entity/machinery/needs-you-triage";
-import { formatCount } from "~/lib/number-format";
 import { Badge } from "~/ui/primitives/badge";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
@@ -37,7 +38,7 @@ function NeedsYouSection({
             radius="full"
             className="font-mono tabular-nums"
           >
-            {formatCount(count)}
+            {countLabel(count, "question", { formatted: true })}
           </Badge>
         ) : null
       }
@@ -72,14 +73,31 @@ export function NeedsYouDigest() {
 }
 
 function NeedsYouRows() {
-  const summary = useSuspenseQuery(needsYouSummaryQueryOptions()).data;
-  const { data } = useSuspenseQuery(needsYouTriageQueryOptions(TODAY_ROWS));
+  const summary = useSuspenseQuery(needsYouSummaryQueryOptions());
+  const triage = useSuspenseQuery(needsYouTriageQueryOptions(TODAY_ROWS));
+  const { data } = triage;
   const decision = useNeedsYouDecision();
   const rows = data.items.filter((item) => !decision.answered.has(item.id));
-  const later = summary.clusterCount - data.items.length;
+  const later = data.clusterCount - data.items.length;
+  const clear =
+    data.totalCount === 0 &&
+    summary.data.totalCount === 0 &&
+    !summary.isError &&
+    !triage.isError &&
+    !summary.isFetching &&
+    !triage.isFetching;
   return (
-    <NeedsYouSection count={summary.totalCount}>
-      {rows.length === 0 ? (
+    <NeedsYouSection count={data.totalCount}>
+      {triage.isError || summary.isError ? (
+        <ErrorDisplay
+          title="Needs you refresh"
+          error={triage.error ?? summary.error}
+          onRetry={() =>
+            void Promise.all([summary.refetch(), triage.refetch()])
+          }
+        />
+      ) : null}
+      {clear ? (
         <SunroomSheet className="flex min-h-10 items-center gap-2 px-3 py-2 text-sm text-muted-foreground">
           <span
             aria-hidden
@@ -90,7 +108,7 @@ function NeedsYouRows() {
             will ask here when it does.
           </span>
         </SunroomSheet>
-      ) : (
+      ) : rows.length > 0 ? (
         <ul aria-label="Needs you" className="grid gap-1.5">
           {rows.map((item, index) => (
             <li key={item.id}>
@@ -104,13 +122,13 @@ function NeedsYouRows() {
             </li>
           ))}
         </ul>
-      )}
+      ) : null}
       {later > 0 ? (
         <Link
           to="/work"
           className="w-fit rounded-sm px-0.5 text-xs text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring max-md:inline-flex max-md:min-h-11 max-md:items-center"
         >
-          {formatCount(later)} more in Work
+          {countLabel(later, "more group", { formatted: true })} in Work
         </Link>
       ) : null}
     </NeedsYouSection>

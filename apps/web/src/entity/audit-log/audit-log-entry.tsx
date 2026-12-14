@@ -1,8 +1,10 @@
 import type { AuditJsonValue, AuditLogListOut } from "@cubby/schemas/audit";
 import { storedDateRangeSchema } from "@cubby/schemas/date-range";
+import type { Entity } from "@cubby/schemas/entity";
 import { identifierEffects } from "@cubby/schemas/external-id";
 import { parseShortcode } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { sortBy } from "es-toolkit";
@@ -11,6 +13,7 @@ import { useState } from "react";
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { EntityIcon } from "~/entity/entities";
+import { peekEntityMetadata } from "~/entity/metadata";
 import { categoryReference } from "~/entity/presentation/category-reference";
 import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { dateSpanParts } from "~/lib/date-span";
@@ -124,17 +127,48 @@ const CHANGE_FIELD_LABELS = {
 function isChangeFieldLabel(
   field: string,
 ): field is keyof typeof CHANGE_FIELD_LABELS {
-  return field in CHANGE_FIELD_LABELS;
+  return Object.hasOwn(CHANGE_FIELD_LABELS, field);
 }
 
-export function auditChangeFieldLabel(field: string): string {
+type LabelField = { key: string; readKey: string | null; label: string };
+
+/** Load only the public field vocabulary for mixed-entity activity. */
+export function useAuditFieldLabels(
+  entity: Entity | undefined,
+  enabled: boolean,
+) {
+  const client = useQueryClient();
+  const admitted = entity
+    ? peekEntityMetadata(client, entity)?.fields.fields
+    : undefined;
+  const read = useQuery({
+    queryKey: ["audit-field-labels", entity],
+    queryFn: async (): Promise<readonly LabelField[]> => {
+      const { fields } = await import(
+        `../../../../../packages/schemas/src/generated/entity-metadata-fields.${entity}.gen.ts`
+      );
+      return fields.fields;
+    },
+    enabled: enabled && !!entity && !admitted,
+    staleTime: Infinity,
+  });
+  return admitted ?? read.data;
+}
+
+export function auditChangeFieldLabel(
+  field: string,
+  fields?: readonly LabelField[],
+): string {
   return (
     (isChangeFieldLabel(field) ? CHANGE_FIELD_LABELS[field] : undefined) ??
+    fields?.find(({ key, readKey }) => key === field || readKey === field)
+      ?.label ??
     field
       // A resolved FK reads as the thing it points at ("location", not
       // "location id") — the id itself is already rendered as a shortcode.
       .replace(/Id$/u, "")
       .replace(/([a-z\d])([A-Z])/gu, "$1 $2")
+      .replaceAll(/[_.]+/gu, " ")
       .toLowerCase()
   );
 }
@@ -266,17 +300,19 @@ function LedgerChangeSummary({
   shown,
   omitted,
   references,
+  fields,
 }: {
   shown: LedgerField[];
   omitted: number;
   references: AuditReferences;
+  fields?: readonly LabelField[];
 }) {
   return (
     <Row align="baseline" gap="sm" wrap className="min-w-0 text-xs">
       {shown.map(({ field, from, to }) => (
         <Row key={field} align="baseline" gap="tight" className="min-w-0">
           <span className="shrink-0 text-muted-foreground">
-            {auditChangeFieldLabel(field)}
+            {auditChangeFieldLabel(field, fields)}
           </span>
           {from && (
             <LedgerValueText
@@ -304,12 +340,20 @@ function LedgerChangeSummary({
   );
 }
 
-function ChangesList({ changes }: { changes: AuditChanges }) {
+function ChangesList({
+  changes,
+  fields,
+}: {
+  changes: AuditChanges;
+  fields?: readonly LabelField[];
+}) {
   return (
     <Stack gap="xs">
       {Object.entries(changes).map(([field, { from, to }]) => (
         <Row key={field} align="start" gap="xs" className="min-w-0 text-xs">
-          <span className="font-medium text-muted-foreground">{field}:</span>
+          <span className="font-medium text-muted-foreground">
+            {auditChangeFieldLabel(field, fields)}
+          </span>
           {field === "externalIds" ? (
             <div className="min-w-0 break-all whitespace-pre-wrap">
               {(
@@ -439,6 +483,10 @@ export function AuditRecordRow({
 }) {
   const [open, setOpen] = useState(false);
   const [entry] = group;
+  const labelFields = useAuditFieldLabels(
+    entry?.entityKind,
+    group.some((item) => !!item.changes),
+  );
   if (!entry) return null;
   const action = getStatusBadgeProps("audit", entry.action);
   const folded = group.length > 1;
@@ -456,15 +504,13 @@ export function AuditRecordRow({
     : entry.references;
   const changedCount = Object.keys(changes ?? {}).length;
   const shownCount = summary?.shown.length ?? 0;
-  // Every changed field prints beneath the line; only the provenance trace,
-  // raw JSON, opens on request.
   const moreChanges = changes && changedCount > shownCount ? changes : null;
   const identity = showEntityLink && entry.entityId;
   const actionLabel =
     folded && fields
       ? `${countLabel(group.length, "update")} · ${countLabel(fields.size, "field")}`
       : action.label;
-  const detailLabel = "How Cubby changed this";
+  const detailLabel = "Technical details";
   return (
     <RecordRow
       leading={
@@ -500,6 +546,7 @@ export function AuditRecordRow({
                 shown={summary.shown}
                 omitted={summary.omitted}
                 references={references}
+                fields={labelFields}
               />
             ) : null}
           </Row>
@@ -512,7 +559,7 @@ export function AuditRecordRow({
         </span>
       }
       actions={
-        entry.provenance ? (
+        entry.provenance || changedCount > 0 ? (
           <Button
             type="button"
             variant="ghost"
@@ -531,9 +578,19 @@ export function AuditRecordRow({
         ) : null
       }
       detail={
-        moreChanges || (open && entry.provenance) ? (
+        moreChanges || open ? (
           <Panel tone="muted">
-            {moreChanges ? <ChangesList changes={moreChanges} /> : null}
+            {moreChanges ? (
+              <ChangesList changes={moreChanges} fields={labelFields} />
+            ) : null}
+            {open && changedCount > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                Stored fields{" "}
+                <code className="break-all">
+                  {Object.keys(changes ?? {}).join(", ")}
+                </code>
+              </p>
+            ) : null}
             {open && entry.provenance ? (
               <pre className="min-w-0 text-xs break-all whitespace-pre-wrap">
                 {JSON.stringify(entry.provenance, null, 2)}

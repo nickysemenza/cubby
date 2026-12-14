@@ -31,12 +31,14 @@ export function workGroupMatchesFilter(
 export function BackgroundWorkSummary({
   groups,
   total,
+  partial,
   filter,
   onFilterChange,
 }: {
   groups: readonly WorkGroup[];
   /** Every pending item in the snapshot, whatever the filter matches. */
   total: number;
+  partial?: boolean;
   filter: BackgroundWorkFilter | null;
   onFilterChange: (filter: BackgroundWorkFilter | null) => void;
 }) {
@@ -55,7 +57,7 @@ export function BackgroundWorkSummary({
     <Section
       headingAs="h2"
       title="Work breakdown"
-      count={formatCount(total)}
+      count={`${partial ? "At least " : ""}${formatCount(total)}`}
       actions={
         <>
           {filter ? (

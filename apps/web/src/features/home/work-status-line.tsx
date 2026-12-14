@@ -2,7 +2,9 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { Fragment, type ReactNode } from "react";
 
+import { formatInstant } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
+import { Button } from "~/ui/primitives/button";
 
 import {
   type PulseData,
@@ -19,7 +21,7 @@ const TONE_DOT = {
 const phraseLink =
   "rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring";
 
-/** Where one phrase of the sentence leads: a quiet feed, quiet retries, or Needs you. */
+/** Link each observation to the view that explains it. */
 function phraseTarget(phrase: string, data: PulseData) {
   if (
     data.sourceHeartbeats.some(
@@ -27,9 +29,17 @@ function phraseTarget(phrase: string, data: PulseData) {
     )
   )
     return { to: "/system/sources", warn: true } as const;
-  if (phrase.endsWith("retrying quietly"))
+  if (/blocked providers?$|^Provider status unavailable$/u.test(phrase))
+    return { to: "/system/pipelines", warn: true } as const;
+  if (/paused work items?$/u.test(phrase))
+    return {
+      to: "/system/pipelines",
+      search: { view: "queue" },
+      warn: false,
+    } as const;
+  if (/scheduled retr(?:y|ies)$/u.test(phrase))
     return { to: "/system/pipelines", warn: false } as const;
-  if (/needs? your attention$/u.test(phrase))
+  if (/open questions?$|^Question count unavailable$/iu.test(phrase))
     return { to: "/work", warn: false } as const;
   return null;
 }
@@ -71,9 +81,18 @@ export function WorkStatusLine() {
         {pulse.data?.meta.nightMode ? (
           `Quiet hours · Cubby catches up at ${pulseWakeTime(pulse.data.meta)}`
         ) : pulse.isError ? (
-          <Link to="/system" className={phraseLink}>
-            Household status unavailable
-          </Link>
+          <>
+            <Link to="/system" className={phraseLink}>
+              Household status unavailable
+            </Link>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => void pulse.refetch()}
+            >
+              Retry household status
+            </Button>
+          </>
         ) : (
           "No household summary yet"
         )}
@@ -81,10 +100,12 @@ export function WorkStatusLine() {
     );
   }
   const phrases = data.caughtUpSentence.split(" · ").filter(Boolean);
+  const meta = pulse.data?.meta;
+  const retained = pulse.isError || meta?.fromCache;
   return (
     <span className="inline-flex flex-col gap-0.5">
       <Line>
-        <Dot tone={data.statusTone} />
+        <Dot tone={retained ? "quiet" : data.statusTone} />
         {phrases.map((phrase, index) => {
           const target = phraseTarget(phrase, data);
           return (
@@ -93,6 +114,7 @@ export function WorkStatusLine() {
               {target ? (
                 <Link
                   to={target.to}
+                  search={"search" in target ? target.search : undefined}
                   className={cn(phraseLink, target.warn && "text-warning-ink")}
                 >
                   {phrase}
@@ -104,6 +126,23 @@ export function WorkStatusLine() {
           );
         })}
       </Line>
+      {retained && meta?.computedAt ? (
+        <span className="text-xs text-muted-foreground">
+          Observed {formatInstant(meta.computedAt, "timestampExact")}
+        </span>
+      ) : null}
+      {pulse.isError ? (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          Refresh failed
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => void pulse.refetch()}
+          >
+            Retry household status
+          </Button>
+        </div>
+      ) : null}
       {data.paidAiWeekCents > 0 ? (
         <Link
           to="/system/infra"

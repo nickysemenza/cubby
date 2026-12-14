@@ -10,7 +10,7 @@ import { useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
-import { formatRelative } from "~/lib/date-format";
+import { formatInstant, formatRelative } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordPillHost } from "~/ui/domain/record-pill";
@@ -71,15 +71,17 @@ function ago(at: string, now: number) {
 /** "2 background processes are stuck." and its peers: the page's always-on verdict. */
 function healthSentence(status: WorkStatus, now: number) {
   const stuck = status.stuckCount;
+  const partial =
+    !status.sources.runsAvailable || !status.sources.providersAvailable;
   const verdict = stuck
-    ? stuck === 1
-      ? "1 background process is stuck."
-      : `${formatCount(stuck)} background processes are stuck.`
-    : status.behind
-      ? "Catching up. Some totals and search results may lag for a while."
-      : "No background work is stuck.";
+    ? `${partial ? "At least " : ""}${formatCount(stuck)} across stuck Runs and blocked providers.`
+    : partial
+      ? "Run or provider health unavailable."
+      : status.behind
+        ? "Catching up. Some totals and search results may lag for a while."
+        : "No stuck Runs or blocked providers.";
   return status.lastFinishedAt
-    ? `${verdict} Work last finished ${ago(status.lastFinishedAt, now)}.`
+    ? `${verdict} Last observed completion ${ago(status.lastFinishedAt, now)}.`
     : verdict;
 }
 
@@ -103,16 +105,40 @@ export function HealthLine({ now }: { now: number }) {
 }
 
 function HealthSentence({ now }: { now: number }) {
-  const { data } = useSuspenseQuery(statusQueryOptions());
+  const read = useSuspenseQuery(statusQueryOptions());
+  const { data } = read;
+  const partial =
+    !data.sources.runsAvailable || !data.sources.providersAvailable;
   /* oxlint-disable jsx-a11y/prefer-tag-over-role -- The persistent health sentence is a paragraph. */
   return (
-    <p
-      role="status"
-      className="min-h-5.5 text-muted-foreground"
-      data-testid="work-health"
-    >
-      {healthSentence(data, now)}
-    </p>
+    <div>
+      <p
+        role="status"
+        className="min-h-5.5 text-muted-foreground"
+        data-testid="work-health"
+      >
+        {read.isError
+          ? `Observed ${formatInstant(data.readAt, "timestampExact")}. `
+          : ""}
+        {healthSentence(data, now)}
+      </p>
+      {read.isError ? (
+        <ErrorDisplay
+          error={read.error}
+          title="background status refresh"
+          onRetry={() => void read.refetch()}
+        />
+      ) : partial ? (
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={read.isFetching}
+          onClick={() => void read.refetch()}
+        >
+          Retry Run and provider health
+        </Button>
+      ) : null}
+    </div>
   );
   /* oxlint-enable jsx-a11y/prefer-tag-over-role */
 }
@@ -123,6 +149,7 @@ interface StuckKind {
   title: string;
   type: DiagnosticsGroup["type"];
   stuck: number;
+  countAtLeast: boolean;
   failures: Failure[];
 }
 
@@ -142,9 +169,10 @@ function stuckKinds(data: Diagnostics): StuckKind[] {
       const key = keyFor(group.type, group.kind, group.reason);
       return {
         key,
-        title: `${kindLabel(group.kind)} · ${kindLabel(group.reason)}`,
+        title: `${kindLabel(group.kind)} · ${group.reason === "provider_blocked" ? "Blocked" : kindLabel(group.reason)}`,
         type: group.type,
         stuck: group.count,
+        countAtLeast: Boolean(group.countAtLeast),
         failures: failures.get(key) ?? [],
       };
     })
@@ -162,7 +190,10 @@ function StuckItem({
   onRetried: () => void;
 }) {
   const target = failure.target;
-  const retryTarget = workRetryTarget.safeParse(target).data;
+  const retryTarget =
+    target.type === "pass" && target.kind.startsWith("provider:")
+      ? workRetryTarget.safeParse(target).data
+      : undefined;
   const retry = useMutation(
     workQueue.retry.mutationOptions({
       onSuccess: onRetried,
@@ -193,8 +224,8 @@ function StuckItem({
         {retry.data ? (
           <output className="text-xs text-muted-foreground">
             {retry.data.retried
-              ? "Queued again."
-              : "Not retried: it is already running or finished."}
+              ? "Provider block cleared."
+              : "The provider is already unblocked."}
           </output>
         ) : failure.unknown ? (
           <span className="text-xs text-muted-foreground">Outcome unknown</span>
@@ -205,7 +236,7 @@ function StuckItem({
             disabled={retry.isPending}
             onClick={() => retry.mutate(retryTarget)}
           >
-            Retry
+            Clear block
           </Button>
         ) : null}
       </Row>
@@ -324,6 +355,7 @@ function StuckLine({
             {/* A no-break space keeps the count on the digest's last line. */}
             {"\u00a0"}
             <span className="font-mono text-xs font-normal whitespace-nowrap text-muted-foreground tabular-nums">
+              {line.countAtLeast ? "At least " : ""}
               {formatCount(line.stuck)}
             </span>
           </>
@@ -353,13 +385,18 @@ function StuckLine({
   );
 }
 
-function WorkDiagnostics({ now }: { now: number }) {
+function WorkDiagnostics({ now }: { now?: number }) {
   const diagnostics = useDiagnostics();
-  return <StuckWorkList read={diagnostics} now={now} />;
+  return (
+    <StuckWorkList
+      read={diagnostics}
+      now={now ?? Date.parse(diagnostics.data.observedAt)}
+    />
+  );
 }
 
 /** Stuck work by kind, with a placeholder while the diagnostics read. */
-export function StuckWork({ now }: { now: number }) {
+export function StuckWork({ now }: { now?: number }) {
   return (
     <QuerySection
       title="stuck work"
@@ -381,17 +418,54 @@ export function StuckWork({ now }: { now: number }) {
 function StuckWorkList({ read, now }: { read: DiagnosticsRead; now: number }) {
   const lines = stuckKinds(read.data);
   const total = lines.reduce((sum, line) => sum + line.stuck, 0);
+  const { sources } = read.data;
+  const unavailable = [
+    ...(!sources.runsAvailable ? ["Runs"] : []),
+    ...(!sources.providersAvailable ? ["provider gates"] : []),
+    ...sources.unavailableIntegrityChecks.map(kindLabel),
+  ];
+  const partial = unavailable.length > 0;
+  const lowerBound = partial || lines.some((line) => line.countAtLeast);
   return (
-    <Section headingAs="h2" title="Stuck work" count={formatCount(total)}>
+    <Section
+      headingAs="h2"
+      title="Stuck work"
+      count={
+        total > 0 || (!partial && !read.isError)
+          ? `${lowerBound ? "At least " : ""}${formatCount(total)}`
+          : undefined
+      }
+    >
       {read.isError ? (
-        <ErrorDisplay
-          error={read.error}
-          title="stuck work"
-          onRetry={() => void read.refetch()}
-        />
-      ) : lines.length === 0 ? (
+        <>
+          <ErrorDisplay
+            error={read.error}
+            title="stuck work refresh"
+            onRetry={() => void read.refetch()}
+          />
+          <p className="text-xs text-muted-foreground">
+            Observed {formatInstant(read.data.observedAt, "timestampExact")}
+          </p>
+        </>
+      ) : null}
+      {partial ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>Unavailable checks · {unavailable.join(", ")}</span>
+          {!read.isError ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={read.isFetching}
+              onClick={() => void read.refetch()}
+            >
+              Retry stuck work
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {lines.length === 0 && !partial && !read.isError ? (
         <EmptyState size="inline">Nothing is stuck.</EmptyState>
-      ) : (
+      ) : lines.length > 0 ? (
         <ul>
           {lines.map((line) => (
             <StuckLine
@@ -402,7 +476,7 @@ function StuckWorkList({ read, now }: { read: DiagnosticsRead; now: number }) {
             />
           ))}
         </ul>
-      )}
+      ) : null}
     </Section>
   );
 }

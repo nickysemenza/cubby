@@ -27,7 +27,6 @@ import {
 } from "~/entity/machinery/needs-you-parts";
 import {
   inlineActions,
-  needsYouSummaryQueryOptions,
   needsYouTriageQueryOptions,
   useNeedsYouDecision,
 } from "~/entity/machinery/needs-you-triage";
@@ -73,11 +72,12 @@ const RUNNING_REFRESH_MS = 15_000;
 const STACKED_QUERY = "(max-width: 1023px)";
 
 /** The page's first-screen reads, started by the route loader. */
-export function prefetchWorkPage(queryClient: QueryClient) {
+export function prefetchWorkPage(queryClient: QueryClient, decide: boolean) {
   return Promise.allSettled([
     queryClient.prefetchQuery(statusQueryOptions()),
-    queryClient.prefetchQuery(needsYouSummaryQueryOptions()),
-    queryClient.prefetchQuery(needsYouTriageQueryOptions(QUEUE_SIZE)),
+    ...(decide
+      ? [queryClient.prefetchQuery(needsYouTriageQueryOptions(QUEUE_SIZE))]
+      : []),
   ]);
 }
 
@@ -108,25 +108,46 @@ function useBackgroundWork() {
   });
 }
 
-/**
- * One quiet line for what Cubby is doing in the background: a static ocean
- * dot, running and queued counts, and stuck work in warning ink. Worker and
- * retry detail waits behind Details; Pipelines holds the diagnostics.
- */
-function BackgroundStatus() {
-  const hydrated = useHydrated();
-  const work = useBackgroundWork();
-  const status = useQuery(statusQueryOptions());
-  const groups = hydrated ? (work.data?.groups ?? []) : [];
-  const stuckGroups = hydrated ? (status.data?.stuckGroups ?? []) : [];
-  const stuck = hydrated ? (status.data?.stuckCount ?? 0) : 0;
+function summarizeBackgroundRead(background: BackgroundWork | undefined) {
+  const groups = background?.groups ?? [];
+  const known = Boolean(
+    background &&
+    background.sources?.runsAvailable !== false &&
+    background.partialReason !== "time_budget" &&
+    background.partialReason !== "statement_budget",
+  );
+  const partial =
+    known &&
+    (background?.sources?.passesAvailable === false ||
+      background?.sources?.runsTruncated ||
+      background?.partialReason !== undefined);
   let running = 0;
   let queued = 0;
   for (const group of groups) {
     if (group.state === "active") running += group.count;
     else queued += group.count;
   }
-  const ready = hydrated && work.data !== undefined;
+  return { groups, running, queued, known, partial };
+}
+
+/** Independent background and Stuck counts, with details grouped by source. */
+function BackgroundStatus() {
+  const hydrated = useHydrated();
+  const work = useBackgroundWork();
+  const status = useQuery(statusQueryOptions());
+  const background = hydrated ? work.data : undefined;
+  const health = hydrated ? status.data : undefined;
+  const {
+    groups,
+    running,
+    queued,
+    known: queueKnown,
+    partial: queuePartial,
+  } = summarizeBackgroundRead(background);
+  const stuckGroups = health?.stuckGroups ?? [];
+  const healthPartial =
+    health &&
+    (!health.sources.runsAvailable || !health.sources.providersAvailable);
   const hasDetails = groups.length > 0 || stuckGroups.length > 0;
   return (
     <section
@@ -142,23 +163,40 @@ function BackgroundStatus() {
           <h2 className="mr-1 text-sm font-semibold text-foreground-strong">
             Background work
           </h2>
-          {!ready ? (
-            <Skeleton className="h-4 w-40" />
-          ) : (
-            <p className="flex flex-wrap items-center gap-x-3 tabular-nums">
+          {queueKnown ? (
+            <span className="inline-flex flex-wrap gap-x-2 tabular-nums">
               <span className={cn(running > 0 && "text-foreground")}>
+                {background?.sources?.runsTruncated ? "At least " : ""}
                 {formatCount(running)} running
               </span>
-              <span>{formatCount(queued)} queued</span>
-              {stuck > 0 ? (
-                <Link
-                  to="/system/pipelines"
-                  className="text-warning-ink hover:underline"
-                >
-                  {formatCount(stuck)} stuck
-                </Link>
-              ) : null}
-            </p>
+              <span>
+                {queuePartial ? "At least " : ""}
+                {formatCount(queued)} queued or waiting
+              </span>
+            </span>
+          ) : !hydrated || work.isPending ? (
+            <Skeleton
+              aria-label="Loading running and queued counts"
+              className="h-4 w-32"
+            />
+          ) : (
+            <span>Running and queued counts unavailable</span>
+          )}
+          {health && (health.stuckCount > 0 || !healthPartial) ? (
+            <Link
+              to="/system/pipelines"
+              className={cn(
+                "hover:underline",
+                health.stuckCount > 0 && "text-warning-ink",
+              )}
+            >
+              {healthPartial ? "At least " : ""}
+              {formatCount(health.stuckCount)} stuck across Runs and providers
+            </Link>
+          ) : !hydrated || status.isPending ? (
+            <Skeleton aria-label="Loading stuck count" className="h-4 w-20" />
+          ) : (
+            <span>Stuck count unavailable</span>
           )}
           {hasDetails && (
             <DisclosureTrigger className="ml-auto font-medium text-link">
@@ -166,47 +204,106 @@ function BackgroundStatus() {
             </DisclosureTrigger>
           )}
         </div>
-        {work.isError ? (
+        {hydrated && work.isError ? (
           <ErrorDisplay
             error={work.error}
             title="background work"
             onRetry={() => void work.refetch()}
           />
         ) : null}
-        {hasDetails ? (
-          <DisclosureBody className="mt-2 border-t border-hairline-soft text-sm">
-            <ul className="min-w-0 divide-y divide-hairline-soft pb-1">
-              {groups.map((group) => (
-                <BackgroundGroupRow key={group.id} group={group} />
-              ))}
-              {stuckGroups.map((group) => (
-                <li
-                  key={`${group.type}:${group.kind}:${group.reason}`}
-                  className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 sm:grid-cols-[minmax(9rem,16rem)_7rem_1fr]"
-                >
-                  <span className="font-medium text-foreground">
-                    {STUCK_LABELS[group.type]}
-                  </span>
-                  <span className="font-mono text-xs text-warning-ink tabular-nums">
-                    {formatCount(group.count)} retrying
-                  </span>
-                  <span className="col-span-full min-w-0 text-xs text-muted-foreground sm:col-auto">
-                    {/* Stuck reasons are stored keys (`retry_exhausted`). */}
-                    {sentenceCase(group.reason)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <Link
-              to="/system/pipelines"
-              className="text-xs text-link hover:underline"
+        {work.isError && background ? (
+          <p className="text-xs text-muted-foreground">
+            Background work observed{" "}
+            {formatInstant(background.observedAt, "timestampExact")}
+          </p>
+        ) : null}
+        {background && !work.isError && (queuePartial || !queueKnown) ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {queuePartial
+              ? "Background work counts are partial"
+              : "Background work read incomplete"}
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={work.isFetching}
+              onClick={() => void work.refetch()}
             >
-              Open Pipelines
-            </Link>
-          </DisclosureBody>
+              Retry background work
+            </Button>
+          </div>
+        ) : null}
+        {hydrated && status.isError ? (
+          <ErrorDisplay
+            error={status.error}
+            title="stuck count"
+            onRetry={() => void status.refetch()}
+          />
+        ) : null}
+        {status.isError && health ? (
+          <p className="text-xs text-muted-foreground">
+            Stuck work observed {formatInstant(health.readAt, "timestampExact")}
+          </p>
+        ) : null}
+        {healthPartial && !status.isError ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {health.stuckCount > 0 ? "Stuck count is partial" : null}
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={status.isFetching}
+              onClick={() => void status.refetch()}
+            >
+              Retry stuck count
+            </Button>
+          </div>
+        ) : null}
+        {hasDetails ? (
+          <BackgroundDetails groups={groups} stuckGroups={stuckGroups} />
         ) : null}
       </DisclosureRoot>
     </section>
+  );
+}
+
+function BackgroundDetails({
+  groups,
+  stuckGroups,
+}: {
+  groups: readonly WorkGroup[];
+  stuckGroups: readonly StuckGroup[];
+}) {
+  return (
+    <DisclosureBody className="mt-2 border-t border-hairline-soft text-sm">
+      <ul className="min-w-0 divide-y divide-hairline-soft pb-1">
+        {groups.map((group) => (
+          <BackgroundGroupRow key={group.id} group={group} />
+        ))}
+        {stuckGroups.map((group) => (
+          <li
+            key={`${group.type}:${group.kind}:${group.reason}`}
+            className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 sm:grid-cols-[minmax(9rem,16rem)_7rem_1fr]"
+          >
+            <span className="font-medium text-foreground">
+              {STUCK_LABELS[group.type]}
+            </span>
+            <span className="font-mono text-xs text-warning-ink tabular-nums">
+              {formatCount(group.count)}{" "}
+              {group.reason === "provider_blocked" ? "blocked" : "stuck"}
+            </span>
+            <span className="col-span-full min-w-0 text-xs text-muted-foreground sm:col-auto">
+              {/* Stuck reasons are stored keys (`retry_exhausted`). */}
+              {sentenceCase(group.reason)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <Link
+        to="/system/pipelines"
+        className="text-xs text-link hover:underline"
+      >
+        Open Pipelines
+      </Link>
+    </DisclosureBody>
   );
 }
 
@@ -220,7 +317,7 @@ function BackgroundGroupRow({ group }: { group: WorkGroup }) {
       <span className="col-span-full min-w-0 text-xs text-muted-foreground sm:col-auto">
         {capitalize(group.reason)}
         {group.state === "waiting" && group.nextEligibleAt
-          ? ` · next ${formatInstant(group.nextEligibleAt, "clock")}`
+          ? ` · eligible from ${formatInstant(group.nextEligibleAt, "clock")}`
           : ""}
       </span>
     </li>
@@ -228,7 +325,7 @@ function BackgroundGroupRow({ group }: { group: WorkGroup }) {
 }
 
 const EMPTY_BAND: Record<NeedsYouBand, string> = {
-  all: "All caught up.",
+  all: "No questions on this page.",
   alert: "No alerts. Cubby flags anything odd in the world here.",
   missing_fact: "No missing facts. Cubby books its best guess meanwhile.",
 };
@@ -321,7 +418,8 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
     skipped.size === 0 &&
     needs.isSuccess &&
     !needs.isPlaceholderData &&
-    needs.data.clusterCount === 0
+    !needs.isFetching &&
+    needs.data.totalCount === 0
   ) {
     return (
       <section
@@ -368,7 +466,7 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
               className="font-mono tabular-nums"
               aria-label={countLabel(alerts, "alert", { formatted: true })}
             >
-              {formatCount(alerts)}
+              {countLabel(alerts, "alert", { formatted: true })}
             </Badge>
           ) : null}
           {skipped.size > 0 ? (
@@ -391,6 +489,13 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
             }}
           />
         </div>
+        {hydrated && needs.isSuccess && !switching ? (
+          <p className="text-xs text-muted-foreground">
+            {countLabel(needs.data.totalCount, "question", { formatted: true })}{" "}
+            in{" "}
+            {countLabel(needs.data.clusterCount, "group", { formatted: true })}
+          </p>
+        ) : null}
         {needs.isError ? (
           <ErrorDisplay
             error={needs.error}
@@ -406,7 +511,7 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
         ) : queue.length === 0 ? (
           <SunroomSheet className="px-3 py-3 text-sm text-muted-foreground">
             {skipped.size > 0
-              ? `All caught up · ${countLabel(skipped.size, "skipped group")} for later`
+              ? `${countLabel(skipped.size, "skipped group")} for later`
               : EMPTY_BAND[band]}
           </SunroomSheet>
         ) : (
@@ -739,7 +844,7 @@ export function WorkPage({
       {tab === "engineering" && (
         <>
           <RetailerSessions lane="engineering" />
-          {now !== undefined && <StuckWork now={now} />}
+          <StuckWork now={now} />
         </>
       )}
     </div>
