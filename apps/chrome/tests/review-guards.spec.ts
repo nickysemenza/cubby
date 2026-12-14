@@ -644,6 +644,79 @@ test("div-grid order lines are read while recommendation carousels are excluded"
   }
 });
 
+test("div-grid discovery keeps existing row totals/qty, rejects recommendation/total money, and ignores cross-origin seller links", async () => {
+  const harness = await launch("consented");
+  try {
+    const page = orderUrl(SECOND_ORDER);
+    await harness.serve(
+      page,
+      `<!doctype html><html><head><title>Order Details</title></head><body>
+        <main>
+          <h1>Order #${SECOND_ORDER}</h1>
+          <table>
+            <tr class="order-item">
+              <td>
+                <div>
+                  <a href="/products/synthetic-cups">Synthetic Espresso Cups</a>
+                  <span>$7.50</span>
+                </div>
+              </td>
+              <td>Qty: 2</td>
+              <td>$15.00</td>
+            </tr>
+          </table>
+          <div class="grid-item-row">
+            <a href="https://thirdparty-seller.example/profile/alice%40example.com">Third-Party Seller</a>
+            <a href="/dp/SYN0000044">Synthetic Milk Pitcher</a>
+            <span>$28.00</span>
+          </div>
+          <div class="orphan-wrapper">
+            <div class="unpriced-link"><a href="/dp/SYN0000099">Synthetic Unpriced Note</a></div>
+            <div class="summary-block">Grand Total: $43.00</div>
+          </div>
+          <div class="recs-block">
+            <h2>Customers also bought</h2>
+            <div class="rec-card">
+              <a href="/dp/REC0000088">Synthetic Suggested Grinder</a>
+              <span>$59.00</span>
+            </div>
+          </div>
+        </main>
+      </body></html>`,
+    );
+    const options = await connect(harness);
+    await visit(harness, page);
+    expect(
+      await message(options, page, { type: "clip", destination: "order" }),
+    ).toMatchObject({ ok: true });
+    const lines = clipBody(harness)["lineEvidence"] as {
+      title: string;
+      amount?: number;
+      quantity?: number;
+      productUrl?: string;
+    }[];
+    expect(lines).toEqual([
+      expect.objectContaining({
+        title: "Synthetic Espresso Cups",
+        quantity: 2,
+        amount: 15,
+        productUrl: "https://account.shop.example/products/synthetic-cups",
+      }),
+      expect.objectContaining({
+        title: "Synthetic Milk Pitcher",
+        amount: 28,
+        productUrl: "https://account.shop.example/dp/SYN0000044",
+      }),
+    ]);
+    expect(JSON.stringify(clipBody(harness))).not.toContain("alice%40example");
+    expect(JSON.stringify(clipBody(harness))).not.toContain(
+      "thirdparty-seller.example",
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("order list links matched orders to Cubby and does not claim unresolved stores are in Cubby", async () => {
   const harness = await launch("consented");
   try {

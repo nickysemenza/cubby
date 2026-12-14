@@ -94,7 +94,8 @@ export type VendorDomainRow = {
 
 /**
  * Whether `raw` is a root homepage URL (`https://shop.example` or
- * `https://shop.example/`, no port, credentials, query or hash) covering
+ * `https://shop.example/`, no port, credentials, query or hash — including
+ * explicit default ports like `:443` or empty `/?`/`/#` delimiters) covering
  * `host` at the winning match specificity `expectedLength`.
  */
 function isRootWebsiteForHost(
@@ -104,7 +105,13 @@ function isRootWebsiteForHost(
 ): boolean {
   if (!raw) return false;
   const trimmed = raw.trim();
-  if (!trimmed) return false;
+  if (!trimmed || /[?#]/u.test(trimmed)) return false;
+  const withoutScheme = trimmed.replace(/^https?:\/\//iu, "");
+  const slashIndex = withoutScheme.indexOf("/");
+  const authority =
+    slashIndex === -1 ? withoutScheme : withoutScheme.slice(0, slashIndex);
+  if (!authority || authority.includes(":") || authority.includes("@"))
+    return false;
   const withScheme = /^https?:\/\//iu.test(trimmed)
     ? trimmed
     : `https://${trimmed}`;
@@ -162,15 +169,15 @@ function vendorMatchLength(host: string, row: VendorDomainRow): number {
 
 /**
  * Narrow a set of equally-specific Vendor candidates covering `normalized`:
- * 1. Explicit `browserDomains` covering `normalized` beats website-only matches.
- * 2. A root homepage `website` (`https://store.example/`) beats brand/category
+ * 1. Sibling reconciliation: a Vendor listing the domain only as a sibling
+ *    retailer yields to the Vendor that owns it (runs before explicit/root
+ *    tie-breaks so a sibling alias can never outrank the domain owner).
+ * 2. Explicit `browserDomains` covering `normalized` beats website-only matches.
+ * 3. A root homepage `website` (`https://store.example/`) beats brand/category
  *    sub-path URLs (`https://store.example/stores/brand-a`).
- * 3. Sibling reconciliation: a Vendor listing the domain only as a sibling
- *    retailer yields to the Vendor that owns it.
  * Returns the remaining tied candidates (1 = unique winner; >1 = still tied),
- * plus whether every remaining candidate is a primary store match (explicit
- * `browserDomains` or root homepage `website`) eligible for member-account
- * tie-breaking.
+ * plus whether every remaining candidate is a primary non-marketplace store
+ * match eligible for member-account tie-breaking.
  */
 export function resolveVendorCandidates<T extends VendorDomainRow>(
   host: string,
@@ -190,6 +197,17 @@ export function resolveVendorCandidates<T extends VendorDomainRow>(
     .map((entry) => entry.row);
   if (candidates.length === 1) return { candidates, primaryTie: false };
 
+  const owners = candidates.filter(
+    (row) =>
+      !siblingDomainsOf(row).some((domain) =>
+        browserHostMatchesDomain(normalized, domain),
+      ),
+  );
+  if (owners.length > 0 && owners.length < candidates.length) {
+    candidates = owners;
+    if (candidates.length === 1) return { candidates, primaryTie: false };
+  }
+
   const explicit = candidates.filter((row) =>
     hasExplicitDomainForHost(row, normalized, top.score),
   );
@@ -206,17 +224,23 @@ export function resolveVendorCandidates<T extends VendorDomainRow>(
     if (candidates.length === 1) return { candidates, primaryTie: false };
   }
 
-  const owners = candidates.filter(
-    (row) =>
-      !siblingDomainsOf(row).some((domain) =>
-        browserHostMatchesDomain(normalized, domain),
+  const winningDomains = new Set(
+    candidates.flatMap((row) =>
+      row.domains.filter(
+        (domain) =>
+          identifiesVendor(domain) &&
+          domain.length === top.score &&
+          browserHostMatchesDomain(normalized, domain),
       ),
+    ),
   );
-  if (owners.length > 0 && owners.length < candidates.length)
-    candidates = owners;
-
+  const registrable = registrableDomain(normalized);
+  const multiMerchantTie =
+    (registrable !== null && isMultiMerchantDomain(registrable)) ||
+    [...winningDomains].some((domain) => isMultiMerchantDomain(domain));
   const primaryTie =
     candidates.length > 1 &&
+    !multiMerchantTie &&
     candidates.every(
       (row) =>
         hasExplicitDomainForHost(row, normalized, top.score) ||

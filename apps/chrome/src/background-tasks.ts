@@ -620,6 +620,10 @@ export type MissingOrdersResult =
       visible: number;
       /** Missing orders, then orders Cubby holds without lines. */
       syncOrderIds: string[];
+      /** Count of orders not yet recorded in Cubby at all. */
+      missingCount: number;
+      /** Count of orders already linked to a Purchase that still lack items. */
+      unitemizedCount: number;
       /** Itemized orders whose lines lack Product links or photos. */
       enrichOrderIds: string[];
       /** Orders on this page already linked to a Cubby Purchase (ephemeral). */
@@ -679,6 +683,8 @@ async function scanOrderList(
     ok: true as const,
     visible: 0,
     syncOrderIds: [],
+    missingCount: 0,
+    unitemizedCount: 0,
     enrichOrderIds: [],
     matched: [] as MatchedListOrder[],
     vendorResolved: false,
@@ -746,6 +752,8 @@ async function scanOrderList(
       ...empty,
       visible: listed.length,
       syncOrderIds: [...missing, ...unitemized],
+      missingCount: missing.length,
+      unitemizedCount: unitemized.length,
       enrichOrderIds: enrich,
       matched,
       vendorResolved: answer.body.vendor !== null,

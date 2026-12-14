@@ -1238,24 +1238,32 @@ function renderBackfill(
   }
   const syncIds = missing.syncOrderIds;
   const enrichIds = missing.enrichOrderIds;
+  const matched = missing.matched ?? [];
+  const missingCount = missing.missingCount;
+  const unitemizedCount = missing.unitemizedCount;
+  const actionParts = [
+    missingCount
+      ? `${missingCount} of ${missing.visible} orders on this page ${missingCount === 1 ? "isn’t" : "aren’t"} in Cubby yet.`
+      : "",
+    unitemizedCount
+      ? `${unitemizedCount} ${unitemizedCount === 1 ? "order needs" : "orders need"} item details.`
+      : "",
+    enrichIds.length
+      ? `${enrichIds.length} ${enrichIds.length === 1 ? "order needs" : "orders need"} Product links or photos.`
+      : "",
+    missing.held > 0
+      ? `${missing.held} ${missing.held === 1 ? "order waits" : "orders wait"} for review in Cubby.`
+      : "",
+  ].filter(Boolean);
   status.textContent =
     finished ||
     (!missing.vendorResolved
       ? "Cubby doesn’t have a matching store for this site yet."
-      : syncIds.length === 0 && enrichIds.length === 0
-        ? missing.held > 0
-          ? `${missing.held} ${missing.held === 1 ? "order waits" : "orders wait"} for review in Cubby.`
-          : `All ${missing.visible} orders on this page are in Cubby.`
-        : [
-            syncIds.length
-              ? `${syncIds.length} of ${missing.visible} orders on this page ${syncIds.length === 1 ? "isn’t" : "aren’t"} in Cubby yet.`
-              : "",
-            enrichIds.length
-              ? `${enrichIds.length} ${enrichIds.length === 1 ? "order needs" : "orders need"} Product links or photos.`
-              : "",
-          ]
-            .filter(Boolean)
-            .join(" "));
+      : actionParts.length > 0
+        ? actionParts.join(" ")
+        : matched.length >= missing.visible
+          ? `All ${missing.visible} orders on this page are in Cubby.`
+          : `${matched.length} of ${missing.visible} orders on this page matched in Cubby.`);
   const orders = (count: number) => `order${count === 1 ? "" : "s"}`;
   const offer = (
     button: HTMLButtonElement,
@@ -1284,7 +1292,6 @@ function renderBackfill(
   offer(sync, "sync", syncIds, "missing");
   offer(enrich, "enrich", enrichIds, "existing");
   const origin = state.connection?.origin;
-  const matched = missing.matched ?? [];
   if (origin && matched.length) {
     const MAX_MATCHED_ROWS = 10;
     const rows = matched.slice(0, MAX_MATCHED_ROWS).map((item) => {

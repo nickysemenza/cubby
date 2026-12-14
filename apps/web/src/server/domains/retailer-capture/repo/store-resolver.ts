@@ -53,7 +53,7 @@ export type StoreResolution =
   | { kind: "unknown" }
   | { kind: "ambiguous" };
 
-const MAX_CANDIDATES = 50;
+const MAX_CANDIDATES = 200;
 
 /**
  * The one Vendor whose recorded domain covers this host, read the same way by
@@ -93,11 +93,15 @@ export async function resolveStoreVendor(
       ),
     )
     .orderBy(
-      sql`CASE WHEN coalesce(cardinality(${vendor.browserDomains}), 0) > 0 THEN 0 ELSE 1 END`,
+      sql`CASE WHEN EXISTS (SELECT 1 FROM unnest(${vendor.browserDomains}) AS d WHERE lower(d) LIKE ${like}) THEN 0 ELSE 1 END`,
       sql`CASE WHEN ${vendor.website} IS NULL THEN 1 ELSE 0 END`,
       sql`length(coalesce(${vendor.website}, ''))`,
+      vendor.id,
     )
-    .limit(MAX_CANDIDATES);
+    .limit(MAX_CANDIDATES + 1);
+  // Fail closed rather than resolving on a truncated candidate set that could
+  // hide a tied competitor or the true domain owner.
+  if (rows.length > MAX_CANDIDATES) return { kind: "ambiguous" };
   const { candidates, primaryTie } = resolveVendorCandidates(
     normalized,
     rows.map((row) => ({

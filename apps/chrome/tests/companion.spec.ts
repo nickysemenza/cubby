@@ -643,7 +643,7 @@ test("an order list syncs the orders Cubby lacks, enriches the ones it has, and 
     expect(harness.mock.callsTo("missing-orders")).toHaveLength(0);
     await popupFor(options, list);
     await expect(options.locator("#backfill-status")).toHaveText(
-      "2 of 3 orders on this page aren’t in Cubby yet. 1 order needs Product links or photos.",
+      "1 of 3 orders on this page isn’t in Cubby yet. 1 order needs item details. 1 order needs Product links or photos.",
     );
     // Only the printed numbers: never detail paths, the card that names two
     // orders, or the card with no detail link.

@@ -1039,12 +1039,68 @@ export function compactPageBundle(limits: {
   const ACTION_LINK =
     /\b(?:buy|again|reorder|track|tracking|cancel|return|refund|invoice|pdf|review|help|support|problem|archive|hide|feedback|write|share|print|download|subscribe|cart|contact)\b/iu;
 
-  /** A row link as Cubby may see it: origin and path, plus a variant or SKU. */
+  const SHARED_PLATFORM_HOSTS = new Set([
+    "amazonaws.com",
+    "bigcartel.com",
+    "bigcommerce.com",
+    "cloudfront.net",
+    "co.jp",
+    "co.nz",
+    "co.uk",
+    "com.au",
+    "ebay.com",
+    "etsy.com",
+    "faire.com",
+    "github.io",
+    "gumroad.com",
+    "mercari.com",
+    "myshopify.com",
+    "pages.dev",
+    "poshmark.com",
+    "shop.app",
+    "shopify.com",
+    "square.site",
+    "storenvy.com",
+    "weebly.com",
+  ]);
+
+  /**
+   * Whether `candidateHost` belongs to the same store as `pageHost` (exact
+   * match, `www.` sibling, or storefront root of an `account.`/`orders.`
+   * subdomain on a non-platform host). Keeps third-party seller profiles out
+   * of `productUrl`.
+   */
+  const sameStoreHost = (candidateHost: string, pageHost: string) => {
+    const a = candidateHost.toLowerCase();
+    const b = pageHost.toLowerCase();
+    if (a === b) return true;
+    if (a === `www.${b}` || b === `www.${a}`) return true;
+    const pageBase = b.replace(/^(?:account|accounts|orders)\./u, "");
+    if (
+      pageBase !== b &&
+      pageBase.includes(".") &&
+      !SHARED_PLATFORM_HOSTS.has(pageBase) &&
+      (a === pageBase || a === `www.${pageBase}`)
+    )
+      return true;
+    return false;
+  };
+
+  /** A row link as Cubby may see it: same-store origin and path, plus a variant or SKU. */
   const productLink = (raw: string | null) => {
     if (!raw) return undefined;
     try {
       const url = new URL(raw, location.href);
-      if (url.protocol !== "https:" || url.username || url.password)
+      if (
+        url.protocol !== "https:" ||
+        url.username ||
+        url.password ||
+        url.port ||
+        !sameStoreHost(url.hostname, location.hostname)
+      )
+        return undefined;
+      const decodedPath = decodeStrict(url.pathname);
+      if (!decodedPath || decodedPath.some((form) => form.includes("@")))
         return undefined;
       const kept = new URLSearchParams();
       // Each kept value is checked like the page URL's: an email or a long
@@ -1061,8 +1117,14 @@ export function compactPageBundle(limits: {
     }
   };
 
+  const PRODUCT_HREF_PATH = /\/(?:dp|gp\/product|products?|p|ip|items?)\//iu;
+
   /** The row's product link title and link, else its first titled cell. */
   const lineTitle = (row: Element) => {
+    let fallbackAnchor: {
+      title: string;
+      productUrl: string | undefined;
+    } | null = null;
     for (const anchor of row.querySelectorAll<HTMLAnchorElement>("a[href]")) {
       if (!visible(anchor)) continue;
       const label = clean(visibleText(anchor));
@@ -1073,11 +1135,12 @@ export function compactPageBundle(limits: {
         NOT_TITLE.test(label)
       )
         continue;
-      return {
-        title: label,
-        productUrl: productLink(anchor.getAttribute("href")),
-      };
+      const href = productLink(anchor.getAttribute("href"));
+      if (href && PRODUCT_HREF_PATH.test(new URL(href).pathname))
+        return { title: label, productUrl: href };
+      fallbackAnchor ??= { title: label, productUrl: href };
     }
+    if (fallbackAnchor) return fallbackAnchor;
     for (const candidate of row.querySelectorAll(
       "[itemprop=name], [class*='title' i], [class*='name' i], h2, h3, h4, h5, strong, b",
     )) {
@@ -1178,32 +1241,56 @@ export function compactPageBundle(limits: {
     };
   };
 
-  const PRODUCT_HREF_PATH = /\/(?:dp|gp\/product|products?|p|ip|items?)\//iu;
+  const BASE_LINE_SELECTOR =
+    "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']";
+  const SUMMARY_CUE =
+    /\b(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total)\b/iu;
+  const RECOMMENDATION_HEADING =
+    /\b(?:pick up where you left off|customers? also|you (?:may|might) also like|recommended for you|inspired by|similar items?|related products?|frequently bought|more items? to consider|recently viewed|sponsored|keep shopping for|buy again)\b/iu;
+
+  const insideRecommendationSection = (element: Element): boolean => {
+    let current: Element | null = element.parentElement;
+    for (
+      let depth = 0;
+      current && depth < 8 && current !== document.body;
+      depth++, current = current.parentElement
+    ) {
+      let precedingHeading: Element | null = null;
+      for (const heading of current.querySelectorAll("h1, h2, h3, h4")) {
+        if (!visible(heading)) continue;
+        if (
+          (heading.compareDocumentPosition(element) &
+            Node.DOCUMENT_POSITION_FOLLOWING) !==
+          0
+        )
+          precedingHeading = heading;
+      }
+      if (precedingHeading) {
+        const title = clean(visibleText(precedingHeading));
+        if (RECOMMENDATION_HEADING.test(title)) return true;
+        if (/\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(title))
+          return false;
+      }
+    }
+    return false;
+  };
 
   const readOrderLines = (): BundleLine[] => {
     const candidateSet = new Set<Element>(
-      [
-        ...document.querySelectorAll(
-          "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']",
-        ),
-      ].slice(0, 2_000),
+      [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 2_000),
     );
     // Also discover order-item `<div>` grids that do not use `<li>` or `<tr>`
     // (for example, multi-column product rows with a thumbnail on the left and
-    // a product link + price on the right). Walk up at most 6 hops from each
-    // visible product link to the smallest single-product container carrying a
-    // price (preferring one that also holds the item's thumbnail).
+    // a product link + price on the right). Never run inside an existing base
+    // row (so innermost-row filtering never truncates `<tr>`/`<li>` evidence),
+    // and never walk into chrome, carts, summary totals or recommendations.
     const productLinkPath = (anchor: HTMLAnchorElement) => {
-      try {
-        const url = new URL(anchor.getAttribute("href") ?? "", location.href);
-        if (url.protocol !== "https:" || url.origin !== location.origin)
-          return null;
-        return PRODUCT_HREF_PATH.test(url.pathname)
-          ? url.origin + url.pathname
-          : null;
-      } catch {
-        return null;
-      }
+      const safe = productLink(anchor.getAttribute("href"));
+      if (!safe) return null;
+      const url = new URL(safe);
+      return PRODUCT_HREF_PATH.test(url.pathname)
+        ? url.origin + url.pathname
+        : null;
     };
     const distinctProductPaths = (container: Element) => {
       const paths = new Set<string>();
@@ -1220,7 +1307,13 @@ export function compactPageBundle(limits: {
     for (const anchor of [
       ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
     ].slice(0, 1_500)) {
-      if (!visible(anchor) || anchor.closest(NON_LINE_CHROME)) continue;
+      if (
+        !visible(anchor) ||
+        anchor.closest(NON_LINE_CHROME) ||
+        anchor.closest(BASE_LINE_SELECTOR) ||
+        insideRecommendationSection(anchor)
+      )
+        continue;
       if (!productLinkPath(anchor)) continue;
       const label = clean(visibleText(anchor));
       if (label.length < 2 || ACTION_LINK.test(label)) continue;
@@ -1234,12 +1327,16 @@ export function compactPageBundle(limits: {
       ) {
         if (
           current === document.body ||
-          current.matches("main, html, body") ||
-          current.closest(NON_LINE_CHROME)
+          current.matches("main, html, body, section, article, table") ||
+          current.matches(BASE_LINE_SELECTOR) ||
+          current.closest(NON_LINE_CHROME) ||
+          current.querySelector(NON_LINE_CHROME) ||
+          current.querySelector(BASE_LINE_SELECTOR) ||
+          current.querySelector("select, table")
         )
           break;
         const text = elementText(current);
-        if (text.length > 1_500) break;
+        if (text.length > 1_500 || SUMMARY_CUE.test(text)) break;
         if (distinctProductPaths(current) > 1) break;
         if (!HAS_MONEY.test(text)) continue;
         if (!pricedFallback) pricedFallback = current;

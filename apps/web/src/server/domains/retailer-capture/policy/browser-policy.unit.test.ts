@@ -579,6 +579,60 @@ describe("store scope", () => {
     expect(bestVendorMatch("shop.megastore.example", [subA, subB])).toBe(
       "ambiguous",
     );
+
+    // Sibling reconciliation runs before explicit browserDomains so a sibling
+    // alias can never outrank the domain owner.
+    const owner = {
+      id: "owner",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example/",
+    };
+    const siblingAlias = {
+      id: "sibling",
+      domains: ["megastore.example"],
+      explicitDomains: ["megastore.example"],
+      website: "https://www.grocer.example/",
+    };
+    expect(
+      bestVendorMatch("www.megastore.example", [owner, siblingAlias], (row) =>
+        row.id === "sibling" ? ["megastore.example"] : [],
+      ),
+    ).toBe(owner);
+
+    // Explicit default ports (`:443`) and empty query/hash delimiters (`/?`, `/#`)
+    // do not qualify as root homepage URLs.
+    const withDefaultPort = {
+      id: "port",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example:443/",
+    };
+    const withEmptyQuery = {
+      id: "query",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example/?",
+    };
+    expect(
+      bestVendorMatch("www.megastore.example", [privateBrand, withDefaultPort]),
+    ).toBe("ambiguous");
+    expect(
+      bestVendorMatch("www.megastore.example", [privateBrand, withEmptyQuery]),
+    ).toBe("ambiguous");
+
+    // Marketplace roots and seller subdomains are never eligible for
+    // account-based tie-breaking (`primaryTie: false`).
+    const marketA = {
+      id: "market-a",
+      domains: ["etsy.com"],
+      website: "https://www.etsy.com/",
+    };
+    const marketB = {
+      id: "market-b",
+      domains: ["etsy.com"],
+      website: "https://etsy.com",
+    };
+    expect(
+      resolveVendorCandidates("seller.etsy.com", [marketA, marketB]),
+    ).toEqual({ candidates: [marketA, marketB], primaryTie: false });
   });
 
   it("never identifies a Vendor by a bare hosting platform", () => {
