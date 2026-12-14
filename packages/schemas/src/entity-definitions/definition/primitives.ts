@@ -221,7 +221,7 @@ export const LIST_PHASES = [...ENTITY_PHASES, "older"] as const;
 export type ListPhase = (typeof LIST_PHASES)[number];
 /** Each phase's group and filter label. */
 export const LIST_PHASE_LABELS = {
-  needs: "Needs you",
+  needs: "Exceptions and reviews",
   active: "Active",
   finished: "Recently finished",
   older: "Older",

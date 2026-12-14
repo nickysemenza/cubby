@@ -395,7 +395,24 @@ function DossierTabs({
     button.focus();
     onSelect(id);
   };
-  const navRef = useRef<HTMLElement | null>(null);
+  const navRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const selected = navRef.current?.querySelector<HTMLButtonElement>(
+      '[aria-pressed="true"]',
+    );
+    if (
+      selected &&
+      navRef.current &&
+      navRef.current.scrollWidth > navRef.current.clientWidth
+    ) {
+      const host = navRef.current;
+      const bounds = host.getBoundingClientRect();
+      const rect = selected.getBoundingClientRect();
+      if (rect.left < bounds.left) host.scrollLeft += rect.left - bounds.left;
+      else if (rect.right > bounds.right)
+        host.scrollLeft += rect.right - bounds.right;
+    }
+  }, [active]);
   useOverflowFade(navRef);
   const { strip, folded, all } = foldTabs(tabs, active);
   const tabButton = (tab: DossierTab) => (
@@ -414,12 +431,14 @@ function DossierTabs({
   );
   return (
     <nav
-      ref={navRef}
       aria-label="Record sections"
       data-dossier-tabs=""
-      className={cn("record-tabs", OVERFLOW_FADE_X)}
+      className="flex min-w-0"
     >
-      {strip.map(tabButton)}
+      <div ref={navRef} className={cn("record-tabs", OVERFLOW_FADE_X)}>
+        {strip.map(tabButton)}
+        {all ? tabButton(all) : null}
+      </div>
       {folded.length > 0 ? (
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -447,7 +466,6 @@ function DossierTabs({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-      {all ? tabButton(all) : null}
     </nav>
   );
 }

@@ -25,10 +25,12 @@ import { navGroups } from "./nav-items";
 const createActions = actionsForSurface("navbar-create");
 const domainGroups = navGroups.map((group) => ({
   label: group.label,
-  actions: createActions.filter(
-    (action) =>
-      action.entity && domainForEntity(action.entity) === group.domain,
-  ),
+  actions: createActions.filter(({ entity }) => {
+    if (!entity) return false;
+    const domain = domainForEntity(entity);
+    // Records and System can share a domain. Each command has one home.
+    return navGroups.find((candidate) => candidate.domain === domain) === group;
+  }),
 }));
 const groupedActions = new Set(domainGroups.flatMap((group) => group.actions));
 /** Create follows the sidebar's domains; anything without one leads as Create. */

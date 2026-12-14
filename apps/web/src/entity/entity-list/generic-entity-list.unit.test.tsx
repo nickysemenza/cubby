@@ -232,7 +232,7 @@ describe("listPage", () => {
     await renderListPage("ledgerParty", "/ledger-parties?view=table", [party]);
 
     const rowSelection = await screen.findByRole("checkbox", {
-      name: "Select row",
+      name: /^Select row 1\b/,
     });
     fireEvent.click(rowSelection);
     expect(rowSelection).toBeChecked();
@@ -247,7 +247,7 @@ describe("listPage", () => {
     fireEvent.click(await displayControl(/People view:/i));
     fireEvent.click(await screen.findByRole("menuitem", { name: "List view" }));
     const restoredRowSelection = await screen.findByRole("checkbox", {
-      name: "Select row",
+      name: /^Select row 1\b/,
     });
     await waitFor(() => expect(restoredRowSelection).not.toBeChecked());
     expect(screen.queryByText("1 selected")).toBeNull();

@@ -14,10 +14,6 @@ import { z } from "zod";
 
 import { detailFieldRenderersFor } from "~/entity/display/detail-field-renderers";
 import { renderDetailFieldValue } from "~/entity/display/entity-display";
-import {
-  fieldOptions,
-  readRecordState,
-} from "~/entity/display/list-renderers/generic-state";
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
 import { rowDisplayImages } from "~/entity/model/row-display-cover";
@@ -42,7 +38,6 @@ import {
   type SummaryMetaItem,
   type SummaryPhoto,
 } from "~/ui/domain/summary-blocks";
-import { LifecycleStepper } from "~/ui/machinery/lifecycle-stepper";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
@@ -104,41 +99,24 @@ export function detailFiles<E extends GenericDetailEntity>(
   };
 }
 
-/**
- * The record's lifecycle from its declared `presentation.state`: the state
- * field's options in declared order, a failure (Stuck) or closed outcome
- * only when it is where the record stands. Null for a record without a
- * declared state or with fewer than three steps to show.
- */
-export function RecordLifecycle<E extends GenericDetailEntity>({
+/** State options are alternatives. Their declaration order is not a history. */
+export function RecordStatus<E extends GenericDetailEntity>({
   entity,
   record,
 }: {
   entity: E;
   record: DetailRecordOf<E>;
 }) {
-  const queryClient = useQueryClient();
-  const state = readRecordState(queryClient, entity, record);
-  const declared = presentationOf(queryClient, entity).state;
-  if (!state || !declared) return null;
-  const steps = fieldOptions(queryClient, entity, declared.field).filter(
-    (option) =>
-      option.value === state.option.value ||
-      (option.stage !== "stuck" && option.closed !== true),
-  );
-  const current = steps.findIndex(
-    (option) => option.value === state.option.value,
-  );
-  if (steps.length < 3 || current === -1) return null;
-  return (
-    <LifecycleStepper
-      label={`${presentationOf(queryClient, entity).singular} lifecycle`}
-      steps={steps.map((option) => ({ id: option.value, label: option.label }))}
-      current={current}
-      failed={state.failed}
-      finished={state.phase === "finished"}
+  const state = recordStateOf(useQueryClient(), entity, record);
+  return state ? (
+    <StateBadge
+      option={state.option}
+      phase={state.phase}
+      reason={state.reason}
+      wait={state.wait}
+      stalled={state.stalled}
     />
-  );
+  ) : null;
 }
 
 /** A labelled value the Summary draws: a figure, a meta item or a fact. */
@@ -584,7 +562,6 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
     onClick: () => onOpenFullRecord("images"),
   }));
   const figures = <HeroFigureStrip hero={hero} secondary={secondary} />;
-  const lifecycle = <RecordLifecycle entity={entity} record={record} />;
   const reports = (
     <SummaryReports entity={entity} id={record.id} model={model} />
   );
@@ -614,7 +591,6 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
                 <KeyFacts model={model} title="Specifications" limit={10} />
               </div>
             </div>
-            {lifecycle}
             {reports}
             <SummaryNotes model={model} />
             <SummaryAi model={model} />
@@ -651,7 +627,6 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
               />
               <CompactPhotoGrid images={photos} />
             </div>
-            {lifecycle}
             {reports}
             <SummaryNotes model={model} />
             <SummaryAi model={model} />
@@ -683,11 +658,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
         return (
           <>
             {masthead}
-            {model.dates.length >= 2 ? (
-              <SeasonArc dates={model.dates} />
-            ) : (
-              lifecycle
-            )}
+            {model.dates.length >= 2 ? <SeasonArc dates={model.dates} /> : null}
             {figures}
             <CompactPhotoGrid images={photos} />
             <SummaryNotes model={model} dropCap />
@@ -722,7 +693,6 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
             {figures}
             <SummaryAi model={model} dropCap />
             <SummaryNotes model={model} dropCap={!model.ai} />
-            {lifecycle}
             {reports}
             <KeyFacts model={model} />
             <CompactPhotoGrid images={photos} />
@@ -736,7 +706,6 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
           <>
             {masthead}
             {figures}
-            {lifecycle}
             <div className="grid min-w-0 gap-x-8 gap-y-6 md:grid-cols-2">
               <KeyFacts model={model} />
               <SummaryAi model={model} />

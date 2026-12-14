@@ -23,6 +23,7 @@ import { useSlidingIndicator } from "~/lib/hooks/use-sliding-indicator";
 import { formatCount } from "~/lib/number-format";
 import { applyColumnLayout } from "~/ui/data-ink/table/column-layout";
 import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
+import { Picker } from "~/ui/forms/picker";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { SavedViewIcon } from "~/ui/icons/saved-view.gen";
@@ -35,6 +36,11 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "~/ui/primitives/popover";
 import { Stack } from "~/ui/surfaces/stack";
 
 interface DataTableViewsProps<TData extends RowData> {
@@ -207,8 +213,10 @@ function ViewTabs({
 }) {
   const { containerRef, indicatorRef } = useSlidingIndicator<HTMLElement>(
     tabs.find((tab) => tab.active)?.key,
+    { scrollActiveIntoView: true },
   );
   const [overflows, setOverflows] = useState(false);
+  const [open, setOpen] = useState(false);
   useOverflowFade(containerRef);
   useEffect(() => {
     const node = containerRef.current;
@@ -282,8 +290,14 @@ function ViewTabs({
         />
       </nav>
       {overflows && tabs.length > 1 ? (
-        <DropdownMenu onOpenChange={(open) => open && onRequestCounts?.()}>
-          <DropdownMenuTrigger
+        <Popover
+          open={open}
+          onOpenChange={(next) => {
+            setOpen(next);
+            if (next) onRequestCounts?.();
+          }}
+        >
+          <PopoverTrigger
             render={
               <Button
                 variant="ghost"
@@ -293,31 +307,32 @@ function ViewTabs({
               />
             }
           >
-            More
+            All views ({tabs.length})
             <ChevronDownIcon className="size-3" aria-hidden="true" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-52">
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>{label}</DropdownMenuLabel>
-              {tabs.map((tab) => (
-                <DropdownMenuItem key={tab.key} onClick={tab.onSelect}>
-                  <CheckIcon
-                    aria-hidden="true"
-                    className={
-                      tab.active ? "size-3.5" : "size-3.5 text-transparent"
-                    }
-                  />
-                  <span className="flex-1 truncate">{tab.label}</span>
-                  {tab.count !== undefined ? (
-                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                      {formatCount(tab.count)}
-                    </span>
-                  ) : null}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            className="max-h-(--available-height) w-72 p-1"
+          >
+            <Picker
+              presentation="inline"
+              label={label}
+              placeholder="Find a view…"
+              options={tabs.map((tab) => ({
+                value: tab.key,
+                label: tab.label,
+                hint:
+                  tab.count === undefined ? undefined : formatCount(tab.count),
+              }))}
+              value={tabs.find((tab) => tab.active)?.key ?? null}
+              onValueChange={(key) => {
+                if (key === null) return;
+                setOpen(false);
+                tabs.find((tab) => tab.key === key)?.onSelect();
+              }}
+            />
+          </PopoverContent>
+        </Popover>
       ) : null}
     </div>
   );

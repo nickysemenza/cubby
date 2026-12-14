@@ -98,7 +98,7 @@ import {
 import {
   detailFiles,
   GenericEntitySummary,
-  RecordLifecycle,
+  RecordStatus,
 } from "./generic-entity-summary";
 import { OperatorSection } from "./operator-section";
 import { factBandIds, factBands } from "./record-facts";
@@ -828,7 +828,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
             />
           }
           lifecycle={
-            page ? <RecordLifecycle entity={entity} record={record} /> : null
+            page ? <RecordStatus entity={entity} record={record} /> : null
           }
           activity={
             timeline ? (
