@@ -88,7 +88,9 @@ export type VendorDomainRow = { domains: readonly string[] };
 
 /** Whether a recorded Vendor domain can identify that Vendor at all. */
 const identifiesVendor = (domain: string) =>
-  !HOSTING_PLATFORM_DOMAINS.has(domain) && registrableDomain(domain) !== null;
+  !HOSTING_PLATFORM_DOMAINS.has(domain) &&
+  !browserHostMatchesDomain(domain, "amazonaws.com") &&
+  registrableDomain(domain) !== null;
 
 /** The longest of a Vendor's recorded domains that covers the host, or 0. */
 function vendorMatchLength(host: string, row: VendorDomainRow): number {
@@ -150,7 +152,11 @@ export function approvalScope(
   },
 ): string | null {
   const normalized = normalizeBrowserDomain(host);
-  if (!normalized || isDeniedBrowserHost(normalized, options.deniedDomains))
+  if (
+    !normalized ||
+    browserHostMatchesDomain(normalized, "amazonaws.com") ||
+    isDeniedBrowserHost(normalized, options.deniedDomains)
+  )
     return null;
   const vendorDomain = (options.vendorDomains ?? [])
     .filter((domain) => browserHostMatchesDomain(normalized, domain))
