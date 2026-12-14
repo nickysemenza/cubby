@@ -75,7 +75,6 @@ export {
   startGuardedPhotoCoordinator,
   startPhotoInventoryCoordinator,
 } from "./photo-run-coordinator";
-export { schedulePhotoRunImageProcessing } from "./photo-run-schedule";
 
 export type StartPhotoInventoryRunInput = {
   /** The household member the photos belong to; defaults to the creator's own party. */

@@ -2523,32 +2523,6 @@ export async function countImageMetadataOutcomes(
   return counts;
 }
 
-/** Live images whose EXIF/GPS extraction ended without metadata. */
-export async function listImageMetadataOutcomes(db: Database) {
-  const rows = await getDb(db)
-    .select({
-      id: image.shortcode,
-      filename: image.filename,
-      outcome: image.metadataOutcome,
-      error: image.metadataError,
-    })
-    .from(image)
-    .where(metadataOutcomeWhere)
-    .orderBy(asc(image.createdAt), asc(image.id));
-  return rows.flatMap(({ id, outcome, error, filename }) =>
-    outcome
-      ? [
-          {
-            id: parseShortcodeFor("image", id),
-            name: filename ?? "(unnamed image)",
-            outcome,
-            error: error ?? "",
-          },
-        ]
-      : [],
-  );
-}
-
 // Hand-qualified `"Image"."id"`: an interpolated column renders unqualified on
 // a single-table select and would bind to the subquery's own `id`.
 const missingSearchDocumentWhere = and(

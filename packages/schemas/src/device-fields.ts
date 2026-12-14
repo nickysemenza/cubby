@@ -22,7 +22,6 @@ export const devicePushRegistration = z.object({
   appIdentity: z.enum(["development", "production"]),
   generation: z.uuid(),
 });
-export type DevicePushRegistration = z.infer<typeof devicePushRegistration>;
 
 /** Register this authenticated install for app alerts. */
 export const devicePushRegisterInput = devicePushRegistration
