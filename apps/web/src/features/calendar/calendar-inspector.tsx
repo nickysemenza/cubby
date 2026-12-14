@@ -1,9 +1,8 @@
 import {
   calendarItemKey,
-  isEntityCalendarItem,
   type CalendarDaySummary,
   type CalendarItem,
-  type EntityCalendarItem,
+  type CalendarEventItem,
   type CalendarRangeInput,
 } from "@cubby/schemas/calendar";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -15,6 +14,7 @@ import {
   useRef,
 } from "react";
 
+import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { entities } from "~/entity/entities";
 import type { EntityWorkbenchInspector as EntityWorkbenchInspectorComponent } from "~/entity/entity-detail/entity-workbench-inspector";
 import { DuplicateMealButton } from "~/features/meal/copy-meals";
@@ -25,6 +25,7 @@ import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { useInspectorLevel } from "~/ui/surfaces/floating-inspector";
 import type { PanelDrillEntry } from "~/ui/surfaces/panel-drill";
+import { SidePanel } from "~/ui/surfaces/side-panel";
 
 import type { CalendarDayRange } from "./calendar-day-interaction";
 import {
@@ -33,6 +34,11 @@ import {
   type CalendarPanelStatus,
   CalendarRangePanel,
 } from "./calendar-day-panel";
+import {
+  calendarColor,
+  eventTime,
+  googleEventUrl,
+} from "./calendar-event-style";
 import { householdCalendarDate } from "./calendar-period";
 import {
   calendarRangeDays,
@@ -43,6 +49,7 @@ import {
   type CalendarRecordRef,
   formatCalendarRecord,
 } from "./calendar-search";
+import { itemSpanLabel } from "./calendar-span";
 
 const LazyEntityWorkbenchInspector = browserOnlyLazy<
   ComponentProps<typeof EntityWorkbenchInspectorComponent>
@@ -83,16 +90,104 @@ export const calendarRecordSeedName = (
   items?.find((item) => item.kind === record.kind && item.id === record.id)
     ?.title;
 
+function EventDetail({
+  item,
+  onClose,
+}: {
+  item: CalendarEventItem;
+  onClose?: () => void;
+}) {
+  const members = useCachedHouseholdMembers();
+  const date = formatCalendarDay(item.startDate, "weekdayLongMonthDay");
+  const timing =
+    item.allDay || !item.startAt
+      ? "All day"
+      : [eventTime(item.startAt), item.endAt ? eventTime(item.endAt) : null]
+          .filter(Boolean)
+          .join(" – ");
+  const url = googleEventUrl(item.htmlLink);
+  return (
+    <SidePanel label={item.title} title={item.title} onClose={onClose}>
+      <div className="flex flex-col gap-3 px-4 py-3 text-sm">
+        <p>
+          {itemSpanLabel(item) ?? date} · {timing}
+        </p>
+        {item.location && (
+          <p className="break-words text-muted-foreground">{item.location}</p>
+        )}
+        {item.recurring && (
+          <p className="text-xs text-muted-foreground">↻ Recurring event</p>
+        )}
+        <ul aria-label="Calendars" className="flex flex-wrap gap-1.5">
+          {item.calendars.map((source) => (
+            <li
+              key={source.id}
+              className="inline-flex items-center gap-1.5 rounded-chip border px-2 py-0.5 text-xs"
+            >
+              <span
+                aria-hidden
+                className="size-2 rounded-full"
+                style={{ backgroundColor: calendarColor(source.color) }}
+              />
+              <span>
+                {source.name} ·{" "}
+                {source.memberId
+                  ? (members.find(
+                      (member) => member.shortcode === source.memberId,
+                    )?.label ?? "Member")
+                  : "Shared"}
+              </span>
+            </li>
+          ))}
+        </ul>
+        {url && (
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="self-start text-primary underline"
+          >
+            Open in Google Calendar ↗
+          </a>
+        )}
+      </div>
+    </SidePanel>
+  );
+}
+
+export const findCalendarEvent = (
+  record: CalendarRecordRef | undefined,
+  items?: readonly CalendarItem[],
+) =>
+  record?.kind === "event"
+    ? items?.find(
+        (item): item is CalendarEventItem =>
+          item.kind === "event" && item.id === record.id,
+      )
+    : undefined;
+
 /** One record, as the inspector shows it at any level. */
 export function CalendarRecordInspector({
   record,
   seedName,
+  event,
   onClose,
 }: {
   record: CalendarRecordRef;
   seedName?: string;
+  event?: CalendarEventItem;
   onClose?: () => void;
 }) {
+  if (record.kind === "event")
+    return event ? (
+      <EventDetail item={event} onClose={onClose} />
+    ) : (
+      <SidePanel title={seedName ?? "Event"} label="Event" onClose={onClose}>
+        <p className="p-4 text-sm text-muted-foreground">
+          Event details are unavailable.
+        </p>
+      </SidePanel>
+    );
   return (
     <Suspense
       fallback={
@@ -131,10 +226,12 @@ const recordDrillKey = (record: CalendarRecordRef) =>
 function useCalendarRecordDrill({
   record,
   seedName,
+  event,
   onRecordChange,
 }: {
   record?: CalendarRecordRef;
   seedName: string | undefined;
+  event?: CalendarEventItem;
   onRecordChange: (record: CalendarRecordRef | undefined) => void;
 }) {
   const level = useInspectorLevel();
@@ -146,14 +243,19 @@ function useCalendarRecordDrill({
   const applied = useRef<string | undefined>(undefined);
   const previousFirst = useRef(firstKey);
   const anchor = useRef<HTMLSpanElement>(null);
-  const latest = useRef({ record, seedName, onRecordChange, close });
-  latest.current = { record, seedName, onRecordChange, close };
+  const latest = useRef({ record, seedName, event, onRecordChange, close });
+  latest.current = { record, seedName, event, onRecordChange, close };
 
   useLayoutEffect(() => {
     if (!drill) return;
     const was = previousFirst.current;
     previousFirst.current = firstKey;
-    const { record: target, seedName: name, close: closeAll } = latest.current;
+    const {
+      record: target,
+      seedName: name,
+      event: selectedEvent,
+      close: closeAll,
+    } = latest.current;
     if (wanted !== applied.current) {
       // The URL moved: the stack follows.
       applied.current = wanted;
@@ -161,11 +263,14 @@ function useCalendarRecordDrill({
         drill.clear();
         drill.push({
           key: recordDrillKey(target),
-          title: name ?? entities[target.kind].label,
+          title:
+            name ??
+            (target.kind === "event" ? "Event" : entities[target.kind].label),
           content: (
             <CalendarRecordInspector
               record={target}
               seedName={name}
+              event={selectedEvent}
               onClose={closeAll}
             />
           ),
@@ -190,11 +295,22 @@ function useCalendarRecordDrill({
   // A reload restores the record before its name is known; the crumb takes
   // the name once the day's items arrive.
   const firstTitle = first?.title;
+  const appliedEvent = useRef(event);
   const depth = drill?.stack.length ?? 0;
   useLayoutEffect(() => {
-    const { record: target, seedName: name, close: closeAll } = latest.current;
+    const {
+      record: target,
+      seedName: name,
+      event: selectedEvent,
+      close: closeAll,
+    } = latest.current;
     if (!drill || !target || !name || depth !== 1) return;
-    if (firstKey !== wanted || firstTitle === name) return;
+    if (
+      firstKey !== wanted ||
+      (firstTitle === name && appliedEvent.current === selectedEvent)
+    )
+      return;
+    appliedEvent.current = selectedEvent;
     drill.push({
       key: recordDrillKey(target),
       title: name,
@@ -202,11 +318,12 @@ function useCalendarRecordDrill({
         <CalendarRecordInspector
           record={target}
           seedName={name}
+          event={selectedEvent}
           onClose={closeAll}
         />
       ),
     });
-  }, [depth, drill, firstKey, firstTitle, seedName, wanted]);
+  }, [depth, drill, event, firstKey, firstTitle, seedName, wanted]);
 
   return <span ref={anchor} hidden />;
 }
@@ -249,23 +366,19 @@ function usePanelRead(
 }
 
 /** The items whose server buckets put them on `day`. */
-/** The day's entity items; Google Calendar events have no inspector card yet. */
 function itemsOnDay(
   items: readonly CalendarItem[],
   summary: CalendarDaySummary | undefined,
-): EntityCalendarItem[] {
+): CalendarItem[] {
   if (!summary) return [];
   const keys = new Set(summary.itemIds);
-  return items.filter(
-    (item): item is EntityCalendarItem =>
-      isEntityCalendarItem(item) && keys.has(calendarItemKey(item)),
-  );
+  return items.filter((item) => keys.has(calendarItemKey(item)));
 }
 
 interface CalendarPanelSelection {
   record?: CalendarRecordRef;
   onRecordChange: (record: CalendarRecordRef | undefined) => void;
-  onInspect: (item: EntityCalendarItem) => void;
+  onInspect: (item: CalendarItem) => void;
 }
 
 /** The inspector's day: reads the day, lists it, drills into its records. */
@@ -303,6 +416,7 @@ export function CalendarDayInspector({
   const drill = useCalendarRecordDrill({
     record,
     seedName: record ? calendarRecordSeedName(record, data?.items) : undefined,
+    event: findCalendarEvent(record, data?.items),
     onRecordChange,
   });
   return (
@@ -358,6 +472,7 @@ export function CalendarRangeInspector({
   const drill = useCalendarRecordDrill({
     record,
     seedName: record ? calendarRecordSeedName(record, data?.items) : undefined,
+    event: findCalendarEvent(record, data?.items),
     onRecordChange,
   });
   return (
@@ -404,6 +519,11 @@ export function calendarInspectorTitle(
     case "range":
       return calendarRangeLabel(root.range);
     case "record":
-      return seedName ?? entities[root.record.kind].label;
+      return (
+        seedName ??
+        (root.record.kind === "event"
+          ? "Event"
+          : entities[root.record.kind].label)
+      );
   }
 }

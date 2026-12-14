@@ -2,6 +2,7 @@ import {
   CALENDAR_PLANTING_MILESTONE_LABELS,
   calendarItemKey,
   type EntityCalendarItem,
+  type CalendarItem,
 } from "@cubby/schemas/calendar";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { TRADE_LABELS } from "@cubby/schemas/project";
@@ -24,6 +25,12 @@ import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 import { OpenIcon } from "~/ui/icons/open.gen";
 
+import {
+  calendarEventClass,
+  calendarEventLabel,
+  calendarEventStyle,
+  calendarEventTitle,
+} from "./calendar-event-style";
 import {
   type CalendarMoneyTone,
   calendarItemPresentation,
@@ -370,6 +377,7 @@ export type CalendarEntryExpansion = ReturnType<
 >;
 
 /** A run of entries under thin rules. */
+
 export function CalendarDayEntryList({
   items,
   today,
@@ -378,10 +386,10 @@ export function CalendarDayEntryList({
   label,
   className,
 }: {
-  items: readonly EntityCalendarItem[];
+  items: readonly CalendarItem[];
   today: string;
   expansion: CalendarEntryExpansion;
-  onOpen?: (item: EntityCalendarItem) => void;
+  onOpen?: (item: CalendarItem) => void;
   /** Accessible name of the list ("Tasks", "On this day"). */
   label?: string;
   className?: string;
@@ -394,16 +402,51 @@ export function CalendarDayEntryList({
         className,
       )}
     >
-      {items.map((item) => (
-        <CalendarDayEntry
-          key={calendarItemKey(item)}
-          item={item}
-          today={today}
-          expanded={expansion.isExpanded(item)}
-          onExpandedChange={(expanded) => expansion.setExpanded(item, expanded)}
-          onOpen={onOpen}
-        />
-      ))}
+      {items.map((item) =>
+        item.kind === "event" ? (
+          <li
+            key={calendarItemKey(item)}
+            className="px-[var(--calendar-entry-inset,0.75rem)] py-1"
+          >
+            {onOpen ? (
+              <button
+                type="button"
+                className={cn(
+                  calendarEventClass,
+                  "block w-full rounded-sm py-2 text-start text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
+                )}
+                style={calendarEventStyle(item)}
+                title={calendarEventLabel(item)}
+                aria-label={calendarEventLabel(item)}
+                data-calendar-entry-toggle=""
+                onKeyDown={stepEntryFocus}
+                onClick={() => onOpen(item)}
+              >
+                {calendarEventTitle(item)}
+              </button>
+            ) : (
+              <p
+                className={cn(calendarEventClass, "rounded-sm py-2 text-xs")}
+                style={calendarEventStyle(item)}
+                title={calendarEventLabel(item)}
+              >
+                {calendarEventTitle(item)}
+              </p>
+            )}
+          </li>
+        ) : (
+          <CalendarDayEntry
+            key={calendarItemKey(item)}
+            item={item}
+            today={today}
+            expanded={expansion.isExpanded(item)}
+            onExpandedChange={(expanded) =>
+              expansion.setExpanded(item, expanded)
+            }
+            onOpen={onOpen}
+          />
+        ),
+      )}
     </ul>
   );
 }

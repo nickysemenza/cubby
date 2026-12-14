@@ -1,6 +1,6 @@
 import {
   type CalendarDaySummary,
-  type EntityCalendarItem,
+  type CalendarItem,
 } from "@cubby/schemas/calendar";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
@@ -36,7 +36,7 @@ const CREATE_LABELS: Record<CalendarCreatableKind, string> = {
 
 /** Urgency order for deliveries in the day drawer: active trucks first, delivered last. */
 function shipmentUrgencyRank(
-  item: Extract<EntityCalendarItem, { kind: "shipment" }>,
+  item: Extract<CalendarItem, { kind: "shipment" }>,
 ): number {
   if (item.stage === "delivered") return 4;
   switch (item.statusLabel) {
@@ -59,29 +59,31 @@ interface DayGroup {
   id: string;
   label: string;
   trailing?: string;
-  items: EntityCalendarItem[];
+  items: CalendarItem[];
 }
 
-function groupDayItems(items: readonly EntityCalendarItem[]): {
+function groupDayItems(items: readonly CalendarItem[]): {
   groups: DayGroup[];
-  ongoing: EntityCalendarItem[];
+  ongoing: CalendarItem[];
 } {
-  const ongoing: EntityCalendarItem[] = [];
-  const meals: EntityCalendarItem[] = [];
-  const spending: Extract<
-    EntityCalendarItem,
-    { kind: "expense" | "purchase" }
-  >[] = [];
-  const shipments: Extract<EntityCalendarItem, { kind: "shipment" }>[] = [];
-  const tasks: EntityCalendarItem[] = [];
-  const garden: EntityCalendarItem[] = [];
+  const ongoing: CalendarItem[] = [];
+  const meals: CalendarItem[] = [];
+  const spending: Extract<CalendarItem, { kind: "expense" | "purchase" }>[] =
+    [];
+  const shipments: Extract<CalendarItem, { kind: "shipment" }>[] = [];
+  const tasks: CalendarItem[] = [];
+  const garden: CalendarItem[] = [];
+  const events: CalendarItem[] = [];
 
   for (const item of items) {
-    if (isOngoingItem(item)) {
+    if (item.kind !== "event" && isOngoingItem(item)) {
       ongoing.push(item);
       continue;
     }
     switch (item.kind) {
+      case "event":
+        events.push(item);
+        break;
       case "meal":
         meals.push(item);
         break;
@@ -142,6 +144,8 @@ function groupDayItems(items: readonly EntityCalendarItem[]): {
     });
   if (tasks.length > 0)
     groups.push({ id: "tasks", label: "Tasks", items: tasks });
+  if (events.length > 0)
+    groups.unshift({ id: "events", label: "Events", items: events });
   if (garden.length > 0)
     groups.push({ id: "garden", label: "Garden", items: garden });
 
@@ -149,7 +153,7 @@ function groupDayItems(items: readonly EntityCalendarItem[]): {
 }
 
 function daySummaryLine(
-  items: readonly EntityCalendarItem[],
+  items: readonly CalendarItem[],
   summary: CalendarDaySummary,
 ): string {
   const activeCount = items.filter((item) => !isOngoingItem(item)).length;
@@ -224,9 +228,9 @@ function DayGroups({
   today,
   onInspect,
 }: {
-  items: readonly EntityCalendarItem[];
+  items: readonly CalendarItem[];
   today: string;
-  onInspect: (item: EntityCalendarItem) => void;
+  onInspect: (item: CalendarItem) => void;
 }) {
   const [ongoingOpen, setOngoingOpen] = useState(false);
   const expansion = useCalendarEntryExpansion();
@@ -336,14 +340,14 @@ export function CalendarDayPanel({
   onInspect,
 }: {
   day: string;
-  items: readonly EntityCalendarItem[];
+  items: readonly CalendarItem[];
   summary: CalendarDaySummary;
   today: string;
   status?: CalendarPanelStatus;
   onDayChange: (day: string) => void;
   onClose: () => void;
   onCreate: (kind: CalendarCreatableKind) => void;
-  onInspect: (item: EntityCalendarItem) => void;
+  onInspect: (item: CalendarItem) => void;
 }) {
   const stepDay = (delta: -1 | 1) => onDayChange(shiftPlainDate(day, delta));
   const dayLabel = formatCalendarDay(
@@ -440,11 +444,11 @@ export function CalendarRangePanel({
   summaryLine?: string;
   /** The range's own actions, under its title. */
   headerRow?: ReactNode;
-  days: readonly { day: string; items: readonly EntityCalendarItem[] }[];
+  days: readonly { day: string; items: readonly CalendarItem[] }[];
   today: string;
   status?: CalendarPanelStatus;
   onClose: () => void;
-  onInspect: (item: EntityCalendarItem) => void;
+  onInspect: (item: CalendarItem) => void;
 }) {
   const filled = days.filter((entry) => entry.items.length > 0);
   const expansion = useCalendarEntryExpansion();
@@ -503,11 +507,11 @@ export function CalendarDayPeekBody({
   onOpen,
   expansion: hostExpansion,
 }: {
-  items: readonly EntityCalendarItem[];
+  items: readonly CalendarItem[];
   summary: CalendarDaySummary;
   today: string;
   /** Opens the full record; absent, entries only expand. */
-  onOpen?: (item: EntityCalendarItem) => void;
+  onOpen?: (item: CalendarItem) => void;
   /** Kept by a host that re-renders the body (a popover); else its own. */
   expansion?: CalendarEntryExpansion;
 }) {

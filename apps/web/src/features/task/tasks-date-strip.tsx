@@ -1,5 +1,5 @@
 import type {
-  EntityCalendarItem,
+  CalendarItem,
   EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -184,8 +184,9 @@ export function TasksDateStrip({
     [week.endExclusive, week.start],
   );
   const inspect = useCallback(
-    (item: EntityCalendarItem) => {
-      void prefetchEntityPreview(queryClient, item.kind, item.id);
+    (item: CalendarItem) => {
+      if (item.kind !== "event")
+        void prefetchEntityPreview(queryClient, item.kind, item.id);
       setRecord({ kind: item.kind, id: item.id });
     },
     [queryClient],

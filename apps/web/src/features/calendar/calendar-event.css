@@ -1,0 +1,30 @@
+.google-calendar-event {
+  padding-inline-start: 0.375rem;
+  background-color: color-mix(
+    in srgb,
+    var(--google-event-color) 12%,
+    transparent
+  );
+  background-image: var(--google-event-stripe);
+  background-size: 3px 100%;
+  background-repeat: no-repeat;
+  background-position: left top;
+}
+
+.google-calendar-event[dir="rtl"],
+[dir="rtl"] .google-calendar-event {
+  background-position: right top;
+}
+
+.google-calendar-event:where([data-theme="dark"], [data-theme="dark"] *):not(
+    :where(
+      [data-theme="dark"] [data-theme="light"],
+      [data-theme="dark"] [data-theme="light"] *
+    )
+  ) {
+  background-color: color-mix(
+    in srgb,
+    var(--google-event-color) 18%,
+    transparent
+  );
+}

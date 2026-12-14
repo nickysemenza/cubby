@@ -18,6 +18,7 @@ import { FilterPills } from "~/entity/table/filter-pills";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 import { PeopleIcon } from "~/ui/icons/people.gen";
 
+import { GOOGLE_EVENT_COLOR } from "./calendar-event-style";
 import {
   useCalendarFilterSpecs,
   calendarScheduleFilterSpecs,
@@ -32,12 +33,15 @@ import {
 function KindDot({ kind }: { kind: string }) {
   const source = calendarKinds.find((known) => known === kind);
   if (!source) return null;
-  const token = CALENDAR_KIND_SPECS[calendarSourceEntity(source)].colorToken;
+  const color =
+    source === "event"
+      ? GOOGLE_EVENT_COLOR
+      : `var(--brand-${CALENDAR_KIND_SPECS[calendarSourceEntity(source)].colorToken})`;
   return (
     <span
       aria-hidden
       className="size-2 shrink-0 rounded-full"
-      style={{ backgroundColor: `var(--brand-${token})` }}
+      style={{ backgroundColor: color }}
     />
   );
 }

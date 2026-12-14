@@ -1,5 +1,6 @@
 import {
   type CalendarFiltersInput,
+  type CalendarRangeInput,
   type CalendarMemberFilterValue,
   type CalendarSourceKind,
   calendarMemberFilterValue,
@@ -19,18 +20,29 @@ import {
 } from "./calendar-filter-specs";
 import {
   calendarKinds,
+  entityCalendarKinds,
   calendarKindsFilterCore,
   calendarMembersFilterCore,
 } from "./calendar-search";
 
-export type CalendarFilters = CalendarFiltersInput;
+export type CalendarFilters = CalendarFiltersInput &
+  Pick<
+    CalendarRangeInput,
+    "calendars" | "calendarsExclude" | "includeTimed" | "includeRecurring"
+  >;
+
+function calendarSourceIds(value: unknown): [string, ...string[]] | undefined {
+  if (typeof value !== "string") return undefined;
+  const [first, ...rest] = new Set(value.split(",").filter(Boolean));
+  return first ? [first, ...rest] : undefined;
+}
 
 export function buildCalendarFilters(
   queryClient: QueryClient,
   search: import("~/entity/entity-list/list-slot-types").ListSearch,
 ): CalendarFilters {
   const filters = Object.fromEntries(
-    calendarKinds.flatMap((kind) => {
+    entityCalendarKinds.flatMap((kind) => {
       const specs = calendarEntityFilterSpecs(queryClient, kind);
       const sourceSearch = Object.fromEntries(
         compileFilterCodec(specs).keys.map((key) => [
@@ -63,6 +75,10 @@ export function buildCalendarFilters(
       : calendarKindList(topSides.kindsExclude),
     members: calendarMemberList(topSides.members),
     membersExclude: calendarMemberList(topSides.membersExclude),
+    calendars: calendarSourceIds(search.calendars),
+    calendarsExclude: calendarSourceIds(search.calendarsExclude),
+    includeTimed: search.timed === undefined ? undefined : search.timed === "1",
+    includeRecurring: search.hideRecurring === "1" ? false : undefined,
     filters,
   };
 }

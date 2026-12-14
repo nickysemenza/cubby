@@ -1,5 +1,6 @@
 import {
   type EntityCalendarItem,
+  type CalendarItem,
   calendarItemLateDays,
 } from "@cubby/schemas/calendar";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
@@ -15,6 +16,12 @@ import { shiftPlainDate } from "~/lib/household-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 
+import {
+  calendarEventClass,
+  calendarEventLabel,
+  calendarEventStyle,
+  calendarEventTitle,
+} from "./calendar-event-style";
 import {
   type CalendarMoneyTone,
   calendarItemPresentation,
@@ -311,15 +318,29 @@ function CalendarItemGlance({
  * record's 2px kind edge unless `edge` is false, as inside a tinted bar that
  * already carries the colour.
  */
+
 function CalendarItemPresentation({
   item,
   variant,
   edge = true,
 }: {
-  item: EntityCalendarItem;
+  item: CalendarItem;
   variant: CalendarItemPresentationVariant;
   edge?: boolean;
 }) {
+  if (item.kind === "event")
+    return (
+      <span
+        title={calendarEventLabel(item)}
+        className={cn(
+          calendarEventClass,
+          "block min-w-0 flex-1 truncate rounded-sm py-0.5 text-xs",
+        )}
+        style={calendarEventStyle(item)}
+      >
+        {calendarEventTitle(item)}
+      </span>
+    );
   if (variant === "line" || variant === "brief")
     return <CalendarItemGlance item={item} brief={variant === "brief"} />;
   return <CalendarItemCard item={item} variant={variant} edge={edge} />;

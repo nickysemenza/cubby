@@ -78,7 +78,7 @@ interface EventCalendarRenderEventRootProps<TData> {
 
 export type EventCalendarRenderEventRoot<TData> = (
   props: EventCalendarRenderEventRootProps<TData>,
-) => ReactElement;
+) => ReactElement | undefined;
 
 export interface EventCalendarRenderEventProps<TData = unknown> {
   occurrence: EventCalendarOccurrence<TData>;

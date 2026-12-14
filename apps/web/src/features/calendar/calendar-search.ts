@@ -1,6 +1,7 @@
 import {
+  calendarSourceKind,
   entityCalendarItemKind,
-  type EntityCalendarItemKind,
+  type CalendarItemKind,
   entityCalendarSourceKind,
   type EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar-kinds";
@@ -38,9 +39,10 @@ const calendarViewPeriodParam = z
 // `beforeLoad` reads it and the specs module pulls in React and filter UI.
 // Entity sources only: Google Calendar events carry no entity metadata or
 // entity filters.
-export const calendarKinds: EntityCalendarSourceKind[] = [
+export const entityCalendarKinds: EntityCalendarSourceKind[] = [
   ...entityCalendarSourceKind.options,
 ];
+export const calendarKinds = calendarSourceKind.options;
 
 /** The Show filter over item kinds; its URL keys are `kinds` and
  * `kindsExclude`. Here, not beside the specs, so the route can read it eagerly. */
@@ -58,7 +60,7 @@ export const calendarMembersFilterCore = multiFilterSpec({
 });
 
 /** The record open in the inspector, as `kind:id` (`meal:MEA-7K2P`). */
-export type CalendarRecordRef = { kind: EntityCalendarItemKind; id: string };
+export type CalendarRecordRef = { kind: CalendarItemKind; id: string };
 
 export const formatCalendarRecord = (record: CalendarRecordRef) =>
   `${record.kind}:${record.id}`;
@@ -69,7 +71,9 @@ export function parseCalendarRecord(
 ): CalendarRecordRef | undefined {
   if (!value) return undefined;
   const split = value.indexOf(":");
-  const kind = entityCalendarItemKind.safeParse(value.slice(0, split));
+  const kind = entityCalendarItemKind
+    .or(z.literal("event"))
+    .safeParse(value.slice(0, split));
   const id = value.slice(split + 1);
   return split > 0 && kind.success && id ? { kind: kind.data, id } : undefined;
 }
@@ -84,15 +88,24 @@ const calendarRecordParam = z
 const calendarShade = z.enum(["events", "spend", "cooking", "busyness"]);
 
 /**
- * `day`, `record` and `shade` are declared here, never read as filters: the
- * catchall below treats every undeclared key as a source filter.
+ * View and Google Calendar fields sit outside the source-filter catchall.
  */
+export const yearLayouts = ["weeks", "months", "continuous"] as const;
+export type CalendarYearLayout = (typeof yearLayouts)[number];
+
 export const calendarSearchSchema = z
   .object({
     period: calendarViewPeriodParam,
     date: calendarDateParam,
     day: calendarDateParam,
     record: calendarRecordParam,
+    timed: urlStringParam.pipe(z.enum(["1", "0"]).optional().catch(undefined)),
+    hideRecurring: urlStringParam.pipe(
+      z.literal("1").optional().catch(undefined),
+    ),
+    calendars: urlStringParam,
+    calendarsExclude: urlStringParam,
+    yearLayout: z.enum(yearLayouts).optional().catch(undefined),
     shade: calendarShade.optional().catch(undefined),
   })
   .catchall(z.preprocess((value) => value, urlStringParam));

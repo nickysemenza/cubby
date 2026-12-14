@@ -1,7 +1,4 @@
-import {
-  calendarItemKey,
-  type EntityCalendarItem,
-} from "@cubby/schemas/calendar";
+import { calendarItemKey, type CalendarItem } from "@cubby/schemas/calendar";
 import { differenceInCalendarDays } from "date-fns";
 import { Fragment, type ReactNode } from "react";
 
@@ -15,7 +12,7 @@ import {
 /** A record covering at least this many days is ongoing in a day's list. */
 const LONG_BAR_DAYS = 5;
 
-export const isOngoingItem = (item: EntityCalendarItem) =>
+export const isOngoingItem = (item: CalendarItem) =>
   differenceInCalendarDays(
     parsePlainDate(item.endDateExclusive),
     parsePlainDate(item.startDate),
@@ -30,13 +27,13 @@ export function CalendarDayList({
   items,
   renderItem,
 }: {
-  items: readonly EntityCalendarItem[];
-  renderItem: (item: EntityCalendarItem) => ReactNode;
+  items: readonly CalendarItem[];
+  renderItem: (item: CalendarItem) => ReactNode;
 }) {
   const ongoing = items.filter(isOngoingItem);
   const folded = ongoing.length >= 2;
   const own = folded ? items.filter((item) => !isOngoingItem(item)) : items;
-  const row = (item: EntityCalendarItem) => (
+  const row = (item: CalendarItem) => (
     <Fragment key={calendarItemKey(item)}>{renderItem(item)}</Fragment>
   );
   return (
