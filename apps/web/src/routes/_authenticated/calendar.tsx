@@ -3,10 +3,14 @@ import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { buildCalendarFilters } from "~/features/calendar/calendar-filters";
-import { DEFAULT_CALENDAR_PERIOD } from "~/features/calendar/calendar-period";
+import {
+  DEFAULT_CALENDAR_PERIOD,
+  isLongCalendarPeriod,
+} from "~/features/calendar/calendar-period";
 import {
   calendarRead,
   prefetchCalendarRead,
+  visibleCalendarKinds,
 } from "~/features/calendar/calendar-read";
 import {
   entityCalendarKinds,
@@ -14,17 +18,11 @@ import {
   calendarSearchSchema,
 } from "~/features/calendar/calendar-search";
 import { CalendarPage } from "~/features/calendar/pages/calendar-page";
+import { matchesMediaQuery } from "~/lib/hooks/use-media-query";
 import { householdLocalDate } from "~/lib/household-date";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/calendar")({
-  beforeLoad: async ({ context }) => {
-    await Promise.all(
-      entityCalendarKinds.map((kind) =>
-        ensureEntityMetadata(context.queryClient, calendarSourceEntity(kind)),
-      ),
-    );
-  },
   validateSearch: calendarSearchSchema,
   search: { middlewares: [stripSearchParams(calendarSearchDefaults)] },
   // The inspector's day and record and the shade lens change no read.
@@ -34,22 +32,44 @@ export const Route = createFileRoute("/_authenticated/calendar")({
       record: _record,
       shade: _shade,
       yearLayout: _yearLayout,
+      scheduleLayout: _scheduleLayout,
       ...read
     },
   }) => read,
-  // Starts the page's one read; the component's query picks it up. A phone
-  // showing a long period reads its month instead, from the component.
-  loader: ({ context, deps }) => {
-    const today = householdLocalDate();
-    void prefetchCalendarRead(
-      context.queryClient,
-      calendarRead({
-        period: deps.period ?? DEFAULT_CALENDAR_PERIOD,
-        anchorDate: deps.date ?? today,
-        today,
-        filters: buildCalendarFilters(context.queryClient, deps),
-      }),
+  // Ordinary calendar links need no field metadata to begin reading.
+  // A source-specific filter, however, must be compiled before any read.
+  loader: async ({ context, deps, cause, abortController }) => {
+    const metadata = Promise.all(
+      entityCalendarKinds.map((kind) =>
+        ensureEntityMetadata(context.queryClient, calendarSourceEntity(kind)),
+      ),
     );
+    // The mounted calendar owns filter and period changes. An extra loader
+    // prefetch can outlive a discarded selection or reload a cached layout.
+    if (cause === "stay") {
+      await metadata;
+      return;
+    }
+    if (Object.keys(deps).some((key) => key.includes("."))) await metadata;
+    const today = householdLocalDate();
+    const requested = deps.period ?? DEFAULT_CALENDAR_PERIOD;
+    const period =
+      isLongCalendarPeriod(requested) && matchesMediaQuery("(max-width: 767px)")
+        ? "4-weeks"
+        : requested;
+    const read = calendarRead({
+      period,
+      scheduleZoom: deps.scheduleZoom,
+      anchorDate: deps.date ?? today,
+      today,
+      filters: buildCalendarFilters(context.queryClient, deps),
+    });
+    if (
+      !abortController.signal.aborted &&
+      visibleCalendarKinds(read.input, read.kind === "timeline").length
+    )
+      void prefetchCalendarRead(context.queryClient, read);
+    await metadata;
   },
   component: CalendarPage,
   head: () => ({ meta: [{ title: pageTitle("Calendar") }] }),

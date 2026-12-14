@@ -15,6 +15,7 @@ const transportOnlyMutations: ReadonlySet<string> = new Set([
   "calendar.discoverGoogleCalendars",
   "calendar.updateGoogleCalendar",
   "calendar.syncGoogle",
+  "calendar.refreshStale",
 ] satisfies OperationIdOfKind<"mutation">[]);
 
 /** Unknown and entity-kernel writes conservatively refresh the projection. */

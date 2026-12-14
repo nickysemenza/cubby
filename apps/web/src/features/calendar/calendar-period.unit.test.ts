@@ -182,3 +182,29 @@ describe("calendar period", () => {
     ).toBe("Aug 30–Sep 12, 2026");
   });
 });
+
+describe("Schedule zoom", () => {
+  it.each(["day", "week", "month"] as const)(
+    "pages contiguous windows at %s scale",
+    (zoom) => {
+      const anchor = new TZDate(2028, 1, 29, zone);
+      const range = getCalendarPeriodRange(anchor, "schedule", zoom);
+      const next = getCalendarPeriodRange(
+        shiftCalendarPeriod(anchor, "schedule", 1, zoom),
+        "schedule",
+        zoom,
+      );
+      const previous = getCalendarPeriodRange(
+        shiftCalendarPeriod(anchor, "schedule", -1, zoom),
+        "schedule",
+        zoom,
+      );
+      expect(formatPlainDate(next.activeStart)).toBe(
+        formatPlainDate(range.activeEnd),
+      );
+      expect(formatPlainDate(previous.activeEnd)).toBe(
+        formatPlainDate(range.activeStart),
+      );
+    },
+  );
+});

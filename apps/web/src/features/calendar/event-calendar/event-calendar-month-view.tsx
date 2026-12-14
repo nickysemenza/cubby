@@ -1078,10 +1078,7 @@ function EventCalendarMonthCell({
         {lanes > 0 && (
           <div
             aria-hidden
-            className={cn(
-              "shrink-0",
-              adaptive && density === "line" && "ec-adaptive-line",
-            )}
+            className="shrink-0"
             style={{ height: lanes * WEEK_ROW.line }}
           />
         )}
@@ -1103,7 +1100,10 @@ function EventCalendarMonthCell({
             onBlur={(e) => {
               releaseEventCalendarChipFocus(e.currentTarget);
             }}
-            className="shrink-0"
+            className={cn(
+              "shrink-0",
+              adaptive && density === "line" && "ec-adaptive-line",
+            )}
           />
         ))}
         {note}

@@ -23,7 +23,6 @@ import { InProgressIcon } from "~/ui/icons/in-progress.gen";
 import { IncompleteIcon } from "~/ui/icons/incomplete.gen";
 import { SuccessIcon } from "~/ui/icons/success.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
-import { Description } from "~/ui/primitives/description";
 
 type CalendarScheduleOut = Awaited<ReturnType<typeof calendar.timeline.call>>;
 
@@ -357,9 +356,6 @@ export function CalendarSchedule({
   );
   return (
     <div className="space-y-2">
-      {data.tasks.length === 0 && data.plantings.length === 0 && (
-        <Description>No tasks or plantings in this schedule.</Description>
-      )}
       <Picker
         mode="segmented"
         label="Schedule rows"

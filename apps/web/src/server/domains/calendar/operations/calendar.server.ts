@@ -69,6 +69,15 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
     discoverGoogleCalendars(context.db, context.actorContext.userId),
   updateGoogleCalendar: (context, input) =>
     updateGoogleCalendar(context.db, context.actorContext.userId, input),
+  refreshStale: async (context, input) => {
+    const { changed } = await syncGoogleCalendars(context.db, {
+      trigger: "stale",
+      sourceIds: input.sourceIds,
+      userId: context.actorContext.userId,
+      budgetMs: 25_000,
+    });
+    return { changed };
+  },
   syncGoogle: async (context, input) => {
     const { results } = await syncGoogleCalendars(context.db, {
       trigger: "manual",

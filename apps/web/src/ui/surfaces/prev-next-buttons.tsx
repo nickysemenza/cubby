@@ -7,6 +7,7 @@ import { Button } from "~/ui/primitives/button";
 type Step = {
   label: string;
   onClick: () => void;
+  onIntent?: () => void;
   disabled?: boolean;
   shortcut?: string;
 };
@@ -36,6 +37,8 @@ export function PrevNextButtons({
             : undefined
         }
         disabled={previous.disabled}
+        onPointerEnter={previous.onIntent}
+        onFocus={previous.onIntent}
         onClick={previous.onClick}
       >
         <ChevronLeftIcon aria-hidden />
@@ -50,6 +53,8 @@ export function PrevNextButtons({
         aria-keyshortcuts={next.shortcut}
         title={next.shortcut ? `${next.label} (${next.shortcut})` : undefined}
         disabled={next.disabled}
+        onPointerEnter={next.onIntent}
+        onFocus={next.onIntent}
         onClick={next.onClick}
       >
         <ChevronRightIcon aria-hidden />

@@ -1,5 +1,6 @@
 import {
   type EpochDay,
+  addMonthsToEpochDay,
   civilOfEpochDay,
   epochDayOfCivil,
 } from "@cubby/shared/calendar-layout/days";
@@ -58,8 +59,23 @@ const epochDayOfDate = (date: Date): EpochDay =>
  * month; Quarter and 6 months end with the anchor's month; Year is the
  * anchor's calendar year. `visible` is the window to read.
  */
-function getCalendarPeriodRange(anchor: Date, period: CalendarViewPeriod) {
+function getCalendarPeriodRange(
+  anchor: Date,
+  period: CalendarViewPeriod,
+  zoom: ScheduleZoom = "day",
+) {
   const range = calendarPeriodRange(epochDayOfDate(anchor), period);
+  if (period === "schedule" && zoom !== "day") {
+    const first = addMonthsToEpochDay(
+      range.activeStart,
+      zoom === "week" ? -1 : -5,
+    );
+    range.activeStart = range.visibleStart = first;
+    range.activeEnd = range.visibleEnd = addMonthsToEpochDay(
+      first,
+      scheduleMonths[zoom],
+    );
+  }
   const dates = new Map<EpochDay, TZDate>();
   const dateOf = (day: EpochDay) => {
     const known = dates.get(day);
@@ -77,13 +93,22 @@ function getCalendarPeriodRange(anchor: Date, period: CalendarViewPeriod) {
   };
 }
 
+export type ScheduleZoom = "day" | "week" | "month";
+export const scheduleMonths = { day: 1, week: 3, month: 12 } as const;
+
 function shiftCalendarPeriod(
   anchor: Date,
   period: CalendarViewPeriod,
   direction: -1 | 1,
+  zoom: ScheduleZoom = "day",
 ) {
   const { year, month, day } = civilOfEpochDay(
-    shiftCalendarPeriodAnchor(epochDayOfDate(anchor), period, direction),
+    period === "schedule"
+      ? addMonthsToEpochDay(
+          epochDayOfDate(anchor),
+          direction * scheduleMonths[zoom],
+        )
+      : shiftCalendarPeriodAnchor(epochDayOfDate(anchor), period, direction),
   );
   return new Date(year, month - 1, day);
 }
@@ -94,7 +119,11 @@ function formatCalendarPeriodTitle(
   activeEnd: Date,
 ) {
   if (period === "year") return formatCalendarDay(anchor, "year");
-  if (period === "quarter" || period === "half-year") {
+  if (
+    period === "quarter" ||
+    period === "half-year" ||
+    (period === "schedule" && !isSameMonth(anchor, addDays(activeEnd, -1)))
+  ) {
     const end = addDays(activeEnd, -1);
     return isSameYear(anchor, end)
       ? `${formatCalendarDay(anchor, "monthShort")}–${formatCalendarDay(end, "monthYear")}`

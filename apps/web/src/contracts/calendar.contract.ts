@@ -106,6 +106,13 @@ export const calendarContract = defineContract(
       output: listGoogleCalendarsOut,
       invalidates: ["calendarGoogle", "calendarRange"],
     }),
+    refreshStale: mutation({
+      exposure: "view",
+      note: "Refresh stale calendars for this viewer when opening the calendar",
+      input: syncGoogleCalendarsInput.pick({ sourceIds: true }),
+      output: z.object({ changed: z.boolean() }),
+      invalidates: ["calendarGoogle"],
+    }),
     syncGoogle: mutation({
       native: true,
       exposure: "view",

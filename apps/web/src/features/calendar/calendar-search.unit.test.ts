@@ -7,6 +7,7 @@ import { calendarSearchSchema, parseCalendarRecord } from "./calendar-search";
 
 vi.mock("./calendar-filter-specs", () => ({
   calendarEntityFilterSpecs: () => [],
+  calendarFilterKey: (kind: string, key: string) => kind + "." + key,
 }));
 
 describe("Google Calendar search", () => {
@@ -72,6 +73,54 @@ describe("Google Calendar search", () => {
       includeTimed: true,
       includeRecurring: false,
       calendarsExclude: ["holiday"],
+    });
+  });
+});
+
+describe("calendar view scope", () => {
+  const date = { anchorDate: "2028-02-29", today: "2028-02-29" };
+  it("keeps an inherited grid selection while recovering Schedule", () => {
+    const search = {
+      period: "schedule",
+      kinds: "meal",
+      scheduleKinds: "task,planting",
+      scheduleKindsExclude: "planting",
+      members: "shared",
+    };
+    const client = new QueryClient();
+    const schedule = buildCalendarFilters(client, search);
+    expect(schedule.kinds).toEqual(["task", "planting"]);
+    expect(schedule.kindsExclude).toEqual(["planting"]);
+    expect(
+      buildCalendarFilters(client, { ...search, period: "month" }).kinds,
+    ).toEqual(["meal"]);
+  });
+  it("strips irrelevant Google restrictions without widening an event filter", () => {
+    const input = calendarRead({
+      ...date,
+      period: "year",
+      filters: {
+        kindsExclude: ["event"],
+        includeTimed: true,
+        calendars: ["other"],
+      },
+    });
+    expect(input.kind).toBe("overview");
+    expect(input.input).not.toHaveProperty("calendars");
+    expect(input.input).not.toHaveProperty("includeTimed");
+    expect(input.input.kindsExclude).toEqual(["event"]);
+  });
+  it("reads a leap-year timeline without any Google filters", () => {
+    expect(
+      calendarRead({
+        ...date,
+        period: "schedule",
+        scheduleZoom: "month",
+        filters: { includeTimed: true },
+      }),
+    ).toMatchObject({
+      kind: "timeline",
+      input: { startDate: "2027-09-01", endDateExclusive: "2028-09-01" },
     });
   });
 });

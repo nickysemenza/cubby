@@ -9,6 +9,7 @@ import { type ReactNode, useRef } from "react";
 
 import type { FilterSpec } from "~/entity/filter-manifest";
 import type { Icon } from "~/ui/icon";
+import { ResetIcon } from "~/ui/icons/reset.gen";
 
 /** Holding a pill this long shows only its value (touch's ⌥-click). */
 const LONG_PRESS_MS = 500;
@@ -29,7 +30,7 @@ interface FilterPillsState {
  * The visible values of a multiselect spec in URL state: its include list
  * (absent = every option) minus its Exclude list, unknown values ignored.
  */
-function filterPillsState(
+export function filterPillsState(
   spec: FilterSpec,
   search: FilterPillSearch,
 ): FilterPillsState {
@@ -90,6 +91,7 @@ interface FilterPillsProps {
   /** Labels the pill group for assistive technology. */
   label: string;
   className?: string;
+  reserveReset?: boolean;
 }
 
 /**
@@ -106,6 +108,7 @@ export function FilterPills({
   renderPrefix,
   renderSuffix,
   prefixOnly = false,
+  reserveReset = false,
   label,
   className,
 }: FilterPillsProps) {
@@ -148,7 +151,14 @@ export function FilterPills({
             key={option.value}
             type="button"
             aria-pressed={shown}
-            title={`${shown ? "Hide" : "Show"} ${option.label} · ⌥-click or hold to show only ${option.label}`}
+            aria-keyshortcuts="Alt+Enter"
+            onKeyDown={(event) => {
+              if (event.altKey && event.key === "Enter") {
+                event.preventDefault();
+                if (!event.repeat) solo(option.value);
+              }
+            }}
+            title={`${shown ? "Hide" : "Show"} ${option.label} · ⌥-click, Alt+Enter or hold to show only ${option.label}`}
             onPointerDown={(event) => {
               if (event.pointerType === "mouse") return;
               longPress.current.fired = false;
@@ -192,13 +202,21 @@ export function FilterPills({
           </button>
         );
       })}
-      {hiddenCount > 0 && (
+      {(reserveReset || hiddenCount > 0) && (
         <button
           type="button"
+          title={"Show all · " + label}
+          disabled={hiddenCount === 0}
+          style={hiddenCount === 0 ? { visibility: "hidden" } : undefined}
+          aria-label={reserveReset ? "Show all · " + label : undefined}
           onClick={() => write(new Set(state.all))}
           className="inline-flex h-6 items-center rounded-sm px-1.5 text-xs font-medium text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-primary"
         >
-          Show all
+          {reserveReset ? (
+            <ResetIcon className="size-3" aria-hidden />
+          ) : (
+            "Show all"
+          )}
         </button>
       )}
     </fieldset>

@@ -1,8 +1,10 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
+import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatInstant } from "~/lib/date-format";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -24,6 +26,9 @@ export type CalendarGoogleOptions = {
   includes?: readonly string[];
   excludes: readonly string[];
   showEventFilters: boolean;
+  eventsVisible: boolean;
+  onShowCalendars: () => void;
+  onResetTimed?: () => void;
   timed: boolean;
   hideRecurring: boolean;
   onExclusionChange: (id: string, excluded: boolean) => void;
@@ -43,9 +48,21 @@ export function CalendarGoogleControls({
   const { mutate: sync, isPending } = useMutation(
     calendar.syncGoogle.mutationOptions(),
   );
+  const queryClient = useQueryClient();
+  // A published full generation can change the calendar even with zero upserts.
+  const { mutate: refreshStale, isPending: checking } = useMutation(
+    calendar.refreshStale.mutationOptions({
+      onSuccess: ({ changed }) => {
+        if (changed)
+          void invalidateOperationTags(queryClient, ripple.calendarRange, {
+            removeInactive: true,
+          });
+      },
+    }),
+  );
   const [manualError, setManualError] = useState(false);
   const [open, setOpen] = useState(false);
-  const mountSync = useRef(false);
+  const mountSync = useRef(new Set<string>());
   // Grant status and syncing follow the viewer's own connections only.
   const ownConnections = useMemo(
     () => query.data?.connections.filter(({ canManage }) => canManage) ?? [],
@@ -68,6 +85,15 @@ export function CalendarGoogleControls({
       ),
     [query.data],
   );
+  const visibleSources = useMemo(
+    () =>
+      sources.filter(
+        (source) =>
+          (!options.includes || options.includes.includes(source.id)) &&
+          !options.excludes.includes(source.id),
+      ),
+    [sources, options.includes, options.excludes],
+  );
   const lastSuccess = sources.reduce<string | undefined>((latest, source) => {
     const success = source.sync?.lastSuccessAt;
     return success && (!latest || Date.parse(success) > Date.parse(latest))
@@ -76,12 +102,14 @@ export function CalendarGoogleControls({
   }, undefined);
 
   useEffect(() => {
-    if (!connected || !query.data || mountSync.current) return;
-    mountSync.current = true;
+    if (!options.eventsVisible || !connected || !query.data) return;
+
     const cutoff = Date.now() - SYNC_AGE_MS;
     const [first, ...rest] = ownSources
       .filter(
         (source) =>
+          !mountSync.current.has(source.id) &&
+          visibleSources.includes(source) &&
           !source.unavailableAt &&
           !source.sync?.syncing &&
           Date.parse(
@@ -91,16 +119,44 @@ export function CalendarGoogleControls({
           ) <= cutoff,
       )
       .map(({ id }) => id);
-    if (first) sync({ sourceIds: [first, ...rest] });
-  }, [connected, query.data, ownSources, sync]);
+    if (first) {
+      for (const id of [first, ...rest]) mountSync.current.add(id);
+      refreshStale({ sourceIds: [first, ...rest] });
+    }
+  }, [
+    connected,
+    query.data,
+    ownSources,
+    refreshStale,
+    options.eventsVisible,
+    visibleSources,
+  ]);
 
-  const refreshing = isPending || sources.some(({ sync }) => sync?.syncing);
+  const restrictions = options.showEventFilters
+    ? [
+        !options.eventsVisible && "Events hidden",
+        !options.timed
+          ? "All-day events only"
+          : options.onResetTimed && "Timed included",
+        options.hideRecurring && "No repeats",
+        query.isSuccess && !visibleSources.length
+          ? "None visible"
+          : (options.includes || options.excludes.length > 0) && "Filtered",
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+  const refreshing =
+    checking || isPending || sources.some(({ sync }) => sync?.syncing);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
           <Button variant="outline" size="xs">
             Calendars
+            {restrictions && (
+              <span className="text-muted-foreground"> · {restrictions}</span>
+            )}
           </Button>
         }
       />
@@ -134,6 +190,15 @@ export function CalendarGoogleControls({
               <legend className="mb-1 text-xs font-semibold">
                 Visible calendars
               </legend>
+              {(options.includes || options.excludes.length > 0) && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={options.onShowCalendars}
+                >
+                  Show all calendars
+                </Button>
+              )}
               {sources.map((source) => (
                 <label
                   key={source.id}
@@ -178,8 +243,17 @@ export function CalendarGoogleControls({
                     options.onTimedChange(event.target.checked)
                   }
                 />
-                Show timed events
+                Include timed events
               </label>
+              {options.onResetTimed && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={options.onResetTimed}
+                >
+                  Use view default
+                </Button>
+              )}
               <label className="flex items-center gap-2">
                 <input
                   type="checkbox"

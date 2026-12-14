@@ -173,10 +173,14 @@ export function CalendarDayInteractionProvider({
 
   const moveFocus = useCallback((day: string) => {
     setFocusDay(day);
-    // The cell may only mount after this render (a new row); focus it then.
-    requestAnimationFrame(() =>
-      dayCell(scopeRef.current, day)?.focus({ preventScroll: false }),
-    );
+    // A second keypress must target the new day, even between paints.
+    const target = dayCell(scopeRef.current, day);
+    if (target) {
+      target.focus();
+      return;
+    }
+    // An arrow into the collapsed preview first mounts its row.
+    requestAnimationFrame(() => dayCell(scopeRef.current, day)?.focus());
   }, []);
 
   const openPeek = useCallback((day: string) => {

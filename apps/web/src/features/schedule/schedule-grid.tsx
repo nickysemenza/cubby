@@ -819,7 +819,9 @@ export function ScheduleGrid({
       {desktopGrid}
       {rows.length === 0 && (
         <Description className="px-3 py-4">
-          No schedule rows in this view.
+          {adaptive
+            ? "No matching tasks or plantings in this schedule."
+            : "No schedule rows in this view."}
         </Description>
       )}
     </div>

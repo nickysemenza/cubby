@@ -73,7 +73,7 @@ function groupDayItems(items: readonly CalendarItem[]): {
   const shipments: Extract<CalendarItem, { kind: "shipment" }>[] = [];
   const tasks: CalendarItem[] = [];
   const garden: CalendarItem[] = [];
-  const events: CalendarItem[] = [];
+  const events: Extract<CalendarItem, { kind: "event" }>[] = [];
 
   for (const item of items) {
     if (item.kind !== "event" && isOngoingItem(item)) {
@@ -104,6 +104,13 @@ function groupDayItems(items: readonly CalendarItem[]): {
     }
   }
 
+  events.sort(
+    (a, b) =>
+      Number(a.allDay) - Number(b.allDay) ||
+      (a.startAt && b.startAt
+        ? Date.parse(a.startAt) - Date.parse(b.startAt)
+        : 0),
+  );
   spending.sort(
     (a, b) =>
       Math.abs(b.cost ?? 0) - Math.abs(a.cost ?? 0) ||
@@ -127,6 +134,8 @@ function groupDayItems(items: readonly CalendarItem[]): {
   );
 
   const groups: DayGroup[] = [];
+  if (tasks.length > 0)
+    groups.push({ id: "tasks", label: "Tasks", items: tasks });
   if (meals.length > 0)
     groups.push({ id: "meals", label: "Meals", items: meals });
   if (spending.length > 0)
@@ -142,8 +151,6 @@ function groupDayItems(items: readonly CalendarItem[]): {
       label: "Deliveries",
       items: shipments,
     });
-  if (tasks.length > 0)
-    groups.push({ id: "tasks", label: "Tasks", items: tasks });
   if (events.length > 0)
     groups.unshift({ id: "events", label: "Events", items: events });
   if (garden.length > 0)
