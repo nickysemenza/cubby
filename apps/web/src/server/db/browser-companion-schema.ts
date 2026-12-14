@@ -129,9 +129,7 @@ export const memberBrowserCompanionSettings = pgTable(
     livePopupMemory: boolean("livePopupMemory")
       .notNull()
       .default(defaults.livePopupMemory),
-    downloadPdfPrompt: boolean("downloadPdfPrompt")
-      .notNull()
-      .default(defaults.downloadPdfPrompt),
+    downloadPdfPrompt: boolean("downloadPdfPrompt").notNull().default(true),
     aiReceiptAutoSettle: boolean("aiReceiptAutoSettle")
       .notNull()
       .default(defaults.aiReceiptAutoSettle),
@@ -146,7 +144,7 @@ export const memberBrowserCompanionSettings = pgTable(
       .default(defaults.backgroundDailyCap),
     macSignInNotifications: boolean("macSignInNotifications")
       .notNull()
-      .default(defaults.macSignInNotifications),
+      .default(true),
     approvedDomains: jsonb("approvedDomains")
       .$type<string[]>()
       .notNull()

@@ -205,9 +205,6 @@ const { definition, readSchemas } = defineEntityModel({
             "standingMailPurchaser",
           ],
         },
-        // Overrides layered over the member's Browser Companion defaults,
-        // with capture health; the fields alone can't show what they inherit.
-        { kind: "slot", id: "browser-capture", title: "Browser capture" },
         {
           kind: "fields",
           id: "coverage",
@@ -286,50 +283,24 @@ const { definition, readSchemas } = defineEntityModel({
         display: { list: false },
         validation: defaultVal(z.boolean(), false),
       },
+      // Legacy per-account override columns kept in storage for zero-DDL compatibility.
       {
-        // Null inherits the member's Browser Companion default (passiveOrderCapture).
+        output: false,
         key: "browserPassiveCaptureOverride",
         kind: "boolean",
         nullable: true,
-        label: "Browser passive capture",
-        control: { kind: "checkbox" },
-        // The browser-capture slot shows it with the default it inherits.
-        display: { columnGroup: "Browser capture", list: false, detail: false },
-        validation: {
-          read: z.boolean().nullable(),
-          create: z.boolean().nullable().optional(),
-          update: z.boolean().nullable().optional(),
-        },
       },
       {
-        // Null inherits the member's Browser Companion default (quietOrderListBackfill).
+        output: false,
         key: "browserQuietBackfillOverride",
         kind: "boolean",
         nullable: true,
-        label: "Browser quiet order-list backfill",
-        control: { kind: "checkbox" },
-        // The browser-capture slot shows it with the default it inherits.
-        display: { columnGroup: "Browser capture", list: false, detail: false },
-        validation: {
-          read: z.boolean().nullable(),
-          create: z.boolean().nullable().optional(),
-          update: z.boolean().nullable().optional(),
-        },
       },
       {
-        // Null inherits the member's Browser Companion default (backgroundOrderFetch).
+        output: false,
         key: "browserBackgroundFetchOverride",
         kind: "boolean",
         nullable: true,
-        label: "Browser background order fetch",
-        control: { kind: "checkbox" },
-        // The browser-capture slot shows it with the default it inherits.
-        display: { columnGroup: "Browser capture", list: false, detail: false },
-        validation: {
-          read: z.boolean().nullable(),
-          create: z.boolean().nullable().optional(),
-          update: z.boolean().nullable().optional(),
-        },
       },
       {
         key: "lastRunAt",
@@ -414,9 +385,6 @@ const { definition, readSchemas } = defineEntityModel({
           "ledgerPartyId",
           "inventoryOwnerDefaultEnabled",
           "standingMailPurchaser",
-          "browserPassiveCaptureOverride",
-          "browserQuietBackfillOverride",
-          "browserBackgroundFetchOverride",
         ],
         identity: ["vendorId", "ledgerPartyId"],
       },

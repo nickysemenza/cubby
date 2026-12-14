@@ -20,10 +20,7 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import { BrowserCompanionSettings } from "./browser-companion-settings";
 import {
   grant,
-  handoff,
   overview,
-  policy,
-  resolution,
   restoreCaptureServer,
   stubCaptureServer,
 } from "./browser-companion.fixtures";
@@ -44,10 +41,14 @@ const renderSettings = () =>
 // revoke or resume that hits the wrong id, a toggle or domain edit that sends
 // the wrong patch, and a browser missing a store's Chrome access going unflagged.
 describe("BrowserCompanionSettings", () => {
-  it("lists browsers and flags a capturing store this browser can't reach", async () => {
+  it("lists browsers and flags an approved store this browser can't reach", async () => {
     stubCaptureServer(
       harness,
       overview({
+        settings: {
+          ...overview().settings,
+          approvedDomains: ["example-store.test"],
+        },
         grants: [
           grant({
             deviceLabel: "Laptop Chrome",
@@ -61,14 +62,13 @@ describe("BrowserCompanionSettings", () => {
             revokedAt: "2026-12-10T08:00:00.000Z",
           }),
         ],
-        vendorAccounts: [policy()],
       }),
     );
     renderSettings();
     const live = await screen.findByRole("listitem", { name: "Laptop Chrome" });
     expect(within(live).getByText("1 site allowed")).toBeVisible();
     expect(within(live).getByText(/Missing access: 1 store/u)).toBeVisible();
-    expect(within(live).getByText(/v0\.9\.0/u)).toBeVisible();
+    expect(within(live).getByText(/v0\.12\.0/u)).toBeVisible();
     const revoked = screen.getByRole("listitem", { name: "Old Chrome" });
     expect(within(revoked).getByText("Revoked")).toBeVisible();
     expect(
@@ -204,74 +204,5 @@ describe("BrowserCompanionSettings", () => {
     ]);
     expect(screen.queryByText("Always blocked")).toBeNull();
     expect(screen.queryByText("Blocked sites")).toBeNull();
-  });
-
-  it("labels pauses that are not sign-ins and offers the page, not a sign-in", async () => {
-    stubCaptureServer(
-      harness,
-      overview({
-        handoffs: [
-          handoff({ reason: "held_for_review" }),
-          handoff({
-            id: "00000000-0000-4000-8000-0000000000ab",
-            vendorAccountId: null,
-            vendorName: "Second Store",
-            accountLabel: null,
-            reason: "identity_mismatch",
-            resumeUrl: "https://second-store.test/orders/5550001",
-          }),
-        ],
-      }),
-    );
-    renderSettings();
-    const held = await screen.findByRole("listitem", {
-      name: "Example Store handoff",
-    });
-    expect(within(held).getByText("Held for review")).toBeVisible();
-    expect(
-      within(held).getByRole("link", { name: /Open page/u }),
-    ).toBeVisible();
-    const mismatch = screen.getByRole("listitem", {
-      name: "Second Store handoff",
-    });
-    expect(within(mismatch).getByText("Page didn't match order")).toBeVisible();
-    expect(
-      within(mismatch).queryByRole("link", { name: /sign-in/u }),
-    ).toBeNull();
-  });
-
-  it("links a sign-in handoff to its account and resumes it", async () => {
-    const server = stubCaptureServer(
-      harness,
-      overview({
-        handoffs: [handoff()],
-        vendorAccounts: [policy({ passiveCapture: resolution(false, true) })],
-      }),
-    );
-    renderSettings();
-    const row = await screen.findByRole("listitem", {
-      name: "Example Store handoff",
-    });
-    expect(within(row).getByText("Sign-in required")).toBeVisible();
-    expect(
-      within(row).getByRole("link", { name: /Open sign-in page/u }),
-    ).toHaveAttribute("href", "https://www.example-store.test/sign-in");
-    expect(
-      within(row).getByRole("link", { name: /Example Store · Test Member/u }),
-    ).toBeVisible();
-    fireEvent.click(
-      within(row).getByRole("button", { name: "Resume Example Store" }),
-    );
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("listitem", { name: "Example Store handoff" }),
-      ).toBeNull(),
-    );
-    expect(server.writes()).toEqual([
-      {
-        operation: "browserCompanion.resumeHandoff",
-        input: { coordinationId: "00000000-0000-4000-8000-0000000000aa" },
-      },
-    ]);
   });
 });

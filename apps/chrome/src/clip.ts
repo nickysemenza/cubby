@@ -1,15 +1,15 @@
 /**
- * The one capture coordinator: every order, product, recipe, PDF and cover
- * photo goes to Cubby's `POST /api/capture/clip`, whatever started it.
+ * The one capture coordinator: every order, product and recipe goes to
+ * Cubby's `POST /api/capture/clip`, whatever started it.
  *
- * A clip starts from the member (the popup's actions, a context menu item),
- * from passive capture on an approved store, from an order-list sync, or from
- * the background runner's server-issued task; `trigger` says which. The page
- * is read by `compactPageBundle`, ranked by `inspectBundle`, and its pictures
- * (the page's own and each order line's thumbnail) are staged through
- * `media-upload`. The deny list is checked first, every time, and a caller
- * that expects a particular store or order (`expectedHost`,
- * `expectedOrderId`) gets nothing sent when the page shows another.
+ * A clip starts from the member (the popup's actions), from passive capture
+ * on an approved store, from an order-list sync, or from the background
+ * runner's server-issued task; `trigger` says which. The page is read by
+ * `compactPageBundle`, ranked by `inspectBundle`, and its pictures (the page's
+ * own and each order line's thumbnail) are staged through `media-upload`. The
+ * deny list is checked first, every time, and a caller that expects a
+ * particular store or order (`expectedHost`, `expectedOrderId`) gets nothing
+ * sent when the page shows another.
  */
 import {
   MARKETPLACE_DOMAINS,
@@ -20,7 +20,6 @@ import {
   bareUrl,
   clipSummary,
   enrichmentSummary,
-  pdfTitle,
   cubby,
   isHttpsUrl,
   type ClipDestination,
@@ -30,11 +29,7 @@ import {
   type ClipTrigger,
   type LineEvidence,
 } from "./api.ts";
-import {
-  compactPageBundle,
-  imageRect,
-  type PageBundle,
-} from "./compact-bundle.ts";
+import { compactPageBundle, type PageBundle } from "./compact-bundle.ts";
 import { isDenied, syncConfig } from "./config-sync.ts";
 import { displayDomain, hostMatches, hostOf } from "./deny-list.ts";
 import {
@@ -45,25 +40,13 @@ import {
   type PageInspection,
 } from "./inspect.ts";
 import { captureWasm, type CaptureWasm } from "./wasm.ts";
-import {
-  cropVisibleTab,
-  fetchImage,
-  fetchPdf,
-  previewDataUrl,
-  stageEachImage,
-  stageFiles,
-  stageImages,
-} from "./media-upload.ts";
+import { stageEachImage, stageImages } from "./media-upload.ts";
 import {
   appendActivity,
-  readSession,
   readState,
   sameConnection,
-  setPendingDownload,
-  writeSession,
   type ActivityRecord,
   type Connection,
-  type PendingCover,
 } from "./state.ts";
 
 const SHARED_PLATFORM_HOSTS = [
@@ -222,12 +205,6 @@ const candidateUrls = (urls: readonly string[]) =>
         .filter((url): url is string => url !== null),
     ),
   ].slice(0, 10);
-
-/** Whether a bundle is a PDF the browser is showing. */
-const isPdfBundle = (bundle: PageBundle) =>
-  bundle.kind === "pdf" ||
-  (URL.canParse(bundle.pageUrl) &&
-    /\.pdf$/iu.test(new URL(bundle.pageUrl).pathname));
 
 /**
  * `approveDomain` with the exact scope the member saw, or nothing: a scope
@@ -397,35 +374,28 @@ async function orderFields(
   };
 }
 
-/**
- * The clip payload for a bundle, with its pictures staged when possible.
- * `staged` replaces the pictures with media the caller already staged, such
- * as the bytes of a PDF.
- */
+/** The clip payload for a bundle, with its pictures staged when possible. */
 async function clipPayload(
   connection: Connection,
   bundle: PageBundle,
   inspection: PageInspection,
   request: Omit<ClipRequest, "tabId">,
-  staged?: string[],
 ): Promise<ClipPayload> {
   const { destination } = request;
   const targets = request.targets ?? {};
   const order = isOrderClip(destination, inspection);
-  const images = staged ? [] : candidateUrls(bundle.candidateImageUrls);
+  const images = candidateUrls(bundle.candidateImageUrls);
   const orderPart = order
     ? await orderFields(connection, bundle, inspection, bundle.pageUrl)
     : null;
   // A line's photo is staged once, on its line, never again for the page.
-  const stagedMediaKeys =
-    staged ??
-    (await stageImages(
-      connection,
-      fetchableUrls(bundle.candidateImageUrls).filter(
-        (url) => !orderPart?.lineImages.has(url),
-      ),
-      destination === "recipe" || destination === "product" ? 3 : 1,
-    ));
+  const stagedMediaKeys = await stageImages(
+    connection,
+    fetchableUrls(bundle.candidateImageUrls).filter(
+      (url) => !orderPart?.lineImages.has(url),
+    ),
+    destination === "recipe" || destination === "product" ? 3 : 1,
+  );
   // The page reader already bounded and allowlisted the page; the worker
   // applies the same `cubby-capture` JSON-LD / OpenGraph rules before sending.
   const wasm = await captureWasm();
@@ -441,16 +411,10 @@ async function clipPayload(
   const recipeHtml = bundle.recipeHtml
     ? rebuildRecipeHtmlWithScrubbedLd(bundle.recipeHtml, jsonLd, bundle.pageUrl)
     : undefined;
-  // A PDF link is often signed in its query: Cubby gets only where it lives.
-  const pdf = isPdfBundle(bundle);
-  const pageUrl = pdf
-    ? (bareUrl(bundle.pageUrl) ?? bundle.pageUrl)
-    : bundle.pageUrl;
-  const canonicalUrl = pdf
-    ? bareUrl(bundle.canonicalUrl)
-    : isHttpsUrl(bundle.canonicalUrl)
-      ? bundle.canonicalUrl
-      : null;
+  const pageUrl = bundle.pageUrl;
+  const canonicalUrl = isHttpsUrl(bundle.canonicalUrl)
+    ? bundle.canonicalUrl
+    : null;
   return {
     destination,
     ...(order ? { intent: request.intent ?? "save" } : {}),
@@ -459,10 +423,7 @@ async function clipPayload(
     ...(request.trigger ? { trigger: request.trigger } : {}),
     pageUrl,
     ...(canonicalUrl ? { canonicalUrl } : {}),
-    title: clipTitle(
-      pdf ? pdfTitle(bundle.title, pageUrl) : bundle.title,
-      pageUrl,
-    ),
+    title: clipTitle(bundle.title, pageUrl),
     ...orderPart?.fields,
     ...(compactText ? { compactText } : {}),
     ...(bundle.tables.length ? { tables: bundle.tables.slice(0, 20) } : {}),
@@ -720,176 +681,5 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
     return failure("unreadable", "Chrome didn’t let Cubby read this page.");
   }
   if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
-  if (request.destination === "document" && isPdfBundle(bundle)) {
-    // The document is the PDF itself, never the pictures around it. The
-    // worker fetches it with the tab's full URL, which may carry a signed
-    // query; that URL is used for this fetch only, and Cubby is sent the
-    // PDF's origin and path alone.
-    const tab = await chrome.tabs.get(request.tabId).catch(() => null);
-    const file =
-      tab?.url && isHttpsUrl(tab.url)
-        ? await fetchPdf(tab.url, pdfTitle(null, tab.url))
-        : null;
-    const staged = file ? await stageFiles(connection, [file]) : [];
-    if (!staged.length)
-      return failure(
-        "unreadable",
-        "Couldn’t copy this PDF. Download it, then send it to Cubby.",
-      );
-    return sendClip(
-      connection,
-      await clipPayload(
-        connection,
-        bundle,
-        await inspectBundle(bundle),
-        request,
-        staged,
-      ),
-    );
-  }
   return clipBundle(connection, request.tabId, bundle, request);
-}
-
-/**
- * Whether `tab` is still the active tab of its window, on the very page the
- * member picked from, and that page is still one the extension may read.
- */
-async function stillShowing(tab: chrome.tabs.Tab): Promise<boolean> {
-  const [active] = await chrome.tabs
-    .query({ active: true, windowId: tab.windowId })
-    .catch(() => []);
-  return Boolean(
-    active &&
-    active.id === tab.id &&
-    active.url === tab.url &&
-    !isDenied(active.url, await readState()),
-  );
-}
-
-export type CoverPick =
-  | { ok: true; cover: PendingCover }
-  | { ok: false; message: string };
-
-/**
- * Stages the image `srcUrl` from `tab` as a cover candidate. The worker
- * fetches the image itself; when the CDN refuses, it crops the image out of a
- * screenshot of the visible tab. Cubby sets a cover only from staged bytes,
- * so when both fail the pick fails and says so.
- */
-export async function pickCover(
-  tab: chrome.tabs.Tab,
-  srcUrl: string,
-): Promise<CoverPick> {
-  const connection = await usableConnection();
-  const state = await readState();
-  if (!connection) return { ok: false, message: "Connect Cubby first." };
-  if (tab.id === undefined || isDenied(tab.url, state))
-    return { ok: false, message: "Cubby doesn’t read this page." };
-  let via: PendingCover["via"] = "fetch";
-  let blob = (await fetchImage(srcUrl))?.blob ?? null;
-  if (!blob) {
-    via = "crop";
-    const [rect] = await chrome.scripting
-      .executeScript({
-        target: { tabId: tab.id },
-        func: imageRect,
-        args: [srcUrl],
-      })
-      .catch(() => []);
-    if (rect?.result) {
-      // Let the page settle after scrolling the image into view.
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      blob = await cropVisibleTab(tab.windowId, rect.result, () =>
-        stillShowing(tab),
-      );
-    }
-  }
-  if (!blob)
-    return {
-      ok: false,
-      message:
-        via === "crop"
-          ? "Couldn’t copy that image. Keep the page in front and try again."
-          : "Couldn’t copy that image.",
-    };
-  const [stagedMediaKey] = await stageFiles(connection, [
-    { blob, contentType: blob.type },
-  ]);
-  if (!stagedMediaKey)
-    return { ok: false, message: "Couldn’t upload that image to Cubby." };
-  const cover: PendingCover = {
-    pageUrl: tab.url ?? "",
-    pageTitle: tab.title ?? "",
-    sourceUrl: srcUrl,
-    stagedMediaKey,
-    previewDataUrl: await previewDataUrl(blob),
-    via,
-    at: new Date().toISOString(),
-  };
-  await writeSession("pendingCover", cover);
-  return { ok: true, cover };
-}
-
-/** Sends the staged cover to the Product the member picked. */
-export async function commitCover(
-  targetProductId: string,
-): Promise<ClipResult> {
-  const connection = await usableConnection();
-  if (!connection) return failure("unavailable", "Connect Cubby first.");
-  const { pendingCover } = await readSession();
-  if (!pendingCover?.stagedMediaKey)
-    return failure("unreadable", "Pick an image first.");
-  const images = candidateUrls([pendingCover.sourceUrl]);
-  const result = await sendClip(connection, {
-    destination: "product_cover",
-    pageUrl: pendingCover.pageUrl,
-    title: clipTitle(
-      pendingCover.pageTitle || "Cover photo",
-      pendingCover.pageUrl,
-    ),
-    stagedMediaKeys: [pendingCover.stagedMediaKey],
-    ...(images.length ? { candidateImageUrls: images } : {}),
-    targetProductId,
-  });
-  if (result.ok) await writeSession("pendingCover", null);
-  return result;
-}
-
-/** Sends the pending downloaded PDF, attached to the member's pick. */
-export async function sendDownload(targets: ClipTargets): Promise<ClipResult> {
-  const connection = await usableConnection();
-  const { pendingDownload } = await readState();
-  if (!connection) return failure("unavailable", "Connect Cubby first.");
-  if (!pendingDownload) return failure("unreadable", "No PDF waiting.");
-  // The full, possibly signed, URL was never stored: Chrome's download
-  // history has it, it is fetched here only, and Cubby is told the PDF's
-  // origin and path.
-  const [item] = await chrome.downloads
-    .search({ id: pendingDownload.id })
-    .catch(() => []);
-  const url = item ? item.finalUrl || item.url : null;
-  if (!url) {
-    await setPendingDownload(null);
-    await chrome.action.setBadgeText({ text: "" }).catch(() => {});
-    return failure("unreadable", "That download is gone from Chrome.");
-  }
-  const pageUrl = bareUrl(url);
-  if (!pageUrl)
-    return failure("denied", "Cubby only takes PDFs from https pages.");
-  if (isDenied(url, await readState()))
-    return failure("denied", "Cubby doesn’t read this page.");
-  const file = await fetchPdf(url, pendingDownload.filename);
-  const stagedMediaKeys = file ? await stageFiles(connection, [file]) : [];
-  const result = await sendClip(connection, {
-    destination: "document",
-    pageUrl,
-    title: clipTitle(pendingDownload.filename, pageUrl),
-    ...(stagedMediaKeys.length ? { stagedMediaKeys } : {}),
-    ...targetFields(targets),
-  });
-  if (result.ok) {
-    await setPendingDownload(null);
-    await chrome.action.setBadgeText({ text: "" }).catch(() => {});
-  }
-  return result;
 }

@@ -216,8 +216,6 @@ export type ClipPorts = {
         reason: "grant_revoked" | "binding_invalid" | "account_conflict";
       }
   >;
-  /** Whether the member owns this Purchase (see `memberOwnsPurchase`). */
-  ownsPurchase(purchaseShortcode: string): Promise<boolean>;
   findProduct(input: {
     url: string;
     canonicalUrl?: string;
@@ -246,7 +244,6 @@ export type ClipPorts = {
     uploadId: ImageShortcode;
     sourcePageUrl: string;
   }): Promise<ImageShortcode>;
-  setCover(productShortcode: string, imageId: ImageShortcode): Promise<void>;
   /**
    * Approve the page's store scope (see `storeApprovalScope`) atomically;
    * false when it is denied or has no safe scope. With `requestedScope` (the
@@ -354,7 +351,7 @@ const bundleOf = (input: BrowserClipInput): BrowserClipBundle => ({
     : {}),
 });
 
-/** `auto`: the page's own JSON-LD decides, then a recipe or a PDF. */
+/** `auto`: the page's own JSON-LD decides, then a recipe, else a product. */
 function resolveDestination(
   input: BrowserClipInput,
 ): Exclude<BrowserClipDestination, "auto"> {
@@ -362,10 +359,7 @@ function resolveDestination(
   if (input.intent === "enrich" || input.intent === "itemize") return "order";
   if (input.jsonLd?.length && orderFromJsonLd(input.jsonLd)) return "order";
   if (input.recipeHtml) return "recipe";
-  if (input.jsonLd?.length && productFromJsonLd(input.jsonLd)) return "product";
-  if (input.targetProductId && input.stagedMediaKeys?.length)
-    return "product_cover";
-  return input.stagedMediaKeys?.length ? "document" : "product";
+  return "product";
 }
 
 type ClipContext = {
@@ -446,10 +440,6 @@ export async function handleClip(
       return { ...base, ...(await clipProduct(context, input, host)) };
     case "recipe":
       return { ...base, ...(await clipRecipe(context, input)) };
-    case "document":
-      return { ...base, ...(await clipDocument(context, input)) };
-    case "product_cover":
-      return { ...base, ...(await clipCover(context, input)) };
   }
 }
 
@@ -1801,60 +1791,6 @@ async function clipRecipe(
     },
     preview: { summary: recipe.title },
     attachedMedia,
-    reviewReasons: [],
-  };
-}
-
-async function clipDocument(
-  { ports }: ClipContext,
-  input: BrowserClipInput,
-): Promise<ClipBody> {
-  const target = input.targetPurchaseId
-    ? { kind: "purchase" as const, id: input.targetPurchaseId }
-    : input.targetProductId
-      ? { kind: "product" as const, id: input.targetProductId }
-      : input.targetProjectId
-        ? { kind: "project" as const, id: input.targetProjectId }
-        : null;
-  if (!target || !input.stagedMediaKeys?.length)
-    throw new ClipRefusal(
-      "invalid_payload",
-      "Choose a Purchase, Product or Project and upload the file first.",
-    );
-  // Never load or attach to another member's Purchase.
-  if (target.kind === "purchase" && !(await ports.ownsPurchase(target.id)))
-    throw new ClipRefusal("not_found", "No Purchase of yours has that id.");
-  return {
-    stage: "attached",
-    entity: { kind: target.kind, shortcode: target.id, title: null },
-    preview: { summary: input.title },
-    attachedMedia: await attachAll(ports, target.kind, target.id, input),
-    reviewReasons: [],
-  };
-}
-
-async function clipCover(
-  { ports }: ClipContext,
-  input: BrowserClipInput,
-): Promise<ClipBody> {
-  const [uploadId] = input.stagedMediaKeys ?? [];
-  if (!input.targetProductId || !uploadId)
-    throw new ClipRefusal(
-      "invalid_payload",
-      "Choose a Product and upload the image first.",
-    );
-  const imageId = await ports.attachStaged({
-    entityKind: "product",
-    entityId: input.targetProductId,
-    uploadId,
-    sourcePageUrl: input.pageUrl,
-  });
-  await ports.setCover(input.targetProductId, imageId);
-  return {
-    stage: "updated",
-    entity: { kind: "product", shortcode: input.targetProductId, title: null },
-    preview: { summary: input.title },
-    attachedMedia: [imageId],
     reviewReasons: [],
   };
 }

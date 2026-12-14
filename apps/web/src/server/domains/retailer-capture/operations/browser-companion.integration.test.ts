@@ -22,16 +22,13 @@ import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";
-import { updateThroughKernel } from "~/server/testing/entity-kernel";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
   accountPauseScope,
   claimNextTask,
-  listHandoffs,
   readHeldClaim,
-  resumeHandoff,
   settleClaim,
   type TaskCandidate,
 } from "../repo/coordination";
@@ -165,13 +162,16 @@ describe("Browser Companion", () => {
     const config = (await (
       await t.getConfig()
     ).json()) as BrowserCompanionConfig;
-    const listed = config.vendorAccounts.map((row) => row.vendorAccountId);
-    expect(listed).toEqual(
-      expect.arrayContaining([t.account.shortcode, t.shopAccount.shortcode]),
-    );
-    expect(listed).not.toContain(otherAccount.shortcode);
+    expect(config.member.name).toBe("Synthetic member");
+    expect(config.grant.id).toBe(t.grant.id);
     // Another member cannot revoke this member's key.
     expect(await revokeMemberGrant(t.db, otherUser, t.grant.id)).toBe(false);
+    // Another member's accounts are never returned for this member.
+    expect(
+      (await memberAccounts(t.db, t.member)).map(
+        (accountRow) => accountRow.vendorAccountShortcode,
+      ),
+    ).not.toContain(otherAccount.shortcode);
 
     // The key was live when the request was authenticated, then revoked
     // before the capture took its locks: nothing is written.
@@ -192,7 +192,7 @@ describe("Browser Companion", () => {
     expect((await t.getConfig()).status).toBe(401);
   });
 
-  it("serves config with an ETag and resolves account overrides by inheritance", async () => {
+  it("serves config with an ETag that updates when settings change", async () => {
     const t = await setup();
     // A new member approves no store until they choose one.
     await updateMemberSettings(t.db, t.member, {
@@ -203,57 +203,20 @@ describe("Browser Companion", () => {
     const etag = first.headers.get("etag")!;
     expect(first.headers.get("access-control-expose-headers")).toBe("ETag");
     expect((await t.getConfig(etag)).status).toBe(304);
-
-    const policyOf = (config: BrowserCompanionConfig) =>
-      config.vendorAccounts.find(
-        (row) => row.vendorAccountId === t.account.shortcode,
-      )!;
     expect(
-      policyOf((await first.json()) as BrowserCompanionConfig).backgroundFetch,
-    ).toMatchObject({ mode: "inherit", value: true, canReset: false });
-
-    await updateThroughKernel(
-      t.db,
-      t.actor,
-      "vendorAccount",
-      t.account.shortcode,
-      {
-        browserBackgroundFetchOverride: false,
-      },
-    );
-    const overridden = await t.getConfig(etag);
-    expect(overridden.status).toBe(200);
-    const nextEtag = overridden.headers.get("etag")!;
-    expect(nextEtag).not.toBe(etag);
-    expect(
-      policyOf((await overridden.json()) as BrowserCompanionConfig)
-        .backgroundFetch,
-    ).toMatchObject({
-      mode: "explicit",
-      value: false,
-      fallbackValue: true,
-      canReset: true,
-    });
+      ((await first.json()) as BrowserCompanionConfig).settings
+        .backgroundOrderFetch,
+    ).toBe(true);
 
     await updateMemberSettings(t.db, t.member, { backgroundOrderFetch: false });
-    await updateThroughKernel(
-      t.db,
-      t.actor,
-      "vendorAccount",
-      t.account.shortcode,
-      {
-        browserBackgroundFetchOverride: null,
-      },
-    );
-    const reset = (await (
-      await t.getConfig()
-    ).json()) as BrowserCompanionConfig;
-    expect(policyOf(reset).backgroundFetch).toMatchObject({
-      mode: "inherit",
-      value: false,
-      fallbackValue: false,
-    });
-    expect(reset.settings.backgroundOrderFetch).toBe(false);
+    const changed = await t.getConfig(etag);
+    expect(changed.status).toBe(200);
+    const nextEtag = changed.headers.get("etag")!;
+    expect(nextEtag).not.toBe(etag);
+    expect(
+      ((await changed.json()) as BrowserCompanionConfig).settings
+        .backgroundOrderFetch,
+    ).toBe(false);
   });
 
   it("expires claims, holds the daily cap and announces a sign-in hold once", async () => {
@@ -314,46 +277,36 @@ describe("Browser Companion", () => {
         if (!row) throw new Error("claim not held");
         return settleClaim(
           tx,
-          t.member,
           row,
           { outcome: "needs_human", reason: "login_required" },
           true,
           when,
         );
       });
-    expect((await report(second.id, b.row.id, at(2))).status).toBe(
-      "needs_human",
-    );
+    expect((await report(second.id, b.row.id, at(2))).status).toBe("cooldown");
     expect((await report(second.id, reissued.row.id, at(7))).status).toBe(
-      "needs_human",
+      "cooldown",
     );
-    const held = await repositoryQueries(t.db)
-      .select({ notifiedAt: browserCaptureCoordination.notifiedAt })
+    const cooled = await repositoryQueries(t.db)
+      .select({
+        status: browserCaptureCoordination.status,
+        reason: browserCaptureCoordination.reason,
+      })
       .from(browserCaptureCoordination)
       .where(
         and(
           eq(browserCaptureCoordination.ledgerPartyId, t.party.id),
-          eq(browserCaptureCoordination.status, "needs_human"),
+          eq(browserCaptureCoordination.status, "cooldown"),
         ),
       );
-    expect(held).toHaveLength(2);
-    expect(held.filter((row) => row.notifiedAt !== null)).toHaveLength(1);
+    expect(cooled).toHaveLength(2);
 
-    // The account waits on the member: no claims, one handoff to resume.
+    // The scope cools down for 6 hours, then resumes automatically.
     expect((await claim(t.grant.id, at(8))).kind).toBe("paused");
-    const handoffs = await listHandoffs(t.db, t.member);
-    expect(handoffs).toHaveLength(1);
-    expect(handoffs[0]).toMatchObject({
-      vendorAccountId: t.account.shortcode,
-      reason: "login_required",
-    });
-    expect(handoffs[0]!.resumeUrl?.startsWith("https://")).toBe(true);
-    expect(await resumeHandoff(t.db, t.member, handoffs[0]!.id)).toBe(true);
-    expect(await listHandoffs(t.db, t.member)).toEqual([]);
     // Three page loads were issued today, the re-issued target included: a
-    // cap of three stops the runner.
-    expect((await claim(t.grant.id, at(9), 3)).kind).toBe("daily_cap");
-    expect((await claim(t.grant.id, at(9), 4)).kind).toBe("claimed");
+    // cap of three stops the runner even after the 6h cooldown expires.
+    expect((await claim(t.grant.id, at(7 * 60), 3)).kind).toBe("daily_cap");
+    expect((await claim(t.grant.id, at(7 * 60), 4)).kind).toBe("claimed");
   });
 
   it("settles a corroborated clipped order and holds an unbalanced one for review", async () => {
@@ -582,7 +535,6 @@ describe("Browser Companion operations", () => {
       data: {
         settings: { quietOrderListBackfill: true, backgroundDailyCap: 7 },
         grants: [{ id: issued.grant.id, revokedAt: null }],
-        handoffs: [],
       },
     });
 
@@ -600,23 +552,11 @@ describe("Browser Companion operations", () => {
     });
   });
 
-  it("refuses an unknown handoff or held receipt as not found, and a Run outright", async () => {
+  it("refuses an unknown held receipt as not found, and a Run outright", async () => {
     const { request, asRun } = await memberRequest();
-    const list = await loadOperationHandler("browserCompanion.listHandoffs");
-    const resume = await loadOperationHandler("browserCompanion.resumeHandoff");
     const release = await loadOperationHandler("work.releaseHeldReceipt");
     const unknown = "00000000-0000-4000-8000-0000000000ee";
 
-    expect(await list({ data: undefined, request })).toMatchObject({
-      ok: true,
-      data: { handoffs: [] },
-    });
-    expect(
-      await resume({ data: { coordinationId: unknown }, request }),
-    ).toMatchObject({
-      ok: false,
-      error: { code: "NOT_FOUND", reason: "BROWSER_HANDOFF_NOT_FOUND" },
-    });
     expect(
       await release({ data: { observationId: unknown }, request }),
     ).toMatchObject({

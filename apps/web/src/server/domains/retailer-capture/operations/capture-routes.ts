@@ -68,16 +68,12 @@ import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import {
   effectiveDeniedDomains,
   isApprovedHost,
-  resolveAccountPolicy,
-  vendorDomainsOf,
 } from "../policy/browser-policy";
 import { requestedApprovalScope } from "../policy/domain-scope";
 import {
   claimNextTask,
-  listHandoffs,
   markClaimHeld,
   readHeldClaim,
-  resumeHandoff,
   settleClaim,
 } from "../repo/coordination";
 import {
@@ -103,7 +99,6 @@ import {
   readMediaReservation,
   reserveBrowserMedia,
 } from "../repo/media-reservations";
-import { readMemberPolicies } from "../repo/member-policies";
 import {
   findMemberPurchasesByOrder,
   heldOrderKeys,
@@ -131,7 +126,6 @@ import {
 } from "../repo/store-resolver";
 import {
   deriveTaskCandidates,
-  orderFetchEnabled,
   targetHeldForReview,
   targetStillEligible,
 } from "./background-tasks";
@@ -541,35 +535,11 @@ function clipPorts(
     },
     automaticModes: async (host) => {
       const settings = await readMemberSettings(db, member);
-      const store = await resolveStoreVendor(db, member, host);
-      const accounts =
-        store.kind === "resolved"
-          ? await memberAccounts(db, member, {
-              vendorIds: [store.vendor.vendorId],
-            })
-          : [];
-      // One account at the store resolves its own overrides; none (or an
-      // ambiguous store) falls back to the member defaults, still gated on
-      // the store being approved and undenied.
-      const [account] = accounts.length === 1 ? accounts : [];
       const approved = isApprovedHost(host, settings);
-      const policy = account
-        ? resolveAccountPolicy(account, settings, vendorDomainsOf(account))
-        : null;
       return {
-        passiveCapture:
-          approved &&
-          (policy ? policy.passiveCapture.value : settings.passiveOrderCapture),
-        quietBackfill:
-          approved &&
-          (policy
-            ? policy.quietBackfill.value
-            : settings.quietOrderListBackfill),
-        backgroundFetch:
-          approved &&
-          (policy
-            ? policy.backgroundFetch.value
-            : settings.backgroundOrderFetch),
+        passiveCapture: approved && settings.passiveOrderCapture,
+        quietBackfill: approved && settings.quietOrderListBackfill,
+        backgroundFetch: approved && settings.backgroundOrderFetch,
         backgroundProductEnrichment:
           approved && settings.backgroundProductEnrichment,
       };
@@ -952,8 +922,6 @@ function clipPorts(
           reviewReasons,
         };
       }),
-    ownsPurchase: async (purchaseShortcode) =>
-      (await attachTarget(db, member, "purchase", purchaseShortcode)) !== null,
     findProduct: async ({
       url,
       canonicalUrl,
@@ -1014,18 +982,6 @@ function clipPorts(
       return { shortcode: saved.id, title: parsed.meta.title };
     },
     attachStaged: (input) => attachStagedMedia(db, grant, actor, input),
-    setCover: async (productShortcode, imageId: ImageShortcode) => {
-      await withGrantFence(db, grant, (tx) =>
-        setEntityCoverPreference(tx, {
-          entity: {
-            entityKind: "product",
-            entityId: productShortcode as never,
-          },
-          mode: "pinned",
-          imageId,
-        }),
-      );
-    },
     approveDomain: async (pageUrl, requestedScope) => {
       const host = normalizeBrowserDomain(pageUrl);
       if (!host) return false;
@@ -1086,19 +1042,13 @@ export function captureDepsForDatabase(
     config: async (grant) => {
       await withGrantFence(db, grant, (tx) => touchGrant(tx, grant.grantId));
       const settings = await readMemberSettings(db, grant.member);
-      const [{ policies }, handoffs] = await Promise.all([
-        readMemberPolicies(db, grant.member, settings),
-        listHandoffs(db, grant.member),
-      ]);
       return {
         version: BROWSER_COMPANION_CONFIG_VERSION,
         member: { name: grant.memberName },
         grant: { id: grant.grantId, deviceLabel: grant.deviceLabel },
         settings,
-        vendorAccounts: policies,
         approvedDomains: settings.approvedDomains,
         effectiveDeniedDomains: effectiveDeniedDomains(settings),
-        activeHandoffs: handoffs,
       };
     },
     heartbeat: (grant, input) =>
@@ -1162,21 +1112,15 @@ export function captureDepsForDatabase(
     },
     context: async (grant, input) => {
       const settings = await readMemberSettings(db, grant.member);
-      const { policies } = await readMemberPolicies(db, grant.member, settings);
-      return lookupContext(db, grant.member, settings, input, policies);
+      return lookupContext(db, grant.member, settings, input);
     },
     missingOrders: (grant, input) => findMissingOrders(db, grant.member, input),
     claimTask: async (grant, input): Promise<BrowserTaskClaimOut> => {
       const settings = await readMemberSettings(db, grant.member);
       const kinds = input.kinds ?? ["order_detail", "product_enrichment"];
-      // Order fetch is gated per account: an explicit account override turns
-      // it on even when the member default is off.
-      const orderFetch =
-        kinds.includes("order_detail") &&
-        (await orderFetchEnabled(db, grant.member, settings));
       const enabled = kinds.filter((kind) =>
         kind === "order_detail"
-          ? orderFetch
+          ? settings.backgroundOrderFetch
           : settings.backgroundProductEnrichment,
       );
       if (!enabled.length)
@@ -1245,21 +1189,11 @@ export function captureDepsForDatabase(
         const stillEligible = heldForReview
           ? false
           : await targetStillEligible(tx, grant.member, settings, row);
-        return settleClaim(
-          tx,
-          grant.member,
-          row,
-          input,
-          stillEligible,
-          new Date(),
-          { heldForReview },
-        );
+        return settleClaim(tx, row, input, stillEligible, new Date(), {
+          heldForReview,
+        });
       });
     },
-    resumeHandoff: (grant, coordinationId) =>
-      withGrantFence(db, grant, (tx) =>
-        resumeHandoff(tx, grant.member, coordinationId),
-      ),
   };
 }
 

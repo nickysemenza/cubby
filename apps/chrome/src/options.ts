@@ -1,36 +1,37 @@
 /**
  * The toolbar popup, also served as the options page.
  *
- * It shows the connection and local pause switch, sign-in handoffs, a staged
- * cover photo or downloaded PDF waiting for a destination, the live Cubby
- * memory for the current page (`POST /api/capture/context`) with the one
- * action that moves it forward (Save, Itemize, Enrich, Review or View), the
- * order-list strip (Sync missing orders, Enrich existing orders) on any
- * store's order list, Chrome access gaps, and recent activity. Nothing is
- * injected into any web page.
+ * It shows the connection and local pause switch, the live Cubby memory for
+ * the current page (`POST /api/capture/context`) with the one action that
+ * moves it forward (Save, Itemize, Enrich, Review or View), the order-list
+ * strip (Sync missing orders, Enrich existing orders) on any store's order
+ * list, Chrome access gaps, and recent activity. Nothing is injected into any
+ * web page.
  */
 import type {
   ClipDestination,
   ClipIntent,
   ContextRequest,
-  Handoff,
   PageContext,
   Stage,
-  TaskFailureReason,
 } from "./api.ts";
-import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
+import { clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { MissingOrdersResult } from "./background-tasks.ts";
-import type { ClipResult, ClipTargets, CoverPick } from "./clip.ts";
+import type { ClipResult, ClipTargets } from "./clip.ts";
 import {
   BROAD_ORIGINS,
   domainApproved,
   hasBroadAccess,
   isDenied,
-  originPatternsFor,
+  originPatternsForDomain,
   syncConfig,
-  vendorAccountForUrl,
 } from "./config-sync.ts";
-import { displayDomain, exactApprovalDomain, hostOf } from "./deny-list.ts";
+import {
+  displayDomain,
+  exactApprovalDomain,
+  hostMatches,
+  hostOf,
+} from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
 import { sendToWorker, type Detected } from "./messages.ts";
 import {
@@ -213,11 +214,7 @@ function contextRequest(detected: Detected): ContextRequest {
     .filter((id) => id && id.length <= 64)
     .slice(0, 5);
   return {
-    // A PDF's link may be signed: only its origin and path are looked up.
-    url:
-      detected.kind === "pdf"
-        ? (bareUrl(detected.pageUrl) ?? detected.pageUrl)
-        : detected.pageUrl,
+    url: detected.pageUrl,
     ...(detected.canonicalUrl && isHttpsUrl(detected.canonicalUrl)
       ? { canonicalUrl: detected.canonicalUrl }
       : {}),
@@ -341,89 +338,10 @@ async function render() {
         .join(" · ")
     : "";
 
-  renderHandoffs(state);
-  renderCover(state, session);
-  renderDownload(state);
   await renderAccess(state);
   if (version !== revision) return;
   renderCurrent(state, session);
   renderRecent(state);
-}
-
-const HANDOFF_REASONS: Record<TaskFailureReason, string> = {
-  login_required: "Sign in to finish reading an order.",
-  captcha: "The site asked to confirm you’re a person.",
-  not_found: "The page wasn’t found.",
-  layout_changed: "The page looked different than expected.",
-  network: "The page didn’t load.",
-  denied_domain: "Cubby doesn’t read this site.",
-  held_for_review: "An order waits for your review in Cubby.",
-  identity_mismatch: "The page showed a different order or product.",
-  other: "Cubby needs you to open this page.",
-};
-
-function handoffName(handoff: Handoff) {
-  const name = handoff.vendorName ?? "the store";
-  return handoff.accountLabel ? `${name} (${handoff.accountLabel})` : name;
-}
-
-function renderHandoffs(state: ExtensionState) {
-  const handoffs =
-    state.connection && !state.connection.refusedAt
-      ? (state.config?.config.activeHandoffs ?? [])
-      : [];
-  byId("handoffs").hidden = handoffs.length === 0;
-  byId("handoff-list").replaceChildren(
-    ...handoffs.map((handoff) => {
-      const item = element("li", { className: "card" });
-      item.append(
-        element("strong", {
-          text: `Sign in to ${handoffName(handoff)} to resume`,
-        }),
-        element("p", { text: HANDOFF_REASONS[handoff.reason ?? "other"] }),
-      );
-      const open = element("button", { text: "Open to sign in" });
-      open.type = "button";
-      open.addEventListener("click", () => {
-        open.disabled = true;
-        void sendToWorker<boolean>({
-          type: "resume-handoff",
-          id: handoff.id,
-        }).finally(() => void render());
-      });
-      item.append(open);
-      return item;
-    }),
-  );
-}
-
-function destinationOptions(context: PageContext | null) {
-  return [
-    ...(context?.purchase
-      ? [
-          {
-            value: "purchase:" + context.purchase.shortcode,
-            label: [
-              context.purchase.title ?? context.purchase.shortcode,
-              money(context.purchase.amount),
-            ]
-              .filter(Boolean)
-              .join(" "),
-            group: context.purchase.shortcode,
-          },
-        ]
-      : []),
-    ...(context?.recentProducts ?? []).map((product) => ({
-      value: "product:" + product.shortcode,
-      label: product.name,
-      group: product.shortcode,
-    })),
-    ...(context?.recentProjects ?? []).map((project) => ({
-      value: "project:" + project.shortcode,
-      label: project.name,
-      group: project.shortcode,
-    })),
-  ];
 }
 
 function targetsFor(value: string | null): ClipTargets {
@@ -438,116 +356,6 @@ function targetsFor(value: string | null): ClipTargets {
         : {};
 }
 
-let coverDrawn = "";
-function renderCover(state: ExtensionState, session: SessionState) {
-  const pending = session.pendingCover;
-  const section = byId("cover");
-  section.hidden =
-    !pending || !state.connection || !!state.connection.refusedAt;
-  if (!pending || section.hidden) return;
-  if (coverDrawn === pending.at) return;
-  coverDrawn = pending.at;
-  const slot = byId("cover-image-slot");
-  slot.replaceChildren();
-  if (pending.previewDataUrl) {
-    const image = element("img", { className: "cover-thumb" });
-    image.alt = "Picked image";
-    image.src = pending.previewDataUrl;
-    slot.append(image);
-  }
-  byId("cover-source").textContent = `From ${displayDomain(pending.pageUrl)}`;
-  const save = byId<HTMLButtonElement>("cover-save");
-  let chosen: string | null = null;
-  const products = [
-    ...(page?.context?.product
-      ? [
-          {
-            shortcode: page.context.product.shortcode,
-            name: page.context.product.name,
-          },
-        ]
-      : []),
-    ...(page?.context?.recentProducts ?? []),
-  ].filter(
-    (product, index, all) =>
-      all.findIndex((other) => other.shortcode === product.shortcode) === index,
-  );
-  picker(
-    byId("cover-picker"),
-    "cover-product",
-    products.map((product) => ({
-      value: product.shortcode,
-      label: product.name,
-      group: product.shortcode,
-    })),
-    (value) => {
-      chosen = value;
-      save.disabled = !value;
-    },
-  );
-  handle(save, "click", () => {
-    if (!chosen) return;
-    save.disabled = true;
-    void sendToWorker<ClipResult>({
-      type: "commit-cover",
-      targetProductId: chosen,
-    }).then((outcome) => {
-      showError(outcome?.ok ? null : (outcome?.message ?? "Couldn’t save."));
-      coverDrawn = "";
-      void render();
-    });
-  });
-  handle(byId("cover-discard"), "click", () => {
-    coverDrawn = "";
-    void sendToWorker({ type: "discard-cover" }).then(() => render());
-  });
-}
-
-let downloadDrawn = -1;
-function renderDownload(state: ExtensionState) {
-  const pending = state.pendingDownload;
-  const section = byId("download");
-  section.hidden =
-    !pending || !state.connection || !!state.connection.refusedAt;
-  if (!pending || section.hidden) return;
-  byId("download-name").textContent = `Send ${pending.filename} to Cubby?`;
-  if (downloadDrawn === pending.id) return;
-  downloadDrawn = pending.id;
-  let chosen: string | null = null;
-  picker(
-    byId("download-picker"),
-    "download-target",
-    destinationOptions(page?.context ?? null),
-    (value) => (chosen = value),
-  );
-  const send = byId<HTMLButtonElement>("download-send");
-  handle(send, "click", () => {
-    send.disabled = true;
-    // Ask for the PDF's site inside the click so Chrome can show its prompt.
-    const origin = pending.origin ? pending.origin + "/*" : null;
-    const granted = origin?.startsWith("https://")
-      ? chrome.permissions.request({ origins: [origin] }).catch(() => false)
-      : Promise.resolve(false);
-    void granted
-      .then(() =>
-        sendToWorker<ClipResult>({
-          type: "send-download",
-          targets: targetsFor(chosen),
-        }),
-      )
-      .then((outcome) => {
-        send.disabled = false;
-        showError(outcome?.ok ? null : (outcome?.message ?? "Couldn’t send."));
-        downloadDrawn = -1;
-        void render();
-      });
-  });
-  handle(byId("download-dismiss"), "click", () => {
-    downloadDrawn = -1;
-    void sendToWorker({ type: "dismiss-download" }).then(() => render());
-  });
-}
-
 const MAX_ACCESS_ROWS = 5;
 let showAllAccess = false;
 
@@ -559,52 +367,47 @@ async function renderAccess(state: ExtensionState) {
     section.hidden = true;
     return;
   }
-  const activeVendorId =
-    page && !page.denied
-      ? vendorAccountForUrl(config, page.url)?.vendorAccountId
-      : undefined;
-  const vendorRows: HTMLLIElement[] = [];
-  const ordered = [...config.vendorAccounts].sort(
+  const activeHost = page && !page.denied ? hostOf(page.url) : null;
+  const domainRows: HTMLLIElement[] = [];
+  const ordered = [...config.approvedDomains].sort(
     (a, b) =>
-      Number(b.vendorAccountId === activeVendorId) -
-      Number(a.vendorAccountId === activeVendorId),
+      Number(Boolean(activeHost && hostMatches(activeHost, b))) -
+      Number(Boolean(activeHost && hostMatches(activeHost, a))),
   );
-  for (const vendor of ordered) {
-    if (!vendor.passiveCapture.value && !vendor.backgroundFetch.value) continue;
-    const origins = originPatternsFor(vendor);
+  for (const domain of ordered) {
+    const origins = originPatternsForDomain(domain);
     if (!origins.length || (await chrome.permissions.contains({ origins })))
       continue;
     const item = element("li", { className: "card access-row" });
     item.append(
       element("span", {
-        text: `${vendor.vendorName} is on in Cubby but Chrome can’t read it here.`,
+        text: `${domain} is approved in Cubby but Chrome can’t read it here.`,
       }),
     );
     const grant = element("button", { text: "Grant Chrome access" });
     grant.type = "button";
-    grant.dataset["vendor"] = vendor.vendorAccountId;
+    grant.dataset["domain"] = domain;
     grant.addEventListener("click", () => {
       // Requested inside the click so Chrome sees the member's gesture.
       void chrome.permissions
         .request({ origins })
         .catch(() => false)
         .then((allowed) => {
-          if (!allowed)
-            showError(`Chrome access to ${vendor.vendorName} is still off.`);
+          if (!allowed) showError(`Chrome access to ${domain} is still off.`);
           void sendToWorker({ type: "sync-config" }).finally(() => {
             void render();
           });
         });
     });
     item.append(grant);
-    vendorRows.push(item);
+    domainRows.push(item);
   }
   const rows: HTMLLIElement[] = showAllAccess
-    ? vendorRows
-    : vendorRows.slice(0, MAX_ACCESS_ROWS);
-  if (!showAllAccess && vendorRows.length > MAX_ACCESS_ROWS) {
+    ? domainRows
+    : domainRows.slice(0, MAX_ACCESS_ROWS);
+  if (!showAllAccess && domainRows.length > MAX_ACCESS_ROWS) {
     const moreItem = element("li", { className: "card access-row" });
-    const remaining = vendorRows.length - MAX_ACCESS_ROWS;
+    const remaining = domainRows.length - MAX_ACCESS_ROWS;
     const showMore = element("button", {
       className: "secondary",
       text: `Show ${remaining} more ${remaining === 1 ? "store" : "stores"}`,
@@ -959,64 +762,14 @@ function renderMemory(origin: string, info: PageInfo) {
     ]
       .filter(Boolean)
       .join(" · ");
-    const update = element("button", {
-      className: "secondary",
-      text: product.hasCover ? "Update cover" : "Add cover",
-    });
-    update.type = "button";
-    update.id = "update-cover";
-    update.addEventListener("click", () => void showCoverCandidates());
     memory.append(
       element("span", { className: "pill", text: "In Cubby" }),
       element("strong", { className: "memory-code", text: product.shortcode }),
       element("p", { text: `${product.name} · ${bought}` }),
       entityLinks(origin, product.shortcode, "Open"),
-      update,
     );
   }
   memory.hidden = memory.childElementCount === 0;
-}
-
-/** Shows the page's images so the member can pick one as the cover. */
-async function showCoverCandidates() {
-  if (!page?.tab.id) return;
-  const tabId = page.tab.id;
-  const sources = await sendToWorker<string[]>({
-    type: "cover-candidates",
-    tabId,
-  }).catch(() => []);
-  const memory = byId("memory");
-  const grid = element("div", { className: "cover-grid" });
-  grid.id = "cover-candidates";
-  for (const src of sources ?? []) {
-    const choose = element("button", { className: "cover-choice secondary" });
-    choose.type = "button";
-    choose.title = "Use this image";
-    choose.setAttribute("aria-label", "Use this image");
-    const image = element("img");
-    image.alt = "";
-    image.referrerPolicy = "no-referrer";
-    image.src = src;
-    choose.append(image);
-    choose.addEventListener("click", () => {
-      grid.remove();
-      void sendToWorker<CoverPick | null>({
-        type: "pick-cover",
-        tabId,
-        srcUrl: src,
-      }).then((picked) => {
-        showError(
-          picked?.ok ? null : (picked?.message ?? "Couldn’t copy that image."),
-        );
-        return render();
-      });
-    });
-    grid.append(choose);
-  }
-  if (!grid.childElementCount)
-    grid.append(element("p", { text: "No large images on this page." }));
-  memory.querySelector("#cover-candidates")?.remove();
-  memory.append(grid);
 }
 
 let clipKey = "";
@@ -1029,7 +782,13 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     info.context?.purchase ||
     info.context?.product ||
     info.context?.orderStatus === "held";
-  if (!detected || !config || known || detected.kind === "order_list") {
+  if (
+    !detected ||
+    !config ||
+    known ||
+    detected.kind === "order_list" ||
+    detected.kind === "pdf"
+  ) {
     clipper.hidden = true;
     return;
   }
@@ -1049,7 +808,6 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     image.addEventListener("error", () => image.remove(), { once: true });
     slot.append(image);
   }
-  const ambiguous = detected.kind === "product" || detected.kind === "pdf";
   const modeField = byId<HTMLFieldSetElement>("clip-mode");
   const pickerBox = byId("clip-picker");
   modeField.hidden = detected.kind !== "product";
@@ -1068,18 +826,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       document.querySelector<HTMLInputElement>(
         'input[name="clip-mode"]:checked',
       )?.value ?? "product";
-    if (detected.kind === "pdf") {
-      pickerBox.hidden = false;
-      picker(
-        pickerBox,
-        "clip-target",
-        destinationOptions(info.context),
-        (value) => {
-          chosen = value;
-          save.disabled = !value;
-        },
-      );
-    } else if (detected.kind === "product" && mode === "project") {
+    if (detected.kind === "product" && mode === "project") {
       pickerBox.hidden = false;
       picker(pickerBox, "clip-target", projects, (value) => {
         chosen = value;
@@ -1123,9 +870,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
         ? "order"
         : detected.kind === "product"
           ? "product"
-          : detected.kind === "pdf"
-            ? "document"
-            : "auto";
+          : "auto";
   save.textContent =
     detected.kind === "recipe"
       ? "Save recipe"
@@ -1133,9 +878,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
         ? "Save order"
         : detected.kind === "product"
           ? "Save product"
-          : detected.kind === "pdf"
-            ? "Attach PDF"
-            : "Save to Cubby";
+          : "Save to Cubby";
   handle(save, "click", () => {
     if (!info.tab.id) return;
     save.disabled = true;
@@ -1159,7 +902,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       ...(destination === "order" ? { intent: "save" as const } : {}),
       targets,
     }).then((outcome) => {
-      save.disabled = ambiguous && !chosen && destination !== "product";
+      save.disabled = false;
       clipResult.replaceChildren();
       if (!outcome?.ok) {
         clipResult.classList.add("problem");
@@ -1407,11 +1150,10 @@ let renderQueued = false;
 chrome.storage.onChanged.addListener((changes, area) => {
   if (
     (area === "local" &&
-      ["connection", "config", "paused", "activity", "pendingDownload"].some(
-        (key) => Object.hasOwn(changes, key),
+      ["connection", "config", "paused", "activity"].some((key) =>
+        Object.hasOwn(changes, key),
       )) ||
-    (area === "session" &&
-      ["pendingCover", "backfill"].some((key) => Object.hasOwn(changes, key)))
+    (area === "session" && Object.hasOwn(changes, "backfill"))
   ) {
     if (renderQueued) return;
     renderQueued = true;

@@ -225,42 +225,6 @@ export const fireAlarm = (harness: Harness, name: string) =>
     name,
   );
 
-/**
- * Starts a real download of `url` and records it as the pending PDF the way
- * the downloads listener does: Chrome's id, the file name and the origin,
- * never the URL. Chrome for Testing cancels downloads of routed responses,
- * but the item stays in its history with its URL, which is all sending needs.
- */
-export const pendPdfDownload = (
-  harness: Harness,
-  url: string,
-  filename = "synthetic-manual.pdf",
-) =>
-  harness.worker.evaluate(
-    async ({ url, filename }) => {
-      const downloads = chrome.downloads as unknown as {
-        download(options: { url: string; filename?: string }): Promise<number>;
-      };
-      const id = await downloads.download({ url, filename });
-      for (let waited = 0; waited < 5_000; waited += 50) {
-        const [item] = await chrome.downloads.search({ id });
-        if (item?.url) break;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      await chrome.storage.local.set({
-        pendingDownload: {
-          id,
-          filename,
-          origin: new URL(url).origin,
-          at: new Date().toISOString(),
-        },
-      });
-      await chrome.action.setBadgeText({ text: "PDF" });
-      return id;
-    },
-    { url, filename },
-  );
-
 export const quiet = (ms = QUIET_MS) =>
   new Promise((resolve) => setTimeout(resolve, ms));
 

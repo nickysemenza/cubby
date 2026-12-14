@@ -8,16 +8,13 @@
  * - `paused`: this browser's local pause switch;
  * - `activity`: the last few captures and clips, each with Cubby's stage and
  *   entity shortcode;
- * - `pendingDownload`: a finished PDF download waiting for the member, as
- *   Chrome's download id, its file name and its site's origin; never the
- *   download's URL, which may be signed (it is looked up when sent);
  * - `runnerClaims`: when each background task tab of the last 24 hours
  *   opened, for the local rolling daily cap.
  *
  * `chrome.storage.session` (cleared when Chrome quits) holds only in-flight
- * work: the background runner's open tab, a staged cover photo awaiting a
- * Product, the progress counters of an order-list sync, and the receipt
- * fingerprints passive capture sent recently (hashes, never order numbers).
+ * work: the background runner's open tab, the progress counters of an
+ * order-list sync, and the receipt fingerprints passive capture sent recently
+ * (hashes, never order numbers).
  *
  * Every policy (which stores capture, background work, deny list) lives in
  * Cubby and arrives through `config`; there is no local copy to drift.
@@ -70,51 +67,21 @@ export type CachedConfig = {
   syncedAt: string;
 };
 
-/**
- * A finished PDF download: Chrome's download id, the file's base name and the
- * origin it came from. The URL itself, often signed, is never stored; sending
- * looks it up with `chrome.downloads.search({ id })`.
- */
-export type PendingDownload = {
-  id: number;
-  filename: string;
-  /** The download's origin, for the popup's host permission prompt. */
-  origin: string | null;
-  at: string;
-};
-
-/** Only a pending download's safe fields, whatever an older build stored. */
-function pendingDownloadOf(value: unknown): PendingDownload | null {
-  const stored = value as Partial<PendingDownload> | undefined;
-  if (!stored || typeof stored.id !== "number") return null;
-  return {
-    id: stored.id,
-    filename:
-      typeof stored.filename === "string" && stored.filename
-        ? stored.filename
-        : "document.pdf",
-    origin: typeof stored.origin === "string" ? stored.origin : null,
-    at: typeof stored.at === "string" ? stored.at : new Date(0).toISOString(),
-  };
-}
-
 export type ExtensionState = {
   connection: Connection | null;
   config: CachedConfig | null;
   paused: boolean;
   activity: ActivityRecord[];
-  pendingDownload: PendingDownload | null;
 };
 
-const LOCAL_KEYS = [
-  "connection",
-  "config",
-  "paused",
-  "activity",
+const LOCAL_KEYS = ["connection", "config", "paused", "activity"] as const;
+/** Keys from earlier builds, removed on upgrade. */
+const LEGACY_KEYS = [
+  "approvals",
+  "captures",
+  "captureAttempts",
   "pendingDownload",
-] as const;
-/** Keys from 0.8.0 and earlier, removed on upgrade. */
-const LEGACY_KEYS = ["approvals", "captures", "captureAttempts"];
+];
 const MAX_ACTIVITY = 40;
 
 export async function readState(): Promise<ExtensionState> {
@@ -132,8 +99,26 @@ export async function readState(): Promise<ExtensionState> {
     activity: connection
       ? ((stored["activity"] as ActivityRecord[] | undefined) ?? [])
       : [],
-    pendingDownload: pendingDownloadOf(stored["pendingDownload"]),
   };
+}
+
+/** Whether `value` is a config shape this build understands. */
+export function isCurrentConfig(value: unknown): value is CaptureConfig {
+  const config = value as Partial<CaptureConfig> | null | undefined;
+  return Boolean(
+    config &&
+    config.version === 1 &&
+    config.grant &&
+    config.settings &&
+    typeof config.settings.passiveOrderCapture === "boolean" &&
+    typeof config.settings.quietOrderListBackfill === "boolean" &&
+    typeof config.settings.backgroundOrderFetch === "boolean" &&
+    typeof config.settings.backgroundProductEnrichment === "boolean" &&
+    Array.isArray(config.approvedDomains) &&
+    Array.isArray(config.effectiveDeniedDomains) &&
+    !("vendorAccounts" in config) &&
+    !("activeHandoffs" in config),
+  );
 }
 
 /**
@@ -142,15 +127,7 @@ export async function readState(): Promise<ExtensionState> {
  */
 function currentCachedConfig(value: unknown): CachedConfig | null {
   const cached = value as CachedConfig | undefined;
-  const config = cached?.config as Partial<CaptureConfig> | undefined;
-  return cached &&
-    config?.version === 1 &&
-    Array.isArray(config.vendorAccounts) &&
-    config.vendorAccounts.every((account) =>
-      Array.isArray(account.vendorDomains),
-    )
-    ? cached
-    : null;
+  return cached && isCurrentConfig(cached.config) ? cached : null;
 }
 
 /** Restricts storage to trusted contexts and drops keys of earlier builds. */
@@ -162,10 +139,10 @@ export async function prepareStorage() {
     .setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
     .catch(() => {});
   await chrome.storage.local.remove(LEGACY_KEYS);
-  // An earlier build kept the download's full URL; keep only safe fields.
-  const { pendingDownload } = await chrome.storage.local.get("pendingDownload");
-  if (pendingDownload && typeof pendingDownload === "object")
-    await setPendingDownload(pendingDownloadOf(pendingDownload));
+  const { config } = await chrome.storage.local.get("config");
+  if (config !== undefined && !currentCachedConfig(config))
+    await chrome.storage.local.remove("config");
+  await chrome.storage.session.remove(["pendingCover"]);
 }
 
 export const sameConnection = (
@@ -203,7 +180,6 @@ export async function writeConnection(connection: Connection | null) {
         "activity",
         "config",
         "connection",
-        "pendingDownload",
         ...LEGACY_KEYS,
       ]);
       await chrome.storage.local.set({
@@ -299,19 +275,6 @@ export function setPaused(paused: boolean) {
   return chrome.storage.local.set({ paused });
 }
 
-export function setPendingDownload(pending: PendingDownload | null) {
-  return pending
-    ? chrome.storage.local.set({
-        pendingDownload: {
-          id: pending.id,
-          filename: pending.filename,
-          origin: pending.origin,
-          at: pending.at,
-        },
-      })
-    : chrome.storage.local.remove("pendingDownload");
-}
-
 // The popup can change accounts while the worker finishes a receipt.
 function writeInOrder<T>(write: () => Promise<T>) {
   return navigator.locks.request("capture-state", write);
@@ -333,19 +296,6 @@ export function appendActivity(source: Connection, record: ActivityRecord) {
     });
   });
 }
-
-/** A staged cover photo waiting for the member to pick its Product. */
-export type PendingCover = {
-  pageUrl: string;
-  pageTitle: string;
-  sourceUrl: string;
-  /** Cubby sets a cover only from staged bytes, so a pick always has one. */
-  stagedMediaKey: string;
-  /** Small data URL for the popup's preview; never uploaded. */
-  previewDataUrl: string | null;
-  via: "fetch" | "crop";
-  at: string;
-};
 
 /** The one background tab the runner may have open. */
 type RunnerTab = {
@@ -390,7 +340,6 @@ export function orderListKey(rawUrl: string | undefined): string | null {
 }
 
 export type SessionState = {
-  pendingCover: PendingCover | null;
   runner: RunnerTab | null;
   backfill: BackfillProgress | null;
   /** Receipt fingerprint → when passive capture sent it. */
@@ -399,13 +348,11 @@ export type SessionState = {
 
 export async function readSession(): Promise<SessionState> {
   const stored = await chrome.storage.session.get([
-    "pendingCover",
     "runner",
     "backfill",
     "passiveSent",
   ]);
   return {
-    pendingCover: (stored["pendingCover"] as PendingCover | undefined) ?? null,
     runner: (stored["runner"] as RunnerTab | undefined) ?? null,
     backfill: (stored["backfill"] as BackfillProgress | undefined) ?? null,
     passiveSent:

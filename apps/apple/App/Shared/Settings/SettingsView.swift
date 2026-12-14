@@ -79,7 +79,6 @@ struct SettingsView: View {
         @Environment(AppModel.self) private var model
         @Environment(\.openWindow) private var openWindow
         @State private var selection = SettingsPane.server
-        @State private var focusedHandoffID: String?
 
         enum SettingsPane: Hashable {
             case server, thisDevice, notifications, browser, advanced, about
@@ -103,7 +102,7 @@ struct SettingsView: View {
                 }
                 if model.phase == .signedIn {
                     Tab("Browser", systemImage: CubbyIcon.web.systemName, value: .browser) {
-                        pane { BrowserCompanionSettingsSection(focusedHandoffID: focusedHandoffID) }
+                        pane { BrowserCompanionSettingsSection() }
                     }
                     Tab("Advanced", systemImage: CubbyIcon.settings.systemName, value: .advanced) {
                         pane {
@@ -123,8 +122,7 @@ struct SettingsView: View {
             // `RootView` opens this window for a Browser Companion link; the pane takes it here,
             // whether the window was already open or is appearing for it.
             .onChange(of: model.navigator.pendingBrowserCompanion, initial: true) { _, request in
-                guard let request, model.phase == .signedIn else { return }
-                focusedHandoffID = request.handoffID
+                guard request != nil, model.phase == .signedIn else { return }
                 selection = .browser
                 model.navigator.pendingBrowserCompanion = nil
             }

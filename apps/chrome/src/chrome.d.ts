@@ -86,10 +86,6 @@ declare namespace chrome {
     function get(tabId: number): Promise<Tab>;
     function update(tabId: number, options: { url: string }): Promise<Tab>;
     function remove(tabId: number): Promise<void>;
-    function captureVisibleTab(
-      windowId: number | undefined,
-      options: { format: "png" | "jpeg"; quality?: number },
-    ): Promise<string>;
     interface Tab {
       active: boolean;
       windowId?: number;
@@ -164,51 +160,6 @@ declare namespace chrome {
     function clear(name: string): Promise<boolean>;
     const onAlarm: {
       addListener(callback: (alarm: Alarm) => void): void;
-    };
-  }
-
-  namespace contextMenus {
-    type Context = "image" | "link" | "page";
-    interface OnClickData {
-      menuItemId: string | number;
-      srcUrl?: string;
-      linkUrl?: string;
-      pageUrl?: string;
-      frameId?: number;
-    }
-    function create(properties: {
-      id: string;
-      title: string;
-      contexts: Context[];
-      targetUrlPatterns?: string[];
-      documentUrlPatterns?: string[];
-    }): void;
-    function removeAll(): Promise<void>;
-    const onClicked: {
-      addListener(
-        callback: (info: OnClickData, tab: tabs.Tab | undefined) => void,
-      ): void;
-    };
-  }
-
-  namespace downloads {
-    interface DownloadItem {
-      id: number;
-      url: string;
-      finalUrl?: string;
-      referrer?: string;
-      filename: string;
-      mime?: string;
-      state: "in_progress" | "interrupted" | "complete";
-      fileSize?: number;
-    }
-    interface DownloadDelta {
-      id: number;
-      state?: { current?: string; previous?: string };
-    }
-    function search(query: { id: number }): Promise<DownloadItem[]>;
-    const onChanged: {
-      addListener(callback: (delta: DownloadDelta) => void): void;
     };
   }
 }

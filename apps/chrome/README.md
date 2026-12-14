@@ -1,6 +1,6 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.11.1 is a private Manifest V3 companion for Cubby, ready for
+Cubby Capture 0.12.0 is a private Manifest V3 companion for Cubby, ready for
 a Chrome Web Store private trusted-testers listing. It keeps the name of
 earlier builds, so an installed extension upgrades in place. Automated tests
 use a disposable profile.
@@ -54,23 +54,18 @@ use a disposable profile.
   need Product links · 1 missing photo") with Cubby's recommended action:
   **Itemize order**, **Enrich order**, **Review in Cubby** or **View in
   Cubby** with **Refresh**. A known Product shows "Bought N× · last $X" and
-  **Update cover**. A receipt Cubby holds for review with no Purchase yet
-  shows **Held for review** with **Review in Cubby**, never **Save order**.
-  The popup skips Cubby's own pages.
+  links to open it in Cubby. A receipt Cubby holds for review with no
+  Purchase yet shows **Held for review** with **Review in Cubby**, never
+  **Save order**. The popup skips Cubby's own pages.
 - **Universal clipper.** An unseen page gets one primary action. Orders and
-  recipes save in one click. Products and PDFs show a compact preview and a
-  searchable destination picker (create a Product, attach to a Project,
-  Product or Purchase). An order with no Purchase gets **Save order**. On a
-  store Cubby hasn't approved yet, **Remember <domain> for future captures**
-  names the scope Cubby suggests (`suggestedApprovalDomain`), or the page's
-  own host before Cubby answers or with live memory off. It sends
-  `approveDomain: true` with `approveDomainScope` set to exactly the scope
-  shown, so Cubby never approves more than the label says.
-- **Cover photos.** **Set as Cubby Product cover photo** on any image (or
-  **Update cover** in the popup) stages the image and shows a preview with a
-  Product picker. The worker fetches the image itself; when the CDN refuses,
-  it crops the image out of a screenshot of the visible tab; when that fails
-  too, Cubby gets the image URL.
+  recipes save in one click. Products show a compact preview and a
+  searchable destination picker (create a Product or attach to a Project).
+  An order with no Purchase gets **Save order**. On a store Cubby hasn't
+  approved yet, **Remember <domain> for future captures** names the scope
+  Cubby suggests (`suggestedApprovalDomain`), or the page's own host before
+  Cubby answers or with live memory off. It sends `approveDomain: true` with
+  `approveDomainScope` set to exactly the scope shown, so Cubby never
+  approves more than the label says.
 - **Order-list sync.** On any store's order list, the popup sends the
   visible order numbers with the page's origin and path to
   `POST /api/capture/missing-orders`. It then offers **Sync N missing
@@ -88,30 +83,21 @@ use a disposable profile.
   daily cap. The extension never stores an order list or detail links.
 - **Background tasks.** When Cubby enables background order fetch or Product
   enrichment, a one-minute alarm claims one task at a time from
-  `POST /api/capture/tasks/next`. A task runs only while its mode is on
-  (the member default or the account's override) and its store is approved
-  and not denied, checked before the tab opens and again before sending;
-  otherwise it reports `skipped`. Each task opens at most one quiet tab,
-  waits up to 15 s and closes the tab. Tasks are spaced 3–5 s apart and
-  capped by `backgroundDailyCap`. The landed page must stay on the task's
-  `expectedHost`, and an order page must show `expectedOrderId`. Otherwise
-  the task reports `failed` with `identity_mismatch`, as it does when the
-  page navigates while it is read. What the tab read goes to
-  `POST /api/capture/clip` (`trigger: "background"`) first; then
-  `POST /api/capture/tasks/:id/report` sends only the outcome and a
-  `browserTaskFailureReason`. A receipt Cubby holds for review reports
+  `POST /api/capture/tasks/next`. A task runs only while its mode is on and
+  its store is approved and not denied, checked before the tab opens and
+  again before sending; otherwise it reports `skipped`. Each task opens at
+  most one quiet tab, waits up to 15 s and closes the tab. Tasks are spaced
+  3–5 s apart and capped by `backgroundDailyCap`. The landed page must stay
+  on the task's `expectedHost`, and an order page must show
+  `expectedOrderId`. Otherwise the task reports `failed` with
+  `identity_mismatch`, as it does when the page navigates while it is read.
+  What the tab read goes to `POST /api/capture/clip` (`trigger: "background"`)
+  first; then `POST /api/capture/tasks/:id/report` sends only the outcome and
+  a `browserTaskFailureReason`. A receipt Cubby holds for review reports
   `failed` with `held_for_review`. A sign-in, CAPTCHA or Cloudflare challenge
-  page closes the tab and reports `needs_human`. A worker that restarts
-  mid-task closes the orphaned tab and reports the task `skipped`.
-- **Sign-in handoffs.** Paused accounts appear as **Sign in to <store> to
-  resume**. **Open to sign in** opens Cubby's `resumeUrl` (or the account's
-  own site) in front and calls `POST /api/capture/handoffs/:id/resume`.
-- **Downloaded PDFs.** When `downloadPdfPrompt` is on, a finished PDF
-  download from a readable site badges the toolbar with **PDF**. The popup
-  offers **Send <file> to Cubby** with a destination picker. Only Chrome's
-  download id, the file name and the site's origin are stored; the
-  download's URL, which may be signed, is looked up from Chrome's download
-  history when it is sent.
+  page closes the tab immediately, reports `needs_human`, and puts that store
+  on a 6-hour cooldown. A worker that restarts mid-task closes the orphaned
+  tab and reports the task `skipped`.
 - **Checkout badge.** With `checkoutBadgeDetection` on and **Allow on all
   sites** granted, an order-confirmation page on an unapproved store gets a
   `+` badge. URL, title and `schema.org/Order` cues are checked on this Mac
@@ -120,26 +106,25 @@ use a disposable profile.
 ## Policy lives in Cubby
 
 Cubby's **Settings → Browser Companion** (`/settings#browser-companion`, the
-section the Mac app opens too) holds every policy: member
-defaults, per-VendorAccount overrides, approved and denied domains, and
-background limits. The extension syncs it from `GET /api/capture/config`
-with `If-None-Match`/`ETag` when it starts, when the popup opens, and every
-15 minutes. Each sync is followed by `POST /api/capture/heartbeat` with the
-extension version and the Chrome host permissions this profile holds, so
-Cubby can show policy-versus-Chrome gaps per browser.
+section the Mac app opens too) holds every policy: member defaults, approved
+and denied domains, and background limits. The extension syncs it from
+`GET /api/capture/config` with `If-None-Match`/`ETag` when it starts, when
+the popup opens, and every 15 minutes. Each sync is followed by
+`POST /api/capture/heartbeat` with the extension version and the Chrome host
+permissions this profile holds, so Cubby can show policy-versus-Chrome gaps
+per browser.
 
 An order page is captured passively only when all of these hold:
 
 - The store is in Cubby's `approvedDomains` (approval comes from nowhere
   else).
-- The store's effective `passiveCapture` is on: its VendorAccount's value,
-  else the member default.
+- `passiveOrderCapture` is on in Cubby settings.
 - Chrome grants host access.
 - This browser isn't paused.
 
 The extension requests `https://*/*` host permission up front so approved stores
 work without per-site prompts. If a profile restricts site access in Chrome, the
-popup lists any Cubby-enabled store that is missing Chrome access, with
+popup lists any approved store that is missing Chrome access, with
 **Grant Chrome access**.
 
 Locally the extension keeps only:
@@ -148,12 +133,11 @@ Locally the extension keeps only:
 - the cached config and its `ETag`;
 - the **Pause this browser** switch;
 - recent activity, with entity shortcodes and stages;
-- a pending PDF prompt (download id, file name and origin, never its URL);
 - the rolling daily count of background tabs.
 
 In-flight work stays in `chrome.storage.session`, which Chrome clears when
-it quits: the runner's tab, a staged cover photo, sync progress counts and
-the receipt fingerprints passive capture already sent.
+it quits: the runner's tab, sync progress counts and the receipt fingerprints
+passive capture already sent.
 Both storage areas are restricted to trusted extension contexts with
 `setAccessLevel("TRUSTED_CONTEXTS")`, so no page script can read the key.
 
@@ -179,8 +163,8 @@ Clips carry a compact bundle:
 
 The bundle never includes form fields, passwords, inline scripts, CSRF or
 token meta tags, hidden or editable regions, or cookies.
-Images and PDFs go through `POST /api/capture/media-upload` and a direct
-`PUT` to the presigned URL.
+Images go through `POST /api/capture/media-upload` and a direct `PUT` to the
+presigned URL.
 
 ## Connection and permissions
 
@@ -193,12 +177,11 @@ A connection code is accepted only for a Cubby origin this build allows:
 `localhost` and `127.0.0.1` always, plus the comma-separated `https://`
 origins in `CUBBY_CAPTURE_ORIGINS` at build time.
 
-Install-time permissions are `storage`, `scripting`, `activeTab`,
-`contextMenus`, `alarms` and `downloads`, with `https://*/*` host access so
-approved stores work without prompts. A profile that restricts site access
-can grant a store's own origin from the popup. The
-extension ships no remote code, and its CSP is `script-src 'self';
-object-src 'none'; base-uri 'none'`.
+Install-time permissions are `storage`, `scripting`, `activeTab` and `alarms`,
+with `https://*/*` host access so approved stores work without prompts. A
+profile that restricts site access can grant a store's own origin from the
+popup. The extension ships no remote code, and its CSP is
+`script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'`.
 
 ## Build, package and test
 
@@ -211,7 +194,7 @@ pnpm --dir apps/chrome test
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
-`apps/chrome/out/cubby-capture-0.11.1.zip`. The build uses Node 24+.
+`apps/chrome/out/cubby-capture-0.12.0.zip`. The build uses Node 24+.
 
 For a Chrome Web Store upload, add `-- --release` to the package command. It
 refuses an empty or local `CUBBY_CAPTURE_ORIGINS`, checks the built files,
@@ -229,15 +212,10 @@ automation:
 
 - **Accepting a host-permission prompt:** they load a copy of the manifest
   with host access already granted.
-- **The activeTab grant from a toolbar click:** the cover-crop test adds
-  `<all_urls>` to that copy.
-- **Downloads of routed responses:** Chrome cancels them, so the PDF test
-  starts from the state the downloads listener records.
 
 `tests/capture.spec.ts` covers passive capture (approval, SPA route changes,
 revisit dedup, conflicts) and the switches that stop it.
 `tests/companion.spec.ts` covers config sync, live memory with gaps and
-Enrich, the clipper, covers, order-list sync and enrichment, the background
-runner, handoffs and the deny list. `tests/hardening.spec.ts` covers landing
-checks, late navigation, the daily cap, sync recovery and what a bundle never
-carries.
+Enrich, the clipper, order-list sync and enrichment, the background runner
+and the deny list. `tests/hardening.spec.ts` covers landing checks, late
+navigation, the daily cap, sync recovery and what a bundle never carries.

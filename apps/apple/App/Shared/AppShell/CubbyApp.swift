@@ -70,7 +70,6 @@ struct CubbyApp: App {
         _model = State(initialValue: model)  // state-init-ok: single instance for process lifetime
         AppModel.active = model
         PhotoImportNotificationCoordinator.shared.start(model: model)
-        BrowserCompanionNotificationCoordinator.shared.start(model: model)
         // Thumbnails go through Nuke (`Thumb.swift`); a shared on-disk cache under Caches keeps
         // covers warm across launches without growing the app's iCloud/backup footprint (Caches is
         // excluded from both). `ImageCaches.reset()` wipes both tiers on sign-out and base-URL
@@ -148,7 +147,6 @@ struct CubbyApp: App {
                 if phase == .active {
                     model.continuePhotoImports()
                     Task { await PhotoImportNotificationCoordinator.shared.refreshRegistration() }
-                    BrowserCompanionNotificationCoordinator.shared.appDidBecomeActive()
                     Task { await model.syncMessageIntake() }
                 }
                 #if os(iOS)

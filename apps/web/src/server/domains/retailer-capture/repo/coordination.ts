@@ -1,33 +1,16 @@
-import type {
-  BrowserHandoff,
-  BrowserTaskFailureReason,
-  BrowserTaskKind,
-  BrowserTaskReportInput,
-  BrowserTaskReportOut,
+import {
+  browserTaskFailureReason,
+  type BrowserTaskKind,
+  type BrowserTaskReportInput,
+  type BrowserTaskReportOut,
 } from "@cubby/schemas/browser-companion";
-import {
-  parseShortcodeFor,
-  type VendorAccountId,
-} from "@cubby/schemas/identifiers";
-import {
-  and,
-  desc,
-  eq,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  sql,
-} from "drizzle-orm";
+import type { VendorAccountId } from "@cubby/schemas/identifiers";
+import { and, eq, gt, inArray, lt, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { browserCaptureCoordination } from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { vendorAccount } from "~/server/generated/entity-table-definitions.gen";
-import { vendor } from "~/server/generated/identity-storage-tables.gen";
 
-import { vendorDomainsOf } from "../policy/browser-policy";
 import type { CaptureMember } from "./grants";
 
 /** How long one browser holds a claim before another may take the target. */
@@ -97,10 +80,11 @@ async function claimsInLastDay(
   return row?.count ?? 0;
 }
 
-/** Scopes (accounts or domains) paused by a sign-in hold. */
+/** Scopes (accounts or domains) cooling down after a sign-in or CAPTCHA challenge. */
 async function pausedScopes(
   db: Database,
   member: CaptureMember,
+  now: Date,
 ): Promise<Set<string>> {
   const rows = await repositoryQueries(db)
     .selectDistinct({ key: browserCaptureCoordination.pauseScopeKey })
@@ -108,7 +92,12 @@ async function pausedScopes(
     .where(
       and(
         memberScope(member),
-        eq(browserCaptureCoordination.status, "needs_human"),
+        eq(browserCaptureCoordination.status, "cooldown"),
+        inArray(browserCaptureCoordination.reason, [
+          "login_required",
+          "captcha",
+        ]),
+        gt(browserCaptureCoordination.cooldownUntil, now),
       ),
     );
   return new Set(rows.map((row) => row.key));
@@ -135,6 +124,24 @@ export async function claimNextTask(
 ): Promise<ClaimResult & { claimsToday: number }> {
   await lockMemberRunner(db, member);
   const q = repositoryQueries(db);
+  // Retire pre-0.12.0 `needs_human` holds into 6-hour cooldowns measured from
+  // their original `updatedAt` so existing rows never stay wedged forever.
+  await q
+    .update(browserCaptureCoordination)
+    .set({
+      status: "cooldown",
+      reason: sql`COALESCE(${browserCaptureCoordination.reason}, ${browserTaskFailureReason.enum.login_required})`,
+      cooldownUntil: sql`${browserCaptureCoordination.updatedAt} + interval '6 hours'`,
+      claimedByGrantId: null,
+      claimExpiresAt: null,
+      notifiedAt: null,
+    })
+    .where(
+      and(
+        memberScope(member),
+        eq(browserCaptureCoordination.status, "needs_human"),
+      ),
+    );
   await q
     .delete(browserCaptureCoordination)
     .where(
@@ -150,7 +157,7 @@ export async function claimNextTask(
   const claimsToday = await claimsInLastDay(db, member, now);
   if (claimsToday >= dailyCap) return { kind: "daily_cap", claimsToday };
   if (!candidates.length) return { kind: "no_gaps", claimsToday };
-  const paused = await pausedScopes(db, member);
+  const paused = await pausedScopes(db, member, now);
   const open = candidates.filter(
     (candidate) => !paused.has(candidate.pauseScopeKey),
   );
@@ -173,7 +180,6 @@ export async function claimNextTask(
   for (const candidate of open) {
     const row = byKey.get(`${candidate.kind}:${candidate.targetKey}`);
     if (row) {
-      if (row.status === "needs_human") continue;
       if (row.claimExpiresAt && row.claimExpiresAt > now) continue;
       if (row.cooldownUntil && row.cooldownUntil > now) continue;
     }
@@ -293,7 +299,6 @@ const failureCooldown = (attempts: number) =>
  */
 export async function settleClaim(
   db: Database,
-  member: CaptureMember,
   row: CoordinationRow,
   report: BrowserTaskReportInput,
   stillEligible: boolean,
@@ -371,36 +376,21 @@ export async function settleClaim(
       };
     }
     case "needs_human": {
-      await lockMemberRunner(db, member);
-      const alreadyAnnounced =
-        (
-          await q
-            .select({ id: browserCaptureCoordination.id })
-            .from(browserCaptureCoordination)
-            .where(
-              and(
-                memberScope(member),
-                eq(browserCaptureCoordination.pauseScopeKey, row.pauseScopeKey),
-                eq(browserCaptureCoordination.status, "needs_human"),
-                isNotNull(browserCaptureCoordination.notifiedAt),
-              ),
-            )
-            .limit(1)
-        ).length > 0;
+      // Close the tab and cool down this store scope quietly (no Mac handoff).
       await q
         .update(browserCaptureCoordination)
         .set({
           ...released,
-          status: "needs_human",
+          status: "cooldown",
           reason: report.reason ?? "login_required",
-          notifiedAt: alreadyAnnounced ? null : now,
-          cooldownUntil: null,
+          notifiedAt: null,
+          cooldownUntil: new Date(now.getTime() + STILL_OPEN_COOLDOWN_MS),
         })
         .where(where);
       return {
         accepted: true,
         stillEligible,
-        status: "needs_human",
+        status: "cooldown",
         heldForReview: false,
       };
     }
@@ -428,121 +418,4 @@ export async function settleClaim(
       };
     }
   }
-}
-
-/** A member's capture or explicit resume lifts a scope's holds. */
-async function clearScopeHolds(
-  db: Database,
-  member: CaptureMember,
-  scopeKey: string,
-) {
-  await repositoryQueries(db)
-    .update(browserCaptureCoordination)
-    .set({
-      status: "active",
-      reason: null,
-      notifiedAt: null,
-      cooldownUntil: null,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        memberScope(member),
-        eq(browserCaptureCoordination.pauseScopeKey, scopeKey),
-        eq(browserCaptureCoordination.status, "needs_human"),
-      ),
-    );
-}
-
-/** Resume the account or domain behind one handoff. */
-export async function resumeHandoff(
-  db: Database,
-  member: CaptureMember,
-  coordinationId: string,
-): Promise<boolean> {
-  const [row] = await repositoryQueries(db)
-    .select()
-    .from(browserCaptureCoordination)
-    .where(
-      and(
-        memberScope(member),
-        eq(browserCaptureCoordination.id, coordinationId),
-        eq(browserCaptureCoordination.status, "needs_human"),
-      ),
-    )
-    .limit(1);
-  if (!row) return false;
-  await clearScopeHolds(db, member, row.pauseScopeKey);
-  return true;
-}
-
-/**
- * The member's open sign-in handoffs, one per paused scope (the announced
- * hold represents its account or domain).
- */
-export async function listHandoffs(
-  db: Database,
-  member: CaptureMember,
-): Promise<BrowserHandoff[]> {
-  const rows = await repositoryQueries(db)
-    .select({
-      id: browserCaptureCoordination.id,
-      vendorAccountId: browserCaptureCoordination.vendorAccountId,
-      targetKind: browserCaptureCoordination.targetKind,
-      pauseScopeKey: browserCaptureCoordination.pauseScopeKey,
-      reason: browserCaptureCoordination.reason,
-      createdAt: browserCaptureCoordination.updatedAt,
-      notifiedAt: browserCaptureCoordination.notifiedAt,
-      vendorAccountShortcode: vendorAccount.shortcode,
-      vendorName: vendor.name,
-      website: vendor.website,
-      browserDomains: vendor.browserDomains,
-    })
-    .from(browserCaptureCoordination)
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(vendorAccount.id, browserCaptureCoordination.vendorAccountId),
-        isNull(vendorAccount.deletedAt),
-      ),
-    )
-    .leftJoin(vendor, eq(vendor.id, vendorAccount.vendorId))
-    .where(
-      and(
-        memberScope(member),
-        eq(browserCaptureCoordination.status, "needs_human"),
-      ),
-    )
-    .orderBy(
-      sql`${browserCaptureCoordination.notifiedAt} IS NULL`,
-      desc(browserCaptureCoordination.updatedAt),
-    );
-  const seen = new Set<string>();
-  const handoffs: BrowserHandoff[] = [];
-  for (const row of rows) {
-    if (seen.has(row.pauseScopeKey)) continue;
-    seen.add(row.pauseScopeKey);
-    const domain = row.pauseScopeKey.startsWith("domain:")
-      ? row.pauseScopeKey.slice("domain:".length)
-      : row.website !== null || row.browserDomains !== null
-        ? vendorDomainsOf({
-            website: row.website ?? null,
-            browserDomains: row.browserDomains ?? null,
-          })[0]
-        : undefined;
-    handoffs.push({
-      id: row.id,
-      vendorAccountId: row.vendorAccountShortcode
-        ? parseShortcodeFor("vendorAccount", row.vendorAccountShortcode)
-        : null,
-      vendorName: row.vendorName ?? null,
-      accountLabel: row.vendorName ?? null,
-      targetKind: row.targetKind,
-      reason: (row.reason as BrowserTaskFailureReason | null) ?? null,
-      resumeUrl: domain ? `https://${domain}/` : null,
-      createdAt: row.createdAt.toISOString(),
-      notifiedAt: row.notifiedAt?.toISOString() ?? null,
-    });
-  }
-  return handoffs;
 }

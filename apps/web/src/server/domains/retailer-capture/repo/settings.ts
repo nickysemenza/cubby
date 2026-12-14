@@ -1,48 +1,31 @@
 import type {
   BrowserCompanionSettings,
   UpdateMemberBrowserCompanionSettingsInput,
-  VendorAccountBrowserPolicy,
 } from "@cubby/schemas/browser-companion";
-import {
-  parseEntityId,
-  parseShortcodeFor,
-  type VendorAccountId,
-} from "@cubby/schemas/identifiers";
-import { and, eq, inArray, max, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import {
-  browserCaptureCoordination,
-  memberBrowserCompanionSettings,
-} from "~/server/db/browser-companion-schema";
+import { memberBrowserCompanionSettings } from "~/server/db/browser-companion-schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { sourceOrderObservation } from "~/server/db/schema";
-import { siblingRetailerDomains } from "~/server/domains/purchase-money/policy/sibling-retailers";
 
 import {
-  allowedVendorDomains,
   approveDomain,
-  originCoversDomain,
-  resolveAccountPolicy,
   resolveBrowserSettings,
-  vendorDomainsOf,
 } from "../policy/browser-policy";
 import { isApprovableDomain } from "../policy/domain-scope";
-import { accountLabelOf, memberAccounts, type CaptureMember } from "./grants";
+import type { CaptureMember } from "./grants";
 
 const settingsColumns = {
   passiveOrderCapture: memberBrowserCompanionSettings.passiveOrderCapture,
   quietOrderListBackfill: memberBrowserCompanionSettings.quietOrderListBackfill,
   checkoutBadgeDetection: memberBrowserCompanionSettings.checkoutBadgeDetection,
   livePopupMemory: memberBrowserCompanionSettings.livePopupMemory,
-  downloadPdfPrompt: memberBrowserCompanionSettings.downloadPdfPrompt,
   aiReceiptAutoSettle: memberBrowserCompanionSettings.aiReceiptAutoSettle,
   backgroundProductEnrichment:
     memberBrowserCompanionSettings.backgroundProductEnrichment,
   backgroundOrderFetch: memberBrowserCompanionSettings.backgroundOrderFetch,
   backgroundDailyCap: memberBrowserCompanionSettings.backgroundDailyCap,
-  macSignInNotifications: memberBrowserCompanionSettings.macSignInNotifications,
   approvedDomains: memberBrowserCompanionSettings.approvedDomains,
   deniedDomains: memberBrowserCompanionSettings.deniedDomains,
 };
@@ -198,105 +181,4 @@ export function approveBrowserDomain(
       await writeChangedSettings(tx, member, current, next.settings);
     return next.approved;
   });
-}
-
-/**
- * Each of the member's accounts at a Vendor with a recorded domain, with its
- * layered capture policy and live health.
- */
-export async function readVendorPolicies(
-  db: Database,
-  member: CaptureMember,
-  settings: BrowserCompanionSettings,
-  liveGrantOrigins: readonly string[],
-  filter?: { vendorAccountIds?: readonly VendorAccountId[] },
-): Promise<VendorAccountBrowserPolicy[]> {
-  const accounts = (
-    await memberAccounts(
-      db,
-      member,
-      filter?.vendorAccountIds
-        ? { vendorAccountIds: filter.vendorAccountIds }
-        : undefined,
-    )
-  ).filter(
-    (row) => allowedVendorDomains(vendorDomainsOf(row), settings).length > 0,
-  );
-  if (!accounts.length) return [];
-  const q = repositoryQueries(db);
-  const [captures, holds] = await Promise.all([
-    q
-      .select({
-        vendorId: sourceOrderObservation.vendorId,
-        lastCaptureAt: max(sourceOrderObservation.createdAt),
-      })
-      .from(sourceOrderObservation)
-      .where(
-        and(
-          eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
-          eq(sourceOrderObservation.sourceKind, "vendor_export"),
-          inArray(
-            sourceOrderObservation.vendorId,
-            accounts.map((row) => parseEntityId("vendor", row.vendorId)),
-          ),
-        ),
-      )
-      .groupBy(sourceOrderObservation.vendorId),
-    q
-      .select({
-        vendorAccountId: browserCaptureCoordination.vendorAccountId,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(browserCaptureCoordination)
-      .where(
-        and(
-          eq(browserCaptureCoordination.ledgerPartyId, member.ledgerPartyId),
-          eq(browserCaptureCoordination.status, "needs_human"),
-        ),
-      )
-      .groupBy(browserCaptureCoordination.vendorAccountId),
-  ]);
-  const lastCapture = new Map(
-    captures.map((row) => [row.vendorId as string, row.lastCaptureAt]),
-  );
-  const holdCount = new Map(
-    holds.map((row) => [row.vendorAccountId as string | null, row.count]),
-  );
-  return accounts.map((row) => {
-    const vendorDomains = allowedVendorDomains(vendorDomainsOf(row), settings);
-    return {
-      vendorAccountId: parseShortcodeFor(
-        "vendorAccount",
-        row.vendorAccountShortcode,
-      ),
-      vendorId: parseShortcodeFor("vendor", row.vendorShortcode),
-      vendorName: row.vendorName,
-      accountLabel: accountLabelOf(row),
-      vendorDomains,
-      siblingDomains: siblingRetailerDomains(row),
-      ...resolveAccountPolicy(row, settings, vendorDomains),
-      health: {
-        lastCaptureAt: lastCapture.get(row.vendorId)?.toISOString() ?? null,
-        needsHumanCount: holdCount.get(row.vendorAccountId) ?? 0,
-        chromePermissionHealthy: vendorDomains.some((domain) =>
-          liveGrantOrigins.some((pattern) =>
-            originCoversDomain(pattern, domain),
-          ),
-        ),
-      },
-    };
-  });
-}
-
-/** Origins Chrome reported across the member's live keys. */
-export function liveOrigins(
-  grants: readonly { revokedAt: Date | null; grantedOrigins: string[] }[],
-): string[] {
-  return [
-    ...new Set(
-      grants
-        .filter((grant) => grant.revokedAt === null)
-        .flatMap((grant) => grant.grantedOrigins),
-    ),
-  ];
 }

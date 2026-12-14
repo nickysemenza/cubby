@@ -45,9 +45,6 @@ const account: AccountRow = {
   browserDomains: [],
   orderUrlTemplate: null,
   memberName: "Synthetic member",
-  browserPassiveCaptureOverride: null,
-  browserQuietBackfillOverride: null,
-  browserBackgroundFetchOverride: null,
 };
 
 const extracted: BrowserExtractedOrder = {
@@ -170,12 +167,10 @@ function ports(overrides: Partial<ClipPorts> = {}) {
         reviewReasons: gateReasons,
       };
     }),
-    ownsPurchase: vi.fn(async () => true),
     findProduct: vi.fn(async () => null),
     createProduct: vi.fn(async () => ({ shortcode: "PRD-AAAA", name: "x" })),
     importRecipe: vi.fn(async () => ({ shortcode: "REC-AAAA", title: "x" })),
     attachStaged: vi.fn(async ({ uploadId }) => uploadId),
-    setCover: vi.fn(async () => undefined),
     approveDomain: vi.fn(async () => true),
     ...overrides,
   } satisfies ClipPorts;
@@ -743,26 +738,6 @@ describe("line links", () => {
     });
     expect(links.has(1)).toBe(false);
     expect(links.has(2)).toBe(false);
-  });
-});
-
-describe("document clips", () => {
-  const STAGED = parseShortcodeFor("image", "IMG-AAAA");
-
-  it("refuses to attach to a Purchase the member does not own", async () => {
-    const p = ports({ ownsPurchase: vi.fn(async () => false) });
-    await expect(
-      run(
-        input({
-          destination: "document",
-          targetPurchaseId: PURCHASE,
-          stagedMediaKeys: [STAGED],
-        }),
-        p,
-      ),
-    ).rejects.toMatchObject({ code: "not_found" });
-    expect(p.ownsPurchase).toHaveBeenCalledWith(PURCHASE);
-    expect(p.attachStaged).not.toHaveBeenCalled();
   });
 });
 

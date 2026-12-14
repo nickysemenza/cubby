@@ -13,10 +13,10 @@ import {
   CubbyUnavailable,
   type CaptureConfig,
   type HeartbeatRequest,
-  type VendorAccountPolicy,
 } from "./api.ts";
 import { hostMatches, hostOf, isDeniedUrl } from "./deny-list.ts";
 import {
+  isCurrentConfig,
   nextConfigSyncSeq,
   readState,
   recordConfigSyncRevoked,
@@ -103,28 +103,6 @@ export function syncConfig(
   return task;
 }
 
-/** Whether `value` is a config this build understands. */
-function isCurrentConfig(value: unknown): value is CaptureConfig {
-  const config = value as Partial<CaptureConfig> | null | undefined;
-  return Boolean(
-    config &&
-    config.version === 1 &&
-    config.grant &&
-    config.settings &&
-    Array.isArray(config.vendorAccounts) &&
-    Array.isArray(config.approvedDomains) &&
-    Array.isArray(config.effectiveDeniedDomains) &&
-    Array.isArray(config.activeHandoffs) &&
-    config.vendorAccounts.every(
-      (account) =>
-        Array.isArray(account.vendorDomains) &&
-        typeof account.passiveCapture?.value === "boolean" &&
-        typeof account.quietBackfill?.value === "boolean" &&
-        typeof account.backgroundFetch?.value === "boolean",
-    ),
-  );
-}
-
 /** Chrome host permissions this profile holds right now. */
 async function grantedOrigins(): Promise<string[]> {
   const { origins = [] } = await chrome.permissions.getAll();
@@ -159,47 +137,11 @@ export function isDenied(url: string | undefined, state: ExtensionState) {
   return isDeniedUrl(url, deniedDomains(state.config?.config));
 }
 
-/**
- * The Cubby VendorAccount whose recorded domains cover `url`: the account
- * with the most specific matching domain (`account.shop.example` under
- * `shop.example`). Two accounts tied on the same domain name no single
- * account, so the answer is null and the member defaults apply. A
- * `siblingDomains` entry never makes an account own a host.
- */
-export function vendorAccountForUrl(
-  config: CaptureConfig,
-  url: string,
-): VendorAccountPolicy | null {
-  const host = hostOf(url);
-  if (!host) return null;
-  let best: VendorAccountPolicy[] = [];
-  let bestLength = 0;
-  for (const account of config.vendorAccounts) {
-    const length = Math.max(
-      0,
-      ...account.vendorDomains
-        .filter((domain) => hostMatches(host, domain))
-        .map((domain) => domain.replace(/^\*?\./u, "").length),
-    );
-    if (!length) continue;
-    if (length > bestLength) {
-      best = [account];
-      bestLength = length;
-    } else if (length === bestLength) best.push(account);
-  }
-  return best.length === 1 ? best[0]! : null;
-}
-
-/** Chrome host patterns covering a VendorAccount's own domains. */
-export function originPatternsFor(account: VendorAccountPolicy): string[] {
-  const patterns = new Set<string>();
-  for (const domain of account.vendorDomains) {
-    const clean = domain.toLowerCase().replace(/^\*?\./u, "");
-    if (!clean) continue;
-    patterns.add(`https://${clean}/*`);
-    patterns.add(`https://*.${clean}/*`);
-  }
-  return [...patterns];
+/** Chrome host patterns covering an approved domain and its subdomains. */
+export function originPatternsForDomain(domain: string): string[] {
+  const clean = domain.toLowerCase().replace(/^\*?\./u, "");
+  if (!clean) return [];
+  return [`https://${clean}/*`, `https://*.${clean}/*`];
 }
 
 /** Whether Chrome lets this profile read pages at `url`. */
@@ -220,29 +162,11 @@ export function hasBroadAccess() {
 
 /**
  * True when the member approved `url`'s store for capture: Cubby's
- * `approvedDomains` alone decide, as they do on the server. A VendorAccount
- * Cubby merely knows about is not an approval.
+ * `approvedDomains` alone decide, as they do on the server.
  */
 export function domainApproved(config: CaptureConfig, url: string) {
   const host = hostOf(url);
   return Boolean(
     host && config.approvedDomains.some((domain) => hostMatches(host, domain)),
   );
-}
-
-/**
- * The effective policy for `url`'s store: its VendorAccount's resolved value
- * (which already folds in the member default), else the member default.
- */
-export function storePolicy(config: CaptureConfig, url: string) {
-  const account = vendorAccountForUrl(config, url);
-  return {
-    account,
-    passiveCapture:
-      account?.passiveCapture.value ?? config.settings.passiveOrderCapture,
-    quietBackfill:
-      account?.quietBackfill.value ?? config.settings.quietOrderListBackfill,
-    backgroundFetch:
-      account?.backgroundFetch.value ?? config.settings.backgroundOrderFetch,
-  };
 }

@@ -1,14 +1,8 @@
 import {
-  browserHostMatchesDomain,
-  isDeniedBrowserHost,
   originCoversDomain,
   type BrowserCompanionGrantSummary,
   type BrowserCompanionOverview,
   type BrowserCompanionSettings,
-  type BrowserHandoff,
-  type BrowserTaskFailureReason,
-  type BrowserTaskKind,
-  type VendorAccountBrowserPolicy,
 } from "@cubby/schemas/browser-companion";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -16,10 +10,8 @@ import { browserCompanion } from "~/integrations/tanstack-query/generated/domain
 
 /**
  * The member's Browser Companion as Cubby web reads it: one overview query
- * (`browserCompanion.overview`) that every surface shares, and the member's
- * writes, whose invalidation tags refresh it. Settings, Work → Laptop and
- * VendorAccount detail all read the same cache entry, and the overview also
- * answers to VendorAccount writes, so a change in one shows in the others.
+ * (`browserCompanion.overview`) that Settings and Work → Laptop share, plus
+ * the member's writes, whose invalidation tags refresh it.
  */
 export function useBrowserCompanionOverview() {
   return useQuery(browserCompanion.overview.queryOptions());
@@ -64,10 +56,6 @@ export function useUpdateBrowserSettings() {
   );
 }
 
-export function useResumeBrowserHandoff() {
-  return useMutation(browserCompanion.resumeHandoff.mutationOptions());
-}
-
 // ---------------------------------------------------------------------------
 // Presentation helpers
 // ---------------------------------------------------------------------------
@@ -76,84 +64,20 @@ export const liveGrants = (grants: readonly BrowserCompanionGrantSummary[]) =>
   grants.filter((grant) => grant.revokedAt === null);
 
 /**
- * Whether the member approved one of the store's unblocked domains (or a
- * parent of one), as the server resolves the account's policy. Inherited
- * modes stay off at a store until it is approved; an explicit override is the
- * member's own choice and stands either way.
- */
-export function storeApproved(
-  vendorDomains: readonly string[],
-  settings: Pick<BrowserCompanionSettings, "approvedDomains" | "deniedDomains">,
-): boolean {
-  return vendorDomains.some(
-    (domain) =>
-      !isDeniedBrowserHost(domain, settings.deniedDomains) &&
-      settings.approvedDomains.some((approved) =>
-        browserHostMatchesDomain(domain, approved),
-      ),
-  );
-}
-
-/** Whether any of the account's capture modes is on. */
-const policyCaptures = (policy: VendorAccountBrowserPolicy) =>
-  policy.passiveCapture.value ||
-  policy.quietBackfill.value ||
-  policy.backgroundFetch.value;
-
-/**
- * Capturing accounts this browser has no Chrome host permission for. Empty
- * until the browser reports its permissions on its first sync.
+ * Approved store domains this browser has no Chrome host permission for.
+ * Empty until the browser reports its permissions on its first sync.
  */
 export function missingPermissions(
   grant: BrowserCompanionGrantSummary,
-  policies: readonly VendorAccountBrowserPolicy[],
-): VendorAccountBrowserPolicy[] {
+  approvedDomains: readonly string[],
+): string[] {
   if (grant.revokedAt !== null || grant.lastSeenAt === null) return [];
-  return policies.filter(
-    (policy) =>
-      policyCaptures(policy) &&
-      policy.vendorDomains.length > 0 &&
-      !policy.vendorDomains.some((domain) =>
-        grant.grantedOrigins.some((pattern) =>
-          originCoversDomain(pattern, domain),
-        ),
+  return approvedDomains.filter(
+    (domain) =>
+      !grant.grantedOrigins.some((pattern) =>
+        originCoversDomain(pattern, domain),
       ),
   );
-}
-
-const HANDOFF_REASON_LABELS: Record<BrowserTaskFailureReason, string> = {
-  login_required: "Sign-in required",
-  captcha: "Verification check",
-  not_found: "Page not found",
-  layout_changed: "Page layout changed",
-  network: "Network error",
-  denied_domain: "Blocked domain",
-  held_for_review: "Held for review",
-  identity_mismatch: "Page didn't match order",
-  other: "Needs a look",
-};
-
-export const HANDOFF_TARGET_LABELS: Record<BrowserTaskKind, string> = {
-  order_detail: "Order details",
-  product_enrichment: "Product details",
-};
-
-export const handoffReason = (handoff: BrowserHandoff) =>
-  handoff.reason ? HANDOFF_REASON_LABELS[handoff.reason] : "Paused";
-
-/** A pause a sign-in (or a person check on the sign-in path) clears. */
-export const handoffNeedsSignIn = (handoff: BrowserHandoff) =>
-  handoff.reason === null ||
-  handoff.reason === "login_required" ||
-  handoff.reason === "captcha";
-
-/** Only a plain https URL with no credentials is offered as a link. */
-export function safeResumeUrl(url: string | null): string | null {
-  if (!url || !URL.canParse(url)) return null;
-  const parsed = new URL(url);
-  return parsed.protocol === "https:" && !parsed.username && !parsed.password
-    ? parsed.href
-    : null;
 }
 
 type BooleanSetting = {
@@ -193,11 +117,6 @@ export const CAPTURE_TOGGLES: readonly SettingToggle[] = [
       "When you open the extension, show the matching order or product and what it still needs.",
   },
   {
-    key: "downloadPdfPrompt",
-    label: "Offer to attach PDFs",
-    description: "Ask before attaching an invoice or receipt you download.",
-  },
-  {
     key: "aiReceiptAutoSettle",
     label: "Settle AI-read receipts",
     description:
@@ -217,11 +136,5 @@ export const BACKGROUND_TOGGLES: readonly SettingToggle[] = [
     label: "Fill in product details",
     description:
       "Open a product's listing on an approved store to add a missing photo or details.",
-  },
-  {
-    key: "macSignInNotifications",
-    label: "Mac sign-in notifications",
-    description:
-      "Let the Cubby Mac app tell you when a store needs you to sign in.",
   },
 ];

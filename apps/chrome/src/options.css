@@ -446,11 +446,6 @@ section > .card:first-of-type,
   column-gap: var(--brand-space-3);
 }
 
-#handoff-list .card {
-  border-color: var(--brand-proposal-border);
-  background: var(--brand-proposal-surface);
-}
-
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -583,12 +578,9 @@ section > .card:first-of-type,
   display: none;
 }
 .clip-thumb {
+  display: block;
   width: 44px;
   height: 44px;
-}
-.clip-thumb,
-.cover-thumb {
-  display: block;
   max-width: 4.5rem;
   max-height: 4.5rem;
   border: 1px solid var(--brand-hairline);
@@ -711,46 +703,6 @@ fieldset > label {
   padding: var(--brand-space-1) var(--space-1-5);
   font-family: var(--brand-font-sans);
   font-size: var(--text-meta);
-}
-
-/* Cover picker */
-
-.cover-preview {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--brand-space-3);
-}
-
-#cover-source {
-  font-size: var(--text-meta);
-}
-
-.cover-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--brand-space-1);
-  grid-column: 1 / -1;
-}
-
-button.cover-choice {
-  aspect-ratio: 1;
-  min-height: 0;
-  height: auto;
-  padding: var(--space-0-5);
-  background: var(--image-well);
-  border-color: var(--brand-hairline);
-}
-
-button.cover-choice:hover:not(:disabled) {
-  background: var(--image-well);
-  border-color: var(--brand-interaction);
-}
-
-.cover-choice img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
 }
 
 /* Import: backfill and order lists */
@@ -918,9 +870,6 @@ button.cover-choice:hover:not(:disabled) {
   text-align: center;
 }
 
-#handoffs,
-#cover,
-#download,
 #access {
   margin-top: var(--brand-space-3);
 }
@@ -990,8 +939,4 @@ footer {
   *::after {
     transition: none !important;
   }
-}
-
-#cover-image-slot:empty {
-  display: none;
 }

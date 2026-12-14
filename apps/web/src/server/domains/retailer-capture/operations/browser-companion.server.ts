@@ -8,13 +8,12 @@ import {
   connectionCode,
   mintCaptureToken,
 } from "../policy/capture-token";
-import { listHandoffs, resumeHandoff } from "../repo/coordination";
 import {
   grantSummary,
   insertMemberGrant,
+  listMemberGrants,
   revokeMemberGrant,
 } from "../repo/grants";
-import { readMemberPolicies } from "../repo/member-policies";
 import { readMemberSettings, updateMemberSettings } from "../repo/settings";
 import { directCaptureMember, readCaptureMember } from "./session-member";
 
@@ -38,16 +37,13 @@ export const browserCompanionHandlers = implementOperationDomain(
   {
     overview: async (context) => {
       const member = await readCaptureMember(context);
-      const settings = await readMemberSettings(context.db, member);
-      const [{ grants, policies }, handoffs] = await Promise.all([
-        readMemberPolicies(context.db, member, settings),
-        listHandoffs(context.db, member),
+      const [settings, grants] = await Promise.all([
+        readMemberSettings(context.db, member),
+        listMemberGrants(context.db, member.userId),
       ]);
       return {
         settings,
         grants: grants.map(grantSummary),
-        vendorAccounts: policies,
-        handoffs,
       };
     },
     createGrant: async (context, input) => {
@@ -82,20 +78,5 @@ export const browserCompanionHandlers = implementOperationDomain(
         await directCaptureMember(context),
         input,
       ),
-    listHandoffs: async (context) => ({
-      handoffs: await listHandoffs(
-        context.db,
-        await readCaptureMember(context),
-      ),
-    }),
-    resumeHandoff: async (context, input) => {
-      const member = await directCaptureMember(context);
-      if (!(await resumeHandoff(context.db, member, input.coordinationId)))
-        throw createAppError(
-          "BROWSER_HANDOFF_NOT_FOUND",
-          "No open handoff with that id.",
-        );
-      return { resumed: true };
-    },
   },
 );

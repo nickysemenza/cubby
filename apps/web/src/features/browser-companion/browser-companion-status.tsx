@@ -18,7 +18,6 @@ import {
   useBrowserCompanionOverview,
 } from "./browser-companion-data";
 import { ConnectBrowserForm } from "./connected-browsers";
-import { SignInHandoffList } from "./sign-in-handoffs";
 
 /** Order captures held for a person to check, from the Extraction review lane. */
 function useExtractionReviewCount() {
@@ -69,19 +68,12 @@ export function BrowserCompanionStatus({
   const missing = new Set(
     data
       ? live.flatMap((grant) =>
-          missingPermissions(grant, data.vendorAccounts).map(
-            (policy) => policy.vendorAccountId,
-          ),
+          missingPermissions(grant, data.settings.approvedDomains),
         )
       : [],
   );
   return (
-    <Section
-      headingAs="h2"
-      title="Browser Companion"
-      count={data?.handoffs.length || undefined}
-      actions={settingsLink}
-    >
+    <Section headingAs="h2" title="Browser Companion" actions={settingsLink}>
       {overview.isError ? (
         <InlineLoadFailure
           error={overview.error}
@@ -130,7 +122,6 @@ export function BrowserCompanionStatus({
             ) : null}
           </Row>
           {live.length === 0 ? <ConnectBrowserForm compact /> : null}
-          <SignInHandoffList handoffs={data.handoffs} />
         </Stack>
       )}
     </Section>

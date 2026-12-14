@@ -10,12 +10,10 @@ import {
 } from "./browser-companion-data";
 import { ConnectBrowserForm, ConnectedBrowserList } from "./connected-browsers";
 import { MemberDefaults } from "./member-defaults";
-import { SignInHandoffList } from "./sign-in-handoffs";
 
 /**
  * Settings → Connections → Browser Companion: the member's connected Chrome
- * browsers, the sign-ins background work is waiting on, and the defaults
- * every browser reads.
+ * browsers and the defaults every browser reads.
  */
 export function BrowserCompanionSettings() {
   const overview = useBrowserCompanionOverview();
@@ -28,7 +26,7 @@ export function BrowserCompanionSettings() {
     );
   if (!overview.data)
     return <StatusText>Loading Browser Companion…</StatusText>;
-  const { grants, vendorAccounts, handoffs, settings } = overview.data;
+  const { grants, settings } = overview.data;
   return (
     <Stack gap="lg">
       <Description size="xs" className="max-w-prose">
@@ -44,21 +42,13 @@ export function BrowserCompanionSettings() {
         count={liveGrants(grants).length}
       >
         <Stack gap="md">
-          <ConnectedBrowserList grants={grants} policies={vendorAccounts} />
+          <ConnectedBrowserList
+            grants={grants}
+            approvedDomains={settings.approvedDomains}
+          />
           <ConnectBrowserForm />
         </Stack>
       </Section>
-      {handoffs.length > 0 ? (
-        <Section
-          headingAs="h3"
-          compact
-          title="Waiting for you"
-          count={handoffs.length}
-          caption="Background work for these stores is paused. Sign in or check the page, then resume."
-        >
-          <SignInHandoffList handoffs={handoffs} />
-        </Section>
-      ) : null}
       <MemberDefaults settings={settings} />
     </Stack>
   );

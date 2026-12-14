@@ -28,11 +28,7 @@ import { readRetailerShortlist } from "~/server/domains/work/repo/retailer-short
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
-import {
-  isApprovedHost,
-  resolveAccountPolicy,
-  vendorDomainsOf,
-} from "../policy/browser-policy";
+import { isApprovedHost, vendorDomainsOf } from "../policy/browser-policy";
 import { approvalScope } from "../policy/domain-scope";
 import {
   accountPauseScope,
@@ -96,13 +92,10 @@ async function orderDetailCandidates(
   member: CaptureMember,
   settings: BrowserCompanionSettings,
 ): Promise<TaskCandidate[]> {
-  const accounts = (await memberAccounts(db, member)).filter((row) => {
-    const domains = vendorDomainsOf(row);
-    return (
-      resolveAccountPolicy(row, settings, domains).backgroundFetch.value &&
-      domains.some((domain) => isApprovedHost(domain, settings))
-    );
-  });
+  if (!settings.backgroundOrderFetch) return [];
+  const accounts = (await memberAccounts(db, member)).filter((row) =>
+    vendorDomainsOf(row).some((domain) => isApprovedHost(domain, settings)),
+  );
   if (!accounts.length) return [];
   const byShortcode = new Map(
     accounts.map((row) => [row.vendorAccountShortcode, row]),
@@ -310,27 +303,7 @@ function productTaskUrl(
   return null;
 }
 
-/**
- * Whether any order-detail fetch can run: the member default, or an account
- * whose own override turns it on while the default is off.
- */
-export async function orderFetchEnabled(
-  db: Database,
-  member: CaptureMember,
-  settings: BrowserCompanionSettings,
-): Promise<boolean> {
-  return (await memberAccounts(db, member)).some(
-    (row) =>
-      resolveAccountPolicy(row, settings, vendorDomainsOf(row)).backgroundFetch
-        .value,
-  );
-}
-
-/**
- * Every eligible background gap for this member, derived fresh each call.
- * Order-detail fetch is gated per account on its resolved policy, so an
- * account's explicit override works whatever the member default says.
- */
+/** Every eligible background gap for this member, derived fresh each call. */
 export async function deriveTaskCandidates(
   db: Database,
   member: CaptureMember,
@@ -338,7 +311,7 @@ export async function deriveTaskCandidates(
   kinds: readonly BrowserTaskKind[] = ["order_detail", "product_enrichment"],
 ): Promise<TaskCandidate[]> {
   const [orders, products] = await Promise.all([
-    kinds.includes("order_detail")
+    kinds.includes("order_detail") && settings.backgroundOrderFetch
       ? orderDetailCandidates(db, member, settings)
       : Promise.resolve([]),
     kinds.includes("product_enrichment") && settings.backgroundProductEnrichment

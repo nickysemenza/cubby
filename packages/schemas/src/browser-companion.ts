@@ -7,7 +7,6 @@ import {
 } from "@cubby/shared/browser-domains";
 import { z } from "zod";
 
-import { fieldResolutionSchema } from "./field-resolution";
 import {
   imageShortcode,
   productShortcode,
@@ -19,11 +18,10 @@ import {
 
 /**
  * The Cubby Browser Companion: one revocable grant per member Chrome
- * installation, member-wide capture defaults, per-VendorAccount overrides that
- * inherit those defaults, and the typed endpoints the extension, Cubby web and
- * the Mac app call. Every route authenticates the member (a capture token or a
- * Cubby session) and derives the VendorAccount itself; a client never names
- * another member's account, Purchase or Product.
+ * installation, member-wide capture defaults, and the typed endpoints the
+ * extension, Cubby web and the Mac app call. Every route authenticates the
+ * member (a capture token or a Cubby session) and derives the VendorAccount
+ * itself; a client never names another member's account, Purchase or Product.
  */
 
 export const BROWSER_COMPANION_CONFIG_VERSION = 1 as const;
@@ -87,8 +85,6 @@ export const browserCompanionSettings = z.object({
   checkoutBadgeDetection: z.boolean(),
   /** Show what Cubby knows about the current page in the popup. */
   livePopupMemory: z.boolean(),
-  /** Offer to attach a finished PDF download. */
-  downloadPdfPrompt: z.boolean(),
   /** Settle an AI-read receipt when every conservation and corroboration gate passes. */
   aiReceiptAutoSettle: z.boolean(),
   /** Open canonical Product pages in the background to fill missing images and specs. */
@@ -99,8 +95,6 @@ export const browserCompanionSettings = z.object({
     .int()
     .min(BROWSER_BACKGROUND_DAILY_CAP.min)
     .max(BROWSER_BACKGROUND_DAILY_CAP.max),
-  /** Let the Mac app notify when a retailer needs the member to sign in. */
-  macSignInNotifications: z.boolean(),
   approvedDomains: z.array(z.string()),
   /** The member's own additions to the built-in deny list. */
   deniedDomains: z.array(z.string()),
@@ -112,12 +106,10 @@ export const DEFAULT_BROWSER_COMPANION_SETTINGS: BrowserCompanionSettings = {
   quietOrderListBackfill: false,
   checkoutBadgeDetection: true,
   livePopupMemory: true,
-  downloadPdfPrompt: true,
   aiReceiptAutoSettle: true,
   backgroundProductEnrichment: true,
   backgroundOrderFetch: true,
   backgroundDailyCap: 15,
-  macSignInNotifications: true,
   /** A new member approves each store from the popup; nothing is pre-approved. */
   approvedDomains: [],
   deniedDomains: [],
@@ -129,13 +121,11 @@ export const updateMemberBrowserCompanionSettingsInput = z.strictObject({
   quietOrderListBackfill: z.boolean().optional(),
   checkoutBadgeDetection: z.boolean().optional(),
   livePopupMemory: z.boolean().optional(),
-  downloadPdfPrompt: z.boolean().optional(),
   aiReceiptAutoSettle: z.boolean().optional(),
   backgroundProductEnrichment: z.boolean().optional(),
   backgroundOrderFetch: z.boolean().optional(),
   backgroundDailyCap:
     browserCompanionSettings.shape.backgroundDailyCap.optional(),
-  macSignInNotifications: z.boolean().optional(),
   approvedDomains: browserDomainList.optional(),
   deniedDomains: browserDomainList.optional(),
 });
@@ -198,64 +188,7 @@ export type BrowserCompanionGrantStatus = z.infer<
 >;
 
 // ---------------------------------------------------------------------------
-// VendorAccount policy (layered over the member defaults)
-// ---------------------------------------------------------------------------
-
-/** The VendorAccount override columns and the member default each inherits. */
-export const VENDOR_ACCOUNT_BROWSER_OVERRIDES = {
-  browserPassiveCaptureOverride: "passiveOrderCapture",
-  browserQuietBackfillOverride: "quietOrderListBackfill",
-  browserBackgroundFetchOverride: "backgroundOrderFetch",
-} as const satisfies Record<string, keyof BrowserCompanionSettings>;
-export type VendorAccountBrowserOverrideField =
-  keyof typeof VENDOR_ACCOUNT_BROWSER_OVERRIDES;
-
-/**
- * One override, in Cubby's FieldResolution shape: `inherit` while the column
- * is null (the member default applies), `explicit` once set; resetting writes
- * null.
- */
-const browserPolicyResolution = fieldResolutionSchema
-  .pick({ source: true, matchesFallback: true, canReset: true })
-  .extend({
-    mode: z.enum(["inherit", "explicit"]),
-    storedValue: z.boolean().nullable(),
-    value: z.boolean(),
-    fallbackValue: z.boolean(),
-  })
-  .meta({ id: "BrowserPolicyResolution" });
-export type BrowserPolicyResolution = z.infer<typeof browserPolicyResolution>;
-
-const browserCaptureHealth = z
-  .object({
-    lastCaptureAt: z.iso.datetime().nullable(),
-    needsHumanCount: z.int().nonnegative(),
-    /** Whether a live connected browser holds a host permission for the vendor. */
-    chromePermissionHealthy: z.boolean(),
-  })
-  .meta({ id: "BrowserCaptureHealth" });
-
-const vendorAccountBrowserPolicy = z
-  .object({
-    vendorAccountId: vendorAccountShortcode,
-    vendorId: vendorShortcode,
-    vendorName: z.string(),
-    accountLabel: z.string(),
-    vendorDomains: z.array(z.string()),
-    /** Domains of the vendor's known sibling retailer (Amazon ↔ Whole Foods Market). */
-    siblingDomains: z.array(z.string()),
-    passiveCapture: browserPolicyResolution,
-    quietBackfill: browserPolicyResolution,
-    backgroundFetch: browserPolicyResolution,
-    health: browserCaptureHealth,
-  })
-  .meta({ id: "VendorAccountBrowserPolicy" });
-export type VendorAccountBrowserPolicy = z.infer<
-  typeof vendorAccountBrowserPolicy
->;
-
-// ---------------------------------------------------------------------------
-// Handoffs (needs_human)
+// Background task coordination
 // ---------------------------------------------------------------------------
 
 export const browserTaskKind = z.enum(["order_detail", "product_enrichment"]);
@@ -285,36 +218,6 @@ export const browserTaskFailureReason = z.enum([
 ]);
 export type BrowserTaskFailureReason = z.infer<typeof browserTaskFailureReason>;
 
-/** One deduplicated sign-in handoff: at most one per VendorAccount. */
-const browserHandoff = z
-  .object({
-    id: z.uuid(),
-    vendorAccountId: vendorAccountShortcode.nullable(),
-    vendorName: z.string().nullable(),
-    accountLabel: z.string().nullable(),
-    targetKind: browserTaskKind,
-    reason: browserTaskFailureReason.nullable(),
-    /** A verified retailer URL to open for sign-in; never a link from mail. */
-    resumeUrl: z.url().nullable(),
-    createdAt: z.iso.datetime(),
-    notifiedAt: z.iso.datetime().nullable(),
-  })
-  .meta({ id: "BrowserHandoff" });
-export type BrowserHandoff = z.infer<typeof browserHandoff>;
-
-export const browserHandoffsOut = z.object({
-  handoffs: z.array(browserHandoff),
-});
-
-/** `browserCompanion.resumeHandoff`: one open sign-in handoff. */
-export const resumeBrowserHandoffInput = z.strictObject({
-  coordinationId: z.uuid(),
-});
-
-export const resumeBrowserHandoffOut = z.object({
-  resumed: z.boolean(),
-});
-
 /**
  * `work.releaseHeldReceipt`: a member releases a clipped receipt the Browser
  * Companion held for review. Only this books it; nothing else (bank
@@ -338,8 +241,6 @@ export type ReleaseHeldReceiptOut = z.infer<typeof releaseHeldReceiptOut>;
 export const browserCompanionOverview = z.object({
   settings: browserCompanionSettings,
   grants: z.array(browserCompanionGrantSummary),
-  vendorAccounts: z.array(vendorAccountBrowserPolicy),
-  handoffs: z.array(browserHandoff),
 });
 export type BrowserCompanionOverview = z.infer<typeof browserCompanionOverview>;
 
@@ -353,11 +254,9 @@ export const browserCompanionConfig = z.object({
   member: z.object({ name: z.string().nullable() }),
   grant: z.object({ id: z.uuid(), deviceLabel: z.string() }),
   settings: browserCompanionSettings,
-  vendorAccounts: z.array(vendorAccountBrowserPolicy),
   approvedDomains: z.array(z.string()),
   /** Built-in banks, mail, work and medical hosts plus the member's own. */
   effectiveDeniedDomains: z.array(z.string()),
-  activeHandoffs: z.array(browserHandoff),
 });
 export type BrowserCompanionConfig = z.infer<typeof browserCompanionConfig>;
 
@@ -418,14 +317,7 @@ export type BrowserMediaUploadOut = z.infer<typeof browserMediaUploadOut>;
 // Universal clipper
 // ---------------------------------------------------------------------------
 
-const browserClipDestination = z.enum([
-  "auto",
-  "order",
-  "product",
-  "recipe",
-  "document",
-  "product_cover",
-]);
+const browserClipDestination = z.enum(["auto", "order", "product", "recipe"]);
 export type BrowserClipDestination = z.infer<typeof browserClipDestination>;
 
 const httpsUrl = z.url({ protocol: /^https$/u }).max(2_000);
@@ -819,7 +711,6 @@ export const browserContextOut = z.object({
    * is denied, already approved, or on a shared host with no tenant.
    */
   suggestedApprovalDomain: z.string().nullable(),
-  vendorAccount: vendorAccountBrowserPolicy.nullable(),
 });
 export type BrowserContextOut = z.infer<typeof browserContextOut>;
 

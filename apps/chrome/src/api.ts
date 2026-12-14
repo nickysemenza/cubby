@@ -18,14 +18,12 @@ import type {
   BrowserCompanionConfig,
   BrowserContextOut,
   BrowserEnrichmentOutcome,
-  BrowserHandoff,
   BrowserMediaUploadOut,
   BrowserMissingOrdersOut,
   BrowserOrderStage,
   BrowserTaskClaimOut,
   BrowserTaskFailureReason,
   BrowserTaskReportOut,
-  VendorAccountBrowserPolicy,
   browserClipInput,
   browserCompanionHeartbeatInput,
   browserContextInput,
@@ -48,8 +46,6 @@ type WireInput<Schema extends { _zod: { input: unknown } }> =
 
 export type Stage = BrowserOrderStage;
 export type CaptureConfig = BrowserCompanionConfig;
-export type VendorAccountPolicy = VendorAccountBrowserPolicy;
-export type Handoff = BrowserHandoff;
 export type ClipDestination = BrowserClipDestination;
 export type ClipIntent = BrowserClipIntent;
 export type ClipTrigger = BrowserClipTrigger;
@@ -83,14 +79,12 @@ export type TaskReportRequest = WireInput<typeof browserTaskReportInput>;
 export type TaskReportResponse = BrowserTaskReportOut;
 export type TaskOutcome = TaskReportRequest["outcome"];
 export type TaskFailureReason = BrowserTaskFailureReason;
-export type ResumeHandoffResponse = { resumed: boolean };
 
-/** Content types `POST /api/capture/media-upload` accepts. */
+/** Content types `POST /api/capture/media-upload` accepts for images. */
 export const MEDIA_CONTENT_TYPES: readonly MediaContentType[] = [
   "image/jpeg",
   "image/png",
   "image/webp",
-  "application/pdf",
 ];
 
 const plural = (count: number, one: string, many = one + "s") =>
@@ -171,27 +165,6 @@ export function bareUrl(value: string | null | undefined): string | null {
   const url = new URL(value);
   if (!hasSafeUrlPath(url.pathname)) return null;
   return url.origin + url.pathname;
-}
-
-/**
- * A PDF's title for Cubby. Chrome titles a PDF without its own title by its
- * URL, signed query and all, so a title naming the PDF's host gives way to
- * the file name its path ends with.
- */
-export function pdfTitle(title: string | null | undefined, rawUrl: string) {
-  const url = URL.canParse(rawUrl) ? new URL(rawUrl) : null;
-  const name = url?.pathname.split("/").pop() ?? "";
-  let file = "document.pdf";
-  try {
-    file = decodeURIComponent(name) || file;
-  } catch {
-    file = name || file;
-  }
-  const trimmed = (title ?? "").trim();
-  return !trimmed ||
-    (url && (trimmed.includes(url.host) || /[?#]/u.test(trimmed)))
-    ? file
-    : trimmed;
 }
 
 const REQUEST_TIMEOUT = 25_000;

@@ -23,7 +23,7 @@ import {
   visit,
   type Harness,
 } from "./harness.ts";
-import { policy, purchaseShortcodeFor } from "./mock-cubby.ts";
+import { purchaseShortcodeFor } from "./mock-cubby.ts";
 
 /**
  * Passive order capture on any approved store, and the switches that stop
@@ -42,15 +42,13 @@ test("the manifest asks for the companion's permissions and the build carries no
   const manifest = JSON.parse(
     await readFile(join(root, "manifest.json"), "utf8"),
   ) as Record<string, unknown>;
-  expect(manifest["version"]).toBe("0.11.1");
+  expect(manifest["version"]).toBe("0.12.0");
   expect(manifest["name"]).toBe("Cubby Capture");
   expect(manifest["permissions"]).toEqual([
     "storage",
     "scripting",
     "activeTab",
-    "contextMenus",
     "alarms",
-    "downloads",
   ]);
   expect(manifest["host_permissions"]).toEqual(["https://*/*"]);
   expect(manifest["content_scripts"]).toBeUndefined();
@@ -62,7 +60,7 @@ test("the manifest asks for the companion's permissions and the build carries no
   const packageJson = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   ) as { version: string };
-  expect(packageJson.version).toBe("0.11.1");
+  expect(packageJson.version).toBe("0.12.0");
   // One generic pipeline: no retailer readers, registries or validators.
   const files = await readdir(dist);
   for (const gone of [
@@ -93,7 +91,7 @@ test("without Chrome host access, a connected extension reads no store page and 
     approveShop(harness);
     const options = await connect(harness);
     await expect(options.locator("#access-list")).toContainText(
-      "Example Shop is on in Cubby but Chrome can’t read it here.",
+      "shop.example is approved in Cubby but Chrome can’t read it here.",
     );
     await expect(
       options.getByRole("button", { name: "Grant Chrome access" }),
@@ -282,7 +280,7 @@ test("Cubby turning a store off, the local pause, or disconnecting stops collect
     approveShop(harness);
     const options = await connect(harness);
     harness.mock.setConfig((config) => {
-      config.vendorAccounts[0]!.passiveCapture = policy(false);
+      config.settings.passiveOrderCapture = false;
     });
     await options.reload();
     await expect(options.locator("#connection-status")).toHaveText("Connected");
@@ -291,7 +289,7 @@ test("Cubby turning a store off, the local pause, or disconnecting stops collect
     expect(harness.mock.clips).toHaveLength(0);
 
     harness.mock.setConfig((config) => {
-      config.vendorAccounts[0]!.passiveCapture = policy(true);
+      config.settings.passiveOrderCapture = true;
     });
     await options.bringToFront();
     await options.reload();

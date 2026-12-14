@@ -3,7 +3,6 @@ import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
-import UserNotifications
 
 #if os(macOS)
     import AppKit
@@ -11,16 +10,12 @@ import UserNotifications
     import UIKit
 #endif
 
-/// Browser Companion: the Chrome installations connected to this member, a one-time connection
-/// code for another, paused sign-in handoffs, and the Mac sign-in notification default. The Mac
-/// Settings window shows it as the Browser pane; iOS shows it in Settings and as a sheet for
-/// `cubby://settings/browser` and `cubby://browser-handoff`. Per-account settings stay on the web.
+/// Browser Companion: the Chrome installations connected to this member and a one-time connection
+/// code for another. The Mac Settings window shows it as the Browser pane; iOS shows it in
+/// Settings and as a sheet for `cubby://settings/browser`.
 struct BrowserCompanionSettingsSection: View {
-    /// A handoff to highlight, from a `cubby://browser-handoff` link.
-    var focusedHandoffID: String?
     @Environment(AppModel.self) private var model
     @State private var overview: BrowserCompanionOverview?
-    @State private var handoffs: [BrowserHandoff] = []
     @State private var loadError: String?
     @State private var actionError: String?
     @State private var loading = false
@@ -28,15 +23,13 @@ struct BrowserCompanionSettingsSection: View {
     @State private var deviceLabel = Self.defaultDeviceLabel
     @State private var issuing = false
     @State private var issued: CreateBrowserCompanionGrantOut?
-    @State private var savingNotifications = false
     @State private var pendingRevoke: BrowserCompanionGrantSummary?
 
     var body: some View {
         Group {
             connectedSection
-            if !handoffs.isEmpty { handoffSection }
             connectSection
-            notificationSection
+            webSettingsSection
         }
         .task(id: "\(model.phase)-\(model.host)") { await load() }
         .confirmationDialog(
@@ -93,38 +86,6 @@ struct BrowserCompanionSettingsSection: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var handoffSection: some View {
-        Section {
-            ForEach(handoffs) { handoff in
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Text(handoff.title)
-                    Text(handoff.reasonDescription ?? "Paused a \(handoff.targetKind.noun) capture")
-                        .font(.cubbyLabel)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: CubbyTokens.Space.sm) {
-                        let url = handoff.safeResumeURL
-                        Button("Open in Chrome", systemImage: CubbyIcon.externalLink.systemName) {
-                            if let url { BrowserCompanionNotificationCoordinator.openInBrowser(url) }
-                        }
-                        .disabled(url == nil)
-                        .accessibilityIdentifier("settings.browser.handoff.open.\(handoff.id)")
-                        Button("Resume") { Task { await resume(handoff) } }
-                            .disabled(busyIDs.contains(handoff.id))
-                            .accessibilityIdentifier("settings.browser.handoff.resume.\(handoff.id)")
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .listRowBackground(handoff.id == focusedHandoffID ? CubbyTokens.warningSurface : nil)
-            }
-        } header: {
-            Text("Waiting for you")
-        } footer: {
-            Text(
-                "Sign in or check the store's own page in Chrome, then choose Resume so the extension tries again."
-            )
-        }
-    }
-
     private var connectSection: some View {
         Section {
             if let issued {
@@ -141,7 +102,7 @@ struct BrowserCompanionSettingsSection: View {
                 .accessibilityIdentifier("settings.browser.copyCode")
                 Text(
                     """
-                    1. Install Cubby Browser Companion from the Chrome Web Store (trusted testers) or load it unpacked.
+                    1. Install Cubby Capture from the Chrome Web Store (trusted testers) or load it unpacked.
                     2. Open the extension and choose Connect.
                     3. Paste this code. It works once.
                     """
@@ -172,19 +133,14 @@ struct BrowserCompanionSettingsSection: View {
         }
     }
 
-    private var notificationSection: some View {
+    private var webSettingsSection: some View {
         Section {
-            Toggle("Mac sign-in notifications", isOn: notificationsBinding)
-                .disabled(overview == nil || savingNotifications)
-                .accessibilityIdentifier("settings.browser.macSignInNotifications")
             Link(destination: model.webHandoff.url(.route(path: "/settings", fragment: "browser-companion")))
             {
                 Label("All browser settings on the web", systemImage: CubbyIcon.externalLink.systemName)
             }
         } footer: {
-            Text(
-                "When a store asks you to sign in, your Mac shows one notification per account that opens the store's page in Chrome. Per-store capture and approved stores are on the web."
-            )
+            Text("Approved stores and capture defaults are managed on the web.")
         }
     }
 
@@ -196,24 +152,14 @@ struct BrowserCompanionSettingsSection: View {
             set: { if !$0 { pendingRevoke = nil } })
     }
 
-    private var notificationsBinding: Binding<Bool> {
-        Binding(
-            get: { overview?.settings.macSignInNotifications ?? false },
-            set: { enabled in Task { await setNotifications(enabled) } })
-    }
-
     private func load() async {
         guard model.phase == .signedIn, !loading else { return }
         loading = true
         defer { loading = false }
         let client = model.client
         do {
-            let loaded = try await client.fetchBrowserCompanionOverview()
-            overview = loaded
-            handoffs = loaded.handoffs
+            overview = try await client.fetchBrowserCompanionOverview()
             loadError = nil
-            BrowserCompanionNotificationCoordinator.shared.apply(loaded.settings)
-            BrowserCompanionNotificationCoordinator.shared.apply(handoffs: loaded.handoffs)
         } catch  where !error.isCancellation {
             loadError = error.userMessage
         } catch {}
@@ -248,47 +194,13 @@ struct BrowserCompanionSettingsSection: View {
         }
     }
 
-    private func resume(_ handoff: BrowserHandoff) async {
-        busyIDs.insert(handoff.id)
-        defer { busyIDs.remove(handoff.id) }
-        do {
-            _ = try await model.client.resumeBrowserCaptureHandoff(
-                ResumeBrowserHandoffInput(coordinationId: handoff.id))
-            actionError = nil
-            handoffs.removeAll { $0.id == handoff.id }
-            BrowserCompanionNotificationCoordinator.shared.apply(handoffs: handoffs)
-        } catch {
-            actionError = error.userMessage
-        }
-    }
-
-    private func setNotifications(_ enabled: Bool) async {
-        savingNotifications = true
-        defer { savingNotifications = false }
-        do {
-            if enabled, await NotificationSystemPermission.status() == .notDetermined {
-                _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [
-                    .alert, .sound,
-                ])
-            }
-            let settings = try await model.client.updateBrowserCompanionSettings(
-                UpdateMemberBrowserCompanionSettingsInput(macSignInNotifications: enabled))
-            overview?.settings = settings
-            actionError = nil
-            BrowserCompanionNotificationCoordinator.shared.apply(settings)
-            if enabled { await BrowserCompanionNotificationCoordinator.shared.check() }
-        } catch {
-            actionError = error.userMessage
-        }
-    }
-
     // MARK: Formatting
 
     static var defaultDeviceLabel: String {
         "\(AppModel.suggestedDeviceName) Chrome"
     }
 
-    /// "Extension 0.8.0 · Seen 3 hours ago · 12 captures · 2 sites".
+    /// "Extension 0.12.0 · Seen 3 hours ago · 12 captures · 2 sites".
     static func grantDetail(_ grant: BrowserCompanionGrantSummary, now: Date = .now) -> String {
         var parts: [String] = []
         parts.append(grant.extensionVersion.map { "Extension \($0)" } ?? "Not connected yet")
@@ -319,7 +231,7 @@ struct BrowserCompanionSettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                BrowserCompanionSettingsSection(focusedHandoffID: request.handoffID)
+                BrowserCompanionSettingsSection()
             }
             .formStyle(.grouped)
             .font(.cubbyBody)

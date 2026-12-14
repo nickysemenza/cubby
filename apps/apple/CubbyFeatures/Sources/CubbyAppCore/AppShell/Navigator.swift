@@ -290,9 +290,7 @@ package final class Navigator {
             // Not navigation: the confirmation dialog in `RootView` takes this once answered.
             pendingCliAuth = CliAuthRequest(port: port, nonce: nonce)
         case .browserSettings:
-            pendingBrowserCompanion = BrowserCompanionRequest(handoffID: nil)
-        case .browserHandoff(let id):
-            pendingBrowserCompanion = BrowserCompanionRequest(handoffID: id)
+            pendingBrowserCompanion = BrowserCompanionRequest()
         }
     }
 
@@ -391,14 +389,12 @@ package final class Navigator {
     }
 }
 
-/// One request to show Browser Companion settings, optionally focused on a paused sign-in
-/// handoff. A fresh `token` makes a repeated link to the same handoff a new request.
+/// One request to show Browser Companion settings. A fresh `token` makes a repeated link a new request.
 package struct BrowserCompanionRequest: Hashable, Identifiable {
-    package let handoffID: String?
     package let token = UUID()
     package var id: UUID { token }
 
-    package init(handoffID: String?) { self.handoffID = handoffID }
+    package init() {}
 }
 
 /// One request to show Camera: the mode (nil keeps the current one), Count's write mode, and
