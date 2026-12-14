@@ -445,4 +445,31 @@ describe("Google Calendar sync", () => {
       ),
     ).toEqual([["2031-06-15", "Synthetic bounded"]]);
   });
+
+  it("keeps listGoogleCalendars read-only and materializes Company Holidays on first toggle", async () => {
+    const before = await listGoogleCalendars(ctx.db, ctx.actor.userId);
+    const holidays = before.householdSources.find(
+      (entry) => entry.kind === "company_holidays",
+    );
+    expect(holidays).toMatchObject({
+      id: "virtual:company-holidays",
+      enabled: false,
+    });
+    // Zero rows were written by the read-only list query.
+    const storedBefore = await getDb(ctx.db)
+      .select()
+      .from(googleCalendarSource);
+    expect(storedBefore).toHaveLength(0);
+
+    // Enabling via the synthesized id creates and enables the row cleanly.
+    const after = await updateGoogleCalendar(ctx.db, ctx.actor.userId, {
+      id: holidays!.id,
+      enabled: true,
+    });
+    const enabled = after.householdSources.find(
+      (entry) => entry.kind === "company_holidays",
+    );
+    expect(enabled?.enabled).toBe(true);
+    expect(enabled?.id).not.toBe("virtual:company-holidays");
+  });
 });

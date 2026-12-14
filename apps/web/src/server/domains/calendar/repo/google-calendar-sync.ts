@@ -1025,16 +1025,34 @@ async function readSourceRows(db: Database, where: SQL | undefined) {
   );
 }
 
+const synthesizedCompanyHolidaysOut = (): GoogleCalendarSourceOut => ({
+  id: COMPANY_HOLIDAYS_REMOTE_ID,
+  accountId: null,
+  remoteCalendarId: COMPANY_HOLIDAYS_REMOTE_ID,
+  kind: "company_holidays",
+  name: COMPANY_HOLIDAYS_NAME,
+  color: COMPANY_HOLIDAYS_COLOR,
+  timeZone: null,
+  accessRole: null,
+  primary: false,
+  isCubbySubscription: false,
+  enabled: false,
+  memberId: null,
+  unavailableAt: null,
+  sync: null,
+});
+
 /**
  * The viewer's Google connections with every discovered calendar, other
  * members' connections with only their enabled calendars, and the
- * household-wide virtual sources.
+ * household-wide virtual sources. Strictly read-only so it can run on
+ * `HYPERDRIVE_CACHED` (`cubby_cached_read`): if the virtual Company Holidays
+ * row does not exist yet, it is synthesized disabled until a mutation writes it.
  */
 export async function listGoogleCalendars(
   db: Database,
   actorUserId: string,
 ): Promise<ListGoogleCalendarsOut> {
-  await ensureCompanyHolidaysSource(db);
   const now = new Date();
   const q = getDb(db);
   const accounts = await q
@@ -1078,11 +1096,15 @@ export async function listGoogleCalendars(
         accounts.find((r) => r.id === a.accountId)?.userId === actorUserId,
       ),
   );
+  const householdSources = sources
+    .filter((entry) => entry.source.accountId === null)
+    .map((entry) => sourceOut(entry, now));
+  if (!householdSources.some((entry) => entry.kind === "company_holidays")) {
+    householdSources.push(synthesizedCompanyHolidaysOut());
+  }
   return {
     connections,
-    householdSources: sources
-      .filter((entry) => entry.source.accountId === null)
-      .map((entry) => sourceOut(entry, now)),
+    householdSources,
   };
 }
 
@@ -1228,11 +1250,25 @@ export async function updateGoogleCalendar(
   input: UpdateGoogleCalendarInput,
   options: UpdateGoogleCalendarOptions = {},
 ): Promise<ListGoogleCalendarsOut> {
+  const isSynthesizedCompanyHolidays = input.id === COMPANY_HOLIDAYS_REMOTE_ID;
+  if (isSynthesizedCompanyHolidays) {
+    await ensureCompanyHolidaysSource(db);
+  }
   const [row] = await getDb(db)
     .select({ source: googleCalendarSource, ownerUserId: account.userId })
     .from(googleCalendarSource)
     .leftJoin(account, eq(account.id, googleCalendarSource.accountId))
-    .where(sql`${googleCalendarSource.id}::text = ${input.id}`)
+    .where(
+      isSynthesizedCompanyHolidays
+        ? and(
+            isNull(googleCalendarSource.accountId),
+            eq(
+              googleCalendarSource.remoteCalendarId,
+              COMPANY_HOLIDAYS_REMOTE_ID,
+            ),
+          )
+        : sql`${googleCalendarSource.id}::text = ${input.id}`,
+    )
     .limit(1);
   if (!row)
     throw createAppError("CONSTRAINT_VIOLATION", "Google calendar not found.");
