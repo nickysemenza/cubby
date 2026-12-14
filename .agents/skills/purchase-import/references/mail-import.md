@@ -34,6 +34,11 @@ recovery when Code Mode is unavailable.
    itemizes that same Purchase. Other related lifecycle and duplicate confirmation Emails
    reach you even when their Purchase is already itemized: inspect and record
    their package evidence before resolving them.
+   Check `known.pendingQuestion` first. For `purchase_link`, skip extraction,
+   prepare and escalation. Use `purchase_import.mail_resolve` to link a proven
+   target or preserve the unresolved member_decision with `disposition.question`
+   set to `purchase_link` and the same `disposition.waitingOn`. Explain the
+   evidence gap. Otherwise follow `importTool` when extracting.
 2. The claim's `read` is the Email's first `mcp__cubby__purchase_import_read` `mail_read`
    read; `readError` instead names why Cubby could not read it. Call
    `purchase_import_read` `mail_read` only for an attachment's original (`attachmentId`,
@@ -56,11 +61,12 @@ recovery when Code Mode is unavailable.
      `member_decision` with a typed question when the offered actions can
      resolve the remaining choice.
      - After commit refuses `PURCHASER_EVIDENCE_REQUIRED` `absent=ambiguous`,
-       add `question: "purchaser"` for a choice about who purchased.
+       set `disposition.question` to `"purchaser"` for a choice about who purchased.
      - When the choice is whether this source belongs to an existing Purchase
-       or is distinct, set `question: "purchase_link"` and name the Email's
-       sole order ID and Vendor in `waitingOn`. Use the Email's Link or Mark
-       distinct action to save a supported answer. Mark distinct returns the unchanged
+       or is distinct, set `disposition.question` to `"purchase_link"` and name the Email's
+       sole order ID and Vendor in `disposition.waitingOn`. Keep `question`
+       inside `disposition`. The member can use Link or Mark distinct to
+       save a supported answer. Mark distinct returns the unchanged
        source to Agent research and authorizes a later import as a new Purchase;
        it does not authorize linking to that candidate or resolving the Email
        unrelated. A link remains blocked until an accepted source observation
@@ -77,25 +83,23 @@ recovery when Code Mode is unavailable.
      member selects those records for a Member session.
      `disposition` is always an object, never a bare word:
      `{"kind":"unresolved","category":"missing_evidence","reason":"what is missing","waitingOn":{"kind":"order","orderId":"…","vendorId":"VEN-…"}}`.
-     The claim's `known` holds the lookups an Email usually starts with:
-     `senderVendor`, the Vendor its sender proves (null when none), and
-     `known.purchases` lists the order phase’s candidates. `basis: "order_id"`
-     names a live Purchase (at most 5) whose order id is one of
-     `orderIds`, the order identifiers Cubby recognized in the Email, with
-     `imported` true when an import already itemized it. Use them instead of
-     repeating those lookups; look up only what they lack, such as an order id
-     Cubby did not recognize. Advisory entries are Purchases of the sender's
-     Vendor that may already be this order: `basis: "thread"` when
-     another Email in this Gmail thread produced or links it, and
-     `basis: "statement_lump"` when a card or bank booking holds it as one
-     unitemized line near this Email's date. Candidacy is not proof. Compare the
-     identifier, lines, total and date in this Email with each candidate: the
-     same order is the import's target Purchase, never a second Purchase; an
-     order you confirm is different goes in `distinctFromPurchases`. Without a
-     matching order id, an import beside an unreviewed candidate is refused.
-     For a candidate returned by prepare or commit, compare the accepted source,
-     purchaser and exact line evidence before linking it. Preserve existing
-     member decisions. A similar total and a nearby date cannot prove identity.
+     Reuse the claim's `known` facts. Look up only missing facts.
+     `senderVendor` is the proven sender Vendor or null. `orderIds` lists
+     recognized IDs. In `known.purchases`, `basis: "order_id"` identifies
+     up to five live matches. `imported` means already itemized by import.
+     Other same-Vendor candidates are advisory. `thread` shares a Gmail
+     thread with a linked or imported Email. `statement_lump` is a nearby
+     unitemized card or bank booking. Compare identifiers, lines, totals
+     and dates. Date and amount alone cannot prove identity. If only
+     different-amount statement entries appear, submit the printed total
+     to prepare for duplicate checks. Leave a missing order date null.
+     Cubby can use the verified Email's received date.
+
+     Delegated Runs must omit `distinctFromPurchases`. Preserve member
+     decisions. Link only a proven target after comparing accepted source,
+     purchaser and exact lines. If prepare or commit identifies a plausible
+     duplicate and linking remains ambiguous, use the typed Purchase question
+     above for a sole order and Vendor. Never create a duplicate to bypass review.
 3. Decide what the Email is:
    - **A pre-payment notice** that says it is not a receipt and that a
      receipt follows (a charge summary, payment pending): resolve it
@@ -125,9 +129,9 @@ recovery when Code Mode is unavailable.
      For an ordinary complete Email body without attachments or omitted content,
      call `import_extracted_order` once with `source` (kind `mail`, the claim's mailboxId,
      messageId and read checksum), the Vendor, the target Purchase when
-     `known.purchases` holds this order (otherwise
-     `distinctFromPurchases` for each reviewed candidate it is not),
-     `extraction` and `products`. Include `candidate.sourceReferences`: literal
+     `known.purchases` proves this order,
+     `extraction` and top-level `products`. Include `extraction.candidate.payments`
+     (an empty array when no payments are printed). Include `candidate.sourceReferences`: literal
      excerpts for the order ID, order date, printed total, and one per line and
      payment in order. Use null when the corresponding optional fact is absent.
      Supply one Product decision per extracted line,
@@ -147,7 +151,15 @@ recovery when Code Mode is unavailable.
      recover its durable receipt before changing facts. Incomplete evidence must
      stay incomplete, never a generic invented merchandise line.
 
-     Attachments, supporting originals and multi-order sources use the exception
+     If printed line amounts disagree with the grand total, preserve both.
+     Use `needs_review` with reason `sum_mismatch` and detail the difference.
+     Never infer tax, fees or payments to balance the order.
+
+     Copy a line's optional `productUrl` verbatim from the claimed
+     `read.content.links[].href` or omit it. Never reconstruct it from a
+     product ID, web search or redirect.
+
+     Omitted content, attachments, supporting originals and multi-order sources use the exception
      flow: `purchase_import` `prepare` the order from this Email
      (`source.kind: "mail_message"`, `externalKey`
      `gmail:<mailboxId>:<messageId>`, the read `checksum` as both source and
@@ -257,39 +269,30 @@ inventing them.
 
 ## Preparation and validation recovery
 
-Each `prepare` order carries `lineIds` beside `extraction`, with one unique,
-stable id per `extraction.candidate.lines` entry in the same order. For example,
-`{ extraction: { status: "ready", candidate: <source facts> }, lineIds: ["item-1", "delivery"] }`
-describes a candidate with two lines. The extraction contains source facts;
-the order envelope contains their stable identities.
+Mail `prepare` takes `input: { orders: [...] }` only. Omit `_runExecution`
+and `distinctFromPurchases` entirely, even empty arrays. Give each order
+a unique `itemOperationId` and `lineIds` beside `extraction`, one unique
+stable id per candidate line in order.
 
 A returned public Run code is for reporting. On the Mail coordinator, the host
-supplies `_runExecution.runId` and generation; supply the stable operation id
-and any item operation ids the action requires. `mail_resolve` takes one too:
-send one stable `operationId` per intended outcome (the host derives one from
-the exact request when you omit it); a retry replays and a changed request
-under the same id refuses. A member session names the Run its batch already
+supplies Run identity, generation and a stable operation id from the exact
+request when omitted. Retry unchanged input to replay. Reusing an id for
+changed facts refuses. A member session names the Run its batch already
 has as `_runExecution.run` (the `runId` its first resolve or preparation
 returned), so one batch keeps one Run. Keep the claimed Email identity
 and checksum explicit, including on retries after another Email is claimed.
 The host records progress when claiming work; use `mail_resolve` for an Email's
 unresolved gap and the stop tool only for a Run-wide provider failure.
 
-Before calling an action whose input fields are not in the tool's published
-schema, call that tool with `action: "describe", input: { actions: ["<action>"] }`.
-Use that live schema for the entire payload, including optional/nullable facts;
-do not infer field names from an older example. Only tools whose published
-input offers `_runExecution` accept that envelope.
+For unpublished fields call the tool with
+`action: "describe", input: { actions: ["<action>"] }` first. Follow the live
+schema, including optional and nullable fields. Send `_runExecution` only
+where offered. On validation failure correct the payload using `input_schema`
+or `describe` before retrying. Record any remaining blocker and move on.
 
-On input validation failure, use the returned `input_schema` recovery contract
-(or call `describe`) and correct the payload before another call. An unchanged
-payload repeats the same failure. Repair schema errors. When an Email remains
-unresolved, record its concrete blocker and claim the next Email.
-
-A `prepare` under a new `operationId` that repeats orders this Run already
-prepared (a retried coordinator) returns that earlier preparation, whose
-`operationId` is the one `commit` names. Changed orders reusing a prepared
-`itemOperationId` conflict; prepare changed evidence under new item ids.
+Repeated orders return the original preparation even under a new `operationId`.
+Use the original ID for `commit`. Changed evidence requires fresh
+`itemOperationId` values to avoid conflicts.
 Line `candidates` list only Products sharing the item's identity; tax,
 shipping and other non-principal lines have none.
 Input rejection has not prepared an order. For an interrupted write whose

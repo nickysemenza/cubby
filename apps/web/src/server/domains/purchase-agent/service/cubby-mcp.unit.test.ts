@@ -359,6 +359,34 @@ describe("stampGeneration", () => {
     expect(nested.input._runExecution).toEqual(args._runExecution);
   });
 
+  it("takes prepare item identities only from orders in delegated runs", async () => {
+    const args = {
+      action: "prepare",
+      input: {
+        orders: [{ itemOperationId: "item-a" }, { itemOperationId: "item-b" }],
+      },
+      _runExecution: { operationId: "root", itemOperationIds: ["other"] },
+    };
+    const stamped = await stampGeneration(args, async () => "host", "run");
+    expect(stamped).toEqual({
+      ...args,
+      _runExecution: { operationId: "root", runId: "run", generation: "host" },
+    });
+    for (const distinctFromPurchases of [[], ["synthetic"]]) {
+      const input = { ...args.input, distinctFromPurchases };
+      const normalized = await stampGeneration(
+        { ...args, input },
+        async () => "host",
+        "run",
+      );
+      expect(normalized.input).toEqual(
+        distinctFromPurchases.length ? input : args.input,
+      );
+    }
+    expect(await stampGeneration(args, async () => undefined)).toEqual(args);
+    expect(args._runExecution.itemOperationIds).toEqual(["other"]);
+  });
+
   it("leaves a member's public run code alone", async () => {
     const stamped = await stampGeneration(
       {

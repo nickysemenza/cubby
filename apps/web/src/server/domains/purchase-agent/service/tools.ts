@@ -289,7 +289,7 @@ export function runAgentTools(
           typeof output === "object" &&
           output !== null &&
           !Array.isArray(output)
-            ? { ...output, importTool: claimImportTool(output) }
+            ? { importTool: claimImportTool(output), ...output }
             : output;
         const handoff =
           purpose === "mail_import" && currentEmail

@@ -391,18 +391,25 @@ async function checkMailScope(
   const verifyLine = (line: ExtractedPurchaseLine) => {
     verifyPrintedLineIdentity(line, printed ? (printed.bodyText ?? "") : null);
     if (!line.sku && !line.productUrl) return;
-    requireProof(!!known?.senderVendor && !!printed);
+    requireProof(
+      !!known?.senderVendor && !!printed,
+      "Omit sku and productUrl without a sender-proven Vendor and the claimed Email body.",
+    );
     if (line.sku) {
       const sku = new RegExp(
         `(?:^|[^\\p{L}\\p{N}_-])${escapeRegExp(line.sku)}(?:$|[^\\p{L}\\p{N}_-])`,
         "u",
       );
       const body = printed?.bodyText ?? "";
-      requireProof(sku.test(body) && body.includes(line.title));
+      requireProof(
+        sku.test(body) && body.includes(line.title),
+        "Omit sku unless both the SKU and exact line title appear in the claimed Email body.",
+      );
     }
     if (line.productUrl)
       requireProof(
         printed?.links.some((link) => link.href === line.productUrl) === true,
+        "Copy productUrl exactly from the claimed read.content.links[].href or omit it. A reconstructed or redirected URL is not evidence.",
       );
   };
   const externalKey = `${source.provider}:${claimed.mailboxId}:${claimed.messageId}`;
@@ -880,8 +887,11 @@ async function checkPreparedSource(
       order.targetPurchaseId ?? null,
     );
     requireAssigned(
-      !order.distinctFromPurchases?.length &&
-        !order.purchaser &&
+      !order.distinctFromPurchases?.length,
+      "A delegated import cannot mark candidates distinct. If identity is ambiguous, use mail_resolve with disposition.category member_decision and disposition.question purchase_link.",
+    );
+    requireAssigned(
+      !order.purchaser &&
         !order.via &&
         !order.primaryDocumentImageId &&
         !order.screenshotImageId,

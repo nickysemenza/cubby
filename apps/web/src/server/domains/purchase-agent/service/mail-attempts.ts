@@ -1,6 +1,7 @@
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { mailMessageRef } from "@cubby/schemas/mailbox-research";
 import type { ToolCall } from "@earendil-works/pi-ai";
+import type { AgentState } from "@earendil-works/pi-durable";
 import { z } from "zod";
 
 import type { EscalationStore } from "./escalation";
@@ -35,7 +36,11 @@ const CURRENT = CURRENT_MAIL_SOURCE_KEY;
 const currentEvidence = z.object({
   source: evidence,
   complete: z.boolean(),
+  purchaseLinkPending: z.boolean().optional(),
   text: z.string().optional(),
+});
+const heldClaim = z.object({
+  known: z.object({ pendingQuestion: z.literal("purchase_link") }),
 });
 const completeClaim = z.object({
   read: z.object({
@@ -57,14 +62,36 @@ const completeClaim = z.object({
 });
 
 /**
- * The writer an Email claim admits: complete, attachment-free compact evidence
- * takes `import_extracted_order`, anything else the exception flow. Said at
- * claim time so no attempt is spent finding out.
+ * Resolve pending link questions before extraction. Otherwise the complete
+ * compact read selects the ordinary writer and partial evidence needs prepare.
  */
 export function claimImportTool(claimed: unknown) {
+  if (heldClaim.safeParse(claimed).success)
+    return "purchase_import.mail_resolve";
   return completeClaim.safeParse(claimed).success
     ? EXTRACT_ORDER_TOOL
     : "purchase_import.prepare";
+}
+
+/** Forget discoveries from the last Email and select the current writer.
+ * The coordinator uses Pi's default tool set. Respect explicit allowlists. */
+export function mailClaimTools(
+  previous: AgentState["modelTools"],
+  discovered: ReadonlySet<string>,
+  ordinary: boolean,
+): AgentState["modelTools"] {
+  if (Array.isArray(previous))
+    return previous.filter(
+      (name) =>
+        !discovered.has(name) && (ordinary || name !== EXTRACT_ORDER_TOOL),
+    );
+  const remove = new Set(previous?.remove);
+  if (ordinary) remove.delete(EXTRACT_ORDER_TOOL);
+  else remove.add(EXTRACT_ORDER_TOOL);
+  return {
+    remove: [...remove],
+    add: (previous?.add ?? []).filter((name) => !discovered.has(name)),
+  };
 }
 
 /** Semantic attempts belong to source evidence, not a claim, model turn or tool name. */
@@ -77,7 +104,10 @@ export function mailAttempts(store: EscalationStore) {
   return {
     source: () => current()?.source,
     extractionBlock: (toolName: string) => {
-      if (toolName === EXTRACT_ORDER_TOOL && !current()?.complete)
+      const value = current();
+      if (value?.purchaseLinkPending)
+        return "An existing Purchase-link question blocks extraction. Use mail_resolve to preserve the question or link a proven target.";
+      if (toolName === EXTRACT_ORDER_TOOL && !value?.complete)
         return "This Email requires the exception flow because its admitted evidence is incomplete or contains attachments. Use purchase_import.prepare with the available evidence; this handoff consumes no extraction attempt.";
       return undefined;
     },
@@ -89,6 +119,7 @@ export function mailAttempts(store: EscalationStore) {
     },
     observeClaim(result: unknown) {
       const parsed = claim.safeParse(result);
+      const purchaseLinkPending = heldClaim.safeParse(result).success;
       const complete = completeClaim.safeParse(result);
       // A none/stopped/unreadable claim must not reuse the previous original.
       store.write(
@@ -101,16 +132,18 @@ export function mailAttempts(store: EscalationStore) {
                 checksum:
                   parsed.data.read?.checksum ?? parsed.data.email.checksum,
               },
-              complete: complete.success,
-              text: complete.success
-                ? [
-                    complete.data.read.subject,
-                    complete.data.read.content.preheader,
-                    complete.data.read.content.bodyText,
-                  ]
-                    .filter(Boolean)
-                    .join("\n")
-                : undefined,
+              purchaseLinkPending,
+              complete: complete.success && !purchaseLinkPending,
+              text:
+                complete.success && !purchaseLinkPending
+                  ? [
+                      complete.data.read.subject,
+                      complete.data.read.content.preheader,
+                      complete.data.read.content.bodyText,
+                    ]
+                      .filter(Boolean)
+                      .join("\n")
+                  : undefined,
             })
           : "",
       );

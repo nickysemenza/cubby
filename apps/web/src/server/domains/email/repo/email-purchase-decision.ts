@@ -482,6 +482,20 @@ export async function assertPurchaseLinkQuestion(
   );
 }
 
+/** Include explicit member outcomes, which can supersede the last Run receipt. */
+export async function pendingPurchaseLinkQuestion(
+  db: Database,
+  emailId: EmailId,
+  checksum: string,
+) {
+  const [latest] = await mailOutcomeHistory(db, emailId);
+  return (
+    latest?.checksum === checksum &&
+    latest.judgment.kind === "unresolved" &&
+    latest.judgment.question === "purchase_link"
+  );
+}
+
 export async function readPurchaseLinkResolutionHistory(
   db: Database,
   mail: MailLinkEvidence,
