@@ -61,9 +61,9 @@ const order = {
   intent: "save",
   trigger: "manual",
   pageUrl: "https://shop.example.test/account/orders/5550001234567",
-  orderId: "#103565",
-  title: "Order #103565",
-  compactText: "Order #103565 Synthetic widget $10.00 Total $10.00",
+  orderId: "#501234",
+  title: "Order #501234",
+  compactText: "Order #501234 Synthetic widget $10.00 Total $10.00",
 };
 
 const clipped = (deduped: boolean): BrowserClipOut => ({
@@ -71,7 +71,7 @@ const clipped = (deduped: boolean): BrowserClipOut => ({
   intent: "save",
   stage: "settled",
   entity: { kind: "purchase", shortcode: "PUR-AAAA", title: null },
-  preview: { summary: "Synthetic shop #103565" },
+  preview: { summary: "Synthetic shop #501234" },
   attachedMedia: [],
   reviewReasons: [],
   domainApproved: true,

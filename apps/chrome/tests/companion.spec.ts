@@ -709,7 +709,7 @@ test("an order list syncs the orders Cubby lacks, enriches the ones it has, and 
       ]),
     );
     // Activity names orders; the list's detail paths are never kept.
-    expect(stored).not.toContain("8172986007750");
+    expect(stored).not.toContain("9000001234567");
     expect(stored).not.toContain("/orders/8");
   } finally {
     await harness.cleanup();

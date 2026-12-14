@@ -22,11 +22,11 @@ export const ACCOUNT = "https://account.shop.example";
 export const LIST_URL = `${ACCOUNT}/orders`;
 /** Printed order number → the opaque id its detail path carries. */
 export const ORDERS: Record<string, string> = {
-  "103565": "8172986007750",
+  "501234": "9000001234567",
   "103566": "8172986007751",
   "103567": "8172986007752",
 };
-export const FIRST_ORDER = "103565";
+export const FIRST_ORDER = "501234";
 export const SECOND_ORDER = "103566";
 export const THIRD_ORDER = "103567";
 export const orderUrl = (orderId: string) =>

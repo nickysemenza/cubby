@@ -515,9 +515,9 @@ describe("generic order memory", () => {
     const p = ports({
       orderMemory: vi.fn(async () => ({
         ...NO_MEMORY,
-        locatedOrderId: "#103565",
+        locatedOrderId: "#501234",
       })),
-      extractOrder: vi.fn(async () => ({ ...extracted, orderId: "#103565" })),
+      extractOrder: vi.fn(async () => ({ ...extracted, orderId: "#501234" })),
     });
     await run(
       input({
@@ -530,7 +530,7 @@ describe("generic order memory", () => {
         ...p,
         readPurchase: vi.fn(async () => ({
           ...booked({ itemized: false }),
-          orderId: "103565",
+          orderId: "501234",
         })),
       },
     );
@@ -543,7 +543,7 @@ describe("generic order memory", () => {
     );
     expect(p.rememberOrder).toHaveBeenCalledWith(
       expect.objectContaining({
-        orderKey: "order:103565",
+        orderKey: "order:501234",
         detailUrl: "https://shop.example.test/account/orders/5550001234567",
       }),
     );

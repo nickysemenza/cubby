@@ -1410,15 +1410,15 @@ describe("Browser Companion guards", () => {
       const { db, first: a } = t;
       await a.charge(10, "2026-02-01", "Synthetic shop");
       const locator = `https://${SHOP_HOST}/account/orders/5550001234567`;
-      printedReceipts.set(locator, { orderId: "#103565", total: "10.00" });
+      printedReceipts.set(locator, { orderId: "#501234", total: "10.00" });
       const clip = (trigger: "manual" | "passive") =>
         a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
           trigger,
           pageUrl: locator,
           orderLocatorUrl: locator,
-          title: "Order #103565",
-          compactText: "Order #103565 Synthetic gadget Total $10.00",
+          title: "Order #501234",
+          compactText: "Order #501234 Synthetic gadget Total $10.00",
         });
       const first = await clip("manual");
       expect(first.status).toBe(200);
@@ -1434,7 +1434,7 @@ describe("Browser Companion guards", () => {
             detailUrl: browserOrderLocator.detailUrl,
           })
           .from(browserOrderLocator),
-      ).toEqual([{ orderKey: "order:103565", detailUrl: locator }]);
+      ).toEqual([{ orderKey: "order:501234", detailUrl: locator }]);
 
       // The locator page names no order number; the recorded locator does.
       const context = (body: Record<string, unknown>) =>
@@ -1447,7 +1447,7 @@ describe("Browser Companion guards", () => {
       const byNumber = (
         await context({
           url: `https://${SHOP_HOST}/account/orders`,
-          orderId: "103565",
+          orderId: "501234",
         })
       ).body as BrowserContextOut;
       expect(byNumber.purchase?.shortcode).toBe(shortcode);

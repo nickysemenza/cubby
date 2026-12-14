@@ -373,7 +373,7 @@ export const browserMediaReservation = pgTable(
  *
  * - `detailUrl`: the HTTPS order detail page the member opened on the
  *   merchant's own origin, so an opaque locator (`/orders/5550001234567` for
- *   order `#103565`) can be found again by popup lookups and background
+ *   order `#501234`) can be found again by popup lookups and background
  *   `order_detail` tasks. Never a signed, tokenized, redirect or tracking URL.
  * - `receiptFingerprint`: a digest of the normalized receipt facts last read,
  *   so a passive revisit of an unchanged order is answered before any AI call.

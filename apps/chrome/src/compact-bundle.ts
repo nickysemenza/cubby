@@ -955,7 +955,7 @@ export function compactPageBundle(limits: {
       .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/gu, "[email]")
       .replace(/\b[A-Za-z0-9_\-+/=]{32,}\b/gu, "[token]");
   /**
-   * Order numbers a text labels as such (`Order #103565`, `Order Number:
+   * Order numbers a text labels as such (`Order #501234`, `Order Number:
    * SYN-1001`, `Confirmation #A1B2C3`), never a bare number. The same rule
    * `inspect.ts` applies; a page function cannot import it.
    */

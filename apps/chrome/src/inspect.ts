@@ -4,15 +4,15 @@
  *
  * Order identity is ranked, strongest first:
  * - JSON-LD `Order.orderNumber`;
- * - a labeled heading or line (`Order #103565`, `Order Number: SYN-1001`,
- *   `Confirmation #A1B2C3`) or the page title (`Order #103565 - Shop`);
+ * - a labeled heading or line (`Order #501234`, `Order Number: SYN-1001`,
+ *   `Confirmation #A1B2C3`) or the page title (`Order #501234 - Shop`);
  * - an `orderID` / `orderNumber` / `order_id` query parameter the page also
  *   shows.
  * A query parameter the page does not show, or a path id, is only a weak
  * candidate. A number nobody labels (a price, a phone number, a tracking
  * number such as `1Z…` or a long carrier number) is never an order number.
  *
- * An opaque detail path (`/orders/8172986007750` naming order `#103565`) is a
+ * An opaque detail path (`/orders/9000001234567` naming order `#501234`) is a
  * navigation locator, kept apart as `orderLocatorUrl` with no query string.
  * Two different strong order numbers on one page are a conflict: the page
  * names no single order, so passive capture backs off.

@@ -12,12 +12,12 @@ use a disposable profile.
   `inspectBundle` (`inspect.ts`) into a page kind (`pdf`, `recipe`, `order`,
   `order_list`, `product` or `page`) and:
   - **Order number.** The number comes from JSON-LD, a labeled heading
-    ("Order #103565"), the page title, or a query parameter the page also
+    ("Order #501234"), the page title, or a query parameter the page also
     shows. Up to five candidates are kept, and tracking numbers are never
     candidates. Two different strong numbers on one page are a conflict, and
     such a page is never sent on its own.
   - **Order locator.** An opaque detail path such as
-    `/orders/8172986007750` is sent as `orderLocatorUrl`, never as the order
+    `/orders/9000001234567` is sent as `orderLocatorUrl`, never as the order
     number.
   - **Order lines.** Each line carries its title, variant, quantity, amount,
     SKU and product link (origin and path, plus a `variant` or `sku`

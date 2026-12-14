@@ -174,7 +174,7 @@ test("order-list detail links that act, sign in, carry secrets or leave the stor
       unsafe,
     ).toBe(false);
   for (const safe of [
-    `${ACCOUNT}/orders/8172986007750`,
+    `${ACCOUNT}/orders/9000001234567`,
     `${ACCOUNT}/orders?id=AB123`,
     `https://shop.example/account/orders/AB-123`,
     `${ACCOUNT}/orders/AB123/confirmation`,
