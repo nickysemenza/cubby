@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { MemberAvatar } from "~/entity/components/member-avatar";
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import {
@@ -24,6 +25,7 @@ import {
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Picker } from "~/ui/forms/picker";
+import { PeopleIcon } from "~/ui/icons/people.gen";
 import { SyncIcon } from "~/ui/icons/sync.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -200,11 +202,32 @@ export function GoogleCalendarPicker({
     () => allRows.filter(({ source }) => source.enabled).length,
     [allRows],
   );
-  const memberLabel = (memberId: string | null) =>
-    memberId
-      ? (members.find(({ shortcode }) => shortcode === memberId)?.label ??
-        "Member")
-      : "Shared";
+  const memberOptions = useMemo(
+    () => [
+      {
+        value: "shared",
+        label: "Shared",
+        icon: <PeopleIcon className="size-3.5 text-muted-foreground" />,
+      },
+      ...members.map(({ shortcode, label, fullName, image }) => ({
+        value: shortcode,
+        label,
+        icon: (
+          <MemberAvatar
+            ledgerPartyId={shortcode}
+            name={fullName}
+            image={image}
+            size="default"
+          />
+        ),
+      })),
+    ],
+    [members],
+  );
+  const memberByShortcode = useMemo(
+    () => new Map(members.map((member) => [member.shortcode, member])),
+    [members],
+  );
   const singleAccountEmail =
     visibleConnections.length === 1 ? visibleConnections[0]?.email : null;
   const multipleAccounts = visibleConnections.length > 1;
@@ -355,45 +378,71 @@ export function GoogleCalendarPicker({
               {
                 id: "member",
                 header: "Member",
-                width: "152px",
-                cell: ({ source, editable, blocked }) =>
-                  editable && !blocked ? (
-                    <Picker
-                      mode="choose"
-                      compact
-                      label={`Member for ${source.name}`}
-                      disabled={busy}
-                      clearable={false}
-                      value={source.memberId ?? "shared"}
-                      options={[
-                        { value: "shared", label: "Shared" },
-                        ...members.map(({ shortcode, label }) => ({
-                          value: shortcode,
-                          label,
-                        })),
-                        ...(source.memberId &&
-                        !members.some(
-                          ({ shortcode }) => shortcode === source.memberId,
-                        )
-                          ? [{ value: source.memberId, label: "Member" }]
-                          : []),
-                      ]}
-                      onValueChange={(value) => {
-                        const member = ledgerPartyShortcode
-                          .nullable()
-                          .safeParse(value === "shared" ? null : value);
-                        if (member.success)
-                          update.mutate({
-                            id: source.id,
-                            memberId: member.data,
-                          });
-                      }}
-                    />
-                  ) : (
-                    <span className="text-muted-foreground">
-                      {memberLabel(source.memberId)}
+                width: "160px",
+                cell: ({ source, editable, blocked }) => {
+                  const assigned = source.memberId
+                    ? memberByShortcode.get(source.memberId)
+                    : undefined;
+                  if (editable && !blocked) {
+                    return (
+                      <Picker
+                        mode="choose"
+                        compact
+                        label={`Member for ${source.name}`}
+                        disabled={busy}
+                        clearable={false}
+                        value={source.memberId ?? "shared"}
+                        options={[
+                          ...memberOptions,
+                          ...(source.memberId && !assigned
+                            ? [
+                                {
+                                  value: source.memberId,
+                                  label: "Member",
+                                  icon: (
+                                    <MemberAvatar
+                                      ledgerPartyId={source.memberId}
+                                      name="Member"
+                                      size="default"
+                                    />
+                                  ),
+                                },
+                              ]
+                            : []),
+                        ]}
+                        onValueChange={(value) => {
+                          const member = ledgerPartyShortcode
+                            .nullable()
+                            .safeParse(value === "shared" ? null : value);
+                          if (member.success)
+                            update.mutate({
+                              id: source.id,
+                              memberId: member.data,
+                            });
+                        }}
+                      />
+                    );
+                  }
+                  return (
+                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                      {source.memberId ? (
+                        <MemberAvatar
+                          ledgerPartyId={source.memberId}
+                          name={assigned?.fullName ?? "Member"}
+                          image={assigned?.image}
+                          size="compact"
+                        />
+                      ) : (
+                        <PeopleIcon aria-hidden className="size-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {source.memberId
+                          ? (assigned?.label ?? "Member")
+                          : "Shared"}
+                      </span>
                     </span>
-                  ),
+                  );
+                },
               },
               {
                 id: "sync",

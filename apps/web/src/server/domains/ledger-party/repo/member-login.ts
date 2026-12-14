@@ -17,6 +17,7 @@ export type MemberLoginUser = {
   id: string;
   name: string;
   email: string;
+  image: string | null;
   ledgerParty: {
     shortcode: LedgerPartyShortcode;
     name: string;
@@ -36,7 +37,12 @@ export async function listMemberLogins(db: Database): Promise<{
 }> {
   const [users, parties] = await Promise.all([
     getDb(db)
-      .select({ id: user.id, name: user.name, email: user.email })
+      .select({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        image: user.image,
+      })
       .from(user)
       .orderBy(asc(user.email)),
     getDb(db)

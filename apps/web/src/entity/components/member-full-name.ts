@@ -12,6 +12,7 @@ type MemberLoginUser = {
   id: string;
   name: string;
   email: string;
+  image?: string | null;
   ledgerParty: { shortcode: string; name?: string } | null;
 };
 
@@ -85,7 +86,7 @@ export function useMemberIdentity({
   userId?: string | null;
   email?: string | null;
   name?: string | null;
-}): { toneKey: string; name: string } {
+}): { toneKey: string; name: string; image: string | null } {
   const index = useCachedMemberIndex();
   const user = index
     ? ((ledgerPartyId ? index.byShortcode.get(ledgerPartyId) : undefined) ??
@@ -100,7 +101,7 @@ export function useMemberIdentity({
     userId ??
     email ??
     resolvedName;
-  return { toneKey, name: resolvedName };
+  return { toneKey, name: resolvedName, image: user?.image ?? null };
 }
 
 /** Cache-only lookup function for pure UI slots that resolve a user's avatar tone key. */
@@ -119,6 +120,7 @@ export type CachedHouseholdMember = {
   shortcode: string;
   label: string;
   fullName: string;
+  image: string | null;
 };
 
 /** Cache-only list of household members linked to a `ledgerParty`, sorted by name. */
@@ -130,7 +132,7 @@ export function useCachedHouseholdMembers(): CachedHouseholdMember[] {
       const fullName =
         user.ledgerParty?.name?.trim() || user.name.trim() || user.email.trim();
       const label = fullName.split(/\s+/u)[0] || fullName;
-      return { shortcode, label, fullName };
+      return { shortcode, label, fullName, image: user.image ?? null };
     })
     .sort((a, b) => a.label.localeCompare(b.label));
 }
