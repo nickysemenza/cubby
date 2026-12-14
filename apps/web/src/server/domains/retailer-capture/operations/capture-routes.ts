@@ -155,6 +155,7 @@ import {
 import {
   ClipRefusal,
   handleClip,
+  titlesMatch,
   type ClipPorts,
   type ClipPurchase,
   type ClipStoreVendor,
@@ -670,6 +671,8 @@ function clipPorts(
               const [locked] = await q
                 .select({
                   id: expense.id,
+                  name: expense.name,
+                  cost: expense.cost,
                   productId: expense.productId,
                 })
                 .from(expense)
@@ -687,6 +690,16 @@ function clipPorts(
                 )
                 .for("update");
               if (!locked) return { kind: "skipped" };
+              // Revalidate paired identity under the Expense row lock so a
+              // concurrent line edit never receives a stale Product link.
+              if (
+                locked.name !== lineInput.name ||
+                !titlesMatch(lineInput.rowTitle, locked.name) ||
+                (lineInput.rowAmount !== undefined &&
+                  locked.cost !== null &&
+                  BigInt(Math.round(lineInput.rowAmount * 100)) !== locked.cost)
+              )
+                return { kind: "skipped" };
               if (locked.productId) {
                 const [existing] = await q
                   .select({
@@ -714,6 +727,12 @@ function clipPorts(
                     hasCover: !!existing.hasCover,
                   };
               }
+              // Serialize Product lookup + creation on the normalized Product
+              // name so concurrent grants enriching different Expenses for the
+              // same new Product never insert duplicates.
+              await q.execute(
+                sql`SELECT pg_advisory_xact_lock(hashtextextended(${`browser-enrich-product:${trimmedName.toLowerCase()}`}::text, 0))`,
+              );
               const matched = await findProductMatch(
                 tx,
                 member,

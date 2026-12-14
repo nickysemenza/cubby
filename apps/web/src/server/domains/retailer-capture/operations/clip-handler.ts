@@ -36,7 +36,7 @@ import {
   tenderClean,
   type LineLinks,
 } from "../policy/ai-receipt-extraction";
-import { sameStoreOrigin } from "../policy/domain-scope";
+import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
@@ -565,12 +565,6 @@ export function lineLinksFor(
       return null;
     return sameStoreOrigin(linkHost, pageHost) ? url : null;
   };
-  const onPublicImageHost = (url: string | null) => {
-    const linkHost = url ? hostOf(url) : null;
-    if (!url || !linkHost || isDeniedBrowserHost(linkHost, store.deniedDomains))
-      return null;
-    return url;
-  };
   const links = new Map<number, LineLinks>();
   const candidates = order.lines.map((line) =>
     evidence.flatMap((row, index) =>
@@ -591,9 +585,7 @@ export function lineLinksFor(
     const productUrl = onStore(
       row.productUrl ? verifiedPageUrl(row.productUrl) : null,
     );
-    const imageUrl = onPublicImageHost(
-      row.imageUrl ? verifiedPageUrl(row.imageUrl) : null,
-    );
+    const imageUrl = safeImageUrl(row.imageUrl, store.deniedDomains);
     const entry: LineLinks = {
       ...(productUrl ? { productUrl } : {}),
       ...(imageUrl ? { imageUrl } : {}),
@@ -646,18 +638,30 @@ function safeStoreUrl(
   return sameStoreOrigin(linkHost, pageHost) ? url : null;
 }
 
+const PRIVATE_IMAGE_HOST_SUFFIX =
+  /(?:^|\.)(?:localhost|local|internal|intranet|corp|lan|arpa)$/u;
+
 /**
- * A verified public HTTPS image URL on any non-denied host: the server never
- * fetches it (the browser staged verified image bytes to R2 with
- * `credentials: "omit"`).
+ * A verified public HTTPS image URL on any non-denied host: rejects IPs,
+ * custom ports, loopback/private suffixes (`localhost`, `.local`, `.internal`,
+ * `.arpa`, etc.) and denied domains. The server never fetches it (the browser
+ * staged verified image bytes to R2 with `credentials: "omit"`).
  */
 function safeImageUrl(
   value: string | undefined,
   deniedDomains: readonly string[],
 ): string | null {
   const url = value ? verifiedPageUrl(value) : null;
-  const linkHost = url ? normalizeBrowserDomain(new URL(url).hostname) : null;
-  if (!url || !linkHost || isDeniedBrowserHost(linkHost, deniedDomains))
+  if (!url) return null;
+  const parsed = new URL(url);
+  if (parsed.port) return null;
+  const linkHost = normalizeBrowserDomain(parsed.hostname);
+  if (
+    !linkHost ||
+    !registrableDomain(linkHost) ||
+    PRIVATE_IMAGE_HOST_SUFFIX.test(linkHost) ||
+    isDeniedBrowserHost(linkHost, deniedDomains)
+  )
     return null;
   return url;
 }
@@ -770,8 +774,7 @@ async function enrichExisting(
     lines,
     pageUrl: input.pageUrl,
     linkUnlinkedProducts:
-      (input.trigger ?? "manual") === "manual" &&
-      (input.intent ?? "save") === "enrich",
+      input.trigger === "manual" && (input.intent ?? "save") === "enrich",
   });
   if (existing.orderId)
     await ports.rememberOrder({

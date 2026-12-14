@@ -122,6 +122,8 @@ const DENIED_HOST_PREFIXES = [
 const DENIED_HOST_SUFFIXES = [
   ".internal",
   ".local",
+  ".localhost",
+  ".arpa",
   ".corp",
   ".lan",
   ".intranet",

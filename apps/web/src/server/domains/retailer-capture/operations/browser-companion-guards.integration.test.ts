@@ -2345,6 +2345,7 @@ describe("Browser Companion guards", () => {
       const payload = {
         destination: "order",
         intent: "enrich",
+        trigger: "manual",
         orderId: "SYN-7202",
         pageUrl: `https://${SHOP_HOST}/account/orders/5550007202`,
         title: "Order SYN-7202",

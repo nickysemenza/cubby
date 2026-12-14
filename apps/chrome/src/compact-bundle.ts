@@ -182,12 +182,14 @@ export function compactPageBundle(limits: {
   const PRIVATE =
     "script,style,noscript,template,input,textarea,select,option,button,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[aria-hidden=true],[hidden],[type=password],[autocomplete*=cc-],[data-private],[data-sensitive]";
   /**
-   * Persistent site chrome, shopping-cart sidebars/flyouts and drawers that
-   * sit alongside an order page (for example, a grocery mini-cart sidebar).
-   * Excluded from page text, tables, labeled lines and order-item extraction.
+   * Persistent shopping-cart sidebars/flyouts and drawers that sit alongside
+   * an order page (for example, a grocery mini-cart sidebar). Deliberately
+   * omits generic `aside` and `dialog` so order-summary sidebars and refund
+   * notices still reach page text, tables and conflict-cue detection.
    */
-  const NON_CONTENT_CHROME =
-    "nav,footer,aside,[role='navigation'],[role='complementary'],[role='dialog'],[aria-label*='shopping cart' i],[aria-label*='mini cart' i],[id*='ewc' i],[class*='ewc-' i],[id*='minicart' i],[class*='minicart' i],[class*='mini-cart' i],[class*='cart-drawer' i],[class*='cart-sidebar' i],[class*='cart-flyout' i],[id*='cart-flyout' i],[data-feature-name*='cart' i]";
+  const CART_SIDEBAR =
+    "[aria-label*='shopping cart' i],[aria-label*='mini cart' i],[id*='ewc' i],[class*='ewc-' i],[id*='minicart' i],[class*='minicart' i],[class*='mini-cart' i],[class*='cart-drawer' i],[class*='cart-sidebar' i],[class*='cart-flyout' i],[id*='cart-flyout' i],[data-feature-name*='cart' i]";
+  const NON_LINE_CHROME = `nav,footer,aside,${CART_SIDEBAR}`;
 
   /**
    * `raw` as origin and path only, resolved against the page; null when it
@@ -727,8 +729,7 @@ export function compactPageBundle(limits: {
       node = walker.nextNode()
     ) {
       const parent = node.parentElement;
-      if (!parent || !visible(parent) || parent.closest(NON_CONTENT_CHROME))
-        continue;
+      if (!parent || !visible(parent) || parent.closest(CART_SIDEBAR)) continue;
       const block = parent.closest(
         "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th",
       );
@@ -759,11 +760,7 @@ export function compactPageBundle(limits: {
   const readTables = (): BundleTable[] => {
     const tables: BundleTable[] = [];
     for (const table of document.querySelectorAll("table")) {
-      if (
-        tables.length >= 5 ||
-        !visible(table) ||
-        table.closest(NON_CONTENT_CHROME)
-      )
+      if (tables.length >= 5 || !visible(table) || table.closest(CART_SIDEBAR))
         continue;
       const rows: string[][] = [];
       for (const row of table.querySelectorAll("tr")) {
@@ -1018,7 +1015,7 @@ export function compactPageBundle(limits: {
       ),
     ].slice(0, 6_000)) {
       if (lines.length >= 120) break;
-      if (!visible(element) || element.closest(NON_CONTENT_CHROME)) continue;
+      if (!visible(element) || element.closest(CART_SIDEBAR)) continue;
       // A leaf-ish block: its own text, not a whole layout section.
       if (element.querySelector("h1,h2,h3,p,li,tr,table,section")) continue;
       const text = elementText(element);
@@ -1189,7 +1186,7 @@ export function compactPageBundle(limits: {
     ].slice(0, 2_000);
     const rows: { element: Element; line: BundleLine }[] = [];
     for (const element of candidates) {
-      if (!visible(element) || element.closest(NON_CONTENT_CHROME)) continue;
+      if (!visible(element) || element.closest(NON_LINE_CHROME)) continue;
       const text = elementText(element);
       if (text.length > 1_500 || !/\d/u.test(text)) continue;
       const line = readOrderLine(element);

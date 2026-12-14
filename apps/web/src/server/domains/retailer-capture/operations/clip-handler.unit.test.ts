@@ -1269,7 +1269,7 @@ describe("round 2 containment", () => {
   });
 
   describe("enrichment image hosts", () => {
-    it("keeps public CDN thumbnails, drops off-store product links and denied image hosts", () => {
+    it("keeps public CDN thumbnails, drops off-store product links, private hosts and denied image hosts", () => {
       const safe = safeLineEvidence(
         [
           {
@@ -1286,8 +1286,28 @@ describe("round 2 containment", () => {
             stagedMediaKey: STAGED,
           },
           {
-            title: "Synthetic thing",
+            title: "Synthetic denied",
             imageUrl: "https://bank.example.test/thing.jpg",
+            stagedMediaKey: STAGED,
+          },
+          {
+            title: "Synthetic loopback",
+            imageUrl: "https://127.0.0.1/thing.jpg",
+            stagedMediaKey: STAGED,
+          },
+          {
+            title: "Synthetic local",
+            imageUrl: "https://images.local/thing.jpg",
+            stagedMediaKey: STAGED,
+          },
+          {
+            title: "Synthetic internal",
+            imageUrl: "https://images.internal/thing.jpg",
+            stagedMediaKey: STAGED,
+          },
+          {
+            title: "Synthetic sublocalhost",
+            imageUrl: "https://static.localhost/thing.jpg",
             stagedMediaKey: STAGED,
           },
         ],
@@ -1310,11 +1330,15 @@ describe("round 2 containment", () => {
           imageUrl: "https://cdn.vendor.example.test/gadget.jpg",
           stagedMediaKey: STAGED,
         },
-        { title: "Synthetic thing" },
+        { title: "Synthetic denied" },
+        { title: "Synthetic loopback" },
+        { title: "Synthetic local" },
+        { title: "Synthetic internal" },
+        { title: "Synthetic sublocalhost" },
       ]);
     });
 
-    it("passes enrichment sanitized line evidence and enables product linking only on manual enrich", async () => {
+    it("enables product linking only when trigger is explicitly manual", async () => {
       const p = ports({
         orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
       });
@@ -1336,9 +1360,24 @@ describe("round 2 containment", () => {
           deniedDomains: ["bank.example.test"],
         },
       );
-      expect(p.enrichOrder).toHaveBeenCalledWith(
+      expect(p.enrichOrder).toHaveBeenLastCalledWith(
         expect.objectContaining({
           lines: [{ title: "Synthetic widget" }],
+          linkUnlinkedProducts: false,
+        }),
+      );
+      await run(
+        input({
+          intent: "enrich",
+          trigger: "manual",
+          orderId: "SYN-1001",
+          lineEvidence: [{ title: "Synthetic widget" }],
+        }),
+        p,
+        APPROVED,
+      );
+      expect(p.enrichOrder).toHaveBeenLastCalledWith(
+        expect.objectContaining({
           linkUnlinkedProducts: true,
         }),
       );

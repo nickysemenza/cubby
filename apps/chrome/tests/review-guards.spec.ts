@@ -296,6 +296,9 @@ test("persistent mini-cart sidebars and Item(s) Subtotal summary rows are exclud
             </li>
           </ul>
         </main>
+        <aside class="order-summary">
+          <p>Refund issued: $5.00</p>
+        </aside>
         <div id="ewc-content" class="cart-sidebar">
           <p>3 items $21.50</p>
           <ul>
@@ -323,9 +326,9 @@ test("persistent mini-cart sidebars and Item(s) Subtotal summary rows are exclud
       "Synthetic Steel Whisk",
       "Synthetic Soup Ladle",
     ]);
-    expect(String(clipBody(harness)["compactText"] ?? "")).not.toContain(
-      "Synthetic Cart Beverage",
-    );
+    const text = String(clipBody(harness)["compactText"] ?? "");
+    expect(text).not.toContain("Synthetic Cart Beverage");
+    expect(text).toContain("Refund issued");
   } finally {
     await harness.cleanup();
   }

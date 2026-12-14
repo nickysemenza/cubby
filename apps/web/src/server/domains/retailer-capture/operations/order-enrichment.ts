@@ -146,6 +146,8 @@ export async function enrichOrderLines(
       purchaseId: string;
       expenseId: string;
       name: string;
+      rowTitle: string;
+      rowAmount?: number | undefined;
       price: number | null;
       url: string | null;
       sku: string | null;
@@ -241,6 +243,8 @@ export async function enrichOrderLines(
           purchaseId: input.purchase.id,
           expenseId: line.expenseId,
           name: line.name,
+          rowTitle: row.title,
+          ...(row.amount !== undefined ? { rowAmount: row.amount } : {}),
           price: unitPriceFor(line.cost, line.productQuantity, row.quantity),
           url: storeUrl,
           sku: row.sku ?? null,

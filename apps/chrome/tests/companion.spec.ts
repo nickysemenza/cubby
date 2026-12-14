@@ -203,8 +203,8 @@ test("a Shopify-style order page in Cubby shows its gaps, and Enrich order sends
       orderId: FIRST_ORDER,
       orderLocatorUrl: ORDER_URL,
     });
-    // A manual action carries no trigger.
-    expect(clip!.trigger).toBeUndefined();
+    // A manual popup click sends `trigger: "manual"` explicitly.
+    expect(clip!.trigger).toBe("manual");
     const lines = clip!.lineEvidence ?? [];
     expect(lines.map((line) => line.title)).toEqual([
       "Synthetic Mug",
