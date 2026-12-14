@@ -34,8 +34,11 @@ recovery when Code Mode is unavailable.
    itemizes that same Purchase. Other related lifecycle and duplicate confirmation Emails
    reach you even when their Purchase is already itemized: inspect and record
    their package evidence before resolving them.
-   Follow the claim's `importTool` when extracting. Even one omitted link
-   requires `purchase_import.prepare`. Check Purchase identity first.
+   Check `known.pendingQuestion` first. For `purchase_link`, skip extraction,
+   prepare and escalation. Use `purchase_import.mail_resolve` to link a proven
+   target or preserve the unresolved member_decision with `disposition.question`
+   set to `purchase_link` and the same `disposition.waitingOn`. Explain the
+   evidence gap. Otherwise follow `importTool` when extracting.
 2. The claim's `read` is the Email's first `mcp__cubby__purchase_import_read` `mail_read`
    read; `readError` instead names why Cubby could not read it. Call
    `purchase_import_read` `mail_read` only for an attachment's original (`attachmentId`,
@@ -266,18 +269,15 @@ inventing them.
 
 ## Preparation and validation recovery
 
-Each `prepare` order carries `lineIds` beside `extraction`, with one unique,
-stable id per `extraction.candidate.lines` entry in the same order. For example,
-`{ extraction: { status: "ready", candidate: <source facts> }, lineIds: ["item-1", "delivery"] }`
-describes a candidate with two lines. The extraction contains source facts;
-the order envelope contains their stable identities.
+Mail `prepare` takes `input: { orders: [...] }` only. Omit `_runExecution`
+and `distinctFromPurchases` entirely, even empty arrays. Give each order
+a unique `itemOperationId` and `lineIds` beside `extraction`, one unique
+stable id per candidate line in order.
 
 A returned public Run code is for reporting. On the Mail coordinator, the host
-supplies `_runExecution.runId` and generation; supply the stable operation id
-and any item operation ids the action requires. `mail_resolve` takes one too:
-send one stable `operationId` per intended outcome (the host derives one from
-the exact request when you omit it); a retry replays and a changed request
-under the same id refuses. A member session names the Run its batch already
+supplies Run identity, generation and a stable operation id from the exact
+request when omitted. Retry unchanged input to replay. Reusing an id for
+changed facts refuses. A member session names the Run its batch already
 has as `_runExecution.run` (the `runId` its first resolve or preparation
 returned), so one batch keeps one Run. Keep the claimed Email identity
 and checksum explicit, including on retries after another Email is claimed.

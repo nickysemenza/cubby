@@ -592,20 +592,24 @@ export async function stampGeneration(
           ),
         )
       : undefined;
+  // The writer takes item identities from orders. Drop only redundant
+  // metadata. A nonempty distinct decision must still reach scope validation.
+  const input = nested ? { ...nested } : undefined;
+  if (input && isJsonObject(input._runExecution)) delete input._runExecution;
+  if (input && args.action === "prepare" && Array.isArray(input.orders)) {
+    delete rest.itemOperationIds;
+    if (
+      Array.isArray(input.distinctFromPurchases) &&
+      !input.distinctFromPurchases.length
+    )
+      delete input.distinctFromPurchases;
+  }
   const stamped = await generation();
   if (runId && !stamped)
     throw new Error("Tool call has no issuing Run generation.");
   return {
     ...args,
-    // Describe may place the envelope inside a compact action's input. Mail
-    // signs it at the root before the server flattens that input.
-    ...(nested && isJsonObject(nested._runExecution)
-      ? {
-          input: Object.fromEntries(
-            Object.entries(nested).filter(([key]) => key !== "_runExecution"),
-          ),
-        }
-      : {}),
+    ...(input ? { input } : {}),
     _runExecution: {
       ...rest,
       ...(stamped ? { generation: stamped } : {}),

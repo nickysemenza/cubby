@@ -55,6 +55,7 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
+import { pendingPurchaseLinkQuestion } from "~/server/domains/email/repo/email-purchase-decision";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { readMailAttemptRecovery } from "~/server/domains/purchase-import/repo/mail-attempts";
 import {
@@ -133,6 +134,7 @@ type KnownForEmail = {
       }
     | OrderReviewCandidate
   >;
+  pendingQuestion?: "purchase_link";
   waitingOn: z.infer<typeof mailImportWaitingOnOut> | null;
 } & Partial<MailClaimContext>;
 
@@ -975,6 +977,16 @@ async function settleByRule(
           !candidates.some((keyed) => keyed.purchaseId === candidate.id),
       ),
     ],
+    ...(newest?.checksum === mail.rawChecksum &&
+    newest.judgment.kind === "unresolved" &&
+    newest.judgment.question === "purchase_link" &&
+    (await pendingPurchaseLinkQuestion(
+      db,
+      parseEntityId("email", source.email.id),
+      mail.rawChecksum,
+    ))
+      ? { pendingQuestion: "purchase_link" as const }
+      : {}),
     waitingOn:
       newest?.checksum === mail.rawChecksum &&
       newest.judgment.kind === "unresolved"
