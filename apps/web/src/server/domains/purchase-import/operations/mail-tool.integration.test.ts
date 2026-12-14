@@ -66,6 +66,7 @@ import {
   assertPurchaseLinkQuestion,
   decideEmailPurchase,
   purchaseLinkQuestionActions,
+  pendingPurchaseLinkQuestion,
   readPurchaseLinkResolutionHistory,
 } from "~/server/domains/email/repo/email-purchase-decision";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
@@ -1384,6 +1385,10 @@ describe("public mail tool", () => {
       );
       const question = await readMail(ctx.db, ref, ctx.actor);
       if (!question.state) throw new Error("Synthetic Email question missing");
+      const pending = (checksum = source.rawChecksum) =>
+        pendingPurchaseLinkQuestion(ctx.db, source.emailId, checksum);
+      expect(await pending()).toBe(true);
+      expect(await pending("different-checksum")).toBe(false);
       const memberSession = await startMemberSession(ctx.db, ctx.actor, [
         identity.shortcode,
       ]);
@@ -1423,6 +1428,7 @@ describe("public mail tool", () => {
       ).toMatchObject({ completed: true });
       const linked = await readMail(ctx.db, ref, ctx.actor);
       if (!linked.state) throw new Error("Member-session link state missing");
+      expect(await pending()).toBe(false);
       const readLinkHistory = () =>
         readPurchaseLinkResolutionHistory(ctx.db, source, {
           kind: "unresolved",
