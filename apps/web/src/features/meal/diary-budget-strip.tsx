@@ -1,6 +1,6 @@
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { cn } from "cn";
-import { useId, useState } from "react";
+import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCount } from "~/lib/number-format";
@@ -8,27 +8,21 @@ import {
   compactEstimateText,
   estimateStatusText,
 } from "~/lib/nutrition-format";
-import { draftNumber, numberDraft, NumberInput } from "~/ui/forms/number-input";
-import { AdjustIcon } from "~/ui/icons/adjust.gen";
 import { InfoIcon } from "~/ui/icons/info.gen";
 import { PeopleIcon } from "~/ui/icons/people.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { Label } from "~/ui/primitives/label";
 import { Disclosure } from "~/ui/surfaces/disclosure";
-import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 import { SunroomSheet, Well } from "~/ui/surfaces/sunroom";
 
 import {
-  DIARY_MACRO_META,
   type DiaryDayCompleteness,
   type DiaryMacroBudgetRow,
   type DiaryMacroKey,
   type DiaryPersonBudget,
-  type DiaryTargets,
 } from "./diary-model";
 import { MealNutritionEstimates } from "./meal-nutrition";
 
@@ -180,11 +174,7 @@ function MacroBudgetTile({
           >
             {rem.text}
           </span>
-        ) : (
-          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-            {row.unit}
-          </span>
-        )}
+        ) : null}
       </Row>
 
       <div
@@ -227,21 +217,13 @@ function MacroBudgetTile({
 export function DiaryBudgetStrip({
   budget,
   allBudgets,
-  onSaveLocalTarget,
-  onClearLocalTarget,
   onOpenBothComparison,
 }: {
   budget: DiaryPersonBudget;
   allBudgets: readonly DiaryPersonBudget[];
-  onSaveLocalTarget: (
-    partyId: LedgerPartyShortcode,
-    values: Omit<DiaryTargets, "source">,
-  ) => void;
-  onClearLocalTarget: (partyId: LedgerPartyShortcode) => void;
   onOpenBothComparison?: () => void;
 }) {
   const [basis, setBasis] = useState<"actual" | "projected">("actual");
-  const [editingTargets, setEditingTargets] = useState(false);
 
   const hasPlannedAhead = budget.counts.planned > 0;
   const effectiveBasis = hasPlannedAhead ? basis : "actual";
@@ -283,11 +265,7 @@ export function DiaryBudgetStrip({
                     ~ Includes estimates
                   </Badge>
                 ) : null}
-                {budget.targetSource === "local" ? (
-                  <Badge variant="outline" size="sm">
-                    Local targets
-                  </Badge>
-                ) : budget.targetSource === "program" ? (
+                {budget.targetSource === "program" ? (
                   <Badge variant="info" size="sm">
                     Program targets
                   </Badge>
@@ -392,18 +370,6 @@ export function DiaryBudgetStrip({
                   Both budgets
                 </Button>
               ) : null}
-
-              {budget.targetSource !== "program" ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setEditingTargets(true)}
-                >
-                  <AdjustIcon className="size-3.5" />
-                  {budget.targetSource ? "Targets" : "Set targets"}
-                </Button>
-              ) : null}
             </Row>
           </Row>
 
@@ -452,22 +418,6 @@ export function DiaryBudgetStrip({
           </Row>
         </Stack>
       </SunroomSheet>
-
-      {editingTargets ? (
-        <TargetsEditorOverlay
-          eaterName={budget.eater.name}
-          current={budget.macros}
-          onClose={() => setEditingTargets(false)}
-          onSave={(values) => {
-            onSaveLocalTarget(budget.eater.id, values);
-            setEditingTargets(false);
-          }}
-          onClear={() => {
-            onClearLocalTarget(budget.eater.id);
-            setEditingTargets(false);
-          }}
-        />
-      ) : null}
     </>
   );
 }
@@ -476,11 +426,9 @@ export function DiaryBudgetStrip({
 export function BothBudgetsOverview({
   budgets,
   onSelectMember,
-  onEditTargets,
 }: {
   budgets: readonly DiaryPersonBudget[];
   onSelectMember?: (partyId: LedgerPartyShortcode) => void;
-  onEditTargets?: (partyId: LedgerPartyShortcode) => void;
 }) {
   if (budgets.length === 0) return null;
   return (
@@ -527,16 +475,6 @@ export function BothBudgetsOverview({
                       <Badge variant="info" size="xs">
                         +{budget.counts.planned} planned
                       </Badge>
-                    ) : null}
-                    {budget.targetSource !== "program" && onEditTargets ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => onEditTargets(budget.eater.id)}
-                      >
-                        {budget.targetSource ? "Targets" : "Set targets"}
-                      </Button>
                     ) : null}
                   </Row>
                 </Row>
@@ -633,93 +571,5 @@ export function BothBudgetsOverview({
         </div>
       </Stack>
     </SunroomSheet>
-  );
-}
-
-export function TargetsEditorOverlay({
-  eaterName,
-  current,
-  onClose,
-  onSave,
-  onClear,
-}: {
-  eaterName: string;
-  current: Record<DiaryMacroKey, DiaryMacroBudgetRow>;
-  onClose: () => void;
-  onSave: (values: Omit<DiaryTargets, "source">) => void;
-  onClear: () => void;
-}) {
-  const idPrefix = useId();
-  const [values, setValues] = useState<Record<DiaryMacroKey, string>>({
-    kcal: current.kcal.target != null ? String(current.kcal.target) : "",
-    protein:
-      current.protein.target != null ? String(current.protein.target) : "",
-    carbs: current.carbs.target != null ? String(current.carbs.target) : "",
-    fat: current.fat.target != null ? String(current.fat.target) : "",
-    fiber: current.fiber.target != null ? String(current.fiber.target) : "",
-  });
-
-  const parseField = (text: string): number | null => {
-    const n = Number(text.trim());
-    return text.trim() && Number.isFinite(n) && n > 0 ? n : null;
-  };
-
-  const handleSave = () => {
-    onSave({
-      kcal: parseField(values.kcal),
-      protein: parseField(values.protein),
-      carbs: parseField(values.carbs),
-      fat: parseField(values.fat),
-      fiber: parseField(values.fiber),
-    });
-  };
-
-  return (
-    <Overlay
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-      title={`Daily targets for ${eaterName}`}
-      description="Stored locally in this browser until server Program targets are connected."
-      onCancel={onClose}
-      primary={{ label: "Save targets", onClick: handleSave }}
-      footer={
-        <Button type="button" variant="ghost" size="sm" onClick={onClear}>
-          Clear local targets
-        </Button>
-      }
-    >
-      <Stack gap="md">
-        <div className="grid grid-cols-2 gap-3">
-          {DIARY_MACRO_META.map(({ key, label, unit }) => {
-            const fieldId = `${idPrefix}-${key}`;
-            return (
-              <div
-                key={key}
-                className={cn("grid gap-1.5", key === "kcal" && "col-span-2")}
-              >
-                <Label htmlFor={fieldId}>
-                  {label} ({unit})
-                </Label>
-                <NumberInput
-                  id={fieldId}
-                  min={0}
-                  step="any"
-                  placeholder="Optional"
-                  value={draftNumber(values[key])}
-                  onValueChange={(next) =>
-                    setValues((prev) => ({
-                      ...prev,
-                      [key]: numberDraft(next),
-                    }))
-                  }
-                />
-              </div>
-            );
-          })}
-        </div>
-      </Stack>
-    </Overlay>
   );
 }

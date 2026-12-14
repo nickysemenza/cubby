@@ -93,6 +93,7 @@ function removeCommand(
 }
 
 function setCommand(
+  existing: boolean,
   row: PortionDraft & {
     targetMealId: NonNullable<PortionDraft["targetMealId"]>;
     eaterId: NonNullable<PortionDraft["eaterId"]>;
@@ -103,10 +104,7 @@ function setCommand(
     mealId: row.targetMealId,
     ledgerPartyId: row.eaterId,
     amount: row.amount!,
-    // The redesigned editor records an entered amount directly. The legacy
-    // confirmation field stays in the wire contract, but is no longer a UI
-    // state people have to manage.
-    confirmed: true,
+    ...(existing ? {} : { intakeIntent: "planned" as const }),
   };
 }
 
@@ -348,7 +346,7 @@ export function PortionSheet({
       );
       return original && amountsEqual(original.amount, row.amount)
         ? []
-        : [setCommand(row)];
+        : [setCommand(!!original, row)];
     });
 
     const trimmedNote = cookNote.trim();

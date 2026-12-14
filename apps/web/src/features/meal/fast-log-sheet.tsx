@@ -39,7 +39,6 @@ import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
-import { useEntityPhotoCapture } from "~/features/image/use-entity-photo-capture";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { product as productOps } from "~/integrations/tanstack-query/generated/domains/product.gen";
@@ -268,7 +267,7 @@ function FastLogSheetContent({
   const createMeal = useMutation(
     entityMutationOptionsFactory("meal", "create")(),
   );
-  const saveFood = useMutation(meal.saveFood.mutationOptions());
+  const saveFood = useMutation(meal.saveFoods.mutationOptions());
 
   const targetBudgets = useMemo(() => {
     if (who === "both") return budgets;
@@ -299,7 +298,7 @@ function FastLogSheetContent({
         mealId: MealShortcode,
         eaterId: LedgerPartyShortcode,
         scale: number,
-      ) => SaveMealFoodInput,
+      ) => SaveMealFoodInput | SaveMealFoodInput[],
       successLabel: string,
     ) => {
       if (targetBudgets.length === 0) {
@@ -309,13 +308,17 @@ function FastLogSheetContent({
       setIsSubmitting(true);
       try {
         const mealId = await ensureMealId();
-        for (let i = 0; i < targetBudgets.length; i += 1) {
-          const eater = targetBudgets[i]!.eater;
-          const scale = i === 0 ? 1 : partnerScale;
-          const payload = buildInput(mealId, eater.id, scale);
-          const parsed = saveMealFoodInput.parse(payload);
-          await saveFood.mutateAsync(parsed);
-        }
+        const entries = targetBudgets.flatMap(({ eater }, i) => {
+          const payload = buildInput(
+            mealId,
+            eater.id,
+            i === 0 ? 1 : partnerScale,
+          );
+          return (Array.isArray(payload) ? payload : [payload]).map((entry) =>
+            saveMealFoodInput.parse(entry),
+          );
+        });
+        await saveFood.mutateAsync({ entries });
         invalidate();
         toast.success(
           targetBudgets.length > 1
@@ -637,7 +640,6 @@ function FastLogSheetContent({
 
         {mode === "photo" ? (
           <PhotoEstimatePanel
-            ensureMealId={ensureMealId}
             targetBudgets={targetBudgets}
             partnerScale={partnerScale}
             isSubmitting={isSubmitting}
@@ -725,15 +727,13 @@ async function saveMultipleDrafts(
       mealId: MealShortcode,
       eaterId: LedgerPartyShortcode,
       scale: number,
-    ) => SaveMealFoodInput,
+    ) => SaveMealFoodInput | SaveMealFoodInput[],
     successLabel: string,
   ) => Promise<void>,
 ) {
-  for (const item of items) {
-    const nutrients = buildNutrientsFromDraft(item);
-    if (Object.keys(nutrients).length === 0) continue;
-    await saveForSelectedEaters(
-      (mealId, eaterId, scale) => ({
+  await saveForSelectedEaters(
+    (mealId, eaterId, scale) =>
+      items.map((item): SaveMealFoodInput => ({
         mealId,
         ledgerPartyId: eaterId,
         sourceKind: "manual",
@@ -744,12 +744,11 @@ async function saveMultipleDrafts(
               unit: item.amount.unit,
             }
           : null,
-        nutrients: scaleManualNutrients(nutrients, scale),
+        nutrients: scaleManualNutrients(buildNutrientsFromDraft(item), scale),
         isEstimate: item.isEstimate,
-      }),
-      item.name.trim() || "Estimate",
-    );
-  }
+      })),
+    items.length === 1 ? items[0]!.name.trim() || "Estimate" : "Foods",
+  );
 }
 
 function LiveBudgetImpactStrip({
@@ -1723,29 +1722,100 @@ function BarcodeLogPanel({
 
 // ── 4. Photo Estimate with Correction ────────────────────────────────────────
 
+async function mealJpeg(file: File) {
+  const image = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 1280 / Math.max(image.width, image.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Unable to open photo");
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.84);
+  } finally {
+    image.close();
+  }
+}
+
+function EstimateButton({
+  source,
+  onEstimate,
+}: {
+  source: string | File;
+  onEstimate: (drafts: ParsedFoodDraft[]) => void;
+}) {
+  const estimate = useMutation({
+    mutationFn: async () =>
+      ai.estimateMealFood.call(
+        typeof source === "string"
+          ? { description: source }
+          : { jpegBase64: await mealJpeg(source) },
+      ),
+    gcTime: 0,
+  });
+  const run = async () => {
+    try {
+      const result = await estimate.mutateAsync();
+      onEstimate([
+        {
+          id: crypto.randomUUID(),
+          name: result.name,
+          kcal: String(result.kcal),
+          protein: String(result.protein),
+          carbs: String(result.carbs),
+          fat: String(result.fat),
+          fiber: "",
+          isEstimate: true,
+          hasParsedMacros: true,
+          amount: { value: 1, unit: "serving" },
+        },
+      ]);
+    } catch {
+      // SILENT: The mutation renders the failure inline and keeps the editable draft.
+    }
+  };
+  return (
+    <Stack gap="xs">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={estimate.isPending}
+        onClick={() => void run()}
+      >
+        <AiIcon className="size-3" />
+        {estimate.isPending ? "Estimating…" : "Estimate macros"}
+      </Button>
+      <Description size="xs">
+        Sends this {typeof source === "string" ? "text" : "photo"} to the AI
+        provider and replaces the draft. Review portions before logging.
+      </Description>
+      {estimate.isError && (
+        <Description role="alert">
+          Couldn’t estimate this meal. Try again or enter macros below.
+        </Description>
+      )}
+      {estimate.data && <output>{estimate.data.assumptions}</output>}
+    </Stack>
+  );
+}
+
 function PhotoEstimatePanel({
-  ensureMealId,
   targetBudgets,
   partnerScale,
   isSubmitting,
   onSaveItems,
 }: {
-  ensureMealId: () => Promise<MealShortcode>;
   targetBudgets: readonly DiaryPersonBudget[];
   partnerScale: number;
   isSubmitting: boolean;
   onSaveItems: (items: readonly ParsedFoodDraft[]) => Promise<void>;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const photoCapture = useEntityPhotoCapture("meal");
+  const [photo, setPhoto] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [attachedUrl, setAttachedUrl] = useState<string | null>(null);
-  const [uploadStatus, setUploadStatus] = useState<
-    "idle" | "uploading" | "attached" | "error"
-  >("idle");
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [aiNote, setAiNote] = useState<string | null>(null);
-  const [isIdentifying, setIsIdentifying] = useState(false);
+
   const [portionScale, setPortionScale] = useState<number>(1);
   const [drafts, setDrafts] = useState<ParsedFoodDraft[]>([
     {
@@ -1775,67 +1845,9 @@ function PhotoEstimatePanel({
     if (!file) return;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(URL.createObjectURL(file));
-    setUploadStatus("uploading");
-    setUploadError(null);
-    setAiNote(null);
-
-    try {
-      const mealId = await ensureMealId();
-      const imageCode = await photoCapture.capture(mealId, file, {
-        asCover: false,
-      });
-      const detail = await entityDetailFor("meal").readFresh(mealId);
-      const attached = detail
-        ? (fieldValueOf(detail.fields.images) ?? []).find(
-            (img) => img.id === imageCode,
-          )
-        : undefined;
-      const url = attached ? fieldValueOf(attached.fields.url) : null;
-      setAttachedUrl(url ?? null);
-      setUploadStatus("attached");
-    } catch (error) {
-      setUploadStatus("error");
-      setUploadError(
-        getErrorMessage(error) ||
-          "Photo could not be uploaded to the meal; you can still log your estimate below.",
-      );
-    }
-  };
-
-  const handleIdentifyPackaged = async () => {
-    if (!attachedUrl) return;
-    setIsIdentifying(true);
-    setAiNote(null);
-    try {
-      const result = await ai.identifyProduct.call({
-        imageUrls: [attachedUrl],
-      });
-      if (result.name) {
-        setDrafts((prev) => {
-          const next = [...prev];
-          if (next[0]) {
-            next[0] = {
-              ...next[0],
-              name: result.manufacturer
-                ? `${result.manufacturer} ${result.name}`
-                : result.name,
-            };
-          }
-          return next;
-        });
-        setAiNote(
-          `Identified "${result.name}" (${result.confidence} confidence). Verify macros and portion size before saving.`,
-        );
-      } else {
-        setAiNote(
-          "No packaged product identity found in the photo. Enter or adjust your plate estimate below.",
-        );
-      }
-    } catch (error) {
-      setAiNote(getErrorMessage(error) || "Vision identification unavailable.");
-    } finally {
-      setIsIdentifying(false);
-    }
+    setPhoto(file);
+    setPortionScale(1);
+    event.target.value = "";
   };
 
   const scaledDrafts = useMemo(
@@ -1876,18 +1888,18 @@ function PhotoEstimatePanel({
         <Row align="center" justify="between" gap="sm" wrap>
           <div className="min-w-0">
             <div className="text-sm font-medium text-foreground-strong">
-              Meal photo & estimate correction
+              Meal photo
             </div>
             <Description size="xs">
-              Attaches the photo to this meal as evidence, then lets you review
-              and adjust portion size and macros before logging.
+              Choose a photo to estimate the meal. The photo stays on this
+              device until you request an estimate.
             </Description>
           </div>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            disabled={photoCapture.isCapturing}
+            disabled={isSubmitting}
             onClick={() => fileInputRef.current?.click()}
           >
             <AddPhotoIcon className="size-3.5" />
@@ -1903,45 +1915,12 @@ function PhotoEstimatePanel({
               className="h-32 w-full rounded-well border border-border object-cover sm:w-40"
             />
             <Stack gap="xs" className="min-w-0 flex-1">
-              <Row align="center" gap="xs" wrap>
-                {uploadStatus === "uploading" ? (
-                  <Badge variant="info" size="xs">
-                    Attaching to meal…
-                  </Badge>
-                ) : uploadStatus === "attached" ? (
-                  <Badge variant="positive" size="xs">
-                    Attached to meal
-                  </Badge>
-                ) : uploadStatus === "error" ? (
-                  <Badge variant="warning" size="xs">
-                    Local preview only
-                  </Badge>
-                ) : null}
-
-                {attachedUrl ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={isIdentifying}
-                    onClick={() => void handleIdentifyPackaged()}
-                  >
-                    <AiIcon className="size-3" />
-                    {isIdentifying ? "Identifying…" : "Identify packaged food"}
-                  </Button>
-                ) : null}
-              </Row>
-
-              {uploadError ? (
-                <p className="text-xs text-warning-ink">{uploadError}</p>
-              ) : null}
-              {aiNote ? (
-                <p className="text-xs text-foreground-secondary">{aiNote}</p>
-              ) : (
-                <Description size="xs">
-                  Automatic plated-meal macro estimation awaits the server meal
-                  vision endpoint; enter or refine the estimate rows below.
-                </Description>
+              {photo && (
+                <EstimateButton
+                  key={previewUrl}
+                  source={photo}
+                  onEstimate={setDrafts}
+                />
               )}
             </Stack>
           </div>
@@ -2119,6 +2098,13 @@ function VoiceEstimatePanel({
           }}
         />
 
+        {!listening && transcript.trim() && (
+          <EstimateButton
+            key={transcript}
+            source={transcript.trim()}
+            onEstimate={setDrafts}
+          />
+        )}
         {speechError ? (
           <p role="alert" className="text-xs text-warning-ink">
             {speechError}
@@ -2166,9 +2152,8 @@ function VoiceEstimatePanel({
         </>
       ) : (
         <Description size="xs">
-          Items appear here as soon as you speak or type. Server-side AI
-          nutrition lookup for unmeasured phrases is not yet wired, so lines
-          without stated macros stay blank rather than guessing.
+          Speak or type a meal, then choose Estimate macros or enter the amounts
+          yourself.
         </Description>
       )}
     </Stack>

@@ -286,7 +286,7 @@ export function summarizeWindowCoverage(
   return summary;
 }
 
-export interface ReplayComparisonRow {
+interface ReplayComparisonRow {
   date: string;
   computedTrendKg: number | null;
   importedTrendKg: number | null;
@@ -406,7 +406,7 @@ export function summarizeReplayComparison(
 
 export type ReadinessCheckStatus = "ready" | "attention" | "optional";
 
-export interface SwitchReadinessItem {
+interface SwitchReadinessItem {
   key: string;
   label: string;
   status: ReadinessCheckStatus;

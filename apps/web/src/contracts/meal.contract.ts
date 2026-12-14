@@ -131,6 +131,16 @@ export const mealContract = defineContract(
         ],
       },
     }),
+    saveFoods: mutation({
+      note: "Save all reviewed diary drafts together from the interactive editor. Agents use nutrition.save_food for individual entries.",
+      exposure: "view",
+      command: { label: "Save foods", confirmation: null },
+      input: z.object({
+        entries: z.array(schemas.saveMealFoodInput).min(1).max(64),
+      }),
+      output: z.object({ saved: z.number().int() }),
+      invalidates: ["meal"],
+    }),
     saveFood: mutation({
       description:
         "Add or update a food entry on a Meal using its declared amount and nutrition fields. Read daily_intake afterward to confirm the saved meal.",
@@ -168,6 +178,7 @@ export const mealContract = defineContract(
       output: schemas.upcomingMealSummaryOut,
     }),
     getPreparations: query({
+      native: true,
       exposure: "view",
       input: schemas.getMealPreparationsInput,
       output: schemas.getMealPreparationsOut,

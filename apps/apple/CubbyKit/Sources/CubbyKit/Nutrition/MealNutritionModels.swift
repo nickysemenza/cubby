@@ -171,6 +171,10 @@ extension MealNutritionOut {
 }
 
 extension CubbyClient {
+    public func mealPreparations(mealID: String) async throws -> GetMealPreparationsOut {
+        try await native_meal_getPreparations(body: .init(mealId: mealID))
+    }
+
     /// Override the explicit intake intent (`logged`, `planned`, or `skipped`) of one direct food entry.
     public func setMealFoodIntakeIntent(
         mealID: String,

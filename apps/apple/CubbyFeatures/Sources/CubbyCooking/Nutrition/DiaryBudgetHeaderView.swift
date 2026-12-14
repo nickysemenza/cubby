@@ -6,7 +6,6 @@ import SwiftUI
 /// calories & macros, side-by-side Both Budgets strip, and expandable 22-nutrient micronutrients.
 struct DiaryBudgetHeaderView: View {
     let model: NutritionDiaryModel
-    let configuration: DailyNutritionConfiguration
     let onEditTargets: () -> Void
     let onOpenSharedPortions: () -> Void
 
@@ -20,12 +19,6 @@ struct DiaryBudgetHeaderView: View {
             options.append((.both, "Both"))
         }
         return options
-    }
-
-    private var hasParentNav: Bool {
-        configuration.onOpenTrend != nil
-            || configuration.onOpenProgram != nil
-            || configuration.onOpenHealth != nil
     }
 
     var body: some View {
@@ -43,9 +36,6 @@ struct DiaryBudgetHeaderView: View {
                 }
             case .both:
                 bothBudgetsOverviewCard
-            }
-            if hasParentNav {
-                parentNavigationStrip
             }
         }
     }
@@ -65,17 +55,17 @@ struct DiaryBudgetHeaderView: View {
                 Button {
                     onEditTargets()
                 } label: {
-                    Label("Targets", icon: .target)
-                        .labelStyle(.iconOnly)
+                    Text("Trend")
                         .font(.subheadline)
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
-                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
-                        .background(CubbyTokens.surface, in: Circle())
+                        .frame(minWidth: 62, minHeight: CubbyTokens.hitTarget)
+                        .background(CubbyTokens.surface, in: Capsule())
                         .overlay(
-                            Circle().strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
+                            Capsule().strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                        )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Edit daily targets")
+                .accessibilityLabel("Trend and program")
             }
         }
     }
@@ -164,7 +154,7 @@ struct DiaryBudgetHeaderView: View {
                         SummaryFloorMarker()
                     }
                     Spacer()
-                    CubbyButton("Set budget", icon: .target, role: .quiet, action: onEditTargets)
+                    CubbyButton("Set up program", icon: .target, role: .quiet, action: onEditTargets)
                 }
             }
         }
@@ -313,8 +303,6 @@ struct DiaryBudgetHeaderView: View {
             progress.hasMissingNutrients
                 ? "+ means a known subtotal; missing food nutrition is never counted as zero." : nil,
             progress.hasEstimates ? "~ includes a rough estimate." : nil,
-            progress.target?.isLocalFallback == true
-                ? "Using local device targets until coaching program targets sync." : nil,
         ].compactMap { $0 }
 
         if !notes.isEmpty {
@@ -553,23 +541,6 @@ struct DiaryBudgetHeaderView: View {
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: - Optional Parent Navigation Strip (Trend, Program, Health)
-
-    private var parentNavigationStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: CubbyTokens.Space.sm) {
-                if let onOpenTrend = configuration.onOpenTrend {
-                    CubbyButton("Trend & progress", icon: .trend, role: .secondary, action: onOpenTrend)
-                }
-                if let onOpenProgram = configuration.onOpenProgram {
-                    CubbyButton("Program", icon: .target, role: .secondary, action: onOpenProgram)
-                }
-                if let onOpenHealth = configuration.onOpenHealth {
-                    CubbyButton("Health archive", icon: .health, role: .secondary, action: onOpenHealth)
-                }
-            }
-        }
-    }
 }
 
 /// Dual-segment progress bar: solid fill for consumed intake + muted extension for planned projection.

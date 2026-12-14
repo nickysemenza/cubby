@@ -3,46 +3,6 @@ import CubbyKit
 import Foundation
 import SwiftUI
 
-// MARK: - Parent Integration Hooks
-
-/// Integration seams the parent shell can supply once Health, Trend, Program, coaching targets,
-/// and the server-backed food intake state (`planned`/`logged`/`assumed`/`skipped`) land.
-/// Every property defaults to `nil` so `DailyNutritionView(day:)` works standalone today.
-package struct DailyNutritionConfiguration {
-    /// Linked signed-in member's `LedgerParty` shortcode, when known.
-    package var activeMemberID: String?
-    /// Authoritative per-member daily targets from the server coaching program.
-    /// When absent for a member, the Diary falls back to editable local targets.
-    package var targetsByPerson: [String: NutritionBudgetTarget]
-    /// Server-resolved food entry state (`planned`/`logged`/`assumed`/`skipped`).
-    /// When `nil`, the Diary uses honest household-clock inference and labels it accordingly.
-    package var foodStateProvider: ((MealNutritionFood) -> NutritionEntryState?)?
-    /// Optional navigation closures for sibling nutrition/health surfaces.
-    package var onOpenTrend: (() -> Void)?
-    package var onOpenProgram: (() -> Void)?
-    package var onOpenHealth: (() -> Void)?
-
-    package init(
-        activeMemberID: String? = nil,
-        targetsByPerson: [String: NutritionBudgetTarget] = [:],
-        foodStateProvider: ((MealNutritionFood) -> NutritionEntryState?)? = nil,
-        onOpenTrend: (() -> Void)? = nil,
-        onOpenProgram: (() -> Void)? = nil,
-        onOpenHealth: (() -> Void)? = nil
-    ) {
-        self.activeMemberID = activeMemberID
-        self.targetsByPerson = targetsByPerson
-        self.foodStateProvider = foodStateProvider
-        self.onOpenTrend = onOpenTrend
-        self.onOpenProgram = onOpenProgram
-        self.onOpenHealth = onOpenHealth
-    }
-}
-
-// MARK: - Intake State & Meal Slots
-
-/// Per-food intake status. Matches the parallel backend work (`planned`/`logged`/`assumed`/`skipped`)
-/// so the parent can wire server values straight into `DailyNutritionConfiguration.foodStateProvider`.
 package enum NutritionEntryState: String, Hashable, Sendable, CaseIterable {
     case logged
     case planned
@@ -166,39 +126,14 @@ package enum DiaryMealSlot: String, CaseIterable, Identifiable, Hashable, Sendab
     }
 }
 
-/// Infers intake state from the household civil day and canonical mealtime until the server
-/// publishes explicit per-food states (`planned`/`logged`/`assumed`/`skipped`).
-enum NutritionStateInference {
-    static func infer(
-        for food: MealNutritionFood,
-        on day: String,
-        now: Date = .now,
-        overrideProvider: ((MealNutritionFood) -> NutritionEntryState?)? = nil
-    ) -> (state: NutritionEntryState, isInferred: Bool) {
-        if let explicit = overrideProvider?(food) {
-            return (explicit, false)
+extension MealNutritionFood {
+    var diaryState: NutritionEntryState {
+        switch intakeState {
+        case .logged: .logged
+        case .planned: .planned
+        case .assumedEaten: .assumed
+        case .skipped, .unrecognized: .skipped
         }
-        let today = HouseholdDay.string(for: now)
-        if day > today {
-            return (.planned, true)
-        }
-        if day < today {
-            return (.logged, true)
-        }
-        // On today: explicit direct food entries (product/ingredient/manual) count immediately;
-        // planned recipe portions stay `.planned` until usual household mealtime, then `.assumed`.
-        if case .recipe = food {
-            let slot = food.meal.map(DiaryMealSlot.from(meal:)) ?? .dinner
-            guard let startMinutes = slot.startMinutes else {
-                return (.assumed, true)
-            }
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = HouseholdDay.timeZone
-            let comps = calendar.dateComponents([.hour, .minute], from: now)
-            let nowMinutes = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
-            return nowMinutes < startMinutes ? (.planned, true) : (.assumed, true)
-        }
-        return (.logged, true)
     }
 }
 
@@ -210,45 +145,21 @@ package struct NutritionBudgetTarget: Codable, Hashable, Sendable {
     package var carbs: Double
     package var fat: Double
     package var fiber: Double?
-    /// True when stored locally on device awaiting server coaching targets.
-    package var isLocalFallback: Bool
-
     package init(
         calories: Double,
         protein: Double,
         carbs: Double,
         fat: Double,
-        fiber: Double? = nil,
-        isLocalFallback: Bool = true
+        fiber: Double? = nil
     ) {
         self.calories = calories
         self.protein = protein
         self.carbs = carbs
         self.fat = fat
         self.fiber = fiber
-        self.isLocalFallback = isLocalFallback
     }
 }
 
-/// Local fallback target store keyed by `LedgerParty` shortcode. Replaced automatically per person
-/// whenever `DailyNutritionConfiguration.targetsByPerson` provides server coaching targets.
-enum NutritionLocalTargetStore {
-    private static let key = "cubby.nutrition.localTargets.v1"
-
-    static func load() -> [String: NutritionBudgetTarget] {
-        guard let data = UserDefaults.standard.data(forKey: key),
-            let decoded = try? JSONDecoder().decode([String: NutritionBudgetTarget].self, from: data)
-        else { return [:] }
-        return decoded
-    }
-
-    static func save(_ targets: [String: NutritionBudgetTarget]) {
-        guard let encoded = try? JSONEncoder().encode(targets) else { return }
-        UserDefaults.standard.set(encoded, forKey: key)
-    }
-}
-
-/// Honest macro rollup preserving partial/unavailable status rather than equating missing with zero.
 struct MacroRollup: Hashable, Sendable {
     var calories: Double = 0
     var protein: Double = 0
@@ -371,10 +282,7 @@ struct NutritionDayProgress: Sendable {
         personID: String,
         personName: String,
         person: MealNutritionPerson?,
-        day: String,
-        target: NutritionBudgetTarget?,
-        now: Date = .now,
-        foodStateProvider: ((MealNutritionFood) -> NutritionEntryState?)? = nil
+        target: NutritionBudgetTarget?
     ) -> NutritionDayProgress {
         guard let person else {
             return NutritionDayProgress(
@@ -393,9 +301,7 @@ struct NutritionDayProgress: Sendable {
         var skippedCount = 0
 
         for food in person.foods {
-            let (state, _) = NutritionStateInference.infer(
-                for: food, on: day, now: now, overrideProvider: foodStateProvider)
-            switch state {
+            switch food.diaryState {
             case .logged:
                 loggedCount += 1
                 consumed.add(food: food)

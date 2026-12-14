@@ -39,6 +39,8 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   device,
   deviceInstall,
+  coachingCheckIn,
+  coachingDailyState,
   healthConnection as connection,
   healthSample as sample,
   healthCoverage as coverage,
@@ -229,6 +231,27 @@ export function connectHealth(
       .where(eq(coverage.memberId, memberId));
   });
 }
+// Keep the member's decision and accepted budget, but remove observations and
+// free-text calculations that could reconstruct an erased weigh-in.
+async function forgetWeightEvidence(
+  db: Database,
+  memberId: LedgerPartyId,
+  from?: string,
+) {
+  const client = getDb(db);
+  await client
+    .update(coachingCheckIn)
+    .set({
+      proposal: sql`${coachingCheckIn.proposal} || '{"trendWeightKg":null,"trendWeightStartKg":null,"weightVelocityKgPerWeek":null,"expenditureKcal":null,"expenditureUncertaintyKcal":null,"weighInDays14":0,"explanationSteps":[]}'::jsonb`,
+    })
+    .where(
+      and(
+        eq(coachingCheckIn.memberId, memberId),
+        from ? gte(coachingCheckIn.checkInDate, from) : undefined,
+      ),
+    );
+}
+
 export function disconnectHealth(
   context: AuthenticatedOperationContext,
   erase: boolean,
@@ -242,6 +265,10 @@ export function disconnectHealth(
     await client.delete(grant).where(eq(grant.memberId, id));
     if (!erase) await discardStagedParts(db, id);
     if (erase) {
+      await forgetWeightEvidence(db, id);
+      await client
+        .delete(coachingDailyState)
+        .where(eq(coachingDailyState.memberId, id));
       await client.delete(part).where(eq(part.memberId, id));
       await client.delete(sample).where(eq(sample.memberId, id));
       await client.delete(coverage).where(eq(coverage.memberId, id));
@@ -366,6 +393,20 @@ export function uploadHealth(
       if (row.start && deleted.has(row.uuid)) delta--;
     }
     for (const uuid of incoming) if (!deleted.has(uuid)) delta++;
+    if (type === "HKQuantityTypeIdentifierBodyMass" && keys.length) {
+      const removed = prior
+        .flatMap((row) =>
+          row.start && deleted.has(row.uuid)
+            ? [householdLocalDate(row.start)]
+            : [],
+        )
+        .sort();
+      if (removed[0]) await forgetWeightEvidence(db, memberId, removed[0]);
+      // A changed weigh-in can affect every later adaptive estimate.
+      await client
+        .delete(coachingDailyState)
+        .where(eq(coachingDailyState.memberId, memberId));
+    }
     if (deleted.size) {
       await client
         .insert(sample)

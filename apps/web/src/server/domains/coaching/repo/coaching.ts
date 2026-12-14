@@ -164,12 +164,6 @@ export interface CoachingRepository {
     input: UpsertCoachingProgramRecord,
     previousProgramCloseDate: string | null,
   ): Promise<CoachingProgramRow>;
-  updateProgramActiveTargets(
-    programId: string,
-    activeTargetKcal: number | null,
-    activeMacroTargets: WeeklyMacroTargets | null,
-  ): Promise<void>;
-
   listDayReviews(
     memberId: LedgerPartyId,
     from?: string,
@@ -187,7 +181,7 @@ export interface CoachingRepository {
 
   listCheckIns(
     memberId: LedgerPartyId,
-    limit: number,
+    limit?: number,
   ): Promise<CoachingCheckInRow[]>;
   getCheckInByDate(
     memberId: LedgerPartyId,
@@ -337,6 +331,9 @@ export function createPostgresCoachingRepository(
 
     async upsertProgram(input, previousProgramCloseDate) {
       return repositoryTransaction(db, async (tx) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${input.memberId}::text, 0))`,
+        );
         const existing = await tx
           .select()
           .from(coachingProgram)
@@ -376,6 +373,20 @@ export function createPostgresCoachingRepository(
           return updated!;
         }
 
+        const [next] = await tx
+          .select({
+            end: sql<string>`(${coachingProgram.effectiveFrom}::date - 1)::text`,
+          })
+          .from(coachingProgram)
+          .where(
+            and(
+              eq(coachingProgram.memberId, input.memberId),
+              sql`${coachingProgram.effectiveFrom} > ${input.effectiveFrom}`,
+              notDeleted(coachingProgram),
+            ),
+          )
+          .orderBy(asc(coachingProgram.effectiveFrom))
+          .limit(1);
         if (previousProgramCloseDate != null) {
           await tx
             .update(coachingProgram)
@@ -387,7 +398,7 @@ export function createPostgresCoachingRepository(
               and(
                 eq(coachingProgram.memberId, input.memberId),
                 lte(coachingProgram.effectiveFrom, previousProgramCloseDate),
-                sql`${coachingProgram.effectiveTo} IS NULL`,
+                sql`(${coachingProgram.effectiveTo} IS NULL OR ${coachingProgram.effectiveTo} >= ${input.effectiveFrom})`,
                 notDeleted(coachingProgram),
               ),
             );
@@ -398,7 +409,7 @@ export function createPostgresCoachingRepository(
           .values({
             memberId: input.memberId,
             effectiveFrom: input.effectiveFrom,
-            effectiveTo: null,
+            effectiveTo: next?.end ?? null,
             goalKind: input.goalKind,
             targetWeightKg: input.targetWeightKg,
             weeklyRatePct: input.weeklyRatePct,
@@ -419,23 +430,6 @@ export function createPostgresCoachingRepository(
           .returning();
         return inserted!;
       });
-    },
-
-    async updateProgramActiveTargets(
-      programId,
-      activeTargetKcal,
-      activeMacroTargets,
-    ) {
-      await repositoryQueries(db)
-        .update(coachingProgram)
-        .set({
-          activeTargetKcal,
-          activeMacroTargets,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(eq(coachingProgram.id, programId), notDeleted(coachingProgram)),
-        );
     },
 
     async listDayReviews(memberId, from, to) {
@@ -512,7 +506,7 @@ export function createPostgresCoachingRepository(
     },
 
     async listCheckIns(memberId, limit) {
-      return repositoryQueries(db)
+      const query = repositoryQueries(db)
         .select()
         .from(coachingCheckIn)
         .where(
@@ -521,8 +515,8 @@ export function createPostgresCoachingRepository(
             notDeleted(coachingCheckIn),
           ),
         )
-        .orderBy(desc(coachingCheckIn.checkInDate))
-        .limit(limit);
+        .orderBy(desc(coachingCheckIn.checkInDate));
+      return limit == null ? query : query.limit(limit);
     },
 
     async getCheckInByDate(memberId, checkInDate) {
@@ -542,6 +536,9 @@ export function createPostgresCoachingRepository(
 
     async upsertCheckIn(input) {
       return repositoryTransaction(db, async (tx) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${input.memberId}::text, 0))`,
+        );
         const existing = await tx
           .select()
           .from(coachingCheckIn)
@@ -554,6 +551,8 @@ export function createPostgresCoachingRepository(
           )
           .limit(1);
 
+        if (existing[0] && existing[0].status !== "proposed")
+          return existing[0];
         if (existing[0]) {
           const [updated] = await tx
             .update(coachingCheckIn)

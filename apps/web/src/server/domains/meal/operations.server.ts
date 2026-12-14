@@ -53,6 +53,7 @@ import {
 import { readMealById } from "~/server/domains/meal/repo/crud";
 import {
   saveMealFood,
+  saveMealFoods,
   removeMealFood,
   setMealFoodIntakeIntent,
 } from "~/server/domains/meal/repo/food";
@@ -430,6 +431,8 @@ export const mealHandlers = implementOperationDomain(mealContract, {
       context.usdaClient,
       context.services.recipeCosting,
     ),
+  saveFoods: (context, input) =>
+    saveMealFoods(context.db, input.entries, context.actorContext),
   saveFood: (context, input) =>
     saveMealFood(context.db, input, context.actorContext),
   removeFood: (context, input) =>

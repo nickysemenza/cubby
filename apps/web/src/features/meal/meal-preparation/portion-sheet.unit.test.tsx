@@ -233,7 +233,6 @@ describe("PortionSheet", () => {
             mealId: source.sourceMeal.id,
             ledgerPartyId: source.portions[0]!.eater.id,
             amount: { value: 225, unit: "g" },
-            confirmed: true,
           },
         ],
       }),

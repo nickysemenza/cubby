@@ -69,33 +69,23 @@ final class NutritionDiaryModel {
     private(set) var bannerMessage: String?
 
     var scope: DiaryScope = .both
-    var localTargets: [String: NutritionBudgetTarget]
+    private var targets: [String: NutritionBudgetTarget] = [:]
+    private var activeMemberID: String?
+    private var scopeSelected = false
 
     private let client: CubbyClient
-    private let configuration: DailyNutritionConfiguration
     private let onMealMutation: () -> Void
     private var generation = 0
     private var historyLoadedForDay: String?
-    private var lastSelectedPersonKey = "cubby.nutrition.selectedPersonID"
 
     init(
         day: String,
         client: CubbyClient,
-        configuration: DailyNutritionConfiguration,
         onMealMutation: @escaping () -> Void
     ) {
         self.day = day
         self.client = client
-        self.configuration = configuration
         self.onMealMutation = onMealMutation
-        self.localTargets = NutritionLocalTargetStore.load()
-        if let activeID = configuration.activeMemberID {
-            self.scope = .person(activeID)
-        } else if let remembered = UserDefaults.standard.string(forKey: lastSelectedPersonKey),
-            !remembered.isEmpty
-        {
-            self.scope = .person(remembered)
-        }
     }
 
     var summary: MealNutritionOut? {
@@ -103,25 +93,36 @@ final class NutritionDiaryModel {
         return nil
     }
 
-    /// Resolves target for a member: parent's coaching target wins over local fallback.
-    func target(for personID: String) -> NutritionBudgetTarget? {
-        configuration.targetsByPerson[personID] ?? localTargets[personID]
-    }
-
-    func setLocalTarget(_ target: NutritionBudgetTarget?, for personID: String) {
-        if let target {
-            localTargets[personID] = target
-        } else {
-            localTargets.removeValue(forKey: personID)
-        }
-        NutritionLocalTargetStore.save(localTargets)
-    }
+    func target(for personID: String) -> NutritionBudgetTarget? { targets[personID] }
 
     func selectScope(_ next: DiaryScope) {
         scope = next
-        if case .person(let id) = next {
-            UserDefaults.standard.set(id, forKey: lastSelectedPersonKey)
-        }
+        scopeSelected = true
+    }
+
+    func setIntent(_ intent: MealIntakeIntent, food: MealNutritionFood, personID: String) async {
+        guard let mealID = food.meal?.id, !isMutating else { return }
+        isMutating = true
+        defer { isMutating = false }
+        do {
+            let id: String
+            switch food {
+            case .recipe(let recipe):
+                _ = try await client.setMealRecipePortionIntakeIntent(
+                    mealRecipeID: recipe.mealRecipeId, mealID: mealID, ledgerPartyID: personID, intent: intent
+                )
+                onMealMutation()
+                await load()
+                return
+            case .manual(let value): id = value.id
+            case .ingredient(let value): id = value.id
+            case .product(let value): id = value.id
+            case .unrecognized: return
+            }
+            _ = try await client.setMealFoodIntakeIntent(mealID: mealID, foodEntryID: id, intent: intent)
+            onMealMutation()
+            await load()
+        } catch { bannerMessage = error.userMessage }
     }
 
     var activePersonID: String? {
@@ -130,7 +131,7 @@ final class NutritionDiaryModel {
             if people.contains(where: { $0.id == id }) { return id }
             return people.first?.id
         case .both:
-            return configuration.activeMemberID ?? people.first?.id
+            return activeMemberID ?? people.first?.id
         }
     }
 
@@ -144,16 +145,13 @@ final class NutritionDiaryModel {
         return people.first(where: { $0.id != primary.id })
     }
 
-    func progress(for person: NutritionPersonOption, now: Date = .now) -> NutritionDayProgress {
+    func progress(for person: NutritionPersonOption) -> NutritionDayProgress {
         let nutritionPerson = summary?.people.first(where: { $0.id == person.id })
         return NutritionDayProgress.compute(
             personID: person.id,
             personName: person.name,
             person: nutritionPerson,
-            day: day,
-            target: target(for: person.id),
-            now: now,
-            foodStateProvider: configuration.foodStateProvider)
+            target: target(for: person.id))
     }
 
     var allPeopleProgress: [NutritionDayProgress] {
@@ -203,19 +201,34 @@ final class NutritionDiaryModel {
             async let mealsTask = client.list(
                 EntityCatalog[.meal], page: 1, pageSize: 30, sort: "date",
                 filters: EntityFilterState(["from": [targetDay], "to": [targetDay]]))
-            async let peopleTask: [NutritionPersonOption] =
-                people.isEmpty ? fetchHouseholdPeople(client: client) : people
-
-            let (nutritionOut, mealsPage, loadedPeople) = try await (
-                nutritionTask, mealsTask, peopleTask
-            )
+            async let statusTask = client.healthStatus(.init())
+            let (nutritionOut, mealsPage, status) = try await (nutritionTask, mealsTask, statusTask)
             try Task.checkCancellation()
             guard currentGeneration == generation else { return }
-
+            activeMemberID = status.member
+            people = status.members.map { NutritionPersonOption(id: $0.id, name: $0.name) }
             state = .loaded(nutritionOut)
             dayMealRows = mealsPage.items
-            mergePeople(loadedPeople, fromSummary: nutritionOut)
             ensureValidScope()
+            targets = [:]
+            for person in people {
+                let program = try? await client.coachingProgram(
+                    .init(memberId: person.id, includeHistory: true))
+                guard generation == currentGeneration, !Task.isCancelled else { return }
+                guard
+                    let days = program?.history.first(where: {
+                        $0.effectiveFrom.rawValue <= targetDay
+                            && ($0.effectiveTo?.rawValue ?? "9999-12-31") >= targetDay
+                    })?.activeMacroTargets?.byDay, let date = HouseholdDay.date(from: targetDay)
+                else { continue }
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = HouseholdDay.timeZone
+                let macros = [days.sun, days.mon, days.tue, days.wed, days.thu, days.fri, days.sat][
+                    calendar.component(.weekday, from: date) - 1]
+                targets[person.id] = NutritionBudgetTarget(
+                    calories: Double(macros.kcal), protein: Double(macros.proteinG),
+                    carbs: Double(macros.carbsG), fat: Double(macros.fatG))
+            }
             isLoading = false
 
             if forceHistory || historyLoadedForDay != targetDay {
@@ -237,34 +250,11 @@ final class NutritionDiaryModel {
         }
     }
 
-    private func fetchHouseholdPeople(client: CubbyClient) async throws -> [NutritionPersonOption] {
-        let page = try await client.list(
-            EntityCatalog[.ledgerParty], page: 1, pageSize: 20, sort: "name")
-        return page.items.compactMap { row -> NutritionPersonOption? in
-            let kind = row.raw.recordValue("kind")?.stringValue?.lowercased()
-            if kind == "household" { return nil }
-            let name = row.raw.recordValue("name")?.stringValue ?? row.title
-            return NutritionPersonOption(id: row.id, name: name)
-        }
-    }
-
-    private func mergePeople(_ fetched: [NutritionPersonOption], fromSummary summary: MealNutritionOut) {
-        var seen: Set<String> = []
-        var merged: [NutritionPersonOption] = []
-        for person in fetched where seen.insert(person.id).inserted {
-            merged.append(person)
-        }
-        for person in summary.people where seen.insert(person.id).inserted {
-            merged.append(NutritionPersonOption(id: person.id, name: person.name))
-        }
-        people = merged
-    }
-
     private func ensureValidScope() {
         switch scope {
         case .person(let id):
             if !people.contains(where: { $0.id == id }) {
-                if let active = configuration.activeMemberID,
+                if let active = activeMemberID,
                     people.contains(where: { $0.id == active })
                 {
                     scope = .person(active)
@@ -277,8 +267,8 @@ final class NutritionDiaryModel {
         case .both:
             // Personal diary is the default landing when people are loaded for the first time
             // and the user has not explicitly picked a scope yet.
-            if UserDefaults.standard.string(forKey: lastSelectedPersonKey) == nil,
-                let preferred = configuration.activeMemberID ?? people.first?.id
+            if !scopeSelected,
+                let preferred = activeMemberID ?? people.first?.id
             {
                 scope = .person(preferred)
             }
@@ -378,6 +368,7 @@ final class NutritionDiaryModel {
             mealID = try await ensureMealID(for: slot)
         }
 
+        var entries: [JSONValue] = []
         for assignment in assignments {
             var body: [String: JSONValue] = [
                 "mealId": .string(mealID),
@@ -421,8 +412,14 @@ final class NutritionDiaryModel {
             default:
                 continue
             }
-            _ = try await client.executeCommand(operation: "meal.saveFood", body: .object(body))
+            entries.append(.object(body))
         }
+        try await saveBatch(entries)
+    }
+
+    func saveBatch(_ entries: [JSONValue]) async throws {
+        _ = try await client.executeCommand(
+            operation: "meal.saveFoods", body: .object(["entries": .array(entries)]))
 
         onMealMutation()
         await load(forceHistory: true)
@@ -527,6 +524,14 @@ final class NutritionDiaryModel {
     }
 
     /// Saves shared recipe portions or leftover portions via `meal.savePreparation`.
+    func preparation(_ prep: RecipePreparationCandidate) async throws
+        -> GetMealPreparationsOutPreparationsItem?
+    {
+        try await client.mealPreparations(mealID: prep.sourceMealID).preparations.first {
+            $0.mealRecipeId == prep.mealRecipeID
+        }
+    }
+
     func savePreparationPortions(
         mealRecipeID: String,
         targetSlot: DiaryMealSlot,

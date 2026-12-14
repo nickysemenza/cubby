@@ -21,7 +21,7 @@ struct SharedPortionAndLeftoversSheet: View {
     @State private var yieldGramsText = ""
     @State private var sharedGramsText = "0"
     @State private var markBatchClosed = false
-    @State private var confirmed = true
+    @State private var confirmed = false
     @State private var isSaving = false
     @State private var errorMessage: String?
 
@@ -43,6 +43,28 @@ struct SharedPortionAndLeftoversSheet: View {
     private var selectedPrep: RecipePreparationCandidate? {
         guard let id = selectedPrepID else { return model.openPreparations.first }
         return model.openPreparations.first(where: { $0.id == id })
+    }
+
+    @State private var details: GetMealPreparationsOutPreparationsItem?
+
+    private var targetMealID: String? {
+        if targetSlot == initialSlot, let initialMealID { return initialMealID }
+        return model.mealRows(in: targetSlot).first?.id ?? model.meals(in: targetSlot).first?.id
+    }
+
+    private var otherGrams: Double? {
+        guard let details, details.mealRecipeId == selectedPrep?.id else { return nil }
+        var grams = 0.0
+        for portion in details.portions where portion.intakeState != .skipped {
+            if portion.targetMeal.id == targetMealID
+                && model.people.contains(where: { $0.id == portion.eater.id })
+            {
+                continue
+            }
+            guard let weight = portion.grams else { return nil }
+            grams += weight
+        }
+        return grams
     }
 
     private var effectiveYieldGrams: Double? {
@@ -79,7 +101,7 @@ struct SharedPortionAndLeftoversSheet: View {
                 .foods.first(where: { food in
                     if case .recipe(let r) = food {
                         return r.mealRecipeId == prep.mealRecipeID
-                            && (initialMealID == nil || r.meal.id == initialMealID)
+                            && r.meal.id == targetMealID && food.countsAsProjected
                     }
                     return false
                 })
@@ -146,12 +168,21 @@ struct SharedPortionAndLeftoversSheet: View {
                     Button("Save portions") {
                         Task { await savePortions() }
                     }
-                    .disabled(selectedPrep == nil || isSaving)
+                    .disabled(selectedPrep == nil || details?.mealRecipeId != selectedPrep?.id || isSaving)
                 }
             }
-            .onAppear {
+            .task(id: selectedPrep?.id) {
+                details = nil
+                guard let prep = selectedPrep else { return }
                 seedFieldsFromSelectedPrep()
+                do {
+                    let result = try await model.preparation(prep)
+                    guard !Task.isCancelled, selectedPrep?.id == prep.id else { return }
+                    details = result
+                    if result == nil { errorMessage = "This batch is no longer available." }
+                } catch { if !Task.isCancelled { errorMessage = error.userMessage } }
             }
+            .onChange(of: targetSlot) { _, _ in seedFieldsFromSelectedPrep() }
             .onChange(of: selectedPrepID) { _, _ in
                 seedFieldsFromSelectedPrep()
             }
@@ -233,8 +264,8 @@ struct SharedPortionAndLeftoversSheet: View {
                     #endif
                     .frame(maxWidth: 110)
             }
-            if let yield = effectiveYieldGrams, yield > 0, portionUnit == "g" {
-                let used = totalAssignedGramsHere + sharedGramsValue
+            if let yield = effectiveYieldGrams, yield > 0, portionUnit == "g", let otherGrams {
+                let used = totalAssignedGramsHere + sharedGramsValue + otherGrams
                 let left = yield - used
                 VStack(alignment: .leading, spacing: 4) {
                     ProgressMeter(fraction: min(max(used / yield, 0), 1), variant: .block)
@@ -322,7 +353,7 @@ struct SharedPortionAndLeftoversSheet: View {
 
     private func seedFieldsFromSelectedPrep() {
         guard let prep = selectedPrep else { return }
-        if let yield = prep.actualYieldGrams ?? prep.estimatedYieldGrams {
+        if let yield = prep.actualYieldGrams {
             yieldGramsText = "\(yield)"
         } else {
             yieldGramsText = ""
@@ -338,7 +369,7 @@ struct SharedPortionAndLeftoversSheet: View {
                 .first(where: { $0.id == person.id })?
                 .foods.first(where: { food in
                     if case .recipe(let r) = food {
-                        return r.mealRecipeId == prep.mealRecipeID
+                        return r.mealRecipeId == prep.mealRecipeID && r.meal.id == targetMealID
                     }
                     return false
                 }),
@@ -362,13 +393,18 @@ struct SharedPortionAndLeftoversSheet: View {
 
     private func applySplit(firstShare: Double, prep: RecipePreparationCandidate) {
         guard model.people.count >= 2 else { return }
+        guard let otherGrams else { errorMessage = "Check the weight of earlier portions first."; return }
         let totalAvailable: Double
         if portionUnit == "g", let yield = effectiveYieldGrams {
-            totalAvailable = max(0, yield - sharedGramsValue)
+            totalAvailable = max(0, yield - sharedGramsValue - otherGrams)
         } else if portionUnit == "oz", let yield = effectiveYieldGrams {
-            totalAvailable = max(0, yield - sharedGramsValue) / 28.349523125
+            totalAvailable = max(0, yield - sharedGramsValue - otherGrams) / 28.349523125
         } else {
-            totalAvailable = (prep.recipeServings ?? 2) * prep.scale
+            guard let servings = prep.recipeServings, let yield = effectiveYieldGrams, yield > 0 else {
+                errorMessage = "Enter a batch weight and servings before splitting."
+                return
+            }
+            totalAvailable = servings * prep.scale * max(0, yield - sharedGramsValue - otherGrams) / yield
         }
         let firstVal = (totalAvailable * firstShare * 10).rounded() / 10
         let secondVal = (totalAvailable * (1 - firstShare) * 10).rounded() / 10
@@ -381,25 +417,30 @@ struct SharedPortionAndLeftoversSheet: View {
         guard model.people.count >= 2 else { return }
         let p0 = model.progress(for: model.people[0])
         let p1 = model.progress(for: model.people[1])
-        let rem0 = max(100, p0.projectedRemainingCalories ?? 600)
-        let rem1 = max(100, p1.projectedRemainingCalories ?? 600)
-        let ratio = rem0 / (rem0 + rem1)
-
-        if let batchKcal = prep.batchCalories, batchKcal > 0 {
-            let desiredTotalShare = min(1.0, (rem0 + rem1) / batchKcal)
-            let base: Double
-            if portionUnit == "g", let yield = effectiveYieldGrams {
-                base = max(0, yield - sharedGramsValue) * desiredTotalShare
-            } else if portionUnit == "oz", let yield = effectiveYieldGrams {
-                base = (max(0, yield - sharedGramsValue) / 28.349523125) * desiredTotalShare
-            } else {
-                base = ((prep.recipeServings ?? 2) * prep.scale) * desiredTotalShare
-            }
-            portionTexts[model.people[0].id] = ValueFormat.number((base * ratio).rounded())
-            portionTexts[model.people[1].id] = ValueFormat.number((base * (1 - ratio)).rounded())
-        } else {
-            applySplit(firstShare: ratio, prep: prep)
+        guard let first = p0.projectedRemainingCalories, let second = p1.projectedRemainingCalories,
+            let batchKcal = prep.batchCalories, batchKcal > 0, !prep.caloriesIsPartial,
+            let otherGrams, let yield = effectiveYieldGrams, yield > 0
+        else {
+            errorMessage = "Set both budgets and check the batch weight and calories before balancing."
+            return
         }
+        let rem0 = max(0, first)
+        let rem1 = max(0, second)
+        guard rem0 + rem1 > 0 else { errorMessage = "Neither budget has calories remaining."; return }
+        let ratio = rem0 / (rem0 + rem1)
+        let grams = min(max(0, yield - sharedGramsValue - otherGrams), yield * (rem0 + rem1) / batchKcal)
+        let base: Double
+        if portionUnit == "g" {
+            base = grams
+        } else if portionUnit == "oz" {
+            base = grams / 28.349523125
+        } else if let servings = prep.recipeServings {
+            base = servings * prep.scale * grams / yield
+        } else {
+            errorMessage = "Use grams or enter the recipe servings."; return
+        }
+        portionTexts[model.people[0].id] = ValueFormat.number((base * ratio * 10).rounded(.down) / 10)
+        portionTexts[model.people[1].id] = ValueFormat.number((base * (1 - ratio) * 10).rounded(.down) / 10)
     }
 
     private func savePortions() async {
@@ -419,7 +460,9 @@ struct SharedPortionAndLeftoversSheet: View {
                     model.summary?.people
                     .first(where: { $0.id == person.id })?
                     .foods.contains(where: { food in
-                        if case .recipe(let r) = food { return r.mealRecipeId == prep.mealRecipeID }
+                        if case .recipe(let r) = food {
+                            return r.mealRecipeId == prep.mealRecipeID && r.meal.id == targetMealID
+                        }
                         return false
                     }) ?? false
                 if hadExisting {
@@ -430,8 +473,6 @@ struct SharedPortionAndLeftoversSheet: View {
 
         let parsedYield = Int(yieldGramsText.trimmingCharacters(in: .whitespaces))
         let parsedShared = Int(sharedGramsText.trimmingCharacters(in: .whitespaces))
-        let targetMealID =
-            prep.sourceMealDate == model.day ? prep.sourceMealID : initialMealID
 
         do {
             try await model.savePreparationPortions(

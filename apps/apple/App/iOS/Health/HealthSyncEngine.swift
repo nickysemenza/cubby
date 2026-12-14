@@ -108,6 +108,8 @@ public actor HealthSyncEngine {
     private var backgroundDeliveryTypes: [String: HKSampleType] = [:]
     private var lifecycleObserver: HealthLifecycleObserver?
 
+    private var retryTask: Task<Void, Never>?
+    private var passGeneration = UUID()
     private var activePassTask: Task<Void, Never>?
     private var pendingIdentifiers: Set<String> = []
     private var pendingForceReplayIdentifiers: Set<String> = []
@@ -745,24 +747,51 @@ public actor HealthSyncEngine {
         if allowInteractive { pendingInteractiveIdentifiers.formUnion(identifiers) }
 
         guard activePassTask == nil else { return }
+        let generation = passGeneration
         activePassTask = Task { [weak self] in
-            await self?.runCoalescedPassLoop()
+            await self?.runCoalescedPassLoop(generation)
         }
     }
 
-    private func runCoalescedPassLoop() async {
+    private func scheduleRetry() {
+        retryTask?.cancel()
+        guard isRunning, pausedReason == nil, let scope = activeScope,
+            let earliest = selectedIdentifiers.compactMap({ checkpoints[$0]?.nextRetryAt }).min()
+        else { return }
+        let generation = passGeneration
+        retryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(1, earliest.timeIntervalSinceNow))) } catch { return }
+            await self?.retryDueTypes(scope: scope, generation: generation)
+        }
+    }
+
+    private func retryDueTypes(scope: HealthSyncScope, generation: UUID) {
+        guard !Task.isCancelled, generation == passGeneration, isRunning, activeScope == scope,
+            pausedReason == nil
+        else { return }
+        let now = Date()
+        let due = selectedIdentifiers.filter { (checkpoints[$0]?.nextRetryAt ?? .distantFuture) <= now }
+        if due.isEmpty { scheduleRetry(); return }
+        schedulePass(identifiers: due, forceFullReplay: false, allowInteractive: false)
+    }
+
+    private func runCoalescedPassLoop(_ generation: UUID) async {
+        guard generation == passGeneration else { return }
         isRefreshing = true
         broadcastStatus()
         defer {
-            isRefreshing = false
-            activeSyncIdentifiers.removeAll()
-            activePassTask = nil
-            let waiters = passWaiters
-            passWaiters.removeAll()
-            for waiter in waiters {
-                waiter.resume()
+            if generation == passGeneration {
+                scheduleRetry()
+                isRefreshing = false
+                activeSyncIdentifiers.removeAll()
+                activePassTask = nil
+                let waiters = passWaiters
+                passWaiters.removeAll()
+                for waiter in waiters {
+                    waiter.resume()
+                }
+                broadcastStatus()
             }
-            broadcastStatus()
         }
 
         while isRunning, !pendingIdentifiers.isEmpty, let scope = activeScope, let uploader = uploader {
@@ -804,6 +833,7 @@ public actor HealthSyncEngine {
                     forceFullReplay: forceReplay,
                     allowInteractive: allowInteractive
                 )
+                guard generation == passGeneration else { return }
                 activeSyncIdentifiers.remove(identifier)
                 broadcastStatus()
 
@@ -888,7 +918,6 @@ public actor HealthSyncEngine {
                     )
                 }
             case .cdaDocument:
-                let cdaLimit = Self.syncLimits(for: .cdaDocument).recentLimit
                 try await syncSnapshotType(
                     descriptor: descriptor,
                     scope: scope,
@@ -897,8 +926,7 @@ public actor HealthSyncEngine {
                 ) { earliest in
                     try await HealthSpecializedReaders.readCDADocuments(
                         healthStore: self.healthStore,
-                        earliestDate: earliest,
-                        limit: cdaLimit
+                        earliestDate: earliest
                     )
                 }
             case .workoutEffortRelationship:
@@ -1629,6 +1657,9 @@ public actor HealthSyncEngine {
     // MARK: - Teardown & Helpers
 
     private func teardownRuntime(disableBackgroundDelivery: Bool) async {
+        passGeneration = UUID()
+        retryTask?.cancel()
+        retryTask = nil
         activePassTask?.cancel()
         activePassTask = nil
         pendingIdentifiers.removeAll()

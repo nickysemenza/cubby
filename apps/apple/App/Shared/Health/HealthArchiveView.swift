@@ -221,7 +221,9 @@ private struct HealthReadingDetail: View {
         List {
             Section("Measurement") {
                 if case .value(let label?) = sample.label { Text(label).font(.headline) }
-                if let value = sample.value { Text("\(value.formatted()) \(sample.unit ?? "")").monospacedDigit() }
+                if let value = sample.value {
+                    Text("\(value.formatted()) \(sample.unit ?? "")").monospacedDigit()
+                }
                 LabeledContent("Start") { Text(DatePresentation.absolute(sample.start)) }
                 LabeledContent("End") { Text(DatePresentation.absolute(sample.end)) }
             }

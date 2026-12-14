@@ -397,6 +397,42 @@ export function createCoachingService(deps: CoachingServiceDeps) {
    * Compute strictly causal series up to `toDate` with full warmup from the
    * member's earliest evidence so incremental recomputes match full replays.
    */
+  // Keep program baselines immutable. Each accepted target applies from the
+  // check-in date until the next decision or the next version of that program.
+  async function targetTimeline(
+    memberId: LedgerPartyId,
+    programs: readonly CoachingProgramRow[],
+  ) {
+    const decisions = await deps.repo.listCheckIns(memberId);
+    return programs.flatMap((program) => {
+      const periods: CoachingProgramRow[] = [];
+      let end = program.effectiveTo;
+      for (const decision of decisions) {
+        if (
+          decision.programId !== program.id ||
+          decision.checkInDate < program.effectiveFrom ||
+          (end != null && decision.checkInDate > end) ||
+          decision.acceptedTargetKcal == null ||
+          !decision.acceptedMacroTargets ||
+          decision.status === "skipped" ||
+          decision.status === "proposed"
+        )
+          continue;
+        periods.push({
+          ...program,
+          effectiveFrom: decision.checkInDate,
+          effectiveTo: end,
+          activeTargetKcal: decision.acceptedTargetKcal,
+          activeMacroTargets: decision.acceptedMacroTargets,
+        });
+        end = shiftPlainDate(decision.checkInDate, -1);
+      }
+      if (!end || end >= program.effectiveFrom)
+        periods.push({ ...program, effectiveTo: end });
+      return periods;
+    });
+  }
+
   async function computeCausalRange(params: {
     member: ResolvedCoachingMember;
     requestedFrom: string;
@@ -409,8 +445,10 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     programs: readonly CoachingProgramRow[];
     reviewsByDate: Map<string, CoachingDayReviewRow>;
   }> {
-    const programs =
-      params.programs ?? (await deps.repo.listPrograms(params.member.id));
+    const programs = await targetTimeline(
+      params.member.id,
+      params.programs ?? (await deps.repo.listPrograms(params.member.id)),
+    );
     const historySummary = await deps.repo.getHistorySummary(params.member.id);
 
     const earliestProgramDate = programs.reduce<string | null>(
@@ -496,6 +534,8 @@ export function createCoachingService(deps: CoachingServiceDeps) {
   ): number | null {
     for (const c of checkIns) {
       if (
+        c.programId === programRow.id &&
+        c.checkInDate >= programRow.effectiveFrom &&
         c.checkInDate < beforeCheckInDate &&
         c.acceptedTargetKcal != null &&
         (c.status === "accepted" ||
@@ -541,6 +581,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
 
       let pendingCheckIn = null;
       let uncertainDays = computed.requestedStates
+        .filter((d) => d.date < asOfDate)
         .slice(-7)
         .filter((d) => d.needsReview)
         .map((d) => ({
@@ -615,16 +656,17 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       const member = await deps.repo.resolveMember(actor, input.memberId);
       await deps.requireHealthAccess(actor, member.id, "read");
 
-      const programs = await deps.repo.listPrograms(member.id);
+      const programs = await targetTimeline(
+        member.id,
+        await deps.repo.listPrograms(member.id),
+      );
       const today = getToday();
       const active =
         programs.find(
           (p) =>
             p.effectiveFrom <= today &&
             (p.effectiveTo == null || p.effectiveTo >= today),
-        ) ??
-        programs[0] ??
-        null;
+        ) ?? null;
 
       return {
         memberId: member.shortcode,
@@ -645,7 +687,10 @@ export function createCoachingService(deps: CoachingServiceDeps) {
 
       const today = getToday();
       const effectiveFrom = input.effectiveFrom ?? today;
-      const existingPrograms = await deps.repo.listPrograms(member.id);
+      const existingPrograms = await targetTimeline(
+        member.id,
+        await deps.repo.listPrograms(member.id),
+      );
       const sameDateProgram = existingPrograms.find(
         (p) => p.effectiveFrom === effectiveFrom,
       );
@@ -890,7 +935,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
           programs,
         }),
         deps.repo.getCheckInByDate(member.id, checkInDate),
-        deps.repo.listCheckIns(member.id, 24),
+        deps.repo.listCheckIns(member.id),
       ]);
 
       const previousTargetKcal = findPreviousTargetKcal(
@@ -935,6 +980,17 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       assertInteractiveOwner(actor, member);
       await deps.requireHealthAccess(actor, member.id, "history");
 
+      if (input.checkInDate > getToday())
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "A future check-in cannot be decided.",
+        );
+      const existing = await deps.repo.getCheckInByDate(
+        member.id,
+        input.checkInDate,
+      );
+      if (existing && existing.status !== "proposed")
+        return toCheckInOut(member.shortcode, existing);
       const programs = await deps.repo.listPrograms(member.id);
       const programRow =
         programs.find(
@@ -949,6 +1005,16 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         );
       }
 
+      if (
+        mostRecentCheckInDate(input.checkInDate, programRow.checkInWeekday) !==
+        input.checkInDate
+      ) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Choose the scheduled weekly check-in day.",
+        );
+      }
+
       const [computed, recentCheckIns] = await Promise.all([
         computeCausalRange({
           member,
@@ -957,7 +1023,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
           persistFrom: shiftPlainDate(input.checkInDate, -13),
           programs,
         }),
-        deps.repo.listCheckIns(member.id, 24),
+        deps.repo.listCheckIns(member.id),
       ]);
 
       const previousTargetKcal = findPreviousTargetKcal(
@@ -1029,25 +1095,6 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         decidedByUserId: actor.userId,
         decidedAt: getNow(),
       });
-
-      // Only update the active program's current target if this decision is
-      // accepted/edited/held with a target AND no later decided check-in exists.
-      const hasLaterDecision = recentCheckIns.some(
-        (c) =>
-          c.checkInDate > input.checkInDate &&
-          (c.status === "accepted" || c.status === "edited"),
-      );
-      if (
-        !hasLaterDecision &&
-        acceptedTargetKcal != null &&
-        acceptedMacroTargets != null
-      ) {
-        await deps.repo.updateProgramActiveTargets(
-          programRow.id,
-          acceptedTargetKcal,
-          acceptedMacroTargets,
-        );
-      }
 
       return toCheckInOut(member.shortcode, saved);
     },

@@ -13,7 +13,6 @@ import type {
 } from "@cubby/schemas/meal";
 import {
   MEAL_TYPE_LABELS,
-  MEAL_TYPE_START_MINUTES,
   mealTypeRank,
   type MealType,
 } from "@cubby/schemas/meal-classification";
@@ -25,14 +24,13 @@ import {
 import type { NutrientKey } from "@cubby/usda";
 
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
-import { householdHour } from "~/lib/household-date";
 import { aggregateTotals } from "~/lib/nutrition-estimates";
 
 export type DiaryFoodStatus = "logged" | "assumed" | "planned" | "skipped";
 
 export type DiaryMacroKey = "kcal" | "protein" | "carbs" | "fat" | "fiber";
 
-export const DIARY_MACRO_META = [
+const DIARY_MACRO_META = [
   { key: "kcal", label: "Calories", shortLabel: "Cal", unit: "kcal" },
   { key: "protein", label: "Protein", shortLabel: "P", unit: "g" },
   { key: "carbs", label: "Carbs", shortLabel: "C", unit: "g" },
@@ -51,59 +49,17 @@ export type DiaryTargets = {
   carbs: number | null;
   fat: number | null;
   fiber: number | null;
-  source: "program" | "local";
+  source: "program";
 };
 
 export type DiaryTargetsByParty = Readonly<
   Record<string, DiaryTargets | undefined>
 >;
 
-export type DiaryTimeContext = {
-  today: string;
-  /** Minutes past household midnight (0–1439). */
-  nowMinutes: number;
-};
-
-export function currentHouseholdMinutes(now: Date = new Date()): number {
-  return householdHour(now) * 60 + now.getMinutes();
-}
-
-/**
- * Forward-compatible intake status reader.
- *
- * When the server food contract starts returning an explicit `intakeStatus` /
- * `status` (`planned | logged | assumed | skipped`), honor it verbatim. Until
- * then, derive the honest status from date, slot start time, and source kind:
- * - Explicit food entries (`product`, `ingredient`, `manual`) count immediately
- *   on today or past days; future dates are planned.
- * - Recipe portions on future dates are planned; on today they remain planned
- *   until the slot's usual household mealtime, then assume eaten unless
- *   overridden; past dates stay logged.
- */
 export function resolveFoodStatus(
-  food: MealNutritionFood & {
-    intakeStatus?: DiaryFoodStatus;
-    status?: DiaryFoodStatus;
-  },
-  context: DiaryTimeContext,
+  food: Pick<MealNutritionFood, "intakeState">,
 ): DiaryFoodStatus {
-  const explicit = food.intakeStatus ?? food.status;
-  if (
-    explicit === "logged" ||
-    explicit === "assumed" ||
-    explicit === "planned" ||
-    explicit === "skipped"
-  ) {
-    return explicit;
-  }
-  const date = food.meal.date;
-  if (date > context.today) return "planned";
-  if (date < context.today) return "logged";
-  if (food.sourceKind !== "recipe") return "logged";
-  const mealType = fieldValueOf(food.meal.fields.mealType);
-  if (!mealType) return "assumed";
-  const slotStart = MEAL_TYPE_START_MINUTES[mealType];
-  return context.nowMinutes < slotStart ? "planned" : "assumed";
+  return food.intakeState === "assumed_eaten" ? "assumed" : food.intakeState;
 }
 
 function statusCountsAsActual(status: DiaryFoodStatus): boolean {
@@ -157,7 +113,7 @@ export type DiaryPersonBudget = {
   hasEstimates: boolean;
   missingNutrientFoods: number;
   completeness: DiaryDayCompleteness;
-  targetSource: "program" | "local" | null;
+  targetSource: "program" | null;
 };
 
 export function estimateValue(estimate: MeasureEstimate): number | null {
@@ -173,8 +129,6 @@ export function computeDiaryPersonBudget(
   person: MealNutritionPerson | null,
   eater: MealNutritionPerson["eater"],
   targets: DiaryTargets | undefined,
-  context: DiaryTimeContext,
-  statusOverrides?: ReadonlyMap<string, DiaryFoodStatus>,
 ): DiaryPersonBudget {
   const counts: Record<DiaryFoodStatus, number> = {
     logged: 0,
@@ -188,9 +142,7 @@ export function computeDiaryPersonBudget(
   let missingNutrientFoods = 0;
 
   for (const food of person?.foods ?? []) {
-    const key = diaryFoodKey(food);
-    const status =
-      statusOverrides?.get(key) ?? resolveFoodStatus(food, context);
+    const status = resolveFoodStatus(food);
     counts[status] += 1;
     if (status === "skipped") continue;
     if (food.isEstimate) hasEstimates = true;

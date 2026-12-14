@@ -80,7 +80,9 @@ struct AppRouteDestinationView: View {
         case .nutrition(let day):
             DailyNutritionView(day: day)
                 .toolbar {
-                    ToolbarItem { NavigationLink("Health") { HealthArchiveView().id("\(model.baseURL)|\(model.phase)") } }
+                    ToolbarItem {
+                        NavigationLink("Health") { HealthArchiveView().id("\(model.baseURL)|\(model.phase)") }
+                    }
                 }
         case .localActivity(let id): LocalActivityDetailView(id: id)
         case .entityDetail(.image, let id): ImageEntityDetailView(id: ImageCode(id))

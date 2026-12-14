@@ -1,4 +1,4 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { mealFoodEntryId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -19,6 +19,8 @@ import {
   previewMergeProducts,
 } from "~/server/domains/product/repo/merge";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
+
+import { saveMealFoods } from "./food";
 
 describe("meal food entry lifecycle", () => {
   const ctx = withTestDb();
@@ -60,6 +62,40 @@ describe("meal food entry lifecycle", () => {
       ...amountToColumns(args.amount ?? { value: 1, unit: "g" }),
       sourceKind: "ingredient",
     });
+
+  it("rolls back an entire diary save when a later entry is invalid", async () => {
+    const meal = await seedMeal();
+    const party = await seedParty("Batch eater");
+    const entry = {
+      mealId: parseShortcodeFor("meal", meal.shortcode),
+      ledgerPartyId: parseShortcodeFor("ledgerParty", party.shortcode),
+      sourceKind: "manual" as const,
+      name: "Toast",
+      nutrients: { kcal: 80 },
+      isEstimate: false,
+    };
+    const rows = () =>
+      getDb(ctx.db)
+        .select()
+        .from(mealFoodEntry)
+        .where(eq(mealFoodEntry.mealId, meal.id));
+    await expect(
+      saveMealFoods(
+        ctx.db,
+        [entry, { ...entry, id: mealFoodEntryId.parse(crypto.randomUUID()) }],
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/no longer available/);
+    expect(await rows()).toHaveLength(0);
+    expect(
+      await saveMealFoods(
+        ctx.db,
+        [entry, { ...entry, name: "Bread" }],
+        ctx.actor,
+      ),
+    ).toEqual({ saved: 2 });
+    expect(await rows()).toHaveLength(2);
+  });
 
   it("re-points live and removed ingredient entries during a hard-delete merge", async () => {
     const [meal, party, keep, lose] = await Promise.all([

@@ -49,109 +49,126 @@ export const saveMealFood = (
   db: Database,
   input: SaveMealFoodInput,
   actor: ActorContext,
+) => withTransaction(db, (tx) => writeFood(tx, input, actor));
+
+export const saveMealFoods = (
+  db: Database,
+  entries: SaveMealFoodInput[],
+  actor: ActorContext,
 ) =>
   withTransaction(db, async (tx) => {
-    const [eater] = await lockLedgerPartiesForReference(tx, [
-      input.ledgerPartyId,
-    ]);
-    if (!eater || eater.kind === "household")
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Choose a member or guest as the eater.",
-      );
-    const mealId = await resolveOrThrow(tx, "meal", input.mealId);
-    const [target] = await tx
-      .select({ id: meal.id, date: meal.date })
-      .from(meal)
-      .where(and(eq(meal.id, mealId), notDeleted(meal)))
-      .for("key share");
-    if (!target) throw createAppError("MEAL_NOT_FOUND", "Meal not found");
-    const productId =
-      input.sourceKind === "product"
-        ? await resolveOrThrow(tx, "product", input.productId)
-        : null;
-    if (productId) {
-      const [source] = await tx
-        .select({ id: product.id })
-        .from(product)
-        .where(and(eq(product.id, productId), notDeleted(product)))
-        .for("key share");
-      if (!source)
-        throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
-    }
-    const ingredientId =
-      input.sourceKind === "ingredient"
-        ? await resolveOrThrow(tx, "ingredient", input.ingredientId)
-        : null;
-    if (ingredientId) {
-      const [source] = await tx
-        .select({ id: ingredient.id, recipeId: ingredient.recipeId })
-        .from(ingredient)
-        .where(and(eq(ingredient.id, ingredientId), notDeleted(ingredient)))
-        .for("key share");
-      if (!source)
-        throw createAppError("INGREDIENT_NOT_FOUND", "Ingredient not found");
-      if (source.recipeId)
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "Use a recipe portion for this ingredient.",
-        );
-    }
-    const now = new Date();
-    const baseValues = {
-      mealId,
-      ledgerPartyId: eater.id,
-      productId,
-      ingredientId,
-      sourceKind: input.sourceKind,
-      ...optionalAmountToColumns(input.amount ?? null),
-      name: input.sourceKind === "manual" ? input.name : null,
-      nutrients: input.sourceKind === "manual" ? input.nutrients : null,
-      isEstimate: input.isEstimate ?? false,
-    };
-    const rows = input.id
-      ? await tx
-          .update(mealFoodEntry)
-          .set({
-            ...baseValues,
-            ...(input.intakeIntent !== undefined
-              ? {
-                  intakeIntent: input.intakeIntent,
-                  intakeUpdatedAt: now,
-                }
-              : {}),
-          })
-          .where(
-            and(
-              eq(mealFoodEntry.id, input.id),
-              eq(mealFoodEntry.mealId, mealId),
-              notDeleted(mealFoodEntry),
-            ),
-          )
-          .returning({ id: mealFoodEntry.id })
-      : await tx
-          .insert(mealFoodEntry)
-          .values({
-            ...baseValues,
-            intakeIntent:
-              input.intakeIntent ??
-              defaultIntakeIntentForDate(target.date, now),
-            intakeUpdatedAt: now,
-          })
-          .returning({ id: mealFoodEntry.id });
-    const saved = rows[0];
-    if (!saved)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "This food entry is no longer available. Refresh the meal.",
-      );
-    await logAuditEntry(tx, actor, {
-      entityKind: "meal",
-      entityId: mealId,
-      action: "update",
-    });
-    return mealFoodMutationOut.parse({ mealId: input.mealId, id: saved.id });
+    await lockLedgerPartiesForReference(
+      tx,
+      [...new Set(entries.map((entry) => entry.ledgerPartyId))].sort(),
+    );
+    for (const entry of entries) await writeFood(tx, entry, actor);
+    return { saved: entries.length };
   });
+
+async function writeFood(
+  tx: DrizzleTransaction,
+  input: SaveMealFoodInput,
+  actor: ActorContext,
+) {
+  const [eater] = await lockLedgerPartiesForReference(tx, [
+    input.ledgerPartyId,
+  ]);
+  if (!eater || eater.kind === "household")
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Choose a member or guest as the eater.",
+    );
+  const mealId = await resolveOrThrow(tx, "meal", input.mealId);
+  const [target] = await tx
+    .select({ id: meal.id, date: meal.date })
+    .from(meal)
+    .where(and(eq(meal.id, mealId), notDeleted(meal)))
+    .for("key share");
+  if (!target) throw createAppError("MEAL_NOT_FOUND", "Meal not found");
+  const productId =
+    input.sourceKind === "product"
+      ? await resolveOrThrow(tx, "product", input.productId)
+      : null;
+  if (productId) {
+    const [source] = await tx
+      .select({ id: product.id })
+      .from(product)
+      .where(and(eq(product.id, productId), notDeleted(product)))
+      .for("key share");
+    if (!source) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
+  }
+  const ingredientId =
+    input.sourceKind === "ingredient"
+      ? await resolveOrThrow(tx, "ingredient", input.ingredientId)
+      : null;
+  if (ingredientId) {
+    const [source] = await tx
+      .select({ id: ingredient.id, recipeId: ingredient.recipeId })
+      .from(ingredient)
+      .where(and(eq(ingredient.id, ingredientId), notDeleted(ingredient)))
+      .for("key share");
+    if (!source)
+      throw createAppError("INGREDIENT_NOT_FOUND", "Ingredient not found");
+    if (source.recipeId)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Use a recipe portion for this ingredient.",
+      );
+  }
+  const now = new Date();
+  const baseValues = {
+    mealId,
+    ledgerPartyId: eater.id,
+    productId,
+    ingredientId,
+    sourceKind: input.sourceKind,
+    ...optionalAmountToColumns(input.amount ?? null),
+    name: input.sourceKind === "manual" ? input.name : null,
+    nutrients: input.sourceKind === "manual" ? input.nutrients : null,
+    isEstimate: input.isEstimate ?? false,
+  };
+  const rows = input.id
+    ? await tx
+        .update(mealFoodEntry)
+        .set({
+          ...baseValues,
+          ...(input.intakeIntent !== undefined
+            ? {
+                intakeIntent: input.intakeIntent,
+                intakeUpdatedAt: now,
+              }
+            : {}),
+        })
+        .where(
+          and(
+            eq(mealFoodEntry.id, input.id),
+            eq(mealFoodEntry.mealId, mealId),
+            notDeleted(mealFoodEntry),
+          ),
+        )
+        .returning({ id: mealFoodEntry.id })
+    : await tx
+        .insert(mealFoodEntry)
+        .values({
+          ...baseValues,
+          intakeIntent:
+            input.intakeIntent ?? defaultIntakeIntentForDate(target.date, now),
+          intakeUpdatedAt: now,
+        })
+        .returning({ id: mealFoodEntry.id });
+  const saved = rows[0];
+  if (!saved)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This food entry is no longer available. Refresh the meal.",
+    );
+  await logAuditEntry(tx, actor, {
+    entityKind: "meal",
+    entityId: mealId,
+    action: "update",
+  });
+  return mealFoodMutationOut.parse({ mealId: input.mealId, id: saved.id });
+}
 
 export const removeMealFood = (
   db: Database,

@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
 
+import {
+  upsertCoachingHistoryBatchInputSchema,
+  getCoachingOverviewInputSchema,
+  saveCoachingProgramInputSchema,
+} from "@cubby/schemas/coaching";
 import { testUserId } from "@cubby/schemas/testing";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, it, expect } from "vite-plus/test";
 
 import { oauthConsent, oauthClient } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { user } from "~/server/db/schema";
+import { coachingDailyState, user } from "~/server/db/schema";
+import { createDefaultCoachingService } from "~/server/domains/coaching/service/coaching.service";
 import { registerDeviceInstall } from "~/server/domains/device/repo/device-participation";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
@@ -81,6 +87,91 @@ describe("Health archive", () => {
     };
     return { phone, owner, batch, record };
   }
+  it("replays history once, derives trends from Health and clears derived weights on deletion", async () => {
+    const { phone, batch, record, owner } = await setup();
+    await uploadHealth(phone, batch);
+    const service = createDefaultCoachingService(ctx.db, phone.usdaClient);
+    const input = upsertCoachingHistoryBatchInputSchema.parse({
+      memberId: owner.shortcode,
+      batchKey: "synthetic-batch",
+      source: "prior_quick",
+      sourcePrecedenceRank: 50,
+      dryRun: false,
+      allowRestore: false,
+      recompute: true,
+      records: [
+        {
+          date: "2026-01-01",
+          externalKey: "synthetic-day",
+          payload: {
+            kind: "daily_intake",
+            kcal: 2100,
+            completeness: "complete",
+            isEstimate: false,
+          },
+        },
+      ],
+    });
+    const actor = phone.actorContext;
+    const overview = () =>
+      service.getOverview(
+        actor,
+        getCoachingOverviewInputSchema.parse({
+          asOfDate: "2026-01-02",
+          rangeDays: 7,
+        }),
+      );
+    const day = async () =>
+      (await overview()).series.find((row) => row.date === "2026-01-01");
+    await service.upsertHistoryBatch(actor, { ...input, dryRun: true });
+    expect((await day())?.intakeKcal).toBeNull();
+    expect((await service.upsertHistoryBatch(actor, input)).replayed).toBe(
+      false,
+    );
+    expect((await service.upsertHistoryBatch(actor, input)).replayed).toBe(
+      true,
+    );
+    expect(await day()).toMatchObject({ scaleWeightKg: 71, intakeKcal: 2100 });
+    await service.saveProgram(
+      actor,
+      saveCoachingProgramInputSchema.parse({
+        goalKind: "maintain",
+        weeklyRatePct: 0,
+        proteinTargetValue: 1.6,
+        manualTargetKcal: 2100,
+        coachingMode: "manual",
+        effectiveFrom: "2026-01-01",
+        checkInWeekday: 5,
+      }),
+    );
+    const decision = await service.decideCheckIn(actor, {
+      checkInDate: "2026-01-02",
+      decision: "accept",
+    });
+    expect(decision.acceptedTargetKcal).toBe(2100);
+    expect(decision.proposal.trendWeightKg).toBe(71);
+    const cached = () =>
+      getDb(ctx.db)
+        .select({ date: coachingDailyState.date })
+        .from(coachingDailyState)
+        .limit(1);
+    expect(await cached()).toHaveLength(1);
+    await uploadHealth(phone, {
+      ...batch,
+      samples: [],
+      deleted: [record.uuid],
+    });
+    expect(await cached()).toHaveLength(0);
+    const saved = (await service.listCheckIns(actor, { limit: 1 })).items[0];
+    expect(saved).toMatchObject({
+      acceptedTargetKcal: 2100,
+      proposal: { trendWeightKg: null, explanationSteps: [] },
+    });
+    expect(await day()).toMatchObject({
+      scaleWeightKg: null,
+      intakeKcal: 2100,
+    });
+  }, 30000);
   it("keeps a changed snapshot, rejects a second login on the first phone and limits shared reads", async () => {
     const { phone, owner, batch, record } = await setup();
     await uploadHealth(phone, batch);

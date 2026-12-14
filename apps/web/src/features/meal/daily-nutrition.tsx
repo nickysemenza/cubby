@@ -14,7 +14,7 @@ import {
   type MealType,
 } from "@cubby/schemas/meal-classification";
 import { getErrorMessage } from "@cubby/shared";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueries } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
@@ -24,8 +24,9 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useMemberToneLookup } from "~/entity/components/member-full-name";
 import { entityDetailLink } from "~/entity/entities";
 import { useEntityOptions } from "~/entity/hooks/use-entity-options";
+import { NutritionTrend } from "~/features/coaching/nutrition-trend";
 import { HealthArchive } from "~/features/health/health-archive";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
+import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { authClient } from "~/lib/auth-client";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -51,6 +52,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { LoadingLine } from "~/ui/primitives/loading-line";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { Row } from "~/ui/surfaces/row";
@@ -59,14 +61,9 @@ import { Stack } from "~/ui/surfaces/stack";
 import { SunroomSheet, Well } from "~/ui/surfaces/sunroom";
 
 import { AddFoodDialog } from "./add-food-dialog";
-import {
-  BothBudgetsOverview,
-  DiaryBudgetStrip,
-  TargetsEditorOverlay,
-} from "./diary-budget-strip";
+import { BothBudgetsOverview, DiaryBudgetStrip } from "./diary-budget-strip";
 import {
   computeDiaryPersonBudget,
-  currentHouseholdMinutes,
   DIARY_STATUS_LABELS,
   diaryFoodKey,
   mealSlotDisplayName,
@@ -75,9 +72,7 @@ import {
   type DiaryFoodStatus,
   type DiaryPersonBudget,
   type DiaryTargetsByParty,
-  type DiaryTimeContext,
 } from "./diary-model";
-import { useDiaryTargets } from "./diary-targets-store";
 import { FastLogSheet, type FastLogMode } from "./fast-log-sheet";
 import { FoodAmountReadout } from "./food-amount-editor";
 import { MealNutritionEstimates } from "./meal-nutrition";
@@ -161,26 +156,33 @@ function FoodTitleLink({ food }: { food: MealNutritionFood }) {
 }
 
 export function DailyNutrition(props: Parameters<typeof Diary>[0]) {
-  return <Tabs defaultValue="diary">
-    <TabsList variant="line" aria-label="Nutrition">
-      <TabsTrigger value="diary">Diary</TabsTrigger>
-      <TabsTrigger value="health">Health</TabsTrigger>
-    </TabsList>
-    <TabsContent value="diary"><Diary {...props}/></TabsContent>
-    <TabsContent value="health"><HealthArchive/></TabsContent>
-  </Tabs>
+  return (
+    <Tabs defaultValue="diary">
+      <TabsList variant="line" aria-label="Nutrition">
+        <TabsTrigger value="diary">Diary</TabsTrigger>
+        <TabsTrigger value="trend">Trend</TabsTrigger>
+        <TabsTrigger value="health">Health</TabsTrigger>
+      </TabsList>
+      <TabsContent value="diary">
+        <Diary {...props} />
+      </TabsContent>
+      <TabsContent value="trend">
+        <NutritionTrend />
+      </TabsContent>
+      <TabsContent value="health">
+        <HealthArchive />
+      </TabsContent>
+    </Tabs>
+  );
 }
 function Diary({
   date,
   initialToday,
   onDateChange,
-  targetsByParty: programTargets,
 }: {
   date?: string;
   initialToday: string;
   onDateChange: (date: string) => void;
-  /** Optional server-provided Program targets per member; falls back to local browser targets when omitted. */
-  targetsByParty?: DiaryTargetsByParty;
 }) {
   const today = useHouseholdToday(initialToday) ?? initialToday;
   const selectedDate = date ?? today;
@@ -195,9 +197,13 @@ function Diary({
       })
     : undefined;
 
-  const nutritionQuery = useQuery(
-    meal.getNutrition.queryOptions({ date: selectedDate }),
-  );
+  const nutritionQuery = useQuery({
+    ...meal.getNutrition.queryOptions({ date: selectedDate }),
+    refetchInterval: ({ state }) => {
+      const next = state.data?.nextTransitionAt;
+      return next ? Math.max(1000, next.getTime() - Date.now() + 250) : false;
+    },
+  });
   const partyOptions = useEntityOptions("ledgerParty", { include: ["kind"] });
 
   const householdMembers = useMemo(() => {
@@ -249,17 +255,42 @@ function Diary({
     return householdMembers[0]?.id ?? "both";
   }, [selectedView, householdMembers, signedInPartyCode]);
 
-  const { targetsByParty, saveLocalTarget, clearLocalTarget } =
-    useDiaryTargets(programTargets);
-
-  const timeContext: DiaryTimeContext = useMemo(
-    () => ({
-      today,
-      nowMinutes: currentHouseholdMinutes(),
-    }),
-    [today],
-  );
-
+  const weekday = (["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const)[
+    new Date(selectedDate + "T12:00:00Z").getUTCDay()
+  ]!;
+  const targetsByParty = useQueries({
+    queries: householdMembers.map(({ id }) => ({
+      ...coaching.getProgram.queryOptions({
+        memberId: id,
+        includeHistory: true,
+      }),
+      gcTime: 0,
+    })),
+    combine: (programs): DiaryTargetsByParty =>
+      Object.fromEntries(
+        programs.map(({ data }, index) => {
+          const program = data?.history.find(
+            (p) =>
+              p.effectiveFrom <= selectedDate &&
+              (!p.effectiveTo || p.effectiveTo >= selectedDate),
+          );
+          const target = program?.activeMacroTargets?.byDay[weekday];
+          return [
+            householdMembers[index]!.id,
+            target
+              ? {
+                  kcal: target.kcal,
+                  protein: target.proteinG,
+                  carbs: target.carbsG,
+                  fat: target.fatG,
+                  fiber: null,
+                  source: "program" as const,
+                }
+              : undefined,
+          ];
+        }),
+      ),
+  });
   const budgets = useMemo<DiaryPersonBudget[]>(() => {
     const peopleById = new Map(
       (nutritionQuery.data?.people ?? []).map((p) => [p.eater.id, p]),
@@ -269,15 +300,9 @@ function Diary({
         peopleById.get(member.id) ?? null,
         member,
         targetsByParty[member.id],
-        timeContext,
       ),
     );
-  }, [
-    householdMembers,
-    nutritionQuery.data?.people,
-    targetsByParty,
-    timeContext,
-  ]);
+  }, [householdMembers, nutritionQuery.data?.people, targetsByParty]);
 
   const activeBudget =
     activeView === "both"
@@ -301,8 +326,6 @@ function Diary({
     sourceMealId: MealShortcode;
     mealRecipeId: MealRecipeId;
   } | null>(null);
-  const [editingTargetPartyId, setEditingTargetPartyId] =
-    useState<LedgerPartyShortcode | null>(null);
 
   const removeFood = useMutation(
     meal.removeFood.mutationOptions({
@@ -406,10 +429,6 @@ function Diary({
       });
     }
   };
-
-  const editingTargetBudget = editingTargetPartyId
-    ? budgets.find((b) => b.eater.id === editingTargetPartyId)
-    : null;
 
   return (
     <Stack gap="lg">
@@ -577,14 +596,11 @@ function Diary({
             <BothBudgetsOverview
               budgets={budgets}
               onSelectMember={(partyId) => setSelectedView(partyId)}
-              onEditTargets={(partyId) => setEditingTargetPartyId(partyId)}
             />
           ) : activeBudget ? (
             <DiaryBudgetStrip
               budget={activeBudget}
               allBudgets={budgets}
-              onSaveLocalTarget={saveLocalTarget}
-              onClearLocalTarget={clearLocalTarget}
               onOpenBothComparison={
                 budgets.length > 1 ? () => setSelectedView("both") : undefined
               }
@@ -612,7 +628,6 @@ function Diary({
                   person={person}
                   dayMeals={dayMeals}
                   presentSlotTypes={presentSlotTypes}
-                  timeContext={timeContext}
                   onAddToMeal={(mealId) =>
                     setFastLog({ mode: "recent", mealId })
                   }
@@ -708,22 +723,6 @@ function Diary({
           onClose={() => setRecipeFoodTarget(null)}
         />
       ) : null}
-
-      {editingTargetBudget ? (
-        <TargetsEditorOverlay
-          eaterName={editingTargetBudget.eater.name}
-          current={editingTargetBudget.macros}
-          onClose={() => setEditingTargetPartyId(null)}
-          onSave={(values) => {
-            saveLocalTarget(editingTargetBudget.eater.id, values);
-            setEditingTargetPartyId(null);
-          }}
-          onClear={() => {
-            clearLocalTarget(editingTargetBudget.eater.id);
-            setEditingTargetPartyId(null);
-          }}
-        />
-      ) : null}
     </Stack>
   );
 }
@@ -735,7 +734,6 @@ function MemberDiaryTimeline({
   person,
   dayMeals,
   presentSlotTypes,
-  timeContext,
   onAddToMeal,
   onAddToSlot,
   onEditFood,
@@ -749,7 +747,6 @@ function MemberDiaryTimeline({
   person: MealNutritionPerson | null;
   dayMeals: readonly MealNutritionFood["meal"][];
   presentSlotTypes: ReadonlySet<MealType>;
-  timeContext: DiaryTimeContext;
   onAddToMeal: (mealId: MealShortcode) => void;
   onAddToSlot: (mealType: MealType) => void;
   onEditFood: (food: MealNutritionFood) => void;
@@ -763,6 +760,15 @@ function MemberDiaryTimeline({
     food: Extract<MealNutritionFood, { sourceKind: "recipe" }>,
   ) => void;
 }) {
+  const invalidate = useInvalidateMeals();
+  const update = useMutation(
+    meal.setIntakeIntent.mutationOptions({
+      onSuccess: () => {
+        invalidate();
+      },
+      onError: () => toast.error("Couldn’t update this portion. Try again."),
+    }),
+  );
   const foodsByMealId = useMemo(() => {
     const map = new Map<MealShortcode, MealNutritionFood[]>();
     for (const food of person?.foods ?? []) {
@@ -901,7 +907,7 @@ function MemberDiaryTimeline({
                 ) : (
                   <ul className="m-0 flex list-none flex-col divide-y divide-border p-0">
                     {foods.map((food) => {
-                      const status = resolveFoodStatus(food, timeContext);
+                      const status = resolveFoodStatus(food);
                       const kcal = compactEstimateText(
                         food.totals.nutrition.kcal,
                         "kcal",
@@ -999,6 +1005,49 @@ function MemberDiaryTimeline({
                               <Description size="xs">
                                 {sourceEstimateCopy(food)}
                               </Description>
+                              <Row gap="xs" wrap>
+                                {(
+                                  ["logged", "planned", "skipped"] as const
+                                ).map((intent) => (
+                                  <Button
+                                    key={intent}
+                                    size="xs"
+                                    variant={
+                                      status === intent
+                                        ? "secondary"
+                                        : "outline"
+                                    }
+                                    aria-pressed={status === intent}
+                                    disabled={
+                                      update.isPending || status === intent
+                                    }
+                                    onClick={() =>
+                                      update.mutate(
+                                        food.sourceKind === "recipe"
+                                          ? {
+                                              entryKind: "recipePortion",
+                                              mealId: food.meal.id,
+                                              mealRecipeId: food.mealRecipeId,
+                                              ledgerPartyId: member.id,
+                                              intakeIntent: intent,
+                                            }
+                                          : {
+                                              entryKind: "food",
+                                              mealId: food.meal.id,
+                                              id: food.id,
+                                              intakeIntent: intent,
+                                            },
+                                      )
+                                    }
+                                  >
+                                    {intent === "logged"
+                                      ? "Eaten"
+                                      : intent === "planned"
+                                        ? "Planned"
+                                        : "Skipped"}
+                                  </Button>
+                                ))}
+                              </Row>
                               <MealNutritionEstimates totals={food.totals} />
                               <Row gap="xs" wrap>
                                 <Button

@@ -487,7 +487,15 @@ function inferDiaryCompleteness(
     };
   }
 
-  if (isPastDay) {
+  if (!isPastDay) {
+    return {
+      intakeKcal: diary.kcal,
+      completeness: "partial",
+      needsReview: false,
+      reviewReason: null,
+    };
+  }
+  {
     const lowThreshold = Math.max(600, 0.45 * referenceKcal);
     if (diary.kcal < lowThreshold) {
       return {
@@ -1560,7 +1568,7 @@ function applyCalorieSafetyBounds(params: {
 
 /**
  * Build a transparent weekly check-in proposal using strictly causal states
- * ending on `checkInDate` (zero lookahead).
+ * ending the day before check-in. A morning log is still in progress.
  */
 export function buildCheckInProposal(params: {
   checkInDate: string;
@@ -1570,11 +1578,11 @@ export function buildCheckInProposal(params: {
 }): CheckInProposalSnapshot {
   const { checkInDate, program, previousTargetKcal } = params;
   const causalSeries = params.seriesUpToCheckIn.filter(
-    (d) => d.date <= checkInDate,
+    (d) => d.date < checkInDate,
   );
-  const windowFrom = shiftPlainDate(checkInDate, -6);
-  const windowTo = checkInDate;
-  const window14From = shiftPlainDate(checkInDate, -13);
+  const windowFrom = shiftPlainDate(checkInDate, -7);
+  const windowTo = shiftPlainDate(checkInDate, -1);
+  const window14From = shiftPlainDate(checkInDate, -14);
 
   const latest = causalSeries[causalSeries.length - 1] ?? null;
   const window7 = causalSeries.filter(

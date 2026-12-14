@@ -160,19 +160,6 @@ function makeInMemoryCoachingRepo() {
       return created;
     },
 
-    async updateProgramActiveTargets(
-      programId,
-      activeTargetKcal,
-      activeMacroTargets,
-    ) {
-      const p = programs.find((row) => row.id === programId);
-      if (p) {
-        p.activeTargetKcal = activeTargetKcal;
-        p.activeMacroTargets = activeMacroTargets;
-        p.updatedAt = new Date();
-      }
-    },
-
     async listDayReviews(memberId, from, to) {
       return dayReviews
         .filter(
@@ -556,11 +543,16 @@ function makeNutritionDay(
   };
 
   return {
+    asOf: new Date(),
+    nextTransitionAt: null,
     meals: [mealObj as unknown as MealNutritionRangeOut["meals"][number]],
     people: [
       {
         eater: { id: memberCode, name: memberName },
         totals,
+        projectedTotals: totals,
+        projectedHasEstimates: false,
+        nextTransitionAt: null,
         hasEstimates: foods.some((f) => f.isEstimate),
         meals: [],
         foods: foods.map((f, idx) => ({
@@ -872,6 +864,16 @@ describe("coaching service, check-ins, access control, and historical MCP replay
     // Owner's active program still holds the accepted target, never silently overwritten
     const prog = await service.getProgram(ownerA, { includeHistory: false });
     expect(prog.active?.activeTargetKcal).toBe(originalAcceptedKcal);
+    expect(
+      await service.decideCheckIn(ownerA, {
+        checkInDate: "2026-01-26",
+        decision: "accept",
+      }),
+    ).toEqual(decided);
+    expect(decided.proposal.windowTo).toBe("2026-01-25");
+    const timeline = await service.getProgram(ownerA, { includeHistory: true });
+    expect(timeline.history[0]?.effectiveFrom).toBe("2026-01-26");
+    expect(timeline.history[1]?.effectiveTo).toBe("2026-01-25");
   });
 
   it("supports historical MCP batch dryRun, idempotent replay, conflict detection, corrections, tombstones, and rejects dietary mirrors", async () => {

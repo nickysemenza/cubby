@@ -315,7 +315,7 @@ function SharedPortionBalancerContent({
           mealId: targetMealId,
           ledgerPartyId: row.eater.id,
           amount: { value: row.value, unit: defaultUnit },
-          confirmed: true,
+          ...(hadExisting ? {} : { intakeIntent: "planned" as const }),
         });
       } else if (hadExisting) {
         changes.push({

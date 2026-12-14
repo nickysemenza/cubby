@@ -46,7 +46,6 @@ struct DiaryQuickCaptureBar: View {
 /// plus Brunch/Dessert/Other meals when populated). Dinner sits naturally within the meal flow.
 struct DiaryMealListView: View {
     let model: NutritionDiaryModel
-    let configuration: DailyNutritionConfiguration
     let onLogInSlot: (DiaryMealSlot, String?) -> Void
     let onEditFood: (MealNutritionFood, String) -> Void
     let onLogAgainForOtherPerson: (MealNutritionFood, String) -> Void
@@ -75,7 +74,6 @@ struct DiaryMealListView: View {
                 DiaryMealSlotCard(
                     slot: slot,
                     model: model,
-                    configuration: configuration,
                     onLog: { mealID in onLogInSlot(slot, mealID) },
                     onEditFood: onEditFood,
                     onLogAgainForOtherPerson: onLogAgainForOtherPerson,
@@ -93,7 +91,6 @@ struct DiaryMealListView: View {
 private struct DiaryMealSlotCard: View {
     let slot: DiaryMealSlot
     let model: NutritionDiaryModel
-    let configuration: DailyNutritionConfiguration
     let onLog: (String?) -> Void
     let onEditFood: (MealNutritionFood, String) -> Void
     let onLogAgainForOtherPerson: (MealNutritionFood, String) -> Void
@@ -152,9 +149,7 @@ private struct DiaryMealSlotCard: View {
     private var slotRollup: MacroRollup {
         var rollup = MacroRollup()
         for entry in entriesForCurrentScope {
-            let (state, _) = NutritionStateInference.infer(
-                for: entry.food, on: model.day, overrideProvider: configuration.foodStateProvider)
-            if state.countsAsProjected {
+            if entry.food.countsAsProjected {
                 rollup.add(food: entry.food)
             }
         }
@@ -173,9 +168,12 @@ private struct DiaryMealSlotCard: View {
                         food: entry.food,
                         person: entry.person,
                         showPersonBadge: model.scope == .both,
-                        day: model.day,
                         hasOtherPerson: model.people.count > 1,
-                        foodStateProvider: configuration.foodStateProvider,
+                        setIntent: { intent in
+                            Task {
+                                await model.setIntent(intent, food: entry.food, personID: entry.person.id)
+                            }
+                        },
                         onEdit: { onEditFood(entry.food, entry.person.id) },
                         onLogForOtherPerson: { onLogAgainForOtherPerson(entry.food, entry.person.id) },
                         onAdjustRecipePortion: { mealRecipeID in
@@ -330,17 +328,12 @@ private struct DiaryFoodRowView: View {
     let food: MealNutritionFood
     let person: NutritionPersonOption
     let showPersonBadge: Bool
-    let day: String
     let hasOtherPerson: Bool
-    let foodStateProvider: ((MealNutritionFood) -> NutritionEntryState?)?
+    let setIntent: (MealIntakeIntent) -> Void
     let onEdit: () -> Void
     let onLogForOtherPerson: () -> Void
     let onAdjustRecipePortion: (String) -> Void
     let onDelete: () -> Void
-
-    private var inferredState: (state: NutritionEntryState, isInferred: Bool) {
-        NutritionStateInference.infer(for: food, on: day, overrideProvider: foodStateProvider)
-    }
 
     private var isRecipe: Bool {
         if case .recipe = food { return true }
@@ -360,7 +353,7 @@ private struct DiaryFoodRowView: View {
     }
 
     var body: some View {
-        let stateInfo = inferredState
+        let state = food.diaryState
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
@@ -374,11 +367,11 @@ private struct DiaryFoodRowView: View {
                     if food.isEstimate {
                         StatusPill(text: "Est.", tone: .warning)
                     }
-                    if stateInfo.state != .logged {
+                    if state != .logged {
                         StatusPill(
-                            text: stateInfo.state.label,
-                            tone: stateInfo.state.pillTone,
-                            symbol: stateInfo.state.icon)
+                            text: state.label,
+                            tone: state.pillTone,
+                            symbol: state.icon)
                     }
                 }
                 Spacer(minLength: CubbyTokens.Space.sm)
@@ -399,7 +392,7 @@ private struct DiaryFoodRowView: View {
                 }
             }
         }
-        .opacity(stateInfo.state == .skipped ? 0.5 : 1)
+        .opacity(state == .skipped ? 0.5 : 1)
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.vertical, CubbyTokens.Space.sm)
         .contentShape(Rectangle())
@@ -410,7 +403,14 @@ private struct DiaryFoodRowView: View {
                 onEdit()
             }
         }
+        .accessibilityAction(named: "Mark eaten") { setIntent(.logged) }
+        .accessibilityAction(named: "Plan for mealtime") { setIntent(.planned) }
+        .accessibilityAction(named: "Skip") { setIntent(.skipped) }
         .contextMenu {
+            Button("Mark eaten") { setIntent(.logged) }
+            Button("Plan for mealtime") { setIntent(.planned) }
+            Button("Skip") { setIntent(.skipped) }
+            Divider()
             if let mealRecipeID = recipeMealRecipeID {
                 Button {
                     onAdjustRecipePortion(mealRecipeID)

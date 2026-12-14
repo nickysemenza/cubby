@@ -3,10 +3,6 @@ import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
-/// Diary-first personal nutrition landing screen.
-/// Keeps `init(day:)` compatible with existing navigation while exposing `DailyNutritionConfiguration`
-/// for the parent shell to attach Health/Trend/Program routes, server coaching targets, and
-/// explicit food states (`planned`/`logged`/`assumed`/`skipped`).
 package struct DailyNutritionView: View {
     private enum PresentedSheet: Identifiable {
         case quickLog(
@@ -44,13 +40,10 @@ package struct DailyNutritionView: View {
     @State private var pendingDeleteFood: MealNutritionFood?
     @State private var actionError: String?
 
-    private let configuration: DailyNutritionConfiguration
-
-    package init(day: String, configuration: DailyNutritionConfiguration = .init()) {
+    package init(day: String) {
         // Reached via `.navigationDestination(for: Route.self)` (`Route.nutrition(day)`):
         // each distinct `day` is a separate path entry, never reused in place for another `day`.
         _selectedDay = State(initialValue: day)  // state-init-ok
-        self.configuration = configuration
     }
 
     private var defaultSlot: DiaryMealSlot {
@@ -78,7 +71,6 @@ package struct DailyNutritionView: View {
                 let model = NutritionDiaryModel(
                     day: selectedDay,
                     client: appModel.client,
-                    configuration: configuration,
                     onMealMutation: { [appModel] in
                         appModel.recordEntityMutation(keys: [.meal])
                     }
@@ -86,6 +78,11 @@ package struct DailyNutritionView: View {
                 diary = model
                 await model.load(day: selectedDay)
             }
+        }
+        .task(id: diary?.summary?.nextTransitionAt) {
+            guard let delay = diary?.summary?.timeUntilNextTransition() else { return }
+            do { try await Task.sleep(for: .seconds(max(1, delay + 0.5))) } catch { return }
+            await diary?.load()
         }
         .task(id: appModel.entityMutationRevision) {
             guard appModel.entityMutationRevision > 0, appModel.entityMutationKeys.contains(.meal)
@@ -164,7 +161,6 @@ package struct DailyNutritionView: View {
                 case .loaded:
                     DiaryBudgetHeaderView(
                         model: diary,
-                        configuration: configuration,
                         onEditTargets: { activeSheet = .targets },
                         onOpenSharedPortions: {
                             activeSheet = .sharedPortions(slot: .dinner, mealID: nil, mealRecipeID: nil)
@@ -200,7 +196,6 @@ package struct DailyNutritionView: View {
 
                     DiaryMealListView(
                         model: diary,
-                        configuration: configuration,
                         onLogInSlot: { slot, mealID in
                             activeSheet = .quickLog(mode: .search, slot: slot, mealID: mealID, editing: nil)
                         },
@@ -270,7 +265,9 @@ package struct DailyNutritionView: View {
         case .repeatSheet(let focusedMeal):
             RepeatMealDaySheet(model: diary, focusedMeal: focusedMeal)
         case .targets:
-            NutritionTargetsSheet(model: diary, configuration: configuration)
+            NavigationStack { NutritionTrendView(initialMemberId: diary.activePersonID) }.onDisappear {
+                Task { await diary.load() }
+            }
         }
     }
 

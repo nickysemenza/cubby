@@ -457,6 +457,7 @@ struct PhotoVoiceEstimateSheet: View {
             } else {
                 mealID = try await model.ensureMealID(for: selectedSlot)
             }
+            var entries: [JSONValue] = []
             for item in toSave {
                 let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 var assignments: [(String, (value: Double, unit: String)?, Double)] = [
@@ -471,11 +472,23 @@ struct PhotoVoiceEstimateSheet: View {
                     }
                     assignments.append((other.id, scaledAmount, secondPersonScale))
                 }
-                try await model.saveFoodEntries(
-                    slot: selectedSlot, existingMealID: mealID, sourceKind: "manual",
-                    manualName: name, manualNutrients: item.nutrientsDictionary,
-                    assignments: assignments, isEstimate: true)
+                for (personID, amount, scale) in assignments {
+                    var entry: [String: JSONValue] = [
+                        "mealId": .string(mealID), "ledgerPartyId": .string(personID),
+                        "sourceKind": .string("manual"), "name": .string(name), "isEstimate": .bool(true),
+                        "nutrients": .object(item.nutrientsDictionary.mapValues { .number($0 * scale) }),
+                    ]
+                    if let amount {
+                        entry["amount"] = .object([
+                            "value": .number(amount.value), "unit": .string(amount.unit),
+                        ])
+                    } else {
+                        entry["amount"] = .null
+                    }
+                    entries.append(.object(entry))
+                }
             }
+            try await model.saveBatch(entries)
             dismiss()
         } catch {
             errorMessage = error.userMessage

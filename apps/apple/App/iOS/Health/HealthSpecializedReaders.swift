@@ -1191,11 +1191,9 @@ nonisolated enum HealthSpecializedReaders {
 
     static func readCDADocuments(
         healthStore: HKHealthStore,
-        earliestDate: Date?,
-        limit: Int = 20
+        earliestDate: Date?
     ) async throws -> [HealthSyncSample] {
         let docType = HKDocumentType(.CDA)
-        let boundedLimit = max(1, limit)
         let predicate = earliestDate.map {
             HKQuery.predicateForSamples(withStart: $0, end: nil, options: [])
         }
@@ -1207,12 +1205,9 @@ nonisolated enum HealthSpecializedReaders {
             var query: HKDocumentQuery?
             var continuation: CheckedContinuation<[HKCDADocumentSample], any Error>?
 
-            func append(_ samples: [HKCDADocumentSample], limit: Int) {
+            func append(_ samples: [HKCDADocumentSample]) {
                 lock.lock()
-                if collected.count < limit {
-                    let remaining = limit - collected.count
-                    collected.append(contentsOf: samples.prefix(remaining))
-                }
+                collected.append(contentsOf: samples)
                 lock.unlock()
             }
 
@@ -1256,7 +1251,9 @@ nonisolated enum HealthSpecializedReaders {
                 let query = HKDocumentQuery(
                     documentType: docType,
                     predicate: predicate,
-                    limit: boundedLimit,
+                    // This interactive query has no continuation token. A finite limit would
+                    // mark the archive complete while dropping older authorized documents.
+                    limit: HKObjectQueryNoLimit,
                     sortDescriptors: [sort],
                     includeDocumentData: true
                 ) { _, results, done, error in
@@ -1266,7 +1263,7 @@ nonisolated enum HealthSpecializedReaders {
                         return
                     }
                     if let cdaSamples = results as? [HKCDADocumentSample], !cdaSamples.isEmpty {
-                        box.append(cdaSamples, limit: boundedLimit)
+                        box.append(cdaSamples)
                     }
                     if done {
                         let finalSamples = box.currentSamples()

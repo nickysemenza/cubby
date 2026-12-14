@@ -16,7 +16,6 @@ import {
   extractRecentAndFrequentFoods,
   impliedMacroKcal,
   parseVoiceOrTextFoodEstimate,
-  resolveFoodStatus,
   suggestBalancedPortionGrams,
   type DiaryTargets,
 } from "./diary-model";
@@ -107,65 +106,13 @@ function makeMealRef(
   };
 }
 
-const MFE_1 = mealFoodEntryId.parse("00000000-0000-4000-8000-000000000001");
 const MFE_2 = mealFoodEntryId.parse("00000000-0000-4000-8000-000000000002");
 const MFE_3 = mealFoodEntryId.parse("00000000-0000-4000-8000-000000000003");
 const MFE_4 = mealFoodEntryId.parse("00000000-0000-4000-8000-000000000004");
 const MFE_5 = mealFoodEntryId.parse("00000000-0000-4000-8000-000000000005");
-const MR_1 = mealRecipeId.parse("00000000-0000-4000-8000-000000000101");
 const MR_2 = mealRecipeId.parse("00000000-0000-4000-8000-000000000102");
 
 describe("diary-model", () => {
-  it("resolves food status by explicit state, date boundary, and usual mealtime", () => {
-    const lunchEntry: MealNutritionFood = {
-      sourceKind: "manual",
-      id: MFE_1,
-      meal: makeMealRef(MEAL_LUNCH, "2026-06-15", "lunch", "Lunch"),
-      name: "Turkey wrap",
-      amount: null,
-      grams: null,
-      weight: { status: "unavailable", reason: "no_data" },
-      batchShare: { status: "unavailable", reason: "no_data" },
-      totals: completeTotals({ kcal: 500, protein: 35, carbs: 45, fat: 18 }),
-      isEstimate: false,
-      nutrients: { kcal: 500, protein: 35, carbs: 45, fat: 18 },
-    };
-
-    const dinnerRecipe: MealNutritionFood = {
-      sourceKind: "recipe",
-      mealRecipeId: MR_1,
-      recipeId: RECIPE_CHILI,
-      sourceMealId: MEAL_DINNER,
-      meal: makeMealRef(MEAL_DINNER, "2026-06-15", "dinner", "Chili"),
-      name: "Turkey chili",
-      amount: { value: 300, unit: "g" },
-      grams: 300,
-      weight: {
-        status: "complete",
-        lower: 300,
-        upper: null,
-        coverage: { covered: 1, total: 1 },
-      },
-      batchShare: { status: "unavailable", reason: "no_data" },
-      totals: completeTotals({ kcal: 420, protein: 38, carbs: 32, fat: 14 }),
-      isEstimate: false,
-    };
-
-    // At 1:00 PM PT (780 min): explicit lunch entry counts immediately; 7pm dinner recipe is planned.
-    const midday = { today: "2026-06-15", nowMinutes: 13 * 60 };
-    expect(resolveFoodStatus(lunchEntry, midday)).toBe("logged");
-    expect(resolveFoodStatus(dinnerRecipe, midday)).toBe("planned");
-
-    // At 8:00 PM PT (1200 min): dinner recipe past 7pm mealtime is assumed eaten.
-    const evening = { today: "2026-06-15", nowMinutes: 20 * 60 };
-    expect(resolveFoodStatus(dinnerRecipe, evening)).toBe("assumed");
-
-    // Explicit future server status overrides inference verbatim.
-    expect(
-      resolveFoodStatus({ ...dinnerRecipe, status: "skipped" }, evening),
-    ).toBe("skipped");
-  });
-
   it("separates logged vs projected budgets and never equates missing nutrients with zero", () => {
     const targets: DiaryTargets = {
       kcal: 2000,
@@ -173,10 +120,14 @@ describe("diary-model", () => {
       carbs: 200,
       fat: 65,
       fiber: 30,
-      source: "local",
+      source: "program",
     };
 
     const loggedLunch: MealNutritionFood = {
+      intakeState: "logged",
+      intakeIntent: null,
+      intakeSource: "explicit",
+      nextTransitionAt: null,
       sourceKind: "manual",
       id: MFE_2,
       meal: makeMealRef(MEAL_LUNCH, "2026-06-15", "lunch"),
@@ -191,6 +142,10 @@ describe("diary-model", () => {
     };
 
     const plannedDinner: MealNutritionFood = {
+      intakeState: "planned",
+      intakeIntent: null,
+      intakeSource: "explicit",
+      nextTransitionAt: null,
       sourceKind: "recipe",
       mealRecipeId: MR_2,
       recipeId: RECIPE_CHILI,
@@ -213,15 +168,15 @@ describe("diary-model", () => {
     const person: MealNutritionPerson = {
       eater: ALEX,
       totals: loggedLunch.totals,
+      projectedTotals: loggedLunch.totals,
+      projectedHasEstimates: true,
+      nextTransitionAt: null,
       hasEstimates: true,
       meals: [],
       foods: [loggedLunch, plannedDinner],
     };
 
-    const budget = computeDiaryPersonBudget(person, ALEX, targets, {
-      today: "2026-06-15",
-      nowMinutes: 14 * 60,
-    });
+    const budget = computeDiaryPersonBudget(person, ALEX, targets);
 
     expect(budget.macros.kcal.actualValue).toBe(600);
     expect(budget.macros.kcal.projectedValue).toBe(1100);
@@ -234,6 +189,10 @@ describe("diary-model", () => {
 
     // Missing nutrition on a logged food must remain null (never 0) and mark partial/missing.
     const missingFood: MealNutritionFood = {
+      intakeState: "logged",
+      intakeIntent: null,
+      intakeSource: "explicit",
+      nextTransitionAt: null,
       sourceKind: "product",
       id: MFE_3,
       productId: PROD_YOGURT,
@@ -250,13 +209,15 @@ describe("diary-model", () => {
       {
         eater: ALEX,
         totals: unavailableTotals(),
+        projectedTotals: unavailableTotals(),
+        projectedHasEstimates: false,
+        nextTransitionAt: null,
         hasEstimates: false,
         meals: [],
         foods: [missingFood],
       },
       ALEX,
       targets,
-      { today: "2026-06-15", nowMinutes: 14 * 60 },
     );
     expect(missingBudget.macros.kcal.actualValue).toBeNull();
     expect(missingBudget.macros.kcal.isMissing).toBe(true);
@@ -290,32 +251,22 @@ describe("diary-model", () => {
   });
 
   it("balances shared portion grams proportionally to both members' remaining calorie budgets", () => {
-    const alexBudget = computeDiaryPersonBudget(
-      null,
-      ALEX,
-      {
-        kcal: 2400,
-        protein: 160,
-        carbs: null,
-        fat: null,
-        fiber: null,
-        source: "local",
-      },
-      { today: "2026-06-15", nowMinutes: 18 * 60 },
-    );
-    const samBudget = computeDiaryPersonBudget(
-      null,
-      SAM,
-      {
-        kcal: 1200,
-        protein: 100,
-        carbs: null,
-        fat: null,
-        fiber: null,
-        source: "local",
-      },
-      { today: "2026-06-15", nowMinutes: 18 * 60 },
-    );
+    const alexBudget = computeDiaryPersonBudget(null, ALEX, {
+      kcal: 2400,
+      protein: 160,
+      carbs: null,
+      fat: null,
+      fiber: null,
+      source: "program",
+    });
+    const samBudget = computeDiaryPersonBudget(null, SAM, {
+      kcal: 1200,
+      protein: 100,
+      carbs: null,
+      fat: null,
+      fiber: null,
+      source: "program",
+    });
 
     const split = suggestBalancedPortionGrams(600, [alexBudget, samBudget]);
     expect(split.get(ALEX.id)).toBe(400);
@@ -343,6 +294,8 @@ describe("diary-model", () => {
             {
               id: MFE_4,
               mealId: MEAL_LUNCH,
+              intakeIntent: null,
+              intakeUpdatedAt: null,
               sourceKind: "product",
               ledgerPartyId: ALEX.id,
               eater: ALEX,
@@ -365,6 +318,8 @@ describe("diary-model", () => {
             {
               id: MFE_5,
               mealId: MEAL_DINNER,
+              intakeIntent: null,
+              intakeUpdatedAt: null,
               sourceKind: "product",
               ledgerPartyId: ALEX.id,
               eater: ALEX,
