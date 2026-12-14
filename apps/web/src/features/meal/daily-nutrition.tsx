@@ -14,10 +14,15 @@ import {
   type MealType,
 } from "@cubby/schemas/meal-classification";
 import { getErrorMessage } from "@cubby/shared";
-import { useMutation, useQuery, useQueries } from "@tanstack/react-query";
+import {
+  onlineManager,
+  useMutation,
+  useQuery,
+  useQueries,
+} from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -155,7 +160,20 @@ function FoodTitleLink({ food }: { food: MealNutritionFood }) {
   );
 }
 
+const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
+const readOnline = () => onlineManager.isOnline() && navigator.onLine;
+const serverOnline = () => true;
+
+function grams(value: string) {
+  return value === "—" ? value : value + "g";
+}
+
 export function DailyNutrition(props: Parameters<typeof Diary>[0]) {
+  const online = useSyncExternalStore(
+    subscribeOnline,
+    readOnline,
+    serverOnline,
+  );
   return (
     <Tabs defaultValue="diary">
       <TabsList variant="line" aria-label="Nutrition">
@@ -163,6 +181,12 @@ export function DailyNutrition(props: Parameters<typeof Diary>[0]) {
         <TabsTrigger value="trend">Trend</TabsTrigger>
         <TabsTrigger value="health">Health</TabsTrigger>
       </TabsList>
+      {!online && (
+        <output className="block text-sm text-warning-ink">
+          Offline. Saved totals and measurements may be out of date. Reconnect
+          to refresh or save changes.
+        </output>
+      )}
       <TabsContent value="diary">
         <Diary {...props} />
       </TabsContent>
@@ -199,6 +223,7 @@ function Diary({
 
   const nutritionQuery = useQuery({
     ...meal.getNutrition.queryOptions({ date: selectedDate }),
+    refetchOnReconnect: "always",
     refetchInterval: ({ state }) => {
       const next = state.data?.nextTransitionAt;
       return next ? Math.max(1000, next.getTime() - Date.now() + 250) : false;
@@ -265,6 +290,7 @@ function Diary({
         includeHistory: true,
       }),
       gcTime: 0,
+      refetchOnReconnect: "always" as const,
     })),
     combine: (programs): DiaryTargetsByParty =>
       Object.fromEntries(
@@ -587,6 +613,8 @@ function Diary({
             Retry
           </Button>
         </Row>
+      ) : nutritionQuery.isPaused && !nutritionQuery.data ? (
+        <Description>Diary unavailable offline.</Description>
       ) : nutritionQuery.isLoading ? (
         <LoadingLine label="Loading diary…" />
       ) : (
@@ -877,7 +905,8 @@ function MemberDiaryTimeline({
                           {summary.hasEstimates && kcalText !== "—" ? "~" : ""}
                           {kcalText}
                         </strong>{" "}
-                        kcal · P {proteinText}g · C {carbsText}g · F {fatText}g
+                        kcal · P {grams(proteinText)} · C {grams(carbsText)} · F{" "}
+                        {grams(fatText)}
                       </span>
                     ) : null}
                     <Button
@@ -974,7 +1003,8 @@ function MemberDiaryTimeline({
                                   {prefix}
                                   {kcal} kcal
                                 </span>
-                                {" · "}P {p}g · C {c}g · F {f}g
+                                {" · "}P {grams(p)} · C {grams(c)} · F{" "}
+                                {grams(f)}
                               </div>
                             </div>
 

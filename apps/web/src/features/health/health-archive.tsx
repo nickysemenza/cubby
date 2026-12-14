@@ -25,7 +25,12 @@ function title(type: string) {
     .replace(/^HK/, "")
     .replace(/([a-z])([A-Z])/g, "$1 $2");
 }
-const ephemeral = { gcTime: 0, staleTime: 0, retry: false } as const;
+const ephemeral = {
+  gcTime: 0,
+  staleTime: 0,
+  retry: false,
+  refetchOnReconnect: "always",
+} as const;
 function useHealthStatus(member?: LedgerPartyShortcode) {
   return useQuery({ ...health.status.queryOptions({ member }), ...ephemeral });
 }
@@ -74,7 +79,12 @@ function ArchiveForMember({
         </Button>
       </Row>
     );
-  if (!status.data) return <output>Loading Health…</output>;
+  if (!status.data)
+    return (
+      <output>
+        {status.isPaused ? "Health unavailable offline." : "Loading Health…"}
+      </output>
+    );
   const { checks, coverage, owner, types, grants, connected } = status.data;
   if (selected)
     return (
@@ -318,7 +328,11 @@ function Measurement({
           Couldn’t load these measurements.
         </Description>
       ) : page.isPending ? (
-        <Description>Loading measurements…</Description>
+        <Description>
+          {page.isPaused
+            ? "Measurements unavailable offline."
+            : "Loading measurements…"}
+        </Description>
       ) : !rows.length ? (
         <EmptyState size="inline">No samples returned.</EmptyState>
       ) : null}

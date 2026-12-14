@@ -57,7 +57,12 @@ import {
   unitToKg,
 } from "./coaching-model";
 
-const EPHEMERAL_QUERY = { gcTime: 0, staleTime: 0, retry: false } as const;
+const EPHEMERAL_QUERY = {
+  gcTime: 0,
+  staleTime: 0,
+  retry: false,
+  refetchOnReconnect: "always",
+} as const;
 
 const GOAL_OPTIONS: readonly { value: CoachingGoalKind; label: string }[] = [
   { value: "lose", label: "Lose" },

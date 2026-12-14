@@ -66,7 +66,12 @@ import {
   WeeklyCheckInSection,
 } from "./coaching-review";
 
-const EPHEMERAL_QUERY = { gcTime: 0, staleTime: 0, retry: false } as const;
+const EPHEMERAL_QUERY = {
+  gcTime: 0,
+  staleTime: 0,
+  retry: false,
+  refetchOnReconnect: "always",
+} as const;
 
 const RANGE_OPTIONS = [
   { days: 14, label: "14d" },
@@ -685,7 +690,9 @@ export function NutritionTrend() {
         />
       ) : !overviewQuery.data ? (
         <output className="block py-6 text-sm text-muted-foreground">
-          Loading nutrition trend…
+          {overviewQuery.isPaused
+            ? "Trend unavailable offline."
+            : "Loading nutrition trend…"}
         </output>
       ) : (
         <CoachingMemberContent
