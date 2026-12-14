@@ -184,11 +184,11 @@ test("order-list detail links that act, sign in, carry secrets or leave the stor
     );
 });
 
-test("order line thumbnails are fetched only from the store or its Vendor's domains", async () => {
+test("order line thumbnails stage public CDNs and never fetch denied hosts", async () => {
   const harness = await launch("consented");
   try {
     const hits: string[] = [];
-    for (const host of ["tracker.example", "img.vendor-cdn.example"])
+    for (const host of ["denied-cdn.example", "static-cdn.example"])
       await harness.context.route(`https://${host}/**`, async (route) => {
         // Only the worker's own fetches; the page itself shows its images.
         if (route.request().serviceWorker())
@@ -196,10 +196,7 @@ test("order line thumbnails are fetched only from the store or its Vendor's doma
         await route.fulfill({ contentType: "image/png", body: PNG });
       });
     harness.mock.setConfig((config) => {
-      config.vendorAccounts[0]!.vendorDomains = [
-        "shop.example",
-        "vendor-cdn.example",
-      ];
+      config.effectiveDeniedDomains.push("denied-cdn.example");
     });
     const page = orderUrl(FIRST_ORDER);
     await harness.serve(
@@ -207,11 +204,11 @@ test("order line thumbnails are fetched only from the store or its Vendor's doma
       (await orderPage(FIRST_ORDER))
         .replace(
           "https://cdn.shop.example/files/mug.png?v=1&sig=SIGNED-image",
-          "https://tracker.example/pixel.png?uid=SYNTHETIC",
+          "https://denied-cdn.example/pixel.png?uid=SYNTHETIC",
         )
         .replace(
           "https://cdn.shop.example/files/tea.png",
-          "https://img.vendor-cdn.example/files/tea.png",
+          "https://static-cdn.example/files/tea.png",
         ),
     );
     const options = await connect(harness);
@@ -219,8 +216,8 @@ test("order line thumbnails are fetched only from the store or its Vendor's doma
     expect(
       await message(options, page, { type: "clip", destination: "order" }),
     ).toMatchObject({ ok: true });
-    // The third-party pixel was never requested; the Vendor's CDN was.
-    expect(hits).toEqual(["img.vendor-cdn.example"]);
+    // The denied host was never requested; the public commerce CDN was.
+    expect(hits).toEqual(["static-cdn.example"]);
     const lines = clipBody(harness)["lineEvidence"] as {
       title: string;
       stagedMediaKey?: string;
@@ -231,6 +228,104 @@ test("order line thumbnails are fetched only from the store or its Vendor's doma
       ["Synthetic Mug", false],
       ["Synthetic Tea Tin", true],
     ]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("order list cards with #number and card-wrapping links classify as order_list", async () => {
+  const harness = await launch("consented");
+  try {
+    const listPage = `${ACCOUNT}/orders`;
+    await harness.serve(
+      listPage,
+      `<!doctype html><html><head><title>Purchase Synthetic Mug and 2 other items</title></head><body>
+        <h1>Orders</h1>
+        <div class="order-grid">
+          <div class="card">
+            <a href="/orders/9000001234567?region_country=US">
+              <div>Delivered April 4</div>
+              <div>#501234 · $42.00 USD</div>
+            </a>
+            <button type="button">Buy again</button>
+          </div>
+          <div class="card">
+            <a href="/orders/9000001234568?region_country=US">
+              <div>Delivered March 12, 2026</div>
+              <div>#501235 · $19.50 USD</div>
+            </a>
+            <button type="button">Buy again</button>
+          </div>
+        </div>
+      </body></html>`,
+    );
+    const options = await connect(harness);
+    const tab = await visit(harness, listPage);
+    await popupFor(options, tab);
+    await expect(options.locator("#backfill")).toBeVisible();
+    await expect(options.locator("#backfill-status")).toContainText(
+      "2 of 2 orders on this page",
+    );
+    await expect(options.locator("#clipper")).toBeHidden();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("persistent mini-cart sidebars and Item(s) Subtotal summary rows are excluded from order lines", async () => {
+  const harness = await launch("consented");
+  try {
+    const page = orderUrl(FIRST_ORDER);
+    await harness.serve(
+      page,
+      `<!doctype html><html><head><title>Order Details</title></head><body>
+        <main>
+          <h1>Order #${FIRST_ORDER}</h1>
+          <table>
+            <tr><td>Item(s) Subtotal:</td><td>$19.00</td></tr>
+            <tr><td>Grand Total:</td><td>$19.00</td></tr>
+          </table>
+          <ul>
+            <li class="order-item">
+              <a href="/products/whisk">Synthetic Steel Whisk</a>
+              <span>$14.00</span>
+            </li>
+            <li class="order-item">
+              <a href="/products/ladle">Synthetic Soup Ladle</a>
+              <span>$5.00</span>
+            </li>
+          </ul>
+        </main>
+        <div id="ewc-content" class="cart-sidebar">
+          <p>3 items $21.50</p>
+          <ul>
+            <li>
+              <span>Out of stock</span>
+              <span>$2.50/lb</span>
+              <select><option>2</option></select>
+            </li>
+            <li>
+              <span>Synthetic Cart Beverage</span>
+              <span>$6.00</span>
+              <select><option>1</option></select>
+            </li>
+          </ul>
+        </div>
+      </body></html>`,
+    );
+    const options = await connect(harness);
+    await visit(harness, page);
+    expect(
+      await message(options, page, { type: "clip", destination: "order" }),
+    ).toMatchObject({ ok: true });
+    const lines = clipBody(harness)["lineEvidence"] as { title: string }[];
+    expect(lines.map((line) => line.title)).toEqual([
+      "Synthetic Steel Whisk",
+      "Synthetic Soup Ladle",
+    ]);
+    expect(String(clipBody(harness)["compactText"] ?? "")).not.toContain(
+      "Synthetic Cart Beverage",
+    );
   } finally {
     await harness.cleanup();
   }

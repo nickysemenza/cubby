@@ -20,8 +20,7 @@ import {
   type MediaUploadRequest,
   type MediaUploadResponse,
 } from "./api.ts";
-import { isDenied, vendorAccountForUrl } from "./config-sync.ts";
-import { hostMatches, sameNormalizedHost, sameStore } from "./deny-list.ts";
+import { isDenied } from "./config-sync.ts";
 import { readState, type Connection, type ExtensionState } from "./state.ts";
 
 const MAX_IMAGE_EDGE = 1600;
@@ -291,11 +290,12 @@ export async function stageImages(
 }
 
 /**
- * Whether an order line's thumbnail may be fetched for the page at
- * `pageUrl`, as Cubby's line-link policy keeps it: HTTPS with no credentials
- * or port, not denied (which also rules out IPs and private hosts), and on
- * the page's own store scope or a domain the page's VendorAccount records.
- * Anything else, such as a third-party tracking pixel, is never fetched.
+ * Whether an order line's thumbnail may be fetched for the page at `pageUrl`:
+ * HTTPS with no credentials or port, and neither the image nor the page is
+ * denied (which also rules out IPs, localhost and private hosts). Store CDNs
+ * on other domains (such as `cdn.shopify.com`) pass; every fetch still uses
+ * `credentials: "omit"`, `referrerPolicy: "no-referrer"`, hop-by-hop redirect
+ * checks and strict `image/*` decoding.
  */
 function thumbnailAllowed(
   url: string,
@@ -305,37 +305,14 @@ function thumbnailAllowed(
   if (!URL.canParse(url) || !URL.canParse(pageUrl)) return false;
   const image = new URL(url);
   const page = new URL(pageUrl);
-  if (
-    image.protocol !== "https:" ||
-    page.protocol !== "https:" ||
-    image.username ||
-    image.password ||
-    image.port ||
-    isDenied(image.href, state) ||
-    isDenied(page.href, state)
-  )
-    return false;
-  const host = image.hostname.toLowerCase().replace(/\.$/u, "");
-  const pageHost = page.hostname.toLowerCase().replace(/\.$/u, "");
-  // Same normalized hostname always passes; cross-subdomain fetches require
-  // either a server-approved store domain (server-validated via PSL/tldts so
-  // private suffixes like pages.dev, notion.site or s3.* are never approved)
-  // covering both hosts, or the matching VendorAccount's verified domains.
-  if (sameNormalizedHost(host, pageHost)) return true;
-  const config = state.config?.config;
-  // Cross-subdomain fetches via an approved parent domain must also stay
-  // inside the page's own tenant scope (`sameStore`), so even a legacy broad
-  // parent can never bridge two tenants (`alpha.s3.*` vs `beta.s3.*`).
-  if (
-    sameStore(host, pageHost) &&
-    config?.settings.approvedDomains.some(
-      (domain) => hostMatches(pageHost, domain) && hostMatches(host, domain),
-    )
-  )
-    return true;
-  const account = config ? vendorAccountForUrl(config, page.href) : null;
-  return Boolean(
-    account?.vendorDomains.some((domain) => hostMatches(host, domain)),
+  return (
+    image.protocol === "https:" &&
+    page.protocol === "https:" &&
+    !image.username &&
+    !image.password &&
+    !image.port &&
+    !isDenied(image.href, state) &&
+    !isDenied(page.href, state)
   );
 }
 

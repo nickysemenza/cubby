@@ -426,6 +426,7 @@ export async function startMockCubby(): Promise<MockCubby> {
                 unmatchedLineCount: 0,
                 enrichedProductsCount: lines.filter((line) => line.productUrl)
                   .length,
+                linkedProductsCount: 0,
                 attachedCoversCount: lines.filter((line) => line.stagedMediaKey)
                   .length,
                 queuedEnrichmentCount: 0,

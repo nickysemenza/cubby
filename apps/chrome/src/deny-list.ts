@@ -287,14 +287,8 @@ function storeSite(host: string): string | null {
   return labels.length > take ? labels.slice(-take - 1).join(".") : null;
 }
 
-/** Whether two hosts are the same normalized hostname (stripping one `www.`). */
-export function sameNormalizedHost(left: string, right: string): boolean {
-  const a = normalizedDomain(left);
-  return a.includes(".") && a === normalizedDomain(right);
-}
-
 /** Whether two hosts belong to the same store scope. */
-export function sameStore(left: string, right: string): boolean {
+function sameStore(left: string, right: string): boolean {
   const a = storeSite(left);
   return a !== null && a === storeSite(right);
 }

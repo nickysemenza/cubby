@@ -1999,11 +1999,16 @@ describe("Browser Companion guards", () => {
             .select({ id: financialTransactionAllocation.id })
             .from(financialTransactionAllocation),
         });
+        await updateMemberSettings(db, a.key, {
+          approvedDomains: [SHOP_HOST],
+          quietOrderListBackfill: true,
+        });
         const before = await money();
         const shared = await stagedUpload(t, a, objects);
         const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
           intent: "enrich",
+          trigger: "backfill",
           orderId: "SYN-7101",
           pageUrl: `https://${SHOP_HOST}/account/orders/5550007101`,
           title: "Order SYN-7101",
@@ -2249,9 +2254,13 @@ describe("Browser Companion guards", () => {
       expect((await readMemberSettings(db, a.key)).approvedDomains).toEqual([]);
     });
 
-    it("counts only lines that enriched, staging a SKU-only row, never a bare one", async () => {
+    it("keeps automatic backfill proposal-only and skips bare unlinked lines", async () => {
       const t = await setup();
       const { db, first: a } = t;
+      await updateMemberSettings(db, a.key, {
+        approvedDomains: [SHOP_HOST],
+        quietOrderListBackfill: true,
+      });
       const gadget = await insert(db, "product", { name: "Synthetic gadget" });
       const order = await a.ownPurchase("SYN-7201");
       const lines = new Map<string, string>();
@@ -2274,6 +2283,7 @@ describe("Browser Companion guards", () => {
       const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
         destination: "order",
         intent: "enrich",
+        trigger: "backfill",
         orderId: "SYN-7201",
         pageUrl: `https://${SHOP_HOST}/account/orders/5550007201`,
         title: "Order SYN-7201",
@@ -2292,6 +2302,7 @@ describe("Browser Companion guards", () => {
         matchedLineCount: 2,
         ambiguousLineCount: 0,
         unmatchedLineCount: 1,
+        linkedProductsCount: 0,
       });
       const [memory] = await repositoryQueries(db)
         .select({ proposals: browserOrderLocator.lineLinkProposals })
@@ -2304,6 +2315,89 @@ describe("Browser Companion guards", () => {
           sku: "SKU-7201",
         }),
       ]);
+    });
+
+    it("manual Enrich order links existing Products, creates net-new ones, skips ambiguous duplicates and is idempotent", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      const existing = await insert(db, "product", {
+        name: "Synthetic matched widget",
+      });
+      await insert(db, "product", { name: "Synthetic ambiguous kettle" });
+      await insert(db, "product", { name: "Synthetic ambiguous kettle" });
+      const order = await a.ownPurchase("SYN-7202");
+      const lines = new Map<string, string>();
+      for (const [name, cost] of [
+        ["Synthetic matched widget", 1500n],
+        ["Synthetic fresh carafe", 2500n],
+        ["Synthetic ambiguous kettle", 900n],
+      ] as const) {
+        const row = await createPurchaseEventRecord(db, "expense", {
+          lineKind: "principal",
+          name,
+          cost,
+          date: "2026-04-02",
+          costType: "materials",
+          purchaseId: order.id,
+        });
+        lines.set(name, (row as { id: string }).id);
+      }
+      const payload = {
+        destination: "order",
+        intent: "enrich",
+        orderId: "SYN-7202",
+        pageUrl: `https://${SHOP_HOST}/account/orders/5550007202`,
+        title: "Order SYN-7202",
+        lineEvidence: [
+          { title: "Synthetic matched widget", amount: 15 },
+          { title: "Synthetic fresh carafe", amount: 25 },
+          { title: "Synthetic ambiguous kettle", amount: 9 },
+        ],
+      };
+      const firstRun = await a.post(
+        t.endpoint.clip,
+        "/api/capture/clip",
+        payload,
+      );
+      expect(firstRun.status).toBe(200);
+      expect((firstRun.body as BrowserClipOut).enrichment).toMatchObject({
+        matchedLineCount: 2,
+        ambiguousLineCount: 1,
+        unmatchedLineCount: 0,
+        linkedProductsCount: 2,
+      });
+      const updated = await repositoryQueries(db)
+        .select({
+          id: expense.id,
+          name: expense.name,
+          cost: expense.cost,
+          productId: expense.productId,
+        })
+        .from(expense)
+        .where(eq(expense.purchaseId, order.id as never));
+      const byName = new Map(updated.map((row) => [row.name, row]));
+      expect(byName.get("Synthetic matched widget")?.productId).toBe(
+        existing.id,
+      );
+      expect(byName.get("Synthetic matched widget")?.cost).toBe(1500n);
+      const createdProductId = byName.get("Synthetic fresh carafe")?.productId;
+      expect(createdProductId).toBeTruthy();
+      expect(byName.get("Synthetic fresh carafe")?.cost).toBe(2500n);
+      // Ambiguous name never created a third duplicate Product.
+      expect(byName.get("Synthetic ambiguous kettle")?.productId).toBeNull();
+
+      // Re-running manual Enrich is idempotent and does not re-link or duplicate.
+      const secondRun = await a.post(
+        t.endpoint.clip,
+        "/api/capture/clip",
+        payload,
+      );
+      expect(secondRun.status).toBe(200);
+      expect((secondRun.body as BrowserClipOut).enrichment).toMatchObject({
+        matchedLineCount: 2,
+        ambiguousLineCount: 1,
+        linkedProductsCount: 0,
+      });
     });
   });
 });

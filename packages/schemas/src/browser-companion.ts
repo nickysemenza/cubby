@@ -687,6 +687,8 @@ const browserEnrichmentOutcome = z.object({
   unmatchedLineCount: z.int().nonnegative(),
   /** Products that gained a browser-observed listing URL or a cover. */
   enrichedProductsCount: z.int().nonnegative(),
+  /** Unlinked order lines linked to a matched or newly created Product. */
+  linkedProductsCount: z.int().nonnegative(),
   attachedCoversCount: z.int().nonnegative(),
   /**
    * Catalog and cover lookups queued for later, plus Product-link proposals

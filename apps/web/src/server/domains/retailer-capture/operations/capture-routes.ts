@@ -9,13 +9,14 @@ import {
   type BrowserTaskClaimOut,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
+import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import {
   parseEntityId,
   parseEntityRef,
   parseShortcodeFor,
   type ImageShortcode,
 } from "@cubby/schemas/identifiers";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
@@ -27,6 +28,7 @@ import { deleteStoredObjects } from "~/server/clients/s3";
 import { db as productionDb, type Database } from "~/server/db";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { expense } from "~/server/db/schema";
 import {
   bindStagedImageUpload,
   linkBoundImageUpload,
@@ -44,12 +46,17 @@ import {
 } from "~/server/domains/recipe/operations/recipe-import.server";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   ledgerParty,
   purchase,
   vendorAccount,
 } from "~/server/generated/entity-table-definitions.gen";
 import { product } from "~/server/generated/identity-storage-tables.gen";
+import {
+  computeChanges,
+  logAuditEntry,
+} from "~/server/generic/audit-log/repo/audit-log";
 import { setEntityCoverPreference } from "~/server/generic/entity-links/repo/entity-media";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -153,7 +160,11 @@ import {
   type ClipStoreVendor,
 } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
-import { lookupContext, matchProduct } from "./context-lookup";
+import {
+  findProductMatch,
+  lookupContext,
+  matchProduct,
+} from "./context-lookup";
 import { findMissingOrders } from "./missing-orders";
 import { enrichOrderLines } from "./order-enrichment";
 
@@ -633,6 +644,151 @@ function clipPorts(
               }),
             );
             return imageId;
+          },
+          linkLineProduct: async (lineInput) => {
+            const trimmedName = lineInput.name.trim().slice(0, 250);
+            if (!trimmedName) return { kind: "skipped" };
+            return withGrantFence(db, grant, async (tx) => {
+              const q = repositoryQueries(tx);
+              const expenseId = parseEntityId("expense", lineInput.expenseId);
+              const purchaseId = parseEntityId(
+                "purchase",
+                lineInput.purchaseId,
+              );
+              const [owned] = await q
+                .select({ id: purchase.id })
+                .from(purchase)
+                .where(
+                  and(
+                    eq(purchase.id, purchaseId),
+                    isNull(purchase.deletedAt),
+                    memberOwnsPurchase(member),
+                  ),
+                )
+                .for("share");
+              if (!owned) return { kind: "skipped" };
+              const [locked] = await q
+                .select({
+                  id: expense.id,
+                  productId: expense.productId,
+                })
+                .from(expense)
+                .where(
+                  and(
+                    eq(expense.id, expenseId),
+                    eq(expense.purchaseId, purchaseId),
+                    isNull(expense.deletedAt),
+                    eq(
+                      expense.lineBasis,
+                      expenseLineBasisSchema.enum.item_line,
+                    ),
+                    inArray(expense.lineKind, ["principal", "unclassified"]),
+                  ),
+                )
+                .for("update");
+              if (!locked) return { kind: "skipped" };
+              if (locked.productId) {
+                const [existing] = await q
+                  .select({
+                    id: product.id,
+                    shortcode: product.shortcode,
+                    hasCover: productHasDisplayableImageSql(
+                      sql.raw('"Product"."id"'),
+                    ),
+                  })
+                  .from(product)
+                  .where(
+                    and(
+                      eq(product.id, locked.productId),
+                      isNull(product.deletedAt),
+                    ),
+                  );
+                if (existing)
+                  return {
+                    kind: "already_linked",
+                    productId: parseEntityId("product", existing.id),
+                    productShortcode: parseShortcodeFor(
+                      "product",
+                      existing.shortcode,
+                    ),
+                    hasCover: !!existing.hasCover,
+                  };
+              }
+              const matched = await findProductMatch(
+                tx,
+                member,
+                {
+                  ...(lineInput.url ? { url: lineInput.url } : {}),
+                  identifiers: lineInput.sku
+                    ? [{ kind: "sku", value: lineInput.sku }]
+                    : [],
+                  title: trimmedName,
+                },
+                {
+                  vendorIds: lineInput.vendorIds,
+                  exactVendorIds: lineInput.exactVendorIds,
+                },
+              );
+              if (matched.kind === "ambiguous") return { kind: "ambiguous" };
+              let nextProductId =
+                matched.kind === "matched" ? matched.id : null;
+              let nextShortcode =
+                matched.kind === "matched" ? matched.shortcode : null;
+              let hasCover =
+                matched.kind === "matched" ? matched.hasCover : false;
+              if (!nextProductId || !nextShortcode) {
+                const parsedSource = URL.parse(lineInput.sourcePageUrl);
+                const bareSource = parsedSource
+                  ? `${parsedSource.origin}${parsedSource.pathname}`
+                  : null;
+                const createdShortcode = await kernelCreate(
+                  tx,
+                  actor,
+                  "product",
+                  {
+                    name: trimmedName,
+                    ...(lineInput.price !== null && lineInput.price > 0
+                      ? { price: lineInput.price }
+                      : {}),
+                    ...(bareSource
+                      ? { notes: `Linked from ${bareSource}` }
+                      : {}),
+                  },
+                );
+                const createdId = await resolveLiveShortcode(
+                  tx,
+                  createdShortcode,
+                  "product",
+                );
+                if (!createdId) return { kind: "skipped" };
+                nextProductId = parseEntityId("product", createdId);
+                nextShortcode = parseShortcodeFor("product", createdShortcode);
+                hasCover = false;
+              }
+              await q
+                .update(expense)
+                .set({
+                  productId: nextProductId,
+                  updatedAt: new Date(),
+                })
+                .where(eq(expense.id, locked.id));
+              await logAuditEntry(tx, actor, {
+                entityKind: "expense",
+                entityId: locked.id,
+                action: "update",
+                changes: computeChanges(
+                  { productId: locked.productId },
+                  { productId: nextProductId },
+                  ["productId"],
+                ),
+              });
+              return {
+                kind: "linked",
+                productId: nextProductId,
+                productShortcode: nextShortcode,
+                hasCover,
+              };
+            });
           },
           fenced: (write) => withGrantFence(db, grant, write),
         },

@@ -1,6 +1,6 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.9.0 is a private Manifest V3 companion for Cubby, ready for
+Cubby Capture 0.9.1 is a private Manifest V3 companion for Cubby, ready for
 a Chrome Web Store private trusted-testers listing. It keeps the name of
 earlier builds, so an installed extension upgrades in place. Automated tests
 use a disposable profile.
@@ -212,7 +212,7 @@ pnpm --dir apps/chrome test
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
-`apps/chrome/out/cubby-capture-0.9.0.zip`. The build uses Node 24+.
+`apps/chrome/out/cubby-capture-0.9.1.zip`. The build uses Node 24+.
 
 Playwright uses synthetic pages and a local mock of every capture endpoint
 (`tests/mock-cubby.ts`). Every request is parsed with the server's own schema
