@@ -86,14 +86,18 @@ async function encodeImage(
 async function readableFetch(
   url: string,
   init: RequestInit,
+  allowUrl?: (candidate: string, state: ExtensionState) => boolean,
 ): Promise<Response | null> {
   const state = await readState();
   if (!isHttpsUrl(url) || isDenied(url, state)) return null;
+  if (allowUrl && !allowUrl(url, state)) return null;
   const response = await fetch(url, { ...init, redirect: "follow" });
+  const latest = await readState();
   if (
     !response.ok ||
     !isHttpsUrl(response.url) ||
-    isDenied(response.url, await readState())
+    isDenied(response.url, latest) ||
+    (allowUrl && !allowUrl(response.url, latest))
   ) {
     await response.body?.cancel().catch(() => {});
     return null;
@@ -102,13 +106,20 @@ async function readableFetch(
 }
 
 /** Fetches an image from the worker; null on any network or type failure. */
-export async function fetchImage(url: string): Promise<StagedFile | null> {
+export async function fetchImage(
+  url: string,
+  allowUrl?: (candidate: string, state: ExtensionState) => boolean,
+): Promise<StagedFile | null> {
   try {
-    const response = await readableFetch(url, {
-      credentials: "omit",
-      referrerPolicy: "no-referrer",
-      signal: AbortSignal.timeout(FETCH_TIMEOUT),
-    });
+    const response = await readableFetch(
+      url,
+      {
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(FETCH_TIMEOUT),
+      },
+      allowUrl,
+    );
     if (!response) return null;
     const blob = await response.blob();
     if (!blob.type.startsWith("image/") || blob.size === 0) return null;
@@ -236,7 +247,9 @@ export async function stageImages(
   urls: readonly string[],
   max = 3,
 ): Promise<string[]> {
-  const fetched = await Promise.all(urls.slice(0, max).map(fetchImage));
+  const fetched = await Promise.all(
+    urls.slice(0, max).map((url) => fetchImage(url)),
+  );
   return stageFiles(
     connection,
     fetched.filter((file): file is StagedFile => file !== null),
@@ -306,9 +319,13 @@ export async function stageEachImage(
       wanted.push(index);
   });
   const distinct = [...new Set(wanted.map((index) => urls[index]!))];
+  const allowThumbnail = (candidate: string, latest: ExtensionState) =>
+    thumbnailAllowed(candidate, pageUrl, latest);
   const fetched = new Map(
     await Promise.all(
-      distinct.map(async (url) => [url, await fetchImage(url)] as const),
+      distinct.map(
+        async (url) => [url, await fetchImage(url, allowThumbnail)] as const,
+      ),
     ),
   );
   const keys = await stageEach(

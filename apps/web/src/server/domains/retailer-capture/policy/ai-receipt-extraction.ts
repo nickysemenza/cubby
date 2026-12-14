@@ -37,18 +37,27 @@ const typeIs = (node: JsonObject, type: string) =>
       typeof value === "string" && value.replace(/^.*[/:]/u, "") === type,
   );
 
-/** Every JSON-LD node, flattening `@graph` and nested arrays. */
-function jsonLdNodes(documents: readonly unknown[]): JsonObject[] {
+/**
+ * Every JSON-LD node, flattening `@graph`, arrays and nested objects (such as
+ * `Invoice.referencesOrder` or `partOfOrder`), with a cycle guard and depth
+ * cap so nested `Order` nodes are never missed.
+ */
+export function jsonLdNodes(documents: readonly unknown[]): JsonObject[] {
   const out: JsonObject[] = [];
+  const seen = new WeakSet<object>();
   const visit = (value: unknown, depth: number) => {
-    if (depth > 4) return;
+    if (depth > 8 || value === null || typeof value !== "object") return;
+    if (seen.has(value)) return;
+    seen.add(value);
     if (Array.isArray(value)) {
       for (const item of value) visit(item, depth + 1);
       return;
     }
-    if (!isObject(value)) return;
-    out.push(value);
-    if (value["@graph"]) visit(value["@graph"], depth + 1);
+    const node = value as JsonObject;
+    out.push(node);
+    for (const child of Object.values(node)) {
+      if (child !== null && typeof child === "object") visit(child, depth + 1);
+    }
   };
   for (const document of documents) visit(document, 0);
   return out;
@@ -107,44 +116,52 @@ const CLEAN_PAYMENT_METHODS = new Set([
 const PAYMENT_METHOD_VOCABULARY =
   /^(?:https?:\/\/schema\.org\/|https?:\/\/purl\.org\/goodrelations\/v1#)/iu;
 
-/** One `paymentMethod` value's normalized name, or null when it names none. */
-const paymentMethodName = (method: unknown): string | null => {
-  const raw = isObject(method)
-    ? text(method["@id"] ?? method.name ?? method["@value"])
-    : text(method);
-  if (!raw) return null;
-  const cleaned = raw
-    .replace(PAYMENT_METHOD_VOCABULARY, "")
-    .trim()
-    .toLowerCase();
-  if (!cleaned) return null;
-  // Only plain letters, spaces and hyphens name a clean payment method;
-  // digits or punctuation like "Visa 50%" or "Visa/Gift" never collapse to
-  // "visa", and still count as a named tender so split checks keep them.
-  if (!/^[a-z]+(?:[\s-]+[a-z]+)*$/u.test(cleaned)) return cleaned;
-  return cleaned.replace(/[\s-]+/gu, "");
+/** Every `paymentMethod` name spelled on a JSON-LD value, normalized. */
+const paymentMethodNames = (method: unknown): string[] => {
+  const rawValues = texts(method);
+  return rawValues
+    .map((raw) => {
+      const cleaned = raw
+        .replace(PAYMENT_METHOD_VOCABULARY, "")
+        .trim()
+        .toLowerCase();
+      if (!cleaned) return null;
+      if (!/^[a-z]+(?:[\s-]+[a-z]+)*$/u.test(cleaned)) return cleaned;
+      return cleaned.replace(/[\s-]+/gu, "");
+    })
+    .filter((name): name is string => name !== null);
 };
 
 /**
  * Whether one `paymentMethod` names a clean single tender, on an exact match
- * of the allowlist: "Visa gift card" or "GiftCard" never passes as Visa.
+ * of the allowlist: "Visa gift card", "GiftCard" or a contradictory object
+ * (`{"@id": ".../Visa", "name": "GiftCard"}`) never passes as Visa.
  */
 export const isCleanPaymentMethod = (method: unknown): boolean => {
-  const name = paymentMethodName(method);
-  return name !== null && CLEAN_PAYMENT_METHODS.has(name);
+  const names = paymentMethodNames(method);
+  return (
+    names.length > 0 && names.every((name) => CLEAN_PAYMENT_METHODS.has(name))
+  );
 };
 
 /** Every schema.org `Order` node, anywhere in the page's JSON-LD. */
 const jsonLdOrders = (documents: readonly unknown[]): JsonObject[] =>
   jsonLdNodes(documents).filter((node) => typeIs(node, "Order"));
 
-/** The strings a JSON-LD value spells: plain, in arrays, or as `@value`/`@id`/`name`. */
+/** The strings a JSON-LD value spells: plain, in arrays, or across `@value`/`value`/`@id`/`name`. */
 const texts = (value: unknown, depth = 0): string[] => {
   if (depth > 3) return [];
   if (Array.isArray(value))
     return value.flatMap((item) => texts(item, depth + 1));
-  if (isObject(value))
-    return texts(value["@value"] ?? value["@id"] ?? value.name, depth + 1);
+  if (isObject(value)) {
+    const fields = [
+      value["@value"],
+      value.value,
+      value["@id"],
+      value.name,
+    ].filter((entry) => entry !== undefined && entry !== null && entry !== "");
+    return [...new Set(fields.flatMap((entry) => texts(entry, depth + 1)))];
+  }
   const one = text(value);
   return one ? [one] : [];
 };
@@ -297,18 +314,28 @@ const SETTLED_ORDER_STATUSES: ReadonlySet<string> = new Set([
 /**
  * Every `orderStatus` an Order prints, vocabulary prefix dropped: a string,
  * a schema.org URL (`https://schema.org/OrderCancelled`), an array of them or
- * a nested `@id`/`name`/`value` object. A status present but unreadable is
+ * a nested object carrying any combination of `@id`/`name`/`@value`/`value`/
+ * `url`/`alternateName`. Every populated field on an object is inspected so a
+ * contradictory status (e.g. delivered `@id` + cancelled `name`) is never
+ * hidden behind the first populated key. A status present but unreadable is
  * `Unknown`, which is never settled.
  */
 function orderStatusNames(value: unknown, depth = 0): string[] {
   if (value === undefined || value === null || value === "") return [];
-  if (depth > 3) return ["Unknown"];
+  if (depth > 4) return ["Unknown"];
   if (Array.isArray(value))
     return value.flatMap((item) => orderStatusNames(item, depth + 1));
   if (isObject(value)) {
-    const inner =
-      value["@id"] ?? value.name ?? value["@value"] ?? value.value ?? null;
-    return inner === null ? ["Unknown"] : orderStatusNames(inner, depth + 1);
+    const fields = [
+      value["@id"],
+      value.name,
+      value["@value"],
+      value.value,
+      value.url,
+      value.alternateName,
+    ].filter((entry) => entry !== undefined && entry !== null && entry !== "");
+    if (!fields.length) return ["Unknown"];
+    return fields.flatMap((entry) => orderStatusNames(entry, depth + 1));
   }
   const raw = text(value);
   if (!raw) return ["Unknown"];
@@ -330,8 +357,14 @@ const PAGE_CONFLICT_CUES =
  * the page contradicts a clean receipt.
  */
 export function pageConflictCues(bundle: {
+  title?: string | undefined;
   compactText?: string | undefined;
-  tables?: readonly { rows: readonly (readonly string[])[] }[] | undefined;
+  tables?:
+    | readonly {
+        caption?: string | undefined;
+        rows: readonly (readonly string[])[];
+      }[]
+    | undefined;
   jsonLd?: readonly unknown[] | undefined;
 }): string[] {
   const orders = jsonLdOrders(bundle.jsonLd ?? []);
@@ -344,10 +377,15 @@ export function pageConflictCues(bundle: {
   if (new Set(paymentMethods.map((method) => method.toLowerCase())).size > 1)
     cues.push("split_payment_method");
   const tableText = (bundle.tables ?? [])
-    .map((table) => table.rows.map((row) => row.join(" ")).join("\n"))
+    .map((table) =>
+      [table.caption ?? "", ...table.rows.map((row) => row.join(" "))].join(
+        "\n",
+      ),
+    )
     .join("\n");
   const jsonText = bundle.jsonLd?.length ? JSON.stringify(bundle.jsonLd) : "";
   if (
+    PAGE_CONFLICT_CUES.test(bundle.title ?? "") ||
     PAGE_CONFLICT_CUES.test(bundle.compactText ?? "") ||
     PAGE_CONFLICT_CUES.test(tableText) ||
     PAGE_CONFLICT_CUES.test(jsonText)

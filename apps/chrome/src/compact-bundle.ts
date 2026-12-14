@@ -112,7 +112,17 @@ export function compactPageBundle(limits: {
         // Allowlisted parameters only, each redacted like the text, so an
         // email or token riding in `id=` never leaves the browser.
         const kept = new URLSearchParams();
-        for (const name of ["orderID", "orderId", "order_id", "sku", "id", "v"])
+        for (const name of [
+          "orderID",
+          "orderId",
+          "order_id",
+          "orderNumber",
+          "order_number",
+          "sku",
+          "variant",
+          "id",
+          "v",
+        ])
           for (const value of url.searchParams.getAll(name))
             if (!secretValue(value)) kept.append(name, redact(value));
         url.search = kept.toString();
@@ -203,6 +213,7 @@ export function compactPageBundle(limits: {
     "@type",
     "@id",
     "orderNumber",
+    "confirmationNumber",
     "orderDate",
     "orderStatus",
     "price",
@@ -331,11 +342,11 @@ export function compactPageBundle(limits: {
       "provider",
       "itemShipped",
     ],
-    paymentmethod: NAMED,
+    paymentmethod: [...NAMED, "value", "@value"],
     // An order's or payment's status as an object (`{"@id":
-    // "https://schema.org/OrderCancelled"}`): its name and vocabulary id.
-    orderstatus: NAMED,
-    paymentstatustype: NAMED,
+    // "https://schema.org/OrderCancelled"}` or `{"value": "OrderCancelled"}`).
+    orderstatus: [...NAMED, "value", "@value"],
+    paymentstatustype: [...NAMED, "value", "@value"],
   };
   // Schema.org subtypes that read exactly like an allowed type.
   const LD_ALIASES: Record<string, string> = {
@@ -397,7 +408,7 @@ export function compactPageBundle(limits: {
     /^(?:@id|url|image|logo|contentUrl|thumbnailUrl|sameAs|item)$/u;
   // Identifiers whose long digit runs are product or order numbers, not cards.
   const LD_IDENTIFIER_FIELD =
-    /^(?:gtin(?:8|12|13|14)?|sku|mpn|asin|isbn|productid|ordernumber)$/iu;
+    /^(?:gtin(?:8|12|13|14)?|sku|mpn|asin|isbn|productid|ordernumber|confirmationnumber)$/iu;
   const redactValue = (value: string, field: string) =>
     (LD_IDENTIFIER_FIELD.test(field)
       ? value
@@ -1143,27 +1154,74 @@ export function compactPageBundle(limits: {
     /(?:^|[^a-z])(?:cancel|delete|logout|log-out|signout|sign-out|unsubscribe|reorder|buy|checkout|cart|return|refund|confirm|approve|verify|reset|token|auth|login|log-in|signin|sign-in|oauth|sso|magic)(?:s|ed|ing)?(?:[^a-z]|$)/iu;
   const SECRET_QUERY_KEY =
     /^(?:token|sig|signature|auth|key|secret|password|session|email|code)$|token|signature|secret|password|session/iu;
+  const STILL_ENCODED = /%[0-9a-f]{2}/iu;
+  const decodeStrict = (value: string): string[] | null => {
+    const forms = [value];
+    let current = value;
+    for (let round = 0; round < 2 && current.includes("%"); round++) {
+      try {
+        current = decodeURIComponent(current);
+      } catch {
+        return null;
+      }
+      forms.push(current);
+    }
+    if (STILL_ENCODED.test(current)) return null;
+    for (const form of forms) {
+      for (let i = 0; i < form.length; i++) {
+        const code = form.charCodeAt(i);
+        if (code < 0x20 || code === 0x7f) return null;
+      }
+    }
+    return forms;
+  };
   /**
    * Whether a detail link only shows a page: neither its path nor any query
-   * key or value, decoded up to twice (a malformed escape fails), names an
-   * action, a sign-in, a secret or an email address.
+   * key or value, decoded up to twice (malformed or still-encoded escapes
+   * fail), names an action, a sign-in, a secret or an email address.
    */
   const readOnlyLink = (url: URL) => {
-    const parts = [url.pathname, url.search];
-    for (const [key, value] of url.searchParams) {
-      if (SECRET_QUERY_KEY.test(key)) return false;
-      parts.push(key, value);
-    }
-    for (const part of parts) {
-      let decoded = part;
-      for (let round = 0; round < 2 && decoded.includes("%"); round++) {
-        try {
-          decoded = decodeURIComponent(decoded);
-        } catch {
-          return false;
-        }
-      }
-      if (UNSAFE_LINK_WORD.test(decoded) || decoded.includes("@")) return false;
+    const pathForms = decodeStrict(url.pathname);
+    if (
+      !pathForms ||
+      pathForms.some(
+        (form) => UNSAFE_LINK_WORD.test(form) || form.includes("@"),
+      )
+    )
+      return false;
+    const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
+    if (!rawQuery) return true;
+    const rawSearchForms = decodeStrict(url.search);
+    if (
+      !rawSearchForms ||
+      rawSearchForms.some(
+        (form) => UNSAFE_LINK_WORD.test(form) || form.includes("@"),
+      )
+    )
+      return false;
+    for (const pair of rawQuery.split("&")) {
+      const eq = pair.indexOf("=");
+      const rawKey = (eq === -1 ? pair : pair.slice(0, eq)).replace(
+        /\+/gu,
+        " ",
+      );
+      const rawVal = (eq === -1 ? "" : pair.slice(eq + 1)).replace(/\+/gu, " ");
+      const keyForms = decodeStrict(rawKey);
+      const valForms = decodeStrict(rawVal);
+      if (
+        !keyForms ||
+        !valForms ||
+        keyForms.some(
+          (form) =>
+            SECRET_QUERY_KEY.test(form) ||
+            UNSAFE_LINK_WORD.test(form) ||
+            form.includes("@"),
+        ) ||
+        valForms.some(
+          (form) => UNSAFE_LINK_WORD.test(form) || form.includes("@"),
+        )
+      )
+        return false;
     }
     return true;
   };

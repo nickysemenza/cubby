@@ -237,8 +237,12 @@ async function passiveStillValid(
   url: string,
   orderId: string,
 ): Promise<string | null> {
-  // A config Cubby changed since the read is picked up here.
-  await syncConfig(binding.connection).catch(() => null);
+  // Always revalidate consent against Cubby (using If-None-Match ETag) so a
+  // store turned off or unapproved in the last 60s never uses stale consent.
+  const sync = await syncConfig(binding.connection, { force: true }).catch(
+    () => null,
+  );
+  if (sync?.status !== "ok") return "disconnected";
   const state = await readState();
   if (
     !state.connection ||
@@ -286,9 +290,10 @@ async function onPageSettled(
     await checkoutBadge(tabId, url);
     return null;
   }
-  // Everything that allows a read is decided on config fresh from Cubby, so
-  // a store paused, denied, unapproved or turned off there is never read.
-  const connection = await usableConnection();
+  // Everything that allows a read is decided on config fresh from Cubby
+  // (ETag-revalidated, never a stale 60s cache), so a store paused, denied,
+  // unapproved or turned off there is never read.
+  const connection = await usableConnection({ force: true });
   if (!connection || !(await hasHostPermission(url))) return null;
   if (onCubby(url, connection.origin)) return null;
   const binding = await passiveBinding(connection);

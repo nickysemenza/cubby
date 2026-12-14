@@ -114,10 +114,14 @@ function jsonLdOrderNumbers(node: unknown, found: string[] = [], depth = 0) {
     return found;
   }
   const record = node as Record<string, unknown>;
-  const value = record["orderNumber"];
-  if (typeof value === "string" || typeof value === "number") {
-    const id = String(value).trim().replace(/^#/u, "");
-    if (plausibleOrderId(id)) found.push(id);
+  for (const field of ["orderNumber", "confirmationNumber"] as const) {
+    const raw = record[field];
+    for (const value of Array.isArray(raw) ? raw : [raw]) {
+      if (typeof value === "string" || typeof value === "number") {
+        const id = String(value).trim().replace(/^#/u, "");
+        if (plausibleOrderId(id)) found.push(id);
+      }
+    }
   }
   for (const key of [
     "@graph",
@@ -132,12 +136,17 @@ function jsonLdOrderNumbers(node: unknown, found: string[] = [], depth = 0) {
 /** Fields of a JSON-LD order that say what was bought, paid and changed. */
 const ORDER_FACT_FIELDS = new Set([
   "@type",
+  "@id",
+  "@value",
   "orderNumber",
+  "confirmationNumber",
+  "orderDate",
   "orderStatus",
   "orderItemStatus",
   "orderItemNumber",
   "orderQuantity",
   "orderedItem",
+  "itemOffered",
   "acceptedOffer",
   "paymentMethod",
   "paymentStatus",
@@ -155,6 +164,8 @@ const ORDER_FACT_FIELDS = new Set([
   "deliveryStatus",
   "name",
   "sku",
+  "seller",
+  "merchant",
   "partOfInvoice",
   "referencesOrder",
 ]);
@@ -210,7 +221,12 @@ function jsonLdOrderFacts(
   }
   const record = node as Record<string, unknown>;
   if (isOrderNode(record)) found.push(orderFacts(record));
-  for (const key of ["@graph", "mainEntity"])
+  for (const key of [
+    "@graph",
+    "mainEntity",
+    "partOfInvoice",
+    "referencesOrder",
+  ])
     jsonLdOrderFacts(record[key], found, depth + 1);
   return found;
 }

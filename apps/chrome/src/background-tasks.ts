@@ -628,7 +628,10 @@ export type MissingOrdersResult =
  * are missing, unitemized or enrichable. The detail links stay here; Cubby
  * gets the page's origin and path and the order numbers alone.
  */
-async function scanOrderList(tabId: number): Promise<
+async function scanOrderList(
+  tabId: number,
+  pinnedBinding?: Binding,
+): Promise<
   | {
       ok: true;
       result: Extract<MissingOrdersResult, { ok: true }>;
@@ -638,7 +641,8 @@ async function scanOrderList(tabId: number): Promise<
 > {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
-  const { connection, paused } = state;
+  const connection = pinnedBinding?.connection ?? state.connection;
+  const paused = state.paused;
   const listUrl = orderListKey(tab?.url);
   const pageUrl = bareUrl(tab?.url);
   const hostname = tab?.url ? hostOf(tab.url) : null;
@@ -646,8 +650,12 @@ async function scanOrderList(tabId: number): Promise<
     return { ok: false, message: "Open an order list first." };
   if (!connection || connection.refusedAt || paused)
     return { ok: false, message: "Connect Cubby first." };
+  if (pinnedBinding && (await bindingBroken(pinnedBinding)))
+    return { ok: false, message: "Connect Cubby first." };
   const sync = await syncConfig(connection);
   if (sync.status !== "ok") return { ok: false, message: "Cubby unreachable." };
+  if (pinnedBinding && (await bindingBroken(pinnedBinding)))
+    return { ok: false, message: "Connect Cubby first." };
   if (isDenied(tab.url, state) || !(await hasHostPermission(tab.url)))
     return { ok: false, message: "Cubby doesn’t read this page." };
   const config = sync.config.config;
@@ -739,8 +747,15 @@ export async function startOrderSync(
   wanted: readonly string[] | null,
   quiet: { dailyCap: number } | null = null,
 ): Promise<{ ok: true; started: number } | { ok: false; message: string }> {
-  const scan = await scanOrderList(tabId);
+  // Bound before the asynchronous order-list scan AND before waiting on the
+  // runner lock: a connection switch during the scan or queue never inherits
+  // this batch's discovered orders.
+  const binding = await currentBinding();
+  if (!binding) return { ok: false, message: "Connect Cubby first." };
+  const scan = await scanOrderList(tabId, binding);
   if (!scan.ok) return scan;
+  if (await bindingBroken(binding))
+    return { ok: false, message: "Connect Cubby first." };
   const ids =
     mode === "sync" ? scan.result.syncOrderIds : scan.result.enrichOrderIds;
   const keys = wanted ? new Set(wanted.map(orderKey)) : null;
@@ -749,10 +764,6 @@ export async function startOrderSync(
     .map((id) => scan.orders.get(orderKey(id))!)
     .filter(Boolean);
   if (!orders.length) return { ok: true, started: 0 };
-  // Bound now, before the batch waits on the runner lock: a connection that
-  // replaces this one meanwhile never inherits the batch.
-  const binding = await currentBinding();
-  if (!binding) return { ok: false, message: "Connect Cubby first." };
   const run = syncOrders(
     binding,
     tabId,

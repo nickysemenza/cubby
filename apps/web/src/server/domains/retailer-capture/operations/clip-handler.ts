@@ -460,9 +460,17 @@ export function claimUrlKey(value: string): string | null {
   if (!url || !host) return null;
   const params = [...url.searchParams]
     .filter(([name]) => !TRACKING_PARAM.test(name))
-    .map(([name, param]) => `${name.toLowerCase()}=${param}`)
-    .toSorted();
-  return `${url.protocol}//${host}${url.pathname.replace(/\/+$/u, "")}?${params.join("&")}`;
+    .map(([name, param]): [string, string] => [name.toLowerCase(), param])
+    .toSorted(([aKey, aVal], [bKey, bVal]) =>
+      aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey),
+    );
+  return JSON.stringify([
+    url.protocol,
+    host,
+    url.port,
+    url.pathname.replace(/\/+$/u, ""),
+    params,
+  ]);
 }
 
 /**
@@ -642,7 +650,7 @@ function safeStoreUrl(
 }
 
 const hasLineLinks = (lines: readonly BrowserLineEvidence[] | undefined) =>
-  !!lines?.some((line) => line.productUrl || line.stagedMediaKey);
+  !!lines?.some((line) => line.productUrl || line.stagedMediaKey || line.sku);
 
 const needsEnrichment = (state: PurchaseState) =>
   state.itemized &&
@@ -1113,9 +1121,10 @@ async function clipOrder(
     );
   const existing = target ?? (memory.ambiguous ? null : memory.purchase);
   const detailUrl = detailUrlOf(input, host);
+  const holdOrderId = knownOrderId ?? expectedOrderId;
   const aliases = await replayAliases(
     [input.pageUrl, input.canonicalUrl, input.orderLocatorUrl],
-    [knownOrderId, ...identity.ids],
+    [knownOrderId, expectedOrderId, ...identity.ids],
   );
 
   // The receipt's facts are compared before anything else: a save of a
@@ -1134,7 +1143,7 @@ async function clipOrder(
       existing,
       vendor,
       storeKind: store.kind,
-      knownOrderId,
+      knownOrderId: holdOrderId,
       aliases,
       fingerprint,
       printed,

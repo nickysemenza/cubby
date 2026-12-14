@@ -31,12 +31,7 @@ import {
   type PageBundle,
 } from "./compact-bundle.ts";
 import { isDenied, syncConfig } from "./config-sync.ts";
-import {
-  displayDomain,
-  hostMatches,
-  hostOf,
-  normalizedDomain,
-} from "./deny-list.ts";
+import { displayDomain, hostMatches, hostOf } from "./deny-list.ts";
 import {
   inspectBundle,
   orderKey,
@@ -129,10 +124,12 @@ const failure = (reason: ClipFailure, message: string): ClipResult => ({
 });
 
 /** The connection when this browser may send anything at all. */
-export async function usableConnection(): Promise<Connection | null> {
+export async function usableConnection(
+  options: { force?: boolean } = {},
+): Promise<Connection | null> {
   const { connection, paused } = await readState();
   if (!connection || connection.refusedAt || paused) return null;
-  const sync = await syncConfig(connection);
+  const sync = await syncConfig(connection, options);
   return sync.status === "ok" ? connection : null;
 }
 
@@ -206,17 +203,22 @@ const isPdfBundle = (bundle: PageBundle) =>
 
 /**
  * `approveDomain` with the exact scope the member saw, or nothing: a scope
- * that is missing or does not cover the page's host approves nothing, and
- * `approveDomain` is never sent without its scope. The scope is normalized
- * as Cubby normalizes it (no leading `www.`), as the popup shows it.
+ * that is missing, carries a leading `www.`, or does not cover the page's
+ * host approves nothing, and `approveDomain` is never sent without its exact
+ * displayed scope (never silently widened).
  */
 function approvalFields(targets: ClipTargets, pageUrl: string) {
-  const raw = targets.approveDomainScope?.trim();
-  const scope = raw ? normalizedDomain(raw) : null;
+  const raw = targets.approveDomainScope?.trim().toLowerCase();
   const host = hostOf(pageUrl);
-  if (!targets.approveDomain || !scope || !host || !hostMatches(host, scope))
+  if (
+    !targets.approveDomain ||
+    !raw ||
+    raw.startsWith("www.") ||
+    !host ||
+    !hostMatches(host, raw)
+  )
     return {};
-  return { approveDomain: true, approveDomainScope: scope };
+  return { approveDomain: true, approveDomainScope: raw };
 }
 
 /** Only the targets a clip names, each at most once. */

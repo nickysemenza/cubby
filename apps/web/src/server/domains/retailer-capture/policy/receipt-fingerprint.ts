@@ -3,7 +3,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
 
-import { pageConflictCues } from "./ai-receipt-extraction";
+import { jsonLdNodes, pageConflictCues } from "./ai-receipt-extraction";
 
 /**
  * A stable digest of the receipt facts a page bundle carries, computed before
@@ -31,66 +31,51 @@ const signals = (text: string) =>
 const collapse = (value: string) =>
   value.toLowerCase().replace(/\s+/gu, " ").trim();
 
-/** Every `orderStatus` and `paymentMethod` an Order node prints, as written. */
+const isOrderOrInvoice = (node: Record<string, unknown>) =>
+  [node["@type"]]
+    .flat()
+    .some(
+      (type) =>
+        typeof type === "string" && /(?:^|[/:])(?:Order|Invoice)$/u.test(type),
+    );
+
+/** Every `orderStatus`, `paymentStatus` and `paymentMethod` an Order or Invoice node prints, including nested ones. */
 function orderFacts(jsonLd: readonly unknown[] | undefined): string[] {
-  const out: string[] = [];
-  const visit = (value: unknown, depth: number) => {
-    if (depth > 4 || value === null || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item, depth + 1);
-      return;
-    }
-    const node = value as Record<string, unknown>;
-    if (
-      [node["@type"]]
-        .flat()
-        .some(
-          (type) => typeof type === "string" && /(?:^|[/:])Order$/u.test(type),
-        )
+  return jsonLdNodes(jsonLd ?? [])
+    .filter(isOrderOrInvoice)
+    .map((node) =>
+      JSON.stringify([
+        node.orderStatus ?? null,
+        node.paymentStatus ?? null,
+        node.paymentMethod ?? null,
+      ]),
     )
-      out.push(
-        JSON.stringify([node.orderStatus ?? null, node.paymentMethod ?? null]),
-      );
-    if (node["@graph"]) visit(node["@graph"], depth + 1);
-  };
-  for (const document of jsonLd ?? []) visit(document, 0);
-  return out.sort();
+    .sort();
 }
 
-/** Only the schema.org Order nodes of the page's JSON-LD, as written. */
+/** Every schema.org Order and Invoice node in the page's JSON-LD, including nested ones, as written. */
 function orderMarkup(jsonLd: readonly unknown[] | undefined): string[] {
-  const out: string[] = [];
-  const visit = (value: unknown, depth: number) => {
-    if (depth > 4 || value === null || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item, depth + 1);
-      return;
-    }
-    const node = value as Record<string, unknown>;
-    const types = [node["@type"]].flat();
-    if (
-      types.some(
-        (type) => typeof type === "string" && /(?:^|[/:])Order$/u.test(type),
-      )
-    )
-      out.push(JSON.stringify(node));
-    if (node["@graph"]) visit(node["@graph"], depth + 1);
-  };
-  for (const document of jsonLd ?? []) visit(document, 0);
-  return out.sort();
+  return jsonLdNodes(jsonLd ?? [])
+    .filter(isOrderOrInvoice)
+    .map((node) => JSON.stringify(node))
+    .sort();
 }
 
 export async function receiptFingerprint(
   input: Pick<
     BrowserClipInput,
-    "compactText" | "tables" | "jsonLd" | "lineEvidence"
+    "title" | "compactText" | "tables" | "jsonLd" | "lineEvidence"
   >,
   orderId: string | null,
 ): Promise<string | null> {
   const tableText = (input.tables ?? [])
-    .map((table) => table.rows.map((row) => row.join(" | ")).join("\n"))
+    .map((table) =>
+      [table.caption ?? "", ...table.rows.map((row) => row.join(" | "))].join(
+        "\n",
+      ),
+    )
     .join("\n");
-  const text = `${input.compactText ?? ""}\n${tableText}`;
+  const text = `${input.title ?? ""}\n${input.compactText ?? ""}\n${tableText}`;
   const amounts = moneyTokens(text);
   const lines = (input.lineEvidence ?? []).map((line) => [
     collapse(line.title),

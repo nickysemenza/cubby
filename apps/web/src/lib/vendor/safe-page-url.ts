@@ -23,9 +23,11 @@ const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;
  * page.
  */
 const ACTION_PATH =
-  /\/(?:cancel|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return)(?:[/_.-]|$)/iu;
-/** An email address anywhere in a decoded value. */
-const EMAIL = /[^\s@/?#&=]+@[^\s@/?#&=]+\.[^\s@/?#&=]+/u;
+  /\/(?:cancel|refund|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return|reorder|checkout)(?:[/_.-]|$)/iu;
+const ACTION_VALUE =
+  /(?:^|[/_.-])(?:cancel|refund|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return|reorder|checkout)(?:[/_.-]|$)/iu;
+/** Any `@` character (email or userinfo) anywhere in a decoded path or query. */
+const HAS_AT = /@/u;
 /** Whether a decoded value carries a C0 control character or DEL. */
 function hasControl(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
@@ -82,26 +84,41 @@ export function verifiedPageUrl(value: string): string | null {
     !paths ||
     paths.some(
       (path) =>
-        REDIRECT_PATH.test(path) || ACTION_PATH.test(path) || EMAIL.test(path),
+        REDIRECT_PATH.test(path) || ACTION_PATH.test(path) || HAS_AT.test(path),
     )
   )
     return null;
-  for (const [name, param] of url.searchParams) {
-    const names = decodedForms(name);
-    const values = decodedForms(param);
-    if (
-      !names ||
-      !values ||
-      names.some((key) => !READ_ONLY_PARAMS.has(key.toLowerCase())) ||
-      values.some(
-        (form) =>
-          EMAIL.test(form) ||
-          form.includes("://") ||
-          (form.includes("/") &&
-            (REDIRECT_PATH.test(form) || ACTION_PATH.test(`/${form}`))),
+  // Inspect raw query tokens BEFORE URLSearchParams replaces malformed `%FF`
+  // with U+FFFD, so invalid escapes are always refused.
+  const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
+  if (rawQuery) {
+    for (const pair of rawQuery.split("&")) {
+      const eq = pair.indexOf("=");
+      const rawName = (eq === -1 ? pair : pair.slice(0, eq)).replace(
+        /\+/gu,
+        " ",
+      );
+      const rawParam = (eq === -1 ? "" : pair.slice(eq + 1)).replace(
+        /\+/gu,
+        " ",
+      );
+      const names = decodedForms(rawName);
+      const values = decodedForms(rawParam);
+      if (
+        !names ||
+        !values ||
+        names.some((key) => !READ_ONLY_PARAMS.has(key.toLowerCase())) ||
+        values.some(
+          (form) =>
+            HAS_AT.test(form) ||
+            form.includes("://") ||
+            ACTION_VALUE.test(form) ||
+            (form.includes("/") &&
+              (REDIRECT_PATH.test(form) || ACTION_PATH.test(`/${form}`))),
+        )
       )
-    )
-      return null;
+        return null;
+    }
   }
   url.hash = "";
   return url.href;

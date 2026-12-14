@@ -398,7 +398,9 @@ export async function ingestRetailerCapture(
     });
     // The hold is no part of the receipt's identity: the same receipt
     // clipped again, held or not, is the same observation (see
-    // `withoutBrowserReviewHold`).
+    // `withoutBrowserReviewHold`). A newly conflicting replay persists its
+    // hold onto the observation in `appendOrderEvidence`, while a clean
+    // replay never lifts an existing hold.
     const checksum =
       order.source.checksum ??
       (await sha256CanonicalJson(

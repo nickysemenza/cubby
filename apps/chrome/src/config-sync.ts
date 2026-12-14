@@ -39,7 +39,7 @@ export function syncConfig(
   connection: Connection,
   options: { force?: boolean } = {},
 ): Promise<SyncResult> {
-  const key = connection.origin + connection.token;
+  const key = `${connection.origin}\0${connection.token}\0${options.force ? "force" : "cached"}`;
   const existing = inflight.get(key);
   if (existing) return existing;
   const task = (async (): Promise<SyncResult> => {

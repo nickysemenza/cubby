@@ -189,37 +189,76 @@ export function isDeniedUrl(
  * leading `www.` dropped only when a multi-label domain remains, so
  * `www.shop.example` is `shop.example` while `www.example` stays whole.
  */
-export function normalizedDomain(host: string): string {
+function normalizedDomain(host: string): string {
   const clean = host.toLowerCase().replace(/\.$/u, "");
   const bare = clean.replace(/^www\./u, "");
   return bare.includes(".") ? bare : clean;
+}
+
+/**
+ * Exact fallback approval scope when live Cubby context is unavailable:
+ * strips one leading `www.` ONLY when a clean, non-`www.` multi-label domain
+ * remains (`www.shop.example` → `shop.example`), and returns null for
+ * repeated `www.www.*` hosts so the displayed label never diverges from the
+ * scope Cubby receives.
+ */
+export function exactApprovalDomain(host: string): string | null {
+  const clean = host.toLowerCase().replace(/\.$/u, "");
+  const bare = clean.replace(/^www\./u, "");
+  if (!bare.includes(".") || bare.startsWith("www.")) return null;
+  return bare;
 }
 
 /** Second-level labels under a two-letter country code (`co.uk`, `com.au`). */
 const COUNTRY_SECOND_LEVEL =
   /^(?:co|com|org|net|ac|gov|edu|ne|or|go|ltd|plc)$/u;
 /**
- * Shared storefront platforms and marketplaces, as Cubby's store scope names
- * them: one tenant's subdomain is its own store, never the whole platform.
+ * Shared storefront platforms, marketplaces and multi-tenant hosting suffixes:
+ * one tenant's subdomain is its own store, never the whole platform or a
+ * sibling tenant (`alpha.pages.dev` and `beta.pages.dev` are distinct).
  */
 const MULTI_MERCHANT = new Set([
+  "appspot.com",
+  "azurewebsites.net",
   "bigcartel.com",
   "bigcommerce.com",
+  "blogspot.com",
+  "cloudfront.net",
   "ebay.com",
   "ecwid.com",
   "etsy.com",
   "exploretock.com",
   "faire.com",
+  "firebaseapp.com",
+  "fly.dev",
+  "github.io",
+  "gitlab.io",
   "gumroad.com",
+  "herokuapp.com",
+  "medium.com",
   "mercari.com",
   "myshopify.com",
+  "netlify.app",
+  "onrender.com",
   "order.online",
+  "pages.dev",
   "poshmark.com",
+  "r2.dev",
+  "railway.app",
   "shop.app",
   "shopify.com",
   "square.site",
+  "squarespace.com",
   "storenvy.com",
+  "substack.com",
+  "tumblr.com",
+  "vercel.app",
+  "web.app",
+  "webflow.io",
   "weebly.com",
+  "wixsite.com",
+  "wordpress.com",
+  "workers.dev",
 ]);
 
 /**
@@ -255,29 +294,43 @@ const SECRET_QUERY_KEY =
   /^(?:token|sig|signature|auth|key|secret|password|session|email|code)$|token|signature|secret|password|session/iu;
 const EMAIL = /[^\s@/?&=]+@[^\s@/?&=]+\.[a-z]{2,}/iu;
 
+const STILL_ENCODED = /%[0-9a-f]{2}/iu;
+
+function hasControl(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 /**
- * `value` decoded up to twice (`%252F` is `/`), or null when an escape is
- * malformed: an unreadable link is never followed.
+ * Every spelling of `value` decoded up to twice (`%252F` → `%2F` → `/`), or
+ * null when an escape is malformed, a control character appears, or residual
+ * percent-encoding remains after the second round.
  */
-function decodeTwice(value: string): string | null {
-  let decoded = value;
+function decodedForms(value: string): string[] | null {
+  const forms = [value];
+  let current = value;
   for (let round = 0; round < 2; round++) {
-    if (!decoded.includes("%")) break;
+    if (!current.includes("%")) break;
     try {
-      decoded = decodeURIComponent(decoded);
+      current = decodeURIComponent(current);
     } catch {
       return null;
     }
+    forms.push(current);
   }
-  return decoded;
+  if (STILL_ENCODED.test(current) || forms.some(hasControl)) return null;
+  return forms;
 }
 
 /**
  * Whether `rawUrl` is a safe order detail link to open from the order list
  * at `listUrl`: HTTPS on the list's own store scope, no credentials, not
  * denied, and neither its path nor any query key or value (decoded up to
- * twice; a malformed escape fails) names an action, a sign-in, a secret or an
- * email address.
+ * twice; malformed or still-encoded escapes fail) names an action, a sign-in,
+ * a secret or an email address.
  */
 export function safeOrderDetailUrl(
   rawUrl: string,
@@ -297,18 +350,48 @@ export function safeOrderDetailUrl(
     !sameStore(url.hostname, list.hostname)
   )
     return false;
-  const parts = [url.pathname];
-  for (const [key, value] of url.searchParams) {
-    if (SECRET_QUERY_KEY.test(key)) return false;
-    parts.push(key, value);
-  }
-  // The raw query too, so an escaped `&` or `=` cannot hide a key.
-  parts.push(url.search);
-  for (const part of parts) {
-    const decoded = decodeTwice(part);
-    if (decoded === null) return false;
-    if (UNSAFE_LINK_WORD.test(decoded) || EMAIL.test(decoded)) return false;
-    if (decoded.includes("@")) return false;
+  const pathForms = decodedForms(url.pathname);
+  if (
+    !pathForms ||
+    pathForms.some(
+      (form) =>
+        UNSAFE_LINK_WORD.test(form) || EMAIL.test(form) || form.includes("@"),
+    )
+  )
+    return false;
+  const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
+  if (!rawQuery) return true;
+  const searchForms = decodedForms(url.search);
+  if (
+    !searchForms ||
+    searchForms.some(
+      (form) =>
+        UNSAFE_LINK_WORD.test(form) || EMAIL.test(form) || form.includes("@"),
+    )
+  )
+    return false;
+  for (const pair of rawQuery.split("&")) {
+    const eq = pair.indexOf("=");
+    const rawKey = (eq === -1 ? pair : pair.slice(0, eq)).replace(/\+/gu, " ");
+    const rawVal = (eq === -1 ? "" : pair.slice(eq + 1)).replace(/\+/gu, " ");
+    const keyForms = decodedForms(rawKey);
+    const valForms = decodedForms(rawVal);
+    if (
+      !keyForms ||
+      !valForms ||
+      keyForms.some(
+        (form) =>
+          SECRET_QUERY_KEY.test(form) ||
+          UNSAFE_LINK_WORD.test(form) ||
+          EMAIL.test(form) ||
+          form.includes("@"),
+      ) ||
+      valForms.some(
+        (form) =>
+          UNSAFE_LINK_WORD.test(form) || EMAIL.test(form) || form.includes("@"),
+      )
+    )
+      return false;
   }
   return true;
 }

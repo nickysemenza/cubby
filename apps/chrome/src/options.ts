@@ -30,7 +30,7 @@ import {
   syncConfig,
   vendorAccountForUrl,
 } from "./config-sync.ts";
-import { displayDomain, hostOf, normalizedDomain } from "./deny-list.ts";
+import { displayDomain, exactApprovalDomain, hostOf } from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
 import { sendToWorker, type Detected } from "./messages.ts";
 import {
@@ -1098,13 +1098,15 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   drawPicker();
 
   // Cubby names the exact store scope "Remember" approves; before it answers
-  // (or with live memory off) only the page's own host is offered, without a
-  // leading `www.` as Cubby normalizes it. The scope shown is the scope sent,
-  // so Cubby never approves more or other than the label.
-  const rawScope = info.context
+  // (or with live memory off) only the page's own host is offered, stripping
+  // one leading `www.` only when no `www.` remains. The scope shown is the
+  // exact scope sent, so Cubby never approves more or other than the label.
+  const scope = info.context
     ? info.context.suggestedApprovalDomain
-    : hostOf(info.url);
-  const scope = rawScope ? normalizedDomain(rawScope) : null;
+    : (() => {
+        const host = hostOf(info.url);
+        return host ? exactApprovalDomain(host) : null;
+      })();
   const approved = info.context
     ? info.context.domainApproved
     : domainApproved(config, info.url);

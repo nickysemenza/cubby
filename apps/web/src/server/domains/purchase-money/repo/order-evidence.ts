@@ -1,6 +1,7 @@
 import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
+  isBrowserReviewHeld,
   withoutBrowserReviewHold,
   type RetainedImportWriterInput,
 } from "@cubby/schemas/purchase-import";
@@ -163,7 +164,9 @@ async function appendOrderEvidenceInTransaction(
           },
         );
         // A Browser Companion hold gates booking; it is not content. The
-        // same receipt clipped again, held or not, is this observation.
+        // same receipt clipped again, held or not, is this observation: a
+        // clean replay never clears a hold, while a newly held replay
+        // attaches its durable hold below.
         const contentFingerprint = await sha256CanonicalJson(
           jsonSnapshot.parse({
             extraction: withoutBrowserReviewHold(extraction),
@@ -258,11 +261,55 @@ async function appendOrderEvidenceInTransaction(
       .onConflictDoNothing();
   }
   const candidates = await readCandidates();
-  const observations = rows.map((values) => {
-    const observation = candidates.find((row) => matches(row, values));
-    if (!observation) throw new Error("Accepted extraction is missing");
-    return observation;
-  });
+  const observations = await Promise.all(
+    rows.map(async (values) => {
+      const observation = candidates.find((row) => matches(row, values));
+      if (!observation) throw new Error("Accepted extraction is missing");
+      // If a newly conflicting replay carries a durable Browser Companion hold
+      // onto an observation that was previously clean (or adds new replay
+      // aliases/reasons to an existing hold), persist the hold onto the row so
+      // `needs_review` never returns without a durable hold in Postgres.
+      const incomingHold = values.extraction.browserReviewHold;
+      if (isBrowserReviewHeld(values.extraction) && incomingHold) {
+        const existingHold = observation.extraction.browserReviewHold;
+        const mergedAliases = [
+          ...new Set([
+            ...(existingHold?.aliases ?? []),
+            ...(incomingHold.aliases ?? []),
+          ]),
+        ].slice(0, 20);
+        const needsUpdate =
+          !isBrowserReviewHeld(observation.extraction) ||
+          mergedAliases.length !== (existingHold?.aliases?.length ?? 0);
+        if (needsUpdate) {
+          const mergedHold = {
+            detail: existingHold?.detail ?? incomingHold.detail,
+            ...(mergedAliases.length ? { aliases: mergedAliases } : {}),
+          };
+          const updatedExtraction = importExtractionOutcome.parse(
+            observation.extraction.status === "ready"
+              ? {
+                  ...observation.extraction,
+                  status: "needs_review",
+                  reason: "browser_review_hold",
+                  detail: mergedHold.detail,
+                  browserReviewHold: mergedHold,
+                }
+              : {
+                  ...observation.extraction,
+                  browserReviewHold: mergedHold,
+                },
+          );
+          await repositoryQueries(db)
+            .update(sourceOrderObservation)
+            .set({ extraction: updatedExtraction })
+            .where(eq(sourceOrderObservation.id, observation.id));
+          return { ...observation, extraction: updatedExtraction };
+        }
+      }
+      return observation;
+    }),
+  );
   await appendOrderPayments(db, observations);
   return observations;
 }
