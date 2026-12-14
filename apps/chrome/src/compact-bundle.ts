@@ -95,11 +95,6 @@ export function compactPageBundle(limits: {
     const last = value.charCodeAt(max - 1);
     return value.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
   };
-  const redact = (value: string) =>
-    value
-      .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/gu, "[email]")
-      .replace(/\b(?:\d[ -]?){13,19}\b/gu, "[number]")
-      .replace(/\b[A-Za-z0-9_\-+/=]{32,}\b/gu, "[token]");
   /**
    * Whether a query value is a secret rather than an identifier: a long
    * opaque run (24 or more hex, base64url or token characters) such as a
@@ -175,10 +170,6 @@ export function compactPageBundle(limits: {
             if (!nameForms || !valForms) continue;
             const decodedName = nameForms.at(-1)!;
             if (!ALLOWLIST.has(decodedName)) continue;
-            if (valForms.some((form) => form.includes("@"))) {
-              kept.append(decodedName, "[email]");
-              continue;
-            }
             const decodedVal = valForms.at(-1)!;
             if (secretValue(decodedVal)) continue;
             kept.append(decodedName, decodedVal);
@@ -475,27 +466,17 @@ export function compactPageBundle(limits: {
   const LD_VOCABULARY = /^https?:\/\/(?:www\.)?(?:schema\.org|purl\.org)\//iu;
   const LD_URL_FIELD =
     /^(?:@id|url|image|logo|contentUrl|thumbnailUrl|sameAs|item)$/u;
-  // Identifiers whose long digit runs are product or order numbers, not cards.
-  const LD_IDENTIFIER_FIELD =
-    /^(?:gtin(?:8|12|13|14)?|sku|mpn|asin|isbn|productid|ordernumber|confirmationnumber)$/iu;
-  const redactValue = (value: string, field: string) =>
-    (LD_IDENTIFIER_FIELD.test(field)
-      ? value
-          .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/gu, "[email]")
-          .replace(/\b[A-Za-z0-9_\-+/=]{32,}\b/gu, "[token]")
-      : redact(value)
-    ).slice(0, 5_000);
   /**
    * A JSON-LD string: a web URL loses its query and fragment, anything in a
    * URL field that is not a web URL is dropped, and any other string is
-   * redacted. Undefined drops it.
+   * bounded in length. Undefined drops it.
    */
   const scrubLdString = (value: string, field: string) => {
     const trimmed = value.trim();
     // A URL field's value is always a URL, relative ones included.
     const urlField = LD_URL_FIELD.test(field);
     if (!urlField && !/^(?:https?:)?\/\//iu.test(trimmed))
-      return redactValue(value, field);
+      return value.slice(0, 5_000);
     if (LD_ENUM_FIELD.test(field) && LD_VOCABULARY.test(trimmed))
       return trimmed.replace(/\?[^#]*/u, "").slice(0, 500);
     const bare = bareUrl(trimmed, ["https:", "http:"]);
@@ -701,11 +682,7 @@ export function compactPageBundle(limits: {
       const bare = (isOgUrlKey ? isOgUrlValue : isUrlLike)
         ? bareUrl(raw, ["https:", "http:"])
         : null;
-      const value = bare
-        ? redact(bare)
-        : isOgUrlKey
-          ? null
-          : redact(raw).slice(0, 500);
+      const value = bare ? bare : isOgUrlKey ? null : raw.slice(0, 500);
       if (value && Object.keys(openGraph).length < 40) openGraph[key] = value;
     }
     return openGraph;
@@ -729,7 +706,7 @@ export function compactPageBundle(limits: {
     const flush = () => {
       const line = clean(current);
       if (line && length < limits.text) {
-        const bounded = redact(line).slice(0, limits.text - length);
+        const bounded = line.slice(0, limits.text - length);
         lines.push(bounded);
         length += bounded.length + 1;
       }
@@ -780,14 +757,12 @@ export function compactPageBundle(limits: {
         const cells = [...row.querySelectorAll("th,td")]
           .slice(0, 8)
           .map((cell) =>
-            cell.closest(PRIVATE)
-              ? ""
-              : redact(clean(visibleText(cell))).slice(0, 200),
+            cell.closest(PRIVATE) ? "" : clean(visibleText(cell)).slice(0, 200),
           );
         if (cells.some(Boolean)) rows.push(cells);
       }
       const caption = table.caption
-        ? redact(clean(visibleText(table.caption))).slice(0, 300)
+        ? clean(visibleText(table.caption)).slice(0, 300)
         : "";
       if (rows.length) tables.push({ ...(caption ? { caption } : {}), rows });
     }
@@ -811,7 +786,7 @@ export function compactPageBundle(limits: {
         ) &&
         !links.some((link) => link.href === href)
       ) {
-        const text = redact(clean(visibleText(anchor))).slice(0, 300);
+        const text = clean(visibleText(anchor)).slice(0, 300);
         links.push({ href, ...(text ? { text } : {}) });
       }
     }
@@ -982,10 +957,6 @@ export function compactPageBundle(limits: {
   // ---------------------------------------------------------------------
 
   /** Local-only text: emails and tokens go, order and amount digits stay. */
-  const redactLocal = (value: string) =>
-    value
-      .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/gu, "[email]")
-      .replace(/\b[A-Za-z0-9_\-+/=]{32,}\b/gu, "[token]");
   /**
    * Order numbers a text labels as such (`Order #501234`, `Order Number:
    * SYN-1001`, `Confirmation #A1B2C3`), never a bare number. The same rule
@@ -994,7 +965,7 @@ export function compactPageBundle(limits: {
   const labeledOrderIds = (text: string) => {
     const found = new Map<string, string>();
     const pattern =
-      /\b(?:order|confirmation)\b(?:\s+(?:number|no\.?|num|id|code))?\s*(?:[:#]|is)?\s*#?\s*([A-Z0-9](?:[A-Z0-9-]{0,62}[A-Z0-9])?)/giu;
+      /\b(?:order|confirmation)\b(?:\s+(?:details|summary)\s*[:#]|(?:\s+(?:number|no\.?|num|id|code))?\s*(?:[:#]|is)?\s*#?)\s*([A-Z0-9](?:[A-Z0-9-]{0,62}[A-Z0-9])?)/giu;
     for (const match of text.matchAll(pattern)) {
       const id = match[1] ?? "";
       if (
@@ -1026,7 +997,7 @@ export function compactPageBundle(limits: {
   const readLines = (): string[] => {
     const lines: string[] = [];
     const add = (raw: string) => {
-      const line = redactLocal(clean(raw)).slice(0, 300);
+      const line = clean(raw).slice(0, 300);
       if (line && !lines.includes(line) && lines.length < 120) lines.push(line);
     };
     const body = document.body;
@@ -1136,16 +1107,31 @@ export function compactPageBundle(limits: {
   };
 
   const PRODUCT_HREF_PATH = /\/(?:dp|gp\/product|products?|p|ip|items?)\//iu;
+  const RECOMMENDATION_LINK =
+    /[?&](?:MERCH=REC|click_key=|click_sum=|pd_rd_r=|ref=pd_|ref=[^&]*recs)/iu;
+  const PROMO_SALE_PAIR = /\bSale Price\b.*\bOriginal Price\b/iu;
+
+  const isRecommendationRow = (row: Element, text: string) =>
+    PROMO_SALE_PAIR.test(text) ||
+    [...row.querySelectorAll<HTMLAnchorElement>("a[href]")].some((anchor) =>
+      RECOMMENDATION_LINK.test(anchor.getAttribute("href") ?? ""),
+    );
 
   /** The row's product link title and link, else its first titled cell. */
-  const lineTitle = (row: Element) => {
+  const lineTitle = (row: Element, allowCollapsed = false) => {
+    const readable = (element: Element) =>
+      allowCollapsed ? !element.closest(PRIVATE) : visible(element);
+    const readText = (element: Element) =>
+      allowCollapsed
+        ? clean(element.textContent ?? "")
+        : clean(visibleText(element));
     let fallbackAnchor: {
       title: string;
       productUrl: string | undefined;
     } | null = null;
     for (const anchor of row.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-      if (!visible(anchor)) continue;
-      const label = clean(visibleText(anchor));
+      if (!readable(anchor)) continue;
+      const label = readText(anchor);
       if (
         label.length < 2 ||
         !/\p{L}/u.test(label) ||
@@ -1162,14 +1148,14 @@ export function compactPageBundle(limits: {
     for (const candidate of row.querySelectorAll(
       "[itemprop=name], [class*='title' i], [class*='name' i], h2, h3, h4, h5, strong, b",
     )) {
-      if (!visible(candidate)) continue;
-      const label = clean(visibleText(candidate));
+      if (!readable(candidate)) continue;
+      const label = readText(candidate);
       if (label.length >= 2 && /\p{L}/u.test(label) && !NOT_TITLE.test(label))
         return { title: label, productUrl: undefined };
     }
     for (const cell of row.querySelectorAll("td, th, div, span, p")) {
-      if (!visible(cell) || cell.children.length > 2) continue;
-      const label = clean(visibleText(cell));
+      if (!readable(cell) || cell.children.length > 2) continue;
+      const label = readText(cell);
       if (
         label.length >= 2 &&
         /\p{L}/u.test(label) &&
@@ -1184,10 +1170,14 @@ export function compactPageBundle(limits: {
 
   /** The row's quantity, variant and SKU, from its own text. */
   const lineDetails = (row: Element, text: string, title: string) => {
+    const nonTitleText = title ? text.replace(title, " ") : text;
     const quantity = Number(
-      /\b(?:qty|quantity)\s*:?\s*(\d{1,4}(?:\.\d+)?)/iu.exec(text)?.[1] ??
-        /(?:^|\s)[x×]\s?(\d{1,4})\b/u.exec(text)?.[1] ??
-        /\b(\d{1,4})\s?[x×](?=\s)/u.exec(text)?.[1] ??
+      /\b(?:qty|quantity)\s*:?\s*(\d{1,4}(?:\.\d+)?)/iu.exec(
+        nonTitleText,
+      )?.[1] ??
+        /\b(?:qty|quantity)\s*:?\s*(\d{1,4}(?:\.\d+)?)/iu.exec(text)?.[1] ??
+        /(?:^|\s)[x×]\s?(\d{1,4})\b/u.exec(nonTitleText)?.[1] ??
+        /\b(\d{1,4})\s?[x×](?=\s)/u.exec(nonTitleText)?.[1] ??
         NaN,
     );
     let variant = "";
@@ -1201,15 +1191,15 @@ export function compactPageBundle(limits: {
     }
     variant ||=
       /(?:^|\n|\s)((?:size|colou?r|style|variant|flavou?r|scent|option)s?\s*:\s*[^\n$€£]{1,120})/iu
-        .exec((row as HTMLElement).innerText ?? "")?.[1]
+        .exec((row as HTMLElement).innerText || row.textContent || "")?.[1]
         ?.trim() ?? "";
     const sku =
       /\b(?:sku|item\s*(?:#|no\.?|number)|model)\s*[:#]?\s*([A-Z0-9][\w-]{1,60})/iu.exec(
-        text,
+        nonTitleText,
       )?.[1];
     return {
       ...(variant && variant !== title
-        ? { variant: redact(variant).slice(0, 200) }
+        ? { variant: variant.slice(0, 200) }
         : {}),
       ...(Number.isFinite(quantity) && quantity > 0 ? { quantity } : {}),
       ...(sku ? { sku: sku.slice(0, 100) } : {}),
@@ -1217,10 +1207,13 @@ export function compactPageBundle(limits: {
   };
 
   /** The row's thumbnail as the worker may fetch it (HTTPS, no fragment). */
-  const lineImage = (row: Element): string | undefined => {
+  const lineImage = (
+    row: Element,
+    allowCollapsed = false,
+  ): string | undefined => {
     const image = [...row.querySelectorAll("img")].find(
       (candidate) =>
-        visible(candidate) &&
+        (allowCollapsed ? !candidate.closest(PRIVATE) : visible(candidate)) &&
         !(candidate.naturalWidth > 0 && candidate.naturalWidth < 16) &&
         !(candidate.naturalHeight > 0 && candidate.naturalHeight < 16),
     );
@@ -1237,19 +1230,29 @@ export function compactPageBundle(limits: {
   };
 
   /** One order-item row: a titled, priced row of the page's order table or cards. */
-  const readOrderLine = (row: Element): BundleLine | null => {
+  const readOrderLine = (
+    row: Element,
+    allowCollapsed = false,
+  ): BundleLine | null => {
     // Finished order lines never contain an interactive quantity/option picker
     // (`<select>`): those belong to shopping carts and mini-cart sidebars.
     if (row.querySelector("select")) return null;
-    const text = elementText(row);
+    const text = allowCollapsed
+      ? clean(row.textContent ?? "")
+      : elementText(row);
     const amounts = [...text.matchAll(MONEY)].map((match) => match[0]);
-    if (!amounts.length || SUMMARY_ROW.test(text)) return null;
-    const found = lineTitle(row);
-    const title = redact(found.title.replace(MONEY, "").trim()).slice(0, 500);
+    if (
+      !amounts.length ||
+      SUMMARY_ROW.test(text) ||
+      isRecommendationRow(row, text)
+    )
+      return null;
+    const found = lineTitle(row, allowCollapsed);
+    const title = found.title.replace(MONEY, "").trim().slice(0, 500);
     if (title.length < 2 || SUMMARY_ROW.test(title) || NOT_TITLE.test(title))
       return null;
     const amount = parseMoney(amounts.at(-1)!);
-    const imageSrc = lineImage(row);
+    const imageSrc = lineImage(row, allowCollapsed);
     return {
       title,
       ...lineDetails(row, text, title),
@@ -1341,27 +1344,31 @@ export function compactPageBundle(limits: {
     return false;
   };
 
-  const readOrderLines = (): BundleLine[] => {
-    const candidateSet = new Set<Element>(
-      [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 2_000),
+  const distinctProductKeys = (container: Element, requireVisible: boolean) => {
+    const keys = new Set<string>();
+    for (const anchor of container.querySelectorAll<HTMLAnchorElement>(
+      "a[href]",
+    )) {
+      if (requireVisible && !visible(anchor)) continue;
+      const key = productLinkKey(anchor);
+      if (key) keys.add(key);
+      if (keys.size > 1) return keys.size;
+    }
+    return keys.size;
+  };
+
+  const isDisallowedCardContainer = (current: Element, chrome: string) =>
+    current === document.body ||
+    current.matches("main, html, body, section, article, table") ||
+    current.matches(BASE_LINE_SELECTOR) ||
+    Boolean(current.closest(chrome)) ||
+    Boolean(current.querySelector(chrome)) ||
+    Boolean(current.querySelector(BASE_LINE_SELECTOR)) ||
+    Boolean(
+      current.querySelector("select, table, section, article, header, footer"),
     );
-    // Also discover order-item `<div>` grids that do not use `<li>` or `<tr>`
-    // (for example, multi-column product rows with a thumbnail on the left and
-    // a product link + price on the right). Never run inside an existing base
-    // row (so innermost-row filtering never truncates `<tr>`/`<li>` evidence),
-    // and never walk into chrome, carts, summary totals or recommendations.
-    const distinctProductKeys = (container: Element) => {
-      const keys = new Set<string>();
-      for (const anchor of container.querySelectorAll<HTMLAnchorElement>(
-        "a[href]",
-      )) {
-        if (!visible(anchor)) continue;
-        const key = productLinkKey(anchor);
-        if (key) keys.add(key);
-        if (keys.size > 1) return keys.size;
-      }
-      return keys.size;
-    };
+
+  const discoverLinkedOrderCards = (candidateSet: Set<Element>) => {
     for (const anchor of [
       ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
     ].slice(0, 1_500)) {
@@ -1369,10 +1376,10 @@ export function compactPageBundle(limits: {
         !visible(anchor) ||
         anchor.closest(NON_LINE_CHROME) ||
         anchor.closest(BASE_LINE_SELECTOR) ||
-        insideRecommendationSection(anchor)
+        insideRecommendationSection(anchor) ||
+        !productLinkKey(anchor)
       )
         continue;
-      if (!productLinkKey(anchor)) continue;
       const label = clean(visibleText(anchor));
       if (label.length < 2 || ACTION_LINK.test(label)) continue;
       let pricedFallback: Element | null = null;
@@ -1383,21 +1390,10 @@ export function compactPageBundle(limits: {
         current && depth < 6;
         depth++, current = current.parentElement
       ) {
-        if (
-          current === document.body ||
-          current.matches("main, html, body, section, article, table") ||
-          current.matches(BASE_LINE_SELECTOR) ||
-          current.closest(NON_LINE_CHROME) ||
-          current.querySelector(NON_LINE_CHROME) ||
-          current.querySelector(BASE_LINE_SELECTOR) ||
-          current.querySelector(
-            "select, table, section, article, header, footer",
-          )
-        )
-          break;
+        if (isDisallowedCardContainer(current, NON_LINE_CHROME)) break;
         const text = elementText(current);
         if (text.length > 1_500 || SUMMARY_CUE.test(text)) break;
-        if (distinctProductKeys(current) > 1) break;
+        if (distinctProductKeys(current, true) > 1) break;
         if (!HAS_MONEY.test(text)) continue;
         if (!pricedFallback) pricedFallback = current;
         if (lineImage(current)) {
@@ -1408,6 +1404,110 @@ export function compactPageBundle(limits: {
       const chosen = withImage ?? pricedFallback;
       if (chosen) candidateSet.add(chosen);
     }
+  };
+
+  const ITEM_QUANTITY_CUE = /\b(?:qty|quantity|unit price)\b/iu;
+  const discoverLinklessOrderCards = (candidateSet: Set<Element>) => {
+    for (const img of [...document.querySelectorAll("img")].slice(0, 500)) {
+      if (
+        !visible(img) ||
+        img.closest(NON_LINE_CHROME) ||
+        img.closest(BASE_LINE_SELECTOR) ||
+        insideRecommendationSection(img) ||
+        (img.naturalWidth > 0 && img.naturalWidth < 32) ||
+        (img.naturalHeight > 0 && img.naturalHeight < 32)
+      )
+        continue;
+      let current: Element | null = img.parentElement;
+      for (
+        let depth = 0;
+        current && depth < 7;
+        depth++, current = current.parentElement
+      ) {
+        if (isDisallowedCardContainer(current, NON_LINE_CHROME)) break;
+        if (current.querySelectorAll("img").length > 2) break;
+        const text = elementText(current);
+        if (text.length > 600 || SUMMARY_CUE.test(text)) break;
+        if (HAS_MONEY.test(text) && ITEM_QUANTITY_CUE.test(text)) {
+          candidateSet.add(current);
+          break;
+        }
+      }
+    }
+  };
+
+  const discoverCollapsedOrderLines = (): {
+    element: Element;
+    line: BundleLine;
+  }[] => {
+    const COLLAPSED_CHROME = `${NON_LINE_CHROME},header,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
+    const root = document.querySelector("main") ?? document.body;
+    if (!root) return [];
+    const hasVisibleAncestor = (element: Element) => {
+      let ancestor = element.parentElement;
+      for (let depth = 0; ancestor && depth < 12; depth++) {
+        if (visible(ancestor)) return true;
+        ancestor = ancestor.parentElement;
+      }
+      return false;
+    };
+    const collapsedSet = new Set<Element>();
+    for (const anchor of [
+      ...root.querySelectorAll<HTMLAnchorElement>("a[href]"),
+    ].slice(0, 600)) {
+      if (
+        visible(anchor) ||
+        anchor.closest(PRIVATE) ||
+        anchor.closest(COLLAPSED_CHROME) ||
+        RECOMMENDATION_LINK.test(anchor.getAttribute("href") ?? "") ||
+        !productLinkKey(anchor) ||
+        !hasVisibleAncestor(anchor)
+      )
+        continue;
+      const label = clean(anchor.textContent ?? "");
+      if (label.length < 2 || ACTION_LINK.test(label)) continue;
+      let current: Element | null = anchor.parentElement;
+      for (
+        let depth = 0;
+        current && depth < 7;
+        depth++, current = current.parentElement
+      ) {
+        if (
+          current === document.body ||
+          current.matches("main, html, body, section, article, table") ||
+          current.closest(COLLAPSED_CHROME) ||
+          current.querySelector(
+            "select, table, section, article, header, footer",
+          )
+        )
+          break;
+        const text = clean(current.textContent ?? "");
+        if (text.length > 1_000 || SUMMARY_CUE.test(text)) break;
+        if (distinctProductKeys(current, false) > 1) break;
+        if (HAS_MONEY.test(text)) {
+          collapsedSet.add(current);
+          break;
+        }
+      }
+    }
+    const found: { element: Element; line: BundleLine }[] = [];
+    for (const element of collapsedSet) {
+      if (element.closest(COLLAPSED_CHROME)) continue;
+      const line = readOrderLine(element, true);
+      if (line) found.push({ element, line });
+    }
+    return found;
+  };
+
+  const readOrderLines = (): BundleLine[] => {
+    const candidateSet = new Set<Element>(
+      [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 2_000),
+    );
+    // Also discover order-item `<div>` grids (linked or linkless) that do not
+    // use `<li>` or `<tr>`, never walking into chrome, carts, summary totals or
+    // recommendations.
+    discoverLinkedOrderCards(candidateSet);
+    discoverLinklessOrderCards(candidateSet);
     const rows: { element: Element; line: BundleLine }[] = [];
     for (const element of candidateSet) {
       if (
@@ -1421,6 +1521,9 @@ export function compactPageBundle(limits: {
       const line = readOrderLine(element);
       if (line) rows.push({ element, line });
     }
+    // Collapsed shipment accordions (e.g. a visible order card whose item list
+    // starts folded): only when the visible pass found zero lines.
+    if (rows.length === 0) rows.push(...discoverCollapsedOrderLines());
     // The innermost row wins: a card holding a priced table row is not a
     // second item.
     return rows
@@ -1501,23 +1604,43 @@ export function compactPageBundle(limits: {
     /\/(?:orders?|order-history|purchases|purchase-history)\/?$|\/account\/?$/iu;
   const ORDER_DETAIL_PATH =
     /\/(?:orders?|order-details?|purchases?|receipts?)\/[^/]+/iu;
+  const ORDER_DETAIL_PATH_ID =
+    /\/(?:orders?|order-details?|purchases?|receipts?)\/([A-Z0-9][A-Z0-9-]{2,63})\/?$/iu;
+  const isOrderDetailUrl = (url: URL) =>
+    ORDER_DETAIL_PATH.test(url.pathname) ||
+    (/(?:order|purchase|receipt)/iu.test(url.pathname) &&
+      /[?&](?:orderid|order_id|ordernumber|order_number|receipt_id)=/iu.test(
+        url.search,
+      ));
+  const detailPathOrderId = (url: URL): string | null => {
+    const id = ORDER_DETAIL_PATH_ID.exec(url.pathname)?.[1] ?? "";
+    if (
+      id.length < 3 ||
+      !/\d/u.test(id) ||
+      /^1Z[0-9A-Z]{16}$/iu.test(id) ||
+      /^\d{20,}$/u.test(id) ||
+      /^(?:19|20)\d{2}$/u.test(id)
+    )
+      return null;
+    return id;
+  };
   const CARD_STATUS =
     /\b(?:delivered|shipped|confirmed|placed|cancelled|canceled|processing|ordered|in transit|out for delivery|fulfilled|completed|pending)\b/iu;
   const HAS_MONEY =
     /(?:-\s?)?(?:[$€£]\s?-?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2}\s?(?:USD|EUR|GBP|CAD|AUD))/u;
   /**
-   * Hash-prefixed order numbers on order-list cards (`#501234 · $42.00 USD`)
-   * that omit the literal word "Order". Used only inside `readOrderRows` on
-   * order-list paths or order-detail links, when the card also carries a
-   * price, delivery/status cue or order-detail path.
+   * Hash-prefixed order numbers on order-list cards (`#501234 · $42.00 USD`,
+   * `# AB12345678`) that omit the literal word "Order". Used only inside
+   * `readOrderRows` on order-list paths or order-detail links, when the card
+   * also carries a price, delivery/status cue or order-detail path.
    */
   const cardOrderIds = (text: string, url: URL) => {
-    const isDetailPath = ORDER_DETAIL_PATH.test(url.pathname);
+    const isDetailPath = isOrderDetailUrl(url);
     if (!isDetailPath && !HAS_MONEY.test(text) && !CARD_STATUS.test(text))
       return [];
     const found = new Map<string, string>();
     const pattern =
-      /(?:^|[\s(•·|—–-])#([A-Z0-9](?:[A-Z0-9-]{2,62}[A-Z0-9])?)(?=$|[\s.,;:•·|—–)-])/giu;
+      /(?:^|[\s(•·|—–-])#\s*([A-Z0-9](?:[A-Z0-9-]{2,62}[A-Z0-9])?)(?=$|[\s.,;:•·|—–)-])/giu;
     for (const match of text.matchAll(pattern)) {
       const id = match[1] ?? "";
       if (
@@ -1573,7 +1696,9 @@ export function compactPageBundle(limits: {
         ].join(" "),
       );
       if (ACTION_LINK.test(label) || ACTION_LINK.test(url.pathname)) continue;
-      const isDetailPath = ORDER_DETAIL_PATH.test(url.pathname);
+      const isDetailPath = isOrderDetailUrl(url);
+      const pathId = onListPath ? detailPathOrderId(url) : null;
+      let matched = false;
       let row: Element | null = anchor;
       for (let depth = 0; row && depth < 9; depth++, row = row.parentElement) {
         if (row === document.body || row.matches("main, html, body")) {
@@ -1605,7 +1730,28 @@ export function compactPageBundle(limits: {
               isDetailPath,
           });
         byRow.set(row, entry);
+        matched = true;
         break;
+      }
+      if (!matched && pathId) {
+        const card =
+          anchor.closest("li, tr, article, [role='row']") ??
+          anchor.parentElement ??
+          anchor;
+        if (
+          card !== document.body &&
+          !card.matches("main, html, body") &&
+          !ambiguous.has(card)
+        ) {
+          const entry = byRow.get(card) ?? { orderId: pathId, links: [] };
+          if (
+            entry.orderId.toUpperCase() === pathId.toUpperCase() &&
+            !entry.links.some((link) => link.href === url.href)
+          ) {
+            entry.links.push({ href: url.href, strong: true });
+            byRow.set(card, entry);
+          }
+        }
       }
     }
     const pairs: BundleOrderRow[] = [];
@@ -1719,30 +1865,14 @@ export function compactPageBundle(limits: {
       ".wprm-recipe-container, .tasty-recipes, .mv-create-card, [class*='recipe-card']",
     );
   const isRecipe = types.has("recipe") || Boolean(recipeRoot);
-  // `og:title` is redacted as it is read; the document title is redacted here.
-  const title = sliceSafe(
-    clean(openGraph["og:title"] ?? redact(document.title)),
-    300,
-  );
+  const title = sliceSafe(clean(openGraph["og:title"] ?? document.title), 300);
   const recipeHtml = readRecipe();
   const canonicalUrl =
     safeUrl(
       document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href,
       false,
     ) ?? undefined;
-  const sanitizePathFallback = (pathname: string) =>
-    pathname
-      .split("/")
-      .map((segment) => {
-        const forms = decodeStrict(segment);
-        if (!forms || forms.some((form) => form.includes("@")))
-          return "[redacted]";
-        return redact(segment);
-      })
-      .join("/");
-  const pageUrl =
-    safeUrl(location.href) ??
-    location.origin + sanitizePathFallback(location.pathname);
+  const pageUrl = safeUrl(location.href) ?? location.origin + location.pathname;
   const path = location.pathname.toLowerCase();
   const kind = (): BundleKind =>
     document.contentType === "application/pdf" || path.endsWith(".pdf")

@@ -28,8 +28,7 @@ export function BrowserCompanionSettings() {
     );
   if (!overview.data)
     return <StatusText>Loading Browser Companion…</StatusText>;
-  const { grants, vendorAccounts, handoffs, settings, builtInDeniedDomains } =
-    overview.data;
+  const { grants, vendorAccounts, handoffs, settings } = overview.data;
   return (
     <Stack gap="lg">
       <Description size="xs" className="max-w-prose">
@@ -60,10 +59,7 @@ export function BrowserCompanionSettings() {
           <SignInHandoffList handoffs={handoffs} />
         </Section>
       ) : null}
-      <MemberDefaults
-        settings={settings}
-        builtInDeniedDomains={builtInDeniedDomains}
-      />
+      <MemberDefaults settings={settings} />
     </Stack>
   );
 }

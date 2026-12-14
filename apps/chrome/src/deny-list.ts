@@ -1,31 +1,11 @@
 /**
- * Pages the extension never reads, clips, badges or describes to Cubby.
- *
- * The built-in list covers banks and brokerages, mail, sign-in and OAuth
- * screens, work and internal tools, and healthcare portals. Cubby's
- * `effectiveDeniedDomains` (the member's own list merged with Cubby's) is
- * added on top. Every feature checks `isDeniedUrl` before it runs a script in
- * a tab or sends a URL to Cubby; a page that fails the check is invisible to
- * the extension.
+ * Pages the extension leaves alone: non-https protocols, local/private hosts,
+ * explicit auth endpoints (`/login`, `/oauth`, etc.) and any member-supplied
+ * `extraDenied` list. No hardcoded site blocklist is applied.
  */
-import { BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS as BUILT_IN_DENIED_DOMAINS } from "@cubby/shared/browser-domains";
 
-/** Leading host labels that mark a sign-in or internal host anywhere. */
-const DENIED_HOST_PREFIXES = [
-  "login.",
-  "signin.",
-  "auth.",
-  "sso.",
-  "accounts.",
-  "id.",
-  "idp.",
-  "mail.",
-  "webmail.",
-  "intranet.",
-  "internal.",
-  "vpn.",
-  "mychart.",
-];
+/** Leading host labels that mark a dedicated sign-in or internal host. */
+const DENIED_HOST_PREFIXES = ["login.", "signin.", "auth.", "sso.", "idp."];
 const DENIED_HOST_SUFFIXES = [
   ".internal",
   ".local",
@@ -84,12 +64,7 @@ export function isDeniedUrl(
   if (DENIED_HOST_PREFIXES.some((prefix) => host.startsWith(prefix)))
     return true;
   if (DENIED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true;
-  if (
-    [...BUILT_IN_DENIED_DOMAINS, ...extraDenied].some((domain) =>
-      hostMatches(host, domain),
-    )
-  )
-    return true;
+  if (extraDenied.some((domain) => hostMatches(host, domain))) return true;
   return DENIED_PATH.test(url.pathname);
 }
 

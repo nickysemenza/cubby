@@ -23,7 +23,6 @@ import { siblingRetailerDomains } from "~/server/domains/purchase-money/policy/s
 import {
   allowedVendorDomains,
   approveDomain,
-  isBuiltInDeniedDomain,
   originCoversDomain,
   resolveAccountPolicy,
   resolveBrowserSettings,
@@ -107,9 +106,7 @@ const withoutDeniedApprovals = (
   ...settings,
   approvedDomains: settings.approvedDomains.filter(
     (domain) =>
-      !isBuiltInDeniedDomain(domain) &&
-      !settings.deniedDomains.includes(domain) &&
-      isApprovableDomain(domain),
+      !settings.deniedDomains.includes(domain) && isApprovableDomain(domain),
   ),
 });
 

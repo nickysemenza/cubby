@@ -23,13 +23,6 @@ fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsError> {
         .map_err(|error| JsError::new(&error.to_string()))
 }
 
-/// Text with emails, 13–19 digit card or account numbers and 32+ character
-/// tokens redacted.
-#[wasm_bindgen(js_name = redact_text)]
-pub fn redact_text_js(text: &str) -> String {
-    crate::redact_text(text)
-}
-
 /// Every form of `value` from raw to decoded (at most two percent-decoding
 /// rounds), or `undefined` when malformed, triple-encoded or controlled.
 #[wasm_bindgen(js_name = decode_strict)]

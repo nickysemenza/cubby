@@ -106,6 +106,8 @@ returns.
 
 The purchase import service owns the admission, settlement, retry and coverage contracts.
 
+**Cubby Capture (Chrome MV3)** brings signed-in retailer pages into the same pipeline without sharing store passwords with the server. On any approved store (or whenever a member clicks Save in the popup), the extension reads the DOM, classifies and fingerprints the order via shared Rust/WASM (`crates/cubby-capture`), stages product thumbnails to R2, and posts to `/api/capture/clip`. Order captures write `SourceOrderObservation` and converge on the same `Purchase` as Gmail and bank imports; product captures enrich existing `Product` records with photos, titles, and identifiers; and recipe or PDF clips route straight into recipes and documents.
+
 ## Evidence intake
 
 ```mermaid
@@ -115,6 +117,8 @@ flowchart TD
   MailRun --> Order["SourceOrderObservation"] --> PurchaseEvent["purchaseEvent"]
   MailRun --> Payment["PurchasePaymentEvidence"] --> PurchaseEvent
   MailRun --> Catalog["Vendor and Product resolution"] --> PurchaseEvent
+  Chrome["Cubby Capture (Chrome MV3)"] --> Order
+  Chrome --> Catalog
   Bank["Monarch or bank statement"] --> SourceRecord["SourceTransactionRecord"] --> Occurrence["SourceOccurrence"]
   Occurrence --> BankEvent["bankEvent"] --> Transaction["FinancialTransaction"] --> PurchaseEvent
   Manual["ManualEntry"] --> BankEvent

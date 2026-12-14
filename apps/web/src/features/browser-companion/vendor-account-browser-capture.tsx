@@ -189,11 +189,7 @@ export function BrowserCapturePanel({
   );
   const live = overview.data.grants.some((grant) => grant.revokedAt === null);
   const approved = policy
-    ? storeApproved(
-        policy.vendorDomains,
-        overview.data.settings,
-        overview.data.builtInDeniedDomains,
-      )
+    ? storeApproved(policy.vendorDomains, overview.data.settings)
     : null;
   const set = (
     field: VendorAccountBrowserOverrideField,

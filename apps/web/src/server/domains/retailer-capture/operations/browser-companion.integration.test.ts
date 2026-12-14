@@ -441,10 +441,13 @@ describe("Browser Companion", () => {
       browserReviewHold: expect.anything(),
     });
 
+    await updateMemberSettings(t.db, t.member, {
+      deniedDomains: ["blocked.example.test"],
+    });
     const denied = await t.postJson(t.endpoint.clip, "/api/capture/clip", {
       destination: "product",
-      pageUrl: "https://www.chase.com/account",
-      title: "Synthetic bank page",
+      pageUrl: "https://www.blocked.example.test/account",
+      title: "Synthetic blocked page",
     });
     expect(denied.status).toBe(403);
     expect(denied.headers.get("access-control-allow-origin")).toBe(EXTENSION);

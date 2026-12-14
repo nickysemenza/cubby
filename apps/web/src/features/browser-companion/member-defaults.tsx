@@ -1,6 +1,5 @@
 import {
   BROWSER_BACKGROUND_DAILY_CAP,
-  isDeniedBrowserHost,
   normalizeBrowserDomain,
   type BrowserCompanionSettings,
 } from "@cubby/schemas/browser-companion";
@@ -15,7 +14,6 @@ import { Label } from "~/ui/primitives/label";
 import { ActionFailureNotice } from "~/ui/primitives/load-failure";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Switch } from "~/ui/primitives/switch";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -225,10 +223,8 @@ function DomainList({
  */
 export function MemberDefaults({
   settings,
-  builtInDeniedDomains,
 }: {
   settings: BrowserCompanionSettings;
-  builtInDeniedDomains: readonly string[];
 }) {
   const update = useUpdateBrowserSettings();
   return (
@@ -276,55 +272,13 @@ export function MemberDefaults({
         <Stack gap="md">
           <DomainList
             label="Approved stores"
-            description="Automatic order capture and background sync run only on these stores and their subdomains. Saving a page yourself from the extension works on any site that isn't blocked, with no approval needed. Check “Remember … for future captures” when you save from a store's page, or add it here."
+            description="Automatic order capture and background sync run only on these stores and their subdomains. Saving a page yourself from the extension works on any HTTPS site, with no approval needed. Check “Remember … for future captures” when you save from a store's page, or add it here."
             domains={settings.approvedDomains}
             placeholder="example.com"
             emptyText="No stores yet. Nothing is captured automatically until you approve a store."
             pending={update.isPending}
-            check={(domain) =>
-              isDeniedBrowserHost(domain, [
-                ...builtInDeniedDomains,
-                ...settings.deniedDomains,
-              ])
-                ? `${domain} is blocked. Cubby never reads blocked sites.`
-                : null
-            }
             onChange={(approvedDomains) => update.mutate({ approvedDomains })}
           />
-          <DomainList
-            label="Blocked sites"
-            description="Your additions to the built-in block list. Blocking a site also stops capture there."
-            domains={settings.deniedDomains}
-            placeholder="example.com"
-            pending={update.isPending}
-            onChange={(deniedDomains) => update.mutate({ deniedDomains })}
-          />
-          <Disclosure
-            summary="Always blocked"
-            meta={
-              <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                {builtInDeniedDomains.length}
-              </span>
-            }
-          >
-            <Description size="xs" className="mb-2">
-              Banks, payment apps, mail, work tools, patient portals and
-              government accounts. Nothing removes these.
-            </Description>
-            <ul
-              aria-label="Always blocked sites"
-              className="flex flex-wrap gap-1.5"
-            >
-              {builtInDeniedDomains.map((domain) => (
-                <li
-                  key={domain}
-                  className="rounded-chip border border-border bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground"
-                >
-                  {domain}
-                </li>
-              ))}
-            </ul>
-          </Disclosure>
         </Stack>
       </Section>
       {update.isError ? (

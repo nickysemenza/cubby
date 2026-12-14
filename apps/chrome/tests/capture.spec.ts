@@ -42,7 +42,7 @@ test("the manifest asks for the companion's permissions and the build carries no
   const manifest = JSON.parse(
     await readFile(join(root, "manifest.json"), "utf8"),
   ) as Record<string, unknown>;
-  expect(manifest["version"]).toBe("0.10.0");
+  expect(manifest["version"]).toBe("0.10.1");
   expect(manifest["name"]).toBe("Cubby Capture");
   expect(manifest["permissions"]).toEqual([
     "storage",
@@ -62,7 +62,7 @@ test("the manifest asks for the companion's permissions and the build carries no
   const packageJson = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   ) as { version: string };
-  expect(packageJson.version).toBe("0.10.0");
+  expect(packageJson.version).toBe("0.10.1");
   // One generic pipeline: no retailer readers, registries or validators.
   const files = await readdir(dist);
   for (const gone of [
@@ -163,12 +163,7 @@ test("an approved store's order page is sent once with its order number, locator
       ],
     });
     const sent = JSON.stringify(clip);
-    for (const leaked of [
-      "SECRET",
-      "SIGNED",
-      "utm_source",
-      "help@shop.example",
-    ])
+    for (const leaked of ["SECRET", "SIGNED", "utm_source"])
       expect(sent).not.toContain(leaked);
     // The receipt text keeps its tracking number, but it is never mistaken
     // for the order number.

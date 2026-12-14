@@ -82,6 +82,7 @@ pub struct PageBundle {
     pub title: String,
     /// What the page itself suggests: order, product, recipe, pdf or page.
     pub kind: String,
+    pub compact_text: String,
     pub tables: Vec<BundleTable>,
     #[cfg_attr(feature = "wasm", tsify(type = "unknown[]"))]
     pub json_ld: Vec<Value>,
@@ -226,6 +227,11 @@ pub(crate) static TOTAL_LINE_SOURCE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 lazy_regex!(TOTAL_LINE, *TOTAL_LINE_SOURCE);
+pub(crate) const TOTAL_LABEL_ONLY_SOURCE: &str =
+    r"(?i)^(?:order[ \t]+|grand[ \t]+)?total(?:[ \t]+paid)?[ \t]*:?$";
+lazy_regex!(TOTAL_LABEL_ONLY, TOTAL_LABEL_ONLY_SOURCE);
+pub(crate) const MONEY_ONLY_SOURCE: &str = r"^(?:USD[ \t]*)?(-?)[ \t]*[$€£]?[ \t]*([0-9][0-9,]*\.[0-9]{2})(?:[ \t]*(?:USD|EUR|GBP|CAD|AUD))?$";
+lazy_regex!(MONEY_ONLY, MONEY_ONLY_SOURCE);
 lazy_regex!(
     LIST_PATH,
     r"(?i)/(?:orders?|order-history|purchases|purchase-history)/?$|/account/?$"
@@ -461,19 +467,39 @@ fn order_total(bundle: &PageBundle) -> Option<f64> {
     if let Some(total) = from_ld(&Value::Array(bundle.json_ld.clone()), 0) {
         return Some(total);
     }
-    let mut total = None;
-    for line in &bundle.lines {
-        if let Some(captures) = TOTAL_LINE.captures(line) {
-            let negative = captures
-                .get(1)
-                .is_some_and(|sign| !sign.as_str().is_empty());
-            let digits = captures.get(2).map_or("", |m| m.as_str()).replace(',', "");
-            if let Ok(amount) = digits.parse::<f64>() {
-                total = Some(if negative { -amount } else { amount });
+    fn scan_total_lines(lines: &[&str]) -> Option<f64> {
+        let mut total = None;
+        for (index, line) in lines.iter().enumerate() {
+            let trimmed = js::trim(line);
+            if let Some(captures) = TOTAL_LINE.captures(trimmed) {
+                let negative = captures
+                    .get(1)
+                    .is_some_and(|sign| !sign.as_str().is_empty());
+                let digits = captures.get(2).map_or("", |m| m.as_str()).replace(',', "");
+                if let Ok(amount) = digits.parse::<f64>() {
+                    total = Some(if negative { -amount } else { amount });
+                }
+            } else if TOTAL_LABEL_ONLY.is_match(trimmed)
+                && let Some(next) = lines.get(index + 1)
+                && let Some(captures) = MONEY_ONLY.captures(js::trim(next))
+            {
+                let negative = captures
+                    .get(1)
+                    .is_some_and(|sign| !sign.as_str().is_empty());
+                let digits = captures.get(2).map_or("", |m| m.as_str()).replace(',', "");
+                if let Ok(amount) = digits.parse::<f64>() {
+                    total = Some(if negative { -amount } else { amount });
+                }
             }
         }
+        total
     }
-    total
+    let bundle_lines: Vec<&str> = bundle.lines.iter().map(String::as_str).collect();
+    if let Some(total) = scan_total_lines(&bundle_lines) {
+        return Some(total);
+    }
+    let text_lines: Vec<&str> = bundle.compact_text.lines().collect();
+    scan_total_lines(&text_lines)
 }
 
 /// JSON-LD, OpenGraph and URL identifier fields and the kind each names.
@@ -673,6 +699,11 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
     }
     for line in &bundle.lines {
         for id in extract_order_numbers(line) {
+            add_order_id(&mut strong, &id);
+        }
+    }
+    if strong.is_empty() && !bundle.compact_text.is_empty() {
+        for id in extract_order_numbers(&bundle.compact_text) {
             add_order_id(&mut strong, &id);
         }
     }
@@ -994,6 +1025,13 @@ mod tests {
             Some(1.0)
         );
         assert_eq!(total(json!(["Total items 3"])), None);
+        assert_eq!(
+            order_total(&bundle(json!({
+                "lines": ["ORDER # AB12345678"],
+                "compactText": "Subtotal:\n$18.00\nOrder Total:\n$19.44\n"
+            }))),
+            Some(19.44)
+        );
     }
 
     #[test]

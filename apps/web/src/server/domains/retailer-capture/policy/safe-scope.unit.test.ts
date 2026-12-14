@@ -51,7 +51,6 @@ describe("approved domains on read", () => {
         "github.io",
         "com",
         "co.uk",
-        "chase.com",
         "blocked-shop.test",
         "sub.blocked-shop.test",
         "acme.myshopify.com",

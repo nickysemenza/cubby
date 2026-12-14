@@ -6,7 +6,7 @@
 //! keep only origin and path; every other string is redacted. Scrubbing
 //! scrubbed output changes nothing.
 
-use crate::redact::{decode_strict, redact_identifier, redact_text, resolve};
+use crate::redact::{decode_strict, resolve};
 use crate::{js, lazy_regex};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -297,11 +297,6 @@ lazy_regex!(
     URL_FIELD,
     r"^(?:@id|url|image|logo|contentUrl|thumbnailUrl|sameAs|item)$"
 );
-// Identifiers whose long digit runs are product or order numbers, not cards.
-lazy_regex!(
-    IDENTIFIER_FIELD,
-    r"(?i)^(?:gtin(?:8|12|13|14)?|sku|mpn|asin|isbn|productid|ordernumber|confirmationnumber)$"
-);
 lazy_regex!(WEB_URL, r"(?i)^(?:https?:)?//");
 lazy_regex!(TYPE_PREFIX, format!("^{}*[/:#]", js::DOT));
 
@@ -329,22 +324,13 @@ struct Scrubber<'a> {
 }
 
 impl Scrubber<'_> {
-    fn redact_value(&self, value: &str, field: &str) -> String {
-        let redacted = if IDENTIFIER_FIELD.is_match(field) {
-            redact_identifier(value)
-        } else {
-            redact_text(value)
-        };
-        js::slice16(&redacted, 5_000)
-    }
-
     /// A string: a web URL loses its query and fragment, a non-URL in a URL
-    /// field is dropped, anything else is redacted.
+    /// field is dropped, anything else is bounded in length.
     fn string(&self, value: &str, field: &str) -> Option<Value> {
         let trimmed = js::trim(value);
         let url_field = URL_FIELD.is_match(field);
         if !url_field && !WEB_URL.is_match(trimmed) {
-            return Some(Value::String(self.redact_value(value, field)));
+            return Some(Value::String(js::slice16(value, 5_000)));
         }
         if ENUM_FIELD.is_match(field) && VOCABULARY.is_match(trimmed) {
             let url = resolve(trimmed, self.base_url)?;
@@ -475,7 +461,7 @@ impl Scrubber<'_> {
                         bare(trimmed, self.base_url, &["https", "http"])
                             .map(|url| Value::String(js::slice16(&url, 200)))
                     } else {
-                        Some(Value::String(js::slice16(&redact_text(trimmed), 200)))
+                        Some(Value::String(js::slice16(trimmed, 200)))
                     }
                 })
                 .collect();
@@ -556,14 +542,14 @@ pub fn scrub_open_graph(
             && (URL_START.is_match(&raw) || raw.contains('/') || FILE_EXTENSION.is_match(&raw));
         let value = if url_key {
             url_value
-                .then(|| bare(&raw, base_url, &["https", "http"]).map(|url| redact_text(&url)))
+                .then(|| bare(&raw, base_url, &["https", "http"]))
                 .flatten()
         } else if url_like {
-            // A URL-shaped entry rejected by `bare` (e.g. encoded email in path)
-            // drops cleanly rather than falling back to raw text.
-            bare(&raw, base_url, &["https", "http"]).map(|url| redact_text(&url))
+            // A URL-shaped entry rejected by `bare` drops cleanly rather than
+            // falling back to raw text.
+            bare(&raw, base_url, &["https", "http"])
         } else {
-            Some(js::slice16(&redact_text(&raw), 500))
+            Some(js::slice16(&raw, 500))
         };
         if let Some(value) = value
             && open_graph.len() < 40
@@ -604,7 +590,7 @@ mod tests {
                 "@type": "Order",
                 "orderNumber": "SYN-1001",
                 "orderStatus": "https://schema.org/OrderDelivered",
-                "paymentMethod": [{"@type": "PaymentCard", "name": "Card [number]"}, "unknown"],
+                "paymentMethod": [{"@type": "PaymentCard", "name": "Card 4111 1111 1111 1111"}, "unknown"],
                 "totalPaymentDue": {"value": "42.50", "currency": "USD"},
                 "url": "https://shop.example/orders/1",
                 "orderedItem": [{"orderQuantity": 2, "orderedItem": {"name": "Widget", "gtin13": "0012345678905", "image": "https://cdn.shop.example/w.jpg"}}],
@@ -665,13 +651,13 @@ mod tests {
             [json!({
                 "@context": "https://schema.org",
                 "@type": ["Product", "https://schema.org/Product"],
-                "name": "[email]"
+                "name": "a@b.co"
             })]
         );
     }
 
     #[test]
-    fn open_graph_keeps_urls_bare_and_text_redacted() {
+    fn open_graph_keeps_urls_bare_and_text_bounded() {
         let entries: Vec<(String, String)> = [
             ("og:title", "Widget for a@b.co"),
             ("og:image", "/img/w.jpg?sig=abc"),
@@ -692,7 +678,7 @@ mod tests {
         assert_eq!(
             Value::Object(scrubbed.clone()),
             json!({
-                "og:title": "Widget for [email]",
+                "og:title": "Widget for a@b.co",
                 "og:image": "https://shop.example/img/w.jpg",
                 "product:price:amount": "12.50",
                 "og:image:alt": "/looks/like/path"
