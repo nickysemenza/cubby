@@ -2,6 +2,10 @@ import { getErrorMessage } from "@cubby/shared";
 import { getRouteApi } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import {
+  HealthReadChoice,
+  useAppHealthAccess,
+} from "~/features/account/app-health-access";
 import { AuthEntryFrame } from "~/features/auth/auth-entry-frame";
 import {
   canAllowConsent,
@@ -89,6 +93,8 @@ export function OAuthConsentPage() {
     };
   }, []);
 
+  const [choice, setChoice] = useState<{ client: string; read: boolean }>();
+  const [callback, setCallback] = useState<string>();
   async function decide(accept: boolean) {
     setSubmitting(accept ? "accept" : "deny");
     setDecisionError(null);
@@ -97,6 +103,21 @@ export function OAuthConsentPage() {
       if (res.error) throw new Error(res.error.message ?? "Consent failed");
       const url = res.data?.url;
       if (!url) throw new Error("No redirect returned");
+      if (
+        accept &&
+        grant &&
+        choice?.client === grant.client &&
+        choice.read !== grant.read &&
+        !new URL(url).searchParams.has("error")
+      ) {
+        try {
+          await save.mutateAsync({ ...grant, read: choice.read });
+        } catch {
+          // SILENT: Show the recovery message below without disclosing the OAuth callback.
+          setCallback(url);
+          return;
+        }
+      }
       // A full navigation, not router.navigate — the destination is the OAuth
       // client's callback, which is off-origin.
       window.location.href = url;
@@ -111,6 +132,7 @@ export function OAuthConsentPage() {
       ? clientSnapshot.state
       : { kind: "loading" };
   const client = clientState.kind === "verified" ? clientState.client : null;
+  const { grant, save } = useAppHealthAccess(client?.client_id);
   const appName = client?.client_name ?? "Requested application";
   const allowEnabled = canAllowConsent(
     hydrated,
@@ -192,24 +214,51 @@ export function OAuthConsentPage() {
             recipes, and other Cubby data through the MCP API.
           </Description>
 
+          {grant && !callback && (
+            <HealthReadChoice
+              name={appName}
+              checked={
+                choice?.client === grant.client ? choice.read : grant.read
+              }
+              disabled={submitting !== null}
+              onChange={(read) => setChoice({ client: grant.client, read })}
+            />
+          )}
+          {callback && (
+            <Stack gap="sm">
+              <Description role="alert">
+                Cubby connected the app but couldn’t confirm Health access.
+                Check Settings → Connected apps before using it.
+              </Description>
+              <Button
+                onClick={() => {
+                  window.location.href = callback;
+                }}
+              >
+                Continue to {appName}
+              </Button>
+            </Stack>
+          )}
           {decisionError && (
             <p role="alert" className="text-sm text-destructive">
               {decisionError}
             </p>
           )}
 
-          <Row gap="sm" justify="end">
-            <Button
-              variant="outline"
-              onClick={() => decide(false)}
-              disabled={!hydrated || submitting !== null}
-            >
-              {submitting === "deny" ? "Denying…" : "Deny"}
-            </Button>
-            <Button onClick={() => decide(true)} disabled={!allowEnabled}>
-              {submitting === "accept" ? "Authorizing…" : "Allow"}
-            </Button>
-          </Row>
+          {!callback && (
+            <Row gap="sm" justify="end">
+              <Button
+                variant="outline"
+                onClick={() => decide(false)}
+                disabled={!hydrated || submitting !== null}
+              >
+                {submitting === "deny" ? "Denying…" : "Deny"}
+              </Button>
+              <Button onClick={() => decide(true)} disabled={!allowEnabled}>
+                {submitting === "accept" ? "Authorizing…" : "Allow"}
+              </Button>
+            </Row>
+          )}
         </Stack>
       </Panel>
     </AuthEntryFrame>

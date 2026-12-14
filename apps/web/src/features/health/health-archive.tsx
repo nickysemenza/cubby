@@ -1,10 +1,8 @@
-import type { HealthGrant } from "@cubby/schemas/health";
 import { type LedgerPartyShortcode } from "@cubby/schemas/identifiers";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
-import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen";
 import { formatInstant, formatRelative } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
@@ -85,7 +83,7 @@ function ArchiveForMember({
         {status.isPaused ? "Health unavailable offline." : "Loading Health…"}
       </output>
     );
-  const { checks, coverage, owner, types, grants, connected } = status.data;
+  const { checks, coverage, owner, types, connected } = status.data;
   if (selected)
     return (
       <Stack gap="md">
@@ -212,90 +210,7 @@ function ArchiveForMember({
           </Stack>
         )}
       </Section>
-      {owner && (
-        <ClientAccess grants={grants} refresh={() => void status.refetch()} />
-      )}
     </Stack>
-  );
-}
-
-function ClientAccess({
-  grants,
-  refresh,
-}: {
-  grants: HealthGrant[];
-  refresh: () => void;
-}) {
-  const apps = useQuery(oauth.listConnectedApps.queryOptions(null));
-  const change = useMutation(
-    health.grant.mutationOptions({
-      onSuccess: () => {
-        refresh();
-      },
-    }),
-  );
-  return (
-    <Disclosure summary="Health client access" keepFolded>
-      <Stack gap="md">
-        <Description>
-          Only authorize a client that provides a health or fitness service. The
-          client may send your records to its AI provider. Household sharing
-          alone gives clients no access.
-        </Description>
-        {apps.isLoading && <output>Loading connected apps…</output>}
-        {apps.isError && (
-          <Description role="alert">Unable to load connected apps.</Description>
-        )}
-        {apps.data?.length === 0 && (
-          <Description>No connected apps.</Description>
-        )}
-        {apps.data?.map((app) => {
-          const client = app.clientId;
-          const current = grants.find((g) => g.client === client) ?? {
-            client,
-            read: false,
-            history: false,
-          };
-          return (
-            <fieldset key={app.consentId} disabled={change.isPending}>
-              <legend className="font-medium">
-                {app.name ?? "Connected app"} · {client.slice(-8)}
-              </legend>
-              <Stack gap="sm">
-                <label className="flex min-h-11 items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={current.read}
-                    onChange={(event) =>
-                      change.mutate({ ...current, read: event.target.checked })
-                    }
-                  />{" "}
-                  Read my Health archive
-                </label>
-                <label className="flex min-h-11 items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={current.history}
-                    onChange={(event) =>
-                      change.mutate({
-                        ...current,
-                        history: event.target.checked,
-                      })
-                    }
-                  />{" "}
-                  Write my nutrition history
-                </label>
-              </Stack>
-            </fieldset>
-          );
-        })}
-        {change.isError && (
-          <Description role="alert">
-            Unable to save permission. Try again.
-          </Description>
-        )}
-      </Stack>
-    </Disclosure>
   );
 }
 function Measurement({

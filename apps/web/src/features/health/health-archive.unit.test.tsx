@@ -21,7 +21,7 @@ it("distinguishes a stale empty read from denial and clears the filter when swit
   const status = {
     member: first,
     members,
-    owner: false,
+    owner: true,
     generation: null,
     grants: [],
     checks: [],
@@ -42,6 +42,7 @@ it("distinguishes a stale empty read from denial and clears the filter when swit
   client.setQueryData(health.status.queryKey({ member: second }), {
     ...status,
     member: second,
+    owner: false,
     types: [],
     coverage: [],
   });
