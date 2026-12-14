@@ -116,6 +116,18 @@ describe("fetchAnalysisRendition", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
+  it("cancels an oversized error page before buffering it", async () => {
+    const cancel = vi.fn();
+    const response = new Response(
+      new ReadableStream({ cancel }, { highWaterMark: 0 }),
+      { status: 502, headers: { "content-length": "1000000" } },
+    );
+    await expect(fetchRendition(respondWith(response))).rejects.toThrow(
+      "HTTP 502",
+    );
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("reports the raw status and body snippet of a failed rendition", async () => {
     const body = `Error 9401: rendition unavailable ${"x".repeat(2_000)}`;
     const failure = () =>

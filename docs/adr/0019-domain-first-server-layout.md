@@ -94,7 +94,10 @@ domains between `src/app/` and `src/features/` under different names.
   `observability/tracing.ts`), and named composition roots and target-pinned
   loader/port seams (`db/repository-access.boundary.ts`,
   `kernel/{kernel,api,ports,production-loader}.ts`,
-  `workflows/runs/run-purposes.ts`,
+  `workflows/runs/{run-purposes,hosted-coordinator}.ts`,
+  `workflows/background-tasks/dispatch-v4.ts` for job-family imports,
+  `domains/purchase-import/operations/agent-services.ts` for MCP ingress,
+  `mcp/{tool-binding,server}.ts` for tool contracts and kernel metadata,
   `entity-kernel/{scaffold-loader,read-loaders,metadata/loaders,metadata/canonical-edit-validator.server,repo/repository}.ts`,
   `domains/product/service/upc-lookup.ts`,
   `domains/financial-transaction/repo/purchase-event-records.ts`).

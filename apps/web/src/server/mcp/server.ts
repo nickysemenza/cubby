@@ -9,15 +9,12 @@ import {
 import { type JSONType, z } from "zod";
 
 import { getRuntimeInfo } from "~/server/cf-env";
-import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
+import { MCP_TOOL_DECLARATIONS } from "~/server/generated/mcp-tool-data.gen";
 import {
   PLAYBOOK_FILES,
   PLAYBOOK_SKILLS,
 } from "~/server/generated/playbooks.gen";
-import {
-  MCP_TOOL_BINDINGS,
-  MCP_TOOL_DECLARATIONS,
-} from "~/server/mcp/tool-bindings";
+import { MCP_TOOL_SOURCES } from "~/server/mcp/tool-binding";
 
 import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
 import { installMockStrippedListToolsHandler } from "./tools/tool-catalog";
@@ -76,18 +73,27 @@ let entityCatalogText: string | undefined;
  * every kernel action's input costs about a megabyte of JSON, so it is built
  * once per isolate on first read.
  */
-function entityCatalog(): string {
+async function entityCatalog(): Promise<string> {
   if (entityCatalogText !== undefined) return entityCatalogText;
-  const compiled = compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS);
+  const compiled = compiledMcpTools(MCP_TOOL_SOURCES, MCP_TOOL_DECLARATIONS);
+  const kernelTools = await Promise.all(
+    (["entity_read", "entity"] as const).map(async (name) => {
+      const tool = compiled.find((candidate) => candidate.name === name);
+      await tool?.load();
+      return [name, tool, await MCP_TOOL_SOURCES[name]!.load()] as const;
+    }),
+  );
+  // The kernel's entity roster loads with the kernel, not with every server.
+  const { ENTITY_KERNEL_ENTITIES } =
+    await import("~/server/entity-kernel/contracts");
   entityCatalogText = JSON.stringify({
     entities: ENTITY_KERNEL_ENTITIES,
     actions: Object.fromEntries(
-      (["entity_read", "entity"] as const).flatMap((name) => {
-        const tool = compiled.find((candidate) => candidate.name === name);
-        return Object.entries(MCP_TOOL_BINDINGS[name].actions).flatMap(
-          ([action, binding]) => {
+      kernelTools.flatMap(([name, tool, binding]) => {
+        return Object.entries(binding.actions).flatMap(
+          ([action, actionBinding]) => {
             const input = tool?.actions.get(action)?.input;
-            return "kernel" in binding && input
+            return "kernel" in actionBinding && input
               ? [
                   [
                     `${name}.${action}`,
@@ -123,7 +129,7 @@ function registerEntityCatalog(server: McpServer) {
         {
           uri: "entities://catalog",
           mimeType: "application/json",
-          text: entityCatalog(),
+          text: await entityCatalog(),
         },
       ],
     }),
@@ -179,7 +185,7 @@ export function createMcpServer() {
       capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
     },
   );
-  registerMcpTools(server, MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS);
+  registerMcpTools(server, MCP_TOOL_SOURCES, MCP_TOOL_DECLARATIONS);
   registerEntityCatalog(server);
   registerPlaybookResources(server);
   installToolCallTelemetryHandler(server);

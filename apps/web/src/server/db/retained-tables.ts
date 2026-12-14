@@ -48,12 +48,14 @@ import { productImagePurpose } from "@cubby/schemas/image-summary";
 import type { LedgerSourceClaimNormalizedEvidence } from "@cubby/schemas/ledger-transfer";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
 import { purchaseDocumentKindValues } from "@cubby/schemas/purchase-fields";
+import type {
+  SearchableEntity,
+  SearchPlacementSummary,
+} from "@cubby/schemas/search";
 import {
   fuzzyExcludedEntityKinds,
   searchableEntitySchema,
-  type SearchableEntity,
-  type SearchPlacementSummary,
-} from "@cubby/schemas/search";
+} from "@cubby/schemas/search-types";
 import { sql } from "drizzle-orm";
 import {
   bigint,

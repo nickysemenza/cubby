@@ -214,7 +214,7 @@ function narrowSchemaToEntity(
 export function describeMcpActions(
   tool: Pick<CompiledTool, "actions" | "actionInputJson">,
   names: readonly string[],
-  sibling?: Pick<CompiledTool, "name" | "actions">,
+  sibling?: Pick<CompiledTool, "name" | "actionNames">,
   options: DescribeMcpOptions = {},
 ) {
   if (names.length === 0)
@@ -227,7 +227,7 @@ export function describeMcpActions(
       const action = tool.actions.get(name);
       if (!action) {
         const available = [...tool.actions.values()].map(shortName).join(", ");
-        const moved = sibling?.actions.has(name)
+        const moved = sibling?.actionNames.includes(name)
           ? ` It is an action of ${sibling.name}.`
           : "";
         throw new Error(

@@ -218,6 +218,49 @@ const envelopeSchema = (stored: z.ZodType | null, effective: z.ZodType) => {
   return schema;
 };
 
+// The lazy wrapper is shared too: the same stored/effective pair reaches every
+// projection that reads it, so the wrapper adds one object per pair, not per
+// read schema.
+const lazyEnvelopeTargets = new WeakMap<z.ZodType, () => z.ZodType>();
+const lazyComputedEnvelopes = new WeakMap<z.ZodType, z.ZodType>();
+const lazyAssignedEnvelopes = new WeakMap<
+  z.ZodType,
+  WeakMap<z.ZodType, z.ZodType>
+>();
+
+/**
+ * A field's envelope graph builds on first parse, JSON Schema export or shape
+ * walk. Read schemas are declared at module load for every entity, but an
+ * isolate parses only the few it serves; eager construction kept tens of
+ * thousands of envelope objects in every Worker isolate (#5075).
+ */
+const lazyEnvelopeSchema = (stored: z.ZodType | null, effective: z.ZodType) => {
+  let schemas = lazyComputedEnvelopes;
+  if (stored !== null) {
+    schemas = lazyAssignedEnvelopes.get(stored) ?? new WeakMap();
+    lazyAssignedEnvelopes.set(stored, schemas);
+  }
+  let schema = schemas.get(effective);
+  if (schema === undefined) {
+    const build = () => envelopeSchema(stored, effective);
+    schema = z.lazy(build);
+    schemas.set(effective, schema);
+    lazyEnvelopeTargets.set(schema, build);
+  }
+  return schema;
+};
+
+/**
+ * One field's envelope schema as built, for code that inspects its structure
+ * (`current.assignment`, `result`) rather than parsing with it.
+ */
+export function unwrapFieldEnvelope<T extends z.ZodType | undefined>(
+  schema: T,
+): z.ZodType | T {
+  const build = schema && lazyEnvelopeTargets.get(schema);
+  return build ? build() : schema;
+}
+
 type EnvelopedReadFields<
   ReadFields extends z.ZodRawShape,
   Stored extends StoredFieldSchemas,
@@ -306,7 +349,7 @@ export function withFieldEnvelopes(
       const effective = schema.shape[key]
         ? (publicReadFields[key] ?? schema.shape[key])
         : undefined;
-      return effective ? [[key, envelopeSchema(stored, effective)]] : [];
+      return effective ? [[key, lazyEnvelopeSchema(stored, effective)]] : [];
     }),
   );
   const ordinaryFields: z.ZodRawShape = Object.fromEntries(

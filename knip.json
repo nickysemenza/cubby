@@ -76,6 +76,7 @@
         "tooling/test/preview-start-storage.fixtures.ts!",
         "tooling/test/test-setup.ts!",
         "tooling/workerd/calendar-test-worker.ts!",
+        "tooling/workerd/catalog-input.ts!",
         "tooling/workerd/workers-test.cloudflare.config.ts!",
         "drizzle*.config.ts!"
       ],
