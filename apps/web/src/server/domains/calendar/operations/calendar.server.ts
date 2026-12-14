@@ -7,6 +7,12 @@ import {
   calendarFeedOrigin,
   calendarFeedStateFor,
 } from "~/server/domains/calendar/repo/client";
+import {
+  discoverGoogleCalendars,
+  listGoogleCalendars,
+  syncGoogleCalendars,
+  updateGoogleCalendar,
+} from "~/server/domains/calendar/repo/google-calendar-sync";
 import { createAppError } from "~/server/errors/app-error";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -57,16 +63,24 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
     ).clearUncertainWrite(input.collection, input.filename);
     return { cleared: true as const };
   },
-  // Wave 1 stubs: the Google Calendar sync engine replaces these.
-  listGoogleCalendars: async () => ({ connections: [], householdSources: [] }),
-  discoverGoogleCalendars: async () => ({
-    connections: [],
-    householdSources: [],
-  }),
-  updateGoogleCalendar: async () => {
-    throw createAppError("CONSTRAINT_VIOLATION", "Google calendar not found.");
+  listGoogleCalendars: (context) =>
+    listGoogleCalendars(context.db, context.actorContext.userId),
+  discoverGoogleCalendars: (context) =>
+    discoverGoogleCalendars(context.db, context.actorContext.userId),
+  updateGoogleCalendar: (context, input) =>
+    updateGoogleCalendar(context.db, context.actorContext.userId, input),
+  syncGoogle: async (context, input) => {
+    const { results } = await syncGoogleCalendars(context.db, {
+      trigger: "manual",
+      full: input.full,
+      sourceIds: input.sourceIds,
+      // Without named sources, a member's refresh covers their own accounts.
+      ...(input.sourceIds ? {} : { userId: context.actorContext.userId }),
+      force: true,
+      budgetMs: 25_000,
+    });
+    return { results };
   },
-  syncGoogle: async () => ({ results: [] }),
   rotateFeed: async (context) => ({
     token: await (await calendarClient(context)).rotate(),
   }),

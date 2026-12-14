@@ -1,0 +1,365 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { companyHolidayOccurrences } from "./company-holidays";
+import {
+  type CalendarEventRecord,
+  expandCalendarEvents,
+  householdDaysOfInstants,
+  recurrenceUntilDate,
+} from "./google-calendar-recurrence";
+
+const LA = "America/Los_Angeles";
+
+const event = (
+  overrides: Partial<CalendarEventRecord> & { remoteEventId: string },
+): CalendarEventRecord => ({
+  iCalUid: `${overrides.remoteEventId}@google.com`,
+  status: "confirmed",
+  eventType: "default",
+  selfResponseStatus: null,
+  summary: "Synthetic event",
+  location: null,
+  htmlLink: null,
+  allDay: false,
+  startDate: null,
+  endDateExclusive: null,
+  startAt: null,
+  endAt: null,
+  startTimeZone: LA,
+  endTimeZone: LA,
+  recurrence: null,
+  recurringEventId: null,
+  originalStartDate: null,
+  originalStartAt: null,
+  ...overrides,
+});
+
+const timed = (
+  id: string,
+  start: string,
+  end: string,
+  extra: Partial<CalendarEventRecord> = {},
+) =>
+  event({
+    remoteEventId: id,
+    startAt: new Date(start),
+    endAt: new Date(end),
+    ...extra,
+  });
+
+const allDay = (
+  id: string,
+  startDate: string,
+  endDateExclusive: string,
+  extra: Partial<CalendarEventRecord> = {},
+) =>
+  event({
+    remoteEventId: id,
+    allDay: true,
+    startDate,
+    endDateExclusive,
+    startTimeZone: null,
+    endTimeZone: null,
+    ...extra,
+  });
+
+const expand = (
+  events: CalendarEventRecord[],
+  startDate: string,
+  endDateExclusive: string,
+) => expandCalendarEvents(events, { window: { startDate, endDateExclusive } });
+
+const instants = (occurrences: ReturnType<typeof expand>) =>
+  occurrences.map((o) => o.startAt?.toISOString());
+
+describe("timed recurrence across DST in America/Los_Angeles", () => {
+  it("keeps 09:00 local through spring forward", () => {
+    const master = timed(
+      "daily",
+      "2026-03-07T17:00:00Z",
+      "2026-03-07T18:00:00Z",
+      { recurrence: ["RRULE:FREQ=DAILY;COUNT=3"] },
+    );
+    const out = expand([master], "2026-03-01", "2026-03-31");
+    expect(instants(out)).toEqual([
+      "2026-03-07T17:00:00.000Z",
+      "2026-03-08T16:00:00.000Z",
+      "2026-03-09T16:00:00.000Z",
+    ]);
+    expect(out.map((o) => o.endAt?.toISOString())).toEqual([
+      "2026-03-07T18:00:00.000Z",
+      "2026-03-08T17:00:00.000Z",
+      "2026-03-09T17:00:00.000Z",
+    ]);
+    expect(out.map((o) => o.startDate)).toEqual([
+      "2026-03-07",
+      "2026-03-08",
+      "2026-03-09",
+    ]);
+  });
+
+  it("keeps 09:00 local through fall back", () => {
+    const master = timed(
+      "fall",
+      "2026-10-31T16:00:00Z",
+      "2026-10-31T16:30:00Z",
+      { recurrence: ["RRULE:FREQ=DAILY;COUNT=2"] },
+    );
+    expect(instants(expand([master], "2026-10-01", "2026-11-30"))).toEqual([
+      "2026-10-31T16:00:00.000Z",
+      "2026-11-01T17:00:00.000Z",
+    ]);
+  });
+
+  it("applies a UTC EXDATE on the DST transition day", () => {
+    const master = timed(
+      "exdate",
+      "2026-03-07T17:00:00Z",
+      "2026-03-07T18:00:00Z",
+      {
+        recurrence: [
+          "RRULE:FREQ=DAILY;COUNT=4",
+          "EXDATE:20260308T160000Z",
+          "EXDATE;TZID=America/New_York:20260310T120000",
+        ],
+      },
+    );
+    expect(instants(expand([master], "2026-03-01", "2026-03-31"))).toEqual([
+      "2026-03-07T17:00:00.000Z",
+      "2026-03-09T16:00:00.000Z",
+    ]);
+  });
+
+  it("bounds a split 06:00 series by its UTC UNTIL without repeating the split day", () => {
+    // Split on Mar 10: the old series ends 23:59:59 PT on Mar 9, which is
+    // 06:59:59Z on Mar 10, after a floating 06:00 on Mar 10.
+    const before = timed(
+      "split",
+      "2026-03-05T14:00:00Z",
+      "2026-03-05T14:30:00Z",
+      { recurrence: ["RRULE:FREQ=DAILY;UNTIL=20260310T065959Z"] },
+    );
+    const after = timed(
+      "split_R20260310",
+      "2026-03-10T13:00:00Z",
+      "2026-03-10T13:30:00Z",
+      { recurrence: ["RRULE:FREQ=DAILY;COUNT=2"] },
+    );
+    const out = expand([before, after], "2026-03-01", "2026-03-31");
+    expect(out.filter((o) => o.startDate === "2026-03-10")).toHaveLength(1);
+    expect(
+      out
+        .filter((o) => o.masterRemoteEventId === "split")
+        .map((o) => o.startDate),
+    ).toEqual([
+      "2026-03-05",
+      "2026-03-06",
+      "2026-03-07",
+      "2026-03-08",
+      "2026-03-09",
+    ]);
+    expect(
+      recurrenceUntilDate(["RRULE:FREQ=DAILY;UNTIL=20260310T065959Z"], LA),
+    ).toBe("2026-03-09");
+  });
+});
+
+describe("layout days", () => {
+  it("keeps all-day end dates exclusive", () => {
+    const [out] = expand(
+      [allDay("trip", "2026-05-01", "2026-05-03")],
+      "2026-05-01",
+      "2026-06-01",
+    );
+    expect(out).toMatchObject({
+      allDay: true,
+      startDate: "2026-05-01",
+      endDateExclusive: "2026-05-03",
+      startAt: null,
+    });
+  });
+
+  it("does not let an event ending at 00:00 claim the next day", () => {
+    expect(
+      householdDaysOfInstants(
+        new Date("2026-05-02T05:00:00Z"),
+        new Date("2026-05-02T07:00:00Z"),
+      ),
+    ).toEqual({ startDate: "2026-05-01", endDateExclusive: "2026-05-02" });
+  });
+
+  it("gives a zero-length event its one day", () => {
+    const [out] = expand(
+      [timed("zero", "2026-05-01T17:00:00Z", "2026-05-01T17:00:00Z")],
+      "2026-05-01",
+      "2026-05-02",
+    );
+    expect(out).toMatchObject({
+      startDate: "2026-05-01",
+      endDateExclusive: "2026-05-02",
+    });
+  });
+
+  it("projects another zone's event onto household days", () => {
+    const [out] = expand(
+      [
+        timed("ny", "2026-05-02T02:00:00Z", "2026-05-02T03:00:00Z", {
+          startTimeZone: "America/New_York",
+        }),
+      ],
+      "2026-05-01",
+      "2026-05-03",
+    );
+    expect(out).toMatchObject({
+      startDate: "2026-05-01",
+      timeZone: "America/New_York",
+    });
+  });
+});
+
+describe("exceptions", () => {
+  const master = timed(
+    "weekly",
+    "2026-01-05T18:00:00Z",
+    "2026-01-05T19:00:00Z",
+    { recurrence: ["RRULE:FREQ=WEEKLY;COUNT=4"] },
+  );
+
+  it("suppresses a slot moved outside the window and emits it where it moved", () => {
+    const moved = timed(
+      "weekly_20260105T180000Z",
+      "2026-02-10T18:00:00Z",
+      "2026-02-10T19:00:00Z",
+      {
+        recurringEventId: "weekly",
+        originalStartAt: new Date("2026-01-05T18:00:00Z"),
+        summary: "Moved title",
+      },
+    );
+    const january = expand([master, moved], "2026-01-01", "2026-02-01");
+    expect(january.map((o) => o.startDate)).toEqual([
+      "2026-01-12",
+      "2026-01-19",
+      "2026-01-26",
+    ]);
+    const february = expand([master, moved], "2026-02-01", "2026-03-01");
+    expect(february).toHaveLength(1);
+    expect(february[0]).toMatchObject({
+      occurrenceId: "weekly_20260105T180000Z",
+      masterRemoteEventId: "weekly",
+      startDate: "2026-02-10",
+      summary: "Moved title",
+      recurring: true,
+    });
+  });
+
+  it("keeps the occurrence id when the master is retitled", () => {
+    const retitled = { ...master, summary: "New name" };
+    const ids = (m: CalendarEventRecord) =>
+      expand([m], "2026-01-01", "2026-02-01").map((o) => o.occurrenceId);
+    expect(ids(retitled)).toEqual(ids(master));
+  });
+
+  it("suppresses cancelled and declined exceptions without emitting them", () => {
+    const cancelled = timed(
+      "weekly_c",
+      "2026-01-12T18:00:00Z",
+      "2026-01-12T19:00:00Z",
+      {
+        recurringEventId: "weekly",
+        originalStartAt: new Date("2026-01-12T18:00:00Z"),
+        status: "cancelled",
+      },
+    );
+    const declined = timed(
+      "weekly_d",
+      "2026-01-19T18:00:00Z",
+      "2026-01-19T19:00:00Z",
+      {
+        recurringEventId: "weekly",
+        originalStartAt: new Date("2026-01-19T18:00:00Z"),
+        selfResponseStatus: "declined",
+      },
+    );
+    expect(
+      expand([master, cancelled, declined], "2026-01-01", "2026-02-01").map(
+        (o) => o.startDate,
+      ),
+    ).toEqual(["2026-01-05", "2026-01-26"]);
+  });
+});
+
+describe("rules and filters", () => {
+  it("honours COUNT", () => {
+    const master = allDay("count", "2026-01-01", "2026-01-02", {
+      recurrence: ["RRULE:FREQ=MONTHLY;COUNT=3"],
+    });
+    expect(
+      expand([master], "2026-01-01", "2027-01-01").map((o) => o.startDate),
+    ).toEqual(["2026-01-01", "2026-02-01", "2026-03-01"]);
+  });
+
+  it("repeats a leap-day birthday only in leap years", () => {
+    const master = allDay("leap", "2024-02-29", "2024-03-01", {
+      recurrence: ["RRULE:FREQ=YEARLY"],
+      eventType: "birthday",
+    });
+    expect(
+      expand([master], "2024-01-01", "2029-01-01").map((o) => o.startDate),
+    ).toEqual(["2024-02-29", "2028-02-29"]);
+  });
+
+  it("rejects Cubby's own feed events, cancellations, declines and working locations", () => {
+    const out = expand(
+      [
+        timed("echo", "2026-05-01T17:00:00Z", "2026-05-01T18:00:00Z", {
+          iCalUid: "TSK-0001@cubby.nickysemenza.com",
+        }),
+        timed("gone", "2026-05-01T17:00:00Z", "2026-05-01T18:00:00Z", {
+          status: "cancelled",
+        }),
+        timed("no", "2026-05-01T17:00:00Z", "2026-05-01T18:00:00Z", {
+          selfResponseStatus: "declined",
+        }),
+        allDay("office", "2026-05-01", "2026-05-02", {
+          eventType: "workingLocation",
+        }),
+        timed("kept", "2026-05-01T17:00:00Z", "2026-05-01T18:00:00Z"),
+      ],
+      "2026-05-01",
+      "2026-05-02",
+    );
+    expect(out.map((o) => o.remoteEventId)).toEqual(["kept"]);
+  });
+});
+
+describe("company holidays", () => {
+  it("includes New Year's Day observed on the prior December 31", () => {
+    const out = companyHolidayOccurrences({
+      startDate: "2027-12-01",
+      endDateExclusive: "2028-01-01",
+    });
+    expect(out.map((o) => [o.startDate, o.summary])).toEqual([
+      ["2027-12-24", "Christmas (observed)"],
+      ["2027-12-31", "New Year's Day (observed)"],
+    ]);
+  });
+
+  it("computes the nine rule-based holidays of a year", () => {
+    const out = companyHolidayOccurrences({
+      startDate: "2026-01-01",
+      endDateExclusive: "2027-01-01",
+    });
+    expect(out.map((o) => o.startDate)).toEqual([
+      "2026-01-01",
+      "2026-01-19",
+      "2026-02-16",
+      "2026-05-25",
+      "2026-07-03",
+      "2026-09-07",
+      "2026-11-26",
+      "2026-11-27",
+      "2026-12-25",
+    ]);
+  });
+});

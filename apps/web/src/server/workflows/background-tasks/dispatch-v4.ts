@@ -137,6 +137,10 @@ const registerShipmentWithParcel = lazyJob(
   () => import("~/server/domains/shipment/operations/parcel-sync"),
   "registerShipmentWithParcel",
 );
+const syncGoogleCalendars = lazyJob(
+  () => import("~/server/domains/calendar/repo/google-calendar-sync"),
+  "syncGoogleCalendars",
+);
 const runParcelSync = lazyJob(
   () => import("~/server/domains/shipment/operations/parcel-sync"),
   "runParcelSync",
@@ -453,6 +457,9 @@ async function runScheduledJob(
       }
       case "parcel-sync":
         await runParcelSync(db, "hourly");
+        break;
+      case "calendar-sync":
+        await syncGoogleCalendars(db, { trigger: "scheduled", force: manual });
         break;
       case "shop-sync":
         await runDirectShopDiscovery(db);

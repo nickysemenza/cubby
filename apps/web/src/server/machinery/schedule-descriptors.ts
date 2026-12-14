@@ -63,6 +63,18 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       staggerMinutes: 0,
     },
     {
+      key: "calendar-sync",
+      label: "Google Calendar sync",
+      description:
+        "Pulls changes from every enabled Google calendar every two daytime hours with incremental sync tokens, falling back to a full import when a token expires.",
+      cadence: "every_two_hours",
+      carrier: "pass",
+      schedule: SCHEDULE_LABELS.everyTwoHours,
+      quietHoursGated: true,
+      passName: "calendar.google-sync",
+      staggerMinutes: 0,
+    },
+    {
       key: "shop-sync",
       label: "Shop MCP sync",
       description:
