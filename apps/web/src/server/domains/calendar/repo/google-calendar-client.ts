@@ -21,7 +21,7 @@ const DEFAULT_BASE_URL = "https://www.googleapis.com/calendar/v3";
 const REQUEST_TIMEOUT_MS = 60_000;
 const MAX_TRANSIENT_RETRIES = 2;
 
-/** Google's system calendars that `calendarList` may omit. */
+/** Google's system calendars, recognized by id when `calendarList` includes them. */
 const GOOGLE_SPECIAL_CALENDARS = [
   {
     id: "addressbook#contacts@group.v.calendar.google.com",
@@ -169,15 +169,6 @@ const calendarListPage = z
   .object({
     items: z.array(calendarListEntry).optional(),
     nextPageToken: z.string().optional(),
-  })
-  .loose();
-
-const calendarResource = z
-  .object({
-    id: z.string(),
-    summary: z.string().optional(),
-    description: z.string().optional(),
-    timeZone: z.string().optional(),
   })
   .loose();
 
@@ -400,11 +391,7 @@ function createGoogleCalendarClient(
   };
 
   return {
-    /**
-     * Every calendar on the account (hidden ones included), plus Google's
-     * Birthdays and US Holidays calendars probed directly when the list omits
-     * them. A probe Google refuses is left out.
-     */
+    /** Visible, non-deleted calendars on the account from Google's `calendarList`. */
     async listCalendars(): Promise<GoogleCalendarListItem[]> {
       const out: GoogleCalendarListItem[] = [];
       let pageToken: string | undefined;
@@ -412,7 +399,7 @@ function createGoogleCalendarClient(
         const page = calendarListPage.parse(
           await get(
             "/users/me/calendarList",
-            { showHidden: "true", maxResults: "250", pageToken },
+            { maxResults: "250", pageToken },
             { calendarScoped: false },
           ),
         );
@@ -438,31 +425,6 @@ function createGoogleCalendarClient(
         }
         pageToken = page.nextPageToken;
       } while (pageToken);
-      for (const special of GOOGLE_SPECIAL_CALENDARS) {
-        if (out.some((item) => item.remoteCalendarId === special.id)) continue;
-        try {
-          const resource = calendarResource.parse(
-            await get(
-              `/calendars/${encodeURIComponent(special.id)}`,
-              {},
-              { calendarScoped: true },
-            ),
-          );
-          out.push({
-            remoteCalendarId: resource.id,
-            kind: special.kind,
-            name: resource.summary ?? special.name,
-            backgroundColor: special.color,
-            timeZone: resource.timeZone ?? null,
-            accessRole: "reader",
-            primary: false,
-            isCubbySubscription: false,
-          });
-        } catch (error) {
-          // A refused probe only means the account lacks that calendar.
-          if (!(error instanceof GoogleCalendarNotFoundError)) throw error;
-        }
-      }
       return out;
     },
 

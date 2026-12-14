@@ -1085,10 +1085,10 @@ async function memberIdForUser(
 }
 
 /**
- * Refresh the viewer's calendar lists from Google (Birthdays and US Holidays
- * probed directly). New calendars arrive disabled; a personal calendar starts
- * assigned to its owner and Google's built-in calendars start shared. Existing
- * rows keep `enabled` and `memberId`; calendars Google no longer lists are
+ * Refresh the viewer's visible calendar lists from Google. New calendars arrive
+ * disabled; a personal calendar starts assigned to its owner and Google's
+ * built-in calendars start shared. Existing rows keep `enabled` and `memberId`;
+ * disabled calendars Google no longer lists are deleted and enabled ones are
  * marked unavailable.
  */
 export async function discoverGoogleCalendars(

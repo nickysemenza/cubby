@@ -78,15 +78,6 @@ const compareSources = (a: EventSourceRef, b: EventSourceRef) =>
 const normalizeTitle = (title: string) =>
   title.toLowerCase().normalize("NFKC").replace(/\s+/g, " ").trim();
 
-/** A birthday title without its "birthday" wording, for cross-calendar matching. */
-const birthdayName = (title: string) =>
-  normalizeTitle(title)
-    .replace(/['’]s\b/g, "")
-    .replace(/\b(birthday|bday|b-day)\b/g, "")
-    .replace(/[^\p{L}\p{N} ]/gu, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
 /**
  * Two members syncing one physical calendar read the same events. Google's
  * Birthdays calendar shares one id across accounts but holds each account's
@@ -99,17 +90,6 @@ const physicalCalendarKey = (source: EventSourceRef) =>
 
 const isBirthdaySource = (contribution: EventContribution) =>
   contribution.source.kind === "birthdays";
-
-const BIRTHDAY_WORDING = /\b(birthday|bday|b-day)\b/i;
-
-/**
- * Affirmative evidence that a non-Birthdays occurrence is a birthday: Google
- * typed it one, or it is an all-day event worded as one. A timed appointment
- * that merely shares a contact's name never qualifies.
- */
-const looksLikeBirthday = (occurrence: ExpandedOccurrence) =>
-  occurrence.eventType === "birthday" ||
-  (occurrence.allDay && BIRTHDAY_WORDING.test(occurrence.summary));
 
 class UnionFind {
   private readonly parent: number[];
@@ -145,9 +125,7 @@ const exactTimeKey = (o: ExpandedOccurrence) =>
  * 1. the same physical calendar synced by two members coalesces;
  * 2. invites shared across calendars merge by iCalUID and original start, or
  *    failing that by identical title and times;
- * 3. a birthday the Birthdays calendar already shows hides its copies on
- *    other calendars, when the copy is affirmatively a birthday;
- * 4. the item lists every contributing calendar, their members, and whether
+ * 3. the item lists every contributing calendar, their members, and whether
  *    any of them is shared.
  */
 export function consolidateCalendarEvents(
@@ -188,8 +166,7 @@ export function consolidateCalendarEvents(
   const byTime = new Map<string, number[]>();
   for (const root of calendarsByRoot.keys()) {
     // Keep Birthdays-calendar entries out of the generic title/time fallback so
-    // an unrelated all-day event sharing a person's name never merges without
-    // affirmative birthday evidence; birthday dedupe below handles real copies.
+    // an unrelated all-day event sharing a person's name never merges with it.
     if (isBirthdaySource(sorted[root]!)) continue;
     const key = exactTimeKey(sorted[root]!.occurrence);
     byTime.set(key, [...(byTime.get(key) ?? []), root]);
@@ -210,30 +187,8 @@ export function consolidateCalendarEvents(
     const root = sets.find(index);
     grouped.set(root, [...(grouped.get(root) ?? []), contribution]);
   });
-  const groups = [...grouped.values()];
-  const birthdays = new Set(
-    groups.flatMap((group) =>
-      group.some(isBirthdaySource)
-        ? group.map(
-            ({ occurrence }) =>
-              `${birthdayName(occurrence.summary)}\u0000${occurrence.startDate}`,
-          )
-        : [],
-    ),
-  );
   const items: CalendarEventItem[] = [];
-  for (const group of groups) {
-    if (
-      !group.some(isBirthdaySource) &&
-      group.some(
-        ({ occurrence }) =>
-          looksLikeBirthday(occurrence) &&
-          birthdays.has(
-            `${birthdayName(occurrence.summary)}\u0000${occurrence.startDate}`,
-          ),
-      )
-    )
-      continue;
+  for (const group of grouped.values()) {
     const primary = group[0]!.occurrence;
     const seen = new Set<string>();
     const calendars: CalendarEventCalendarRef[] = [];
