@@ -1,0 +1,701 @@
+import {
+  COACHING_DISCLAIMER,
+  DAY_OF_WEEK_ORDER,
+  type CoachingOverviewOut,
+  type CoachingProgramOut,
+  type DayOfWeek,
+} from "@cubby/schemas/coaching";
+import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import { getErrorMessage } from "@cubby/shared";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useId, useMemo, useState } from "react";
+import { toast } from "sonner";
+
+import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
+import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
+import { plainDateDayOfWeek } from "~/lib/coaching-algorithm";
+import { formatCalendarDay } from "~/lib/date-format";
+import { formatCount } from "~/lib/number-format";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { EditIcon } from "~/ui/icons/edit.gen";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
+import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
+import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "~/ui/primitives/table";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
+
+import { ExpenditureIntakeChart, WeightTrendChart } from "./coaching-charts";
+import {
+  COACHING_MODE_LABELS,
+  CONFIDENCE_LABELS,
+  DAY_OF_WEEK_LABELS,
+  GOAL_KIND_LABELS,
+  HOLD_REASON_DETAILS,
+  HOLD_REASON_LABELS,
+  INTAKE_SOURCE_LABELS,
+  WEIGHT_SOURCE_LABELS,
+  type WeightUnit,
+  formatGrams,
+  formatKcal,
+  formatWeight,
+  formatWeightVelocity,
+  summarizeWindowCoverage,
+  weekdayLabelFromIndex,
+} from "./coaching-model";
+import { CoachingProgramEditor } from "./coaching-program-editor";
+import {
+  ReplayComparisonSection,
+  SwitchReadinessSection,
+} from "./coaching-replay-readiness";
+import {
+  CheckInHistory,
+  UncertainDaysReview,
+  WeeklyCheckInSection,
+} from "./coaching-review";
+
+const EPHEMERAL_QUERY = { gcTime: 0, staleTime: 0, retry: false } as const;
+
+const RANGE_OPTIONS = [
+  { days: 14, label: "14d" },
+  { days: 30, label: "30d" },
+  { days: 90, label: "90d" },
+  { days: 180, label: "180d" },
+] as const;
+
+type RangeDays = (typeof RANGE_OPTIONS)[number]["days"];
+
+function distributionSummary(program: CoachingProgramOut): string {
+  const dist = program.dayDistribution;
+  if (dist.mode === "even") return "Even daily";
+  if (dist.mode === "weekday_weekend") {
+    const days = (dist.weekendDays ?? ["sat", "sun"])
+      .map((d) => DAY_OF_WEEK_LABELS[d])
+      .join(", ");
+    const shift = dist.weekendShiftPct ?? 0;
+    const sign = shift > 0 ? "+" : "";
+    return `${sign}${formatCount(shift, 1)}% on ${days}`;
+  }
+  return "Custom 7-day weights";
+}
+
+function precedenceLabel(
+  sources: readonly ("cubby_diary" | "historical_import")[],
+): string {
+  return sources.map((source) => INTAKE_SOURCE_LABELS[source]).join(" → ");
+}
+
+function ProgramSummarySection({
+  program,
+  asOfDate,
+  isOwner,
+  unit,
+  onEdit,
+}: {
+  program: CoachingProgramOut | null;
+  asOfDate: string;
+  isOwner: boolean;
+  unit: WeightUnit;
+  onEdit: () => void;
+}) {
+  const todayDay: DayOfWeek = useMemo(
+    () => plainDateDayOfWeek(asOfDate),
+    [asOfDate],
+  );
+
+  return (
+    <Section
+      title="Program & weekly targets"
+      headingAs="h3"
+      caption={
+        program
+          ? `Effective ${formatCalendarDay(program.effectiveFrom, "dateShort")} · ${weekdayLabelFromIndex(program.checkInWeekday)} check-ins`
+          : "Configure goal, pace, protein target, and weekday/weekend distribution"
+      }
+      actions={
+        isOwner ? (
+          <Button type="button" size="xs" variant="outline" onClick={onEdit}>
+            <EditIcon className="size-3" />
+            {program ? "Edit program" : "Set up program"}
+          </Button>
+        ) : (
+          <Badge variant="outline" size="xs">
+            Owner-editable only
+          </Badge>
+        )
+      }
+    >
+      {!program ? (
+        <EmptyState size="inline">
+          {isOwner
+            ? "No coaching program configured yet. Set up your goal, pace, protein, and weekday/weekend schedule."
+            : "This member has not configured a coaching program yet."}
+        </EmptyState>
+      ) : (
+        <Stack gap="md">
+          <KeyNumbers
+            layout="strip"
+            glance
+            label="Coaching program settings"
+            items={[
+              {
+                label: "Goal & pace",
+                value: GOAL_KIND_LABELS[program.goalKind],
+                context:
+                  program.goalKind === "maintain"
+                    ? program.targetWeightKg != null
+                      ? `Target ${formatWeight(program.targetWeightKg, unit, 1)}`
+                      : "Hold steady weight"
+                    : `${program.goalKind === "lose" ? "-" : "+"}${formatCount(program.weeklyRatePct, 2)}%/wk${program.targetWeightKg != null ? ` · Target ${formatWeight(program.targetWeightKg, unit, 1)}` : ""}`,
+              },
+              {
+                label: "Mode & floor",
+                value: COACHING_MODE_LABELS[program.coachingMode],
+                context: `Safety floor ${formatKcal(program.calorieFloorKcal)}/day`,
+              },
+              {
+                label: "Protein & fat",
+                value:
+                  program.proteinTargetMode === "g_per_kg"
+                    ? `${formatCount(program.proteinTargetValue, 2)} g/kg`
+                    : `${formatCount(program.proteinTargetValue, 0)} g/day`,
+                context: `${formatCount(program.fatSharePct, 0)}% fat · ${distributionSummary(program)}`,
+              },
+              {
+                label: "Cutover & sources",
+                value: program.cutoverDate
+                  ? formatCalendarDay(program.cutoverDate, "dateShort")
+                  : "Not set",
+                context: `Post: ${precedenceLabel(program.sourcePrecedence.intake)}`,
+              },
+            ]}
+          />
+
+          {program.activeMacroTargets ? (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Day</TableHead>
+                  <TableHead className="text-right">Calories</TableHead>
+                  <TableHead className="text-right">Protein</TableHead>
+                  <TableHead className="text-right">Carbs</TableHead>
+                  <TableHead className="text-right">Fat</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {DAY_OF_WEEK_ORDER.map((day) => {
+                  const target = program.activeMacroTargets!.byDay[day];
+                  const isToday = day === todayDay;
+                  return (
+                    <TableRow
+                      key={day}
+                      data-state={isToday ? "selected" : undefined}
+                    >
+                      <TableCell className="font-medium">
+                        {DAY_OF_WEEK_LABELS[day]}
+                        {isToday && (
+                          <Badge
+                            variant="secondary"
+                            size="xs"
+                            className="ml-1.5"
+                          >
+                            Today
+                          </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right font-mono">
+                        {formatKcal(target.kcal, { withUnit: false })}
+                      </TableCell>
+                      <TableCell className="text-right font-mono">
+                        {formatGrams(target.proteinG)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono">
+                        {formatGrams(target.carbsG)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono">
+                        {formatGrams(target.fatG)}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+                <TableRow className="border-t border-hairline-strong font-medium">
+                  <TableCell>7-day average</TableCell>
+                  <TableCell className="text-right font-mono">
+                    {formatKcal(program.activeMacroTargets.average.kcal, {
+                      withUnit: false,
+                    })}
+                  </TableCell>
+                  <TableCell className="text-right font-mono">
+                    {formatGrams(program.activeMacroTargets.average.proteinG)}
+                  </TableCell>
+                  <TableCell className="text-right font-mono">
+                    {formatGrams(program.activeMacroTargets.average.carbsG)}
+                  </TableCell>
+                  <TableCell className="text-right font-mono">
+                    {formatGrams(program.activeMacroTargets.average.fatG)}
+                  </TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
+          ) : (
+            <Description size="xs">
+              Daily targets will populate once an initial expenditure, manual
+              target, or scale weight is recorded.
+            </Description>
+          )}
+
+          {program.notes && (
+            <Description size="xs">Notes: {program.notes}</Description>
+          )}
+        </Stack>
+      )}
+    </Section>
+  );
+}
+
+function OverviewSummaryNumbers({
+  overview,
+  unit,
+  latestScale,
+}: {
+  overview: CoachingOverviewOut;
+  unit: WeightUnit;
+  latestScale: CoachingOverviewOut["series"][number] | null;
+}) {
+  const coverage = useMemo(
+    () => summarizeWindowCoverage(overview.series, 14),
+    [overview.series],
+  );
+  const latest = overview.latestState;
+  const program = overview.program;
+
+  const weightContext =
+    latest?.trendWeightKg != null
+      ? [
+          latest.weightVelocityKgPerWeek != null
+            ? formatWeightVelocity(latest.weightVelocityKgPerWeek, unit)
+            : "Velocity needs 5+ day span",
+          latestScale
+            ? `Scale ${formatWeight(latestScale.scaleWeightKg, unit, 1)} (${formatCalendarDay(latestScale.date, "monthDay")}${latestScale.weightSource ? ` · ${WEIGHT_SOURCE_LABELS[latestScale.weightSource]}` : ""})`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : "No scale readings yet";
+
+  const expenditureContext =
+    latest?.expenditureKcal != null
+      ? [
+          latest.expenditureUncertaintyKcal != null
+            ? `±${formatCount(Math.round(latest.expenditureUncertaintyKcal))} kcal`
+            : null,
+          CONFIDENCE_LABELS[latest.confidence],
+          latest.isHeld && latest.holdReason
+            ? `Held (${HOLD_REASON_LABELS[latest.holdReason]})`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : "Needs 7+ days of intake & weight";
+
+  const targetValue = overview.todayTarget
+    ? formatKcal(overview.todayTarget.kcal)
+    : program?.activeTargetKcal != null
+      ? formatKcal(program.activeTargetKcal)
+      : "—";
+
+  const targetContext = overview.todayTarget
+    ? `${formatGrams(overview.todayTarget.proteinG)} P · ${formatGrams(overview.todayTarget.carbsG)} C · ${formatGrams(overview.todayTarget.fatG)} F`
+    : program
+      ? "Awaiting initial expenditure or weight"
+      : "No program configured";
+
+  const coverageTone =
+    overview.uncertainDays.length > 0 ||
+    coverage.validIntakeDays < 8 ||
+    coverage.weighInDays < 3
+      ? ("warning" as const)
+      : undefined;
+
+  return (
+    <KeyNumbers
+      layout="strip"
+      label={`${overview.member.name} nutrition trend summary`}
+      items={[
+        {
+          label: "Trend weight",
+          value: formatWeight(latest?.trendWeightKg, unit, 1),
+          context: weightContext,
+        },
+        {
+          label: "Adaptive expenditure",
+          value: formatKcal(latest?.expenditureKcal),
+          tone: latest?.isHeld ? "warning" : undefined,
+          context: expenditureContext,
+        },
+        {
+          label: "Today’s target",
+          value: targetValue,
+          context: targetContext,
+        },
+        {
+          label: "14-day coverage",
+          value: `${formatCount(coverage.validIntakeDays)}/14d`,
+          tone: coverageTone,
+          context: `${formatCount(coverage.weighInDays)} weigh-ins · ${formatCount(coverage.partialOrUncertainDays)} partial/uncertain · ${formatCount(coverage.fastingDays)} fasting`,
+        },
+      ]}
+    />
+  );
+}
+
+function CoachingMemberContent({
+  unit,
+  healthConnected,
+  overview,
+  onRefresh,
+}: {
+  unit: WeightUnit;
+  healthConnected: boolean | null;
+  overview: CoachingOverviewOut;
+  onRefresh: () => void;
+}) {
+  const [editorOpen, setEditorOpen] = useState(false);
+  const reviewSectionId = useId();
+
+  const recompute = useMutation(
+    coaching.recompute.mutationOptions({
+      onSuccess: (result) => {
+        toast.success(
+          `Recomputed ${formatCount(result.recomputedDays)} causal days`,
+        );
+        onRefresh();
+      },
+    }),
+  );
+
+  const latest = overview.latestState;
+  const program = overview.program;
+  const isOwner = overview.member.isOwner;
+  const latestScale = useMemo(() => {
+    for (let i = overview.series.length - 1; i >= 0; i--) {
+      const day = overview.series[i]!;
+      if (day.scaleWeightKg != null) return day;
+    }
+    return null;
+  }, [overview.series]);
+
+  const needsOwnerAttention =
+    overview.uncertainDays.length > 0 || overview.pendingCheckIn != null;
+  const programVersionKey = program?.updatedAt
+    ? program.updatedAt.toISOString()
+    : "new";
+
+  return (
+    <Stack gap="lg">
+      {isOwner && (
+        <Row justify="end" gap="xs" wrap>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setEditorOpen(true)}
+          >
+            <EditIcon className="size-3.5" />
+            {program ? "Edit program" : "Set up program"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={recompute.isPending}
+            onClick={() => recompute.mutate({ memberId: overview.member.id })}
+            title="Deterministically rebuild cached causal trend and expenditure without changing accepted check-ins"
+          >
+            <RefreshIcon className="size-3.5" />
+            {recompute.isPending ? "Recomputing…" : "Recompute"}
+          </Button>
+        </Row>
+      )}
+
+      {recompute.isError && (
+        <Alert variant="destructive">
+          <AlertDescription>
+            Couldn’t recompute coaching history.{" "}
+            {getErrorMessage(recompute.error)}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {!program && (
+        <Alert variant="info">
+          <AlertTitle>
+            {isOwner
+              ? "Set up your nutrition program"
+              : `${overview.member.name} has not configured a program yet`}
+          </AlertTitle>
+          <AlertDescription>
+            {isOwner
+              ? "Choose a goal, weekly pace, protein target, and weekday/weekend distribution to enable targets and weekly check-ins."
+              : "Trend weight and adaptive expenditure still compute from shared history once readings arrive."}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {latest?.isHeld && latest.holdReason && (
+        <Alert variant="warning">
+          <AlertTitle>
+            Adaptive updates held · {HOLD_REASON_LABELS[latest.holdReason]}
+          </AlertTitle>
+          <AlertDescription>
+            {HOLD_REASON_DETAILS[latest.holdReason]}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {needsOwnerAttention && (
+        <Alert variant="default">
+          <AlertTitle>
+            {overview.pendingCheckIn
+              ? "Weekly check-in ready for review"
+              : `${overview.uncertainDays.length} uncertain ${overview.uncertainDays.length === 1 ? "day" : "days"} need review`}
+          </AlertTitle>
+          <AlertDescription>
+            <Row justify="between" align="center" gap="sm" wrap>
+              <span>
+                {overview.uncertainDays.length > 0
+                  ? `${formatCount(overview.uncertainDays.length)} uncertain ${overview.uncertainDays.length === 1 ? "day" : "days"} flagged`
+                  : "All trailing days classified"}
+                {overview.pendingCheckIn
+                  ? ` · Check-in proposal for ${formatCalendarDay(overview.pendingCheckIn.checkInDate, "dateShort")}`
+                  : ""}
+              </span>
+              <a
+                href={`#${reviewSectionId}`}
+                className="font-medium text-link hover:underline"
+              >
+                Jump to review
+              </a>
+            </Row>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <OverviewSummaryNumbers
+        overview={overview}
+        unit={unit}
+        latestScale={latestScale}
+      />
+
+      <div className="grid gap-6 xl:grid-cols-2">
+        <WeightTrendChart
+          series={overview.series}
+          unit={unit}
+          targetWeightKg={program?.targetWeightKg ?? null}
+        />
+        <ExpenditureIntakeChart
+          series={overview.series}
+          activeTargetKcal={program?.activeTargetKcal ?? null}
+          latestState={latest}
+        />
+      </div>
+
+      <div id={reviewSectionId} className="grid gap-6 xl:grid-cols-2">
+        <UncertainDaysReview
+          memberId={overview.member.id}
+          asOfDate={overview.asOfDate}
+          isOwner={isOwner}
+          uncertainDays={overview.uncertainDays}
+          onMutated={onRefresh}
+        />
+        <WeeklyCheckInSection
+          key={overview.pendingCheckIn?.checkInDate ?? "no-pending"}
+          memberId={overview.member.id}
+          isOwner={isOwner}
+          program={program}
+          pendingCheckIn={overview.pendingCheckIn}
+          unit={unit}
+          onDecided={onRefresh}
+        />
+      </div>
+
+      <ProgramSummarySection
+        program={program}
+        asOfDate={overview.asOfDate}
+        isOwner={isOwner}
+        unit={unit}
+        onEdit={() => setEditorOpen(true)}
+      />
+
+      <div className="grid gap-6 xl:grid-cols-2">
+        <ReplayComparisonSection overview={overview} unit={unit} />
+        <SwitchReadinessSection
+          overview={overview}
+          healthConnected={healthConnected}
+          unit={unit}
+          onEditProgram={isOwner ? () => setEditorOpen(true) : undefined}
+        />
+      </div>
+
+      <CheckInHistory
+        memberId={overview.member.id}
+        checkIns={overview.recentCheckIns}
+        unit={unit}
+      />
+
+      <footer className="border-t border-border pt-3">
+        <Description size="xs">
+          {overview.disclaimer || COACHING_DISCLAIMER} · Algorithm{" "}
+          <span className="font-mono">{overview.algorithmVersion}</span> · As of{" "}
+          {formatCalendarDay(overview.asOfDate, "dateShort")}.
+        </Description>
+      </footer>
+
+      {isOwner && editorOpen && (
+        <CoachingProgramEditor
+          key={`${overview.member.id}:${programVersionKey}:${unit}`}
+          open={editorOpen}
+          onOpenChange={setEditorOpen}
+          memberId={overview.member.id}
+          memberName={overview.member.name}
+          asOfDate={overview.asOfDate}
+          program={program}
+          referenceWeightKg={
+            latest?.trendWeightKg ?? latestScale?.scaleWeightKg ?? null
+          }
+          latestExpenditureKcal={latest?.expenditureKcal ?? null}
+          unit={unit}
+          onSaved={onRefresh}
+        />
+      )}
+    </Stack>
+  );
+}
+
+/**
+ * Adaptive nutrition coaching and progress surface, designed as a sibling tab
+ * to Diary and Health inside DailyNutrition.
+ */
+export function NutritionTrend() {
+  const [selectedMember, setSelectedMember] = useState<LedgerPartyShortcode>();
+  const [rangeDays, setRangeDays] = useState<RangeDays>(30);
+  const [unit, setUnit] = useState<WeightUnit>("kg");
+
+  const healthStatus = useQuery({
+    ...health.status.queryOptions({ member: selectedMember }),
+    ...EPHEMERAL_QUERY,
+  });
+
+  const overviewQuery = useQuery({
+    ...coaching.getOverview.queryOptions({
+      memberId: selectedMember,
+      rangeDays,
+    }),
+    ...EPHEMERAL_QUERY,
+  });
+
+  const activeMemberId =
+    overviewQuery.data?.member.id ??
+    healthStatus.data?.member ??
+    selectedMember;
+  const members = healthStatus.data?.members ?? [];
+
+  return (
+    <Stack gap="md">
+      <Row justify="between" align="center" gap="sm" wrap>
+        <Row as="fieldset" align="center" gap="xs" wrap aria-label="Member">
+          {members.length > 0 ? (
+            members.map((item) => {
+              const selected = item.id === activeMemberId;
+              return (
+                <Button
+                  key={item.id}
+                  type="button"
+                  size="sm"
+                  variant={selected ? "secondary" : "ghost"}
+                  aria-pressed={selected}
+                  onClick={() => setSelectedMember(item.id)}
+                >
+                  {item.name}
+                </Button>
+              );
+            })
+          ) : overviewQuery.data ? (
+            <span className="text-sm font-medium text-foreground-strong">
+              {overviewQuery.data.member.name}
+            </span>
+          ) : null}
+          {overviewQuery.data && !overviewQuery.data.member.isOwner && (
+            <Badge variant="outline" size="xs">
+              Shared · Read-only
+            </Badge>
+          )}
+        </Row>
+
+        <Row align="center" gap="sm" wrap>
+          <Row as="fieldset" gap="xs" aria-label="Trend window">
+            {RANGE_OPTIONS.map((option) => (
+              <Button
+                key={option.days}
+                type="button"
+                size="xs"
+                variant={rangeDays === option.days ? "secondary" : "ghost"}
+                aria-pressed={rangeDays === option.days}
+                onClick={() => setRangeDays(option.days)}
+              >
+                {option.label}
+              </Button>
+            ))}
+          </Row>
+
+          <Row as="fieldset" gap="xs" aria-label="Weight unit">
+            {(["kg", "lb"] as const).map((candidate) => (
+              <Button
+                key={candidate}
+                type="button"
+                size="xs"
+                variant={unit === candidate ? "secondary" : "ghost"}
+                aria-pressed={unit === candidate}
+                onClick={() => setUnit(candidate)}
+              >
+                {candidate}
+              </Button>
+            ))}
+          </Row>
+        </Row>
+      </Row>
+
+      {overviewQuery.isError ? (
+        <ErrorDisplay
+          title="nutrition trend"
+          error={overviewQuery.error}
+          onRetry={() => void overviewQuery.refetch()}
+        />
+      ) : !overviewQuery.data ? (
+        <output className="block py-6 text-sm text-muted-foreground">
+          Loading nutrition trend…
+        </output>
+      ) : (
+        <CoachingMemberContent
+          key={selectedMember ?? "current"}
+          unit={unit}
+          healthConnected={healthStatus.data?.connected ?? null}
+          overview={overviewQuery.data}
+          onRefresh={() => void overviewQuery.refetch()}
+        />
+      )}
+    </Stack>
+  );
+}
