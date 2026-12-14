@@ -109,7 +109,6 @@ struct BrowserCompanionTests {
                 }
               ],
               "settings": \(Self.settingsJSON),
-              "builtInDeniedDomains": ["bank.example", "mail.example"],
               "vendorAccounts": [
                 {
                   "vendorAccountId": "VACCT-EXAMPLE1",
@@ -154,7 +153,6 @@ struct BrowserCompanionTests {
             """
         let overview = try JSONDecoder.cubby().decode(BrowserCompanionOverview.self, from: Data(json.utf8))
         #expect(overview.grants.count == 2)
-        #expect(overview.builtInDeniedDomains == ["bank.example", "mail.example"])
         #expect(overview.vendorAccounts.first?.quietBackfill.storedValue == true)
         #expect(overview.vendorAccounts.first?.passiveCapture.storedValue == nil)
         #expect(overview.vendorAccounts.first?.health.needsHumanCount == 1)

@@ -1,5 +1,4 @@
 import {
-  BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
   MARKETPLACE_DOMAINS,
   browserHostMatchesDomain,
   isDeniedBrowserHost,
@@ -34,7 +33,6 @@ export const BROWSER_COMPANION_CONFIG_VERSION = 1 as const;
 // ---------------------------------------------------------------------------
 
 export {
-  BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
   MARKETPLACE_DOMAINS,
   browserHostMatchesDomain,
   isDeniedBrowserHost,
@@ -339,7 +337,6 @@ export type ReleaseHeldReceiptOut = z.infer<typeof releaseHeldReceiptOut>;
 /** `browserCompanion.overview`: everything the settings screen shows. */
 export const browserCompanionOverview = z.object({
   settings: browserCompanionSettings,
-  builtInDeniedDomains: z.array(z.string()),
   grants: z.array(browserCompanionGrantSummary),
   vendorAccounts: z.array(vendorAccountBrowserPolicy),
   handoffs: z.array(browserHandoff),

@@ -31,7 +31,7 @@ import { policy, shopAccount, type MockContext } from "./mock-cubby.ts";
 const SHOP = "https://shop.example";
 const PRODUCT_URL = `${SHOP}/products/synthetic-kettle`;
 const RECIPE_URL = "https://recipes.example/recipe/synthetic-soup";
-const BANK_URL = "https://www.chase.com/account/order-confirmation";
+const AUTH_URL = "https://login.shop.example/account/order-confirmation";
 const THANKS_URL = `${SHOP}/checkout/thank-you`;
 const PDF_URL = `${SHOP}/files/synthetic-manual.pdf`;
 const TASK_ORDER = "00000000-0000-4000-8000-00000000000a";
@@ -78,7 +78,7 @@ async function serveFixtures(harness: Harness) {
   await harness.serve(`${SHOP}/img/kettle.png`, PNG, "image/png");
   await harness.serve(RECIPE_URL, recipePage);
   await harness.serve(THANKS_URL, thanksPage);
-  await harness.serve(BANK_URL, thanksPage);
+  await harness.serve(AUTH_URL, thanksPage);
   await harness.serve("https://blocked.example/order-confirmation", thanksPage);
   await harness.serve(
     PDF_URL,
@@ -123,7 +123,7 @@ test("config syncs with ETag, reports a heartbeat, and keeps the key out of page
       .poll(() => harness.mock.callsTo("heartbeat").length)
       .toBeGreaterThan(0);
     expect(harness.mock.callsTo("heartbeat")[0]!.body).toEqual({
-      extensionVersion: "0.10.0",
+      extensionVersion: "0.10.1",
       grantedOrigins: expect.arrayContaining(["https://*/*"]),
     });
     expect(harness.mock.configResponses[0]).toBe(200);
@@ -448,7 +448,6 @@ test("an unseen product asks for its destination and remembers the store Cubby s
       links: [{ href: `${SHOP}/products/synthetic-lid`, text: "Matching lid" }],
     });
     expect(String(body["compactText"])).toMatch(/^Member note: Matte black\n/u);
-    expect(String(body["compactText"])).toContain("[email]");
     expect(JSON.stringify(body)).not.toContain("SECRET");
     const staged = (body["stagedMediaKeys"] ?? []) as string[];
     for (const key of staged)
@@ -1010,14 +1009,14 @@ test("the deny list keeps bank, mail and denied pages unread, and the checkout b
     const thanks = await visit(harness, THANKS_URL);
     await expect.poll(() => badgeText(harness, thanks)).toBe("+");
 
-    // The same page on a bank, or on a domain Cubby denies, does nothing.
-    const bank = await visit(harness, BANK_URL);
+    // The same page on a sign-in host, or on a domain Cubby denies, does nothing.
+    const auth = await visit(harness, AUTH_URL);
     const blocked = await visit(
       harness,
       "https://blocked.example/order-confirmation",
     );
     await quiet();
-    expect(await badgeText(harness, bank)).toBe("");
+    expect(await badgeText(harness, auth)).toBe("");
     expect(await badgeText(harness, blocked)).toBe("");
     expect(
       harness.mock.calls
@@ -1025,7 +1024,7 @@ test("the deny list keeps bank, mail and denied pages unread, and the checkout b
         .filter((call) => !call.path.endsWith("/config")),
     ).toEqual([]);
 
-    for (const page of [bank, blocked]) {
+    for (const page of [auth, blocked]) {
       const sent = harness.mock.calls.length;
       await popupFor(options, page);
       await expect(options.locator("#result")).toHaveText(

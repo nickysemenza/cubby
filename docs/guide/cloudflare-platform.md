@@ -9,6 +9,7 @@ flowchart LR
   subgraph Entry["External triggers and clients"]
     Web(["Web app<br/>cubby.nickysemenza.com"])
     Apple(["iOS / macOS app<br/>and cubby CLI"])
+    Chrome(["Cubby Capture<br/>Chrome MV3 + WASM"])
     Agents(["Claude / Codex<br/>MCP over OAuth"])
     Cal(["Calendar apps<br/>webcal"])
     Cron(["Hourly cron<br/>mail check + maintenance"])
@@ -37,7 +38,7 @@ flowchart LR
     AI["env.AI + AI Gateway<br/>embeddings, rerank, toMarkdown"]
   end
 
-  Web & Apple & Agents & Cal --> HTTP --> Ops
+  Web & Apple & Chrome & Agents & Cal --> HTTP --> Ops
   Cron --> QueueH --> Ops
   Ops --> HD & R2 & Vec & DocsSearch & DOs
   Ops --> Images & Browser & AE & AI
@@ -51,7 +52,7 @@ flowchart LR
   classDef entry fill:#f4f0ff,stroke:#8a6bd9
   classDef store fill:#f2fbf2,stroke:#4a9a4a
   classDef platform fill:#fff7ed,stroke:#c2410c
-  class Web,Apple,Agents,Cal,Cron client
+  class Web,Apple,Chrome,Agents,Cal,Cron client
   class HTTP,QueueH,Ops,Pi entry
   class HD,PG,R2,Vec,DocsSearch,DOs store
   class Images,Browser,Loader,AE,AI platform

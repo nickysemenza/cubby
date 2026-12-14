@@ -1,5 +1,4 @@
 import {
-  BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
   DEFAULT_BROWSER_COMPANION_SETTINGS,
   type BrowserCompanionGrantSummary,
   type BrowserCompanionOverview,
@@ -89,7 +88,6 @@ export const overview = (
 ): BrowserCompanionOverview => ({
   // New members start with nothing approved.
   settings: { ...DEFAULT_BROWSER_COMPANION_SETTINGS },
-  builtInDeniedDomains: [...BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS],
   grants: [],
   vendorAccounts: [],
   handoffs: [],

@@ -1,18 +1,10 @@
-//! Redaction and strict URL sanitizing, as the extension's page reader does
-//! them (`compact-bundle.ts` `redact`, `decodeStrict`, `secretValue`,
-//! `safeUrl`), so the service worker and Cubby can re-apply them to whatever
-//! a page reader sent.
+//! Strict percent-decoding and URL sanitizing (`compact-bundle.ts`
+//! `decodeStrict`, `secretValue`, `safeUrl`), so the service worker and Cubby
+//! keep clean, bounded `https:` links without tracking or session parameters.
 
 use crate::{js, lazy_regex};
 use url::Url;
 
-/// An email address (`[\w.+-]+@[\w-]+\.[\w.-]+`).
-pub(crate) const EMAIL_SOURCE: &str = r"[A-Za-z0-9_.+-]+@[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+";
-lazy_regex!(EMAIL, EMAIL_SOURCE);
-// A 13–19 digit card or account number, spaced or dashed.
-lazy_regex!(CARD, r"(?-u:\b)(?:[0-9][ -]?){13,19}(?-u:\b)");
-// A long token-like run: a session, signature or key.
-lazy_regex!(TOKEN, r"(?-u:\b)[A-Za-z0-9_\-+/=]{32,}(?-u:\b)");
 lazy_regex!(SECRET_RUN, r"[A-Za-z0-9_\-+/=.~%]{24,}");
 lazy_regex!(STILL_ENCODED, r"(?i)%[0-9a-f]{2}");
 
@@ -28,22 +20,6 @@ const QUERY_ALLOWLIST: [&str; 9] = [
     "id",
     "v",
 ];
-
-/// Text with email addresses, 13–19 digit card or account numbers and 32+
-/// character tokens replaced by `[email]`, `[number]` and `[token]`.
-/// Redacting redacted text changes nothing.
-pub fn redact_text(text: &str) -> String {
-    let text = EMAIL.replace_all(text, "[email]");
-    let text = CARD.replace_all(&text, "[number]");
-    TOKEN.replace_all(&text, "[token]").into_owned()
-}
-
-/// Text with emails and tokens redacted but digit runs kept: identifier
-/// fields (GTINs, order numbers) whose long digit runs are not cards.
-pub fn redact_identifier(text: &str) -> String {
-    let text = EMAIL.replace_all(text, "[email]");
-    TOKEN.replace_all(&text, "[token]").into_owned()
-}
 
 /// `decodeURIComponent` once: `None` for a malformed escape or invalid UTF-8.
 fn decode_component(value: &str) -> Option<String> {
@@ -143,11 +119,6 @@ pub fn sanitize_url(raw: &str, base_url: Option<&str>, keep_query: bool) -> Opti
             if !QUERY_ALLOWLIST.contains(&name.as_str()) {
                 continue;
             }
-            if values.iter().any(|form| form.contains('@')) {
-                kept.append_pair(name, "[email]");
-                any = true;
-                continue;
-            }
             let Some(value) = values.last() else { continue };
             if secret_value(value) {
                 continue;
@@ -164,40 +135,6 @@ pub fn sanitize_url(raw: &str, base_url: Option<&str>, keep_query: bool) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn redacts_emails_cards_and_tokens() {
-        assert_eq!(
-            redact_text("Mail jane.doe+shop@example.com about it"),
-            "Mail [email] about it"
-        );
-        assert_eq!(redact_text("Card 4111 1111 1111 1111."), "Card [number].");
-        // As in JavaScript, a trailing separator goes with the number.
-        assert_eq!(redact_text("4111 1111 1111 1111 ok"), "[number]ok");
-        assert_eq!(redact_text("acct 4111-1111-1111-1"), "acct [number]");
-        assert_eq!(
-            redact_text("session abcdefghijklmnopqrstuvwxyz0123456789 end"),
-            "session [token] end"
-        );
-        // Order numbers and amounts stay.
-        assert_eq!(
-            redact_text("Order #SYN-1001 total $12.50"),
-            "Order #SYN-1001 total $12.50"
-        );
-        assert_eq!(redact_text("Order 123456789012"), "Order 123456789012");
-    }
-
-    #[test]
-    fn redaction_is_idempotent() {
-        let once = redact_text("a@b.co 4111111111111111 ".to_owned().as_str());
-        assert_eq!(redact_text(&once), once);
-    }
-
-    #[test]
-    fn identifier_redaction_keeps_long_digits() {
-        assert_eq!(redact_identifier("0012345678905"), "0012345678905");
-        assert_eq!(redact_identifier("x@y.co"), "[email]");
-    }
 
     #[test]
     fn decodes_at_most_twice() {
@@ -242,11 +179,6 @@ mod tests {
         assert!(sanitize_url("/relative", None, false).is_none());
         // An email in the path, even double-encoded.
         assert!(sanitize_url("https://shop.example/u/a%2540b.co", None, false).is_none());
-        // An email value keeps only its name.
-        assert_eq!(
-            sanitize_url("https://shop.example/p?id=a%40b.co", None, false).as_deref(),
-            Some("https://shop.example/p?id=%5Bemail%5D")
-        );
         // Secrets, malformed and triple-encoded values drop.
         assert_eq!(
             sanitize_url(

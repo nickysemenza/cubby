@@ -1,5 +1,3 @@
-import { BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS } from "@cubby/schemas/browser-companion";
-
 import { browserCompanionContract } from "~/contracts/browser-companion.contract";
 import { APP_ORIGIN } from "~/lib/auth-constants";
 import { createAppError } from "~/server/errors/app-error";
@@ -47,7 +45,6 @@ export const browserCompanionHandlers = implementOperationDomain(
       ]);
       return {
         settings,
-        builtInDeniedDomains: [...BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS],
         grants: grants.map(grantSummary),
         vendorAccounts: policies,
         handoffs,

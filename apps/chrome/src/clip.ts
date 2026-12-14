@@ -334,14 +334,12 @@ async function clipPayload(
       ),
       destination === "recipe" || destination === "product" ? 3 : 1,
     ));
-  // The page reader already redacted and allowlisted the page; the worker
-  // applies the same `cubby-capture` rules again before anything leaves, so
-  // a page reader that missed one never sends it.
+  // The page reader already bounded and allowlisted the page; the worker
+  // applies the same `cubby-capture` JSON-LD / OpenGraph rules before sending.
   const wasm = await captureWasm();
   const note = targets.note?.trim();
   const compactText = (
-    (note ? `Member note: ${note}\n` : "") +
-    wasm.redact_text(bundle.compactText)
+    (note ? `Member note: ${note}\n` : "") + bundle.compactText
   ).slice(0, 60_000);
   const jsonLd = wasm.scrub_json_ld(
     bundle.jsonLd.slice(0, 20),

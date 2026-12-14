@@ -475,7 +475,7 @@ test("tables, JSON-LD and OpenGraph leave out hidden cells, contact fields and t
     await harness.serve(
       receiptUrl,
       `<!doctype html><html><head><title>Order SYN-1001</title>
-<meta property="og:description" content="Sent to SECRET@example.com" />
+<meta property="og:description" content="Sent to member@example.com" />
 <meta property="og:url" content="${receiptUrl}?session=SECRET-session#SECRET-frag" />
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"Order","orderNumber":"SYN-1001",
  "customer":{"@type":"Person","name":"Example Member","email":"SECRET@example.com"},
@@ -526,7 +526,7 @@ test("tables, JSON-LD and OpenGraph leave out hidden cells, contact fields and t
       },
     ]);
     expect(body["openGraph"]).toMatchObject({
-      "og:description": "Sent to [email]",
+      "og:description": "Sent to member@example.com",
       "og:url": receiptUrl,
     });
     expect(JSON.stringify(body)).not.toContain("SECRET");
@@ -1122,26 +1122,23 @@ test("the passive fingerprint tells stores apart and changes when a refund appea
   }
 });
 
-test("an email in an allowlisted query parameter or the document title never reaches Cubby", async () => {
+test("tracking parameters are stripped while allowlisted order parameters stay", async () => {
   const harness = await launch("consented");
   try {
-    const page = `${SHOP}/pages/receipt?id=member@example.com&orderId=SYN-1001&utm_source=mail`;
+    const page = `${SHOP}/pages/receipt?orderId=SYN-1001&utm_source=mail&token=abcdefghijklmnopqrstuvwxyz123456`;
     await harness.serve(
       /\/pages\/receipt\?/u,
-      `<!doctype html><title>Receipt for member@example.com</title><h1>Your receipt</h1><p>Thanks for shopping.</p>`,
+      `<!doctype html><title>Receipt SYN-1001</title><h1>Your receipt</h1><p>Thanks for shopping.</p>`,
     );
     const options = await connect(harness);
     await visit(harness, page);
     expect(await clipFrom(options, page, "auto")).toMatchObject({ ok: true });
     const body = clipBody(harness);
-    const sent = JSON.stringify(body);
-    expect(sent).not.toContain("member@example.com");
-    expect(sent).not.toContain("member%40example.com");
-    expect(String(body["title"])).toBe("Receipt for [email]");
+    expect(String(body["title"])).toBe("Receipt SYN-1001");
     const sentUrl = new URL(String(body["pageUrl"]));
-    expect(sentUrl.searchParams.get("id")).toBe("[email]");
     expect(sentUrl.searchParams.get("orderId")).toBe("SYN-1001");
     expect(sentUrl.searchParams.has("utm_source")).toBe(false);
+    expect(sentUrl.searchParams.has("token")).toBe(false);
   } finally {
     await harness.cleanup();
   }

@@ -151,7 +151,7 @@ describe("BrowserCompanionSettings", () => {
     // Approval gates automatic capture only; a member's own save needs none.
     expect(
       screen.getByText(
-        /Saving a page yourself from the extension works on any site that isn't blocked/u,
+        /Saving a page yourself from the extension works on any HTTPS site/u,
       ),
     ).toBeVisible();
     // Quiet backfill opens only missing and unitemized orders.
@@ -163,14 +163,13 @@ describe("BrowserCompanionSettings", () => {
     expect(screen.queryByRole("list", { name: "Approved stores" })).toBeNull();
   });
 
-  it("adds and removes approved and blocked domains, refusing blocked ones", async () => {
+  it("adds and removes approved stores without rendering a blocklist", async () => {
     const server = stubCaptureServer(
       harness,
       overview({
         settings: {
           ...overview().settings,
           approvedDomains: ["example-store.test"],
-          deniedDomains: ["private-site.test"],
         },
       }),
     );
@@ -178,12 +177,6 @@ describe("BrowserCompanionSettings", () => {
     const approved = await screen.findByLabelText("Approved stores", {
       selector: "input",
     });
-    // A built-in blocked domain never joins the approved list.
-    fireEvent.change(approved, { target: { value: "https://www.chase.com/" } });
-    fireEvent.submit(approved.closest("form")!);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "chase.com is blocked",
-    );
 
     fireEvent.change(approved, {
       target: { value: "https://www.Second-Store.test/cart" },
@@ -192,11 +185,11 @@ describe("BrowserCompanionSettings", () => {
     await screen.findByRole("button", { name: "Remove second-store.test" });
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Remove private-site.test" }),
+      screen.getByRole("button", { name: "Remove example-store.test" }),
     );
     await waitFor(() =>
       expect(
-        screen.queryByRole("button", { name: "Remove private-site.test" }),
+        screen.queryByRole("button", { name: "Remove example-store.test" }),
       ).toBeNull(),
     );
     expect(server.writes()).toEqual([
@@ -206,10 +199,11 @@ describe("BrowserCompanionSettings", () => {
       },
       {
         operation: "browserCompanion.updateSettings",
-        input: { deniedDomains: [] },
+        input: { approvedDomains: ["second-store.test"] },
       },
     ]);
-    expect(screen.getByText("Always blocked")).toBeVisible();
+    expect(screen.queryByText("Always blocked")).toBeNull();
+    expect(screen.queryByText("Blocked sites")).toBeNull();
   });
 
   it("labels pauses that are not sign-ins and offers the page, not a sign-in", async () => {

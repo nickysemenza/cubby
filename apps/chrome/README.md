@@ -1,6 +1,6 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.10.0 is a private Manifest V3 companion for Cubby, ready for
+Cubby Capture 0.10.1 is a private Manifest V3 companion for Cubby, ready for
 a Chrome Web Store private trusted-testers listing. It keeps the name of
 earlier builds, so an installed extension upgrades in place. Automated tests
 use a disposable profile.
@@ -178,8 +178,7 @@ Clips carry a compact bundle:
   image URL.
 
 The bundle never includes form fields, passwords, inline scripts, CSRF or
-token meta tags, hidden or editable regions, or cookies. Email addresses,
-card-length numbers and long token-like strings in text are redacted.
+token meta tags, hidden or editable regions, or cookies.
 Images and PDFs go through `POST /api/capture/media-upload` and a direct
 `PUT` to the presigned URL.
 
@@ -212,7 +211,7 @@ pnpm --dir apps/chrome test
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
-`apps/chrome/out/cubby-capture-0.10.0.zip`. The build uses Node 24+.
+`apps/chrome/out/cubby-capture-0.10.1.zip`. The build uses Node 24+.
 
 For a Chrome Web Store upload, add `-- --release` to the package command. It
 refuses an empty or local `CUBBY_CAPTURE_ORIGINS`, checks the built files,

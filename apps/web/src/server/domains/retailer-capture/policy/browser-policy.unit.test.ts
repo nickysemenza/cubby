@@ -105,8 +105,8 @@ describe("VendorAccount browser overrides", () => {
     expect(
       resolveAccountPolicy(
         { ...empty, browserPassiveCaptureOverride: true },
-        settings,
-        ["chase.com"],
+        { ...settings, deniedDomains: ["blocked.example.test"] },
+        ["blocked.example.test"],
       ).passiveCapture,
     ).toMatchObject({ mode: "inherit", value: false, fallbackValue: false });
   });

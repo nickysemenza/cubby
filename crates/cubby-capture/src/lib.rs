@@ -35,7 +35,7 @@ pub use classify::{
 pub use fingerprint::{FingerprintInput, receipt_fingerprint};
 pub use jsonld::{scrub_json_ld, scrub_open_graph};
 pub use order_id::{extract_order_numbers, normalize_order_key, plausible_order_id};
-pub use redact::{decode_strict, redact_text, sanitize_url, secret_value};
+pub use redact::{decode_strict, sanitize_url, secret_value};
 
 /// A compiled constant pattern that degrades to matching nothing instead of
 /// panicking across the wasm boundary. Every constant pattern is checked by
@@ -74,17 +74,6 @@ impl StaticRegex {
             None => std::borrow::Cow::Borrowed(haystack),
         }
     }
-
-    pub(crate) fn replace_all<'h>(
-        &self,
-        haystack: &'h str,
-        rep: &str,
-    ) -> std::borrow::Cow<'h, str> {
-        match &self.0 {
-            Some(re) => re.replace_all(haystack, rep),
-            None => std::borrow::Cow::Borrowed(haystack),
-        }
-    }
 }
 
 /// Compiles a constant pattern into a non-panicking [`StaticRegex`].
@@ -107,11 +96,12 @@ mod pattern_tests {
     #[test]
     fn all_patterns_compile() {
         for source in [
-            crate::redact::EMAIL_SOURCE,
             crate::order_id::ORDER_LABEL_SOURCE.as_str(),
             crate::classify::STATUS_CUE_SOURCE,
             crate::classify::PAGE_CONFLICT_SOURCE,
             crate::classify::TOTAL_LINE_SOURCE.as_str(),
+            crate::classify::TOTAL_LABEL_ONLY_SOURCE,
+            crate::classify::MONEY_ONLY_SOURCE,
         ] {
             assert!(regex::Regex::new(source).is_ok(), "{source}");
         }

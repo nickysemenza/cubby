@@ -3,11 +3,11 @@
 use crate::{js, lazy_regex};
 use std::sync::LazyLock;
 
-/// `Order #501234`, `Order Number: SYN-1001`, `Confirmation #A1B2C3`.
+/// `Order #501234`, `Order Number: SYN-1001`, `Order details #900000123456789`, `Confirmation #A1B2C3`.
 pub(crate) static ORDER_LABEL_SOURCE: LazyLock<String> = LazyLock::new(|| {
     let ws = js::WS;
     format!(
-        r"(?i)(?-u:\b)(?:order|confirmation)(?-u:\b)(?:[{ws}]+(?:number|no\.?|num|id|code))?[{ws}]*(?:[:#]|is)?[{ws}]*#?[{ws}]*([A-Z0-9](?:[A-Z0-9-]{{0,62}}[A-Z0-9])?)"
+        r"(?i)(?-u:\b)(?:order|confirmation)(?-u:\b)(?:[{ws}]+(?:details|summary)[{ws}]*[:#]|(?:[{ws}]+(?:number|no\.?|num|id|code))?[{ws}]*(?:[:#]|is)?[{ws}]*#?)[{ws}]*([A-Z0-9](?:[A-Z0-9-]{{0,62}}[A-Z0-9])?)"
     )
 });
 lazy_regex!(ORDER_LABEL, *ORDER_LABEL_SOURCE);
@@ -96,8 +96,17 @@ mod tests {
         );
         assert_eq!(extract_order_numbers("order no. 77-ABC"), ["77-ABC"]);
         assert_eq!(extract_order_numbers("Your order is 9000123"), ["9000123"]);
+        assert_eq!(
+            extract_order_numbers("Order details #900000123456789"),
+            ["900000123456789"]
+        );
+        assert_eq!(
+            extract_order_numbers("Order summary: SYN-1001"),
+            ["SYN-1001"]
+        );
         // Words and unlabeled numbers are not order numbers.
         assert!(extract_order_numbers("Order status: Shipped").is_empty());
+        assert!(extract_order_numbers("Order details 2026").is_empty());
         assert!(extract_order_numbers("Call 555-0100 for $12.50").is_empty());
         assert!(extract_order_numbers("Reorder 123456").is_empty());
     }

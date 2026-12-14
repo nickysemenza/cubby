@@ -1,6 +1,6 @@
 # 🥡 cubby
 
-A household system for one two-person home. It connects the pantry and recipes, meals and nutrition, belongings and locations, the garden, projects and upkeep, and the money behind all of them across the web app, native iOS and macOS apps, Apple Calendar, forwarded email, and MCP agents.
+A household system for one two-person home. It connects the pantry and recipes, meals and nutrition, belongings and locations, the garden, projects and upkeep, and the money behind all of them across the web app, native iOS and macOS apps, the Cubby Capture Chrome extension, Apple Calendar, forwarded email, and MCP agents.
 
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/nickysemenza/cubby)
 
@@ -32,7 +32,7 @@ There are no external API consumers to protect. Refactor, rearchitect, or break 
 
 - **Food, recipes, and nutrition.** Recipes join to stocked Products, staples, unit mappings, and USDA FoodData Central for per-person meal nutrition and recipe cost. Import recipes from URLs with Browser Run scraping or from EPUB cookbooks.
 - **Belongings, photos, and QR labels.** A nested Location tree holds Inventory with printable QR labels, barcode scanning, and deliberate recounts. Photograph a closet or shelf for photo inventory Runs and Visual identify against existing Products.
-- **Orders, mail, and documents.** Gmail discovery, retailer batch capture, Shop MCP, receipts, and bank statements converge on the same Purchase. PDF invoices and manuals are indexed with OCR and Cloudflare AI Search.
+- **Orders, mail, and documents.** Gmail discovery, the Cubby Capture Chrome extension, Shop MCP, receipts, and bank statements converge on the same Purchase. Cubby Capture runs in a member's own signed-in Chrome session (with post-DOM classification, URL sanitization, and fingerprinting in shared Rust/WASM) to capture order pages, discover missing or unitemized orders on order lists, enrich product photos and details, and clip recipes or PDFs. PDF invoices and manuals are indexed with OCR and Cloudflare AI Search.
 - **Money and spending.** `Expense` is the single spend ledger. Contribution reports compare each member's outlay, transfers, and consumption, spending views split orders line by line, and cash-flow projections add planned expenses and project estimates.
 - **Projects, upkeep, and garden.** Track renovations, annual maintenance, task dependencies, and tool cost per use. Plan garden beds, track plantings from sowed to finished, and log dated notes and harvests with photos.
 - **Calendar, Reminders, and two-way CalDAV.** A 7-view calendar combines meals, tasks, expenses, and project spans. Two-way CalDAV, Apple Reminders (`VTODO` lists), and `webcal://` feeds run from a SQLite Durable Object so Calendar.app and Reminders.app never wake Neon.
@@ -135,13 +135,14 @@ Field-level vocabulary and inheritance rules live in [docs/guide/terminology.md]
 
 ## Working on it
 
-TanStack Start and React on Cloudflare Workers, Drizzle and PostgreSQL on Neon via Hyperdrive, R2, Rust compiled to WASM for ingredient parsing and unit conversion, and a SwiftUI app.
+TanStack Start and React on Cloudflare Workers, Drizzle and PostgreSQL on Neon via Hyperdrive, R2, Rust compiled to WASM (shared by the Worker and Chrome extension for ingredient parsing, unit conversion, HTML compaction, and browser capture), a Manifest V3 Chrome extension, and a SwiftUI app.
 
-| Path                                                                                                      | What                                                                        |
-| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| [apps/web](apps/web)                                                                                      | Web app, shared operation HTTP API, CalDAV, and MCP server (Worker `cubby`) |
-| [apps/apple](apps/apple)                                                                                  | Native iOS and macOS app, `CubbyKit`, and `cubby` CLI                       |
-| [packages/](packages), [crates/recipebridge/](crates/recipebridge), [crates/cubby-ffi/](crates/cubby-ffi) | Shared schemas, WASM, and Swift FFI                                         |
+| Path                                                                                                                                                     | What                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [apps/web](apps/web)                                                                                                                                     | Web app, shared operation HTTP API, CalDAV, and MCP server (Worker `cubby`)             |
+| [apps/apple](apps/apple)                                                                                                                                 | Native iOS and macOS app, `CubbyKit`, and `cubby` CLI                                   |
+| [apps/chrome](apps/chrome)                                                                                                                               | Cubby Capture Manifest V3 Chrome extension (order capture, product enrichment, clipper) |
+| [packages/](packages), [crates/recipebridge/](crates/recipebridge), [crates/cubby-capture/](crates/cubby-capture), [crates/cubby-ffi/](crates/cubby-ffi) | Shared schemas, WASM (Worker + Chrome MV3), and Swift FFI                               |
 
 Every client and background job calls the same contracts, and every entity write goes through the entity kernel:
 
@@ -150,10 +151,11 @@ flowchart LR
   Agents(["Claude / Codex<br/>sessions"]) --> MCP["/api/mcp"]
   Web(["Web app"]) --> SSR["Pages +<br/>server functions"]
   Apple(["iOS / macOS app,<br/>cubby CLI"]) --> HTTP["/api/operations/{operationId}<br/>+ /api/uploads"]
+  Chrome(["Cubby Capture<br/>Chrome MV3 + WASM"]) --> Capture["/api/capture/*<br/>(order, product, clip)"]
   Cal(["Calendar &amp; Reminders"]) --> Feeds["CalDAV, VTODO +<br/>webcal feeds"]
   Gmail(["Gmail"]) -- "discovery" --> BG["Cron +<br/>queues"]
 
-  MCP & SSR & HTTP & Feeds & BG --> Ops["Contracts +<br/>operations"]
+  MCP & SSR & HTTP & Capture & Feeds & BG --> Ops["Contracts +<br/>operations"]
   BG -- "Mail import Runs" --> Pi["Pi: Mail import +<br/>photo Runs"]
   Pi --> Loader["Dynamic Workers<br/>env.LOADER"]
   Pi -. "same public MCP tools" .-> MCP
@@ -168,8 +170,8 @@ flowchart LR
   classDef entry fill:#f4f0ff,stroke:#8a6bd9
   classDef store fill:#f2fbf2,stroke:#4a9a4a
   classDef platform fill:#fff7ed,stroke:#c2410c
-  class Agents,Web,Apple,Cal,Gmail,Models client
-  class MCP,SSR,HTTP,Feeds,BG entry
+  class Agents,Web,Apple,Chrome,Cal,Gmail,Models client
+  class MCP,SSR,HTTP,Capture,Feeds,BG entry
   class PG,R2 store
   class Loader,CF platform
 ```

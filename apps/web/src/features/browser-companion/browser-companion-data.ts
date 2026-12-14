@@ -84,12 +84,10 @@ export const liveGrants = (grants: readonly BrowserCompanionGrantSummary[]) =>
 export function storeApproved(
   vendorDomains: readonly string[],
   settings: Pick<BrowserCompanionSettings, "approvedDomains" | "deniedDomains">,
-  builtInDeniedDomains: readonly string[],
 ): boolean {
-  const denied = [...builtInDeniedDomains, ...settings.deniedDomains];
   return vendorDomains.some(
     (domain) =>
-      !isDeniedBrowserHost(domain, denied) &&
+      !isDeniedBrowserHost(domain, settings.deniedDomains) &&
       settings.approvedDomains.some((approved) =>
         browserHostMatchesDomain(domain, approved),
       ),

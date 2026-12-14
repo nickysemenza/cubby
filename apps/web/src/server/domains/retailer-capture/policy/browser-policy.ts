@@ -1,5 +1,4 @@
 import {
-  BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
   DEFAULT_BROWSER_COMPANION_SETTINGS,
   VENDOR_ACCOUNT_BROWSER_OVERRIDES,
   browserHostMatchesDomain,
@@ -41,13 +40,9 @@ function safeApprovals(
   approved: readonly string[],
   memberDenied: readonly string[],
 ): string[] {
-  const denied = [
-    ...BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
-    ...memberDenied,
-  ];
   return approved.filter(
     (domain) =>
-      isApprovableDomain(domain) && !isDeniedBrowserHost(domain, denied),
+      isApprovableDomain(domain) && !isDeniedBrowserHost(domain, memberDenied),
   );
 }
 
@@ -79,22 +74,12 @@ export function resolveBrowserSettings(
   };
 }
 
-/** Built-in hosts plus the member's own; nothing removes a built-in entry. */
+/** The member's own denied domains, sorted and deduplicated. */
 export function effectiveDeniedDomains(
   settings: BrowserCompanionSettings,
 ): string[] {
-  return [
-    ...new Set([
-      ...BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
-      ...settings.deniedDomains,
-    ]),
-  ].sort();
+  return [...new Set(settings.deniedDomains)].sort();
 }
-
-export const isBuiltInDeniedDomain = (domain: string) =>
-  BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS.some((denied) =>
-    browserHostMatchesDomain(domain, denied),
-  );
 
 /** Whether a page host is on the member's approved list and not denied. */
 export function isApprovedHost(

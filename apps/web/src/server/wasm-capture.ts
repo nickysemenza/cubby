@@ -11,7 +11,6 @@ const captureInstance = {
   inspect_page_bundle: captureModule.inspect_page_bundle,
   normalize_order_key: captureModule.normalize_order_key,
   receipt_fingerprint: captureModule.receipt_fingerprint,
-  redact_text: captureModule.redact_text,
   sanitize_url: captureModule.sanitize_url,
   scrub_json_ld: captureModule.scrub_json_ld,
   scrub_open_graph: captureModule.scrub_open_graph,
