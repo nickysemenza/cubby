@@ -349,7 +349,7 @@ async function clipPayload(
   ) as NonNullable<ClipPayload["jsonLd"]>;
   const openGraph = wasm.scrub_open_graph(bundle.openGraph, bundle.pageUrl);
   const recipeHtml = bundle.recipeHtml
-    ? rebuildRecipeHtmlWithScrubbedLd(bundle.recipeHtml, jsonLd)
+    ? rebuildRecipeHtmlWithScrubbedLd(bundle.recipeHtml, jsonLd, bundle.pageUrl)
     : undefined;
   // A PDF link is often signed in its query: Cubby gets only where it lives.
   const pdf = isPdfBundle(bundle);
@@ -424,18 +424,43 @@ function findScrubbedRecipe(
   return findScrubbedRecipe(record["@graph"], depth + 1);
 }
 
+/** Sanitize `href` and `src` attributes in retained recipe HTML markup. */
+function sanitizeRecipeHtmlUrls(html: string, baseUrl: string): string {
+  return html.replace(
+    /\s(href|src)=("([^"]*)"|'([^']*)')/giu,
+    (_match, attr: string, _quoted: string, dbl?: string, sgl?: string) => {
+      const raw = (dbl ?? sgl ?? "").replaceAll("&amp;", "&").trim();
+      let resolved: string;
+      try {
+        resolved = new URL(raw, baseUrl).href;
+      } catch {
+        return "";
+      }
+      const clean = bareUrl(resolved);
+      if (!clean) return "";
+      const escaped = clean.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+      return ` ${attr.toLowerCase()}="${escaped}"`;
+    },
+  );
+}
+
 /**
  * Replace any pre-WASM JSON-LD script block inside `recipeHtml` with a script
- * serialized from the WASM-scrubbed `jsonLd`, so no un-scrubbed `@type` IRI or
- * encoded email can survive inside `recipeHtml`.
+ * serialized from the WASM-scrubbed `jsonLd`, and sanitize retained `href`/
+ * `src` URL attributes so no un-scrubbed `@type` IRI, signed query or encoded
+ * email can survive inside `recipeHtml`.
  */
 function rebuildRecipeHtmlWithScrubbedLd(
   rawHtml: string,
   scrubbedJsonLd: readonly unknown[],
+  baseUrl: string,
 ): string {
-  const stripped = rawHtml.replace(
-    /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/giu,
-    "",
+  const stripped = sanitizeRecipeHtmlUrls(
+    rawHtml.replace(
+      /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/giu,
+      "",
+    ),
+    baseUrl,
   );
   const recipe = findScrubbedRecipe(scrubbedJsonLd);
   if (!recipe) return stripped.slice(0, BUNDLE_LIMITS.recipeHtml);
@@ -444,7 +469,7 @@ function rebuildRecipeHtmlWithScrubbedLd(
     ...recipe,
   }).replaceAll("<", "\\u003c")}</script>`;
   const injected = /^<(?:div|article)>/iu.test(stripped)
-    ? stripped.replace(/^(<(?:div|article)>)/iu, `$1${script}`)
+    ? stripped.replace(/^(<(?:div|article)>)/iu, (open) => open + script)
     : `<div>${script}${stripped}</div>`;
   return injected.length <= BUNDLE_LIMITS.recipeHtml
     ? injected

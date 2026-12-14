@@ -951,6 +951,16 @@ export function compactPageBundle(limits: {
         for (const attribute of Array.from(element.attributes))
           if (!allowed.has(attribute.name))
             element.removeAttribute(attribute.name);
+          else if (attribute.name === "href" || attribute.name === "src") {
+            const cleanAttr = safeUrl(attribute.value);
+            if (!cleanAttr) element.removeAttribute(attribute.name);
+            else {
+              const bare = new URL(cleanAttr);
+              bare.search = "";
+              bare.hash = "";
+              element.setAttribute(attribute.name, bare.href);
+            }
+          }
       const html = copy.outerHTML;
       const withLd = fromLd ? `<div>${fromLd.script}${html}</div>` : html;
       if (withLd.length <= limits.recipeHtml) recipeHtml = withLd;
@@ -1298,17 +1308,17 @@ export function compactPageBundle(limits: {
               )
                 return false;
             }
-          } else if (
-            !sibling.matches("section, article, aside, nav") &&
-            ![...sibling.querySelectorAll<HTMLAnchorElement>("a[href]")].some(
-              (anchor) => productLinkKey(anchor) !== null,
-            )
-          ) {
+          } else if (!sibling.matches("section, article, aside, nav")) {
+            // Inspect unsealed headings inside `sibling` (ignoring headings
+            // sealed inside a descendant `<section>`/`<article>`/`<aside>`/`<nav>`
+            // or product-link titles).
             const headings = [
               ...sibling.querySelectorAll("h1, h2, h3, h4"),
-            ].filter(
-              (heading) => visible(heading) && !isProductHeading(heading),
-            );
+            ].filter((heading) => {
+              if (!visible(heading) || isProductHeading(heading)) return false;
+              const sealed = heading.closest("section, article, aside, nav");
+              return !sealed || !sibling!.contains(sealed);
+            });
             const lastHeading = headings.at(-1);
             if (lastHeading) {
               const title = clean(visibleText(lastHeading));
