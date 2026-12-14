@@ -30,6 +30,7 @@ import {
   autoSettleDecision,
   conservationRefusal,
   jsonLdOrderIds,
+  normalizeCountedLineAmounts,
   normalizeExtractedDate,
   orderFromJsonLd,
   pageConflictCues,
@@ -279,7 +280,11 @@ const lineRowsOf = (lines: readonly BrowserLineEvidence[] | undefined) =>
         line.title,
         line.variant,
         line.quantity !== undefined ? `qty ${line.quantity}` : null,
-        line.amount !== undefined ? `$${line.amount.toFixed(2)}` : null,
+        line.amount !== undefined
+          ? `$${line.amount.toFixed(2)}`
+          : line.unitPrice !== undefined
+            ? `$${line.unitPrice.toFixed(2)} each`
+            : null,
         line.sku ? `sku ${line.sku}` : null,
       ]
         .filter(Boolean)
@@ -1488,10 +1493,11 @@ async function clipOrder(
 
   const read = await readOrder(ports, input, tier1);
   if (!read) return heldBody(["unreadable"]);
+  const normalized = normalizeCountedLineAmounts(read);
   const extracted: BrowserExtractedOrder = {
-    ...read,
-    orderId: canonicalOrderId(read.orderId) ?? pageOrderId,
-    orderedAt: normalizeExtractedDate(read.orderedAt),
+    ...normalized,
+    orderId: canonicalOrderId(normalized.orderId) ?? pageOrderId,
+    orderedAt: normalizeExtractedDate(normalized.orderedAt),
   };
   // The order read must be the order every strong identity names (the page's
   // printed number, every Order node's markup, a verified locator, a claimed

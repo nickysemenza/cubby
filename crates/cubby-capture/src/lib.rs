@@ -33,7 +33,7 @@ pub use classify::{
     QueryOrderId, SettlementCues, detect_settlement_cues, inspect_page_bundle,
 };
 pub use fingerprint::{FingerprintInput, receipt_fingerprint};
-pub use jsonld::{scrub_json_ld, scrub_open_graph};
+pub use jsonld::{JsonLdSchema, json_ld_schema, scrub_json_ld, scrub_open_graph};
 pub use order_id::{extract_order_numbers, normalize_order_key, plausible_order_id};
 pub use redact::{decode_strict, sanitize_url, secret_value};
 

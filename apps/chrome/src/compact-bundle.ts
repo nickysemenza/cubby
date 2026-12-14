@@ -41,6 +41,8 @@ type BundleLine = {
   variant?: string;
   quantity?: number;
   amount?: number;
+  /** Printed unit price when a multi-quantity row omits an extended line total. */
+  unitPrice?: number;
   sku?: string;
   /** HTTPS, origin and path plus a variant or SKU parameter only. */
   productUrl?: string;
@@ -125,6 +127,11 @@ export function compactPageBundle(limits: {
   text: number;
   recipeHtml: number;
   sharedPlatformHosts?: readonly string[];
+  jsonLdSchema: {
+    fields: Record<string, readonly string[]>;
+    aliases: Record<string, string>;
+    implied: Record<string, readonly string[]>;
+  };
 }): PageBundle {
   const clean = (value: string | null | undefined) =>
     (value ?? "").replace(/\s+/gu, " ").trim();
@@ -233,6 +240,7 @@ export function compactPageBundle(limits: {
     "[aria-label*='shopping cart' i],[aria-label*='mini cart' i],#ewc,[id^='ewc-' i],[id^='nav-flyout-ewc' i],[class^='ewc-' i],[class*=' ewc-' i],[id*='minicart' i],[class*='minicart' i],[class*='mini-cart' i],[class*='cart-drawer' i],[class*='cart-sidebar' i],[class*='cart-flyout' i],[id*='cart-flyout' i],[data-feature-name*='cart' i]";
   const SITE_CHROME = "nav,footer,[role='navigation'],[role='contentinfo']";
   const NON_LINE_CHROME = `nav,footer,aside,[class*='carousel' i],[aria-roledescription='carousel' i],[class*='recently-viewed' i],[id*='recently-viewed' i],[class*='related-product' i],[id*='similarities' i],${CART_SIDEBAR}`;
+  const COLLAPSED_CHROME = `${NON_LINE_CHROME},${SITE_CHROME},header,dialog,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
 
   /**
    * `raw` as origin and path only, resolved against the page; null when it
@@ -252,258 +260,11 @@ export function compactPageBundle(limits: {
   /** Stripped JSON-LD image URLs and the full URL each came from. */
   const ldImageSources = new Map<string, string>();
 
-  // JSON-LD is an allowlist: each schema.org type keeps only the fields
-  // named for it, and any other type, field or object is dropped. Fields a
-  // receipt needs (`paymentMethod`, `totalPaymentDue`) are kept by name;
-  // contact, address, account, customer and loyalty fields are never named.
-  const NAMED = ["@type", "@id", "name"];
-  const DESCRIBED = [...NAMED, "description", "url", "image"];
-  const ORGANIZATION = [...NAMED, "url", "logo"];
-  const PRICED = [
-    "price",
-    "priceCurrency",
-    "minPrice",
-    "maxPrice",
-    "valueAddedTaxIncluded",
-    "unitCode",
-    "unitText",
-    "referenceQuantity",
-    "priceType",
-    "eligibleQuantity",
-  ];
-  const IDENTIFIED = [
-    "sku",
-    "gtin",
-    "gtin8",
-    "gtin12",
-    "gtin13",
-    "gtin14",
-    "mpn",
-    "asin",
-    "isbn",
-    "productID",
-  ];
-  const PRODUCT = [
-    ...DESCRIBED,
-    ...IDENTIFIED,
-    "brand",
-    "manufacturer",
-    "model",
-    "category",
-    "color",
-    "size",
-    "material",
-    "pattern",
-    "weight",
-    "height",
-    "width",
-    "depth",
-    "itemCondition",
-    "offers",
-    "aggregateRating",
-    "hasVariant",
-    "isVariantOf",
-    "variesBy",
-    "productGroupID",
-    "releaseDate",
-    "nutrition",
-  ];
-  const ORDER = [
-    "@type",
-    "@id",
-    "orderNumber",
-    "confirmationNumber",
-    "orderDate",
-    "orderStatus",
-    "price",
-    "priceCurrency",
-    "currency",
-    "totalPaymentDue",
-    "paymentMethod",
-    "discount",
-    "discountCurrency",
-    "merchant",
-    "seller",
-    "broker",
-    "orderedItem",
-    "acceptedOffer",
-    "partOfInvoice",
-    "orderDelivery",
-    "url",
-  ];
-  const LD_FIELDS: Record<string, readonly string[]> = {
-    order: ORDER,
-    invoice: [
-      ...ORDER,
-      "referencesOrder",
-      "paymentDueDate",
-      "paymentStatus",
-      "provider",
-    ],
-    orderitem: [
-      "@type",
-      "@id",
-      "orderItemNumber",
-      "orderItemStatus",
-      "orderQuantity",
-      "orderedItem",
-      "orderDelivery",
-    ],
-    offer: [
-      ...DESCRIBED,
-      ...PRICED,
-      ...IDENTIFIED,
-      "lowPrice",
-      "highPrice",
-      "offerCount",
-      "priceSpecification",
-      "priceValidUntil",
-      "availability",
-      "itemCondition",
-      "itemOffered",
-      "seller",
-    ],
-    product: PRODUCT,
-    productgroup: PRODUCT,
-    productmodel: PRODUCT,
-    brand: [...NAMED, "url", "logo"],
-    organization: ORGANIZATION,
-    person: ["@type", "name"],
-    monetaryamount: ["@type", "value", "currency", "minValue", "maxValue"],
-    pricespecification: ["@type", ...PRICED],
-    quantitativevalue: [
-      "@type",
-      "value",
-      "unitCode",
-      "unitText",
-      "minValue",
-      "maxValue",
-    ],
-    aggregaterating: [
-      "@type",
-      "ratingValue",
-      "ratingCount",
-      "reviewCount",
-      "bestRating",
-      "worstRating",
-    ],
-    recipe: [
-      ...DESCRIBED,
-      "author",
-      "publisher",
-      "datePublished",
-      "keywords",
-      "recipeCategory",
-      "recipeCuisine",
-      "recipeYield",
-      "recipeIngredient",
-      "recipeInstructions",
-      "prepTime",
-      "cookTime",
-      "totalTime",
-      "suitableForDiet",
-      "nutrition",
-      "aggregateRating",
-    ],
-    howtostep: ["@type", "name", "text", "url", "image", "itemListElement"],
-    howtosection: ["@type", "name", "text", "itemListElement"],
-    nutritioninformation: [
-      "@type",
-      "calories",
-      "servingSize",
-      "carbohydrateContent",
-      "cholesterolContent",
-      "fatContent",
-      "fiberContent",
-      "proteinContent",
-      "saturatedFatContent",
-      "sodiumContent",
-      "sugarContent",
-      "transFatContent",
-      "unsaturatedFatContent",
-    ],
-    imageobject: [
-      "@type",
-      "url",
-      "contentUrl",
-      "thumbnailUrl",
-      "width",
-      "height",
-      "caption",
-    ],
-    parceldelivery: [
-      "@type",
-      "deliveryStatus",
-      "expectedArrivalFrom",
-      "expectedArrivalUntil",
-      "hasDeliveryMethod",
-      "carrier",
-      "provider",
-      "itemShipped",
-    ],
-    paymentmethod: [...NAMED, "value", "@value", "url", "alternateName"],
-    // An order's or payment's status as an object (`{"@id":
-    // "https://schema.org/OrderCancelled"}`, `{"value": "OrderCancelled"}`, or
-    // `{"alternateName": "OrderCancelled"}`).
-    orderstatus: [...NAMED, "value", "@value", "url", "alternateName"],
-    paymentstatustype: [...NAMED, "value", "@value", "url", "alternateName"],
-    webpage: ["@type", "@id", "mainEntity"],
-  };
-  // Schema.org subtypes that read exactly like an allowed type.
-  const LD_ALIASES: Record<string, string> = {
-    aggregateoffer: "offer",
-    unitpricespecification: "pricespecification",
-    paymentcard: "paymentmethod",
-    creditcard: "paymentmethod",
-    itempage: "webpage",
-    article: "webpage",
-    newsarticle: "webpage",
-    blogposting: "webpage",
-  };
-  /**
-   * What an object without `@type` is read as, by the field holding it. An
-   * untyped object under any other field is dropped.
-   */
-  const LD_IMPLIED: Record<string, readonly string[]> = {
-    offers: ["offer"],
-    acceptedOffer: ["offer"],
-    itemOffered: ["product"],
-    orderedItem: ["orderitem", "product"],
-    itemShipped: ["product"],
-    hasVariant: ["product"],
-    isVariantOf: ["productgroup"],
-    brand: ["brand"],
-    manufacturer: ["organization"],
-    seller: ["organization"],
-    merchant: ["organization"],
-    broker: ["organization"],
-    provider: ["organization"],
-    carrier: ["organization"],
-    publisher: ["organization"],
-    author: ["person"],
-    image: ["imageobject"],
-    logo: ["imageobject"],
-    nutrition: ["nutritioninformation"],
-    aggregateRating: ["aggregaterating"],
-    priceSpecification: ["pricespecification"],
-    totalPaymentDue: ["monetaryamount", "pricespecification"],
-    weight: ["quantitativevalue"],
-    height: ["quantitativevalue"],
-    width: ["quantitativevalue"],
-    depth: ["quantitativevalue"],
-    eligibleQuantity: ["quantitativevalue"],
-    referenceQuantity: ["quantitativevalue"],
-    orderQuantity: ["quantitativevalue"],
-    recipeInstructions: ["howtostep", "howtosection"],
-    itemListElement: ["howtostep", "howtosection"],
-    partOfInvoice: ["invoice"],
-    referencesOrder: ["order"],
-    orderDelivery: ["parceldelivery"],
-    paymentMethod: ["paymentmethod"],
-    orderStatus: ["orderstatus"],
-    orderItemStatus: ["orderstatus"],
-    paymentStatus: ["paymentstatustype"],
-  };
+  // JSON-LD allowlist tables come from Rust (`cubby-capture::json_ld_schema`)
+  // so the in-page scrubber and worker share one canonical definition.
+  const LD_FIELDS = limits.jsonLdSchema.fields;
+  const LD_ALIASES = limits.jsonLdSchema.aliases;
+  const LD_IMPLIED = limits.jsonLdSchema.implied;
   // Enumeration values, whose vocabulary URL may name its member in a
   // fragment (GoodRelations' `#VISA`); kept whole on vocabulary hosts.
   const LD_ENUM_FIELD =
@@ -562,12 +323,16 @@ export function compactPageBundle(limits: {
     }
     if (typeof node !== "object") return undefined;
     const record = node as Record<string, unknown>;
-    const declared = ldTypes(record).map((type) => LD_ALIASES[type] ?? type);
+    const declared = ldTypes(record).map((type) =>
+      Object.hasOwn(LD_ALIASES, type) ? LD_ALIASES[type]! : type,
+    );
     // A typed object is read as its allowed types; an untyped one only as
     // what the field holding it implies.
     const readAs = declared.length
-      ? declared.filter((type) => LD_FIELDS[type])
-      : (LD_IMPLIED[field] ?? []);
+      ? declared.filter((type) => Object.hasOwn(LD_FIELDS, type))
+      : Object.hasOwn(LD_IMPLIED, field)
+        ? LD_IMPLIED[field]!
+        : [];
     const out: Record<string, unknown> = {};
     // Only a script's own top level names its vocabulary.
     const context = record["@context"];
@@ -738,15 +503,56 @@ export function compactPageBundle(limits: {
     (typeof (element as HTMLElement).checkVisibility !== "function" ||
       (element as HTMLElement).checkVisibility());
 
+  const readableElement = (element: Element, allowCollapsed = false) =>
+    allowCollapsed ? !element.closest(PRIVATE) : visible(element);
+
+  const hasVisibleAncestor = (element: Element) => {
+    let ancestor = element.parentElement;
+    for (let depth = 0; ancestor && depth < 12; depth++) {
+      if (visible(ancestor)) return true;
+      ancestor = ancestor.parentElement;
+    }
+    return false;
+  };
+
+  const BLOCK_SEPARATOR =
+    "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th,header,footer,main,aside,a";
+
+  /**
+   * An element's text without `PRIVATE` descendants; when `allowCollapsed` is
+   * false (default), also skips hidden descendants. Preserves inline text
+   * continuity (`Order #SYN-12<span>34</span>` stays `Order #SYN-1234`) while
+   * separating distinct block/cell/link boundaries with a space.
+   */
+  const walkText = (root: Element, allowCollapsed = false) => {
+    let text = "";
+    let lastBlock: Element | null = null;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || !readableElement(parent, allowCollapsed)) continue;
+      const chunk = node.textContent ?? "";
+      if (!chunk) continue;
+      const block = parent.closest(BLOCK_SEPARATOR);
+      if (text && block !== lastBlock) text += " ";
+      text += chunk;
+      lastBlock = block;
+    }
+    return text;
+  };
+
   const readText = (): string => {
-    // Visible text, one line per block, bounded.
+    // Visible text, one line per block, bounded, with `---` breaks across
+    // structural section boundaries so order labels never pair across sections.
     const lines: string[] = [];
     let length = 0;
     const walker = document.createTreeWalker(
       document.body ?? document.documentElement,
       NodeFilter.SHOW_TEXT,
     );
-    let lastParent: Element | null = null;
+    let lastParent: Element | null | undefined = undefined;
+    let lastAnchor: Element | null = null;
+    let lastSection: Element | null | undefined = undefined;
     let current = "";
     const flush = () => {
       const line = clean(current);
@@ -767,50 +573,40 @@ export function compactPageBundle(limits: {
         !parent ||
         !visible(parent) ||
         parent.closest(CART_SIDEBAR) ||
-        parent.closest(SITE_CHROME)
+        parent.closest(SITE_CHROME) ||
+        isInSupportLinkCluster(parent)
       )
         continue;
+      const chunk = node.textContent ?? "";
+      if (!chunk) continue;
       const block = parent.closest(
-        "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th",
+        "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th,main,aside",
       );
-      if (block !== lastParent) {
+      const section = parent.closest("main, section, article, aside");
+      const anchor = parent.closest("a");
+      if (block !== lastParent || section !== lastSection) {
         flush();
+        if (
+          lastSection !== undefined &&
+          section !== lastSection &&
+          lines.length > 0 &&
+          lines.at(-1) !== "---" &&
+          length + 4 <= limits.text
+        ) {
+          lines.push("---");
+          length += 4;
+        }
         lastParent = block;
+        lastSection = section;
+        lastAnchor = anchor;
+      } else if (current && anchor !== lastAnchor) {
+        current += " ";
+        lastAnchor = anchor;
       }
-      current += " " + (node.textContent ?? "");
+      current += chunk;
     }
     flush();
     return lines.join("\n");
-  };
-
-  /**
-   * An element's visible text, without hidden, form, script or editable
-   * descendants: what table cells, captions and link labels send.
-   */
-  const visibleText = (root: Element) => {
-    let text = "";
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const parent = node.parentElement;
-      if (parent && visible(parent)) text += " " + (node.textContent ?? "");
-    }
-    return text;
-  };
-
-  /**
-   * Text inside a collapsed disclosure panel, still strictly excluding
-   * `PRIVATE` descendants (inputs, options, scripts, `[aria-hidden=true]`,
-   * `[hidden]`, `contenteditable`, `[data-private]`, `[data-sensitive]`).
-   */
-  const nonPrivateText = (root: Element) => {
-    let text = "";
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const parent = node.parentElement;
-      if (parent && !parent.closest(PRIVATE))
-        text += " " + (node.textContent ?? "");
-    }
-    return text;
   };
 
   const readTables = (): BundleTable[] => {
@@ -824,12 +620,12 @@ export function compactPageBundle(limits: {
         const cells = [...row.querySelectorAll("th,td")]
           .slice(0, 8)
           .map((cell) =>
-            cell.closest(PRIVATE) ? "" : clean(visibleText(cell)).slice(0, 200),
+            cell.closest(PRIVATE) ? "" : clean(walkText(cell)).slice(0, 200),
           );
         if (cells.some(Boolean)) rows.push(cells);
       }
       const caption = table.caption
-        ? clean(visibleText(table.caption)).slice(0, 300)
+        ? clean(walkText(table.caption)).slice(0, 300)
         : "";
       if (rows.length) tables.push({ ...(caption ? { caption } : {}), rows });
     }
@@ -853,7 +649,7 @@ export function compactPageBundle(limits: {
         ) &&
         !links.some((link) => link.href === href)
       ) {
-        const text = clean(visibleText(anchor)).slice(0, 300);
+        const text = clean(walkText(anchor)).slice(0, 300);
         links.push({ href, ...(text ? { text } : {}) });
       }
     }
@@ -1049,6 +845,8 @@ export function compactPageBundle(limits: {
   };
   const MONEY =
     /(?:-\s?)?(?:[$€£]\s?-?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2}\s?(?:USD|EUR|GBP|CAD|AUD))/gu;
+  const HAS_MONEY =
+    /(?:-\s?)?(?:[$€£]\s?-?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2}\s?(?:USD|EUR|GBP|CAD|AUD))/u;
   const parseMoney = (raw: string) => {
     const negative = /-/u.test(raw);
     const value = Number(raw.replace(/[^\d.]/gu, ""));
@@ -1057,9 +855,27 @@ export function compactPageBundle(limits: {
   const elementText = (element: Element) =>
     clean((element as HTMLElement).innerText ?? element.textContent ?? "");
 
+  const ORDER_HEADING_ONLY =
+    /^(?:order(?:\s+(?:details|summary|number|no\.?|num|id|code))?|confirmation(?:\s+(?:number|no\.?|num|id|code))?)\s*:?$/iu;
+  const EXPLICIT_ID_LABEL =
+    /^(?:order|confirmation)\s+(?:number|no\.?|num|id|code)\s*:?$/iu;
+  const ORDER_DATE_SUBTITLE =
+    /^(?:(?:order\s+)?(?:placed|ordered)(?:\s+on)?\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:\s+\d{4})?|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4})$/iu;
+  const STANDALONE_HASH_ID = /^#\s*([A-Z0-9](?:[A-Z0-9-]{1,62}[A-Z0-9])?)$/iu;
+  const STANDALONE_BARE_ID = /^([A-Z0-9](?:[A-Z0-9-]{1,62}[A-Z0-9])?)$/iu;
+  const plausibleStandaloneId = (id: string) =>
+    id.length >= 3 &&
+    /\d/u.test(id) &&
+    !/^1Z[0-9A-Z]{16}$/iu.test(id) &&
+    !/^\d{20,}$/u.test(id) &&
+    !/^(?:19|20)\d{2}$/u.test(id);
+
   /**
    * Short visible lines about the order: labels, confirmations, totals, and
-   * what happened since (refunds, returns, cancellations, status).
+   * what happened since (refunds, returns, cancellations, status). Also joins
+   * split-line order headings directly followed by a standalone `#<id>` (or
+   * explicit `Order number` + bare `<id>`) inside the same structural section
+   * so lightweight passive rechecks read the strong order ID without full text.
    */
   const readLines = (): string[] => {
     const lines: string[] = [];
@@ -1069,24 +885,77 @@ export function compactPageBundle(limits: {
     };
     const body = document.body;
     if (!body) return lines;
+    const blockBoundary = (element: Element) =>
+      element.closest("main, section, article, aside, tr, li");
+    let pendingLabel: {
+      text: string;
+      explicitIdLabel: boolean;
+      boundary: Element | null;
+      allowDateSkip: boolean;
+    } | null = null;
+    let lastDistinctText = "";
     for (const element of [
       ...body.querySelectorAll(
-        "h1,h2,h3,h4,h5,h6,caption,p,li,dt,dd,td,th,span,strong,div,section,header",
+        "h1,h2,h3,h4,h5,h6,caption,p,li,dt,dd,td,th,span,strong,a,div,section,header",
       ),
     ].slice(0, 6_000)) {
       if (lines.length >= 120) break;
       if (
         !visible(element) ||
         element.closest(CART_SIDEBAR) ||
-        element.closest(SITE_CHROME)
+        element.closest(SITE_CHROME) ||
+        isInSupportLinkCluster(element)
       )
         continue;
       // A leaf-ish block: its own text, not a whole layout section.
       if (element.querySelector("h1,h2,h3,p,li,tr,table,section")) continue;
-      const text = elementText(element);
+      // Always walk visible non-private text so `[data-private]` / hidden
+      // descendants never leak into order-number pairing or status lines.
+      const text = clean(walkText(element));
+      if (text.length < 3 || text.length > 300) continue;
+
+      const boundary = blockBoundary(element);
+      if (pendingLabel && text !== lastDistinctText) {
+        if (pendingLabel.boundary !== boundary) {
+          pendingLabel = null;
+        } else {
+          const hashId = STANDALONE_HASH_ID.exec(text)?.[1];
+          const bareId =
+            !hashId &&
+            pendingLabel.explicitIdLabel &&
+            pendingLabel.allowDateSkip
+              ? STANDALONE_BARE_ID.exec(text)?.[1]
+              : undefined;
+          if (hashId && plausibleStandaloneId(hashId)) {
+            add(`${pendingLabel.text} #${hashId}`);
+            pendingLabel = null;
+          } else if (bareId && plausibleStandaloneId(bareId)) {
+            add(`${pendingLabel.text}: ${bareId}`);
+            pendingLabel = null;
+          } else if (
+            pendingLabel.allowDateSkip &&
+            !element.matches("h1,h2,h3,h4") &&
+            ORDER_DATE_SUBTITLE.test(text)
+          ) {
+            pendingLabel.allowDateSkip = false;
+          } else {
+            pendingLabel = null;
+          }
+        }
+      }
+      if (text !== lastDistinctText) lastDistinctText = text;
+
+      if (ORDER_HEADING_ONLY.test(text)) {
+        pendingLabel = {
+          text: text.replace(/:\s*$/u, ""),
+          explicitIdLabel: EXPLICIT_ID_LABEL.test(text),
+          boundary,
+          allowDateSkip: true,
+        };
+      }
+
       if (
         text.length < 4 ||
-        text.length > 300 ||
         !/\b(?:order|confirmation|total|receipt|invoice|purchase|paid|refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment|substitut(?:ed|ion)|adjust(?:ed|ment)s?|credit(?:ed)?|replace(?:d|ment)|status|shipped|delivered|partially)\b/iu.test(
           text,
         )
@@ -1191,19 +1060,13 @@ export function compactPageBundle(limits: {
 
   /** The row's product link title and link, else its first titled cell. */
   const lineTitle = (row: Element, allowCollapsed = false) => {
-    const readable = (element: Element) =>
-      allowCollapsed ? !element.closest(PRIVATE) : visible(element);
-    const readText = (element: Element) =>
-      allowCollapsed
-        ? clean(nonPrivateText(element))
-        : clean(visibleText(element));
     let fallbackAnchor: {
       title: string;
       productUrl: string | undefined;
     } | null = null;
     for (const anchor of row.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-      if (!readable(anchor)) continue;
-      const label = readText(anchor);
+      if (!readableElement(anchor, allowCollapsed)) continue;
+      const label = clean(walkText(anchor, allowCollapsed));
       if (
         label.length < 2 ||
         !/\p{L}/u.test(label) ||
@@ -1220,14 +1083,15 @@ export function compactPageBundle(limits: {
     for (const candidate of row.querySelectorAll(
       "[itemprop=name], [class*='title' i], [class*='name' i], h2, h3, h4, h5, strong, b",
     )) {
-      if (!readable(candidate)) continue;
-      const label = readText(candidate);
+      if (!readableElement(candidate, allowCollapsed)) continue;
+      const label = clean(walkText(candidate, allowCollapsed));
       if (label.length >= 2 && /\p{L}/u.test(label) && !NOT_TITLE.test(label))
         return { title: label, productUrl: undefined };
     }
     for (const cell of row.querySelectorAll("td, th, div, span, p")) {
-      if (!readable(cell) || cell.children.length > 2) continue;
-      const label = readText(cell);
+      if (!readableElement(cell, allowCollapsed) || cell.children.length > 2)
+        continue;
+      const label = clean(walkText(cell, allowCollapsed));
       if (
         label.length >= 2 &&
         /\p{L}/u.test(label) &&
@@ -1257,7 +1121,7 @@ export function compactPageBundle(limits: {
       "[class*='variant' i], [class*='option' i]",
     )) {
       if (!visible(candidate)) continue;
-      variant = clean(visibleText(candidate));
+      variant = clean(walkText(candidate));
       if (variant && variant !== title) break;
       variant = "";
     }
@@ -1285,7 +1149,7 @@ export function compactPageBundle(limits: {
   ): string | undefined => {
     const image = [...row.querySelectorAll("img")].find(
       (candidate) =>
-        (allowCollapsed ? !candidate.closest(PRIVATE) : visible(candidate)) &&
+        readableElement(candidate, allowCollapsed) &&
         !(candidate.naturalWidth > 0 && candidate.naturalWidth < 16) &&
         !(candidate.naturalHeight > 0 && candidate.naturalHeight < 16),
     );
@@ -1301,6 +1165,10 @@ export function compactPageBundle(limits: {
     }
   };
 
+  const UNIT_PRICE_BEFORE = /\b(?:unit price|price each|each)\s*:?\s*$/iu;
+  const UNIT_PRICE_AFTER =
+    /^\s*(?:\/\s*(?:each|ea\.?|unit|item)\b|\b(?:each|ea\.?|per\s+(?:item|unit|each))\b)/iu;
+
   /** One order-item row: a titled, priced row of the page's order table or cards. */
   const readOrderLine = (
     row: Element,
@@ -1309,12 +1177,10 @@ export function compactPageBundle(limits: {
     // Finished order lines never contain an interactive quantity/option picker
     // (`<select>`): those belong to shopping carts and mini-cart sidebars.
     if (row.querySelector("select")) return null;
-    const text = allowCollapsed
-      ? clean(nonPrivateText(row))
-      : clean(visibleText(row));
-    const amounts = [...text.matchAll(MONEY)].map((match) => match[0]);
+    const text = clean(walkText(row, allowCollapsed));
+    const amountMatches = [...text.matchAll(MONEY)];
     if (
-      !amounts.length ||
+      !amountMatches.length ||
       SUMMARY_ROW.test(text) ||
       isRecommendationRow(row, text)
     )
@@ -1323,12 +1189,34 @@ export function compactPageBundle(limits: {
     const title = found.title.replace(MONEY, "").trim().slice(0, 500);
     if (title.length < 2 || SUMMARY_ROW.test(title) || NOT_TITLE.test(title))
       return null;
-    const amount = parseMoney(amounts.at(-1)!);
+    const details = lineDetails(row, text, title);
+    const lastMatch = amountMatches.at(-1)!;
+    const parsedPrice = parseMoney(lastMatch[0]);
+    let isExplicitUnitPrice = false;
+    if (
+      amountMatches.length === 1 &&
+      details.quantity !== undefined &&
+      details.quantity > 1 &&
+      lastMatch.index !== undefined
+    ) {
+      const start = lastMatch.index;
+      const end = start + lastMatch[0].length;
+      const before = text.slice(Math.max(0, start - 20), start);
+      const after = text.slice(end, end + 18);
+      isExplicitUnitPrice =
+        UNIT_PRICE_BEFORE.test(before) || UNIT_PRICE_AFTER.test(after);
+    }
+    const amount = isExplicitUnitPrice ? undefined : parsedPrice;
+    const unitPrice =
+      isExplicitUnitPrice && parsedPrice !== undefined && parsedPrice >= 0
+        ? parsedPrice
+        : undefined;
     const imageSrc = lineImage(row, allowCollapsed);
     return {
       title,
-      ...lineDetails(row, text, title),
+      ...details,
       ...(amount !== undefined ? { amount } : {}),
+      ...(unitPrice !== undefined ? { unitPrice } : {}),
       ...(found.productUrl ? { productUrl: found.productUrl } : {}),
       ...(imageSrc ? { imageSrc } : {}),
     };
@@ -1340,6 +1228,8 @@ export function compactPageBundle(limits: {
     /(?:^|[\s(])(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total|(?:sub-?total|total|shipping|delivery|handling|tax|amount paid|balance due)(?:\s*\(\s*\d+\s+(?:items?|products?|units?)\s*\))?(?:\s*:|\s*(?:-\s*)?(?:[$€£¥]|US\$|CA\$|AU\$)\s*-?\d|\s+-?\d[\d,]*\.\d{2}))/iu;
   const RECOMMENDATION_HEADING =
     /\b(?:pick up where you left off|customers? also|you (?:may|might) also like|recommended for you|inspired by|similar items?|related products?|frequently bought|more items? to consider|recently viewed|sponsored|keep shopping for|buy again)\b/iu;
+  const ORDER_SECTION_HEADING =
+    /\b(?:order|shipment|delivered|arriving|purchased)\b/iu;
 
   const productLinkKey = (anchor: HTMLAnchorElement) => {
     const safe = productLink(anchor.getAttribute("href"));
@@ -1350,6 +1240,120 @@ export function compactPageBundle(limits: {
     return PRODUCT_HREF_PATH.test(url.pathname) ? safe : null;
   };
 
+  const CONFLICT_CUE_WORD =
+    /\b(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|(?:store|account|promo(?:tional)?|gift) ?credit|credited|credit\s+(?:applied|issued|balance)|(?:reward\s+)?points|balance\s+(?:applied|used)|split\s+(?:payment|tender)|additional\s+charges?|extra\s+charges?|price\s+adjustment|adjust(?:ed|ment)s?|substitut(?:ed|ion)|replace(?:d|ment)|dispute)\b/iu;
+  const GENERIC_POLICY_LINK =
+    /^(?:order\s+cancellation|(?:order\s+)?(?:return|refund|cancellation|exchange)\s+(?:polic(?:y|ies)|info(?:rmation)?|center|faq|help)|returns?\s*(?:&|and)\s*(?:refunds?|exchanges?|cancellations?))$/iu;
+  const clusterCache = new WeakMap<Element, boolean>();
+  const inClusterCache = new WeakMap<Element, boolean>();
+
+  /**
+   * Whether `container` is a non-semantic outside-`<main>` footer/help link
+   * cluster (e.g. a `<div><ul>...</ul></div>` of support links such as
+   * "Order Cancellation" and "Return Policy"). Fail-closed: never runs inside
+   * `<main>`, never wraps interactive disclosures/buttons/hidden text, and
+   * rejects any conflict-bearing link unless its entire label is a generic
+   * policy/help title.
+   */
+  const isSupportLinkCluster = (container: Element): boolean => {
+    const cached = clusterCache.get(container);
+    if (cached !== undefined) return cached;
+    const decide = (): boolean => {
+      if (
+        container === document.body ||
+        container === document.documentElement ||
+        !container.matches("ul, ol, div, section, aside") ||
+        container.matches(SITE_CHROME) ||
+        container.closest("main") ||
+        container.querySelector(
+          "main, table, details, button, [aria-controls], [aria-expanded]",
+        )
+      )
+        return false;
+      const anchors = [
+        ...container.querySelectorAll<HTMLAnchorElement>("a[href]"),
+      ].filter((anchor) => visible(anchor));
+      if (anchors.length < 4 || anchors.length > 160) return false;
+      for (const anchor of anchors) {
+        if (productLinkKey(anchor)) return false;
+        const label = clean(walkText(anchor));
+        if (
+          !label ||
+          label.length > 80 ||
+          HAS_MONEY.test(label) ||
+          (CONFLICT_CUE_WORD.test(label) && !GENERIC_POLICY_LINK.test(label))
+        )
+          return false;
+      }
+      const fullText = clean(walkText(container));
+      if (
+        !fullText ||
+        HAS_MONEY.test(fullText) ||
+        labeledOrderIds(fullText).length > 0 ||
+        clean(walkText(container, true)) !== fullText
+      )
+        return false;
+      let headingCount = 0;
+      const seenHeadings = new Set<Element>();
+      const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const parent = node.parentElement;
+        if (!parent || !visible(parent)) continue;
+        const chunk = clean(node.textContent);
+        if (!chunk || /^[\s|•·/–—,-]+$/u.test(chunk)) continue;
+        const anchor = parent.closest("a[href]");
+        if (anchor && container.contains(anchor)) continue;
+        const heading = parent.closest("h1, h2, h3, h4, h5, h6");
+        if (heading && container.contains(heading)) {
+          if (!seenHeadings.has(heading)) {
+            seenHeadings.add(heading);
+            headingCount += 1;
+            const hText = clean(walkText(heading));
+            if (
+              headingCount > 6 ||
+              hText.length > 60 ||
+              CONFLICT_CUE_WORD.test(hText)
+            )
+              return false;
+          }
+          continue;
+        }
+        return false;
+      }
+      return true;
+    };
+    const result = decide();
+    clusterCache.set(container, result);
+    return result;
+  };
+
+  const isInSupportLinkCluster = (element: Element): boolean => {
+    const cached = inClusterCache.get(element);
+    if (cached !== undefined) return cached;
+    const chain: Element[] = [];
+    let current: Element | null = element;
+    let matched = false;
+    while (
+      current &&
+      current !== document.body &&
+      current !== document.documentElement
+    ) {
+      const hit = inClusterCache.get(current);
+      if (hit !== undefined) {
+        matched = hit;
+        break;
+      }
+      chain.push(current);
+      if (isSupportLinkCluster(current)) {
+        matched = true;
+        break;
+      }
+      current = current.parentElement;
+    }
+    for (const node of chain) inClusterCache.set(node, matched);
+    return matched;
+  };
+
   const isProductHeading = (heading: Element) => {
     const enclosing = heading.closest<HTMLAnchorElement>("a[href]");
     if (enclosing && productLinkKey(enclosing) !== null) return true;
@@ -1358,22 +1362,25 @@ export function compactPageBundle(limits: {
     );
   };
 
+  const classifyHeading = (
+    heading: Element,
+    allowHidden: boolean,
+  ): "recommendation" | "order" | null => {
+    if (!readableElement(heading, allowHidden) || isProductHeading(heading))
+      return null;
+    const title = clean(walkText(heading, allowHidden));
+    if (RECOMMENDATION_HEADING.test(title)) return "recommendation";
+    if (ORDER_SECTION_HEADING.test(title)) return "order";
+    return null;
+  };
+
   const containsRecommendationHeading = (
     element: Element,
     allowHidden = false,
-  ): boolean => {
-    const readable = (candidate: Element) =>
-      allowHidden ? !candidate.closest(PRIVATE) : visible(candidate);
-    const readHeading = (candidate: Element) =>
-      allowHidden
-        ? clean(nonPrivateText(candidate))
-        : clean(visibleText(candidate));
-    for (const heading of element.querySelectorAll("h1, h2, h3, h4")) {
-      if (!readable(heading) || isProductHeading(heading)) continue;
-      if (RECOMMENDATION_HEADING.test(readHeading(heading))) return true;
-    }
-    return false;
-  };
+  ): boolean =>
+    [...element.querySelectorAll("h1, h2, h3, h4")].some(
+      (heading) => classifyHeading(heading, allowHidden) === "recommendation",
+    );
 
   /**
    * Whether `element` sits under a recommendation heading in its own section.
@@ -1386,12 +1393,6 @@ export function compactPageBundle(limits: {
     element: Element,
     allowHiddenHeadings = false,
   ): boolean => {
-    const headingReadable = (candidate: Element) =>
-      allowHiddenHeadings ? !candidate.closest(PRIVATE) : visible(candidate);
-    const headingText = (candidate: Element) =>
-      allowHiddenHeadings
-        ? clean(nonPrivateText(candidate))
-        : clean(visibleText(candidate));
     let child: Element | null = element;
     for (
       let depth = 0;
@@ -1400,18 +1401,11 @@ export function compactPageBundle(limits: {
     ) {
       let sibling = child.previousElementSibling;
       while (sibling) {
-        if (headingReadable(sibling)) {
+        if (readableElement(sibling, allowHiddenHeadings)) {
           if (sibling.matches("h1, h2, h3, h4")) {
-            if (!isProductHeading(sibling)) {
-              const title = headingText(sibling);
-              if (RECOMMENDATION_HEADING.test(title)) return true;
-              if (
-                /\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(
-                  title,
-                )
-              )
-                return false;
-            }
+            const kind = classifyHeading(sibling, allowHiddenHeadings);
+            if (kind === "recommendation") return true;
+            if (kind === "order") return false;
           } else if (!sibling.matches("section, article, aside, nav")) {
             // Scan unsealed headings inside `sibling` backward until hitting a
             // recommendation or order-section boundary (skipping product-card
@@ -1419,20 +1413,13 @@ export function compactPageBundle(limits: {
             const headings = [
               ...sibling.querySelectorAll("h1, h2, h3, h4"),
             ].filter((heading) => {
-              if (!headingReadable(heading) || isProductHeading(heading))
-                return false;
               const sealed = heading.closest("section, article, aside, nav");
               return !sealed || !sibling!.contains(sealed);
             });
             for (let i = headings.length - 1; i >= 0; i--) {
-              const title = headingText(headings[i]!);
-              if (RECOMMENDATION_HEADING.test(title)) return true;
-              if (
-                /\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(
-                  title,
-                )
-              )
-                return false;
+              const kind = classifyHeading(headings[i]!, allowHiddenHeadings);
+              if (kind === "recommendation") return true;
+              if (kind === "order") return false;
             }
           }
         }
@@ -1479,7 +1466,7 @@ export function compactPageBundle(limits: {
         !productLinkKey(anchor)
       )
         continue;
-      const label = clean(visibleText(anchor));
+      const label = clean(walkText(anchor));
       if (label.length < 2 || ACTION_LINK.test(label)) continue;
       let pricedFallback: Element | null = null;
       let withImage: Element | null = null;
@@ -1539,17 +1526,8 @@ export function compactPageBundle(limits: {
     element: Element;
     line: BundleLine;
   }[] => {
-    const COLLAPSED_CHROME = `${NON_LINE_CHROME},${SITE_CHROME},header,dialog,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
     const root = document.querySelector("main") ?? document.body;
     if (!root) return [];
-    const hasVisibleAncestor = (element: Element) => {
-      let ancestor = element.parentElement;
-      for (let depth = 0; ancestor && depth < 12; depth++) {
-        if (visible(ancestor)) return true;
-        ancestor = ancestor.parentElement;
-      }
-      return false;
-    };
     const collapsedSet = new Set<Element>();
     for (const anchor of [
       ...root.querySelectorAll<HTMLAnchorElement>("a[href]"),
@@ -1563,7 +1541,7 @@ export function compactPageBundle(limits: {
         !hasVisibleAncestor(anchor)
       )
         continue;
-      const label = clean(nonPrivateText(anchor));
+      const label = clean(walkText(anchor, true));
       if (label.length < 2 || ACTION_LINK.test(label)) continue;
       let current: Element | null = anchor.parentElement;
       const isDisallowedCollapsed = (candidate: Element) =>
@@ -1582,7 +1560,7 @@ export function compactPageBundle(limits: {
         depth++, current = current.parentElement
       ) {
         if (isDisallowedCollapsed(current)) break;
-        const text = clean(nonPrivateText(current));
+        const text = clean(walkText(current, true));
         if (text.length > 1_000 || SUMMARY_CUE.test(text)) break;
         if (distinctProductKeys(current, false) > 1) break;
         if (HAS_MONEY.test(text)) {
@@ -1600,17 +1578,27 @@ export function compactPageBundle(limits: {
     return found;
   };
 
-  const readOrderLines = (): BundleLine[] => {
-    const candidateSet = new Set<Element>(
+  type OrderCandidates = {
+    visibleCandidates: Set<Element>;
+    collapsedEntries: { element: Element; line: BundleLine }[];
+  };
+
+  /** Single pass of order-item candidate discovery shared by `orderLines` and `evidenceDoc`. */
+  const discoverOrderCandidates = (): OrderCandidates => {
+    const visibleCandidates = new Set<Element>(
       [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 2_000),
     );
-    // Also discover order-item `<div>` grids (linked or linkless) that do not
-    // use `<li>` or `<tr>`, never walking into chrome, carts, summary totals or
-    // recommendations.
-    discoverLinkedOrderCards(candidateSet);
-    discoverLinklessOrderCards(candidateSet);
+    discoverLinkedOrderCards(visibleCandidates);
+    discoverLinklessOrderCards(visibleCandidates);
+    return {
+      visibleCandidates,
+      collapsedEntries: discoverCollapsedOrderLines(),
+    };
+  };
+
+  const readOrderLines = (candidates: OrderCandidates): BundleLine[] => {
     const rows: { element: Element; line: BundleLine }[] = [];
-    for (const element of candidateSet) {
+    for (const element of candidates.visibleCandidates) {
       if (
         !visible(element) ||
         element.closest(NON_LINE_CHROME) ||
@@ -1626,7 +1614,7 @@ export function compactPageBundle(limits: {
     // starts folded): always merge with visible rows so mixed expanded and
     // collapsed shipments on the same page are both captured, checking hidden
     // recommendation headings too so collapsed promos never leak in.
-    const collapsed = discoverCollapsedOrderLines().filter(
+    const collapsed = candidates.collapsedEntries.filter(
       ({ element }) =>
         !insideRecommendationSection(element, true) &&
         !containsRecommendationHeading(element, true),
@@ -1652,22 +1640,17 @@ export function compactPageBundle(limits: {
       .map(({ line }) => line);
   };
 
-  const COLLAPSED_EVIDENCE_CHROME = `${NON_LINE_CHROME},${SITE_CHROME},header,dialog,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
-
-  const collectEvidenceContainers = (): Element[] => {
-    const visibleCandidateSet = new Set<Element>(
-      [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 1_500),
-    );
-    discoverLinkedOrderCards(visibleCandidateSet);
-    discoverLinklessOrderCards(visibleCandidateSet);
+  const collectEvidenceContainers = (
+    candidates: OrderCandidates,
+  ): Element[] => {
     // Collapsed containers require positive order-item evidence from
     // `discoverCollapsedOrderLines` (same-store product link + money + visible
     // ancestor); generic hidden `<li>`/`<tr>` rows never qualify.
     const collapsedContainerSet = new Set<Element>(
-      discoverCollapsedOrderLines().map(({ element }) => element),
+      candidates.collapsedEntries.map(({ element }) => element),
     );
     const allCandidates = new Set<Element>([
-      ...visibleCandidateSet,
+      ...candidates.visibleCandidates,
       ...collapsedContainerSet,
     ]);
     const validContainers = [...allCandidates].filter((element) => {
@@ -1681,11 +1664,8 @@ export function compactPageBundle(limits: {
         element.querySelector("select")
       )
         return false;
-      if (!isVisible && element.closest(COLLAPSED_EVIDENCE_CHROME))
-        return false;
-      const text = isVisible
-        ? clean(visibleText(element))
-        : clean(nonPrivateText(element));
+      if (!isVisible && element.closest(COLLAPSED_CHROME)) return false;
+      const text = clean(walkText(element, !isVisible));
       return (
         text.length >= 4 &&
         text.length <= 1_500 &&
@@ -1708,7 +1688,7 @@ export function compactPageBundle(limits: {
     if (
       !element.matches("button, summary, a, [role='button']") ||
       element.closest(PRIVATE_NON_BUTTON) ||
-      element.closest(COLLAPSED_EVIDENCE_CHROME) ||
+      element.closest(COLLAPSED_CHROME) ||
       insideRecommendationSection(element)
     )
       return false;
@@ -1734,7 +1714,7 @@ export function compactPageBundle(limits: {
         if (
           target &&
           !target.closest(PRIVATE) &&
-          !target.closest(COLLAPSED_EVIDENCE_CHROME) &&
+          !target.closest(COLLAPSED_CHROME) &&
           !roots.includes(target)
         )
           roots.push(target);
@@ -1750,7 +1730,9 @@ export function compactPageBundle(limits: {
    * `collapsed: true`) while excluding site chrome, cart sidebars, private
    * elements, and recommendation sections.
    */
-  const readEvidenceDocument = (): {
+  const readEvidenceDocument = (
+    candidates: OrderCandidates,
+  ): {
     doc: BundleEvidenceDoc;
     imageSources: Record<string, string>;
   } | null => {
@@ -1758,7 +1740,7 @@ export function compactPageBundle(limits: {
     const MAX_BLOCKS = 160;
     const MAX_LINKS = 120;
     const MAX_IMAGES = 60;
-    const itemContainers = collectEvidenceContainers();
+    const itemContainers = collectEvidenceContainers(candidates);
     const itemContainerSet = new Set(itemContainers);
     const groupIds = new Map<Element, string>();
     const groupIdFor = (element: Element): string | undefined => {
@@ -1774,15 +1756,6 @@ export function compactPageBundle(limits: {
         current = current.parentElement;
       }
       return undefined;
-    };
-
-    const hasVisibleAncestor = (element: Element) => {
-      let ancestor = element.parentElement;
-      for (let depth = 0; ancestor && depth < 12; depth++) {
-        if (visible(ancestor)) return true;
-        ancestor = ancestor.parentElement;
-      }
-      return false;
     };
 
     const blocks: BundleEvidenceBlock[] = [];
@@ -1802,12 +1775,7 @@ export function compactPageBundle(limits: {
       if (!rawHref || RECOMMENDATION_LINK.test(rawHref)) return null;
       const href = productLink(rawHref);
       if (!href) return null;
-      const label = sliceSafe(
-        isCollapsed
-          ? clean(nonPrivateText(anchor))
-          : clean(visibleText(anchor)),
-        300,
-      );
+      const label = sliceSafe(clean(walkText(anchor, isCollapsed)), 300);
       if (label && ACTION_LINK.test(label)) return null;
       const dedupeKey = `${groupId ?? ""}\0${href}`;
       const existing = linkByKey.get(dedupeKey);
@@ -1920,6 +1888,7 @@ export function compactPageBundle(limits: {
         element.closest(PRIVATE) ||
         element.closest(SITE_CHROME) ||
         element.closest(CART_SIDEBAR) ||
+        isInSupportLinkCluster(element) ||
         insideRecommendationSection(element, isCollapsed)
       )
         continue;
@@ -1929,7 +1898,7 @@ export function compactPageBundle(limits: {
 
       if (
         isCollapsed &&
-        (element.closest(COLLAPSED_EVIDENCE_CHROME) ||
+        (element.closest(COLLAPSED_CHROME) ||
           !hasVisibleAncestor(element) ||
           (!isContainer &&
             !element.closest("details") &&
@@ -1944,12 +1913,7 @@ export function compactPageBundle(limits: {
       )
         continue;
 
-      const text = sliceSafe(
-        isCollapsed
-          ? clean(nonPrivateText(element))
-          : clean(visibleText(element)),
-        600,
-      );
+      const text = sliceSafe(clean(walkText(element, isCollapsed)), 600);
       if (text.length < 2 || isRecommendationRow(element, text)) continue;
 
       const groupId = groupIdFor(element);
@@ -2068,8 +2032,6 @@ export function compactPageBundle(limits: {
   };
   const CARD_STATUS =
     /\b(?:delivered|shipped|confirmed|placed|cancelled|canceled|processing|ordered|in transit|out for delivery|fulfilled|completed|pending)\b/iu;
-  const HAS_MONEY =
-    /(?:-\s?)?(?:[$€£]\s?-?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2}\s?(?:USD|EUR|GBP|CAD|AUD))/u;
   /**
    * Hash-prefixed order numbers on order-list cards (`#501234 · $42.00 USD`,
    * `# AB12345678`) that omit the literal word "Order". Used only inside
@@ -2132,7 +2094,7 @@ export function compactPageBundle(limits: {
         continue;
       const label = clean(
         [
-          visibleText(anchor),
+          walkText(anchor),
           anchor.getAttribute("aria-label") ?? "",
           anchor.getAttribute("title") ?? "",
         ].join(" "),
@@ -2218,9 +2180,7 @@ export function compactPageBundle(limits: {
   };
 
   const readQueryOrderIds = () => {
-    const shownText = document.body
-      ? ((document.body as HTMLElement).innerText ?? "")
-      : "";
+    const shownText = document.body ? walkText(document.body) : "";
     const ids: { value: string; shown: boolean }[] = [];
     const params = new URL(location.href).searchParams;
     for (const name of [
@@ -2330,7 +2290,10 @@ export function compactPageBundle(limits: {
             : "page";
   const pageKind = kind();
   const ordersPossible = pageKind !== "pdf" && pageKind !== "recipe";
-  const evidence = ordersPossible ? readEvidenceDocument() : null;
+  const orderCandidates = ordersPossible ? discoverOrderCandidates() : null;
+  const evidence = orderCandidates
+    ? readEvidenceDocument(orderCandidates)
+    : null;
 
   return {
     pageUrl,
@@ -2346,7 +2309,7 @@ export function compactPageBundle(limits: {
     candidateImageUrls: readImages(),
     identifiers,
     lines: ordersPossible ? readLines() : [],
-    orderLines: ordersPossible ? readOrderLines() : [],
+    orderLines: orderCandidates ? readOrderLines(orderCandidates) : [],
     ...(evidence
       ? {
           evidenceDoc: evidence.doc,

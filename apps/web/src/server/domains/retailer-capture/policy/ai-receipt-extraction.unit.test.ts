@@ -8,7 +8,9 @@ import {
 
 import {
   captureInputFromExtraction,
+  conservationRefusal,
   isCleanPaymentMethod,
+  normalizeCountedLineAmounts,
   normalizeExtractedDate,
   orderFromJsonLd,
   previewOnlyReasons,
@@ -202,5 +204,125 @@ describe("date normalization for capture ingestion", () => {
     );
     expect(out.orders[0]?.orderedAt).toBe("2026-04-05");
     expect(out.orders[0]?.merchant).toBe("Synthetic Shop");
+  });
+});
+
+describe("counted line amount normalization", () => {
+  it("computes integer-cent line totals when only integer count and whole-cent unitPrice are printed", () => {
+    const base = orderFromJsonLd([order("Visa")])!;
+    const raw = {
+      ...base,
+      total: 22.65,
+      subtotal: 21.15,
+      charges: [{ kind: "tax" as const, label: "Tax", amount: 1.5 }],
+      payments: [
+        {
+          tender: "card" as const,
+          label: "Visa",
+          amount: 22.65,
+          cardLastFour: "4242",
+        },
+      ],
+      lines: [
+        {
+          title: "Synthetic Tile A",
+          quantity: 3,
+          unit: null,
+          unitPrice: 4.25,
+          amount: null,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        },
+        {
+          title: "Synthetic Tile B",
+          quantity: 4,
+          unit: null,
+          unitPrice: 2.1,
+          amount: null,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        },
+      ],
+    };
+    const normalized = normalizeCountedLineAmounts(raw);
+    expect(normalized.lines.map((l) => l.amount)).toEqual([12.75, 8.4]);
+    expect(conservationRefusal(normalized)).toBeNull();
+  });
+
+  it("never overwrites printed amounts or infers weighed/fractional-cent lines", () => {
+    const base = orderFromJsonLd([order("Visa")])!;
+    const raw = {
+      ...base,
+      lines: [
+        {
+          title: "Printed Amount Item",
+          quantity: 2,
+          unit: null,
+          unitPrice: 3.0,
+          amount: 5.5,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        },
+        {
+          title: "Weighed Produce",
+          quantity: 2,
+          unit: "lb",
+          unitPrice: 2.5,
+          amount: null,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        },
+        {
+          title: "Fractional Unit Price",
+          quantity: 3,
+          unit: null,
+          unitPrice: 1.115,
+          amount: null,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        },
+        {
+          title: "Sub-Cent Drift Unit Price",
+          quantity: 2,
+          unit: null,
+          unitPrice: 1.000000001,
+          amount: null,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        },
+        {
+          title: "Unsafe Integer Quantity",
+          quantity: 2 ** 53,
+          unit: null,
+          unitPrice: 0,
+          amount: null,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        },
+      ],
+    };
+    const normalized = normalizeCountedLineAmounts(raw);
+    expect(normalized).toBe(raw);
+    expect(normalized.lines.map((l) => l.amount)).toEqual([
+      5.5,
+      null,
+      null,
+      null,
+      null,
+    ]);
   });
 });

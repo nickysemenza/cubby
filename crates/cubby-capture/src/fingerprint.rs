@@ -35,13 +35,17 @@ pub fn receipt_fingerprint(input: &FingerprintInput) -> Option<String> {
         .line_evidence
         .iter()
         .map(|line| {
-            Value::Array(vec![
+            let mut row = vec![
                 Value::String(js::collapse(&line.title.to_lowercase())),
                 optional_number(line.quantity),
                 optional_number(line.amount),
                 optional_string(line.product_url.as_deref()),
                 optional_string(line.image_url.as_deref()),
-            ])
+            ];
+            if line.unit_price.is_some() {
+                row.push(optional_number(line.unit_price));
+            }
+            Value::Array(row)
         })
         .collect();
     let mut facts = String::from("{\"host\":");
@@ -104,6 +108,25 @@ mod tests {
         assert_eq!(
             receipt_fingerprint(&inspection(base())).as_deref(),
             Some(expected.as_str())
+        );
+    }
+
+    #[test]
+    fn unit_price_reallocation_changes_fingerprint() {
+        let mut first = base();
+        first["lineEvidence"] = json!([
+            {"title": "Item A", "quantity": 2, "unitPrice": 2.0},
+            {"title": "Item B", "quantity": 2, "unitPrice": 4.0}
+        ]);
+        first["total"] = json!(12.0);
+        let mut second = first.clone();
+        second["lineEvidence"] = json!([
+            {"title": "Item A", "quantity": 2, "unitPrice": 3.0},
+            {"title": "Item B", "quantity": 2, "unitPrice": 3.0}
+        ]);
+        assert_ne!(
+            receipt_fingerprint(&inspection(first)),
+            receipt_fingerprint(&inspection(second))
         );
     }
 
