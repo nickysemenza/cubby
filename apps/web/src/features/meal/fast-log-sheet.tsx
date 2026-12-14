@@ -1,0 +1,2433 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import {
+  parseShortcodeFor,
+  type LedgerPartyShortcode,
+  type MealRecipeId,
+  type MealShortcode,
+  type ProductShortcode,
+  type RecipeShortcode,
+} from "@cubby/schemas/identifiers";
+import {
+  saveMealFoodInput,
+  type MealFoodAmount,
+  type MealFoodNutrients,
+  type MealNutritionFood,
+  type SaveMealFoodInput,
+} from "@cubby/schemas/meal";
+import {
+  MEAL_TYPE_LABELS,
+  mealTypeValues,
+  type MealType,
+} from "@cubby/schemas/meal-classification";
+import type { productLookupUpcOut } from "@cubby/schemas/product";
+import { getErrorMessage } from "@cubby/shared";
+import { countLabel } from "@cubby/shared/pluralize";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { cn } from "cn";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { toast } from "sonner";
+import type { z } from "zod";
+
+import type { ListRowOf } from "~/entity/display/list-renderer-types";
+import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
+import { entityDetailFor } from "~/entity/entity-detail";
+import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
+import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
+import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { product as productOps } from "~/integrations/tanstack-query/generated/domains/product.gen";
+import { barcodeForLookup } from "~/lib/barcode";
+import { formatCalendarDay } from "~/lib/date-format";
+import { householdHour, shiftPlainDate } from "~/lib/household-date";
+import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
+import { formatCount } from "~/lib/number-format";
+import { compactEstimateText } from "~/lib/nutrition-format";
+import { formatYieldContainersLabel } from "~/lib/preparation-yield";
+import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
+import { draftNumber, numberDraft, NumberInput } from "~/ui/forms/number-input";
+import { ActivityIcon } from "~/ui/icons/activity.gen";
+import { AddPhotoIcon } from "~/ui/icons/add-photo.gen";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { CaloriesIcon } from "~/ui/icons/calories.gen";
+import { CameraIcon } from "~/ui/icons/camera.gen";
+import { CookIcon } from "~/ui/icons/cook.gen";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { HistoryIcon } from "~/ui/icons/history.gen";
+import { LabelsIcon } from "~/ui/icons/labels.gen";
+import { PeopleIcon } from "~/ui/icons/people.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
+import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
+import { Checkbox } from "~/ui/primitives/checkbox";
+import { Description } from "~/ui/primitives/description";
+import { Input } from "~/ui/primitives/input";
+import { Label } from "~/ui/primitives/label";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { Textarea } from "~/ui/primitives/textarea";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
+import { Well } from "~/ui/surfaces/sunroom";
+
+import {
+  computeBudgetImpact,
+  defaultSlotForHour,
+  deltaFromTotals,
+  extractRecentAndFrequentFoods,
+  impliedMacroKcal,
+  mealSlotDisplayName,
+  parseVoiceOrTextFoodEstimate,
+  sortMealsChronologically,
+  type BudgetDelta,
+  type DiaryPersonBudget,
+  type ParsedFoodDraft,
+  type RecentFoodItem,
+} from "./diary-model";
+import { FoodAmountEditor, formatFoodAmount } from "./food-amount-editor";
+import { useInvalidateMeals } from "./use-meal-mutations";
+
+export type FastLogMode =
+  | "recent"
+  | "quick"
+  | "barcode"
+  | "photo"
+  | "voice"
+  | "leftovers";
+
+const FAST_LOG_TABS: readonly {
+  id: FastLogMode;
+  label: string;
+}[] = [
+  { id: "recent", label: "Recent & Search" },
+  { id: "quick", label: "Quick macros" },
+  { id: "barcode", label: "Barcode" },
+  { id: "photo", label: "Photo" },
+  { id: "voice", label: "Voice" },
+  { id: "leftovers", label: "Leftovers" },
+];
+
+type ProductLookupUpcOut = z.output<typeof productLookupUpcOut>;
+type MealDayOption = MealNutritionFood["meal"];
+
+type WhoSelection = LedgerPartyShortcode | "both";
+
+type BrowserBarcodeResult = { rawValue?: string };
+type BrowserBarcodeDetector = {
+  detect: (source: HTMLVideoElement) => Promise<BrowserBarcodeResult[]>;
+};
+type BrowserBarcodeDetectorCtor = new (options?: {
+  formats?: string[];
+}) => BrowserBarcodeDetector;
+
+type BrowserSpeechAlternative = { transcript: string };
+type BrowserSpeechResult = {
+  0?: BrowserSpeechAlternative;
+  isFinal?: boolean;
+};
+type BrowserSpeechEvent = {
+  results: ArrayLike<BrowserSpeechResult>;
+};
+type BrowserSpeechRecognition = EventTarget & {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  start: () => void;
+  stop: () => void;
+};
+type BrowserSpeechCtor = new () => BrowserSpeechRecognition;
+
+function getSpeechRecognitionCtor(): BrowserSpeechCtor | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as {
+    SpeechRecognition?: BrowserSpeechCtor;
+    webkitSpeechRecognition?: BrowserSpeechCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
+function getBarcodeDetectorCtor(): BrowserBarcodeDetectorCtor | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as {
+    BarcodeDetector?: BrowserBarcodeDetectorCtor;
+  };
+  return win.BarcodeDetector ?? null;
+}
+
+const PARTNER_SCALE_PRESETS = [0.5, 0.75, 1, 1.25, 1.5] as const;
+
+export function FastLogSheet({
+  open,
+  date,
+  initialMode = "recent",
+  initialMealId = null,
+  initialMealType = null,
+  initialWho,
+  dayMeals,
+  budgets,
+  onClose,
+  onSelectRecipe,
+  onOpenBalancer,
+}: {
+  open: boolean;
+  date: string;
+  initialMode?: FastLogMode;
+  initialMealId?: MealShortcode | null;
+  initialMealType?: MealType | null;
+  initialWho: WhoSelection;
+  dayMeals: readonly MealDayOption[];
+  budgets: readonly DiaryPersonBudget[];
+  onClose: () => void;
+  onSelectRecipe: (mealId: MealShortcode, recipeId: RecipeShortcode) => void;
+  onOpenBalancer: (target: {
+    targetMealId: MealShortcode;
+    sourceMealId: MealShortcode;
+    mealRecipeId: MealRecipeId;
+  }) => void;
+}) {
+  if (!open) return null;
+  return (
+    <FastLogSheetContent
+      key={`${date}:${initialMode}:${initialMealId ?? "new"}:${initialMealType ?? "auto"}:${initialWho}`}
+      date={date}
+      initialMode={initialMode}
+      initialMealId={initialMealId}
+      initialMealType={initialMealType}
+      initialWho={initialWho}
+      dayMeals={dayMeals}
+      budgets={budgets}
+      onClose={onClose}
+      onSelectRecipe={onSelectRecipe}
+      onOpenBalancer={onOpenBalancer}
+    />
+  );
+}
+
+function FastLogSheetContent({
+  date,
+  initialMode,
+  initialMealId,
+  initialMealType,
+  initialWho,
+  dayMeals,
+  budgets,
+  onClose,
+  onSelectRecipe,
+  onOpenBalancer,
+}: Omit<Parameters<typeof FastLogSheet>[0], "open">) {
+  const invalidate = useInvalidateMeals();
+  const [mode, setMode] = useState<FastLogMode>(initialMode ?? "recent");
+  const sortedDayMeals = useMemo(
+    () => sortMealsChronologically(dayMeals),
+    [dayMeals],
+  );
+  const [selectedMealId, setSelectedMealId] = useState<MealShortcode | "new">(
+    () => {
+      if (initialMealId) return initialMealId;
+      if (initialMealType) {
+        const match = sortedDayMeals.find(
+          (m) => fieldValueOf(m.fields.mealType) === initialMealType,
+        );
+        if (match) return match.id;
+        return "new";
+      }
+      return sortedDayMeals[0]?.id ?? "new";
+    },
+  );
+  const [newSlotType, setNewSlotType] = useState<MealType>(
+    () => initialMealType ?? defaultSlotForHour(householdHour()),
+  );
+  const [who, setWho] = useState<WhoSelection>(() => {
+    if (initialWho === "both" && budgets.length > 1) return "both";
+    if (
+      initialWho !== "both" &&
+      budgets.some((b) => b.eater.id === initialWho)
+    ) {
+      return initialWho;
+    }
+    return budgets[0]?.eater.id ?? "both";
+  });
+  const [partnerScale, setPartnerScale] = useState<number>(1);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const recentWindowQuery = useQuery(
+    meal.getByDateRange.queryOptions({
+      from: shiftPlainDate(date, -21),
+      to: date,
+    }),
+  );
+
+  const createMeal = useMutation(
+    entityMutationOptionsFactory("meal", "create")(),
+  );
+  const saveFood = useMutation(meal.saveFoods.mutationOptions());
+
+  const targetBudgets = useMemo(() => {
+    if (who === "both") return budgets;
+    const match = budgets.find((b) => b.eater.id === who);
+    return match ? [match] : budgets.slice(0, 1);
+  }, [who, budgets]);
+
+  const primaryEaterId = who === "both" ? (budgets[0]?.eater.id ?? null) : who;
+
+  /** Resolve or lazily create the target meal for `date` right on save. */
+  const ensureMealId = useCallback(async (): Promise<MealShortcode> => {
+    if (selectedMealId !== "new") return selectedMealId;
+    const created = await createMeal.mutateAsync({
+      date,
+      name: null,
+      mealType: newSlotType,
+      mealKind: "cooked",
+    });
+    const code = parseShortcodeFor("meal", created.id);
+    setSelectedMealId(code);
+    return code;
+  }, [selectedMealId, createMeal, date, newSlotType]);
+
+  /** Save one food input for either the selected member or both members. */
+  const saveForSelectedEaters = useCallback(
+    async (
+      buildInput: (
+        mealId: MealShortcode,
+        eaterId: LedgerPartyShortcode,
+        scale: number,
+      ) => SaveMealFoodInput | SaveMealFoodInput[],
+      successLabel: string,
+    ) => {
+      if (targetBudgets.length === 0) {
+        toast.error("No household member is available to log for.");
+        return;
+      }
+      setIsSubmitting(true);
+      try {
+        const mealId = await ensureMealId();
+        const entries = targetBudgets.flatMap(({ eater }, i) => {
+          const payload = buildInput(
+            mealId,
+            eater.id,
+            i === 0 ? 1 : partnerScale,
+          );
+          return (Array.isArray(payload) ? payload : [payload]).map((entry) =>
+            saveMealFoodInput.parse(entry),
+          );
+        });
+        await saveFood.mutateAsync({ entries });
+        invalidate();
+        toast.success(
+          targetBudgets.length > 1
+            ? `${successLabel} logged for ${targetBudgets.map((b) => b.eater.name).join(" & ")}`
+            : `${successLabel} logged`,
+        );
+      } catch (error) {
+        toast.error(getErrorMessage(error) || "Could not save food entry");
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [targetBudgets, ensureMealId, partnerScale, saveFood, invalidate],
+  );
+
+  const selectedMealLabel = useMemo(() => {
+    if (selectedMealId === "new") {
+      return `New ${MEAL_TYPE_LABELS[newSlotType].toLowerCase()}`;
+    }
+    const found = sortedDayMeals.find((m) => m.id === selectedMealId);
+    return found ? mealSlotDisplayName(found) : "Meal";
+  }, [selectedMealId, newSlotType, sortedDayMeals]);
+
+  return (
+    <Overlay
+      open
+      placement="panel"
+      size="lg"
+      onOpenChange={(next) => {
+        if (!next && !isSubmitting) onClose();
+      }}
+      title="Log food"
+      description={`${formatCalendarDay(date, "weekdayMonthDay")} · ${selectedMealLabel}`}
+    >
+      <Stack gap="md">
+        {/* Target meal + member context bar */}
+        <Well className="flex flex-col gap-3 border border-hairline-soft p-3">
+          <div className="flex flex-col gap-1.5">
+            <span className="text-2xs font-medium text-muted-foreground">
+              Meal slot
+            </span>
+            <Row gap="xs" wrap align="center">
+              {sortedDayMeals.map((m) => (
+                <Button
+                  key={m.id}
+                  type="button"
+                  size="xs"
+                  variant={selectedMealId === m.id ? "default" : "outline"}
+                  onClick={() => setSelectedMealId(m.id)}
+                >
+                  {mealSlotDisplayName(m)}
+                </Button>
+              ))}
+              <Button
+                type="button"
+                size="xs"
+                variant={selectedMealId === "new" ? "default" : "outline"}
+                onClick={() => setSelectedMealId("new")}
+              >
+                <AddIcon className="size-3" />
+                New slot
+              </Button>
+            </Row>
+            {selectedMealId === "new" ? (
+              <Row gap="xs" wrap className="mt-1">
+                {mealTypeValues.map((slot) => (
+                  <button
+                    key={slot}
+                    type="button"
+                    onClick={() => setNewSlotType(slot)}
+                    className={cn(
+                      "rounded-full border px-2.5 py-0.5 text-2xs font-medium transition-colors",
+                      newSlotType === slot
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-sheet text-foreground-secondary hover:bg-well",
+                    )}
+                  >
+                    {MEAL_TYPE_LABELS[slot]}
+                  </button>
+                ))}
+              </Row>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft pt-2.5">
+            <Row align="center" gap="xs" wrap>
+              <span className="text-2xs font-medium text-muted-foreground">
+                Logging for
+              </span>
+              {budgets.map((b) => (
+                <Button
+                  key={b.eater.id}
+                  type="button"
+                  size="xs"
+                  variant={who === b.eater.id ? "default" : "outline"}
+                  onClick={() => setWho(b.eater.id)}
+                >
+                  {b.eater.name}
+                </Button>
+              ))}
+              {budgets.length > 1 ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={who === "both" ? "default" : "outline"}
+                  onClick={() => setWho("both")}
+                >
+                  <PeopleIcon className="size-3" />
+                  Both
+                </Button>
+              ) : null}
+            </Row>
+
+            {who === "both" && budgets.length > 1 ? (
+              <Row align="center" gap="xs" wrap>
+                <span className="text-2xs text-muted-foreground">
+                  {budgets[1]!.eater.name} portion:
+                </span>
+                {PARTNER_SCALE_PRESETS.map((scale) => (
+                  <button
+                    key={scale}
+                    type="button"
+                    onClick={() => setPartnerScale(scale)}
+                    className={cn(
+                      "rounded-chip border px-1.5 py-0.5 font-mono text-2xs tabular-nums transition-colors",
+                      partnerScale === scale
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-sheet text-foreground-secondary hover:bg-well",
+                    )}
+                  >
+                    {scale}×
+                  </button>
+                ))}
+              </Row>
+            ) : null}
+          </div>
+        </Well>
+
+        {/* Fast-log mode switcher */}
+        <div
+          role="tablist"
+          aria-label="Logging method"
+          className="flex flex-wrap gap-1 rounded-control border border-border bg-well p-1"
+        >
+          {FAST_LOG_TABS.map((tab) => {
+            const active = mode === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setMode(tab.id)}
+                className={cn(
+                  "min-h-8 flex-1 rounded-[calc(var(--brand-radius-control)-2px)] px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  active
+                    ? "bg-sheet text-foreground-strong shadow-[var(--shadow-sheet)]"
+                    : "text-foreground-secondary hover:text-foreground",
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Mode panel body */}
+        {mode === "recent" ? (
+          <RecentAndSearchPanel
+            recentMeals={recentWindowQuery.data}
+            isLoading={recentWindowQuery.isLoading}
+            preferredEaterId={primaryEaterId}
+            isSubmitting={isSubmitting}
+            onQuickLogItem={(item) => {
+              if (item.sourceKind === "recipe") {
+                void ensureMealId().then((mealId) => {
+                  onClose();
+                  onSelectRecipe(mealId, item.recipeId);
+                });
+                return;
+              }
+              void saveForSelectedEaters((mealId, eaterId, scale) => {
+                if (item.sourceKind === "product") {
+                  const base = item.amount ?? { value: 1, unit: "serving" };
+                  return {
+                    mealId,
+                    ledgerPartyId: eaterId,
+                    sourceKind: "product",
+                    productId: item.productId,
+                    amount: {
+                      value: Math.round(base.value * scale * 100) / 100,
+                      unit: base.unit,
+                    },
+                    isEstimate: item.isEstimate,
+                  };
+                }
+                if (item.sourceKind === "ingredient") {
+                  const base = item.amount ?? { value: 100, unit: "g" };
+                  return {
+                    mealId,
+                    ledgerPartyId: eaterId,
+                    sourceKind: "ingredient",
+                    ingredientId: item.ingredientId,
+                    amount: {
+                      value: Math.round(base.value * scale * 100) / 100,
+                      unit: base.unit,
+                    },
+                    isEstimate: item.isEstimate,
+                  };
+                }
+                const scaledNutrients = scaleManualNutrients(
+                  item.nutrients,
+                  scale,
+                );
+                return {
+                  mealId,
+                  ledgerPartyId: eaterId,
+                  sourceKind: "manual",
+                  name: item.name,
+                  amount: item.amount
+                    ? {
+                        value:
+                          Math.round(item.amount.value * scale * 100) / 100,
+                        unit: item.amount.unit,
+                      }
+                    : null,
+                  nutrients: scaledNutrients,
+                  isEstimate: item.isEstimate,
+                };
+              }, item.name);
+            }}
+            onPickProduct={(productId, productName, amount) => {
+              void saveForSelectedEaters(
+                (mealId, eaterId, scale) => ({
+                  mealId,
+                  ledgerPartyId: eaterId,
+                  sourceKind: "product",
+                  productId,
+                  amount: {
+                    value: Math.round(amount.value * scale * 100) / 100,
+                    unit: amount.unit,
+                  },
+                  isEstimate: false,
+                }),
+                productName,
+              );
+            }}
+            onPickIngredient={(ingredientId, ingredientName, amount) => {
+              void saveForSelectedEaters(
+                (mealId, eaterId, scale) => ({
+                  mealId,
+                  ledgerPartyId: eaterId,
+                  sourceKind: "ingredient",
+                  ingredientId,
+                  amount: {
+                    value: Math.round(amount.value * scale * 100) / 100,
+                    unit: amount.unit,
+                  },
+                  isEstimate: false,
+                }),
+                ingredientName,
+              );
+            }}
+            onPickRecipe={(recipeId) => {
+              void ensureMealId().then((mealId) => {
+                onClose();
+                onSelectRecipe(mealId, recipeId);
+              });
+            }}
+          />
+        ) : null}
+
+        {mode === "quick" ? (
+          <QuickMacrosPanel
+            defaultLabel={`Quick macros · ${selectedMealLabel}`}
+            targetBudgets={targetBudgets}
+            partnerScale={partnerScale}
+            isSubmitting={isSubmitting}
+            onSave={(draft) => {
+              void saveForSelectedEaters(
+                (mealId, eaterId, scale) => ({
+                  mealId,
+                  ledgerPartyId: eaterId,
+                  sourceKind: "manual",
+                  name: draft.name,
+                  amount: null,
+                  nutrients: scaleManualNutrients(draft.nutrients, scale),
+                  isEstimate: draft.isEstimate,
+                }),
+                draft.name,
+              ).then(() => onClose());
+            }}
+          />
+        ) : null}
+
+        {mode === "barcode" ? (
+          <BarcodeLogPanel
+            targetBudgets={targetBudgets}
+            partnerScale={partnerScale}
+            isSubmitting={isSubmitting}
+            onLogProduct={(productId, productName, amount) => {
+              void saveForSelectedEaters(
+                (mealId, eaterId, scale) => ({
+                  mealId,
+                  ledgerPartyId: eaterId,
+                  sourceKind: "product",
+                  productId,
+                  amount: {
+                    value: Math.round(amount.value * scale * 100) / 100,
+                    unit: amount.unit,
+                  },
+                  isEstimate: false,
+                }),
+                productName,
+              ).then(() => onClose());
+            }}
+          />
+        ) : null}
+
+        {mode === "photo" ? (
+          <PhotoEstimatePanel
+            targetBudgets={targetBudgets}
+            partnerScale={partnerScale}
+            isSubmitting={isSubmitting}
+            onSaveItems={async (items) => {
+              await saveMultipleDrafts(items, saveForSelectedEaters);
+              onClose();
+            }}
+          />
+        ) : null}
+
+        {mode === "voice" ? (
+          <VoiceEstimatePanel
+            targetBudgets={targetBudgets}
+            partnerScale={partnerScale}
+            isSubmitting={isSubmitting}
+            onSaveItems={async (items) => {
+              await saveMultipleDrafts(items, saveForSelectedEaters);
+              onClose();
+            }}
+          />
+        ) : null}
+
+        {mode === "leftovers" ? (
+          <LeftoversQuickPanel
+            date={date}
+            recentMeals={recentWindowQuery.data}
+            isLoading={recentWindowQuery.isLoading}
+            ensureMealId={ensureMealId}
+            onOpenBalancer={(choice) => {
+              void ensureMealId().then((targetMealId) => {
+                onClose();
+                onOpenBalancer({
+                  targetMealId,
+                  sourceMealId: choice.sourceMealId,
+                  mealRecipeId: choice.mealRecipeId,
+                });
+              });
+            }}
+          />
+        ) : null}
+      </Stack>
+    </Overlay>
+  );
+}
+
+// ── Shared helpers ───────────────────────────────────────────────────────────
+
+function scaleManualNutrients(
+  nutrients: MealFoodNutrients,
+  scale: number,
+): MealFoodNutrients {
+  if (scale === 1) return nutrients;
+  const out: MealFoodNutrients = {};
+  for (const [key, value] of Object.entries(nutrients)) {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      out[key as keyof MealFoodNutrients] = Math.round(value * scale * 10) / 10;
+    }
+  }
+  return out;
+}
+
+function buildNutrientsFromDraft(draft: ParsedFoodDraft): MealFoodNutrients {
+  const out: MealFoodNutrients = {};
+  const assign = (
+    key: "kcal" | "protein" | "carbs" | "fat" | "fiber",
+    text: string,
+  ) => {
+    const n = Number(text.trim());
+    if (text.trim() !== "" && Number.isFinite(n) && n >= 0) {
+      out[key] = n;
+    }
+  };
+  assign("kcal", draft.kcal);
+  assign("protein", draft.protein);
+  assign("carbs", draft.carbs);
+  assign("fat", draft.fat);
+  assign("fiber", draft.fiber);
+  return out;
+}
+
+async function saveMultipleDrafts(
+  items: readonly ParsedFoodDraft[],
+  saveForSelectedEaters: (
+    buildInput: (
+      mealId: MealShortcode,
+      eaterId: LedgerPartyShortcode,
+      scale: number,
+    ) => SaveMealFoodInput | SaveMealFoodInput[],
+    successLabel: string,
+  ) => Promise<void>,
+) {
+  await saveForSelectedEaters(
+    (mealId, eaterId, scale) =>
+      items.map((item): SaveMealFoodInput => ({
+        mealId,
+        ledgerPartyId: eaterId,
+        sourceKind: "manual",
+        name: item.name.trim() || "Estimated food",
+        amount: item.amount
+          ? {
+              value: Math.round(item.amount.value * scale * 100) / 100,
+              unit: item.amount.unit,
+            }
+          : null,
+        nutrients: scaleManualNutrients(buildNutrientsFromDraft(item), scale),
+        isEstimate: item.isEstimate,
+      })),
+    items.length === 1 ? items[0]!.name.trim() || "Estimate" : "Foods",
+  );
+}
+
+function LiveBudgetImpactStrip({
+  targetBudgets,
+  baseDelta,
+  partnerScale,
+}: {
+  targetBudgets: readonly DiaryPersonBudget[];
+  baseDelta: BudgetDelta;
+  partnerScale: number;
+}) {
+  if (
+    targetBudgets.length === 0 ||
+    (baseDelta.kcal == null && baseDelta.protein == null)
+  ) {
+    return null;
+  }
+  return (
+    <Well className="flex flex-col gap-2 border border-hairline-soft p-2.5">
+      <span className="text-2xs font-medium text-muted-foreground">
+        {targetBudgets.length > 1
+          ? "Both budgets after logging"
+          : "Budget after logging"}
+      </span>
+      <div
+        className={cn(
+          "grid gap-2",
+          targetBudgets.length > 1 ? "sm:grid-cols-2" : "grid-cols-1",
+        )}
+      >
+        {targetBudgets.map((budget, index) => {
+          const scale = index === 0 ? 1 : partnerScale;
+          const scaledDelta: BudgetDelta = {
+            kcal: baseDelta.kcal != null ? baseDelta.kcal * scale : null,
+            protein:
+              baseDelta.protein != null ? baseDelta.protein * scale : null,
+            carbs: baseDelta.carbs != null ? baseDelta.carbs * scale : null,
+            fat: baseDelta.fat != null ? baseDelta.fat * scale : null,
+          };
+          const impact = computeBudgetImpact(budget, scaledDelta);
+          const over =
+            impact.afterRemainingKcal != null && impact.afterRemainingKcal < 0;
+          return (
+            <div
+              key={budget.eater.id}
+              className="flex items-baseline justify-between gap-2 rounded-well bg-sheet px-2.5 py-1.5 text-xs"
+            >
+              <span className="font-medium text-foreground-strong">
+                {budget.eater.name}
+                {scale !== 1 ? (
+                  <span className="ml-1 font-mono text-2xs text-muted-foreground">
+                    ({scale}×)
+                  </span>
+                ) : null}
+              </span>
+              <span className="font-mono text-2xs tabular-nums">
+                <span
+                  className={cn(
+                    over ? "font-medium text-warning-ink" : "text-foreground",
+                  )}
+                >
+                  {impact.afterRemainingKcal != null
+                    ? over
+                      ? `${formatCount(Math.abs(Math.round(impact.afterRemainingKcal)), 0)} kcal over`
+                      : `${formatCount(Math.round(impact.afterRemainingKcal), 0)} kcal left`
+                    : impact.afterProjectedKcal != null
+                      ? `${formatCount(Math.round(impact.afterProjectedKcal), 0)} kcal`
+                      : "—"}
+                </span>
+                {impact.afterRemainingProtein != null ? (
+                  <span className="ml-2 text-muted-foreground">
+                    P{" "}
+                    {impact.afterRemainingProtein < 0
+                      ? `${formatCount(Math.abs(Math.round(impact.afterRemainingProtein)), 0)}g over`
+                      : `${formatCount(Math.round(impact.afterRemainingProtein), 0)}g left`}
+                  </span>
+                ) : null}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </Well>
+  );
+}
+
+// ── 1. Recent, Frequent & Catalog Search ─────────────────────────────────────
+
+function RecentAndSearchPanel({
+  recentMeals,
+  isLoading,
+  preferredEaterId,
+  isSubmitting,
+  onQuickLogItem,
+  onPickProduct,
+  onPickIngredient,
+  onPickRecipe,
+}: {
+  recentMeals: ListRowOf<"meal">[] | undefined;
+  isLoading: boolean;
+  preferredEaterId: LedgerPartyShortcode | null;
+  isSubmitting: boolean;
+  onQuickLogItem: (item: RecentFoodItem) => void;
+  onPickProduct: (
+    productId: ProductShortcode,
+    name: string,
+    amount: MealFoodAmount,
+  ) => void;
+  onPickIngredient: (
+    ingredientId: Parameters<typeof saveMealFoodInput.parse>[0] extends never
+      ? never
+      : Extract<
+          SaveMealFoodInput,
+          { sourceKind: "ingredient" }
+        >["ingredientId"],
+    name: string,
+    amount: MealFoodAmount,
+  ) => void;
+  onPickRecipe: (recipeId: RecipeShortcode) => void;
+}) {
+  const [filterText, setFilterText] = useState("");
+  const [listMode, setListMode] = useState<"frequent" | "recent">("frequent");
+  const [catalogKind, setCatalogKind] = useState<
+    "product" | "ingredient" | "recipe"
+  >("product");
+  const [selectedProduct, setSelectedProduct] = useState<{
+    id: ProductShortcode;
+    name: string;
+  } | null>(null);
+  const [selectedIngredient, setSelectedIngredient] = useState<{
+    id: Extract<
+      SaveMealFoodInput,
+      { sourceKind: "ingredient" }
+    >["ingredientId"];
+    name: string;
+  } | null>(null);
+  const [catalogAmount, setCatalogAmount] = useState<MealFoodAmount | null>({
+    value: 1,
+    unit: "serving",
+  });
+
+  const { recent, frequent } = useMemo(
+    () => extractRecentAndFrequentFoods(recentMeals ?? [], preferredEaterId),
+    [recentMeals, preferredEaterId],
+  );
+
+  const items = listMode === "frequent" ? frequent : recent;
+  const filtered = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return items.slice(0, 12);
+    return items
+      .filter((item) => item.name.toLowerCase().includes(q))
+      .slice(0, 16);
+  }, [items, filterText]);
+
+  return (
+    <Stack gap="md">
+      {/* Direct Cubby catalog search (Product / Ingredient / Recipe) */}
+      <Panel tone="default" className="p-3">
+        <Stack gap="sm">
+          <Row align="center" justify="between" gap="xs" wrap>
+            <span className="text-xs font-semibold text-foreground-strong">
+              Search Cubby foods
+            </span>
+            <Row gap="xs">
+              {(["product", "ingredient", "recipe"] as const).map((kind) => (
+                <Button
+                  key={kind}
+                  type="button"
+                  size="xs"
+                  variant={catalogKind === kind ? "default" : "ghost"}
+                  onClick={() => {
+                    setCatalogKind(kind);
+                    setSelectedProduct(null);
+                    setSelectedIngredient(null);
+                    setCatalogAmount(
+                      kind === "ingredient"
+                        ? { value: 100, unit: "g" }
+                        : { value: 1, unit: "serving" },
+                    );
+                  }}
+                >
+                  {kind === "product"
+                    ? "Product"
+                    : kind === "ingredient"
+                      ? "Ingredient"
+                      : "Recipe"}
+                </Button>
+              ))}
+            </Row>
+          </Row>
+
+          {catalogKind === "product" ? (
+            <>
+              <EntityReferencePicker
+                entity="product"
+                creatable
+                value={selectedProduct}
+                setValue={setSelectedProduct}
+                label="Product"
+                placeholder="Search products & USDA-linked foods…"
+              />
+              {selectedProduct ? (
+                <Row gap="sm" align="end" wrap>
+                  <div className="min-w-0 flex-1">
+                    <FoodAmountEditor
+                      amount={catalogAmount}
+                      onChange={setCatalogAmount}
+                      sourceKind="product"
+                      label="Amount"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    disabled={isSubmitting || !catalogAmount}
+                    onClick={() => {
+                      if (!catalogAmount) return;
+                      onPickProduct(
+                        selectedProduct.id,
+                        selectedProduct.name,
+                        catalogAmount,
+                      );
+                      setSelectedProduct(null);
+                    }}
+                  >
+                    <AddIcon className="size-3.5" />
+                    Log product
+                  </Button>
+                </Row>
+              ) : null}
+            </>
+          ) : catalogKind === "ingredient" ? (
+            <>
+              <EntityReferencePicker
+                entity="ingredient"
+                creatable
+                value={selectedIngredient}
+                setValue={setSelectedIngredient}
+                label="Ingredient"
+                placeholder="Search household ingredients…"
+              />
+              {selectedIngredient ? (
+                <Row gap="sm" align="end" wrap>
+                  <div className="min-w-0 flex-1">
+                    <FoodAmountEditor
+                      amount={catalogAmount}
+                      onChange={setCatalogAmount}
+                      sourceKind="ingredient"
+                      label="Amount"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    disabled={isSubmitting || !catalogAmount}
+                    onClick={() => {
+                      if (!catalogAmount) return;
+                      onPickIngredient(
+                        selectedIngredient.id,
+                        selectedIngredient.name,
+                        catalogAmount,
+                      );
+                      setSelectedIngredient(null);
+                    }}
+                  >
+                    <AddIcon className="size-3.5" />
+                    Log ingredient
+                  </Button>
+                </Row>
+              ) : null}
+            </>
+          ) : (
+            <EntityReferencePicker
+              entity="recipe"
+              value={null}
+              setValue={(item) => {
+                if (item) onPickRecipe(item.id);
+              }}
+              label="Recipe"
+              placeholder="Find a recipe to add & portion…"
+            />
+          )}
+        </Stack>
+      </Panel>
+
+      {/* Frequent / Recent 1-tap list */}
+      <Stack gap="sm">
+        <Row align="center" justify="between" gap="sm" wrap>
+          <Row align="center" gap="xs">
+            <HistoryIcon className="size-3.5 text-muted-foreground" />
+            <span className="text-xs font-semibold text-foreground-strong">
+              1-tap from the last 21 days
+            </span>
+          </Row>
+          <Row gap="xs">
+            <Button
+              type="button"
+              size="xs"
+              variant={listMode === "frequent" ? "default" : "outline"}
+              onClick={() => setListMode("frequent")}
+            >
+              Frequent
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={listMode === "recent" ? "default" : "outline"}
+              onClick={() => setListMode("recent")}
+            >
+              Recent
+            </Button>
+          </Row>
+        </Row>
+
+        <div className="relative">
+          <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={filterText}
+            onChange={(event) => setFilterText(event.target.value)}
+            placeholder="Filter recent and frequent foods…"
+            aria-label="Filter recent and frequent foods"
+            className="pl-8"
+          />
+        </div>
+
+        {isLoading ? (
+          <LoadingLine label="Loading recent foods…" />
+        ) : filtered.length === 0 ? (
+          <Well className="p-3">
+            <Description size="xs">
+              {items.length === 0
+                ? "No foods logged in the last 21 days yet. Use Search above, Quick macros, or Barcode."
+                : "No recent foods match that filter."}
+            </Description>
+          </Well>
+        ) : (
+          <ul className="m-0 flex list-none flex-col divide-y divide-border rounded-sheet border border-border bg-sheet p-0">
+            {filtered.map((item) => (
+              <li
+                key={item.key}
+                className="flex items-center justify-between gap-2 px-3 py-2"
+              >
+                <div className="min-w-0 flex-1">
+                  <Row align="center" gap="xs" wrap>
+                    <span className="truncate text-sm font-medium text-foreground-strong">
+                      {item.name}
+                    </span>
+                    <Badge variant="secondary" size="xs">
+                      {item.sourceKind === "manual"
+                        ? "Quick"
+                        : item.sourceKind === "recipe"
+                          ? "Recipe"
+                          : item.sourceKind === "product"
+                            ? "Product"
+                            : "Ingredient"}
+                    </Badge>
+                    {item.count > 1 ? (
+                      <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                        {item.count}×
+                      </span>
+                    ) : null}
+                  </Row>
+                  <div className="mt-0.5 flex flex-wrap gap-x-2 text-2xs text-muted-foreground">
+                    {item.sourceKind !== "recipe" && item.amount ? (
+                      <span className="font-mono tabular-nums">
+                        {formatFoodAmount(item.amount)}
+                      </span>
+                    ) : null}
+                    {item.sourceKind === "manual" &&
+                    item.nutrients.kcal != null ? (
+                      <span className="font-mono tabular-nums">
+                        {formatCount(Math.round(item.nutrients.kcal), 0)} kcal
+                        {item.nutrients.protein != null
+                          ? ` · P ${formatCount(Math.round(item.nutrients.protein), 0)}g`
+                          : ""}
+                      </span>
+                    ) : null}
+                    <span>
+                      Last {formatCalendarDay(item.lastDate, "monthDay")}
+                    </span>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={isSubmitting}
+                  onClick={() => onQuickLogItem(item)}
+                >
+                  <AddIcon className="size-3" />
+                  {item.sourceKind === "recipe" ? "Portion" : "Log"}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Stack>
+    </Stack>
+  );
+}
+
+// ── 2. Quick Calories & Macros ───────────────────────────────────────────────
+
+function QuickMacrosPanel({
+  defaultLabel,
+  targetBudgets,
+  partnerScale,
+  isSubmitting,
+  onSave,
+}: {
+  defaultLabel: string;
+  targetBudgets: readonly DiaryPersonBudget[];
+  partnerScale: number;
+  isSubmitting: boolean;
+  onSave: (draft: {
+    name: string;
+    nutrients: MealFoodNutrients;
+    isEstimate: boolean;
+  }) => void;
+}) {
+  const idPrefix = useId();
+  const [name, setName] = useState("");
+  const [kcal, setKcal] = useState("");
+  const [protein, setProtein] = useState("");
+  const [carbs, setCarbs] = useState("");
+  const [fat, setFat] = useState("");
+  const [fiber, setFiber] = useState("");
+  const [isEstimate, setIsEstimate] = useState(true);
+
+  const num = (v: string) => {
+    const n = Number(v.trim());
+    return v.trim() !== "" && Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  const kcalNum = num(kcal);
+  const pNum = num(protein);
+  const cNum = num(carbs);
+  const fNum = num(fat);
+  const fibNum = num(fiber);
+
+  const implied = impliedMacroKcal({ protein: pNum, carbs: cNum, fat: fNum });
+  const hasAnyValue =
+    kcalNum != null ||
+    pNum != null ||
+    cNum != null ||
+    fNum != null ||
+    fibNum != null;
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!hasAnyValue) return;
+    const nutrients: MealFoodNutrients = {};
+    if (kcalNum != null) nutrients.kcal = kcalNum;
+    if (pNum != null) nutrients.protein = pNum;
+    if (cNum != null) nutrients.carbs = cNum;
+    if (fNum != null) nutrients.fat = fNum;
+    if (fibNum != null) nutrients.fiber = fibNum;
+    onSave({
+      name: name.trim() || defaultLabel,
+      nutrients,
+      isEstimate,
+    });
+  };
+
+  return (
+    <form onSubmit={handleSubmit}>
+      <Stack gap="md">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <div className="col-span-2 grid gap-1.5 sm:col-span-3">
+            <Label htmlFor={`${idPrefix}-kcal`}>Calories (kcal)</Label>
+            <NumberInput
+              id={`${idPrefix}-kcal`}
+              min={0}
+              step="any"
+              placeholder="e.g. 520"
+              inputClassName="text-base"
+              value={draftNumber(kcal)}
+              onValueChange={(next) => setKcal(numberDraft(next))}
+            />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor={`${idPrefix}-protein`}>Protein (g)</Label>
+            <NumberInput
+              id={`${idPrefix}-protein`}
+              min={0}
+              step="any"
+              placeholder="0"
+              value={draftNumber(protein)}
+              onValueChange={(next) => setProtein(numberDraft(next))}
+            />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor={`${idPrefix}-carbs`}>Carbs (g)</Label>
+            <NumberInput
+              id={`${idPrefix}-carbs`}
+              min={0}
+              step="any"
+              placeholder="0"
+              value={draftNumber(carbs)}
+              onValueChange={(next) => setCarbs(numberDraft(next))}
+            />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor={`${idPrefix}-fat`}>Fat (g)</Label>
+            <NumberInput
+              id={`${idPrefix}-fat`}
+              min={0}
+              step="any"
+              placeholder="0"
+              value={draftNumber(fat)}
+              onValueChange={(next) => setFat(numberDraft(next))}
+            />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor={`${idPrefix}-fiber`}>Fiber (g)</Label>
+            <NumberInput
+              id={`${idPrefix}-fiber`}
+              min={0}
+              step="any"
+              placeholder="Optional"
+              value={draftNumber(fiber)}
+              onValueChange={(next) => setFiber(numberDraft(next))}
+            />
+          </div>
+          <div className="col-span-2 grid gap-1.5">
+            <Label htmlFor={`${idPrefix}-label`}>Note / food name</Label>
+            <Input
+              id={`${idPrefix}-label`}
+              placeholder={defaultLabel}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </div>
+        </div>
+
+        {implied != null ? (
+          <Row align="center" justify="between" gap="sm" wrap>
+            <Description size="xs">
+              Macros imply ~{formatCount(implied, 0)} kcal (4P + 4C + 9F).
+            </Description>
+            {kcalNum == null ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => setKcal(String(implied))}
+              >
+                Use {formatCount(implied, 0)} kcal
+              </Button>
+            ) : null}
+          </Row>
+        ) : null}
+
+        <label
+          htmlFor={`${idPrefix}-est`}
+          className="flex cursor-pointer items-center gap-2 text-xs"
+        >
+          <Checkbox
+            id={`${idPrefix}-est`}
+            checked={isEstimate}
+            onCheckedChange={setIsEstimate}
+          />
+          <span>Mark as rough estimate (~)</span>
+        </label>
+
+        <LiveBudgetImpactStrip
+          targetBudgets={targetBudgets}
+          partnerScale={partnerScale}
+          baseDelta={{
+            kcal: kcalNum,
+            protein: pNum,
+            carbs: cNum,
+            fat: fNum,
+          }}
+        />
+
+        <Row justify="end">
+          <Button type="submit" disabled={!hasAnyValue || isSubmitting}>
+            <CaloriesIcon className="size-3.5" />
+            {isSubmitting ? "Logging…" : "Log quick macros"}
+          </Button>
+        </Row>
+      </Stack>
+    </form>
+  );
+}
+
+// ── 3. Barcode-to-log ────────────────────────────────────────────────────────
+
+function BarcodeLogPanel({
+  targetBudgets,
+  partnerScale,
+  isSubmitting,
+  onLogProduct,
+}: {
+  targetBudgets: readonly DiaryPersonBudget[];
+  partnerScale: number;
+  isSubmitting: boolean;
+  onLogProduct: (
+    productId: ProductShortcode,
+    name: string,
+    amount: MealFoodAmount,
+  ) => void;
+}) {
+  const [codeInput, setCodeInput] = useState("");
+  const [lookupResult, setLookupResult] = useState<ProductLookupUpcOut | null>(
+    null,
+  );
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [isLookingUp, setIsLookingUp] = useState(false);
+  const [resolvedProductId, setResolvedProductId] =
+    useState<ProductShortcode | null>(null);
+  const [resolvedProductName, setResolvedProductName] = useState<string | null>(
+    null,
+  );
+  const [amount, setAmount] = useState<MealFoodAmount | null>({
+    value: 1,
+    unit: "serving",
+  });
+  const [scanning, setScanning] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const scanFrameRef = useRef<number | null>(null);
+
+  const stopCamera = useCallback(() => {
+    if (scanFrameRef.current != null) {
+      cancelAnimationFrame(scanFrameRef.current);
+      scanFrameRef.current = null;
+    }
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) track.stop();
+      streamRef.current = null;
+    }
+    setScanning(false);
+  }, []);
+
+  useEffect(() => () => stopCamera(), [stopCamera]);
+
+  const runLookup = useCallback(async (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    setIsLookingUp(true);
+    setLookupError(null);
+    setLookupResult(null);
+    setResolvedProductId(null);
+    setResolvedProductName(null);
+    try {
+      const normalized = barcodeForLookup(trimmed);
+      const result = await productOps.lookupUpc.call({ upc: normalized });
+      setLookupResult(result);
+      if (result.localProduct) {
+        setResolvedProductId(
+          parseShortcodeFor("product", result.localProduct.id),
+        );
+        setResolvedProductName(result.localProduct.name);
+      }
+    } catch (error) {
+      setLookupError(
+        getErrorMessage(error) || "Enter a valid 8–14 digit UPC/EAN barcode.",
+      );
+    } finally {
+      setIsLookingUp(false);
+    }
+  }, []);
+
+  const createByUpc = useMutation(
+    productOps.findOrCreateByUPC.mutationOptions({
+      onSuccess: (created) => {
+        setResolvedProductId(parseShortcodeFor("product", created.product.id));
+        setResolvedProductName(created.product.name);
+        toast.success(
+          created.created
+            ? `Added ${created.product.name} to Cubby products`
+            : `Matched ${created.product.name}`,
+        );
+      },
+      onError: (error) => {
+        toast.error(getErrorMessage(error) || "Could not create product");
+      },
+    }),
+  );
+
+  const productDetail = useQuery(
+    entityDetailFor("product").queryOptions(resolvedProductId ?? "", {
+      enabled: resolvedProductId != null,
+    }),
+  );
+
+  const productCalculation = useMemo(() => {
+    if (!productDetail.data || !amount) return null;
+    const food = fieldValueOf(productDetail.data.fields.food) ?? null;
+    const price = fieldValueOf(productDetail.data.fields.price) ?? null;
+    return calculateFoodAmount(amount, {
+      kind: "product",
+      product: { ...productDetail.data, food, price },
+    });
+  }, [productDetail.data, amount]);
+
+  const suggestedUnits = useMemo(() => {
+    if (!productDetail.data) return [];
+    const food = fieldValueOf(productDetail.data.fields.food) ?? null;
+    const price = fieldValueOf(productDetail.data.fields.price) ?? null;
+    const mappings = getAllUnitMappingsFromProduct({
+      ...productDetail.data,
+      food,
+      price,
+    });
+    return [
+      ...new Set(
+        mappings
+          .flatMap((m) => [m.a.unit, m.b.unit])
+          .filter(
+            (u) =>
+              u !== "dollar" &&
+              u !== "kcal" &&
+              !/^(g|mg|ug|µg|mcg|iu|kj)\s+\S/i.test(u),
+          ),
+      ),
+    ];
+  }, [productDetail.data]);
+
+  const startCamera = async () => {
+    setCameraError(null);
+    const Detector = getBarcodeDetectorCtor();
+    if (!Detector || !navigator.mediaDevices?.getUserMedia) {
+      setCameraError(
+        "Live camera barcode scanning is not supported in this browser. Type or paste the barcode digits below.",
+      );
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+      });
+      streamRef.current = stream;
+      setScanning(true);
+      const detector = new Detector({
+        formats: ["upc_a", "upc_e", "ean_13", "ean_8", "code_128"],
+      });
+      const tick = async () => {
+        if (!streamRef.current) return;
+        const video = videoRef.current;
+        if (video && video.readyState >= 2) {
+          try {
+            const hits = await detector.detect(video);
+            const code = hits[0]?.rawValue?.trim();
+            if (code) {
+              setCodeInput(code);
+              stopCamera();
+              void runLookup(code);
+              return;
+            }
+          } catch {
+            // SILENT: frame decode errors are expected while focusing.
+          }
+        }
+        scanFrameRef.current = requestAnimationFrame(() => void tick());
+      };
+      requestAnimationFrame(() => {
+        if (videoRef.current && streamRef.current) {
+          videoRef.current.srcObject = streamRef.current;
+          void videoRef.current.play();
+        }
+        void tick();
+      });
+    } catch (error) {
+      stopCamera();
+      setCameraError(getErrorMessage(error) || "Camera permission was denied.");
+    }
+  };
+
+  return (
+    <Stack gap="md">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void runLookup(codeInput);
+        }}
+      >
+        <Stack gap="xs">
+          <Label htmlFor="diary-barcode-input">UPC / EAN barcode</Label>
+          <Row gap="xs" align="center">
+            <Input
+              id="diary-barcode-input"
+              inputMode="numeric"
+              className="flex-1 font-mono tabular-nums"
+              placeholder="e.g. 0016000275263"
+              value={codeInput}
+              onChange={(event) => setCodeInput(event.target.value)}
+            />
+            <Button type="submit" disabled={!codeInput.trim() || isLookingUp}>
+              <LabelsIcon className="size-3.5" />
+              {isLookingUp ? "Checking…" : "Look up"}
+            </Button>
+            {scanning ? (
+              <Button type="button" variant="outline" onClick={stopCamera}>
+                Stop camera
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void startCamera()}
+              >
+                <CameraIcon className="size-3.5" />
+                Scan
+              </Button>
+            )}
+          </Row>
+          <Description size="xs">
+            Checks your Cubby products, USDA branded foods, and UPC lookup
+            before creating anything. Never changes pantry inventory.
+          </Description>
+        </Stack>
+      </form>
+
+      {cameraError ? (
+        <p role="alert" className="text-xs text-warning-ink">
+          {cameraError}
+        </p>
+      ) : null}
+
+      {scanning ? (
+        <div className="overflow-hidden rounded-sheet border border-border bg-black">
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            className="max-h-56 w-full object-cover"
+          />
+        </div>
+      ) : null}
+
+      {lookupError ? (
+        <p role="alert" className="text-sm text-destructive">
+          {lookupError}
+        </p>
+      ) : null}
+
+      {lookupResult && !resolvedProductId ? (
+        <Panel tone="default" className="p-3">
+          <Stack gap="sm">
+            {lookupResult.usdaFood || lookupResult.externalLookup ? (
+              <>
+                <div className="text-sm font-semibold text-foreground-strong">
+                  {lookupResult.usdaFood?.name ??
+                    lookupResult.externalLookup?.name}
+                </div>
+                <Row gap="xs" wrap>
+                  {lookupResult.usdaFood ? (
+                    <Badge variant="info" size="xs">
+                      USDA match
+                    </Badge>
+                  ) : null}
+                  {lookupResult.externalLookup ? (
+                    <Badge variant="secondary" size="xs">
+                      {lookupResult.externalLookup.source}
+                    </Badge>
+                  ) : null}
+                  {(lookupResult.usdaFood?.brandName ??
+                  lookupResult.externalLookup?.brandName) ? (
+                    <span className="text-xs text-muted-foreground">
+                      {lookupResult.usdaFood?.brandName ??
+                        lookupResult.externalLookup?.brandName}
+                    </span>
+                  ) : null}
+                </Row>
+                <Description size="xs">
+                  Not in your Cubby products yet. Create it to log with USDA /
+                  label nutrition (no inventory entry is created).
+                </Description>
+                <Row justify="end">
+                  <Button
+                    type="button"
+                    disabled={createByUpc.isPending}
+                    onClick={() =>
+                      createByUpc.mutate({ upc: lookupResult.upc })
+                    }
+                  >
+                    {createByUpc.isPending
+                      ? "Creating product…"
+                      : "Create product & choose amount"}
+                  </Button>
+                </Row>
+              </>
+            ) : (
+              <Description size="xs">
+                No Cubby product, USDA record, or UPC match found for{" "}
+                <span className="font-mono">{lookupResult.upc}</span>. Switch to
+                Quick macros to log from the package label.
+              </Description>
+            )}
+          </Stack>
+        </Panel>
+      ) : null}
+
+      {resolvedProductId ? (
+        <Panel tone="default" className="p-3">
+          <Stack gap="md">
+            <Row align="center" justify="between" gap="sm">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-semibold text-foreground-strong">
+                  {resolvedProductName ?? productDetail.data?.name ?? "Product"}
+                </div>
+                {productCalculation ? (
+                  <div className="font-mono text-xs text-muted-foreground tabular-nums">
+                    {compactEstimateText(
+                      productCalculation.totals.nutrition.kcal,
+                      "kcal",
+                    )}{" "}
+                    kcal · P{" "}
+                    {compactEstimateText(
+                      productCalculation.totals.nutrition.protein,
+                      "macro",
+                    )}
+                    g · C{" "}
+                    {compactEstimateText(
+                      productCalculation.totals.nutrition.carbs,
+                      "macro",
+                    )}
+                    g · F{" "}
+                    {compactEstimateText(
+                      productCalculation.totals.nutrition.fat,
+                      "macro",
+                    )}
+                    g
+                  </div>
+                ) : null}
+              </div>
+              <Badge variant="positive" size="xs">
+                Matched
+              </Badge>
+            </Row>
+
+            <FoodAmountEditor
+              amount={amount}
+              onChange={setAmount}
+              sourceKind="product"
+              suggestedUnits={suggestedUnits}
+              estimate={productCalculation}
+            />
+
+            <LiveBudgetImpactStrip
+              targetBudgets={targetBudgets}
+              partnerScale={partnerScale}
+              baseDelta={deltaFromTotals(productCalculation?.totals ?? null)}
+            />
+
+            <Row justify="end">
+              <Button
+                type="button"
+                disabled={!amount || isSubmitting}
+                onClick={() => {
+                  if (!amount) return;
+                  onLogProduct(
+                    resolvedProductId,
+                    resolvedProductName ?? "Product",
+                    amount,
+                  );
+                }}
+              >
+                <AddIcon className="size-3.5" />
+                {isSubmitting ? "Logging…" : "Log scanned food"}
+              </Button>
+            </Row>
+          </Stack>
+        </Panel>
+      ) : null}
+    </Stack>
+  );
+}
+
+// ── 4. Photo Estimate with Correction ────────────────────────────────────────
+
+async function mealJpeg(file: File) {
+  const image = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 1280 / Math.max(image.width, image.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Unable to open photo");
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.84);
+  } finally {
+    image.close();
+  }
+}
+
+function EstimateButton({
+  source,
+  onEstimate,
+}: {
+  source: string | File;
+  onEstimate: (drafts: ParsedFoodDraft[]) => void;
+}) {
+  const estimate = useMutation({
+    mutationFn: async () =>
+      ai.estimateMealFood.call(
+        typeof source === "string"
+          ? { description: source }
+          : { jpegBase64: await mealJpeg(source) },
+      ),
+    gcTime: 0,
+  });
+  const run = async () => {
+    try {
+      const result = await estimate.mutateAsync();
+      onEstimate([
+        {
+          id: crypto.randomUUID(),
+          name: result.name,
+          kcal: String(result.kcal),
+          protein: String(result.protein),
+          carbs: String(result.carbs),
+          fat: String(result.fat),
+          fiber: "",
+          isEstimate: true,
+          hasParsedMacros: true,
+          amount: { value: 1, unit: "serving" },
+        },
+      ]);
+    } catch {
+      // SILENT: The mutation renders the failure inline and keeps the editable draft.
+    }
+  };
+  return (
+    <Stack gap="xs">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={estimate.isPending}
+        onClick={() => void run()}
+      >
+        <AiIcon className="size-3" />
+        {estimate.isPending ? "Estimating…" : "Estimate macros"}
+      </Button>
+      <Description size="xs">
+        Sends this {typeof source === "string" ? "text" : "photo"} to the AI
+        provider and replaces the draft. Review portions before logging.
+      </Description>
+      {estimate.isError && (
+        <Description role="alert">
+          Couldn’t estimate this meal. Try again or enter macros below.
+        </Description>
+      )}
+      {estimate.data && <output>{estimate.data.assumptions}</output>}
+    </Stack>
+  );
+}
+
+function PhotoEstimatePanel({
+  targetBudgets,
+  partnerScale,
+  isSubmitting,
+  onSaveItems,
+}: {
+  targetBudgets: readonly DiaryPersonBudget[];
+  partnerScale: number;
+  isSubmitting: boolean;
+  onSaveItems: (items: readonly ParsedFoodDraft[]) => Promise<void>;
+}) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  const [portionScale, setPortionScale] = useState<number>(1);
+  const [drafts, setDrafts] = useState<ParsedFoodDraft[]>([
+    {
+      id: "photo-0",
+      name: "",
+      amount: { value: 1, unit: "serving" },
+      kcal: "",
+      protein: "",
+      carbs: "",
+      fat: "",
+      fiber: "",
+      isEstimate: true,
+      hasParsedMacros: false,
+    },
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  const handleFileChange = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(URL.createObjectURL(file));
+    setPhoto(file);
+    setPortionScale(1);
+    event.target.value = "";
+  };
+
+  const scaledDrafts = useMemo(
+    () =>
+      portionScale === 1
+        ? drafts
+        : drafts.map((draft) => ({
+            ...draft,
+            kcal: scaleNumericText(draft.kcal, portionScale),
+            protein: scaleNumericText(draft.protein, portionScale),
+            carbs: scaleNumericText(draft.carbs, portionScale),
+            fat: scaleNumericText(draft.fat, portionScale),
+            fiber: scaleNumericText(draft.fiber, portionScale),
+          })),
+    [drafts, portionScale],
+  );
+
+  const totalDelta = useMemo(() => sumDraftDelta(scaledDrafts), [scaledDrafts]);
+  const canSave = scaledDrafts.some(
+    (d) =>
+      d.name.trim().length > 0 &&
+      Object.keys(buildNutrientsFromDraft(d)).length > 0,
+  );
+
+  return (
+    <Stack gap="md">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="sr-only"
+        aria-label="Capture or choose a meal photo"
+        onChange={(event) => void handleFileChange(event)}
+      />
+
+      <Well className="flex flex-col gap-3 border border-hairline-soft p-3">
+        <Row align="center" justify="between" gap="sm" wrap>
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground-strong">
+              Meal photo
+            </div>
+            <Description size="xs">
+              Choose a photo to estimate the meal. The photo stays on this
+              device until you request an estimate.
+            </Description>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isSubmitting}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <AddPhotoIcon className="size-3.5" />
+            {previewUrl ? "Replace photo" : "Take or choose photo"}
+          </Button>
+        </Row>
+
+        {previewUrl ? (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+            <img
+              src={previewUrl}
+              alt="Captured meal preview"
+              className="h-32 w-full rounded-well border border-border object-cover sm:w-40"
+            />
+            <Stack gap="xs" className="min-w-0 flex-1">
+              {photo && (
+                <EstimateButton
+                  key={previewUrl}
+                  source={photo}
+                  onEstimate={setDrafts}
+                />
+              )}
+            </Stack>
+          </div>
+        ) : null}
+      </Well>
+
+      <Row align="center" justify="between" gap="xs" wrap>
+        <span className="text-xs font-medium text-foreground-secondary">
+          Portion scale
+        </span>
+        <Row gap="xs">
+          {[0.5, 0.75, 1, 1.25, 1.5].map((scale) => (
+            <Button
+              key={scale}
+              type="button"
+              size="xs"
+              variant={portionScale === scale ? "default" : "outline"}
+              onClick={() => setPortionScale(scale)}
+            >
+              {scale}×
+            </Button>
+          ))}
+        </Row>
+      </Row>
+
+      <DraftEstimateEditorList
+        drafts={drafts}
+        onChange={setDrafts}
+        emptyPlaceholder="e.g. Grilled salmon bowl"
+      />
+
+      <LiveBudgetImpactStrip
+        targetBudgets={targetBudgets}
+        partnerScale={partnerScale}
+        baseDelta={totalDelta}
+      />
+
+      <Row justify="end">
+        <Button
+          type="button"
+          disabled={!canSave || isSubmitting}
+          onClick={() => void onSaveItems(scaledDrafts)}
+        >
+          <AddIcon className="size-3.5" />
+          {isSubmitting ? "Saving…" : "Save photo estimate"}
+        </Button>
+      </Row>
+    </Stack>
+  );
+}
+
+// ── 5. Voice / Natural-Text Estimate with Correction ─────────────────────────
+
+function VoiceEstimatePanel({
+  targetBudgets,
+  partnerScale,
+  isSubmitting,
+  onSaveItems,
+}: {
+  targetBudgets: readonly DiaryPersonBudget[];
+  partnerScale: number;
+  isSubmitting: boolean;
+  onSaveItems: (items: readonly ParsedFoodDraft[]) => Promise<void>;
+}) {
+  const [transcript, setTranscript] = useState("");
+  const [listening, setListening] = useState(false);
+  const [speechError, setSpeechError] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<ParsedFoodDraft[]>([]);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const speechSupported = useMemo(() => getSpeechRecognitionCtor() != null, []);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+    };
+  }, []);
+
+  const parseTranscript = (text: string) => {
+    setDrafts(parseVoiceOrTextFoodEstimate(text));
+  };
+
+  const toggleDictation = () => {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setSpeechError(
+        "Browser voice dictation is unavailable here. Type or paste what you ate below.",
+      );
+      return;
+    }
+    setSpeechError(null);
+    const recognition = new Ctor();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = "en-US";
+    recognition.addEventListener("result", (rawEvent) => {
+      const event = rawEvent as unknown as BrowserSpeechEvent;
+      const parts: string[] = [];
+      for (let i = 0; i < event.results.length; i += 1) {
+        const piece = event.results[i]?.[0]?.transcript;
+        if (piece) parts.push(piece);
+      }
+      const combined = parts.join(" ").trim();
+      setTranscript(combined);
+      setDrafts(parseVoiceOrTextFoodEstimate(combined));
+    });
+    recognition.addEventListener("error", (rawEvent) => {
+      const event = rawEvent as unknown as { error?: string };
+      setSpeechError(
+        event.error === "not-allowed"
+          ? "Microphone permission was denied."
+          : `Voice capture stopped (${event.error ?? "error"}).`,
+      );
+      setListening(false);
+    });
+    recognition.addEventListener("end", () => {
+      setListening(false);
+    });
+    recognitionRef.current = recognition;
+    setListening(true);
+    recognition.start();
+  };
+
+  const totalDelta = useMemo(() => sumDraftDelta(drafts), [drafts]);
+  const validCount = drafts.filter(
+    (d) =>
+      d.name.trim().length > 0 &&
+      Object.keys(buildNutrientsFromDraft(d)).length > 0,
+  ).length;
+
+  return (
+    <Stack gap="md">
+      <Well className="flex flex-col gap-2.5 border border-hairline-soft p-3">
+        <Row align="center" justify="between" gap="sm" wrap>
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground-strong">
+              Speak or type what you ate
+            </div>
+            <Description size="xs">
+              Include quantities or rough macros, e.g. “200g Greek yogurt 180
+              kcal 18p and 1 banana 105 kcal 27c”. Review and correct every line
+              before saving.
+            </Description>
+          </div>
+          <Button
+            type="button"
+            variant={listening ? "destructive" : "outline"}
+            size="sm"
+            disabled={!speechSupported && !listening}
+            onClick={toggleDictation}
+          >
+            <ActivityIcon className="size-3.5" />
+            {listening
+              ? "Stop listening"
+              : speechSupported
+                ? "Start dictation"
+                : "Mic unavailable"}
+          </Button>
+        </Row>
+
+        <Textarea
+          rows={3}
+          aria-label="Spoken or typed food note"
+          placeholder="e.g. Chicken burrito bowl about 680 kcal 46p 62c 24f and sparkling water"
+          value={transcript}
+          onChange={(event) => {
+            const next = event.target.value;
+            setTranscript(next);
+            parseTranscript(next);
+          }}
+        />
+
+        {!listening && transcript.trim() && (
+          <EstimateButton
+            key={transcript}
+            source={transcript.trim()}
+            onEstimate={setDrafts}
+          />
+        )}
+        {speechError ? (
+          <p role="alert" className="text-xs text-warning-ink">
+            {speechError}
+          </p>
+        ) : null}
+      </Well>
+
+      {drafts.length > 0 ? (
+        <>
+          <Row align="center" justify="between" gap="xs">
+            <span className="text-xs font-semibold text-foreground-strong">
+              Parsed items ({drafts.length}) — correct before logging
+            </span>
+            {drafts.some((d) => !d.hasParsedMacros) ? (
+              <Badge variant="warning" size="xs">
+                Enter macros for lines without numbers
+              </Badge>
+            ) : null}
+          </Row>
+
+          <DraftEstimateEditorList
+            drafts={drafts}
+            onChange={setDrafts}
+            emptyPlaceholder="Food item"
+          />
+
+          <LiveBudgetImpactStrip
+            targetBudgets={targetBudgets}
+            partnerScale={partnerScale}
+            baseDelta={totalDelta}
+          />
+
+          <Row justify="end">
+            <Button
+              type="button"
+              disabled={validCount === 0 || isSubmitting}
+              onClick={() => void onSaveItems(drafts)}
+            >
+              <AddIcon className="size-3.5" />
+              {isSubmitting
+                ? "Logging…"
+                : `Log ${countLabel(validCount, "item")}`}
+            </Button>
+          </Row>
+        </>
+      ) : (
+        <Description size="xs">
+          Speak or type a meal, then choose Estimate macros or enter the amounts
+          yourself.
+        </Description>
+      )}
+    </Stack>
+  );
+}
+
+// ── Shared editable draft rows (used by Photo & Voice correction) ────────────
+
+function scaleNumericText(text: string, scale: number): string {
+  const n = Number(text.trim());
+  if (text.trim() === "" || !Number.isFinite(n)) return text;
+  return String(Math.round(n * scale * 10) / 10);
+}
+
+function sumDraftDelta(drafts: readonly ParsedFoodDraft[]): BudgetDelta {
+  let kcal: number | null = null;
+  let protein: number | null = null;
+  let carbs: number | null = null;
+  let fat: number | null = null;
+  const add = (curr: number | null, text: string) => {
+    const n = Number(text.trim());
+    if (text.trim() === "" || !Number.isFinite(n)) return curr;
+    return (curr ?? 0) + n;
+  };
+  for (const d of drafts) {
+    kcal = add(kcal, d.kcal);
+    protein = add(protein, d.protein);
+    carbs = add(carbs, d.carbs);
+    fat = add(fat, d.fat);
+  }
+  return { kcal, protein, carbs, fat };
+}
+
+function DraftEstimateEditorList({
+  drafts,
+  onChange,
+  emptyPlaceholder,
+}: {
+  drafts: readonly ParsedFoodDraft[];
+  onChange: (next: ParsedFoodDraft[]) => void;
+  emptyPlaceholder: string;
+}) {
+  const updateRow = (index: number, patch: Partial<ParsedFoodDraft>) => {
+    onChange(
+      drafts.map((row, i) => (i === index ? { ...row, ...patch } : row)),
+    );
+  };
+
+  return (
+    <Stack gap="sm">
+      {drafts.map((draft, index) => (
+        <Panel key={draft.id} tone="default" className="p-3">
+          <Stack gap="sm">
+            <Row align="center" gap="xs">
+              <Input
+                aria-label={`Item ${index + 1} name`}
+                placeholder={emptyPlaceholder}
+                className="flex-1"
+                value={draft.name}
+                onChange={(event) =>
+                  updateRow(index, { name: event.target.value })
+                }
+              />
+              {draft.amount ? (
+                <Badge variant="secondary" size="sm" className="font-mono">
+                  {formatFoodAmount(draft.amount)}
+                </Badge>
+              ) : null}
+              {drafts.length > 1 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Remove item ${index + 1}`}
+                  onClick={() => onChange(drafts.filter((_, i) => i !== index))}
+                >
+                  <DeleteIcon className="size-3.5" />
+                </Button>
+              ) : null}
+            </Row>
+
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {(
+                [
+                  { key: "kcal", label: "kcal" },
+                  { key: "protein", label: "Protein (g)" },
+                  { key: "carbs", label: "Carbs (g)" },
+                  { key: "fat", label: "Fat (g)" },
+                ] as const
+              ).map(({ key, label }) => (
+                <div key={key} className="grid gap-1">
+                  <Label
+                    htmlFor={`${draft.id}-${key}`}
+                    className="text-2xs text-muted-foreground"
+                  >
+                    {label}
+                  </Label>
+                  <NumberInput
+                    id={`${draft.id}-${key}`}
+                    size="sm"
+                    min={0}
+                    step="any"
+                    placeholder="—"
+                    value={draftNumber(draft[key])}
+                    onValueChange={(next) =>
+                      updateRow(index, { [key]: numberDraft(next) })
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+
+            <label
+              htmlFor={`${draft.id}-est`}
+              className="flex cursor-pointer items-center gap-2 text-2xs text-muted-foreground"
+            >
+              <Checkbox
+                id={`${draft.id}-est`}
+                checked={draft.isEstimate}
+                onCheckedChange={(checked) =>
+                  updateRow(index, { isEstimate: checked })
+                }
+              />
+              <span>Rough estimate (~)</span>
+            </label>
+          </Stack>
+        </Panel>
+      ))}
+
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        className="self-start"
+        onClick={() =>
+          onChange([
+            ...drafts,
+            {
+              id: `draft-extra-${drafts.length}`,
+              name: "",
+              amount: null,
+              kcal: "",
+              protein: "",
+              carbs: "",
+              fat: "",
+              fiber: "",
+              isEstimate: true,
+              hasParsedMacros: false,
+            },
+          ])
+        }
+      >
+        <AddIcon className="size-3" />
+        Add another item
+      </Button>
+    </Stack>
+  );
+}
+
+// ── 6. Leftovers & Open Batches ──────────────────────────────────────────────
+
+function LeftoversQuickPanel({
+  date,
+  recentMeals,
+  isLoading,
+  onOpenBalancer,
+}: {
+  date: string;
+  recentMeals: ListRowOf<"meal">[] | undefined;
+  isLoading: boolean;
+  ensureMealId: () => Promise<MealShortcode>;
+  onOpenBalancer: (choice: {
+    sourceMealId: MealShortcode;
+    mealRecipeId: MealRecipeId;
+  }) => void;
+}) {
+  const openBatches = useMemo(() => {
+    const ordered = [...(recentMeals ?? [])]
+      .filter((m) => m.date <= date)
+      .sort((a, b) => b.date.localeCompare(a.date));
+    return ordered.flatMap((m) =>
+      m.recipes
+        .filter((mr) => mr.closedAt == null)
+        .map((mr) => {
+          const madeGrams = mr.actualYieldGrams ?? mr.estimatedYieldGrams;
+          const containers = formatYieldContainersLabel(mr.yieldDetails);
+          return {
+            key: `${m.id}:${mr.id}`,
+            sourceMealId: m.id,
+            mealRecipeId: mr.id,
+            recipeName: mr.recipe.name,
+            cookedDate: m.date,
+            sourceMealName: m.name,
+            scale: mr.scale,
+            madeGrams,
+            containers,
+            kcal: compactEstimateText(mr.scaledTotals.nutrition.kcal, "kcal"),
+            protein: compactEstimateText(
+              mr.scaledTotals.nutrition.protein,
+              "macro",
+            ),
+          };
+        }),
+    );
+  }, [recentMeals, date]);
+
+  if (isLoading) return <LoadingLine label="Finding open prepared batches…" />;
+
+  if (openBatches.length === 0) {
+    return (
+      <Well className="p-3">
+        <Description size="xs">
+          No open prepared recipes from the last 21 days. Cook or plan a recipe
+          first to portion leftovers here.
+        </Description>
+      </Well>
+    );
+  }
+
+  return (
+    <Stack gap="xs">
+      <Description size="xs">
+        Open prepared batches from the last 21 days. Pick one to portion
+        leftovers against both daily budgets.
+      </Description>
+      <ul className="m-0 flex list-none flex-col divide-y divide-border rounded-sheet border border-border bg-sheet p-0">
+        {openBatches.map((batch) => (
+          <li
+            key={batch.key}
+            className="flex items-center justify-between gap-3 px-3 py-2.5"
+          >
+            <div className="min-w-0 flex-1">
+              <Row align="center" gap="xs" wrap>
+                <CookIcon className="size-3.5 text-muted-foreground" />
+                <span className="truncate text-sm font-medium text-foreground-strong">
+                  {batch.recipeName}
+                </span>
+                {batch.scale !== 1 ? (
+                  <Badge variant="secondary" size="xs" className="font-mono">
+                    {formatCount(batch.scale, 2)}×
+                  </Badge>
+                ) : null}
+              </Row>
+              <div className="mt-0.5 flex flex-wrap gap-x-2 text-2xs text-muted-foreground">
+                <span>
+                  Cooked {formatCalendarDay(batch.cookedDate, "monthDay")}
+                </span>
+                {batch.madeGrams != null ? (
+                  <span className="font-mono tabular-nums">
+                    {formatCount(Math.round(batch.madeGrams), 0)} g batch
+                  </span>
+                ) : null}
+                {batch.containers ? <span>{batch.containers}</span> : null}
+                <span className="font-mono tabular-nums">
+                  {batch.kcal} kcal · P {batch.protein}g total
+                </span>
+              </div>
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() =>
+                onOpenBalancer({
+                  sourceMealId: batch.sourceMealId,
+                  mealRecipeId: batch.mealRecipeId,
+                })
+              }
+            >
+              Portion
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Stack>
+  );
+}

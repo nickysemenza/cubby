@@ -35,7 +35,7 @@ import SwiftUI
             // "Filter lists", not "Search": the Search tab beside it searches records.
             .searchable(text: $query, prompt: "Filter lists")
             .overlay {
-                if !query.isEmpty
+                if !query.isEmpty && !showsDiary
                     && !SidebarManifest.sections.flatMap(\.destinations).contains(where: {
                         $0.entity != nil && matchesQuery($0)
                     })
@@ -51,8 +51,24 @@ import SwiftUI
             }
         }
 
+        private var showsDiary: Bool {
+            query.isEmpty || "Nutrition Diary".localizedCaseInsensitiveContains(query)
+        }
+
         /// The native roots by sidebar section, the web-only roots, then Explore.
         @ViewBuilder private var catalogSections: some View {
+            if showsDiary {
+                Section {
+                    NavigationLink(value: Route.nutrition(day: HouseholdDay.string(for: .now))) {
+                        HStack(spacing: CubbyTokens.Space.md) {
+                            Image(CubbyIcon.food).foregroundStyle(AppDomain.plan.color).cubbyIconSlot()
+                            Text("Nutrition diary")
+                        }.frame(minHeight: CubbyTokens.touchTarget)
+                    }
+                    .accessibilityIdentifier("library.diary")
+                    .listRowInsets(browseRowInsets)
+                }
+            }
             ForEach(SidebarManifest.sections) { section in
                 let destinations = section.destinations.filter {
                     ($0.entity != nil || $0.nativeDestination == .section(.calendar))

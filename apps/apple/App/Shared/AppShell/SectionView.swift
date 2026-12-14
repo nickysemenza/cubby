@@ -69,6 +69,7 @@ struct SectionView: View {
 /// Every `Route`'s screen, installed as `AppHooks.routeDestination` so the modules below the app
 /// push screens they cannot import through `RouteDestinationView`.
 struct AppRouteDestinationView: View {
+    @Environment(AppModel.self) private var model
     let route: Route
     var body: some View {
         switch route {
@@ -76,7 +77,13 @@ struct AppRouteDestinationView: View {
         case .auditHistory: AuditHistoryView()
         case .photosLibrary: PhotosRootView()
         case .graph(let root): GraphWorkspaceView(initialRoot: root)
-        case .nutrition(let day): DailyNutritionView(day: day)
+        case .nutrition(let day):
+            DailyNutritionView(day: day)
+                .toolbar {
+                    ToolbarItem {
+                        NavigationLink("Health") { HealthArchiveView().id("\(model.baseURL)|\(model.phase)") }
+                    }
+                }
         case .localActivity(let id): LocalActivityDetailView(id: id)
         case .entityDetail(.image, let id): ImageEntityDetailView(id: ImageCode(id))
         case .entityDetail(.run, let id): RunConsoleView(runID: id).id(id)

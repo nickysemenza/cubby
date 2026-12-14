@@ -1,4 +1,5 @@
 import { plainDate } from "@cubby/schemas/base-entity";
+import { dateTime } from "@cubby/schemas/codec";
 import { mealFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/meal";
 import {
   ledgerPartyShortcode,
@@ -75,15 +76,22 @@ export const dailyIntakeInput = z.object({
 const dailyIntakeOut = z.object({
   date: plainDate,
   partyId: ledgerPartyShortcode,
-  status: z.enum(["planned", "logged"]),
+  asOf: dateTime,
+  nextTransitionAt: dateTime.nullable(),
+  status: z.enum(["planned", "logged", "partial"]),
   hasEstimates: z.boolean(),
+  projectedHasEstimates: z.boolean(),
   nutrition: compactNutrition.nullable(),
+  projectedNutrition: compactNutrition.nullable(),
   meals: z.array(
     z.object({
       mealId: mealShortcode,
       name: z.string().nullable(),
       hasEstimates: z.boolean(),
+      projectedHasEstimates: z.boolean(),
+      nextTransitionAt: dateTime.nullable(),
       nutrition: compactNutrition,
+      projectedNutrition: compactNutrition,
       foods: z
         .array(
           z.object({
@@ -92,6 +100,9 @@ const dailyIntakeOut = z.object({
             amount: schemas.mealFoodAmount.nullable(),
             sourceKind: z.enum(["recipe", "product", "ingredient", "manual"]),
             isEstimate: z.boolean(),
+            intakeState: schemas.mealIntakeState,
+            intakeIntent: schemas.mealIntakeIntent.nullable(),
+            nextTransitionAt: dateTime.nullable(),
             nutrition: compactNutrition,
           }),
         )
@@ -120,6 +131,16 @@ export const mealContract = defineContract(
         ],
       },
     }),
+    saveFoods: mutation({
+      note: "Save all reviewed diary drafts together from the interactive editor. Agents use nutrition.save_food for individual entries.",
+      exposure: "view",
+      command: { label: "Save foods", confirmation: null },
+      input: z.object({
+        entries: z.array(schemas.saveMealFoodInput).min(1).max(64),
+      }),
+      output: z.object({ saved: z.number().int() }),
+      invalidates: ["meal"],
+    }),
     saveFood: mutation({
       description:
         "Add or update a food entry on a Meal using its declared amount and nutrition fields. Read daily_intake afterward to confirm the saved meal.",
@@ -136,6 +157,15 @@ export const mealContract = defineContract(
       output: schemas.mealFoodMutationOut,
       invalidates: ["meal"],
     }),
+    setIntakeIntent: mutation({
+      native: true,
+      description:
+        "Override the intake intent (`logged`, `planned`, or `skipped`) of one direct food entry or recipe portion. Explicit `logged` counts immediately, `planned` affects projected totals until the meal's usual household mealtime (then becomes `assumed_eaten`), and `skipped` excludes the entry from both actual and projected totals without deleting it.",
+      command: { label: "Set intake status", confirmation: null },
+      input: schemas.setMealIntakeIntentInput,
+      output: schemas.setMealIntakeIntentOut,
+      invalidates: ["meal"],
+    }),
     getByDateRange: query({
       exposure: "view",
       note: "entity_read.list on meals filtered by mealDate",
@@ -148,6 +178,7 @@ export const mealContract = defineContract(
       output: schemas.upcomingMealSummaryOut,
     }),
     getPreparations: query({
+      native: true,
       exposure: "view",
       input: schemas.getMealPreparationsInput,
       output: schemas.getMealPreparationsOut,
@@ -232,7 +263,7 @@ export const mealContract = defineContract(
     }),
     savePreparation: mutation({
       description:
-        "Record measured yield and portions served from one planned recipe occurrence. Assigned portions count in daily intake by the target meal date: future is planned, today/past is logged. Confirmation fields remain for legacy compatibility and do not gate daily intake.",
+        "Record measured yield and portions served from one planned recipe occurrence. Each portion may declare `intakeIntent` (`logged`, `planned`, or `skipped`); legacy `confirmed` remains accepted. Explicit `logged` counts immediately, `planned` affects projection until the target meal's usual household mealtime (then becomes `assumed_eaten`), and `skipped` is excluded from actual, projected, and batch totals.",
       command: { label: "Save preparation", confirmation: null },
       input: schemas.saveMealRecipePreparationInput,
       output: schemas.saveMealRecipePreparationOut,
@@ -242,7 +273,7 @@ export const mealContract = defineContract(
     /** One person's daily nutrition, one line per meal plus a daily total. */
     dailyIntake: query({
       description:
-        "One person's daily nutrition with one line per meal and a daily total. Defaults to macros: kcal plus protein/carbs/fat/fiber in grams. Set includeFoods for food breakdowns, or nutrition=full for all nutrients. Uses the target meal's household date, including leftovers and unconfirmed entered portions. Future dates are planned; today/past are logged. No assigned intake returns nutrition=null and meals=[]. Nutrient null means unavailable, pending means not calculated, and partial bounds describe only known contributions (not bounds on missing food). Exact values are numbers; ranges retain lower/upper. No cost or preparation detail is included.",
+        "One person's daily nutrition with one line per meal, actual consumed totals (`nutrition`), and projected totals (`projectedNutrition`). Defaults to macros: kcal plus protein/carbs/fat/fiber in grams. Set includeFoods for food breakdowns with per-food `intakeState` (`logged`, `assumed_eaten`, `planned`, `skipped`), or nutrition=full for all nutrients. Uses a single `asOf` instant in the household timezone: explicit logs count immediately, planned entries count in projection until usual household mealtime then assume eaten, and skipped entries are excluded. No assigned intake returns nutrition=null and meals=[]. Nutrient null means unavailable, pending means not calculated, and partial bounds describe only known contributions (not bounds on missing food). Exact values are numbers; ranges retain lower/upper. No cost or preparation detail is included.",
       input: dailyIntakeInput,
       output: dailyIntakeOut,
     }),

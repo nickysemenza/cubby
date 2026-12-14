@@ -9,6 +9,52 @@ import { z } from "zod";
 const { definition, readSchemas } = defineEntityModel({
   key: "ledgerParty",
   edges: [
+    ...[
+      "HealthConnection",
+      "HealthClientGrant",
+      "HealthCoverage",
+      "HealthSample",
+      "HealthSamplePart",
+      "CoachingProgram",
+      "CoachingDayReview",
+      "CoachingCheckIn",
+      "CoachingDailyState",
+      "CoachingHistoryRecord",
+      "CoachingHistoryBatch",
+    ].map((table, index) =>
+      fkEdge({
+        column: `${table}.memberId`,
+        from: `row:${table}`,
+        to: "ledgerParty",
+        ownership: {
+          kind: "excluded",
+          reason:
+            "Health data is accessible only through authorized Health operations.",
+        },
+        toEnd: {
+          role: "history",
+          label: "Health records",
+          description: "Health data tied to the original identity.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason: "A deleted identity can no longer access its archive.",
+          },
+        },
+        order: 210 + index,
+        onDelete: {
+          code: "preserve-health",
+          effect: "preserve",
+          description:
+            "Keep the original identity for retained health records.",
+        },
+        onMerge: {
+          code: "preserve-health",
+          effect: "preserve",
+          description:
+            "Never transfer health authorization or archived data on merge.",
+        },
+      }),
+    ),
     fkEdge({
       column: "BrowserCompanionGrant.ledgerPartyId",
       from: "row:BrowserCompanionGrant",

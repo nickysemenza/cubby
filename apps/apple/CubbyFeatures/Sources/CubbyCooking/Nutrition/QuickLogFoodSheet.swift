@@ -1,0 +1,765 @@
+import CubbyAppServices
+import CubbyDesignSystem
+import CubbyKit
+import SwiftUI
+
+/// Shared live budget impact preview rendered across Quick Log, Barcode, Photo/Voice,
+/// and Shared Portions sheets so diners immediately see how a log affects one or both budgets.
+struct BothBudgetsImpactCard: View {
+    let impacts: [BudgetImpactPreview]
+
+    var body: some View {
+        if !impacts.isEmpty {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                Text(impacts.count > 1 ? "Both budgets after saving" : "Budget after saving")
+                    .cubbyEyebrow()
+                ForEach(impacts) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.personName)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CubbyTokens.foreground)
+                            Text(
+                                "+\(NutritionFormat.kcal(item.deltaCalories)) kcal · +\(NutritionFormat.grams(item.deltaProtein))g P"
+                            )
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        }
+                        Spacer(minLength: CubbyTokens.Space.sm)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            if let remaining = item.remainingCaloriesAfter {
+                                Text(NutritionFormat.signedDelta(remaining, unit: "kcal", calories: true))
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(
+                                        remaining < -0.5 ? CubbyTokens.urgency : CubbyTokens.positive)
+                            } else {
+                                Text("\(NutritionFormat.kcal(item.resultingCalories)) kcal total")
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(CubbyTokens.foreground)
+                            }
+                            if let proteinLeft = item.remainingProteinAfter {
+                                Text("Protein: \(NutritionFormat.signedDelta(proteinLeft, unit: "g"))")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            }
+                        }
+                    }
+                    .padding(CubbyTokens.Space.sm)
+                    .background(
+                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                            .fill(CubbyTokens.well)
+                    )
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+}
+
+/// Unified Diary logging sheet: Search (Products, Ingredients, Recipes, USDA), Recent & Frequent
+/// one-tap foods, Quick Macros, and Edit Food Entry — with single-person or Log-for-Both support.
+struct QuickLogFoodSheet: View {
+    enum Mode: Hashable {
+        case search
+        case quickMacros
+    }
+
+    struct EditingContext: Identifiable {
+        let id = UUID()
+        let food: MealNutritionFood
+        let personID: String
+    }
+
+    let model: NutritionDiaryModel
+    let initialMode: Mode
+    let initialSlot: DiaryMealSlot
+    let initialMealID: String?
+    let editing: EditingContext?
+    let onOpenBarcode: () -> Void
+    let onOpenPhoto: () -> Void
+    let onOpenVoice: () -> Void
+    let onOpenRecipePortions: (DiaryMealSlot, String, String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var mode: Mode
+    @State private var selectedSlot: DiaryMealSlot
+    @State private var selectedPersonID: String
+    @State private var logForBoth = false
+    @State private var secondPersonScale: Double = 1.0
+
+    // Search & selection state
+    @State private var query = ""
+    @State private var searchHits: [NutritionDiaryModel.FoodSearchHit] = []
+    @State private var isSearching = false
+    @State private var selectedHit: NutritionDiaryModel.FoodSearchHit?
+    @State private var selectedRecent: RecentFrequentFood?
+    @State private var amountValueText = "100"
+    @State private var amountUnit = "g"
+
+    // Quick macros / manual entry state
+    @State private var manualName = ""
+    @State private var caloriesText = ""
+    @State private var proteinText = ""
+    @State private var carbsText = ""
+    @State private var fatText = ""
+    @State private var fiberText = ""
+    @State private var isEstimate = false
+
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    private static let commonUnits = ["g", "oz", "serving", "each", "cup", "tbsp", "ml", "slice"]
+
+    init(
+        model: NutritionDiaryModel,
+        initialMode: Mode = .search,
+        initialSlot: DiaryMealSlot,
+        initialMealID: String? = nil,
+        editing: EditingContext? = nil,
+        onOpenBarcode: @escaping () -> Void = {},
+        onOpenPhoto: @escaping () -> Void = {},
+        onOpenVoice: @escaping () -> Void = {},
+        onOpenRecipePortions: @escaping (DiaryMealSlot, String, String?) -> Void = { _, _, _ in }
+    ) {
+        self.model = model
+        self.initialMode = initialMode
+        self.initialSlot = initialSlot
+        self.initialMealID = initialMealID
+        self.editing = editing
+        self.onOpenBarcode = onOpenBarcode
+        self.onOpenPhoto = onOpenPhoto
+        self.onOpenVoice = onOpenVoice
+        self.onOpenRecipePortions = onOpenRecipePortions
+
+        let startMode: Mode
+        if let editing {
+            if case .manual = editing.food {
+                startMode = .quickMacros
+            } else {
+                startMode = .search
+            }
+        } else {
+            startMode = initialMode
+        }
+        let initialPerson =
+            editing?.personID ?? model.activePersonID ?? model.people.first?.id ?? ""
+        _mode = State(initialValue: startMode)  // state-init-ok
+        _selectedSlot = State(initialValue: initialSlot)  // state-init-ok
+        _selectedPersonID = State(initialValue: initialPerson)  // state-init-ok
+
+        if let editing {
+            _isEstimate = State(initialValue: editing.food.isEstimate)  // state-init-ok
+            if let amt = editing.food.amount {
+                _amountValueText = State(initialValue: ValueFormat.number(amt.value))  // state-init-ok
+                _amountUnit = State(initialValue: amt.unit)  // state-init-ok
+            }
+            switch editing.food {
+            case .product(let p):
+                let hit = NutritionDiaryModel.FoodSearchHit(
+                    id: "product:\(p.productId.rawValue)", title: p.name, subtitle: nil,
+                    kind: .product(id: p.productId.rawValue))
+                _selectedHit = State(initialValue: hit)  // state-init-ok
+            case .ingredient(let i):
+                let hit = NutritionDiaryModel.FoodSearchHit(
+                    id: "ingredient:\(i.ingredientId)", title: i.name, subtitle: nil,
+                    kind: .ingredient(id: i.ingredientId))
+                _selectedHit = State(initialValue: hit)  // state-init-ok
+            case .manual(let m):
+                let kcal = m.nutrients["kcal"].map { ValueFormat.number($0) } ?? ""
+                let protein = m.nutrients["protein"].map { ValueFormat.number($0) } ?? ""
+                let carbs = m.nutrients["carbs"].map { ValueFormat.number($0) } ?? ""
+                let fat = m.nutrients["fat"].map { ValueFormat.number($0) } ?? ""
+                let fiber = m.nutrients["fiber"].map { ValueFormat.number($0) } ?? ""
+                _manualName = State(initialValue: m.name)  // state-init-ok
+                _caloriesText = State(initialValue: kcal)  // state-init-ok
+                _proteinText = State(initialValue: protein)  // state-init-ok
+                _carbsText = State(initialValue: carbs)  // state-init-ok
+                _fatText = State(initialValue: fat)  // state-init-ok
+                _fiberText = State(initialValue: fiber)  // state-init-ok
+            case .recipe, .unrecognized:
+                break
+            }
+        } else if initialMode == .quickMacros {
+            _isEstimate = State(initialValue: true)  // state-init-ok
+            _amountValueText = State(initialValue: "1")  // state-init-ok
+            _amountUnit = State(initialValue: "serving")  // state-init-ok
+        }
+    }
+
+    private var otherPerson: NutritionPersonOption? {
+        model.people.first(where: { $0.id != selectedPersonID })
+    }
+
+    private var editingEntryID: String? {
+        guard let editing else { return nil }
+        switch editing.food {
+        case .product(let p): return p.id
+        case .ingredient(let i): return i.id
+        case .manual(let m): return m.id
+        case .recipe, .unrecognized: return nil
+        }
+    }
+
+    private var parsedAmount: (value: Double, unit: String)? {
+        guard let value = Double(amountValueText.trimmingCharacters(in: .whitespaces)), value > 0 else {
+            return nil
+        }
+        let unit = amountUnit.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !unit.isEmpty else { return nil }
+        return (value, unit)
+    }
+
+    private var quickMacrosNutrients: [String: Double] {
+        var out: [String: Double] = [:]
+        if let v = Double(caloriesText.trimmingCharacters(in: .whitespaces)), v >= 0 { out["kcal"] = v }
+        if let v = Double(proteinText.trimmingCharacters(in: .whitespaces)), v >= 0 { out["protein"] = v }
+        if let v = Double(carbsText.trimmingCharacters(in: .whitespaces)), v >= 0 { out["carbs"] = v }
+        if let v = Double(fatText.trimmingCharacters(in: .whitespaces)), v >= 0 { out["fat"] = v }
+        if let v = Double(fiberText.trimmingCharacters(in: .whitespaces)), v >= 0 { out["fiber"] = v }
+        return out
+    }
+
+    private var previewImpacts: [BudgetImpactPreview] {
+        let baseMacros: (kcal: Double, protein: Double, carbs: Double, fat: Double)?
+        if mode == .quickMacros {
+            let n = quickMacrosNutrients
+            guard !n.isEmpty else { return [] }
+            baseMacros = (n["kcal"] ?? 0, n["protein"] ?? 0, n["carbs"] ?? 0, n["fat"] ?? 0)
+        } else if case .usdaFood(_, let k, let p, let c, let f) = selectedHit?.kind,
+            let amount = parsedAmount, amount.unit.lowercased() == "g"
+        {
+            let factor = amount.value / 100.0
+            baseMacros = ((k ?? 0) * factor, (p ?? 0) * factor, (c ?? 0) * factor, (f ?? 0) * factor)
+        } else if case .manual(let nutrients) = selectedRecent?.source {
+            baseMacros = (
+                nutrients["kcal"] ?? 0, nutrients["protein"] ?? 0, nutrients["carbs"] ?? 0,
+                nutrients["fat"] ?? 0
+            )
+        } else {
+            baseMacros = nil
+        }
+        guard let base = baseMacros, !selectedPersonID.isEmpty else { return [] }
+        var deltas: [String: (calories: Double, protein: Double, carbs: Double, fat: Double)] = [
+            selectedPersonID: (base.kcal, base.protein, base.carbs, base.fat)
+        ]
+        if logForBoth, let other = otherPerson {
+            deltas[other.id] = (
+                base.kcal * secondPersonScale, base.protein * secondPersonScale,
+                base.carbs * secondPersonScale, base.fat * secondPersonScale
+            )
+        }
+        return model.budgetImpacts(deltasByPerson: deltas)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.callout)
+                            .foregroundStyle(CubbyTokens.destructive)
+                    }
+                }
+
+                if editing == nil {
+                    Section {
+                        ChoiceStrip(
+                            "Log mode",
+                            selection: $mode,
+                            options: [(.search, "Search & Recent"), (.quickMacros, "Quick Macros")]
+                        )
+                        shortcutBar
+                    }
+                }
+
+                mealAndPeopleSection
+
+                if mode == .search {
+                    searchAndRecentContent
+                } else {
+                    quickMacrosContent
+                }
+
+                if !previewImpacts.isEmpty {
+                    Section {
+                        BothBudgetsImpactCard(impacts: previewImpacts)
+                    }
+                }
+            }
+            .navigationTitle(editing == nil ? "Log food" : "Edit food")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(editing == nil ? "Save" : "Update") {
+                        Task { await save() }
+                    }
+                    .disabled(!canSave || isSaving)
+                }
+            }
+            .task(id: query) {
+                await runSearch()
+            }
+        }
+    }
+
+    private var shortcutBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                CubbyButton("Barcode", icon: .scanBarcode, role: .quiet) {
+                    dismiss()
+                    onOpenBarcode()
+                }
+                CubbyButton("Photo", icon: .camera, role: .quiet) {
+                    dismiss()
+                    onOpenPhoto()
+                }
+                CubbyButton("Voice", icon: .activity, role: .quiet) {
+                    dismiss()
+                    onOpenVoice()
+                }
+            }
+        }
+        .listRowInsets(
+            EdgeInsets(top: 4, leading: CubbyTokens.Space.md, bottom: 4, trailing: CubbyTokens.Space.md))
+    }
+
+    private var mealAndPeopleSection: some View {
+        Section("Meal & diner") {
+            Picker("Meal", selection: $selectedSlot) {
+                ForEach(DiaryMealSlot.allCases.filter { $0 != .unslotted }) { slot in
+                    Label(slot.title, icon: slot.icon).tag(slot)
+                }
+            }
+            if !model.people.isEmpty {
+                Picker("For", selection: $selectedPersonID) {
+                    ForEach(model.people) { person in
+                        Text(person.name).tag(person.id)
+                    }
+                }
+            }
+            if editing == nil, let other = otherPerson {
+                Toggle("Also log for \(other.name)", isOn: $logForBoth)
+                if logForBoth {
+                    Picker("\(other.name)'s portion", selection: $secondPersonScale) {
+                        Text("Same (1×)").tag(1.0)
+                        Text("Three-quarters (0.75×)").tag(0.75)
+                        Text("Half (0.5×)").tag(0.5)
+                        Text("Larger (1.25×)").tag(1.25)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Search & Recent
+
+    @ViewBuilder private var searchAndRecentContent: some View {
+        if let selectedHit {
+            selectedItemSection(title: selectedHit.title, badge: selectedHit.badge, icon: selectedHit.icon) {
+                self.selectedHit = nil
+            }
+        } else if let selectedRecent {
+            selectedItemSection(
+                title: selectedRecent.name, badge: selectedRecent.sourceLabel, icon: selectedRecent.icon
+            ) {
+                self.selectedRecent = nil
+            }
+        } else {
+            Section("Find a food") {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    Image(.search).foregroundStyle(CubbyTokens.graphiteSecondary)
+                    TextField("Search products, ingredients, recipes, USDA…", text: $query)
+                        #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(.clear).foregroundStyle(CubbyTokens.graphiteSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                if isSearching {
+                    LoadingIndicator(label: "Searching foods")
+                } else if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    if searchHits.isEmpty {
+                        Text("No matches found. Switch to Quick Macros to enter directly.")
+                            .font(.callout)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    } else {
+                        ForEach(searchHits) { hit in
+                            Button {
+                                pickSearchHit(hit)
+                            } label: {
+                                HStack(spacing: CubbyTokens.Space.sm) {
+                                    Image(hit.icon)
+                                        .foregroundStyle(CubbyTokens.interaction)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(hit.title)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(CubbyTokens.foreground)
+                                        if let subtitle = hit.subtitle, !subtitle.isEmpty {
+                                            Text(subtitle)
+                                                .font(.caption)
+                                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer()
+                                    StatusPill(text: hit.badge, tone: .neutral)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            if query.trimmingCharacters(in: .whitespaces).isEmpty, !model.recentFoods.isEmpty {
+                Section("Recent & frequent") {
+                    ForEach(model.recentFoods.prefix(15)) { item in
+                        HStack(spacing: CubbyTokens.Space.sm) {
+                            Button {
+                                pickRecentFood(item)
+                            } label: {
+                                HStack(spacing: CubbyTokens.Space.sm) {
+                                    Image(item.icon)
+                                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(CubbyTokens.foreground)
+                                        Text(
+                                            "\(item.amountLabel) · logged \(item.count)×"
+                                        )
+                                        .font(.caption)
+                                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                    }
+                                    Spacer()
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                Task { await quickAddRecent(item) }
+                            } label: {
+                                Image(.add)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(CubbyTokens.interaction)
+                                    .frame(minWidth: 36, minHeight: 36)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isSaving)
+                            .accessibilityLabel("Quick log \(item.name)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func selectedItemSection(
+        title: String, badge: String, icon: CubbyIcon, onClear: @escaping () -> Void
+    ) -> some View {
+        Section("Portion") {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                Image(icon).foregroundStyle(CubbyTokens.interaction)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.cubbyTitle)
+                    Text(badge).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                Spacer()
+                if editing == nil {
+                    Button("Change", action: onClear)
+                        .font(.caption.weight(.medium))
+                }
+            }
+
+            HStack(spacing: CubbyTokens.Space.sm) {
+                TextField("Amount", text: $amountValueText)
+                    #if os(iOS)
+                        .keyboardType(.decimalPad)
+                    #endif
+                Picker("Unit", selection: $amountUnit) {
+                    ForEach(Self.commonUnits, id: \.self) { unit in
+                        Text(unit).tag(unit)
+                    }
+                }
+                .labelsHidden()
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    ForEach(["50", "100", "150", "200", "1", "2"], id: \.self) { preset in
+                        CubbyButton(preset, role: .quiet) {
+                            amountValueText = preset
+                            amountUnit = (preset == "1" || preset == "2") ? "serving" : "g"
+                        }
+                    }
+                }
+            }
+
+            Toggle("Rough estimate", isOn: $isEstimate)
+        }
+    }
+
+    // MARK: - Quick Macros
+
+    private var quickMacrosContent: some View {
+        Section("Calories & macros") {
+            TextField("Name (e.g. Protein shake, Restaurant bowl)", text: $manualName)
+            macroField("Calories (kcal)", text: $caloriesText)
+            macroField("Protein (g)", text: $proteinText)
+            macroField("Carbs (g)", text: $carbsText)
+            macroField("Fat (g)", text: $fatText)
+            macroField("Fiber (g, optional)", text: $fiberText)
+
+            if caloriesText.isEmpty,
+                let p = Double(proteinText), let c = Double(carbsText), let f = Double(fatText)
+            {
+                let computed = p * 4 + c * 4 + f * 9
+                Button("Fill calories from macros (\(NutritionFormat.kcal(computed)) kcal)") {
+                    caloriesText = NutritionFormat.kcal(computed).replacingOccurrences(of: ",", with: "")
+                }
+                .font(.caption.weight(.medium))
+            }
+
+            HStack(spacing: CubbyTokens.Space.sm) {
+                TextField("Serving (optional)", text: $amountValueText)
+                    #if os(iOS)
+                        .keyboardType(.decimalPad)
+                    #endif
+                TextField("Unit", text: $amountUnit)
+                    #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                    #endif
+            }
+            Toggle("Rough estimate", isOn: $isEstimate)
+        }
+    }
+
+    private func macroField(_ title: String, text: Binding<String>) -> some View {
+        LabeledContent(title) {
+            TextField("0", text: text)
+                .multilineTextAlignment(.trailing)
+                #if os(iOS)
+                    .keyboardType(.decimalPad)
+                #endif
+                .frame(maxWidth: 110)
+        }
+    }
+
+    // MARK: - Actions
+
+    private var canSave: Bool {
+        guard !selectedPersonID.isEmpty else { return false }
+        if mode == .quickMacros {
+            return !quickMacrosNutrients.isEmpty
+        }
+        if selectedHit != nil || selectedRecent != nil {
+            if case .manual = selectedRecent?.source { return true }
+            return parsedAmount != nil
+        }
+        return false
+    }
+
+    private func runSearch() async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            searchHits = []
+            isSearching = false
+            return
+        }
+        isSearching = true
+        try? await Task.sleep(for: .milliseconds(220))
+        guard !Task.isCancelled else { return }
+        do {
+            searchHits = try await model.searchFoods(trimmed)
+        } catch {
+            if !Task.isCancelled {
+                errorMessage = error.userMessage
+            }
+        }
+        isSearching = false
+    }
+
+    private func pickSearchHit(_ hit: NutritionDiaryModel.FoodSearchHit) {
+        errorMessage = nil
+        if case .recipe(let recipeID) = hit.kind {
+            Task {
+                isSaving = true
+                defer { isSaving = false }
+                do {
+                    let added = try await model.addRecipeToMeal(
+                        slot: selectedSlot, existingMealID: initialMealID, recipeID: recipeID)
+                    dismiss()
+                    onOpenRecipePortions(selectedSlot, added.mealID, added.mealRecipeID)
+                } catch {
+                    errorMessage = error.userMessage
+                }
+            }
+            return
+        }
+        selectedHit = hit
+        selectedRecent = nil
+        if case .usdaFood = hit.kind {
+            amountValueText = "100"
+            amountUnit = "g"
+        }
+    }
+
+    private func pickRecentFood(_ item: RecentFrequentFood) {
+        errorMessage = nil
+        selectedRecent = item
+        selectedHit = nil
+        if let amount = item.lastAmount {
+            amountValueText = ValueFormat.number(amount.value)
+            amountUnit = amount.unit
+        } else {
+            amountValueText = "1"
+            amountUnit = "serving"
+        }
+        isEstimate = item.isEstimate
+    }
+
+    private func quickAddRecent(_ item: RecentFrequentFood) async {
+        guard !selectedPersonID.isEmpty else { return }
+        errorMessage = nil
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let amount = item.lastAmount ?? (1, "serving")
+            let assignments = buildAssignments(baseAmount: amount)
+            switch item.source {
+            case .product(let id):
+                try await model.saveFoodEntries(
+                    slot: selectedSlot, existingMealID: initialMealID, sourceKind: "product",
+                    productID: id, assignments: assignments, isEstimate: item.isEstimate)
+            case .ingredient(let id):
+                try await model.saveFoodEntries(
+                    slot: selectedSlot, existingMealID: initialMealID, sourceKind: "ingredient",
+                    ingredientID: id, assignments: assignments, isEstimate: item.isEstimate)
+            case .manual(let nutrients):
+                try await model.saveFoodEntries(
+                    slot: selectedSlot, existingMealID: initialMealID, sourceKind: "manual",
+                    manualName: item.name, manualNutrients: nutrients,
+                    assignments: assignments, isEstimate: item.isEstimate)
+            }
+            dismiss()
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func buildAssignments(baseAmount: (value: Double, unit: String)?)
+        -> [(personID: String, amount: (value: Double, unit: String)?, scale: Double)]
+    {
+        var list: [(String, (value: Double, unit: String)?, Double)] = [
+            (selectedPersonID, baseAmount, 1.0)
+        ]
+        if editing == nil, logForBoth, let other = otherPerson {
+            let scaledAmount = baseAmount.map {
+                (value: max(0.01, ($0.value * secondPersonScale * 10).rounded() / 10), unit: $0.unit)
+            }
+            list.append((other.id, scaledAmount, secondPersonScale))
+        }
+        return list
+    }
+
+    private func save() async {
+        errorMessage = nil
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            if mode == .quickMacros {
+                let name = manualName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedName = name.isEmpty ? "Quick macros" : name
+                try await model.saveFoodEntries(
+                    slot: selectedSlot, existingMealID: initialMealID, editingID: editingEntryID,
+                    sourceKind: "manual", manualName: resolvedName,
+                    manualNutrients: quickMacrosNutrients,
+                    assignments: buildAssignments(baseAmount: parsedAmount),
+                    isEstimate: isEstimate)
+                dismiss()
+                return
+            }
+
+            if let hit = selectedHit {
+                switch hit.kind {
+                case .product(let id):
+                    try await model.saveFoodEntries(
+                        slot: selectedSlot, existingMealID: initialMealID, editingID: editingEntryID,
+                        sourceKind: "product", productID: id,
+                        assignments: buildAssignments(baseAmount: parsedAmount),
+                        isEstimate: isEstimate)
+                case .ingredient(let id):
+                    try await model.saveFoodEntries(
+                        slot: selectedSlot, existingMealID: initialMealID, editingID: editingEntryID,
+                        sourceKind: "ingredient", ingredientID: id,
+                        assignments: buildAssignments(baseAmount: parsedAmount),
+                        isEstimate: isEstimate)
+                case .usdaFood(_, let k, let p, let c, let f):
+                    guard let amount = parsedAmount, amount.unit.lowercased() == "g", amount.value.isFinite
+                    else {
+                        errorMessage = "Enter the USDA food weight in grams."
+                        return
+                    }
+                    let factor = amount.value / 100.0
+                    var nutrients: [String: Double] = [:]
+                    if let k { nutrients["kcal"] = k * factor }
+                    if let p { nutrients["protein"] = p * factor }
+                    if let c { nutrients["carbs"] = c * factor }
+                    if let f { nutrients["fat"] = f * factor }
+                    guard !nutrients.isEmpty else {
+                        errorMessage =
+                            "This USDA food has no nutrition values. Choose another food or enter quick macros."
+                        return
+                    }
+                    try await model.saveFoodEntries(
+                        slot: selectedSlot, existingMealID: initialMealID, editingID: editingEntryID,
+                        sourceKind: "manual", manualName: hit.title, manualNutrients: nutrients,
+                        assignments: buildAssignments(baseAmount: parsedAmount),
+                        isEstimate: isEstimate)
+                case .recipe:
+                    break
+                }
+                dismiss()
+                return
+            }
+
+            if let recent = selectedRecent {
+                let assignments = buildAssignments(baseAmount: parsedAmount ?? recent.lastAmount)
+                switch recent.source {
+                case .product(let id):
+                    try await model.saveFoodEntries(
+                        slot: selectedSlot, existingMealID: initialMealID, sourceKind: "product",
+                        productID: id, assignments: assignments, isEstimate: isEstimate)
+                case .ingredient(let id):
+                    try await model.saveFoodEntries(
+                        slot: selectedSlot, existingMealID: initialMealID, sourceKind: "ingredient",
+                        ingredientID: id, assignments: assignments, isEstimate: isEstimate)
+                case .manual(let nutrients):
+                    try await model.saveFoodEntries(
+                        slot: selectedSlot, existingMealID: initialMealID, sourceKind: "manual",
+                        manualName: recent.name, manualNutrients: nutrients,
+                        assignments: assignments, isEstimate: isEstimate)
+                }
+                dismiss()
+            }
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+}

@@ -114,7 +114,11 @@ struct CubbyApp: App {
             .environment(model)
             .tint(CubbyTokens.interaction)
             .task {
-                await model.restoreSession()
+                #if os(iOS)
+                    await HealthSyncCoordinator.shared.restoreLaunchSession(model)
+                #else
+                    await model.restoreSession()
+                #endif
                 #if DEBUG
                     if DebugLaunch.e2eServerURL != nil {
                         // This uses the normal AuthFlow and credential store against the
@@ -134,6 +138,11 @@ struct CubbyApp: App {
                         model: model, foreground: scenePhase == .active)
                 #endif
             }
+            #if os(iOS)
+                .task(id: HealthSyncCoordinator.identity(model)) {
+                    await HealthSyncCoordinator.shared.restore(model)
+                }
+            #endif
             .onChange(of: scenePhase) { _, phase in
                 model.setCompanionSceneActive(phase == .active)
                 if phase == .active {
@@ -143,6 +152,9 @@ struct CubbyApp: App {
                     Task { await model.syncMessageIntake() }
                 }
                 #if os(iOS)
+                    if phase == .active {
+                        Task { await HealthSyncCoordinator.shared.resumeIfNeeded(model) }
+                    }
                     DeviceWorkLiveActivityCoordinator.shared.setForeground(phase == .active)
                     HouseholdPulseCoordinator.shared.setForeground(phase == .active)
                     if phase == .background {
@@ -186,6 +198,7 @@ struct CubbyApp: App {
             AnyView(CalendarScreen(request: request, host: .slot(filters)))
         }
         #if os(iOS)
+            AppHooks.stopHealth = { await HealthSyncCoordinator.shared.stop() }
             AppHooks.cookActivity = CookLiveActivity.shared
         #endif
     }

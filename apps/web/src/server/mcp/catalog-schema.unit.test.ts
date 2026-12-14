@@ -623,6 +623,8 @@ describe("MCP catalog schemas", () => {
       "nutrition.remove_recipe.id",
       "nutrition.save_food.id",
       "nutrition.save_preparation.mealRecipeId",
+      "nutrition.set_intake_intent.id",
+      "nutrition.set_intake_intent.mealRecipeId",
       "nutrition.update_recipe.id",
       // Photo review carries shared Suggestion child handles for provenance.
       "run.commit_group.review.fieldSuggestions[].id",

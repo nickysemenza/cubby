@@ -14,6 +14,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   createOperationExecutor,
+  normalizeOperationError,
   type OperationExecutorRuntime,
 } from "./operation.server";
 
@@ -637,4 +638,23 @@ describe("executeOperation", () => {
     expect(writeObservingQueryRun).toHaveBeenCalledOnce();
     expect(sleep).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  "health.upload",
+  "coaching.upsertHistoryBatch",
+  "ai.estimateMealFood",
+])("keeps SQL parameters out of %s failures", (operation) => {
+  const sentinel = "synthetic-private-sample";
+  const error = new Error(
+    "Failed query: insert into records params: " + sentinel,
+    { cause: new Error(sentinel) },
+  );
+  const result = normalizeOperationError(error, "run", "request", {
+    operation,
+    authenticated: true,
+  });
+  expect(result.publicError.code).toBe("INTERNAL_SERVER_ERROR");
+  expect(result.observedError).toEqual(result.publicError);
+  expect(JSON.stringify(result)).not.toContain(sentinel);
 });

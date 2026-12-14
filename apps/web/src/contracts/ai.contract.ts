@@ -20,6 +20,8 @@ import {
   dbMetricsRowSchema,
   executionMetrics,
   locationDescriptionSchema,
+  mealFoodEstimateInput,
+  mealFoodEstimateOut,
   productIdentificationInput,
   productIdentificationSchema,
   suggestExternalIdKindOut,
@@ -91,6 +93,13 @@ export const aiContract = defineContract(
       note: "Interactive camera/UI vision helper for product photo identification; agents use product_enrichment instead",
       input: productIdentificationInput,
       output: productIdentificationSchema,
+      invalidates: [],
+    }),
+    estimateMealFood: mutation({
+      native: { method: "estimateMealFood" },
+      note: "Interactive photo/voice/text food estimate helper for member logging; never exposed as an agent tool and writes no meal records",
+      input: mealFoodEstimateInput,
+      output: mealFoodEstimateOut,
       invalidates: [],
     }),
     suggestUsdaFood: mutation({

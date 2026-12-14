@@ -335,6 +335,8 @@ const foldMealRecipePortions = async (
         mealRecipePortion.amountUnit,
       ),
       confirmedAt: mealRecipePortion.confirmedAt,
+      intakeIntent: mealRecipePortion.intakeIntent,
+      intakeUpdatedAt: mealRecipePortion.intakeUpdatedAt,
     })
     .from(mealRecipePortion)
     .where(
@@ -354,6 +356,13 @@ const foldMealRecipePortions = async (
   }
   const foldedAmounts = new Map<string, MealFoodAmount>();
   for (const [key, group] of groups) {
+    if (
+      group.some((portion) => portion.intakeIntent !== group[0]!.intakeIntent)
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Reconcile meal portions with different eating plans before merging ledger parties.",
+      );
     const presentAmounts = group.map((portion) => portion.amount);
     const units = new Set(presentAmounts.map((amount) => amount.unit));
     if (units.size !== 1)
@@ -390,6 +399,14 @@ const foldMealRecipePortions = async (
       mealId: first.mealId,
       ledgerPartyId: keepId,
       ...amountToColumns(foldedAmounts.get(key)!),
+      intakeIntent: first.intakeIntent,
+      intakeUpdatedAt: group.reduce<Date | null>(
+        (latest, row) =>
+          row.intakeUpdatedAt && (!latest || row.intakeUpdatedAt > latest)
+            ? row.intakeUpdatedAt
+            : latest,
+        null,
+      ),
       confirmedAt: allConfirmed
         ? new Date(
             Math.max(...group.map((portion) => portion.confirmedAt!.getTime())),

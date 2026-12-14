@@ -276,6 +276,31 @@ export function normalizeOperationError<TError>(
   requestId?: string,
   context?: OperationFailureContext,
 ): NormalizedOperationError {
+  // Driver messages can embed entire SQL parameter lists. Never attach the
+  // original exception, validation input or cause chain to private operations.
+  if (
+    context &&
+    /^(health\.|coaching\.|ai\.estimateMealFood$)/.test(context.operation)
+  ) {
+    const classified = normalizePublicError(
+      error,
+      stage,
+      requestId,
+    ).publicError;
+    const message =
+      classified.code === "INTERNAL_SERVER_ERROR"
+        ? "The operation could not be completed"
+        : error instanceof AppError && !error.cause && context.authenticated
+          ? error.message
+          : unauthenticatedErrorMessage(classified.code, stage);
+    const publicError: PublicOperationError = {
+      code: classified.code,
+      reason: classified.reason,
+      message,
+      ...(requestId ? { requestId } : {}),
+    };
+    return { publicError, observedError: publicError };
+  }
   const normalized = normalizePublicError(error, stage, requestId);
   if (!context) return normalized;
   const { publicError } = normalized;
@@ -779,6 +804,10 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         ]);
         const isSessionWrite =
           state.mutationStarted &&
+          // Health batches are idempotent by sample identity. Every retry must
+          // recheck the current installation and consent before acknowledging.
+          !definition.id.startsWith("health.") &&
+          !definition.id.startsWith("coaching.") &&
           supplied !== null &&
           !NO_REPLAY_OPERATIONS.has(definition.id) &&
           !context.actorContext.receiptRunId &&

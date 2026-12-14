@@ -11,6 +11,7 @@ import type {
 } from "@cubby/schemas/identifiers";
 import type {
   MealFoodNutrients,
+  MealIntakeIntent,
   MealRecipeYieldDetails,
 } from "@cubby/schemas/meal";
 import type {
@@ -58,6 +59,7 @@ import {
 import { sqlEnumConstant } from "../sql-enum";
 
 const mealFoodSourceKind = z.enum(["ingredient", "product", "manual"]);
+const mealIntakeIntentValues = z.enum(["logged", "planned", "skipped"]);
 
 export const productUnitMappings = pgTable(
   "ProductUnitMapping",
@@ -349,6 +351,8 @@ export const mealRecipePortion = pgTable(
     amountValue: doublePrecision("amountValue").notNull(),
     amountUnit: text("amountUnit").notNull(),
     confirmedAt: timestamp("confirmedAt", { mode: "date" }),
+    intakeIntent: text("intakeIntent").$type<MealIntakeIntent>(),
+    intakeUpdatedAt: timestamp("intakeUpdatedAt", { mode: "date" }),
     ...baseTimestamps(),
     ...softDeletedAt(),
   },
@@ -402,6 +406,10 @@ export const mealRecipePortion = pgTable(
   )
 `,
     ),
+    check(
+      "MealRecipePortion_intakeIntent_check",
+      sql`${table.intakeIntent} IS NULL OR ${table.intakeIntent} IN (${sqlEnumConstant(mealIntakeIntentValues, "logged")}, ${sqlEnumConstant(mealIntakeIntentValues, "planned")}, ${sqlEnumConstant(mealIntakeIntentValues, "skipped")})`,
+    ),
   ],
 );
 
@@ -424,6 +432,8 @@ export const mealFoodEntry = pgTable(
     name: text("name"),
     nutrients: jsonb("nutrients").$type<MealFoodNutrients>(),
     isEstimate: boolean("isEstimate").notNull().default(false),
+    intakeIntent: text("intakeIntent").$type<MealIntakeIntent>(),
+    intakeUpdatedAt: timestamp("intakeUpdatedAt", { mode: "date" }),
     ...baseTimestamps(),
     ...softDeletedAt(),
   },
@@ -485,6 +495,10 @@ export const mealFoodEntry = pgTable(
     check(
       "MealFoodEntry_source_check",
       sql`(${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "ingredient")} AND ${table.ingredientId} IS NOT NULL AND ${table.productId} IS NULL AND ${table.amountValue} IS NOT NULL AND ${table.name} IS NULL AND ${table.nutrients} IS NULL) OR (${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "product")} AND ${table.ingredientId} IS NULL AND ${table.productId} IS NOT NULL AND ${table.amountValue} IS NOT NULL AND ${table.name} IS NULL AND ${table.nutrients} IS NULL) OR (${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "manual")} AND ${table.ingredientId} IS NULL AND ${table.productId} IS NULL AND length(trim(${table.name})) > 0 AND ${table.name} IS NOT NULL AND ${table.nutrients} IS NOT NULL AND jsonb_typeof(${table.nutrients}) = 'object' AND ${table.nutrients} <> '{}'::jsonb)`,
+    ),
+    check(
+      "MealFoodEntry_intakeIntent_check",
+      sql`${table.intakeIntent} IS NULL OR ${table.intakeIntent} IN (${sqlEnumConstant(mealIntakeIntentValues, "logged")}, ${sqlEnumConstant(mealIntakeIntentValues, "planned")}, ${sqlEnumConstant(mealIntakeIntentValues, "skipped")})`,
     ),
   ],
 );

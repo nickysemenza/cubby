@@ -1,0 +1,599 @@
+import { COACHING_ALGORITHM_VERSION } from "@cubby/schemas/coaching";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  buildCheckInProposal,
+  buildWeeklyMacroTargets,
+  computeCoachingSeries,
+  DEFAULT_SOURCE_PRECEDENCE,
+  enumeratePlainDates,
+  mostRecentCheckInDate,
+  type CoachingProgramConfig,
+  type DiaryDayInput,
+  type HistoricalRecordInput,
+} from "~/lib/coaching-algorithm";
+import { shiftPlainDate } from "~/lib/household-date";
+
+function makeProgram(
+  overrides: Partial<CoachingProgramConfig> = {},
+): CoachingProgramConfig {
+  return {
+    effectiveFrom: "2026-01-01",
+    effectiveTo: null,
+    goalKind: "lose",
+    targetWeightKg: 75,
+    weeklyRatePct: 0.5,
+    initialExpenditureKcal: 2400,
+    calorieFloorKcal: 1400,
+    proteinTargetMode: "g_per_kg",
+    proteinTargetValue: 1.8,
+    fatSharePct: 28,
+    dayDistribution: { mode: "even" },
+    checkInWeekday: 1,
+    coachingMode: "adaptive",
+    cutoverDate: null,
+    sourcePrecedence: DEFAULT_SOURCE_PRECEDENCE,
+    activeTargetKcal: 2000,
+    ...overrides,
+  };
+}
+
+function makeDiaryDay(
+  date: string,
+  kcal: number,
+  overrides: Partial<DiaryDayInput> = {},
+): DiaryDayInput {
+  return {
+    date,
+    kcal,
+    kcalStatus: "complete",
+    proteinG: 145,
+    carbsG: 200,
+    fatG: 65,
+    fiberG: 30,
+    eatenFoodCount: 4,
+    plannedFoodCount: 0,
+    skippedFoodCount: 0,
+    hasEstimates: false,
+    ...overrides,
+  };
+}
+
+describe("coaching-algorithm", () => {
+  it("is strictly causal (zero lookahead): future weights, intake, or reviews never alter past days", () => {
+    const start = "2026-01-01";
+    const mid = "2026-01-21";
+    const end = "2026-02-05";
+    const dates = enumeratePlainDates(start, end);
+
+    const weightsA = new Map<string, number>();
+    const diaryA = new Map<string, DiaryDayInput>();
+    for (let i = 0; i < dates.length; i++) {
+      const d = dates[i]!;
+      weightsA.set(d, 80 - i * 0.05);
+      diaryA.set(d, makeDiaryDay(d, 2000));
+    }
+
+    const base = computeCoachingSeries({
+      from: start,
+      to: end,
+      asOfToday: "2026-02-10",
+      programs: [makeProgram()],
+      healthWeightsByDate: weightsA,
+      diaryByDate: diaryA,
+      historicalRecords: [],
+      dayReviewsByDate: new Map(),
+    });
+
+    // Mutate days strictly AFTER `mid` with extreme weights, fasting, and reviews
+    const weightsB = new Map(weightsA);
+    const diaryB = new Map(diaryA);
+    const reviewsB = new Map<
+      string,
+      { date: string; completeness: "fasting"; note: null }
+    >();
+    for (const d of enumeratePlainDates(shiftPlainDate(mid, 1), end)) {
+      weightsB.set(d, 95);
+      diaryB.set(d, makeDiaryDay(d, 4200));
+      reviewsB.set(d, { date: d, completeness: "fasting", note: null });
+    }
+
+    const mutated = computeCoachingSeries({
+      from: start,
+      to: end,
+      asOfToday: "2026-02-10",
+      programs: [makeProgram()],
+      healthWeightsByDate: weightsB,
+      diaryByDate: diaryB,
+      historicalRecords: [],
+      dayReviewsByDate: reviewsB,
+    });
+
+    const prefixBase = base.filter((row) => row.date <= mid);
+    const prefixMutated = mutated.filter((row) => row.date <= mid);
+    expect(prefixMutated).toEqual(prefixBase);
+  });
+
+  it("converges adaptive expenditure accurately under steady energy balance and TDEE shift", () => {
+    const start = "2026-01-01";
+    const end = "2026-02-15"; // 46 days
+    const dates = enumeratePlainDates(start, end);
+
+    // True TDEE = 2600 kcal/day, intake = 2100 kcal/day -> -500 kcal/day -> -500/7700 kg/day
+    const trueTdee = 2600;
+    const intake = 2100;
+    const dailyDeltaKg = (intake - trueTdee) / 7700;
+
+    const weights = new Map<string, number>();
+    const diary = new Map<string, DiaryDayInput>();
+    for (let i = 0; i < dates.length; i++) {
+      const d = dates[i]!;
+      weights.set(d, 82 + i * dailyDeltaKg);
+      diary.set(d, makeDiaryDay(d, intake));
+    }
+
+    const series = computeCoachingSeries({
+      from: start,
+      to: end,
+      asOfToday: "2026-02-20",
+      programs: [makeProgram({ initialExpenditureKcal: 2200 })],
+      healthWeightsByDate: weights,
+      diaryByDate: diary,
+      historicalRecords: [],
+      dayReviewsByDate: new Map(),
+    });
+
+    const last = series[series.length - 1]!;
+    expect(last.algorithmVersion).toBe(COACHING_ALGORITHM_VERSION);
+    expect(last.isHeld).toBe(false);
+    expect(last.confidence).toBe("high");
+    // Starting from 2200 prior, should converge close to true 2600 kcal/day
+    expect(last.expenditureKcal).toBeGreaterThan(2500);
+    expect(last.expenditureKcal).toBeLessThan(2700);
+    expect(last.expenditureUncertaintyKcal).toBeLessThan(120);
+    expect(last.weightVelocityKgPerWeek).toBeLessThan(-0.35);
+    expect(last.weightVelocityKgPerWeek).toBeGreaterThan(-0.55);
+  });
+
+  it("resists single-day water/sodium weight spikes via Huber-damped EWMA", () => {
+    const start = "2026-01-01";
+    const end = "2026-01-30";
+    const dates = enumeratePlainDates(start, end);
+
+    const weightsClean = new Map<string, number>();
+    const diary = new Map<string, DiaryDayInput>();
+    for (const d of dates) {
+      weightsClean.set(d, 78.0);
+      diary.set(d, makeDiaryDay(d, 2400));
+    }
+    const weightsSpike = new Map(weightsClean);
+    // Inject a massive +2.6 kg single-day water spike on day 25
+    weightsSpike.set("2026-01-25", 80.6);
+
+    const cleanSeries = computeCoachingSeries({
+      from: start,
+      to: end,
+      asOfToday: "2026-02-01",
+      programs: [makeProgram({ goalKind: "maintain", weeklyRatePct: 0 })],
+      healthWeightsByDate: weightsClean,
+      diaryByDate: diary,
+      historicalRecords: [],
+      dayReviewsByDate: new Map(),
+    });
+    const spikeSeries = computeCoachingSeries({
+      from: start,
+      to: end,
+      asOfToday: "2026-02-01",
+      programs: [makeProgram({ goalKind: "maintain", weeklyRatePct: 0 })],
+      healthWeightsByDate: weightsSpike,
+      diaryByDate: diary,
+      historicalRecords: [],
+      dayReviewsByDate: new Map(),
+    });
+
+    const spikeDayClean = cleanSeries.find((r) => r.date === "2026-01-25")!;
+    const spikeDayMutated = spikeSeries.find((r) => r.date === "2026-01-25")!;
+    // Trend moves by < 0.25 kg despite +2.6 kg scale jump
+    expect(
+      Math.abs(spikeDayMutated.trendWeightKg! - spikeDayClean.trendWeightKg!),
+    ).toBeLessThan(0.25);
+    // Expenditure moves by < 30 kcal/day on spike day
+    expect(
+      Math.abs(
+        spikeDayMutated.expenditureKcal! - spikeDayClean.expenditureKcal!,
+      ),
+    ).toBeLessThan(30);
+  });
+
+  it("holds expenditure under sparse intake or missing weigh-in gaps and never equates untracked days with zero", () => {
+    const start = "2026-01-01";
+    const end = "2026-02-05";
+    const dates = enumeratePlainDates(start, end);
+
+    const weights = new Map<string, number>();
+    const diary = new Map<string, DiaryDayInput>();
+    for (let i = 0; i < dates.length; i++) {
+      const d = dates[i]!;
+      weights.set(d, 80.0);
+      // Leave an 8-day intake gap from Jan 22..Jan 29 (travel / untracked)
+      if (d < "2026-01-22" || d > "2026-01-29") {
+        diary.set(d, makeDiaryDay(d, 2400));
+      }
+    }
+
+    const series = computeCoachingSeries({
+      from: start,
+      to: end,
+      asOfToday: "2026-02-10",
+      programs: [makeProgram({ goalKind: "maintain", weeklyRatePct: 0 })],
+      healthWeightsByDate: weights,
+      diaryByDate: diary,
+      historicalRecords: [],
+      dayReviewsByDate: new Map(),
+    });
+
+    const preGap = series.find((r) => r.date === "2026-01-21")!;
+    const lastActive = series.find((r) => r.date === "2026-01-25")!;
+    const duringGap = series.find((r) => r.date === "2026-01-28")!;
+    expect(duringGap.intakeKcal).toBeNull();
+    expect(duringGap.dayCompleteness).toBe("untracked");
+    expect(duringGap.isHeld).toBe(true);
+    expect(duringGap.holdReason).toBe("sparse_intake");
+    // Expenditure held steady across the gap (NOT crashed by treating missing as 0!)
+    expect(duringGap.expenditureKcal).toBeCloseTo(preGap.expenditureKcal!, 0);
+    // Uncertainty strictly widens once hold engages
+    expect(duringGap.expenditureUncertaintyKcal!).toBeGreaterThan(
+      lastActive.expenditureUncertaintyKcal!,
+    );
+  });
+
+  it("distinguishes explicit fasting (0 kcal) from untracked/partial days and asks only about uncertain days", () => {
+    const start = "2026-01-01";
+    const checkInDate = "2026-01-21";
+    const dates = enumeratePlainDates(start, checkInDate);
+
+    const weights = new Map<string, number>();
+    const diary = new Map<string, DiaryDayInput>();
+    for (const d of dates) {
+      weights.set(d, 80.0);
+      diary.set(d, makeDiaryDay(d, 2200));
+    }
+    // Jan 16: explicit intentional fasting via member review (0 kcal, valid, NOT uncertain)
+    diary.delete("2026-01-16");
+    // Jan 17: unusually low single snack on a past day -> uncertain (ask!)
+    diary.set(
+      "2026-01-17",
+      makeDiaryDay("2026-01-17", 350, { eatenFoodCount: 1 }),
+    );
+    // Jan 18: partial food nutrition -> partial (ask!)
+    diary.set(
+      "2026-01-18",
+      makeDiaryDay("2026-01-18", 1600, { kcalStatus: "partial" }),
+    );
+    // Jan 19: untracked day with NO planned/skipped items -> untracked (do NOT nag!)
+    diary.delete("2026-01-19");
+
+    const dayReviews = new Map([
+      [
+        "2026-01-16",
+        {
+          date: "2026-01-16",
+          completeness: "fasting" as const,
+          note: "24h fast",
+        },
+      ],
+    ]);
+
+    const program = makeProgram({ initialExpenditureKcal: 2400 });
+    const series = computeCoachingSeries({
+      from: start,
+      to: checkInDate,
+      asOfToday: "2026-01-22",
+      programs: [program],
+      healthWeightsByDate: weights,
+      diaryByDate: diary,
+      historicalRecords: [],
+      dayReviewsByDate: dayReviews,
+    });
+
+    const fastDay = series.find((r) => r.date === "2026-01-16")!;
+    expect(fastDay.dayCompleteness).toBe("fasting");
+    expect(fastDay.intakeKcal).toBe(0);
+    expect(fastDay.intakeSource).toBe("fasting");
+    expect(fastDay.needsReview).toBe(false);
+
+    const proposal = buildCheckInProposal({
+      checkInDate,
+      program,
+      seriesUpToCheckIn: series,
+      previousTargetKcal: 2000,
+    });
+    expect(proposal.fastingDays14).toBe(1);
+    // Only Jan 17 and Jan 18 are surfaced for review (not normal days, not fasting, not quiet untracked)
+    expect(proposal.uncertainDays.map((d) => d.date)).toEqual([
+      "2026-01-17",
+      "2026-01-18",
+    ]);
+  });
+
+  it("prevents double-counting across historical food_entry vs daily_intake, cutoverDate, and separates benchmarks", () => {
+    const start = "2026-01-01";
+    const end = "2026-01-10";
+    const program = makeProgram({
+      cutoverDate: "2026-01-05",
+      sourcePrecedence: {
+        intake: ["cubby_diary", "historical_import"],
+        beforeCutoverIntake: ["historical_import", "cubby_diary"],
+        weight: ["health_archive", "historical_import"],
+      },
+    });
+
+    const healthWeights = new Map<string, number>([
+      ["2026-01-03", 79.4], // Apple Health / InBody preferred over historical 80.5
+    ]);
+    const diary = new Map<string, DiaryDayInput>([
+      // Before cutover (Jan 3): Cubby diary ALSO exists, but historical wins before cutover
+      ["2026-01-03", makeDiaryDay("2026-01-03", 1800)],
+      // On cutover (Jan 5): Cubby diary wins over historical
+      ["2026-01-05", makeDiaryDay("2026-01-05", 2150)],
+    ]);
+
+    const historicalRecords: HistoricalRecordInput[] = [
+      // Jan 3 has BOTH daily_intake (2000) AND 2 food_entries (900 + 1050 = 1950) at same rank:
+      // food_entries win and NEVER sum with daily_intake!
+      {
+        recordKind: "daily_intake",
+        date: "2026-01-03",
+        source: "prior_quick",
+        externalKey: "2026-01-03",
+        sourcePrecedenceRank: 50,
+        payload: {
+          kind: "daily_intake",
+          kcal: 2000,
+          completeness: "complete",
+          isEstimate: false,
+        },
+      },
+      {
+        recordKind: "food_entry",
+        date: "2026-01-03",
+        source: "prior_granular",
+        externalKey: "2026-01-03:1",
+        sourcePrecedenceRank: 50,
+        payload: {
+          kind: "food_entry",
+          name: "Oats",
+          kcal: 900,
+          proteinG: 40,
+          isEstimate: false,
+        },
+      },
+      {
+        recordKind: "food_entry",
+        date: "2026-01-03",
+        source: "prior_granular",
+        externalKey: "2026-01-03:2",
+        sourcePrecedenceRank: 50,
+        payload: {
+          kind: "food_entry",
+          name: "Chicken bowl",
+          kcal: 1050,
+          proteinG: 80,
+          isEstimate: false,
+        },
+      },
+      {
+        recordKind: "body_measurement",
+        date: "2026-01-03",
+        source: "prior_quick",
+        externalKey: "w-2026-01-03",
+        sourcePrecedenceRank: 50,
+        payload: { kind: "body_measurement", weightKg: 80.5 },
+      },
+      // Imported benchmarks stay strictly separate from computed trend/expenditure
+      {
+        recordKind: "trend_benchmark",
+        date: "2026-01-03",
+        source: "prior_quick",
+        externalKey: "tb-2026-01-03",
+        sourcePrecedenceRank: 50,
+        payload: { kind: "trend_benchmark", trendWeightKg: 99.9 },
+      },
+      {
+        recordKind: "expenditure_benchmark",
+        date: "2026-01-03",
+        source: "prior_quick",
+        externalKey: "eb-2026-01-03",
+        sourcePrecedenceRank: 50,
+        payload: { kind: "expenditure_benchmark", expenditureKcal: 4999 },
+      },
+      // Jan 5 also has historical intake, but cutoverDate is Jan 5 so Cubby diary wins
+      {
+        recordKind: "daily_intake",
+        date: "2026-01-05",
+        source: "prior_quick",
+        externalKey: "2026-01-05",
+        sourcePrecedenceRank: 50,
+        payload: {
+          kind: "daily_intake",
+          kcal: 2900,
+          completeness: "complete",
+          isEstimate: false,
+        },
+      },
+    ];
+
+    const series = computeCoachingSeries({
+      from: start,
+      to: end,
+      asOfToday: "2026-01-15",
+      programs: [program],
+      healthWeightsByDate: healthWeights,
+      diaryByDate: diary,
+      historicalRecords,
+      dayReviewsByDate: new Map(),
+    });
+
+    const jan3 = series.find((r) => r.date === "2026-01-03")!;
+    expect(jan3.intakeSource).toBe("historical_import");
+    expect(jan3.intakeKcal).toBe(1950); // granular food entries only, never summed with 2000 or 1800
+    expect(jan3.intakeProteinG).toBe(120);
+    expect(jan3.scaleWeightKg).toBe(79.4); // health_archive beats historical 80.5
+    expect(jan3.weightSource).toBe("health_archive");
+    // Benchmarks present side-by-side without polluting computed trend/expenditure
+    expect(jan3.trendWeightKg).toBe(79.4);
+    expect(jan3.expenditureKcal).toBe(2400);
+    expect(jan3.benchmarks).toEqual({
+      trendWeightKg: 99.9,
+      trendSource: "prior_quick",
+      expenditureKcal: 4999,
+      expenditureSource: "prior_quick",
+      historicalTargetKcal: null,
+      historicalTargetSource: null,
+    });
+
+    const jan5 = series.find((r) => r.date === "2026-01-05")!;
+    expect(jan5.intakeSource).toBe("cubby_diary");
+    expect(jan5.intakeKcal).toBe(2150);
+  });
+
+  it("applies a member's intake switch to history before their first program without backdating targets", () => {
+    const date = "2026-01-04";
+    const replay = (cutoverDate: string | null, effectiveFrom = "2026-01-05") =>
+      computeCoachingSeries({
+        from: date,
+        to: date,
+        asOfToday: "2026-01-05",
+        programs: [
+          makeProgram({
+            effectiveFrom,
+            cutoverDate,
+            initialExpenditureKcal: 3500,
+          }),
+        ],
+        diaryByDate: new Map([[date, makeDiaryDay(date, 1800)]]),
+        historicalRecords: [
+          {
+            date,
+            recordKind: "daily_intake",
+            source: "prior_quick",
+            externalKey: "day",
+            sourcePrecedenceRank: 50,
+            payload: {
+              kind: "daily_intake",
+              kcal: 2100,
+              completeness: "complete",
+              isEstimate: false,
+            },
+          },
+        ],
+        dayReviewsByDate: new Map(),
+        healthWeightsByDate: new Map([[date, 70]]),
+      })[0]!;
+    const imported = replay("2026-01-05");
+    expect(imported.intakeKcal).toBe(2100);
+    expect(imported.intakeSource).toBe("historical_import");
+    expect(imported.expenditureKcal).toBe(replay(null).expenditureKcal);
+    expect(replay(date).intakeKcal).toBe(1800);
+    expect(replay("2026-01-06", "2026-01-06")).toEqual(replay(null));
+  });
+
+  it("enforces calorie floor, weekly step clamps, and balanced weekday/weekend macro distribution", () => {
+    const start = "2026-01-01";
+    const checkInDate = "2026-01-26"; // Monday
+    const dates = enumeratePlainDates(start, checkInDate);
+
+    // Low expenditure person (1550 kcal) with aggressive loss rate -> must clamp at calorie floor
+    const weights = new Map<string, number>();
+    const diary = new Map<string, DiaryDayInput>();
+    for (const d of dates) {
+      weights.set(d, 58.0);
+      diary.set(d, makeDiaryDay(d, 1550));
+    }
+
+    const program = makeProgram({
+      goalKind: "lose",
+      weeklyRatePct: 1.2,
+      initialExpenditureKcal: 1550,
+      calorieFloorKcal: 1300,
+      proteinTargetMode: "g_per_kg",
+      proteinTargetValue: 2.0,
+      dayDistribution: {
+        mode: "weekday_weekend",
+        weekendShiftPct: 15,
+        weekendDays: ["sat", "sun"],
+      },
+    });
+
+    const series = computeCoachingSeries({
+      from: start,
+      to: checkInDate,
+      asOfToday: "2026-01-27",
+      programs: [program],
+      healthWeightsByDate: weights,
+      diaryByDate: diary,
+      historicalRecords: [],
+      dayReviewsByDate: new Map(),
+    });
+
+    const proposal = buildCheckInProposal({
+      checkInDate,
+      program,
+      seriesUpToCheckIn: series,
+      previousTargetKcal: 1850,
+    });
+
+    // Weekly step clamp triggers first (1850 - 250 = 1600)
+    expect(proposal.safetyAdjustments).toContain("weekly_step_clamped");
+    expect(proposal.proposedTargetKcal).toBeGreaterThanOrEqual(1300);
+
+    // With no previous target, aggressive deficit hits calorie floor (1300)
+    const floorProposal = buildCheckInProposal({
+      checkInDate,
+      program,
+      seriesUpToCheckIn: series,
+      previousTargetKcal: null,
+    });
+    expect(floorProposal.safetyAdjustments).toContain("calorie_floor_applied");
+    expect(floorProposal.proposedTargetKcal).toBe(1300);
+    // Every single day in weekday/weekend distribution respects the 1300 floor!
+    for (const dayTarget of Object.values(
+      floorProposal.proposedMacroTargets!.byDay,
+    )) {
+      expect(dayTarget.kcal).toBeGreaterThanOrEqual(1300);
+      expect(dayTarget.fatG).toBeGreaterThanOrEqual(30);
+      expect(dayTarget.carbsG).toBeGreaterThanOrEqual(0);
+    }
+
+    // Weekday/weekend macro distribution preserves weekly average & keeps protein steady
+    const balanced = buildWeeklyMacroTargets({
+      averageKcal: 2100,
+      referenceWeightKg: 75,
+      calorieFloorKcal: 1200,
+      proteinTargetMode: "g_per_kg",
+      proteinTargetValue: 2.0,
+      fatSharePct: 28,
+      dayDistribution: {
+        mode: "weekday_weekend",
+        weekendShiftPct: 15,
+        weekendDays: ["sat", "sun"],
+      },
+    });
+    expect(balanced.targets.byDay.sat.kcal).toBeGreaterThan(
+      balanced.targets.byDay.mon.kcal,
+    );
+    expect(balanced.targets.byDay.sat.proteinG).toBe(
+      balanced.targets.byDay.mon.proteinG,
+    );
+    expect(Math.abs(balanced.targets.average.kcal - 2100)).toBeLessThanOrEqual(
+      5,
+    );
+  });
+
+  it("computes mostRecentCheckInDate accurately across weekday wrap-around", () => {
+    // 2026-01-28 is a Wednesday (weekday = 3)
+    expect(mostRecentCheckInDate("2026-01-28", 3)).toBe("2026-01-28");
+    expect(mostRecentCheckInDate("2026-01-28", 1)).toBe("2026-01-26"); // Monday
+    expect(mostRecentCheckInDate("2026-01-28", 5)).toBe("2026-01-23"); // Previous Friday
+  });
+});

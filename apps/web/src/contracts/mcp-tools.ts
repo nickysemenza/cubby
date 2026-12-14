@@ -36,6 +36,7 @@ import { z } from "zod";
 import { auditLogContract } from "~/contracts/audit-log.contract";
 import { entityGraphContract } from "~/contracts/entity-graph.contract";
 import { fieldExplanationContract } from "~/contracts/field-explanation.contract";
+import { healthContract } from "~/contracts/health.contract";
 import { imageUploadContract } from "~/contracts/image-upload.contract";
 import { imageContract } from "~/contracts/image.contract";
 import { ingredientContract } from "~/contracts/ingredient.contract";
@@ -257,6 +258,18 @@ export const MCP_TOOL_DESCRIPTIONS = {
     description:
       "Inspect and repair operational state when the member asks. These actions can read diagnostics, retry work, or change retained support data.",
   },
+  coaching_read: {
+    description:
+      "Review authorized nutrition history, trends and coaching decisions.",
+  },
+  coaching: {
+    description:
+      "Preview and apply authorized historical nutrition batches. Use a dry run before writing.",
+  },
+  health: {
+    description:
+      "Read health measurements and series for an authorized health or fitness request. Requires the record owner's explicit grant for this client.",
+  },
   nutrition: {
     description:
       "Daily intake, meal preparations, and shopping needs, plus recipe nutrition, costing, availability, imports from text or URLs, line patches and reverse lookups.",
@@ -326,6 +339,9 @@ const summarizePhotoProposals = (list: PhotoGroupProposalList) => ({
 });
 
 export const MCP_ACTION_OVERRIDES = {
+  "health.browse": mcpActionOverride(healthContract.ops.browse, {
+    page: { items: "samples", fullRows: true },
+  }),
   "auditLog.list": mcpActionOverride(auditLogContract.ops.list, {
     page: { items: "entries" },
   }),

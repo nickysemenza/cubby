@@ -49,6 +49,40 @@ const bundleOptions = [
 const { definition, readSchemas } = defineEntityModel({
   key: "deviceInstall",
   edges: [
+    ...["HealthConnection"].map((table, index) =>
+      fkEdge({
+        column: `${table}.installId`,
+        from: `row:${table}`,
+        to: "deviceInstall",
+        ownership: {
+          kind: "excluded",
+          reason:
+            "Health data is accessible only through authorized Health operations.",
+        },
+        toEnd: {
+          role: "history",
+          label: "Health records",
+          description: "Health data tied to the original identity.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason: "A deleted identity can no longer access its archive.",
+          },
+        },
+        order: 210 + index,
+        onDelete: {
+          code: "preserve-health",
+          effect: "preserve",
+          description:
+            "Keep the original identity for retained health records.",
+        },
+        onMerge: {
+          code: "preserve-health",
+          effect: "preserve",
+          description:
+            "Never transfer health authorization or archived data on merge.",
+        },
+      }),
+    ),
     fkEdge({
       column: "DeviceAlertDelivery.deviceId",
       from: "row:DeviceAlertDelivery",

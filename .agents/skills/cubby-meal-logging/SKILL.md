@@ -64,5 +64,8 @@ to `grams` for a single-eater plate; use `estimatedYieldGrams` for guesses and
 state the basis. For shared batches, scale ingredients and yield proportionally
 before adding another eater's portion.
 
-Verify `nutrition_read.daily_intake(date, partyId)` is `logged` with nutrition
-for every eater, then report kcal/protein/carbs/fat and name every estimate.
+Set `intakeIntent: "logged"` only for portions eaten. For each eater, call
+`nutrition_read.daily_intake(date, partyId, includeFoods: true)`. Verify the
+food’s `intakeState` is `logged` even when planned meals make the day `partial`.
+Report consumed kcal/protein/carbs/fat from `nutrition`. Label projections,
+estimates, assumed meals and missing values.

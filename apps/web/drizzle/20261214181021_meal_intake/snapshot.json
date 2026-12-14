@@ -1,0 +1,207 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "3516cb91-b792-4ae0-94fa-e1310ca56297",
+  "prevIds": [
+    "4796ff67-7209-45cd-bece-1ce4172f48ac"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MealFoodEntry",
+        "intakeIntent"
+      ],
+      "writes": [
+        "s|col|public.MealFoodEntry.intakeIntent",
+        "n|col|public.MealFoodEntry.intakeIntent",
+        "e|col|public.MealFoodEntry.intakeIntent"
+      ],
+      "reads": [
+        "n|tbl|public.MealFoodEntry",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MealFoodEntry",
+        "intakeUpdatedAt"
+      ],
+      "writes": [
+        "s|col|public.MealFoodEntry.intakeUpdatedAt",
+        "n|col|public.MealFoodEntry.intakeUpdatedAt",
+        "e|col|public.MealFoodEntry.intakeUpdatedAt"
+      ],
+      "reads": [
+        "n|tbl|public.MealFoodEntry",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MealRecipePortion",
+        "intakeIntent"
+      ],
+      "writes": [
+        "s|col|public.MealRecipePortion.intakeIntent",
+        "n|col|public.MealRecipePortion.intakeIntent",
+        "e|col|public.MealRecipePortion.intakeIntent"
+      ],
+      "reads": [
+        "n|tbl|public.MealRecipePortion",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MealRecipePortion",
+        "intakeUpdatedAt"
+      ],
+      "writes": [
+        "s|col|public.MealRecipePortion.intakeUpdatedAt",
+        "n|col|public.MealRecipePortion.intakeUpdatedAt",
+        "e|col|public.MealRecipePortion.intakeUpdatedAt"
+      ],
+      "reads": [
+        "n|tbl|public.MealRecipePortion",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "MealFoodEntry"
+      ],
+      "writes": [
+        "s|ck|public.MealFoodEntry.MealFoodEntry_intakeIntent_check",
+        "n|ck|public.MealFoodEntry.MealFoodEntry_intakeIntent_check",
+        "e|ck|public.MealFoodEntry.MealFoodEntry_intakeIntent_check",
+        "n|con|public.MealFoodEntry.MealFoodEntry_intakeIntent_check"
+      ],
+      "reads": [
+        "n|tbl|public.MealFoodEntry",
+        "n|sch|public",
+        "n|col|public.MealFoodEntry.intakeIntent"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "MealRecipePortion"
+      ],
+      "writes": [
+        "s|ck|public.MealRecipePortion.MealRecipePortion_intakeIntent_check",
+        "n|ck|public.MealRecipePortion.MealRecipePortion_intakeIntent_check",
+        "e|ck|public.MealRecipePortion.MealRecipePortion_intakeIntent_check",
+        "n|con|public.MealRecipePortion.MealRecipePortion_intakeIntent_check"
+      ],
+      "reads": [
+        "n|tbl|public.MealRecipePortion",
+        "n|sch|public",
+        "n|col|public.MealRecipePortion.intakeIntent"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MealFoodEntry",
+        "name": "intakeIntent",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MealFoodEntry",
+        "name": "intakeUpdatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MealRecipePortion",
+        "name": "intakeIntent",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MealRecipePortion",
+        "name": "intakeUpdatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MealFoodEntry",
+        "name": "MealFoodEntry_intakeIntent_check",
+        "value": "\"intakeIntent\" IS NULL OR \"intakeIntent\" IN ('logged', 'planned', 'skipped')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MealRecipePortion",
+        "name": "MealRecipePortion_intakeIntent_check",
+        "value": "\"intakeIntent\" IS NULL OR \"intakeIntent\" IN ('logged', 'planned', 'skipped')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -123,6 +123,11 @@ import {
   mailAttachmentPurposeChoices,
   mailAttachmentPurposePrompt,
 } from "./prompts/mail-attachment";
+import {
+  buildMealFoodEstimateRequest,
+  type MealFoodEstimateModelOutput,
+  mealFoodEstimateModelOutputSchema,
+} from "./prompts/meal-food-estimate";
 import { merchantIdentityRequest } from "./prompts/merchant-identity";
 import {
   purchaseExtractionPrompt,
@@ -699,6 +704,22 @@ export const PRODUCT_IDENTIFICATION_FEATURE = defineFeature({
   schema: productIdentificationSchema,
 }) satisfies AiStructuredFeature<ProductIdentification>;
 
+/**
+ * Editable one-time meal food estimate from an inline JPEG photo and/or
+ * voice transcript or manual note. Never caches or logs personal media/text.
+ */
+export const MEAL_FOOD_ESTIMATE_FEATURE = defineFeature({
+  request: buildMealFoodEstimateRequest,
+  feature: "meal-food-estimate",
+  tier: "fast",
+  maxTokens: 1_200,
+  effort: "low",
+  cache: false,
+  collectPayload: false,
+  promptVersion: "2026-12-14.1",
+  schema: mealFoodEstimateModelOutputSchema,
+}) satisfies AiStructuredFeature<MealFoodEstimateModelOutput>;
+
 export const LOCATION_INVENTORY_DETECTION_FEATURE = defineFeature({
   request: buildInventoryDetectionRequest,
   feature: "location-inventory-detection",
@@ -993,6 +1014,7 @@ export const AI_FEATURES = [
   BROWSER_ORDER_EXTRACTION_FEATURE,
   BROWSER_PRODUCT_EXTRACTION_FEATURE,
   PRODUCT_IDENTIFICATION_FEATURE,
+  MEAL_FOOD_ESTIMATE_FEATURE,
   IMAGE_IDENTIFICATION_FEATURE,
   NUTRITION_FACTS_EXTRACTION_FEATURE,
   LOCATION_INVENTORY_DETECTION_FEATURE,

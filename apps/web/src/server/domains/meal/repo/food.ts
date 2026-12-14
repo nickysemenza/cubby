@@ -7,14 +7,22 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   mealFoodMutationOut,
+  setMealIntakeIntentOut,
   type MealNutritionInput,
   type SaveMealFoodInput,
+  type SetMealIntakeIntentInput,
+  type SetMealIntakeIntentOut,
   type removeMealFoodInput,
 } from "@cubby/schemas/meal";
 import type { RawMealFoodEntryOut } from "@cubby/schemas/meal-raw-read";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import {
+  createIntakeClock,
+  defaultIntakeIntentForDate,
+  resolveMealIntake,
+} from "~/lib/meal-intake";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -41,94 +49,126 @@ export const saveMealFood = (
   db: Database,
   input: SaveMealFoodInput,
   actor: ActorContext,
+) => withTransaction(db, (tx) => writeFood(tx, input, actor));
+
+export const saveMealFoods = (
+  db: Database,
+  entries: SaveMealFoodInput[],
+  actor: ActorContext,
 ) =>
   withTransaction(db, async (tx) => {
-    const [eater] = await lockLedgerPartiesForReference(tx, [
-      input.ledgerPartyId,
-    ]);
-    if (!eater || eater.kind === "household")
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Choose a member or guest as the eater.",
-      );
-    const mealId = await resolveOrThrow(tx, "meal", input.mealId);
-    const [target] = await tx
-      .select({ id: meal.id })
-      .from(meal)
-      .where(and(eq(meal.id, mealId), notDeleted(meal)))
-      .for("key share");
-    if (!target) throw createAppError("MEAL_NOT_FOUND", "Meal not found");
-    const productId =
-      input.sourceKind === "product"
-        ? await resolveOrThrow(tx, "product", input.productId)
-        : null;
-    if (productId) {
-      const [source] = await tx
-        .select({ id: product.id })
-        .from(product)
-        .where(and(eq(product.id, productId), notDeleted(product)))
-        .for("key share");
-      if (!source)
-        throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
-    }
-    const ingredientId =
-      input.sourceKind === "ingredient"
-        ? await resolveOrThrow(tx, "ingredient", input.ingredientId)
-        : null;
-    if (ingredientId) {
-      const [source] = await tx
-        .select({ id: ingredient.id, recipeId: ingredient.recipeId })
-        .from(ingredient)
-        .where(and(eq(ingredient.id, ingredientId), notDeleted(ingredient)))
-        .for("key share");
-      if (!source)
-        throw createAppError("INGREDIENT_NOT_FOUND", "Ingredient not found");
-      if (source.recipeId)
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "Use a recipe portion for this ingredient.",
-        );
-    }
-    const values = {
-      mealId,
-      ledgerPartyId: eater.id,
-      productId,
-      ingredientId,
-      sourceKind: input.sourceKind,
-      ...optionalAmountToColumns(input.amount ?? null),
-      name: input.sourceKind === "manual" ? input.name : null,
-      nutrients: input.sourceKind === "manual" ? input.nutrients : null,
-      isEstimate: input.isEstimate ?? false,
-    };
-    const rows = input.id
-      ? await tx
-          .update(mealFoodEntry)
-          .set(values)
-          .where(
-            and(
-              eq(mealFoodEntry.id, input.id),
-              eq(mealFoodEntry.mealId, mealId),
-              notDeleted(mealFoodEntry),
-            ),
-          )
-          .returning({ id: mealFoodEntry.id })
-      : await tx
-          .insert(mealFoodEntry)
-          .values(values)
-          .returning({ id: mealFoodEntry.id });
-    const saved = rows[0];
-    if (!saved)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "This food entry is no longer available. Refresh the meal.",
-      );
-    await logAuditEntry(tx, actor, {
-      entityKind: "meal",
-      entityId: mealId,
-      action: "update",
-    });
-    return mealFoodMutationOut.parse({ mealId: input.mealId, id: saved.id });
+    await lockLedgerPartiesForReference(
+      tx,
+      [...new Set(entries.map((entry) => entry.ledgerPartyId))].sort(),
+    );
+    for (const entry of entries) await writeFood(tx, entry, actor);
+    return { saved: entries.length };
   });
+
+async function writeFood(
+  tx: DrizzleTransaction,
+  input: SaveMealFoodInput,
+  actor: ActorContext,
+) {
+  const [eater] = await lockLedgerPartiesForReference(tx, [
+    input.ledgerPartyId,
+  ]);
+  if (!eater || eater.kind === "household")
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Choose a member or guest as the eater.",
+    );
+  const mealId = await resolveOrThrow(tx, "meal", input.mealId);
+  const [target] = await tx
+    .select({ id: meal.id, date: meal.date })
+    .from(meal)
+    .where(and(eq(meal.id, mealId), notDeleted(meal)))
+    .for("key share");
+  if (!target) throw createAppError("MEAL_NOT_FOUND", "Meal not found");
+  const productId =
+    input.sourceKind === "product"
+      ? await resolveOrThrow(tx, "product", input.productId)
+      : null;
+  if (productId) {
+    const [source] = await tx
+      .select({ id: product.id })
+      .from(product)
+      .where(and(eq(product.id, productId), notDeleted(product)))
+      .for("key share");
+    if (!source) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
+  }
+  const ingredientId =
+    input.sourceKind === "ingredient"
+      ? await resolveOrThrow(tx, "ingredient", input.ingredientId)
+      : null;
+  if (ingredientId) {
+    const [source] = await tx
+      .select({ id: ingredient.id, recipeId: ingredient.recipeId })
+      .from(ingredient)
+      .where(and(eq(ingredient.id, ingredientId), notDeleted(ingredient)))
+      .for("key share");
+    if (!source)
+      throw createAppError("INGREDIENT_NOT_FOUND", "Ingredient not found");
+    if (source.recipeId)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Use a recipe portion for this ingredient.",
+      );
+  }
+  const now = new Date();
+  const baseValues = {
+    mealId,
+    ledgerPartyId: eater.id,
+    productId,
+    ingredientId,
+    sourceKind: input.sourceKind,
+    ...optionalAmountToColumns(input.amount ?? null),
+    name: input.sourceKind === "manual" ? input.name : null,
+    nutrients: input.sourceKind === "manual" ? input.nutrients : null,
+    isEstimate: input.isEstimate ?? false,
+  };
+  const rows = input.id
+    ? await tx
+        .update(mealFoodEntry)
+        .set({
+          ...baseValues,
+          ...(input.intakeIntent !== undefined
+            ? {
+                intakeIntent: input.intakeIntent,
+                intakeUpdatedAt: now,
+              }
+            : {}),
+        })
+        .where(
+          and(
+            eq(mealFoodEntry.id, input.id),
+            eq(mealFoodEntry.mealId, mealId),
+            notDeleted(mealFoodEntry),
+          ),
+        )
+        .returning({ id: mealFoodEntry.id })
+    : await tx
+        .insert(mealFoodEntry)
+        .values({
+          ...baseValues,
+          intakeIntent:
+            input.intakeIntent ?? defaultIntakeIntentForDate(target.date, now),
+          intakeUpdatedAt: now,
+        })
+        .returning({ id: mealFoodEntry.id });
+  const saved = rows[0];
+  if (!saved)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This food entry is no longer available. Refresh the meal.",
+    );
+  await logAuditEntry(tx, actor, {
+    entityKind: "meal",
+    entityId: mealId,
+    action: "update",
+  });
+  return mealFoodMutationOut.parse({ mealId: input.mealId, id: saved.id });
+}
 
 export const removeMealFood = (
   db: Database,
@@ -161,13 +201,98 @@ export const removeMealFood = (
     return mealFoodMutationOut.parse({ mealId: input.mealId, id: removed.id });
   });
 
+export const setMealFoodIntakeIntent = (
+  db: Database,
+  input: Extract<SetMealIntakeIntentInput, { entryKind: "food" }>,
+  actor: ActorContext,
+  asOf?: Date,
+): Promise<SetMealIntakeIntentOut> =>
+  withTransaction(db, async (tx) => {
+    const clock = createIntakeClock(asOf);
+    const mealId = await resolveOrThrow(tx, "meal", input.mealId);
+    const [target] = await tx
+      .select({ id: meal.id, date: meal.date, mealType: meal.mealType })
+      .from(meal)
+      .where(and(eq(meal.id, mealId), notDeleted(meal)))
+      .for("key share");
+    if (!target) throw createAppError("MEAL_NOT_FOUND", "Meal not found");
+    const [updated] = await tx
+      .update(mealFoodEntry)
+      .set({
+        intakeIntent: input.intakeIntent,
+        intakeUpdatedAt: clock.asOf,
+      })
+      .where(
+        and(
+          eq(mealFoodEntry.id, input.id),
+          eq(mealFoodEntry.mealId, mealId),
+          notDeleted(mealFoodEntry),
+        ),
+      )
+      .returning({
+        id: mealFoodEntry.id,
+        ledgerPartyId: mealFoodEntry.ledgerPartyId,
+      });
+    if (!updated)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This food entry is no longer available. Refresh the meal.",
+      );
+    const [eater] = await tx
+      .select({ shortcode: ledgerParty.shortcode })
+      .from(ledgerParty)
+      .where(
+        and(eq(ledgerParty.id, updated.ledgerPartyId), notDeleted(ledgerParty)),
+      )
+      .limit(1);
+    if (!eater)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This food entry's eater is no longer available.",
+      );
+    await logAuditEntry(tx, actor, {
+      entityKind: "meal",
+      entityId: mealId,
+      action: "update",
+    });
+    const resolved = resolveMealIntake({
+      mealDate: target.date,
+      mealType: target.mealType,
+      intakeIntent: input.intakeIntent,
+      asOf: clock.asOf,
+      today: clock.today,
+    });
+    return setMealIntakeIntentOut.parse({
+      entryKind: "food",
+      mealId: input.mealId,
+      id: updated.id,
+      mealRecipeId: null,
+      ledgerPartyId: parseShortcodeFor("ledgerParty", eater.shortcode),
+      intakeIntent: input.intakeIntent,
+      intakeState: resolved.state,
+      intakeSource: resolved.source,
+      intakeUpdatedAt: clock.asOf,
+      nextTransitionAt: resolved.nextTransitionAt,
+    });
+  });
+
+export type MealNutritionRowsQuery =
+  | MealNutritionInput
+  | { from: string; to: string };
+
 /** Load only target portions; preparing a dish never contributes intake by itself. */
 export async function getMealNutritionRows(
   db: Database,
-  input: MealNutritionInput,
+  input: MealNutritionRowsQuery,
 ) {
   const mealId =
     "mealId" in input ? await resolveOrThrow(db, "meal", input.mealId) : null;
+  const mealCondition =
+    "from" in input
+      ? and(gte(meal.date, input.from), lte(meal.date, input.to))
+      : "date" in input
+        ? eq(meal.date, input.date)
+        : eq(meal.id, mealId!);
   const meals = await getDb(db)
     .select({
       id: meal.id,
@@ -177,12 +302,7 @@ export async function getMealNutritionRows(
       mealType: meal.mealType,
     })
     .from(meal)
-    .where(
-      and(
-        notDeleted(meal),
-        "date" in input ? eq(meal.date, input.date) : eq(meal.id, mealId!),
-      ),
-    )
+    .where(and(notDeleted(meal), mealCondition))
     .orderBy(meal.date, meal.sortOrder, meal.createdAt);
   const ids = meals.map((row) => row.id);
   const sourceMeal = alias(meal, "NutritionSourceMeal");
@@ -197,6 +317,9 @@ export async function getMealNutritionRows(
               mealRecipePortion.amountValue,
               mealRecipePortion.amountUnit,
             ),
+            confirmedAt: mealRecipePortion.confirmedAt,
+            intakeIntent: mealRecipePortion.intakeIntent,
+            intakeUpdatedAt: mealRecipePortion.intakeUpdatedAt,
             mealRecipeId: mealRecipe.id,
             sourceMealId: sourceMeal.shortcode,
             recipeInternalId: recipe.id,
@@ -323,6 +446,8 @@ export function mapMealFoodEntryRow(
     amount: optionalAmountFromColumns(entry),
     nutrients: entry.sourceKind === "manual" ? (entry.nutrients ?? null) : null,
     isEstimate: entry.isEstimate,
+    intakeIntent: entry.intakeIntent ?? null,
+    intakeUpdatedAt: entry.intakeUpdatedAt ?? null,
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
   };

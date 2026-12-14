@@ -33,7 +33,14 @@ import {
 } from "./identifiers";
 import { ledgerPartyPersonSummary } from "./ledger-party-fields";
 import { mealKindSchema } from "./meal-classification";
-import { mealDate, mealScale, mealYieldGrams } from "./meal-shared";
+import {
+  mealDate,
+  mealIntakeIntent,
+  mealIntakeSource,
+  mealIntakeState,
+  mealScale,
+  mealYieldGrams,
+} from "./meal-shared";
 import {
   nutritionTotals,
   nutritionTotalsPartial,
@@ -140,7 +147,8 @@ const mealRecipePreparationSetChange = z.object({
   mealId: mealShortcode,
   ledgerPartyId: ledgerPartyShortcode,
   amount: mealFoodAmount,
-  confirmed: z.boolean(),
+  intakeIntent: mealIntakeIntent.optional(),
+  confirmed: z.boolean().optional(),
 });
 
 const mealRecipePreparationRemoveChange = z.object({
@@ -227,6 +235,10 @@ const mealRecipePreparationPortionOut = z.object({
   weight: measureEstimate,
   batchShare: measureEstimate,
   confirmedAt: dateTime.nullable(),
+  intakeIntent: mealIntakeIntent.nullable().default(null),
+  intakeState: mealIntakeState.default("planned"),
+  intakeSource: mealIntakeSource.default("legacy_inferred"),
+  nextTransitionAt: dateTime.nullable().default(null),
   servedHere: z.boolean(),
   totals: nutritionTotals,
 });
@@ -285,6 +297,8 @@ const mealPreparationTotalsPartOut = z.object({
 
 export const getMealPreparationsOut = z.object({
   mealId: mealShortcode,
+  asOf: dateTime.optional(),
+  nextTransitionAt: dateTime.nullable().optional(),
   preparations: z.array(mealRecipePreparationOut),
   totals: z.object({
     confirmed: mealPreparationTotalsPartOut,
@@ -316,6 +330,8 @@ export const getMealPreparationsMcpInput = getMealPreparationsInput.extend({
  */
 export const getMealPreparationsMcpOut = z.object({
   mealId: mealShortcode,
+  asOf: dateTime.optional(),
+  nextTransitionAt: dateTime.nullable().optional(),
   preparations: z.array(
     z
       .object({

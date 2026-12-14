@@ -14,6 +14,7 @@ import {
   selectLocationDescriptionBackfill,
 } from "~/server/ai/enrichment/location-vision";
 import { suggestUsdaFood } from "~/server/ai/enrichment/usda-match";
+import { estimateMealFood } from "~/server/ai/estimate-meal-food";
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { suggestExternalIdKind } from "~/server/ai/external-id-kind";
 import { suggestFields } from "~/server/ai/fields/suggest";
@@ -157,6 +158,11 @@ export const aiHandlers = implementOperationDomain(aiContract, {
       ...aiCallOwner(context.actorContext),
       operation: "identifyProduct",
       cacheStatus: "none",
+    }),
+  estimateMealFood: async (context, input) =>
+    estimateMealFood(input, {
+      db: context.db,
+      ...aiCallOwner(context.actorContext),
     }),
   suggestUsdaFood: async (context, input) =>
     suggestUsdaFood(context.usdaService, context.db, input.ingredientName, {

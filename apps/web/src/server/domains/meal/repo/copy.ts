@@ -135,6 +135,8 @@ const copyMealsTx = async (
         name: food.name,
         nutrients: food.nutrients,
         isEstimate: food.isEstimate,
+        intakeIntent: "planned" as const,
+        intakeUpdatedAt: null,
       })),
     );
   }
@@ -162,6 +164,8 @@ const copyMealsTx = async (
         amountValue: portion.amountValue,
         amountUnit: portion.amountUnit,
         confirmedAt: null,
+        intakeIntent: "planned" as const,
+        intakeUpdatedAt: null,
       })),
     );
   }
