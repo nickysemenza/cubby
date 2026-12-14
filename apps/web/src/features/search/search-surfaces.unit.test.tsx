@@ -115,7 +115,7 @@ it("filters inspected results in inventory and toggles search timings", async ()
   }
 });
 
-it("reports skipped fallback lanes when Command-K already has four lexical results", () => {
+it("starts optional lanes even when Command-K has four lexical results", () => {
   const client = new QueryClient();
   client.setQueryData(search.grouped.queryKey({ query, limit: 12 }), {
     groups: ["PRD-2222", "PRD-3333", "PRD-4444", "PRD-5555"].map((code) => ({
@@ -127,6 +127,16 @@ it("reports skipped fallback lanes when Command-K already has four lexical resul
     diagnostics: { ...diagnostics, returnedCount: 4 },
     countsByKind: { product: 4 },
   });
+  client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 6 }), {
+    status: "ready",
+    groups: [],
+  });
+  for (const operation of [search.photos, search.documents]) {
+    client.setQueryData(operation.queryKey({ query, limit: 5 }), {
+      status: "ready",
+      results: [],
+    });
+  }
   const hook = renderHook(() => useGlobalSearch(query), {
     wrapper: ({ children }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -137,9 +147,9 @@ it("reports skipped fallback lanes when Command-K already has four lexical resul
       hook.result.current.laneMetrics.map((lane) => [lane.id, lane.state]),
     ).toEqual([
       ["lexical", "ready"],
-      ["semantic", "skipped"],
-      ["photos", "skipped"],
-      ["documents", "skipped"],
+      ["semantic", "ready"],
+      ["photos", "ready"],
+      ["documents", "ready"],
     ]);
     expect(client.isFetching()).toBe(0);
   } finally {
@@ -201,6 +211,130 @@ it("shows the capture receipt before a Purchase exists without requesting unrela
     ).not.toBe("fetching");
   } finally {
     ui.unmount();
+    client.clear();
+  }
+});
+
+it("keeps direct image filenames visible while visual suggestions are collapsed", async () => {
+  const client = new QueryClient();
+  const direct = {
+    ...hit,
+    id: testShortcode("image", "IMG-2222"),
+    entityKind: "image" as const,
+    title: "sample-photo.jpg",
+  };
+  const similar = {
+    ...direct,
+    id: testShortcode("image", "IMG-3333"),
+    title: "other-photo.jpg",
+    matchKind: "semantic" as const,
+    scores: { vectorSimilarity: 0.1 },
+  };
+  const highScore = {
+    ...similar,
+    id: testShortcode("image", "IMG-4444"),
+    title: "positive.jpg",
+    scores: { vectorSimilarity: 0.99 },
+  };
+  const missingScore = {
+    ...similar,
+    id: testShortcode("image", "IMG-5555"),
+    title: "unknown.jpg",
+    scores: undefined,
+  };
+  client.setQueryData(search.grouped.queryKey({ query, limit: 50 }), {
+    groups: [
+      {
+        kind: "entity",
+        key: "image-one",
+        linkedProduct: null,
+        primary: direct,
+      },
+    ],
+    diagnostics,
+    countsByKind: { image: 1 },
+  });
+  client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 24 }), {
+    status: "ready",
+    groups: [],
+  });
+  client.setQueryData(search.photos.queryKey({ query, limit: 12 }), {
+    status: "ready",
+    results: [direct, similar, highScore, missingScore],
+  });
+  client.setQueryData(search.documents.queryKey({ query, limit: 12 }), {
+    status: "ready",
+    results: [],
+  });
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routeTree: createRootRoute({
+      component: () => <SearchPage query={query} type="all" />,
+    }),
+  });
+  const ui = render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  try {
+    await screen.findByText("sample-photo.jpg");
+    fireEvent.click(screen.getByRole("button", { name: /Photos/ }));
+    expect(
+      screen.getByRole("link", { name: /sample-photo\.jpg/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", {
+        name: "Explore similar images (3 suggestions)",
+      }),
+    ).toBeVisible();
+    expect(screen.queryByRole("link", { name: /other-photo\.jpg/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /positive\.jpg/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /unknown\.jpg/ })).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Explore similar images (3 suggestions)",
+      }),
+    );
+    expect(
+      screen.getByRole("link", { name: /other-photo\.jpg/ }),
+    ).toBeVisible();
+  } finally {
+    ui.unmount();
+    client.clear();
+  }
+});
+
+it("hides a previous command result immediately when the query changes", () => {
+  const client = new QueryClient();
+  client.setQueryData(search.grouped.queryKey({ query, limit: 12 }), {
+    groups: [product],
+    diagnostics,
+    countsByKind: { product: 1 },
+  });
+  client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 6 }), {
+    status: "ready",
+    groups: [],
+  });
+  for (const operation of [search.photos, search.documents]) {
+    client.setQueryData(operation.queryKey({ query, limit: 5 }), {
+      status: "ready",
+      results: [],
+    });
+  }
+  const hook = renderHook(({ term }) => useGlobalSearch(term), {
+    initialProps: { term: query },
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  try {
+    expect(hook.result.current.results).toHaveLength(1);
+    hook.rerender({ term: "different" });
+    expect(hook.result.current.results).toBeUndefined();
+    expect(hook.result.current.isLoading).toBe(true);
+  } finally {
+    hook.unmount();
     client.clear();
   }
 });

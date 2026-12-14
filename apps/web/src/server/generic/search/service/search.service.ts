@@ -394,7 +394,7 @@ function abortError(signal: AbortSignal): Error {
     : new Error("Related search timed out");
 }
 
-function raceWithSignal<T>(
+export function raceWithSignal<T>(
   work: Promise<T>,
   signal: AbortSignal | undefined,
 ): Promise<T> {
@@ -548,6 +548,7 @@ export async function findRelatedSearchCandidates(
       results,
     };
   } catch (error) {
+    if (signal?.aborted) throw abortError(signal);
     log.warn("related failed", { message: getErrorMessage(error) });
     return {
       ...optionalAiUnavailable(error),
@@ -592,6 +593,7 @@ export async function findRelatedSearchHits(
       }),
     };
   } catch (error) {
+    if (signal?.aborted) throw abortError(signal);
     log.warn("related failed", { message: getErrorMessage(error) });
     return {
       ...optionalAiUnavailable(error),

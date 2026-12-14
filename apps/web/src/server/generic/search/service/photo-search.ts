@@ -14,10 +14,12 @@ import {
 import { productionVectorStore } from "~/server/generic/embedding/service/semantic/vector-store";
 
 import { SearchTimings } from "./search-diagnostics";
+import { raceWithSignal } from "./search.service";
 
 export async function searchPhotos(
   db: Database,
   input: MediaSearchInput,
+  signal?: AbortSignal,
 ): Promise<RelatedSearchOut> {
   const timings = new SearchTimings();
   let cacheStatus: SearchDiagnostics["cacheStatus"] = "none";
@@ -32,8 +34,12 @@ export async function searchPhotos(
   if (!productionVectorStore.configured())
     return { status: "unavailable", results: [], diagnostics: diagnostics(0) };
   try {
-    const embedding = await timings.measure("embed", () =>
-      embedQueryWithMeta(input.query, { db, interactive: true }),
+    signal?.throwIfAborted();
+    const embedding = await raceWithSignal(
+      timings.measure("embed", () =>
+        embedQueryWithMeta(input.query, { db, interactive: true }),
+      ),
+      signal,
     );
     if (!embedding)
       return {
@@ -42,15 +48,21 @@ export async function searchPhotos(
         diagnostics: diagnostics(0),
       };
     cacheStatus = embedding.cacheStatus;
-    const matches = await timings.measure("vectorize", () =>
-      productionVectorStore.query(embedding.vector, {
-        entityKinds: ["photo"],
-        topK: input.limit * 2,
-      }),
+    signal?.throwIfAborted();
+    const matches = await raceWithSignal(
+      timings.measure("vectorize", () =>
+        productionVectorStore.query(embedding.vector, {
+          entityKinds: ["photo"],
+          topK: input.limit * 2,
+        }),
+      ),
+      signal,
     );
     candidateCount = matches.length;
-    const photos = await timings.measure("resolvePhotos", () =>
-      readMatchedPhotos(db, matches),
+    signal?.throwIfAborted();
+    const photos = await raceWithSignal(
+      timings.measure("resolvePhotos", () => readMatchedPhotos(db, matches)),
+      signal,
     );
     const results = photos
       .slice(0, input.limit)
@@ -72,6 +84,7 @@ export async function searchPhotos(
       diagnostics: diagnostics(results.length),
     };
   } catch (error) {
+    if (signal?.aborted) throw signal.reason;
     return {
       ...optionalAiUnavailable(error),
       results: [],

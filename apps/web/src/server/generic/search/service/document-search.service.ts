@@ -19,6 +19,7 @@ import { resolveDocumentSearchKeys } from "~/server/generic/search/repo/document
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { SearchTimings } from "./search-diagnostics";
+import { raceWithSignal } from "./search.service";
 
 const log = createLogger("document-search");
 
@@ -130,6 +131,7 @@ export async function searchDocumentPdfs(
   db: Database,
   input: DocumentSearchInput,
   port?: DocumentSearchPort | null,
+  signal?: AbortSignal,
 ): Promise<DocumentSearchOut> {
   const timings = new SearchTimings();
   const diagnostics = (candidateCount: number, returnedCount: number) =>
@@ -167,35 +169,40 @@ export async function searchDocumentPdfs(
     span.setAttributes({ "search.limit": limit });
     let response: AiSearchSearchResponse;
     try {
-      response = await timings.measure("aiSearch", () =>
-        resolvedPort.search({
-          query,
-          ai_search_options: {
-            retrieval: {
-              retrieval_type: "hybrid",
-              fusion_method: "rrf",
-              keyword_match_mode: "or",
-              match_threshold: RETRIEVAL_MATCH_THRESHOLD,
-              max_num_results: Math.min(limit * 3, 30),
-              filters: {
-                folder: {
-                  $gte: documentsPrefix,
-                  $lt: documentsPrefixUpperBound,
+      signal?.throwIfAborted();
+      response = await raceWithSignal(
+        timings.measure("aiSearch", () =>
+          resolvedPort.search({
+            query,
+            ai_search_options: {
+              retrieval: {
+                retrieval_type: "hybrid",
+                fusion_method: "rrf",
+                keyword_match_mode: "or",
+                match_threshold: RETRIEVAL_MATCH_THRESHOLD,
+                max_num_results: Math.min(limit * 3, 30),
+                filters: {
+                  folder: {
+                    $gte: documentsPrefix,
+                    $lt: documentsPrefixUpperBound,
+                  },
                 },
+                ...(contextExpansion > 0
+                  ? { context_expansion: contextExpansion }
+                  : {}),
               },
-              ...(contextExpansion > 0
-                ? { context_expansion: contextExpansion }
-                : {}),
+              reranking: {
+                enabled: true,
+                match_threshold: RERANKING_MATCH_THRESHOLD,
+              },
+              cache: { enabled: false },
             },
-            reranking: {
-              enabled: true,
-              match_threshold: RERANKING_MATCH_THRESHOLD,
-            },
-            cache: { enabled: false },
-          },
-        }),
+          }),
+        ),
+        signal,
       );
     } catch (error) {
+      if (signal?.aborted) throw signal.reason;
       const detail = getErrorMessage(error);
       log.warn("Cloudflare AI Search document lookup failed", {
         error: detail,
@@ -235,8 +242,12 @@ export async function searchDocumentPdfs(
       return { status: "ready", results: [], diagnostics: diagnostics(0, 0) };
     }
 
-    const resolved = await timings.measure("resolveDocuments", () =>
-      resolveDocumentSearchKeys(db, [...bestChunkByKey.keys()]),
+    signal?.throwIfAborted();
+    const resolved = await raceWithSignal(
+      timings.measure("resolveDocuments", () =>
+        resolveDocumentSearchKeys(db, [...bestChunkByKey.keys()]),
+      ),
+      signal,
     );
     const hits: DocumentSearchHit[] = [];
     for (const [key, match] of bestChunkByKey) {

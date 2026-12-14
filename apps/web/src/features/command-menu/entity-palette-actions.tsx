@@ -117,6 +117,7 @@ export function EntityPaletteActionGroup({
         return (
           <CommandItem
             key={action.verb}
+            value={`entity-action:${shortcode}:${action.verb}`}
             onSelect={() => {
               action.run({ id: shortcode, name });
               onRun();

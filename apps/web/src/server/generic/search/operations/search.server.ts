@@ -48,6 +48,11 @@ export async function requestEmbeddingRefreshWorkflow(
 }
 
 const GLOBAL_RELATED_SEARCH_TIMEOUT_MS = 6_000;
+const optionalSearchSignal = (request: AbortSignal) =>
+  AbortSignal.any([
+    request,
+    AbortSignal.timeout(GLOBAL_RELATED_SEARCH_TIMEOUT_MS),
+  ]);
 
 /**
  * Pure lexical, product-family, similarity, and PDF search reads ride the
@@ -69,7 +74,11 @@ export const searchHandlers = implementOperationDomain(searchContract, {
     ),
   related: (context, input) => findRelatedSearchHits(context.db, input),
   relatedGrouped: (context, input) =>
-    findRelatedSearchGroups(context.db, input),
+    findRelatedSearchGroups(
+      context.db,
+      input,
+      optionalSearchSignal(context.signal),
+    ),
   debug: async (context, input) => {
     const [lexical, related] = await Promise.all([
       findSearchHits(context.db, input),
@@ -99,7 +108,14 @@ export const searchHandlers = implementOperationDomain(searchContract, {
     ]);
     const [results, related] = await Promise.all([
       findSearchHits(lexicalDb, query),
-      findRelatedSearchHits(context.db, query, undefined, relatedSignal),
+      findRelatedSearchHits(context.db, query, undefined, relatedSignal).catch(
+        (error: unknown) => {
+          if (context.signal.aborted) throw error;
+          if (relatedSignal.aborted)
+            return { status: "unavailable" as const, results: [] };
+          throw error;
+        },
+      ),
     ]);
     const primaryKeys = new Set(
       results.map((result) => `${result.entityKind}:${result.id}`),
@@ -113,8 +129,15 @@ export const searchHandlers = implementOperationDomain(searchContract, {
     };
   },
   similar: (context, input) => findSimilarEntitiesWorkflow(context.db, input),
-  photos: (context, input) => searchPhotos(context.db, input),
-  documents: (context, input) => searchDocumentPdfs(context.db, input),
+  photos: (context, input) =>
+    searchPhotos(context.db, input, optionalSearchSignal(context.signal)),
+  documents: (context, input) =>
+    searchDocumentPdfs(
+      context.db,
+      input,
+      undefined,
+      optionalSearchSignal(context.signal),
+    ),
 });
 
 export const searchStreamHandlers = implementSubscriptionDomain(
