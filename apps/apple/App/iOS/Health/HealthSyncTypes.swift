@@ -27,8 +27,9 @@ public nonisolated struct HealthSyncSample: Sendable, Hashable, Codable {
         self.start = start
         self.end = end
         self.source = source
-        self.unit = unit
-        self.value = value
+        let finiteValue = value.flatMap { $0.isFinite ? $0 : nil }
+        self.unit = (value != nil && finiteValue == nil) ? nil : unit
+        self.value = finiteValue
         self.detail = detail
         self.label = label
     }
@@ -82,6 +83,19 @@ public nonisolated struct HealthSyncScope: Sendable, Hashable, Codable {
         self.generation = generation
     }
 
+    /// Stable, filesystem-safe SHA-256 hex digest uniquely identifying `(origin, loginID, installationID)`
+    /// across generations so superseded generations can be pruned cleanly.
+    var installationNamespaceKey: String {
+        let canonical = "\(origin)\u{0}\(loginID)\u{0}\(installationID)"
+        let digest = SHA256.hash(data: Data(canonical.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Stable, filesystem-safe SHA-256 hex digest of this scope's `generation`.
+    var generationStorageKey: String {
+        HealthDeterministicUUID.sha256Hex(generation)
+    }
+
     /// Stable, filesystem-safe SHA-256 hex digest uniquely identifying this scope.
     public var storageKey: String {
         let canonical = "\(origin)\u{0}\(loginID)\u{0}\(installationID)\u{0}\(generation)"
@@ -116,7 +130,7 @@ public nonisolated struct HealthSyncConfiguration: Sendable, Hashable {
     /// Whether to include quantity series sub-points when `HKQuantitySample.count > 1`.
     public let expandQuantitySeries: Bool
 
-    /// Calendar time zone used for daily activity summaries and daily deduplicated statistics.
+    /// Calendar time zone used for daily activity summaries.
     public let timeZoneIdentifier: String
 
     public init(
@@ -129,9 +143,13 @@ public nonisolated struct HealthSyncConfiguration: Sendable, Hashable {
         timeZoneIdentifier: String = TimeZone.current.identifier
     ) {
         self.recentPriorityDays = max(1, recentPriorityDays)
-        self.staleAfterSeconds = max(60, staleAfterSeconds)
-        self.initialRetryBackoffSeconds = max(1, initialRetryBackoffSeconds)
-        self.maxRetryBackoffSeconds = max(initialRetryBackoffSeconds, maxRetryBackoffSeconds)
+        self.staleAfterSeconds = staleAfterSeconds.isFinite ? max(60, staleAfterSeconds) : 6 * 3600
+        let safeInitial = initialRetryBackoffSeconds.isFinite ? max(1, initialRetryBackoffSeconds) : 15
+        self.initialRetryBackoffSeconds = safeInitial
+        self.maxRetryBackoffSeconds =
+            maxRetryBackoffSeconds.isFinite
+            ? max(safeInitial, maxRetryBackoffSeconds)
+            : max(safeInitial, 3600)
         self.observeApplicationLifecycle = observeApplicationLifecycle
         self.expandQuantitySeries = expandQuantitySeries
         self.timeZoneIdentifier = timeZoneIdentifier
@@ -415,8 +433,8 @@ public nonisolated struct HealthCoverageReport: Sendable, Hashable, Codable {
 // MARK: - Deterministic UUID & ISO-8601 Helpers
 
 /// Generates deterministic RFC 4122 version-5-style uppercase UUIDs for non-sample snapshots
-/// (characteristics, activity summaries, annotated medications, workout effort relationships,
-/// daily deduplicated statistics) so reinstalls and replays stay idempotent.
+/// (characteristics, activity summaries, annotated medications, workout effort relationships)
+/// so reinstalls and replays stay idempotent.
 public nonisolated enum HealthDeterministicUUID {
     private static let namespacePrefix = "com.nickysemenza.cubby.healthkit.v1|"
 

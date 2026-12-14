@@ -263,8 +263,9 @@ public nonisolated enum HealthKitCatalog {
     /// Rules enforced:
     /// - Never passes `HKCorrelationType` directly (HealthKit throws `NSInvalidArgumentException`);
     ///   instead expands `.bloodPressure` and `.food` to their constituent quantity types.
-    /// - Excludes types requiring per-object authorization (`requiresPerObjectAuthorization()`),
-    ///   which must be requested via `requestPerObjectReadAuthorization(for:predicate:)`.
+    /// - Routes types using the runtime `HKObjectType.requiresPerObjectAuthorization()` check:
+    ///   types returning `true` go to `perObjectTypes` (never `bulkTypes`, where HealthKit fails
+    ///   with `errorInvalidArgument`), while types returning `false` go to `bulkTypes`.
     /// - Excludes clinical record types when `supportsHealthRecords` is `false`.
     /// - Expands workout effort relationships to their underlying types.
     public static func authorizationReadTypes(
@@ -299,19 +300,16 @@ public nonisolated enum HealthKitCatalog {
             }
 
             switch descriptor.kind {
-            case .correlation:
-                if identifier == HKCorrelationTypeIdentifier.bloodPressure.rawValue {
-                    bulkTypes.insert(HKQuantityType(.bloodPressureSystolic))
-                    bulkTypes.insert(HKQuantityType(.bloodPressureDiastolic))
-                } else if identifier == HKCorrelationTypeIdentifier.food.rawValue {
-                    for dietary in dietaryQuantityIdentifiers {
-                        bulkTypes.insert(HKQuantityType(dietary))
+            case .correlation, .workoutEffortRelationship:
+                for constituent in constituentReadTypes(for: identifier) {
+                    if constituent.requiresPerObjectAuthorization() {
+                        if seenPerObject.insert(constituent.identifier).inserted {
+                            perObjectTypes.append(constituent)
+                        }
+                    } else {
+                        bulkTypes.insert(constituent)
                     }
                 }
-            case .workoutEffortRelationship:
-                bulkTypes.insert(HKObjectType.workoutType())
-                bulkTypes.insert(HKQuantityType(.workoutEffortScore))
-                bulkTypes.insert(HKQuantityType(.estimatedWorkoutEffortScore))
             case .verifiableClinicalRecord:
                 skipped.append(identifier)
             default:
@@ -319,9 +317,7 @@ public nonisolated enum HealthKitCatalog {
                     skipped.append(identifier)
                     continue
                 }
-                if objectType.requiresPerObjectAuthorization()
-                    || descriptor.availability == .requiresPerObjectAuthorization
-                {
+                if objectType.requiresPerObjectAuthorization() {
                     if seenPerObject.insert(objectType.identifier).inserted {
                         perObjectTypes.append(objectType)
                     }
@@ -333,6 +329,71 @@ public nonisolated enum HealthKitCatalog {
 
         return (bulkTypes, perObjectTypes, skipped)
     }
+
+    /// Returns the constituent `HKObjectType`s authorized on behalf of composite catalog entries
+    /// (correlations and workout effort relationships). Empty for non-composite types.
+    static func constituentReadTypes(for identifier: String) -> [HKObjectType] {
+        if identifier == HKCorrelationTypeIdentifier.bloodPressure.rawValue {
+            return [
+                HKQuantityType(.bloodPressureSystolic),
+                HKQuantityType(.bloodPressureDiastolic),
+            ]
+        }
+        if identifier == HKCorrelationTypeIdentifier.food.rawValue {
+            return dietaryQuantityIdentifiers.map { HKQuantityType($0) }
+        }
+        if identifier == HealthSyntheticTypeIdentifier.workoutEffortRelationship {
+            return [
+                HKObjectType.workoutType(),
+                HKQuantityType(.workoutEffortScore),
+                HKQuantityType(.estimatedWorkoutEffortScore),
+            ]
+        }
+        return []
+    }
+
+    /// Resolves the `HKSampleType`s to register with `HKObserverQuery` for a selected catalog
+    /// identifier. Never observes `HKCorrelationType`, `HKDocumentType`, or any type where runtime
+    /// `requiresPerObjectAuthorization()` is `true`; correlations and workout effort relationships
+    /// observe their authorized constituent sample types instead.
+    static func observerSampleTypes(for identifier: String) -> [HKSampleType] {
+        guard let descriptor = descriptor(for: identifier), descriptor.availability.isSelectable else {
+            return []
+        }
+        switch descriptor.kind {
+        case .correlation:
+            if identifier == HKCorrelationTypeIdentifier.bloodPressure.rawValue {
+                return [
+                    HKQuantityType(.bloodPressureSystolic),
+                    HKQuantityType(.bloodPressureDiastolic),
+                ]
+            }
+            if identifier == HKCorrelationTypeIdentifier.food.rawValue {
+                return [HKQuantityType(.dietaryEnergyConsumed)]
+            }
+            return []
+        case .workoutEffortRelationship:
+            return [
+                HKObjectType.workoutType(),
+                HKQuantityType(.workoutEffortScore),
+                HKQuantityType(.estimatedWorkoutEffortScore),
+            ]
+        case .cdaDocument, .characteristic, .activitySummary, .userAnnotatedMedication,
+            .verifiableClinicalRecord:
+            return []
+        default:
+            guard let sampleType = sampleType(for: identifier),
+                !sampleType.requiresPerObjectAuthorization()
+            else {
+                return []
+            }
+            return [sampleType]
+        }
+    }
+
+    static let dietaryQuantityIdentifierStrings: Set<String> = Set(
+        dietaryQuantityIdentifiers.map(\.rawValue)
+    )
 
     /// Resolves the canonical `HKUnit` for any `HKQuantityTypeIdentifier`.
     /// Body mass and lean body mass ALWAYS use `"kg"`.

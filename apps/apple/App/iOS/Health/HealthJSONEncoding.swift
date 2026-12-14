@@ -14,6 +14,10 @@ nonisolated enum HealthJSONValue: Sendable, Hashable, Encodable {
     case object([String: HealthJSONValue])
     case null
 
+    static func finiteNumber(_ value: Double) -> HealthJSONValue {
+        value.isFinite ? .number(value) : .null
+    }
+
     func encode(to encoder: any Encoder) throws {
         var container = encoder.singleValueContainer()
         switch self {
@@ -166,7 +170,7 @@ nonisolated enum HealthProvenanceEncoder {
             {
                 return .integer(number.intValue)
             }
-            return .number(doubleValue)
+            return .finiteNumber(doubleValue)
         }
         if let data = value as? Data {
             return .string(data.base64EncodedString())
@@ -185,16 +189,22 @@ nonisolated enum HealthProvenanceEncoder {
     /// Objective-C `NSException`.
     static func encodeQuantity(_ quantity: HKQuantity, preferredUnit: HKUnit? = nil) -> HealthJSONValue {
         if let preferredUnit, quantity.is(compatibleWith: preferredUnit) {
-            return .object([
-                "value": .number(quantity.doubleValue(for: preferredUnit)),
-                "unit": .string(preferredUnit.unitString),
-            ])
+            let value = quantity.doubleValue(for: preferredUnit)
+            if value.isFinite {
+                return .object([
+                    "value": .number(value),
+                    "unit": .string(preferredUnit.unitString),
+                ])
+            }
         }
         for unit in probeUnits where quantity.is(compatibleWith: unit) {
-            return .object([
-                "value": .number(quantity.doubleValue(for: unit)),
-                "unit": .string(unit.unitString),
-            ])
+            let value = quantity.doubleValue(for: unit)
+            if value.isFinite {
+                return .object([
+                    "value": .number(value),
+                    "unit": .string(unit.unitString),
+                ])
+            }
         }
         return .object(["description": .string(quantity.description)])
     }
