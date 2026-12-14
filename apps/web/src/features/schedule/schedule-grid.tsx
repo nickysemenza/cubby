@@ -549,21 +549,35 @@ export function ScheduleGrid({
               ))}
             </div>
             <div className="absolute inset-x-0 bottom-0 h-7">
-              {minors.map((tick, index) => (
-                <span
-                  key={tick.day}
-                  className="absolute top-1 overflow-hidden border-l border-border pl-1 text-2xs whitespace-nowrap text-muted-foreground"
-                  style={{
-                    left: (tick.day - startDay) * dayWidth,
-                    width: adaptive
-                      ? ((minors[index + 1]?.day ?? endDay + 1) - tick.day) *
-                        dayWidth
-                      : undefined,
-                  }}
-                >
-                  {tick.label}
-                </span>
-              ))}
+              {minors.map((tick, index) => {
+                const width =
+                  ((minors[index + 1]?.day ?? endDay + 1) - tick.day) *
+                  dayWidth;
+                // A final partial week can be just one day wide. Keep the tick
+                // and expose the full date without drawing a partial number.
+                const markerOnly =
+                  adaptive && activeScale === "week" && width < 48;
+                return (
+                  <span
+                    key={tick.day}
+                    className={cn(
+                      "absolute top-1 overflow-hidden border-l border-border text-2xs whitespace-nowrap text-muted-foreground",
+                      markerOnly ? "h-4" : "pl-1",
+                    )}
+                    style={{
+                      left: (tick.day - startDay) * dayWidth,
+                      width: adaptive ? width : undefined,
+                    }}
+                    title={markerOnly ? tick.label : undefined}
+                  >
+                    {markerOnly ? (
+                      <span className="sr-only">{tick.label}</span>
+                    ) : (
+                      tick.label
+                    )}
+                  </span>
+                );
+              })}
             </div>
           </div>
         </div>

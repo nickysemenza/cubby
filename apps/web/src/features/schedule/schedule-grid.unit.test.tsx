@@ -152,6 +152,27 @@ describe("ScheduleGrid", () => {
     expect(grid.scrollLeft).toBe(132);
   });
 
+  it("keeps the final one-day week as a tick with its full date available", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    render(
+      <ScheduleGrid
+        rows={rows}
+        window={{ startDate: "2026-10-01", endDate: "2026-12-31" }}
+        layout="rows"
+        ariaLabel="Calendar schedule"
+        viewport={{
+          anchorDate: "2026-11-14",
+          scale: "week",
+          onScaleChange: vi.fn(),
+        }}
+      />,
+    );
+    const last = screen.getByTitle("Dec 31");
+    expect(last).toHaveStyle({ width: "8px" });
+    expect(last.firstElementChild).toHaveClass("sr-only");
+    expect(screen.getByText("Dec 24")).not.toHaveClass("sr-only");
+  });
+
   it("fits and places annual ticks and packed labels using the same date width", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1400);
     const name = "A long task on the last day of the year";
