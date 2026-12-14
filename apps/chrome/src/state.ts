@@ -181,15 +181,35 @@ export async function writeConnection(connection: Connection | null) {
     if (connection?.refusedAt && current.connection?.token !== connection.token)
       return;
     if (!sameConnection(current.connection, connection)) {
+      // Advance the monotonic sequence watermark across connection changes so
+      // an A -> B -> A switch never lets a delayed response from an earlier
+      // session overwrite a fresher config (even if B never synced).
+      const storedSeq = await chrome.storage.local.get([
+        "configSyncSeq",
+        "configWrittenSeq",
+      ]);
+      const nextSeq =
+        Math.max(
+          typeof storedSeq["configSyncSeq"] === "number" &&
+            Number.isFinite(storedSeq["configSyncSeq"])
+            ? storedSeq["configSyncSeq"]
+            : 0,
+          typeof storedSeq["configWrittenSeq"] === "number" &&
+            Number.isFinite(storedSeq["configWrittenSeq"])
+            ? storedSeq["configWrittenSeq"]
+            : 0,
+        ) + 1;
       await chrome.storage.local.remove([
         "activity",
         "config",
-        "configSyncSeq",
-        "configWrittenSeq",
         "connection",
         "pendingDownload",
         ...LEGACY_KEYS,
       ]);
+      await chrome.storage.local.set({
+        configSyncSeq: nextSeq,
+        configWrittenSeq: nextSeq,
+      });
       await chrome.storage.session.remove([
         "pendingCover",
         "backfill",
@@ -218,10 +238,16 @@ export function nextConfigSyncSeq(): Promise<number> {
 }
 
 /**
- * Records a sync revocation at `seq` if no newer sync has written since.
+ * Records a sync revocation at `seq` only if `source` is still the active
+ * connection and no newer sync has written since.
  */
-export function recordConfigSyncRevoked(seq: number): Promise<void> {
+export function recordConfigSyncRevoked(
+  source: Connection,
+  seq: number,
+): Promise<void> {
   return writeInOrder(async () => {
+    const { connection } = await readState();
+    if (!sameConnection(connection, source)) return;
     const { configWrittenSeq } =
       await chrome.storage.local.get("configWrittenSeq");
     const written =

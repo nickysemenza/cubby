@@ -58,7 +58,7 @@ export function syncConfig(
         ifNoneMatch: cached?.etag ?? null,
       });
       if (result.revoked) {
-        await recordConfigSyncRevoked(seq);
+        await recordConfigSyncRevoked(connection, seq);
         return { status: "revoked" };
       }
       if (result.status === 304 && cached) {

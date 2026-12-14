@@ -205,10 +205,13 @@ export function requestedApprovalScope(
 
 /**
  * Whether an approved-domain entry is safe to keep: a real registrable or
- * tenant domain, never a whole shared platform.
+ * tenant domain, never a whole shared platform or cloud/regional infrastructure
+ * domain (`amazonaws.com`, `us-west-2.amazonaws.com`, etc.).
  */
 export const isApprovableDomain = (domain: string): boolean =>
-  !isMultiMerchantDomain(domain) && registrableDomain(domain) !== null;
+  !isMultiMerchantDomain(domain) &&
+  !browserHostMatchesDomain(domain, "amazonaws.com") &&
+  registrableDomain(domain) !== null;
 
 /** Whether two hosts belong to the same registrable (or tenant) domain. */
 export function sameStoreOrigin(left: string, right: string): boolean {

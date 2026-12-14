@@ -163,14 +163,13 @@ export function compactPageBundle(limits: {
             if (!nameForms || !valForms) continue;
             const decodedName = nameForms.at(-1)!;
             if (!ALLOWLIST.has(decodedName)) continue;
-            if (valForms.some((form) => secretValue(form))) continue;
+            if (valForms.some((form) => form.includes("@"))) {
+              kept.append(decodedName, "[email]");
+              continue;
+            }
             const decodedVal = valForms.at(-1)!;
-            kept.append(
-              decodedName,
-              valForms.some((form) => form.includes("@"))
-                ? "[email]"
-                : decodedVal,
-            );
+            if (secretValue(decodedVal)) continue;
+            kept.append(decodedName, decodedVal);
           }
         }
         url.search = kept.toString();
@@ -1002,7 +1001,7 @@ export function compactPageBundle(limits: {
     if (!body) return lines;
     for (const element of [
       ...body.querySelectorAll(
-        "h1,h2,h3,h4,h5,h6,p,li,dt,dd,td,th,span,strong,div,section,header",
+        "h1,h2,h3,h4,h5,h6,caption,p,li,dt,dd,td,th,span,strong,div,section,header",
       ),
     ].slice(0, 6_000)) {
       if (lines.length >= 120) break;
@@ -1013,7 +1012,7 @@ export function compactPageBundle(limits: {
       if (
         text.length < 4 ||
         text.length > 300 ||
-        !/\b(?:order|confirmation|total|receipt|invoice|purchase|paid|refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lation)?|adjust(?:ed|ment)s?|credit(?:ed)?|status)\b/iu.test(
+        !/\b(?:order|confirmation|total|receipt|invoice|purchase|paid|refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment|substitut(?:ed|ion)|adjust(?:ed|ment)s?|credit(?:ed)?|replace(?:d|ment)|status)\b/iu.test(
           text,
         )
       )

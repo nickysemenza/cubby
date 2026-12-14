@@ -94,7 +94,7 @@ function buildExtractionOutcome(
   const browserReviewHold = {
     detail: reviewHold.detail,
     ...(reviewHold.aliases?.length
-      ? { aliases: [...new Set(reviewHold.aliases)].slice(0, 20) }
+      ? { aliases: [...new Set(reviewHold.aliases)].slice(0, 100) }
       : {}),
   };
   return importExtractionOutcome.parse(

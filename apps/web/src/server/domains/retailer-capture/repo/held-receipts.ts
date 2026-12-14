@@ -102,7 +102,10 @@ function combineAliases(
   const orderKeys = unique.filter((alias) => alias.startsWith("order:"));
   const other = unique.filter((alias) => !alias.startsWith("order:"));
   const keepOther = Math.max(0, MAX_HOLD_ALIASES - orderKeys.length);
-  return [...orderKeys.slice(0, MAX_HOLD_ALIASES), ...other.slice(-keepOther)];
+  return [
+    ...orderKeys.slice(0, MAX_HOLD_ALIASES),
+    ...(keepOther > 0 ? other.slice(-keepOther) : []),
+  ];
 }
 
 /**

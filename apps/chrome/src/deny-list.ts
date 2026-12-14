@@ -277,8 +277,11 @@ function storeSite(host: string): string | null {
     COUNTRY_SECOND_LEVEL.test(labels.at(-2)!);
   const take = country ? 3 : 2;
   const site = labels.slice(-take).join(".");
-  if (labels.length >= 3 && /^s3(?:[.-]|$)/u.test(labels.at(-take - 1) ?? ""))
-    return labels.length > take + 1 ? labels.slice(-take - 2).join(".") : null;
+  if (
+    labels.length >= 3 &&
+    labels.slice(1, -take).some((label) => /^s3(?:[.-]|$)/u.test(label))
+  )
+    return labels.join(".");
   if (!MULTI_MERCHANT.has(site)) return site;
   return labels.length > take ? labels.slice(-take - 1).join(".") : null;
 }
