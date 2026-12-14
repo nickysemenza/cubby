@@ -159,12 +159,20 @@ public nonisolated enum HealthKitCatalog {
 
     /// Fast lookup by identifier string.
     public static let descriptorsByIdentifier: [String: HealthTypeDescriptor] = Dictionary(
-        uniqueKeysWithValues: allDescriptors.map { ($0.identifier, $0) }
+        allDescriptors.map { ($0.identifier, $0) },
+        uniquingKeysWith: { first, next in first.availability.isSelectable ? first : next }
     )
 
     /// All types that can be selected and synced on iOS 27 (excludes documented unavailable/deprecated entries).
     public static let selectableDescriptors: [HealthTypeDescriptor] = allDescriptors.filter {
         $0.availability.isSelectable
+    }
+
+    /// Apple presents the type picker. Request every type supported by this device.
+    static func connectionIdentifiers(supportsHealthRecords: Bool) -> [String] {
+        selectableDescriptors.filter {
+            supportsHealthRecords || $0.availability != .requiresClinicalRecords
+        }.map(\.identifier)
     }
 
     /// Documented unavailable or deprecated SDK types with explicit reasons.
@@ -779,7 +787,7 @@ public nonisolated enum HealthKitCatalog {
     ]
 
     private static let quantityUnitSpecs: [HKQuantityTypeIdentifier: String] = Dictionary(
-        uniqueKeysWithValues: quantitySpecs.map { ($0.id, $0.unit) }
+        quantitySpecs.map { ($0.id, $0.unit) }, uniquingKeysWith: { first, _ in first }
     )
 
     // MARK: - Category Specs (all 71 non-deprecated iOS 27.2 HKCategoryTypeIdentifiers)
@@ -796,6 +804,7 @@ public nonisolated enum HealthKitCatalog {
         .init(id: .appleStandHour, name: "Stand Hours", group: .fitness, cadence: .hourly),
 
         // Hearing Health (2)
+        // The deprecated audioExposureEvent spelling shares this runtime identifier.
         .init(
             id: .environmentalAudioExposureEvent, name: "Environmental Sound Exposure Events",
             group: .hearing, cadence: .daily),
@@ -1250,22 +1259,6 @@ public nonisolated enum HealthKitCatalog {
                 )
             )
         )
-        list.append(
-            HealthTypeDescriptor(
-                identifier: "HKCategoryTypeIdentifierAudioExposureEvent",
-                displayName: "Audio Exposure Event (Deprecated)",
-                group: .hearing,
-                kind: .category,
-                canonicalUnit: nil,
-                backgroundCadence: .none,
-                supportsAnchoredQuery: false,
-                availability: .unavailable(
-                    reason:
-                        "Deprecated in iOS 14; replaced by HKCategoryTypeIdentifierEnvironmentalAudioExposureEvent."
-                )
-            )
-        )
-
         return list
     }
 }
