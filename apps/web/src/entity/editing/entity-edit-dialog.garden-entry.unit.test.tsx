@@ -23,6 +23,9 @@ import { createEntityMutationPort } from "./use-entity-commands";
 
 installFeatures();
 
+// The dialog suspends while Vite transforms lazy controls on a cold worker.
+const editorReady = { timeout: 5000 };
+
 let harness: ReturnType<typeof createBrowserTestHarness>;
 beforeEach(() => {
   harness = createBrowserTestHarness();
@@ -80,7 +83,9 @@ describe("EntityEditDialog generic create", () => {
       />,
       { wrapper: harness.wrapper },
     );
-    expect(await screen.findByText("New Log entry")).toBeInTheDocument();
+    expect(
+      await screen.findByText("New Log entry", {}, editorReady),
+    ).toBeInTheDocument();
     // The seeded planting shows as a chip that resolves to its record, never
     // its code.
     expect(
@@ -150,7 +155,11 @@ describe("EntityEditDialog generic create", () => {
       { wrapper: harness.wrapper },
     );
 
-    const remove = await screen.findByRole("button", { name: /^Remove / });
+    const remove = await screen.findByRole(
+      "button",
+      { name: /^Remove / },
+      editorReady,
+    );
     expect(screen.queryByText(currentPlantingId)).not.toBeInTheDocument();
     fireEvent.click(remove);
     await waitFor(() =>
