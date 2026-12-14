@@ -1,0 +1,1712 @@
+import Foundation
+import HealthKit
+import UIKit
+import os
+
+// MARK: - Single-Shot Observer Completion Guard
+
+/// Guarantees every `HKObserverQueryCompletionHandler` is invoked exactly once across all
+/// return, error, cancellation, and deallocation paths.
+/// Apple's Obj-C typedef `HKObserverQueryCompletionHandler` lacks `NS_SWIFT_SENDABLE`; storing it
+/// inside an `OSAllocatedUnfairLock` guarantees mutually exclusive, single-shot execution.
+private nonisolated final class ObserverCompletionGuard: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock()
+    private var handler: (() -> Void)?
+
+    init(_ handler: @escaping () -> Void) {
+        self.handler = handler
+    }
+
+    func complete() {
+        lock.lock()
+        let current = handler
+        handler = nil
+        lock.unlock()
+        current?()
+    }
+
+    deinit {
+        complete()
+    }
+}
+
+// MARK: - UIApplication Lifecycle Bridge
+
+@MainActor
+private final class HealthLifecycleObserver {
+    private var tokens: [any NSObjectProtocol] = []
+
+    func start(
+        onDidBecomeActive: @escaping @Sendable () -> Void,
+        onProtectedDataAvailable: @escaping @Sendable () -> Void
+    ) {
+        stop()
+        let center = NotificationCenter.default
+        tokens.append(
+            center.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                onDidBecomeActive()
+            }
+        )
+        tokens.append(
+            center.addObserver(
+                forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                onProtectedDataAvailable()
+            }
+        )
+    }
+
+    func stop() {
+        let center = NotificationCenter.default
+        for token in tokens {
+            center.removeObserver(token)
+        }
+        tokens.removeAll()
+    }
+}
+
+// MARK: - HealthSyncEngine
+
+/// iOS-only read-only HealthKit collection and sync engine.
+///
+/// Design guarantees:
+/// - **Read-only**: always requests authorization with an empty write set; never writes to HealthKit.
+/// - **Scope-isolated**: anchors and checkpoints are segregated by `(origin, loginID, installationID, generation)`.
+/// - **Bounded batches**: emits at most 200 samples and 200 deletions per `HealthSyncBatch`.
+/// - **Durable checkpoints**: advances `HKQueryAnchor` and snapshot digests ONLY after the injected
+///   `HealthBatchUploader` returns without throwing; transient failures replay additions and deletions.
+/// - **Recent-first + complete history**: runs a bounded recent-priority pass before draining full
+///   anchored history for each newly enabled sample type.
+/// - **Observer & lock resilience**: guarantees every `HKObserverQuery` completion handler runs once,
+///   defers `HKError.errorDatabaseInaccessible` reads until unlock, and catches up on foreground.
+/// - **Zero PHI on disk or in logs**: never persists health values or logs sample payloads; all local
+///   checkpoint files are excluded from backup.
+public actor HealthSyncEngine {
+    public static let shared = HealthSyncEngine()
+
+    private let healthStore: HKHealthStore
+    private let configuration: HealthSyncConfiguration
+    private let checkpointStore: HealthCheckpointStore
+
+    private var isRunning = false
+    private var isRefreshing = false
+    private var activeScope: HealthSyncScope?
+    private var selectedIdentifiers: [String] = []
+    private var uploader: HealthBatchUploader?
+    private var callbacks = HealthSyncCallbacks()
+    private var pausedReason: String?
+
+    private var checkpoints: [String: HealthTypeCheckpoint] = [:]
+    private var activeSyncIdentifiers: Set<String> = []
+    private var observerQueries: [String: HKObserverQuery] = [:]
+    private var backgroundDeliveryTypes: Set<String> = []
+    private var lifecycleObserver: HealthLifecycleObserver?
+
+    private var activePassTask: Task<Void, Never>?
+    private var pendingIdentifiers: Set<String> = []
+    private var pendingForceFullReplay = false
+    private var pendingAllowInteractive = false
+    private var passWaiters: [CheckedContinuation<Void, Never>] = []
+    private var statusContinuations: [UUID: AsyncStream<HealthSyncSnapshot>.Continuation] = [:]
+
+    /// Caps the recent-priority fast pass per type (5 batches of 200) before full anchored history drains.
+    private static let recentPrioritySampleCap = 1_000
+
+    public init(
+        healthStore: HKHealthStore = HKHealthStore(),
+        configuration: HealthSyncConfiguration = HealthSyncConfiguration(),
+        checkpointBaseDirectory: URL? = nil
+    ) {
+        self.healthStore = healthStore
+        self.configuration = configuration
+        self.checkpointStore = HealthCheckpointStore(baseDirectory: checkpointBaseDirectory)
+    }
+
+    // MARK: - Capability & Catalog Queries
+
+    public nonisolated func isHealthDataAvailable() -> Bool {
+        HKHealthStore.isHealthDataAvailable()
+    }
+
+    public nonisolated func supportsHealthRecords() -> Bool {
+        guard HKHealthStore.isHealthDataAvailable() else { return false }
+        return healthStore.supportsHealthRecords()
+    }
+
+    public nonisolated func catalogCoverageReport() -> HealthCoverageReport {
+        HealthKitCatalog.coverageReport()
+    }
+
+    // MARK: - Read-Only Authorization
+
+    public func authorizationRequestStatus(
+        for identifiers: [String]
+    ) async throws -> HealthAuthorizationRequestState {
+        guard HKHealthStore.isHealthDataAvailable() else { return .unavailable }
+        let resolved = HealthKitCatalog.authorizationReadTypes(
+            for: identifiers,
+            supportsHealthRecords: healthStore.supportsHealthRecords()
+        )
+        if resolved.bulkTypes.isEmpty {
+            return resolved.perObjectTypes.isEmpty ? .unnecessary : .shouldRequest
+        }
+        // Empty write set: Cubby never requests write access to HealthKit.
+        let status = try await healthStore.statusForAuthorizationRequest(
+            toShare: [],
+            read: resolved.bulkTypes
+        )
+        switch status {
+        case .unknown:
+            return .unknown
+        case .shouldRequest:
+            return .shouldRequest
+        case .unnecessary:
+            return resolved.perObjectTypes.isEmpty ? .unnecessary : .shouldRequest
+        @unknown default:
+            return .unknown
+        }
+    }
+
+    /// Requests read-only HealthKit authorization for the given catalog identifiers.
+    /// Always passes an empty `toShare` set (zero HealthKit writes).
+    public func requestAuthorization(
+        for identifiers: [String],
+        requestPerObjectTypes: Bool = false
+    ) async throws -> HealthAuthorizationOutcome {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            return HealthAuthorizationOutcome(
+                requestedIdentifiers: [],
+                perObjectIdentifiersNeedingPrompt: [],
+                skippedUnavailableIdentifiers: identifiers,
+                earliestAuthorizedDates: [:],
+                healthRecordsSupported: false
+            )
+        }
+
+        let healthRecordsOK = healthStore.supportsHealthRecords()
+        let resolved = HealthKitCatalog.authorizationReadTypes(
+            for: identifiers,
+            supportsHealthRecords: healthRecordsOK
+        )
+
+        if !resolved.bulkTypes.isEmpty {
+            // Strictly read-only: empty write set.
+            try await healthStore.requestAuthorization(toShare: [], read: resolved.bulkTypes)
+        }
+
+        var remainingPerObject: [String] = []
+        if requestPerObjectTypes {
+            for objectType in resolved.perObjectTypes {
+                do {
+                    try await healthStore.requestPerObjectReadAuthorization(
+                        for: objectType,
+                        predicate: nil
+                    )
+                } catch {
+                    remainingPerObject.append(objectType.identifier)
+                }
+            }
+        } else {
+            remainingPerObject = resolved.perObjectTypes.map(\.identifier)
+        }
+
+        let earliestDates = await refreshEarliestAuthorizedDates(for: identifiers)
+
+        // Clear any prior `needsAuthorization` flags so the next sync retries cleanly.
+        if let scope = activeScope {
+            for identifier in identifiers {
+                var cp = loadCheckpoint(scope: scope, identifier: identifier)
+                if cp.needsAuthorization {
+                    cp.needsAuthorization = false
+                    cp.lastErrorSummary = nil
+                    saveCheckpoint(cp, scope: scope, identifier: identifier)
+                }
+            }
+            broadcastStatus()
+        }
+
+        let requestedIDs = identifiers.filter { !resolved.skippedUnavailable.contains($0) }
+        return HealthAuthorizationOutcome(
+            requestedIdentifiers: requestedIDs,
+            perObjectIdentifiersNeedingPrompt: remainingPerObject,
+            skippedUnavailableIdentifiers: resolved.skippedUnavailable,
+            earliestAuthorizedDates: earliestDates,
+            healthRecordsSupported: healthRecordsOK
+        )
+    }
+
+    /// Requests interactive per-object read authorization for types such as Vision Prescriptions or
+    /// Tracked Medications (`HKObjectType.requiresPerObjectAuthorization()`).
+    public func requestPerObjectAuthorization(
+        for identifier: String,
+        predicate: NSPredicate? = nil
+    ) async throws {
+        guard HKHealthStore.isHealthDataAvailable(),
+            let objectType = HealthKitCatalog.objectType(for: identifier)
+        else {
+            return
+        }
+        try await healthStore.requestPerObjectReadAuthorization(for: objectType, predicate: predicate)
+        if let scope = activeScope {
+            var cp = loadCheckpoint(scope: scope, identifier: identifier)
+            cp.needsAuthorization = false
+            cp.lastErrorSummary = nil
+            saveCheckpoint(cp, scope: scope, identifier: identifier)
+            broadcastStatus()
+        }
+    }
+
+    /// Queries iOS 27 `earliestAuthorizedSampleDate` to discover limited-access lower date bounds
+    /// for reporting coverage and clamping recent/statistics queries.
+    @discardableResult
+    public func refreshEarliestAuthorizedDates(for identifiers: [String]? = nil) async -> [String: Date] {
+        guard HKHealthStore.isHealthDataAvailable() else { return [:] }
+        let targetIDs = identifiers ?? selectedIdentifiers
+        let resolved = HealthKitCatalog.authorizationReadTypes(
+            for: targetIDs,
+            supportsHealthRecords: healthStore.supportsHealthRecords()
+        )
+        let queryTypes = resolved.bulkTypes.union(resolved.perObjectTypes)
+        guard !queryTypes.isEmpty else { return [:] }
+
+        let datesByType: [HKObjectType: Date]
+        do {
+            datesByType = try await fetchEarliestAuthorizedSampleDates(for: queryTypes)
+        } catch {
+            return [:]
+        }
+
+        var result: [String: Date] = [:]
+        for (objectType, date) in datesByType {
+            result[objectType.identifier] = date
+        }
+
+        if let scope = activeScope {
+            for identifier in targetIDs {
+                var cp = loadCheckpoint(scope: scope, identifier: identifier)
+                let newDate = result[identifier]
+                if cp.earliestAuthorizedDate != newDate {
+                    cp.earliestAuthorizedDate = newDate
+                    saveCheckpoint(cp, scope: scope, identifier: identifier)
+                }
+            }
+            broadcastStatus()
+        }
+
+        return result
+    }
+
+    // MARK: - Start / Update / Stop
+
+    /// Starts the sync engine bound to `scope` (`origin`, `loginID`, `installationID`, `generation`)
+    /// and `selectedIdentifiers`. Calling `start` with a new scope cleanly stops the previous scope
+    /// and switches to the new scope's isolated checkpoint directory.
+    public func start(
+        scope: HealthSyncScope,
+        selectedIdentifiers: [String],
+        uploader: @escaping HealthBatchUploader,
+        callbacks: HealthSyncCallbacks = HealthSyncCallbacks(),
+        runInitialSync: Bool = true
+    ) async {
+        let scopeChanged = activeScope != scope
+        if isRunning && scopeChanged {
+            await teardownRuntime(disableBackgroundDelivery: false)
+        }
+
+        self.activeScope = scope
+        self.uploader = uploader
+        self.callbacks = callbacks
+        self.pausedReason = nil
+        self.isRunning = true
+
+        let ordered = prioritizeIdentifiers(selectedIdentifiers)
+        self.selectedIdentifiers = ordered
+
+        // Load persisted checkpoints for the active scope into memory.
+        checkpoints.removeAll()
+        for identifier in ordered {
+            checkpoints[identifier] = checkpointStore.load(scope: scope, identifier: identifier)
+        }
+
+        guard HKHealthStore.isHealthDataAvailable() else {
+            broadcastStatus()
+            return
+        }
+
+        await installLifecycleObserversIfNeeded()
+        await reconcileObserversAndBackgroundDelivery(for: ordered)
+        _ = await refreshEarliestAuthorizedDates(for: ordered)
+        broadcastStatus()
+
+        if runInitialSync && !ordered.isEmpty {
+            schedulePass(identifiers: ordered, forceFullReplay: false, allowInteractive: false)
+        }
+    }
+
+    /// Updates the selected identifiers for the active scope without losing anchors for retained types.
+    public func updateSelectedIdentifiers(
+        _ newIdentifiers: [String],
+        syncNewTypes: Bool = true
+    ) async {
+        guard isRunning, let scope = activeScope else {
+            self.selectedIdentifiers = prioritizeIdentifiers(newIdentifiers)
+            return
+        }
+
+        let previousSet = Set(selectedIdentifiers)
+        let ordered = prioritizeIdentifiers(newIdentifiers)
+        self.selectedIdentifiers = ordered
+
+        let newlyAdded = ordered.filter { !previousSet.contains($0) }
+        for identifier in ordered where checkpoints[identifier] == nil {
+            checkpoints[identifier] = checkpointStore.load(scope: scope, identifier: identifier)
+        }
+        // Drop deselected entries from in-memory map (disk checkpoints remain isolated if re-enabled).
+        let currentSet = Set(ordered)
+        checkpoints = checkpoints.filter { currentSet.contains($0.key) }
+
+        if HKHealthStore.isHealthDataAvailable() {
+            await reconcileObserversAndBackgroundDelivery(for: ordered)
+            _ = await refreshEarliestAuthorizedDates(for: newlyAdded)
+        }
+        broadcastStatus()
+
+        if syncNewTypes && !newlyAdded.isEmpty {
+            schedulePass(identifiers: newlyAdded, forceFullReplay: false, allowInteractive: false)
+        }
+    }
+
+    /// Stops all active observers, cancels in-flight sync work, and releases injected closures.
+    public func stop(disableBackgroundDelivery: Bool = false) async {
+        await teardownRuntime(disableBackgroundDelivery: disableBackgroundDelivery)
+        self.activeScope = nil
+        self.selectedIdentifiers = []
+        self.uploader = nil
+        self.callbacks = HealthSyncCallbacks()
+        self.checkpoints.removeAll()
+        self.pausedReason = nil
+        self.isRunning = false
+        broadcastStatus()
+    }
+
+    /// Resets anchors/checkpoints for the active scope so the next sync performs a full replay.
+    public func resetAnchors(for identifiers: [String]? = nil) async {
+        guard let scope = activeScope else { return }
+        checkpointStore.resetCheckpoints(scope: scope, identifiers: identifiers)
+        let targets = identifiers ?? selectedIdentifiers
+        for identifier in targets {
+            checkpoints[identifier] = HealthTypeCheckpoint()
+        }
+        pausedReason = nil
+        broadcastStatus()
+    }
+
+    /// Deletes persisted local checkpoints for `scope` (for example on logout or account removal).
+    /// If `scope` is currently active, stops the engine first.
+    public func clearLocalState(for scope: HealthSyncScope) async {
+        if activeScope == scope {
+            await stop(disableBackgroundDelivery: true)
+        }
+        checkpointStore.clearScope(scope)
+    }
+
+    /// Stops the engine, disables background delivery, and deletes all local checkpoint scopes.
+    public func clearAllLocalState() async {
+        await stop(disableBackgroundDelivery: true)
+        checkpointStore.clearAllScopes()
+    }
+
+    // MARK: - Explicit Sync & Lifecycle Triggers
+
+    /// Runs a coalesced sync pass for `identifiers` (or all selected identifiers) and awaits completion.
+    public func syncNow(
+        identifiers: [String]? = nil,
+        forceFullReplay: Bool = false,
+        allowInteractiveQueries: Bool = false
+    ) async {
+        guard isRunning, activeScope != nil, uploader != nil, HKHealthStore.isHealthDataAvailable() else {
+            return
+        }
+        pausedReason = nil
+        let targets = identifiers.map(prioritizeIdentifiers) ?? selectedIdentifiers
+        guard !targets.isEmpty else { return }
+
+        if let scope = activeScope {
+            for id in targets {
+                var cp = loadCheckpoint(scope: scope, identifier: id)
+                cp.nextRetryAt = nil
+                saveCheckpoint(cp, scope: scope, identifier: id)
+            }
+        }
+
+        await withCheckedContinuation { continuation in
+            passWaiters.append(continuation)
+            schedulePass(
+                identifiers: targets,
+                forceFullReplay: forceFullReplay,
+                allowInteractive: allowInteractiveQueries
+            )
+        }
+    }
+
+    /// Foreground catch-up hook: clears transient retry backoffs, refreshes limited-access bounds,
+    /// retries locked/failed types, and catches up all selected types.
+    public func handleAppDidBecomeActive() async {
+        guard isRunning, let scope = activeScope, HKHealthStore.isHealthDataAvailable() else {
+            return
+        }
+        pausedReason = nil
+        for identifier in selectedIdentifiers {
+            var cp = loadCheckpoint(scope: scope, identifier: identifier)
+            cp.nextRetryAt = nil
+            saveCheckpoint(cp, scope: scope, identifier: identifier)
+        }
+        _ = await refreshEarliestAuthorizedDates(for: selectedIdentifiers)
+        schedulePass(identifiers: selectedIdentifiers, forceFullReplay: false, allowInteractive: false)
+    }
+
+    /// Locked-device unlock hook: retries all types previously deferred due to
+    /// `HKError.errorDatabaseInaccessible`.
+    public func handleProtectedDataDidBecomeAvailable() async {
+        guard isRunning, let scope = activeScope, HKHealthStore.isHealthDataAvailable() else {
+            return
+        }
+        var lockedTypes: [String] = []
+        for identifier in selectedIdentifiers {
+            var cp = loadCheckpoint(scope: scope, identifier: identifier)
+            if cp.waitingForUnlock {
+                cp.waitingForUnlock = false
+                cp.nextRetryAt = nil
+                saveCheckpoint(cp, scope: scope, identifier: identifier)
+                lockedTypes.append(identifier)
+            }
+        }
+        if !lockedTypes.isEmpty {
+            broadcastStatus()
+            schedulePass(identifiers: lockedTypes, forceFullReplay: false, allowInteractive: false)
+        }
+    }
+
+    // MARK: - Status & Observation
+
+    public func currentStatus() -> HealthSyncSnapshot {
+        buildSnapshot(now: Date())
+    }
+
+    public func statusUpdates() -> AsyncStream<HealthSyncSnapshot> {
+        let token = UUID()
+        return AsyncStream { continuation in
+            statusContinuations[token] = continuation
+            continuation.yield(buildSnapshot(now: Date()))
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeStatusContinuation(token) }
+            }
+        }
+    }
+
+    private func removeStatusContinuation(_ token: UUID) {
+        statusContinuations.removeValue(forKey: token)
+    }
+
+    // MARK: - Observers & Background Delivery
+
+    private func installLifecycleObserversIfNeeded() async {
+        guard configuration.observeApplicationLifecycle else { return }
+        if lifecycleObserver == nil {
+            let observer = await MainActor.run { HealthLifecycleObserver() }
+            lifecycleObserver = observer
+            await MainActor.run {
+                observer.start(
+                    onDidBecomeActive: { [weak self] in
+                        Task { await self?.handleAppDidBecomeActive() }
+                    },
+                    onProtectedDataAvailable: { [weak self] in
+                        Task { await self?.handleProtectedDataDidBecomeAvailable() }
+                    }
+                )
+            }
+        }
+    }
+
+    private func reconcileObserversAndBackgroundDelivery(for identifiers: [String]) async {
+        let healthRecordsOK = healthStore.supportsHealthRecords()
+
+        // Determine desired sample-type observers and background-delivery types.
+        var desiredObservers: [String: HKSampleType] = [:]
+        var desiredBackground: [String: (HKSampleType, HKUpdateFrequency)] = [:]
+
+        for identifier in identifiers {
+            guard let descriptor = HealthKitCatalog.descriptor(for: identifier),
+                descriptor.availability.isSelectable
+            else {
+                continue
+            }
+            if descriptor.availability == .requiresClinicalRecords && !healthRecordsOK {
+                continue
+            }
+            if descriptor.availability == .requiresPerObjectAuthorization {
+                continue
+            }
+
+            if let sampleType = HealthKitCatalog.sampleType(for: identifier) {
+                desiredObservers[identifier] = sampleType
+                if let frequency = descriptor.backgroundCadence.hkFrequency {
+                    desiredBackground[identifier] = (sampleType, frequency)
+                }
+            } else if descriptor.kind == .dailyActivityStatistics,
+                let qtyID = HealthSyntheticTypeIdentifier.quantityIdentifier(fromDailyStatistics: identifier)
+            {
+                let qtyType = HKQuantityType(qtyID)
+                let qtyKey = qtyID.rawValue
+                if desiredObservers[qtyKey] == nil {
+                    desiredObservers[qtyKey] = qtyType
+                }
+                if desiredBackground[qtyKey] == nil {
+                    desiredBackground[qtyKey] = (qtyType, .hourly)
+                }
+            }
+        }
+
+        // Stop observers no longer needed.
+        for (identifier, query) in observerQueries where desiredObservers[identifier] == nil {
+            healthStore.stop(query)
+            observerQueries.removeValue(forKey: identifier)
+        }
+
+        // Disable background delivery for types removed from selection.
+        for identifier in backgroundDeliveryTypes where desiredBackground[identifier] == nil {
+            if let sampleType = HealthKitCatalog.sampleType(for: identifier) {
+                try? await healthStore.disableBackgroundDelivery(for: sampleType)
+            }
+            backgroundDeliveryTypes.remove(identifier)
+        }
+
+        // Install new observer queries.
+        for (identifier, sampleType) in desiredObservers where observerQueries[identifier] == nil {
+            let query = HKObserverQuery(sampleType: sampleType, predicate: nil) {
+                [weak self] _, completionHandler, error in
+                let completionGuard = ObserverCompletionGuard(completionHandler)
+                guard let self else {
+                    completionGuard.complete()
+                    return
+                }
+                Task {
+                    await self.handleObserverCallback(
+                        for: identifier,
+                        error: error,
+                        completionGuard: completionGuard
+                    )
+                }
+            }
+            observerQueries[identifier] = query
+            healthStore.execute(query)
+        }
+
+        // Enable background delivery for newly added types.
+        for (identifier, entry) in desiredBackground where !backgroundDeliveryTypes.contains(identifier) {
+            do {
+                try await healthStore.enableBackgroundDelivery(for: entry.0, frequency: entry.1)
+                backgroundDeliveryTypes.insert(identifier)
+            } catch {
+                // Non-fatal: foreground catch-up and observer queries continue to work.
+            }
+        }
+    }
+
+    private func handleObserverCallback(
+        for sourceIdentifier: String,
+        error: (any Error)?,
+        completionGuard: ObserverCompletionGuard
+    ) async {
+        defer { completionGuard.complete() }
+
+        guard isRunning, let scope = activeScope else { return }
+
+        if let error {
+            handleQueryError(error, scope: scope, identifier: sourceIdentifier)
+            return
+        }
+
+        // Determine selected identifiers affected by this sample type update.
+        var affected: [String] = []
+        if selectedIdentifiers.contains(sourceIdentifier) {
+            affected.append(sourceIdentifier)
+        }
+        let dailyStatsID = "\(HealthSyntheticTypeIdentifier.dailyStatisticsPrefix)\(sourceIdentifier)"
+        if selectedIdentifiers.contains(dailyStatsID) {
+            affected.append(dailyStatsID)
+        }
+        if sourceIdentifier == HKObjectType.workoutType().identifier,
+            selectedIdentifiers.contains(HealthSyntheticTypeIdentifier.workoutEffortRelationship)
+        {
+            affected.append(HealthSyntheticTypeIdentifier.workoutEffortRelationship)
+        }
+        if sourceIdentifier == HKQuantityTypeIdentifier.activeEnergyBurned.rawValue
+            || sourceIdentifier == HKQuantityTypeIdentifier.appleExerciseTime.rawValue
+            || sourceIdentifier == HKQuantityTypeIdentifier.appleMoveTime.rawValue
+            || sourceIdentifier == HKQuantityTypeIdentifier.appleStandTime.rawValue,
+            selectedIdentifiers.contains(HKObjectType.activitySummaryType().identifier)
+        {
+            affected.append(HKObjectType.activitySummaryType().identifier)
+        }
+
+        guard !affected.isEmpty else { return }
+
+        await withCheckedContinuation { continuation in
+            passWaiters.append(continuation)
+            schedulePass(identifiers: affected, forceFullReplay: false, allowInteractive: false)
+        }
+    }
+
+    // MARK: - Coalesced Sync Execution Loop
+
+    private func schedulePass(
+        identifiers: [String],
+        forceFullReplay: Bool,
+        allowInteractive: Bool
+    ) {
+        pendingIdentifiers.formUnion(identifiers)
+        if forceFullReplay { pendingForceFullReplay = true }
+        if allowInteractive { pendingAllowInteractive = true }
+
+        guard activePassTask == nil else { return }
+        activePassTask = Task { [weak self] in
+            await self?.runCoalescedPassLoop()
+        }
+    }
+
+    private func runCoalescedPassLoop() async {
+        isRefreshing = true
+        broadcastStatus()
+        defer {
+            isRefreshing = false
+            activeSyncIdentifiers.removeAll()
+            activePassTask = nil
+            let waiters = passWaiters
+            passWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+            broadcastStatus()
+        }
+
+        while isRunning, !pendingIdentifiers.isEmpty, let scope = activeScope, let uploader = uploader {
+            if Task.isCancelled { break }
+
+            let batchSet = pendingIdentifiers
+            let forceReplay = pendingForceFullReplay
+            let allowInteractive = pendingAllowInteractive
+            pendingIdentifiers.removeAll()
+            pendingForceFullReplay = false
+            pendingAllowInteractive = false
+
+            let orderedTargets = prioritizeIdentifiers(Array(batchSet))
+            let now = Date()
+
+            for identifier in orderedTargets {
+                if Task.isCancelled || !isRunning || activeScope != scope {
+                    return
+                }
+                if pausedReason != nil {
+                    return
+                }
+
+                // Respect retry backoff unless a forced replay or foreground catch-up cleared it.
+                let currentCP = loadCheckpoint(scope: scope, identifier: identifier)
+                if !forceReplay, let nextRetry = currentCP.nextRetryAt, nextRetry > now {
+                    continue
+                }
+
+                activeSyncIdentifiers.insert(identifier)
+                broadcastStatus()
+                let shouldHaltAll = await syncSingleType(
+                    identifier: identifier,
+                    scope: scope,
+                    uploader: uploader,
+                    forceFullReplay: forceReplay,
+                    allowInteractive: allowInteractive
+                )
+                activeSyncIdentifiers.remove(identifier)
+                broadcastStatus()
+
+                if shouldHaltAll {
+                    return
+                }
+            }
+        }
+    }
+
+    // MARK: - Per-Type Sync Dispatch
+
+    /// Returns `true` if a fatal control error (consent revoked / unauthorized / scope superseded)
+    /// requires halting the entire pass immediately.
+    private func syncSingleType(
+        identifier: String,
+        scope: HealthSyncScope,
+        uploader: HealthBatchUploader,
+        forceFullReplay: Bool,
+        allowInteractive: Bool
+    ) async -> Bool {
+        guard let descriptor = HealthKitCatalog.descriptor(for: identifier) else {
+            return false
+        }
+
+        switch descriptor.availability {
+        case .unavailable:
+            return false
+        case .requiresClinicalRecords:
+            guard healthStore.supportsHealthRecords() else { return false }
+        case .available, .requiresPerObjectAuthorization:
+            break
+        }
+
+        var cp = loadCheckpoint(scope: scope, identifier: identifier)
+        cp.lastAttemptAt = Date()
+        saveCheckpoint(cp, scope: scope, identifier: identifier)
+
+        do {
+            switch descriptor.kind {
+            case .characteristic:
+                try await syncCharacteristic(
+                    descriptor: descriptor,
+                    scope: scope,
+                    uploader: uploader,
+                    forceFullReplay: forceFullReplay
+                )
+            case .activitySummary:
+                try await syncSnapshotType(
+                    descriptor: descriptor,
+                    scope: scope,
+                    uploader: uploader,
+                    forceFullReplay: forceFullReplay
+                ) { earliest in
+                    let tz = TimeZone(identifier: self.configuration.timeZoneIdentifier) ?? .current
+                    return try await HealthSpecializedReaders.readActivitySummaries(
+                        healthStore: self.healthStore,
+                        earliestDate: earliest,
+                        timeZone: tz
+                    )
+                }
+            case .userAnnotatedMedication:
+                try await syncSnapshotType(
+                    descriptor: descriptor,
+                    scope: scope,
+                    uploader: uploader,
+                    forceFullReplay: forceFullReplay
+                ) { _ in
+                    try await HealthSpecializedReaders.readUserAnnotatedMedications(
+                        healthStore: self.healthStore
+                    )
+                }
+            case .cdaDocument:
+                // HKDocumentQuery prompts interactively; only execute on foreground/interactive runs.
+                guard allowInteractive else { return false }
+                try await syncSnapshotType(
+                    descriptor: descriptor,
+                    scope: scope,
+                    uploader: uploader,
+                    forceFullReplay: forceFullReplay
+                ) { earliest in
+                    try await HealthSpecializedReaders.readCDADocuments(
+                        healthStore: self.healthStore,
+                        earliestDate: earliest
+                    )
+                }
+            case .workoutEffortRelationship:
+                try await syncWorkoutEffortRelationships(
+                    descriptor: descriptor,
+                    scope: scope,
+                    uploader: uploader,
+                    forceFullReplay: forceFullReplay
+                )
+            case .dailyActivityStatistics:
+                guard
+                    let qtyID = HealthSyntheticTypeIdentifier.quantityIdentifier(
+                        fromDailyStatistics: identifier)
+                else {
+                    return false
+                }
+                try await syncSnapshotType(
+                    descriptor: descriptor,
+                    scope: scope,
+                    uploader: uploader,
+                    forceFullReplay: forceFullReplay
+                ) { earliest in
+                    let tz = TimeZone(identifier: self.configuration.timeZoneIdentifier) ?? .current
+                    return try await HealthSpecializedReaders.readDailyActivityStatistics(
+                        quantityIdentifier: qtyID,
+                        healthStore: self.healthStore,
+                        earliestDate: earliest,
+                        timeZone: tz
+                    )
+                }
+            case .verifiableClinicalRecord:
+                return false
+            case .quantity, .category, .correlation, .workout, .workoutRoute, .heartbeatSeries,
+                .electrocardiogram, .audiogram, .stateOfMind, .scoredAssessment, .visionPrescription,
+                .medicationDoseEvent, .clinicalRecord:
+                guard let sampleType = HealthKitCatalog.sampleType(for: identifier) else {
+                    return false
+                }
+                try await syncAnchoredSampleType(
+                    descriptor: descriptor,
+                    sampleType: sampleType,
+                    scope: scope,
+                    uploader: uploader,
+                    forceFullReplay: forceFullReplay
+                )
+            }
+            return false
+        } catch is CancellationError {
+            return true
+        } catch let controlError as HealthSyncControlError {
+            return handleControlError(controlError, scope: scope, identifier: identifier)
+        } catch {
+            handleQueryError(error, scope: scope, identifier: identifier)
+            return false
+        }
+    }
+
+    // MARK: - Anchored Sample Type Sync (Recent-First + Full Resumable History + Additions/Deletions)
+
+    private func syncAnchoredSampleType(
+        descriptor: HealthTypeDescriptor,
+        sampleType: HKSampleType,
+        scope: HealthSyncScope,
+        uploader: HealthBatchUploader,
+        forceFullReplay: Bool
+    ) async throws {
+        let identifier = descriptor.identifier
+        var checkpoint = loadCheckpoint(scope: scope, identifier: identifier)
+
+        if forceFullReplay {
+            checkpoint.setAnchor(nil)
+            checkpoint.backfillComplete = false
+            checkpoint.recentPassComplete = false
+            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+        }
+
+        let preferredUnitString = await preferredUnitString(for: sampleType)
+
+        // Phase A: Fast recent-priority pass so current metrics land before multi-year history drains.
+        if !checkpoint.backfillComplete && !checkpoint.recentPassComplete {
+            try await runRecentPriorityPass(
+                descriptor: descriptor,
+                sampleType: sampleType,
+                scope: scope,
+                earliestAuthorizedDate: checkpoint.earliestAuthorizedDate,
+                preferredUnitString: preferredUnitString,
+                uploader: uploader
+            )
+            checkpoint = loadCheckpoint(scope: scope, identifier: identifier)
+            checkpoint.recentPassComplete = true
+            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+        }
+
+        // Phase B: Resumable unpredicated HKAnchoredObjectQuery drain (200-item pages).
+        // Captures complete accessible history AND all additions and deletions.
+        let pageLimit = HealthSyncConfiguration.maxSamplesPerBatch
+        var emittedAnyBatchThisPass = false
+
+        while true {
+            try Task.checkCancellation()
+            try verifyActiveScope(scope)
+
+            let currentAnchor = checkpoint.decodedAnchor()
+            let queryDescriptor = HKAnchoredObjectQueryDescriptor(
+                predicates: [.sample(type: sampleType)],
+                anchor: currentAnchor,
+                limit: pageLimit
+            )
+
+            let result: HKAnchoredObjectQueryDescriptor<HKSample>.Result
+            do {
+                result = try await queryDescriptor.result(for: healthStore)
+            } catch let hkError as HKError where hkError.code == .errorNoData {
+                // No data is not an error; mark complete if this is initial backfill.
+                if !checkpoint.backfillComplete {
+                    try await emitBatch(
+                        HealthSyncBatch(type: identifier, samples: [], deleted: [], complete: true),
+                        scope: scope,
+                        uploader: uploader
+                    )
+                    checkpoint.backfillComplete = true
+                }
+                checkpoint.lastSuccessAt = Date()
+                checkpoint.waitingForUnlock = false
+                checkpoint.needsAuthorization = false
+                checkpoint.consecutiveFailures = 0
+                checkpoint.nextRetryAt = nil
+                checkpoint.lastErrorSummary = nil
+                saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+                return
+            }
+
+            var encodedSamples: [HealthSyncSample] = []
+            encodedSamples.reserveCapacity(result.addedSamples.count)
+            for sample in result.addedSamples {
+                try Task.checkCancellation()
+                let encoded = try await HealthSpecializedReaders.serializeSample(
+                    sample,
+                    descriptor: descriptor,
+                    healthStore: healthStore,
+                    preferredUnitString: preferredUnitString,
+                    expandQuantitySeries: configuration.expandQuantitySeries
+                )
+                encodedSamples.append(encoded)
+            }
+
+            let deletedUUIDs = result.deletedObjects.map { $0.uuid.uuidString }
+            let hasMorePages =
+                result.addedSamples.count >= pageLimit || result.deletedObjects.count >= pageLimit
+            let isFinalPage = !hasMorePages
+
+            let shouldEmitEmptyCompletion =
+                isFinalPage && (emittedAnyBatchThisPass || !checkpoint.backfillComplete)
+
+            let counts = try await emitChunkedBatches(
+                type: identifier,
+                samples: encodedSamples,
+                deleted: deletedUUIDs,
+                isFinalPage: isFinalPage,
+                emitEmptyCompletion: shouldEmitEmptyCompletion,
+                scope: scope,
+                uploader: uploader
+            )
+
+            if counts.batchesEmitted > 0 {
+                emittedAnyBatchThisPass = true
+            }
+
+            // Durable checkpoint commit: ONLY reached after every batch in this page succeeded.
+            checkpoint.setAnchor(result.newAnchor)
+            checkpoint.lastSuccessAt = Date()
+            checkpoint.lastUploadedSampleCount = counts.samplesUploaded
+            checkpoint.lastDeletedCount = counts.deletionsUploaded
+            checkpoint.totalUploadedSampleCount += counts.samplesUploaded
+            checkpoint.waitingForUnlock = false
+            checkpoint.needsAuthorization = false
+            checkpoint.consecutiveFailures = 0
+            checkpoint.nextRetryAt = nil
+            checkpoint.lastErrorSummary = nil
+            if isFinalPage {
+                checkpoint.backfillComplete = true
+            }
+            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+
+            if isFinalPage {
+                break
+            }
+        }
+    }
+
+    private func runRecentPriorityPass(
+        descriptor: HealthTypeDescriptor,
+        sampleType: HKSampleType,
+        scope: HealthSyncScope,
+        earliestAuthorizedDate: Date?,
+        preferredUnitString: String?,
+        uploader: HealthBatchUploader
+    ) async throws {
+        let now = Date()
+        let windowStart = now.addingTimeInterval(-Double(configuration.recentPriorityDays) * 86_400)
+        let effectiveStart =
+            if let earliestAuthorizedDate, earliestAuthorizedDate > windowStart {
+                earliestAuthorizedDate
+            } else {
+                windowStart
+            }
+
+        let predicate = HKQuery.predicateForSamples(withStart: effectiveStart, end: now, options: [])
+        let queryDescriptor = HKSampleQueryDescriptor(
+            predicates: [.sample(type: sampleType, predicate: predicate)],
+            sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)],
+            limit: Self.recentPrioritySampleCap
+        )
+
+        let recentSamples: [HKSample]
+        do {
+            recentSamples = try await queryDescriptor.result(for: healthStore)
+        } catch let hkError as HKError where hkError.code == .errorNoData {
+            return
+        }
+        guard !recentSamples.isEmpty else { return }
+
+        var encoded: [HealthSyncSample] = []
+        encoded.reserveCapacity(recentSamples.count)
+        for sample in recentSamples {
+            try Task.checkCancellation()
+            encoded.append(
+                try await HealthSpecializedReaders.serializeSample(
+                    sample,
+                    descriptor: descriptor,
+                    healthStore: healthStore,
+                    preferredUnitString: preferredUnitString,
+                    expandQuantitySeries: configuration.expandQuantitySeries
+                )
+            )
+        }
+
+        // Always `complete: false` because Phase B anchored drain still needs to complete full history.
+        _ = try await emitChunkedBatches(
+            type: descriptor.identifier,
+            samples: encoded,
+            deleted: [],
+            isFinalPage: false,
+            emitEmptyCompletion: false,
+            scope: scope,
+            uploader: uploader
+        )
+    }
+
+    // MARK: - Workout Effort Relationships (Anchored)
+
+    private func syncWorkoutEffortRelationships(
+        descriptor: HealthTypeDescriptor,
+        scope: HealthSyncScope,
+        uploader: HealthBatchUploader,
+        forceFullReplay: Bool
+    ) async throws {
+        let identifier = descriptor.identifier
+        var checkpoint = loadCheckpoint(scope: scope, identifier: identifier)
+        if forceFullReplay {
+            checkpoint.setAnchor(nil)
+            checkpoint.backfillComplete = false
+            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+        }
+
+        let (samples, newAnchor) = try await HealthSpecializedReaders.readWorkoutEffortRelationships(
+            healthStore: healthStore,
+            anchor: checkpoint.decodedAnchor()
+        )
+
+        let counts = try await emitChunkedBatches(
+            type: identifier,
+            samples: samples,
+            deleted: [],
+            isFinalPage: true,
+            emitEmptyCompletion: !checkpoint.backfillComplete,
+            scope: scope,
+            uploader: uploader
+        )
+
+        checkpoint.setAnchor(newAnchor)
+        checkpoint.backfillComplete = true
+        checkpoint.recentPassComplete = true
+        checkpoint.lastSuccessAt = Date()
+        checkpoint.lastUploadedSampleCount = counts.samplesUploaded
+        checkpoint.lastDeletedCount = 0
+        checkpoint.totalUploadedSampleCount += counts.samplesUploaded
+        checkpoint.waitingForUnlock = false
+        checkpoint.needsAuthorization = false
+        checkpoint.consecutiveFailures = 0
+        checkpoint.nextRetryAt = nil
+        checkpoint.lastErrorSummary = nil
+        saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+    }
+
+    // MARK: - Characteristics & Non-Anchored Snapshot Types
+
+    private func syncCharacteristic(
+        descriptor: HealthTypeDescriptor,
+        scope: HealthSyncScope,
+        uploader: HealthBatchUploader,
+        forceFullReplay: Bool
+    ) async throws {
+        try await syncSnapshotType(
+            descriptor: descriptor,
+            scope: scope,
+            uploader: uploader,
+            forceFullReplay: forceFullReplay
+        ) { _ in
+            if let sample = try HealthSpecializedReaders.readCharacteristic(
+                identifier: descriptor.identifier,
+                healthStore: self.healthStore
+            ) {
+                return [sample]
+            }
+            return []
+        }
+    }
+
+    /// Syncs a non-anchored snapshot type (characteristics, activity summaries, tracked medications,
+    /// CDA documents, daily deduplicated statistics) using deterministic UUIDs and non-PHI SHA-256
+    /// digests. Missing reads NEVER emit deletions.
+    private func syncSnapshotType(
+        descriptor: HealthTypeDescriptor,
+        scope: HealthSyncScope,
+        uploader: HealthBatchUploader,
+        forceFullReplay: Bool,
+        read: (Date?) async throws -> [HealthSyncSample]
+    ) async throws {
+        let identifier = descriptor.identifier
+        var checkpoint = loadCheckpoint(scope: scope, identifier: identifier)
+        if forceFullReplay {
+            checkpoint.snapshotDigests.removeAll()
+            checkpoint.backfillComplete = false
+            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+        }
+
+        let samples: [HealthSyncSample]
+        do {
+            samples = try await read(checkpoint.earliestAuthorizedDate)
+        } catch let hkError as HKError where hkError.code == .errorNoData {
+            samples = []
+        }
+
+        // Filter to changed/new snapshots using non-PHI content digests.
+        var toUpload: [(HealthSyncSample, String)] = []
+        for sample in samples {
+            let digest = sampleDigest(sample)
+            if forceFullReplay || checkpoint.snapshotDigests[sample.uuid] != digest {
+                toUpload.append((sample, digest))
+            }
+        }
+
+        let maxPerBatch = HealthSyncConfiguration.maxSamplesPerBatch
+        var totalUploaded = 0
+
+        if toUpload.isEmpty {
+            if !checkpoint.backfillComplete {
+                try await emitBatch(
+                    HealthSyncBatch(type: identifier, samples: [], deleted: [], complete: true),
+                    scope: scope,
+                    uploader: uploader
+                )
+            }
+        } else {
+            var startIndex = 0
+            while startIndex < toUpload.count {
+                try Task.checkCancellation()
+                try verifyActiveScope(scope)
+
+                let endIndex = min(startIndex + maxPerBatch, toUpload.count)
+                let slice = toUpload[startIndex..<endIndex]
+                let isLast = endIndex == toUpload.count
+                let batch = HealthSyncBatch(
+                    type: identifier,
+                    samples: slice.map(\.0),
+                    deleted: [],
+                    complete: isLast
+                )
+                try await emitBatch(batch, scope: scope, uploader: uploader)
+
+                // Commit each durably uploaded chunk's digests immediately so partial failures resume cleanly.
+                for (sample, digest) in slice {
+                    checkpoint.snapshotDigests[sample.uuid] = digest
+                }
+                totalUploaded += slice.count
+                checkpoint.totalUploadedSampleCount += slice.count
+                checkpoint.lastUploadedSampleCount = slice.count
+                checkpoint.lastSuccessAt = Date()
+                checkpoint.waitingForUnlock = false
+                checkpoint.needsAuthorization = false
+                checkpoint.consecutiveFailures = 0
+                checkpoint.nextRetryAt = nil
+                checkpoint.lastErrorSummary = nil
+                if isLast {
+                    checkpoint.backfillComplete = true
+                    checkpoint.recentPassComplete = true
+                }
+                saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+
+                startIndex = endIndex
+            }
+        }
+
+        checkpoint.backfillComplete = true
+        checkpoint.recentPassComplete = true
+        checkpoint.lastSuccessAt = Date()
+        checkpoint.lastUploadedSampleCount = totalUploaded
+        checkpoint.lastDeletedCount = 0
+        checkpoint.waitingForUnlock = false
+        checkpoint.needsAuthorization = false
+        checkpoint.consecutiveFailures = 0
+        checkpoint.nextRetryAt = nil
+        checkpoint.lastErrorSummary = nil
+        saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+    }
+
+    // MARK: - Bounded Batch Emission (<= 200 samples & <= 200 deletions per batch)
+
+    private struct BatchEmitCounts {
+        let batchesEmitted: Int
+        let samplesUploaded: Int
+        let deletionsUploaded: Int
+    }
+
+    private func emitChunkedBatches(
+        type: String,
+        samples: [HealthSyncSample],
+        deleted: [String],
+        isFinalPage: Bool,
+        emitEmptyCompletion: Bool,
+        scope: HealthSyncScope,
+        uploader: HealthBatchUploader
+    ) async throws -> BatchEmitCounts {
+        let sampleLimit = HealthSyncConfiguration.maxSamplesPerBatch
+        let deleteLimit = HealthSyncConfiguration.maxDeletionsPerBatch
+
+        let sampleSlices = chunkArray(samples, size: sampleLimit)
+        let deleteSlices = chunkArray(deleted, size: deleteLimit)
+        let totalBatches = max(sampleSlices.count, deleteSlices.count)
+
+        if totalBatches == 0 {
+            if emitEmptyCompletion {
+                try await emitBatch(
+                    HealthSyncBatch(type: type, samples: [], deleted: [], complete: isFinalPage),
+                    scope: scope,
+                    uploader: uploader
+                )
+                return BatchEmitCounts(batchesEmitted: 1, samplesUploaded: 0, deletionsUploaded: 0)
+            }
+            return BatchEmitCounts(batchesEmitted: 0, samplesUploaded: 0, deletionsUploaded: 0)
+        }
+
+        var samplesSent = 0
+        var deletesSent = 0
+        for index in 0..<totalBatches {
+            try Task.checkCancellation()
+            try verifyActiveScope(scope)
+
+            let s = index < sampleSlices.count ? sampleSlices[index] : []
+            let d = index < deleteSlices.count ? deleteSlices[index] : []
+            let isLastBatch = index == totalBatches - 1
+            let batch = HealthSyncBatch(
+                type: type,
+                samples: s,
+                deleted: d,
+                complete: isFinalPage && isLastBatch
+            )
+            try await emitBatch(batch, scope: scope, uploader: uploader)
+            samplesSent += s.count
+            deletesSent += d.count
+        }
+
+        return BatchEmitCounts(
+            batchesEmitted: totalBatches,
+            samplesUploaded: samplesSent,
+            deletionsUploaded: deletesSent
+        )
+    }
+
+    private func emitBatch(
+        _ batch: HealthSyncBatch,
+        scope: HealthSyncScope,
+        uploader: HealthBatchUploader
+    ) async throws {
+        try verifyActiveScope(scope)
+        try await uploader(batch)
+        callbacks.onBatchUploaded?(
+            HealthSyncBatchSummary(
+                type: batch.type,
+                sampleCount: batch.samples.count,
+                deletedCount: batch.deleted.count,
+                complete: batch.complete,
+                uploadedAt: Date()
+            )
+        )
+    }
+
+    // MARK: - Error Classification & Backoff (Strictly Non-PHI)
+
+    private func handleControlError(
+        _ error: HealthSyncControlError,
+        scope: HealthSyncScope,
+        identifier: String
+    ) -> Bool {
+        var cp = loadCheckpoint(scope: scope, identifier: identifier)
+        let event: HealthSyncErrorEvent
+
+        switch error {
+        case .consentRevoked:
+            pausedReason = "consentRevoked"
+            cp.lastErrorSummary = "consentRevoked"
+            event = HealthSyncErrorEvent(
+                typeIdentifier: identifier,
+                category: .consentRevoked,
+                domain: "HealthSyncControlError",
+                code: 1,
+                retryable: false
+            )
+            saveCheckpoint(cp, scope: scope, identifier: identifier)
+            callbacks.onError?(event)
+            broadcastStatus()
+            return true
+
+        case .unauthorized:
+            pausedReason = "unauthorized"
+            cp.lastErrorSummary = "unauthorized"
+            event = HealthSyncErrorEvent(
+                typeIdentifier: identifier,
+                category: .unauthorized,
+                domain: "HealthSyncControlError",
+                code: 2,
+                retryable: false
+            )
+            saveCheckpoint(cp, scope: scope, identifier: identifier)
+            callbacks.onError?(event)
+            broadcastStatus()
+            return true
+
+        case .scopeSuperseded:
+            pausedReason = "scopeSuperseded"
+            cp.lastErrorSummary = "scopeSuperseded"
+            event = HealthSyncErrorEvent(
+                typeIdentifier: identifier,
+                category: .scopeSuperseded,
+                domain: "HealthSyncControlError",
+                code: 3,
+                retryable: false
+            )
+            saveCheckpoint(cp, scope: scope, identifier: identifier)
+            callbacks.onError?(event)
+            broadcastStatus()
+            return true
+
+        case .temporarilyUnavailable(let retryAfterSeconds):
+            cp.consecutiveFailures += 1
+            let delay = retryAfterSeconds ?? backoffInterval(failures: cp.consecutiveFailures)
+            cp.nextRetryAt = Date().addingTimeInterval(delay)
+            cp.lastErrorSummary = "uploadFailed:temporarilyUnavailable"
+            saveCheckpoint(cp, scope: scope, identifier: identifier)
+            callbacks.onError?(
+                HealthSyncErrorEvent(
+                    typeIdentifier: identifier,
+                    category: .uploadFailed,
+                    domain: "HealthSyncControlError",
+                    code: 503,
+                    retryable: true
+                )
+            )
+            broadcastStatus()
+            return false
+        }
+    }
+
+    private func handleQueryError(
+        _ error: any Error,
+        scope: HealthSyncScope,
+        identifier: String
+    ) {
+        let nsError = error as NSError
+        var cp = loadCheckpoint(scope: scope, identifier: identifier)
+
+        if let hkError = error as? HKError {
+            switch hkError.code {
+            case .errorDatabaseInaccessible:
+                cp.waitingForUnlock = true
+                cp.lastErrorSummary = "databaseInaccessible:\(nsError.domain)#\(nsError.code)"
+                saveCheckpoint(cp, scope: scope, identifier: identifier)
+                callbacks.onError?(
+                    HealthSyncErrorEvent(
+                        typeIdentifier: identifier,
+                        category: .databaseInaccessible,
+                        domain: nsError.domain,
+                        code: nsError.code,
+                        retryable: true
+                    )
+                )
+                broadcastStatus()
+                return
+
+            case .errorAuthorizationDenied, .errorAuthorizationNotDetermined,
+                .errorRequiredAuthorizationDenied:
+                cp.needsAuthorization = true
+                cp.lastErrorSummary = "authorizationRequired:\(nsError.domain)#\(nsError.code)"
+                saveCheckpoint(cp, scope: scope, identifier: identifier)
+                callbacks.onError?(
+                    HealthSyncErrorEvent(
+                        typeIdentifier: identifier,
+                        category: .authorizationRequired,
+                        domain: nsError.domain,
+                        code: nsError.code,
+                        retryable: false
+                    )
+                )
+                broadcastStatus()
+                return
+
+            case .errorHealthDataUnavailable, .errorHealthDataRestricted:
+                cp.lastErrorSummary = "healthDataUnavailable:\(nsError.domain)#\(nsError.code)"
+                saveCheckpoint(cp, scope: scope, identifier: identifier)
+                callbacks.onError?(
+                    HealthSyncErrorEvent(
+                        typeIdentifier: identifier,
+                        category: .healthDataUnavailable,
+                        domain: nsError.domain,
+                        code: nsError.code,
+                        retryable: false
+                    )
+                )
+                broadcastStatus()
+                return
+
+            default:
+                break
+            }
+        }
+
+        // Transient query or upload failure: keep anchor untouched and back off.
+        let isHKDomain = nsError.domain == HKErrorDomain
+        let category: HealthSyncErrorCategory = isHKDomain ? .queryFailed : .uploadFailed
+        cp.consecutiveFailures += 1
+        let delay = backoffInterval(failures: cp.consecutiveFailures)
+        cp.nextRetryAt = Date().addingTimeInterval(delay)
+        cp.lastErrorSummary = "\(category.rawValue):\(nsError.domain)#\(nsError.code)"
+        saveCheckpoint(cp, scope: scope, identifier: identifier)
+        callbacks.onError?(
+            HealthSyncErrorEvent(
+                typeIdentifier: identifier,
+                category: category,
+                domain: nsError.domain,
+                code: nsError.code,
+                retryable: true
+            )
+        )
+        broadcastStatus()
+    }
+
+    private func backoffInterval(failures: Int) -> TimeInterval {
+        let exponent = min(max(0, failures - 1), 10)
+        let candidate = configuration.initialRetryBackoffSeconds * pow(2.0, Double(exponent))
+        return min(configuration.maxRetryBackoffSeconds, candidate)
+    }
+
+    // MARK: - Teardown & Helpers
+
+    private func teardownRuntime(disableBackgroundDelivery: Bool) async {
+        activePassTask?.cancel()
+        activePassTask = nil
+        pendingIdentifiers.removeAll()
+        pendingForceFullReplay = false
+        pendingAllowInteractive = false
+        activeSyncIdentifiers.removeAll()
+
+        let waiters = passWaiters
+        passWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+
+        if let observer = lifecycleObserver {
+            await MainActor.run { observer.stop() }
+            lifecycleObserver = nil
+        }
+
+        for query in observerQueries.values {
+            healthStore.stop(query)
+        }
+        observerQueries.removeAll()
+
+        if disableBackgroundDelivery, HKHealthStore.isHealthDataAvailable() {
+            try? await healthStore.disableAllBackgroundDelivery()
+        }
+        backgroundDeliveryTypes.removeAll()
+    }
+
+    private func verifyActiveScope(_ expected: HealthSyncScope) throws {
+        guard isRunning, activeScope == expected, pausedReason == nil else {
+            throw HealthSyncControlError.scopeSuperseded
+        }
+    }
+
+    private func loadCheckpoint(scope: HealthSyncScope, identifier: String) -> HealthTypeCheckpoint {
+        if let cached = checkpoints[identifier] {
+            return cached
+        }
+        let loaded = checkpointStore.load(scope: scope, identifier: identifier)
+        checkpoints[identifier] = loaded
+        return loaded
+    }
+
+    private func saveCheckpoint(
+        _ checkpoint: HealthTypeCheckpoint,
+        scope: HealthSyncScope,
+        identifier: String
+    ) {
+        checkpoints[identifier] = checkpoint
+        checkpointStore.save(checkpoint, scope: scope, identifier: identifier)
+    }
+
+    private func preferredUnitString(for sampleType: HKSampleType) async -> String? {
+        guard let quantityType = sampleType as? HKQuantityType else { return nil }
+        let units = try? await healthStore.preferredUnits(for: [quantityType])
+        return units?[quantityType]?.unitString
+    }
+
+    private func fetchEarliestAuthorizedSampleDates(
+        for types: Set<HKObjectType>
+    ) async throws -> [HKObjectType: Date] {
+        try await withCheckedThrowingContinuation { continuation in
+            healthStore.getEarliestAuthorizedSampleDate(for: types) { dates, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: dates ?? [:])
+                }
+            }
+        }
+    }
+
+    private func prioritizeIdentifiers(_ identifiers: [String]) -> [String] {
+        var seen: Set<String> = []
+        let deduplicated = identifiers.filter { seen.insert($0).inserted }
+        let coreOrder = Dictionary(
+            uniqueKeysWithValues: HealthKitCatalog.defaultCoreIdentifiers.enumerated().map { ($1, $0) }
+        )
+        return deduplicated.sorted { lhs, rhs in
+            let leftRank = coreOrder[lhs] ?? Int.max
+            let rightRank = coreOrder[rhs] ?? Int.max
+            if leftRank != rightRank { return leftRank < rightRank }
+            return lhs < rhs
+        }
+    }
+
+    private func sampleDigest(_ sample: HealthSyncSample) -> String {
+        let valueStr = sample.value.map { String(format: "%.12g", $0) } ?? ""
+        let canonical =
+            "\(sample.uuid)\u{0}\(sample.start)\u{0}\(sample.end)\u{0}\(sample.source)\u{0}\(sample.unit ?? "")\u{0}\(valueStr)\u{0}\(sample.detail)"
+        return HealthDeterministicUUID.sha256Hex(canonical)
+    }
+
+    private func chunkArray<T>(_ array: [T], size: Int) -> [[T]] {
+        guard !array.isEmpty, size > 0 else { return [] }
+        var chunks: [[T]] = []
+        chunks.reserveCapacity((array.count + size - 1) / size)
+        var index = 0
+        while index < array.count {
+            let end = min(index + size, array.count)
+            chunks.append(Array(array[index..<end]))
+            index = end
+        }
+        return chunks
+    }
+
+    // MARK: - Snapshot Construction
+
+    private func buildSnapshot(now: Date) -> HealthSyncSnapshot {
+        let available = HKHealthStore.isHealthDataAvailable()
+        let clinicalOK = available && healthStore.supportsHealthRecords()
+        var typeStatuses: [HealthTypeSyncStatus] = []
+        typeStatuses.reserveCapacity(selectedIdentifiers.count)
+
+        var latestSuccess: Date?
+        var anyStale = false
+        var waitingLocked = 0
+        var failedCount = 0
+        var gapCount = 0
+
+        for identifier in selectedIdentifiers {
+            let descriptor = HealthKitCatalog.descriptor(for: identifier)
+            let cp = checkpoints[identifier] ?? HealthTypeCheckpoint()
+
+            if let s = cp.lastSuccessAt, latestSuccess == nil || s > latestSuccess! {
+                latestSuccess = s
+            }
+
+            let state: HealthTypeSyncState
+            var hasGap = false
+            var gapReason: String?
+
+            if let descriptor, !descriptor.availability.isSelectable {
+                state = .unavailable
+                hasGap = true
+                gapReason = descriptor.availability.unavailableReason ?? "unavailable"
+            } else if descriptor?.availability == .requiresClinicalRecords && !clinicalOK {
+                state = .unavailable
+                hasGap = true
+                gapReason = "clinicalRecordsUnavailable"
+            } else if pausedReason != nil {
+                state = .pausedForConsent
+                hasGap = true
+                gapReason = pausedReason
+            } else if activeSyncIdentifiers.contains(identifier) {
+                state = .syncing
+            } else if cp.waitingForUnlock {
+                state = .waitingForUnlock
+                waitingLocked += 1
+                hasGap = true
+                gapReason = "deviceLocked"
+            } else if cp.needsAuthorization {
+                state = .needsAuthorization
+                hasGap = true
+                gapReason = "authorizationRequired"
+            } else if cp.consecutiveFailures > 0 {
+                state = .failed
+                failedCount += 1
+                hasGap = true
+                gapReason = cp.lastErrorSummary ?? "uploadFailed"
+            } else if let lastSuccess = cp.lastSuccessAt {
+                if !cp.backfillComplete {
+                    state = .possiblyStale
+                    anyStale = true
+                    hasGap = true
+                    gapReason = "backfillIncomplete"
+                } else if now.timeIntervalSince(lastSuccess) > configuration.staleAfterSeconds {
+                    state = .possiblyStale
+                    anyStale = true
+                } else {
+                    state = .upToDate
+                }
+            } else {
+                state = .idle
+            }
+
+            if !hasGap, cp.earliestAuthorizedDate != nil {
+                hasGap = true
+                gapReason = "limitedAuthorizationHistory"
+            }
+            if hasGap { gapCount += 1 }
+
+            typeStatuses.append(
+                HealthTypeSyncStatus(
+                    identifier: identifier,
+                    state: state,
+                    backfillComplete: cp.backfillComplete,
+                    recentPassComplete: cp.recentPassComplete,
+                    earliestAuthorizedDate: cp.earliestAuthorizedDate,
+                    lastAttemptAt: cp.lastAttemptAt,
+                    lastSuccessAt: cp.lastSuccessAt,
+                    lastUploadedSampleCount: cp.lastUploadedSampleCount,
+                    lastDeletedCount: cp.lastDeletedCount,
+                    totalUploadedSampleCount: cp.totalUploadedSampleCount,
+                    hasGap: hasGap,
+                    gapReason: gapReason,
+                    lastErrorSummary: cp.lastErrorSummary,
+                    nextRetryAt: cp.nextRetryAt
+                )
+            )
+        }
+
+        return HealthSyncSnapshot(
+            isRunning: isRunning,
+            isRefreshing: isRefreshing,
+            isHealthDataAvailable: available,
+            supportsHealthRecords: clinicalOK,
+            scope: activeScope,
+            selectedIdentifiers: selectedIdentifiers,
+            lastSuccessAt: latestSuccess,
+            hasPossiblyStaleTypes: anyStale,
+            waitingForUnlockCount: waitingLocked,
+            failedCount: failedCount,
+            gapCount: gapCount,
+            pausedReason: pausedReason,
+            types: typeStatuses
+        )
+    }
+
+    private func broadcastStatus() {
+        let snapshot = buildSnapshot(now: Date())
+        callbacks.onStatusChange?(snapshot)
+        for continuation in statusContinuations.values {
+            continuation.yield(snapshot)
+        }
+    }
+}

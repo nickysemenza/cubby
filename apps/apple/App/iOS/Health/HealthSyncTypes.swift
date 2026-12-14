@@ -1,0 +1,461 @@
+import CryptoKit
+import Foundation
+
+// MARK: - Wire Batch Contract
+
+/// A single HealthKit sample or deterministic non-sample snapshot encoded for server upload.
+public nonisolated struct HealthSyncSample: Sendable, Hashable, Codable {
+    public let uuid: String
+    public let start: String
+    public let end: String
+    public let source: String
+    public let unit: String?
+    public let value: Double?
+    public let detail: String
+
+    public init(
+        uuid: String,
+        start: String,
+        end: String,
+        source: String,
+        unit: String?,
+        value: Double?,
+        detail: String
+    ) {
+        self.uuid = uuid
+        self.start = start
+        self.end = end
+        self.source = source
+        self.unit = unit
+        self.value = value
+        self.detail = detail
+    }
+}
+
+/// A single-type upload batch emitted by `HealthSyncEngine`.
+/// `samples` is always bounded to at most `HealthSyncConfiguration.maxSamplesPerBatch` (200).
+public nonisolated struct HealthSyncBatch: Sendable, Hashable, Codable {
+    public let type: String
+    public let samples: [HealthSyncSample]
+    public let deleted: [String]
+    public let complete: Bool
+
+    public init(
+        type: String,
+        samples: [HealthSyncSample],
+        deleted: [String],
+        complete: Bool
+    ) {
+        self.type = type
+        self.samples = samples
+        self.deleted = deleted
+        self.complete = complete
+    }
+}
+
+/// Async throwing upload closure injected by the app host to deliver a single-type batch.
+/// Anchors and checkpoints advance ONLY after this closure returns without throwing.
+public typealias HealthBatchUploader = @Sendable (HealthSyncBatch) async throws -> Void
+
+// MARK: - Scope & Configuration
+
+/// Identity tuple isolating local HealthKit anchors and sync checkpoints.
+/// Changing any field creates an isolated checkpoint namespace so account switches,
+/// reinstalls, server switches, or consent-generation bumps never reuse stale anchors.
+public nonisolated struct HealthSyncScope: Sendable, Hashable, Codable {
+    public let origin: String
+    public let loginID: String
+    public let installationID: String
+    public let generation: String
+
+    public init(
+        origin: String,
+        loginID: String,
+        installationID: String,
+        generation: String
+    ) {
+        self.origin = origin
+        self.loginID = loginID
+        self.installationID = installationID
+        self.generation = generation
+    }
+
+    /// Stable, filesystem-safe SHA-256 hex digest uniquely identifying this scope.
+    public var storageKey: String {
+        let canonical = "\(origin)\u{0}\(loginID)\u{0}\(installationID)\u{0}\(generation)"
+        let digest = SHA256.hash(data: Data(canonical.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Tunable runtime parameters for `HealthSyncEngine`.
+public nonisolated struct HealthSyncConfiguration: Sendable, Hashable {
+    /// Hard upper bound on samples in any emitted `HealthSyncBatch`.
+    public static let maxSamplesPerBatch = 200
+
+    /// Hard upper bound on deleted UUIDs in any emitted `HealthSyncBatch`.
+    public static let maxDeletionsPerBatch = 200
+
+    /// Number of days included in the recent-first priority pass before draining full history.
+    public let recentPriorityDays: Int
+
+    /// Staleness threshold after which a previously synced type reports `.possiblyStale`.
+    public let staleAfterSeconds: TimeInterval
+
+    /// Minimum interval between automatic retry attempts after a transient upload failure.
+    public let initialRetryBackoffSeconds: TimeInterval
+
+    /// Maximum interval between automatic retry attempts.
+    public let maxRetryBackoffSeconds: TimeInterval
+
+    /// Whether the engine registers `UIApplication` foreground and protected-data observers itself.
+    public let observeApplicationLifecycle: Bool
+
+    /// Whether to include quantity series sub-points when `HKQuantitySample.count > 1`.
+    public let expandQuantitySeries: Bool
+
+    /// Calendar time zone used for daily activity summaries and daily deduplicated statistics.
+    public let timeZoneIdentifier: String
+
+    public init(
+        recentPriorityDays: Int = 30,
+        staleAfterSeconds: TimeInterval = 6 * 3600,
+        initialRetryBackoffSeconds: TimeInterval = 15,
+        maxRetryBackoffSeconds: TimeInterval = 3600,
+        observeApplicationLifecycle: Bool = true,
+        expandQuantitySeries: Bool = true,
+        timeZoneIdentifier: String = TimeZone.current.identifier
+    ) {
+        self.recentPriorityDays = max(1, recentPriorityDays)
+        self.staleAfterSeconds = max(60, staleAfterSeconds)
+        self.initialRetryBackoffSeconds = max(1, initialRetryBackoffSeconds)
+        self.maxRetryBackoffSeconds = max(initialRetryBackoffSeconds, maxRetryBackoffSeconds)
+        self.observeApplicationLifecycle = observeApplicationLifecycle
+        self.expandQuantitySeries = expandQuantitySeries
+        self.timeZoneIdentifier = timeZoneIdentifier
+    }
+}
+
+/// Optional structured errors the injected `HealthBatchUploader` may throw to control engine behavior.
+/// Any other thrown error is treated as retryable without committing the anchor.
+public nonisolated enum HealthSyncControlError: Error, Sendable, Equatable {
+    /// Server reports health upload consent has been revoked or generation is no longer active.
+    /// Engine halts the current pass immediately and does not advance anchors.
+    case consentRevoked
+    /// Session or installation authentication is no longer valid.
+    case unauthorized
+    /// The scope has been superseded by a newer generation or login.
+    case scopeSuperseded
+    /// Transient server unavailability (for example overnight DB sleep or HTTP 503).
+    case temporarilyUnavailable(retryAfterSeconds: TimeInterval?)
+}
+
+/// Non-PHI callbacks emitted by `HealthSyncEngine`.
+public nonisolated struct HealthSyncCallbacks: Sendable {
+    /// Invoked whenever aggregate or per-type sync status changes.
+    public let onStatusChange: (@Sendable (HealthSyncSnapshot) -> Void)?
+    /// Invoked after a single-type batch has been durably accepted by `HealthBatchUploader`.
+    public let onBatchUploaded: (@Sendable (HealthSyncBatchSummary) -> Void)?
+    /// Invoked when a non-PHI sync error or control interruption occurs.
+    public let onError: (@Sendable (HealthSyncErrorEvent) -> Void)?
+
+    public init(
+        onStatusChange: (@Sendable (HealthSyncSnapshot) -> Void)? = nil,
+        onBatchUploaded: (@Sendable (HealthSyncBatchSummary) -> Void)? = nil,
+        onError: (@Sendable (HealthSyncErrorEvent) -> Void)? = nil
+    ) {
+        self.onStatusChange = onStatusChange
+        self.onBatchUploaded = onBatchUploaded
+        self.onError = onError
+    }
+}
+
+/// Strictly non-PHI summary of a durably uploaded batch.
+public nonisolated struct HealthSyncBatchSummary: Sendable, Hashable, Codable {
+    public let type: String
+    public let sampleCount: Int
+    public let deletedCount: Int
+    public let complete: Bool
+    public let uploadedAt: Date
+
+    public init(
+        type: String,
+        sampleCount: Int,
+        deletedCount: Int,
+        complete: Bool,
+        uploadedAt: Date
+    ) {
+        self.type = type
+        self.sampleCount = sampleCount
+        self.deletedCount = deletedCount
+        self.complete = complete
+        self.uploadedAt = uploadedAt
+    }
+}
+
+/// Strictly non-PHI error event for operator and UI reporting.
+public nonisolated struct HealthSyncErrorEvent: Sendable, Hashable, Codable {
+    public let typeIdentifier: String?
+    public let category: HealthSyncErrorCategory
+    public let domain: String
+    public let code: Int
+    public let retryable: Bool
+    public let occurredAt: Date
+
+    public init(
+        typeIdentifier: String?,
+        category: HealthSyncErrorCategory,
+        domain: String,
+        code: Int,
+        retryable: Bool,
+        occurredAt: Date = Date()
+    ) {
+        self.typeIdentifier = typeIdentifier
+        self.category = category
+        self.domain = domain
+        self.code = code
+        self.retryable = retryable
+        self.occurredAt = occurredAt
+    }
+
+    public var summary: String {
+        "\(category.rawValue):\(domain)#\(code)"
+    }
+}
+
+public nonisolated enum HealthSyncErrorCategory: String, Sendable, Hashable, Codable {
+    case healthDataUnavailable
+    case databaseInaccessible
+    case authorizationRequired
+    case consentRevoked
+    case unauthorized
+    case scopeSuperseded
+    case uploadFailed
+    case queryFailed
+    case unsupportedType
+}
+
+// MARK: - Authorization & Coverage Reporting
+
+public nonisolated enum HealthAuthorizationRequestState: String, Sendable, Hashable, Codable {
+    case unknown
+    case shouldRequest
+    case unnecessary
+    case unavailable
+}
+
+public nonisolated struct HealthAuthorizationOutcome: Sendable, Hashable, Codable {
+    public let requestedIdentifiers: [String]
+    public let perObjectIdentifiersNeedingPrompt: [String]
+    public let skippedUnavailableIdentifiers: [String]
+    public let earliestAuthorizedDates: [String: Date]
+    public let healthRecordsSupported: Bool
+
+    public init(
+        requestedIdentifiers: [String],
+        perObjectIdentifiersNeedingPrompt: [String],
+        skippedUnavailableIdentifiers: [String],
+        earliestAuthorizedDates: [String: Date],
+        healthRecordsSupported: Bool
+    ) {
+        self.requestedIdentifiers = requestedIdentifiers
+        self.perObjectIdentifiersNeedingPrompt = perObjectIdentifiersNeedingPrompt
+        self.skippedUnavailableIdentifiers = skippedUnavailableIdentifiers
+        self.earliestAuthorizedDates = earliestAuthorizedDates
+        self.healthRecordsSupported = healthRecordsSupported
+    }
+}
+
+public nonisolated enum HealthTypeSyncState: String, Sendable, Hashable, Codable {
+    case idle
+    case syncing
+    case upToDate
+    case possiblyStale
+    case waitingForUnlock
+    case needsAuthorization
+    case pausedForConsent
+    case unavailable
+    case failed
+}
+
+/// Non-PHI per-type coverage and sync telemetry for UI and operator reporting.
+public nonisolated struct HealthTypeSyncStatus: Sendable, Hashable, Codable, Identifiable {
+    public var id: String { identifier }
+
+    public let identifier: String
+    public let state: HealthTypeSyncState
+    public let backfillComplete: Bool
+    public let recentPassComplete: Bool
+    public let earliestAuthorizedDate: Date?
+    public let lastAttemptAt: Date?
+    public let lastSuccessAt: Date?
+    public let lastUploadedSampleCount: Int
+    public let lastDeletedCount: Int
+    public let totalUploadedSampleCount: Int
+    public let hasGap: Bool
+    public let gapReason: String?
+    public let lastErrorSummary: String?
+    public let nextRetryAt: Date?
+
+    public init(
+        identifier: String,
+        state: HealthTypeSyncState,
+        backfillComplete: Bool,
+        recentPassComplete: Bool,
+        earliestAuthorizedDate: Date?,
+        lastAttemptAt: Date?,
+        lastSuccessAt: Date?,
+        lastUploadedSampleCount: Int,
+        lastDeletedCount: Int,
+        totalUploadedSampleCount: Int,
+        hasGap: Bool,
+        gapReason: String?,
+        lastErrorSummary: String?,
+        nextRetryAt: Date?
+    ) {
+        self.identifier = identifier
+        self.state = state
+        self.backfillComplete = backfillComplete
+        self.recentPassComplete = recentPassComplete
+        self.earliestAuthorizedDate = earliestAuthorizedDate
+        self.lastAttemptAt = lastAttemptAt
+        self.lastSuccessAt = lastSuccessAt
+        self.lastUploadedSampleCount = lastUploadedSampleCount
+        self.lastDeletedCount = lastDeletedCount
+        self.totalUploadedSampleCount = totalUploadedSampleCount
+        self.hasGap = hasGap
+        self.gapReason = gapReason
+        self.lastErrorSummary = lastErrorSummary
+        self.nextRetryAt = nextRetryAt
+    }
+}
+
+/// Overall state snapshot of `HealthSyncEngine`.
+public nonisolated struct HealthSyncSnapshot: Sendable, Hashable, Codable {
+    public let isRunning: Bool
+    public let isRefreshing: Bool
+    public let isHealthDataAvailable: Bool
+    public let supportsHealthRecords: Bool
+    public let scope: HealthSyncScope?
+    public let selectedIdentifiers: [String]
+    public let lastSuccessAt: Date?
+    public let hasPossiblyStaleTypes: Bool
+    public let waitingForUnlockCount: Int
+    public let failedCount: Int
+    public let gapCount: Int
+    public let pausedReason: String?
+    public let types: [HealthTypeSyncStatus]
+
+    public init(
+        isRunning: Bool,
+        isRefreshing: Bool,
+        isHealthDataAvailable: Bool,
+        supportsHealthRecords: Bool,
+        scope: HealthSyncScope?,
+        selectedIdentifiers: [String],
+        lastSuccessAt: Date?,
+        hasPossiblyStaleTypes: Bool,
+        waitingForUnlockCount: Int,
+        failedCount: Int,
+        gapCount: Int,
+        pausedReason: String?,
+        types: [HealthTypeSyncStatus]
+    ) {
+        self.isRunning = isRunning
+        self.isRefreshing = isRefreshing
+        self.isHealthDataAvailable = isHealthDataAvailable
+        self.supportsHealthRecords = supportsHealthRecords
+        self.scope = scope
+        self.selectedIdentifiers = selectedIdentifiers
+        self.lastSuccessAt = lastSuccessAt
+        self.hasPossiblyStaleTypes = hasPossiblyStaleTypes
+        self.waitingForUnlockCount = waitingForUnlockCount
+        self.failedCount = failedCount
+        self.gapCount = gapCount
+        self.pausedReason = pausedReason
+        self.types = types
+    }
+}
+
+/// Summary of SDK catalog coverage, availability, and documented limitations.
+public nonisolated struct HealthCoverageReport: Sendable, Hashable, Codable {
+    public let totalCatalogTypes: Int
+    public let availableCount: Int
+    public let perObjectAuthorizationCount: Int
+    public let clinicalRecordCount: Int
+    public let derivedStatisticsCount: Int
+    public let unavailableTypes: [UnavailableHealthType]
+
+    public nonisolated struct UnavailableHealthType: Sendable, Hashable, Codable {
+        public let identifier: String
+        public let reason: String
+
+        public init(identifier: String, reason: String) {
+            self.identifier = identifier
+            self.reason = reason
+        }
+    }
+
+    public init(
+        totalCatalogTypes: Int,
+        availableCount: Int,
+        perObjectAuthorizationCount: Int,
+        clinicalRecordCount: Int,
+        derivedStatisticsCount: Int,
+        unavailableTypes: [UnavailableHealthType]
+    ) {
+        self.totalCatalogTypes = totalCatalogTypes
+        self.availableCount = availableCount
+        self.perObjectAuthorizationCount = perObjectAuthorizationCount
+        self.clinicalRecordCount = clinicalRecordCount
+        self.derivedStatisticsCount = derivedStatisticsCount
+        self.unavailableTypes = unavailableTypes
+    }
+}
+
+// MARK: - Deterministic UUID & ISO-8601 Helpers
+
+/// Generates deterministic RFC 4122 version-5-style uppercase UUIDs for non-sample snapshots
+/// (characteristics, activity summaries, annotated medications, workout effort relationships,
+/// daily deduplicated statistics) so reinstalls and replays stay idempotent.
+public nonisolated enum HealthDeterministicUUID {
+    private static let namespacePrefix = "com.nickysemenza.cubby.healthkit.v1|"
+
+    public static func make(namespace: String, key: String) -> String {
+        let input = "\(namespacePrefix)\(namespace)|\(key)"
+        let digest = Array(SHA256.hash(data: Data(input.utf8)))
+        var bytes: [UInt8] = Array(digest.prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        let uuid = UUID(
+            uuid: (
+                bytes[0], bytes[1], bytes[2], bytes[3],
+                bytes[4], bytes[5], bytes[6], bytes[7],
+                bytes[8], bytes[9], bytes[10], bytes[11],
+                bytes[12], bytes[13], bytes[14], bytes[15]
+            )
+        )
+        return uuid.uuidString
+    }
+
+    public static func sha256Hex(_ string: String) -> String {
+        let digest = SHA256.hash(data: Data(string.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Thread-safe UTC ISO-8601 formatting with fractional seconds for wire timestamps.
+public nonisolated enum HealthISO8601 {
+    private static let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+
+    public static func string(from date: Date) -> String {
+        style.format(date)
+    }
+
+    public static func calendarDateString(from components: DateComponents) -> String? {
+        guard let year = components.year, let month = components.month, let day = components.day else {
+            return nil
+        }
+        return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+}
