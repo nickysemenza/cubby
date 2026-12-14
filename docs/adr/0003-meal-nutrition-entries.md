@@ -10,7 +10,7 @@ Calendar days and canonical meal times resolve in the household timezone (`Ameri
 
 ## Explicit intake intent, state resolution, and transitions
 
-Both `MealFoodEntry` and `MealRecipePortion` store a nullable `intakeIntent` (`"logged" | "planned" | "skipped" | null`) and `intakeUpdatedAt`. `MealRecipePortion.confirmedAt` remains populated for legacy compatibility and consumed-at history when a portion is explicitly logged, but no longer acts as an independent status system.
+Both `MealFoodEntry` and `MealRecipePortion` store a nullable `intakeIntent` (`"logged" | "planned" | "skipped" | null`) and `intakeUpdatedAt`. `MealRecipePortion.confirmedAt` remains populated for legacy compatibility and consumed-at history when a portion is explicitly logged. The intake resolver uses it only when intent is missing.
 
 At a single `asOf` instant (with `today = householdLocalDate(asOf)`):
 

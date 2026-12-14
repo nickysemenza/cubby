@@ -72,6 +72,11 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import {
+  buildCheckInProposal,
+  DEFAULT_SOURCE_PRECEDENCE,
+  type CoachingProgramConfig,
+} from "~/lib/coaching-algorithm";
 import { mock } from "~/lib/test/mock-schema";
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -118,6 +123,12 @@ import {
   photoGroupProposal,
   photoRunImage,
   sourceTransactionRecord,
+  healthConnection,
+  coachingProgram,
+  coachingCheckIn,
+  coachingDayReview,
+  coachingDailyState,
+  coachingHistoryRecord,
 } from "~/server/db/schema";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
@@ -1365,6 +1376,93 @@ async function seedShipmentReferences(
   );
 }
 
+async function seedNutritionRows(
+  db: Database,
+  { ledgerPartyId: memberId, deviceInstallId: installId }: StagingIds,
+) {
+  if (!memberId || !installId) return;
+  const conn = getDb(db);
+  const { userId } = buildKernelContext(db).actorContext;
+  await conn.insert(healthConnection).values({
+    memberId,
+    installId,
+    userId,
+    generation: crypto.randomUUID(),
+    types: ["HKQuantityTypeIdentifierBodyMass"],
+  });
+  const date = "2026-01-01";
+  const program: CoachingProgramConfig = {
+    effectiveFrom: date,
+    effectiveTo: null,
+    goalKind: "maintain",
+    targetWeightKg: null,
+    weeklyRatePct: 0,
+    initialExpenditureKcal: null,
+    calorieFloorKcal: 1200,
+    proteinTargetMode: "g_per_kg",
+    proteinTargetValue: 1.6,
+    fatSharePct: 28,
+    dayDistribution: { mode: "even" },
+    checkInWeekday: 5,
+    coachingMode: "adaptive",
+    cutoverDate: null,
+    sourcePrecedence: DEFAULT_SOURCE_PRECEDENCE,
+    activeTargetKcal: null,
+  };
+  const [saved] = await conn
+    .insert(coachingProgram)
+    .values({ memberId, ...program })
+    .returning();
+  if (!saved) throw new Error("Missing coaching program fixture");
+  const checkInDate = "2026-01-02";
+  const proposal = buildCheckInProposal({
+    program,
+    checkInDate,
+    seriesUpToCheckIn: [],
+    previousTargetKcal: null,
+  });
+  const { windowFrom, windowTo, algorithmVersion } = proposal;
+  await conn.insert(coachingCheckIn).values({
+    memberId,
+    programId: saved.id,
+    checkInDate,
+    windowFrom,
+    windowTo,
+    algorithmVersion,
+    status: "held",
+    proposal,
+  });
+  await conn.insert(coachingDayReview).values({
+    memberId,
+    date,
+    completeness: "complete",
+    reviewedByUserId: userId,
+  });
+  await conn.insert(coachingDailyState).values({
+    memberId,
+    date,
+    algorithmVersion,
+    dayCompleteness: "complete",
+    completenessSource: "member_review",
+    confidence: "none",
+    inputFingerprint: "synthetic",
+  });
+  await conn.insert(coachingHistoryRecord).values({
+    memberId,
+    date,
+    recordKind: "daily_intake",
+    source: "synthetic",
+    externalKey: "day",
+    payload: {
+      kind: "daily_intake",
+      kcal: 2100,
+      completeness: "complete",
+      isEstimate: false,
+    },
+    payloadHash: "synthetic",
+  });
+}
+
 async function seedDeletePolicyStagingRows(
   db: Database,
   shortcodeByPrefix: ReadonlyMap<string, string>,
@@ -1480,6 +1578,7 @@ async function seedDeletePolicyStagingRows(
       }
     }
   }
+  await seedNutritionRows(db, ids);
   await seedMealChildRows(db, ids);
   const ingredientCode = shortcodeByPrefix.get("ING-");
   if (ingredientCode) {

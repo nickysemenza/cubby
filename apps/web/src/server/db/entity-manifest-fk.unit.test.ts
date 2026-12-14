@@ -61,6 +61,8 @@ for (const entity of entities) {
 // internal edges (session -> user, oauth_refresh_token -> oauth_client, etc.)
 // all need an entry here as well, since none of them are app-domain entities.
 const NON_ENTITY_FK_TARGETS = {
+  CoachingProgram:
+    "private program versions referenced by weekly coaching decisions",
   BrowserCompanionGrant:
     "revocable Browser Companion key whose claims and staged uploads a coordination or reservation row records",
   ShipmentSourceCapture:
@@ -121,6 +123,55 @@ const NON_ENTITY_FK_TARGETS = {
  * once its edge becomes graph-visible.
  */
 const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
+  "HealthConnection.installId": {
+    classification: "metadata",
+    reason: "binds health consent to the originating installation",
+  },
+  "HealthConnection.memberId": {
+    classification: "ownership",
+    reason: "the member controls which health types the phone can upload",
+  },
+  "HealthClientGrant.memberId": {
+    classification: "ownership",
+    reason: "the member controls agent access to the archive",
+  },
+  "HealthCoverage.memberId": {
+    classification: "ownership",
+    reason: "sync progress belongs to the member’s private archive",
+  },
+  "HealthSample.memberId": {
+    classification: "ownership",
+    reason: "sample reads require a separate health access check",
+  },
+  "HealthSamplePart.memberId": {
+    classification: "ownership",
+    reason: "upload fragments belong to the member’s private archive",
+  },
+  "CoachingProgram.memberId": {
+    classification: "ownership",
+    reason: "goal versions belong to one member",
+  },
+  "CoachingDayReview.memberId": {
+    classification: "ownership",
+    reason: "only the member can classify diary days",
+  },
+  "CoachingCheckIn.memberId": {
+    classification: "ownership",
+    reason: "weekly decisions belong to the member who made them",
+  },
+  "CoachingDailyState.memberId": {
+    classification: "ownership",
+    reason: "derived trends are private coaching state",
+  },
+  "CoachingHistoryRecord.memberId": {
+    classification: "ownership",
+    reason: "historical inputs belong to the importing member",
+  },
+  "CoachingHistoryBatch.memberId": {
+    classification: "ownership",
+    reason: "replay receipts are scoped to the importing member",
+  },
+
   "PhotoInventoryEvidence.locationId": {
     classification: "metadata",
     reason: "immutable photo observations retain their original location",

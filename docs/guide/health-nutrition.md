@@ -16,7 +16,7 @@ Trend uses scale readings with source priority and closed days of intake. Wearab
 
 ## Rehearse history separately
 
-Use synthetic data in development. For an authorized later transfer, keep the source export private. Map the member, source identifier, stable record keys, dates and units. Preview a bounded batch with coaching.upsertHistoryBatch and dryRun. Compare the receipt with the source before applying. Retry an identical request with its original batch key. Use a new key for a correction. Read back with coaching.readHistory and compare daily totals, trend and expenditure in Trend. Keep benchmarks separate from inputs. Check overlap days and avoid adding nutrition mirrors to diary intake. Choose a cutover date independently after reviewing the comparison. Archive backfill can continue.
+Use synthetic data in development. For an authorized later transfer, keep the source export private. Map the member, source identifier, stable record keys, dates and units. Preview a bounded batch with coaching.upsertHistoryBatch and dryRun. Compare the receipt with the source before applying. Retry an identical request with its original batch key. Use a new key for a correction. Read back with coaching.readHistory and compare daily totals, trend and expenditure in Trend. Keep benchmarks separate from inputs. Check overlap days and avoid adding nutrition mirrors to diary intake. Each member chooses when to switch after reviewing the comparison. Archive backfill can continue.
 
 ## Release and rollback
 
