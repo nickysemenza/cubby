@@ -1,25 +1,32 @@
 /**
- * Sentry 11 replaced `sendDefaultPii` with `dataCollection`, and an unset
- * `dataCollection` now collects request bodies, cookies, user info, database
- * query data, and GenAI inputs by default. Every Cubby Sentry init uses this
- * object to keep the v10 `sendDefaultPii: false` baseline (copied from the
- * Sentry v10 to v11 migration guide).
+ * Sentry 11 `dataCollection` policy for Cubby (a private, personal-use app).
+ *
+ * Collects full diagnostic context (user info, query params, DB query data,
+ * queues, GenAI/MCP inputs and outputs) while still denying authentication
+ * credentials (cookies and auth/API-key headers) and skipping HTTP body
+ * buffering (`httpBodies: []`) to stay safely within the 128 MiB Worker
+ * memory budget.
  */
-const IP_AND_USER_HEADERS = {
-  deny: ["forwarded", "-ip", "remote-", "via", "-user"],
+const AUTH_REQUEST_HEADERS = {
+  deny: ["authorization", "cookie", "x-api-key", "x-cubby-background-key"],
+};
+
+const AUTH_RESPONSE_HEADERS = {
+  deny: ["set-cookie"],
 };
 
 export const SENTRY_DATA_COLLECTION = {
-  userInfo: false,
+  userInfo: true,
   cookies: false,
   httpHeaders: {
-    request: IP_AND_USER_HEADERS,
-    response: IP_AND_USER_HEADERS,
+    request: AUTH_REQUEST_HEADERS,
+    response: AUTH_RESPONSE_HEADERS,
   },
   httpBodies: [],
-  urlQueryParams: IP_AND_USER_HEADERS,
-  genAI: { inputs: false, outputs: false },
-  databaseQueryData: false,
-  queues: false,
-  graphQL: { document: false, variables: false },
+  urlQueryParams: true,
+  genAI: { inputs: true, outputs: true },
+  mcp: { inputs: true, outputs: true },
+  databaseQueryData: true,
+  queues: true,
+  graphQL: { document: true, variables: true },
 };

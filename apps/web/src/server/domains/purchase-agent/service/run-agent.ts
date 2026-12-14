@@ -125,6 +125,47 @@ import {
 } from "./work-item-context";
 
 const log = createLogger("purchase-agent");
+
+const RETRYABLE_OR_EXPECTED_ERROR_NAMES = new Set([
+  "AbortError",
+  "CancelledError",
+  "ClaimLapsedError",
+  "HouseholdWriteBusyError",
+  "QueuedHouseholdGateBusyError",
+  "WorkDeferredError",
+  "WorkRetryableError",
+  "WorkSupersededError",
+]);
+
+const isRetryableOrExpectedAgentError = (error: unknown): boolean => {
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    if (RETRYABLE_OR_EXPECTED_ERROR_NAMES.has(current.name)) return true;
+    current = current.cause;
+  }
+  return false;
+};
+
+const unwrapAgentReport = (
+  input: unknown,
+): { error: unknown; report?: Record<string, unknown> } => {
+  if (
+    input &&
+    typeof input === "object" &&
+    !(input instanceof Error) &&
+    "error" in input
+  ) {
+    const restEntries = Object.entries(input).filter(
+      ([key]) => key !== "error",
+    );
+    return {
+      error: input.error,
+      report:
+        restEntries.length > 0 ? Object.fromEntries(restEntries) : undefined,
+    };
+  }
+  return { error: input };
+};
 const context = BACKGROUND_CONTEXT;
 
 const runIdentity = z.object({
@@ -402,9 +443,25 @@ export class PurchaseImportRunAgent
     );
   }
 
-  private report<TError>(error: TError): void {
-    log.error("purchase agent operation failed", { error });
-    Sentry.captureException(error);
+  private report<TError>(input: TError): void {
+    const { error, report } = unwrapAgentReport(input);
+    const identity = this.identity();
+    const fields = {
+      error,
+      ...(identity ? { runId: identity.runId, purpose: identity.purpose } : {}),
+      ...(report ? { report } : {}),
+    };
+    if (isRetryableOrExpectedAgentError(error)) {
+      log.warn("purchase agent retryable or superseded failure", fields);
+      return;
+    }
+    log.error("purchase agent operation failed", fields);
+    Sentry.captureException(error, {
+      ...(report ? { extra: { piReport: report } } : {}),
+      ...(identity
+        ? { tags: { run_id: identity.runId, run_purpose: identity.purpose } }
+        : {}),
+    });
   }
 
   // ---- pi ---------------------------------------------------------------

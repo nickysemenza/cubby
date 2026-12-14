@@ -43,7 +43,11 @@ export {
   addBreadcrumb,
   captureException,
   captureMessage,
+  getActiveSpan,
   getClient,
+  logger,
+  setUser,
+  startSpan,
 } from "@sentry/cloudflare";
 
 type SentryBrowserApi = typeof import("@sentry/tanstackstart-react");

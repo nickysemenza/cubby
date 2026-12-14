@@ -1,3 +1,4 @@
+import * as Sentry from "@sentry/tanstackstart-react";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
@@ -21,6 +22,7 @@ import {
 import { AppFooter } from "~/features/shell/app-footer";
 import { AuthenticatedAppShell } from "~/features/shell/authenticated-app-shell";
 import { MainNav } from "~/features/shell/main-nav";
+import { authClient } from "~/lib/auth-client";
 import { getClientAuthed, getGuardSession } from "~/lib/auth-guard";
 import {
   buildMetadataQueryOptions,
@@ -181,6 +183,22 @@ function RootComponent() {
   seedClientSession(sessionSeed);
   const mainContentId = React.useId();
   const authed = useNavAuthed();
+  const session = authClient.useSession();
+  const sessionUserId = session.data?.user?.id;
+  const sessionUserEmail = session.data?.user?.email;
+  const sessionUserName = session.data?.user?.name;
+  React.useEffect(() => {
+    if (session.isPending) return;
+    Sentry.setUser(
+      sessionUserId
+        ? {
+            id: sessionUserId,
+            email: sessionUserEmail,
+            username: sessionUserName,
+          }
+        : null,
+    );
+  }, [session.isPending, sessionUserId, sessionUserEmail, sessionUserName]);
   const isWorkspaceRoute = useRouterState({
     select: (state) =>
       state.matches.some(

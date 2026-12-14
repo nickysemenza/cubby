@@ -1,4 +1,5 @@
 import { ExternalFetchError } from "@cubby/shared/external-fetch";
+import { withLogContext } from "@cubby/worker-tracing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { stripChunkHash } from "~/lib/sentry-frames";
@@ -25,7 +26,12 @@ interface MockSentryEvent {
       type: string;
       value: string;
       stacktrace: {
-        frames: Array<{ module: string; filename?: string }>;
+        frames: Array<{
+          module: string;
+          filename?: string;
+          abs_path?: string;
+          in_app?: boolean;
+        }>;
       };
     }>;
   };
@@ -133,9 +139,70 @@ describe("prepareWorkerSentryEvent", () => {
     expect(sent?.tags["db.failure"]).toBe(failure);
   });
 
-  it("falls back to default grouping without an operation", () => {
+  it("groups unscoped database failures deterministically instead of per-SQL default grouping", () => {
     const sent = send(drizzleError({ code: "55P03", message: "lock timeout" }));
-    expect(sent?.fingerprint).toEqual(["db", "lock_timeout", "{{ default }}"]);
+    expect(sent?.fingerprint).toEqual(["db", "lock_timeout", "unscoped"]);
+  });
+
+  it("enriches tags from ambient log context and uses ambient operation/jobKind for db grouping", () => {
+    const sentFromOp = withLogContext(
+      {
+        requestId: "ray-synthetic-1",
+        operation: "product.list",
+        route: "/products",
+        workload: "app",
+      },
+      () => send(drizzleError({ code: "55P03", message: "lock timeout" })),
+    );
+    expect(sentFromOp?.tags).toMatchObject({
+      request_id: "ray-synthetic-1",
+      operation: "product.list",
+      route: "/products",
+      workload: "app",
+      "db.failure": "lock_timeout",
+    });
+    expect(sentFromOp?.fingerprint).toEqual([
+      "db",
+      "lock_timeout",
+      "product.list",
+    ]);
+
+    const sentFromJob = withLogContext(
+      { workload: "queue.placed", jobKind: "derived_drain" },
+      () =>
+        send(drizzleError({ code: "08006", message: "connection failure" })),
+    );
+    expect(sentFromJob?.tags).toMatchObject({
+      job_kind: "derived_drain",
+      workload: "queue.placed",
+      "db.failure": "connection_lost",
+    });
+    expect(sentFromJob?.fingerprint).toEqual([
+      "db",
+      "connection_lost",
+      "job:derived_drain",
+    ]);
+  });
+
+  it("marks tracing wrapper frames non-app so Sentry titles pick the real caller", () => {
+    const mock = event();
+    mock.exception.values[0]?.stacktrace.frames.push({
+      module: "span",
+      filename: "packages/worker-tracing/src/span.ts",
+      in_app: true,
+    });
+    const sent = prepareWorkerSentryEvent(mock, {
+      originalException: new Error("boom"),
+    });
+    expect(sent?.exception.values[0]?.stacktrace.frames).toEqual([
+      { module: "gate", filename: "/assets/gate-DzNbceyu.js" },
+      { module: "mail-attempts" },
+      {
+        module: "span",
+        filename: "packages/worker-tracing/src/span.ts",
+        in_app: false,
+      },
+    ]);
   });
 
   it("leaves other failures on default grouping and strips chunk hashes", () => {

@@ -1,3 +1,4 @@
+import { withLogContext } from "@cubby/worker-tracing";
 import { type JSONType, z } from "zod";
 
 import type {
@@ -60,48 +61,62 @@ async function observeRequest<T>(options: {
   inspectResult?: (result: T) => ObservedResult;
 }): Promise<T> {
   const traceName = `${options.system}.${options.type}.${options.method}`;
-  return await withTrace(traceName, async (span) => {
-    return await withDatabaseOperationMetrics(async (dbMetrics) => {
-      span.setAttributes({
-        "rpc.system": options.system,
-        "rpc.method": options.method,
-        "rpc.type": options.type,
-        "cubby.request_origin": options.origin,
-        "cubby.workload": options.workload,
-      });
-      try {
-        const result = await options.run(span);
-        const inspection = options.inspectResult?.(result);
-        if (inspection?.workload) {
-          span.setAttribute("cubby.workload", inspection.workload);
-        }
-        if (inspection?.error) {
-          if (isObservedCancellation(inspection.error)) {
-            span.setAttribute("cubby.cancelled", true);
+  return await withLogContext(
+    {
+      operation: options.method,
+      operationKind: options.type,
+      workload: options.workload,
+      ...(options.requestId ? { requestId: options.requestId } : {}),
+    },
+    () =>
+      withTrace(traceName, async (span) => {
+        return await withDatabaseOperationMetrics(async (dbMetrics) => {
+          span.setAttributes({
+            "rpc.system": options.system,
+            "rpc.method": options.method,
+            "rpc.type": options.type,
+            "cubby.request_origin": options.origin,
+            "cubby.workload": options.workload,
+          });
+          try {
+            const result = await options.run(span);
+            const inspection = options.inspectResult?.(result);
+            if (inspection?.workload) {
+              span.setAttribute("cubby.workload", inspection.workload);
+            }
+            if (inspection?.error) {
+              if (isObservedCancellation(inspection.error)) {
+                span.setAttribute("cubby.cancelled", true);
+                return result;
+              }
+              span.recordException(inspection.error);
+              span.setError();
+              if (
+                !inspection.reported &&
+                !isExpectedAppError(inspection.error)
+              ) {
+                reportServerError(inspection.error, {
+                  operation: options.method,
+                });
+              }
+            }
             return result;
+          } catch (error) {
+            const failure = parseObservedFailure(error);
+            if (isObservedCancellation(failure)) {
+              span.setAttribute("cubby.cancelled", true);
+              throw error;
+            }
+            if (!isExpectedAppError(failure)) {
+              reportServerError(error, { operation: options.method });
+            }
+            throw error;
+          } finally {
+            span.setAttributes(databaseMetricAttributes(dbMetrics));
           }
-          span.recordException(inspection.error);
-          span.setError();
-          if (!inspection.reported && !isExpectedAppError(inspection.error)) {
-            reportServerError(inspection.error, { operation: options.method });
-          }
-        }
-        return result;
-      } catch (error) {
-        const failure = parseObservedFailure(error);
-        if (isObservedCancellation(failure)) {
-          span.setAttribute("cubby.cancelled", true);
-          throw error;
-        }
-        if (!isExpectedAppError(failure)) {
-          reportServerError(error, { operation: options.method });
-        }
-        throw error;
-      } finally {
-        span.setAttributes(databaseMetricAttributes(dbMetrics));
-      }
-    }, options.requestId);
-  });
+        }, options.requestId);
+      }),
+  );
 }
 
 export function observeOperation<T>(

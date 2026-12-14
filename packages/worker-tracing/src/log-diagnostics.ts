@@ -3,7 +3,7 @@ import {
   scrubCredentialValues,
 } from "./scrub-error-message";
 
-type SerializedLogValue =
+export type SerializedLogValue =
   | string
   | number
   | boolean
@@ -23,7 +23,9 @@ export function originalLoggedError<T>(value: T): Error | undefined {
 }
 
 /** Workers' JSON log sink omits non-enumerable Error properties. */
-export function serializeLogFields<T extends object>(value: T): object {
+export function serializeLogFields<T extends object>(
+  value: T,
+): Record<string, SerializedLogValue> {
   const ancestors = new Set<object>();
   let remaining = 1000;
   const visit = <TEntry>(entry: TEntry, depth: number): SerializedLogValue => {
@@ -92,7 +94,8 @@ export function serializeLogFields<T extends object>(value: T): object {
     }
   };
   // The root is the logger's ordinary fields bag, never a throwing proxy.
-  return Object(visit(value, 0));
+  const root = visit(value, 0);
+  return root && typeof root === "object" && !Array.isArray(root) ? root : {};
 }
 
 function* ownEnumerableKeys<T extends object>(value: T): Generator<string> {

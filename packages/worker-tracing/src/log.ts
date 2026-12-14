@@ -9,7 +9,9 @@
  * are scrubbed before they reach the sink.
  */
 
-import { serializeLogFields } from "./log-diagnostics";
+import * as asyncHooks from "node:async_hooks";
+
+import { originalLoggedError, serializeLogFields } from "./log-diagnostics";
 import { scrubCredentialValues } from "./scrub-error-message";
 
 export { originalLoggedError } from "./log-diagnostics";
@@ -17,8 +19,19 @@ export { originalLoggedError } from "./log-diagnostics";
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 // Free-form diagnostic fields are consumed only by the serialization sink.
-type LogFields = Record<string, unknown>;
+export type LogFields = Record<string, unknown>;
 type LogSink = Pick<Console, LogLevel>;
+
+export interface ObservedLogEntry {
+  readonly level: LogLevel;
+  readonly scope: string;
+  readonly message: string;
+  readonly text: string;
+  readonly fields: LogFields;
+  readonly rawError?: Error;
+}
+
+export type LogObserver = (entry: ObservedLogEntry) => void;
 
 export interface Logger {
   debug(message: string, fields?: LogFields): void;
@@ -29,6 +42,72 @@ export interface Logger {
   child(fields: LogFields): Logger;
 }
 
+interface LogContextStore {
+  run<R>(fields: LogFields, fn: () => R): R;
+  getStore(): LogFields | undefined;
+}
+
+const logContextStore: LogContextStore =
+  typeof window === "undefined" &&
+  typeof asyncHooks.AsyncLocalStorage === "function"
+    ? new asyncHooks.AsyncLocalStorage<LogFields>()
+    : { run: (_fields, fn) => fn(), getStore: () => undefined };
+
+const compactFields = (fields: LogFields): LogFields => {
+  const result: LogFields = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined) result[key] = value;
+  }
+  return result;
+};
+
+/**
+ * Run `fn` with implicit structured log fields bound to the current async
+ * context. Nested calls inherit parent fields and override colliding keys
+ * without mutating sibling scopes.
+ */
+export function withLogContext<T>(fields: LogFields, fn: () => T): T {
+  const merged = { ...logContextStore.getStore(), ...compactFields(fields) };
+  return logContextStore.run(merged, fn);
+}
+
+/**
+ * Enrich the active {@link withLogContext} scope in place (for example, once
+ * authentication resolves `userId` mid-request). No-op outside a context.
+ */
+export function setLogContext(fields: LogFields): void {
+  const store = logContextStore.getStore();
+  if (!store) return;
+  Object.assign(store, compactFields(fields));
+}
+
+/** Read the active implicit log context, if any. */
+export function getLogContext(): Readonly<LogFields> | undefined {
+  return logContextStore.getStore();
+}
+
+let logObserver: LogObserver | null = null;
+let notifyingObserver = false;
+
+/**
+ * Register a process-wide observer called after every structured log write
+ * (used to forward logs to Sentry breadcrumbs and Sentry Logs). Passing `null`
+ * clears the observer.
+ */
+export function setLogObserver(observer: LogObserver | null): void {
+  logObserver = observer;
+}
+
+const findRawError = (fields: LogFields): Error | undefined => {
+  const direct = originalLoggedError(fields.error);
+  if (direct) return direct;
+  for (const value of Object.values(fields)) {
+    const candidate = originalLoggedError(value);
+    if (candidate) return candidate;
+  }
+  return undefined;
+};
+
 const emit = (
   sink: LogSink,
   scope: string,
@@ -37,9 +116,34 @@ const emit = (
   message: string,
   fields: LogFields | undefined,
 ) => {
-  const merged = { ...bound, ...fields };
-  const text = scrubCredentialValues(`[${scope}] ${message}`);
-  sink[level]({ ...serializeLogFields(merged), message: text, scope, level });
+  const contextFields = logContextStore.getStore();
+  const merged: LogFields = {
+    ...contextFields,
+    ...bound,
+    ...fields,
+  };
+  const scrubbedMessage = scrubCredentialValues(message);
+  const text = `[${scope}] ${scrubbedMessage}`;
+  const serialized = serializeLogFields(merged);
+  sink[level]({ ...serialized, message: text, scope, level });
+
+  if (logObserver && !notifyingObserver) {
+    notifyingObserver = true;
+    try {
+      logObserver({
+        level,
+        scope,
+        message: scrubbedMessage,
+        text,
+        fields: serialized,
+        rawError: findRawError(merged),
+      });
+    } catch {
+      // Telemetry observers must never interrupt application logging.
+    } finally {
+      notifyingObserver = false;
+    }
+  }
 };
 
 /** `sink` defaults to the global `console`, read at call time so tests can spy. */

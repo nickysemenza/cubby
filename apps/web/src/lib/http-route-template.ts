@@ -10,6 +10,7 @@ export const SERVER_FUNCTION_TRACE_ROUTE = "/_serverFn/:functionId";
 // replaced by its name. Router paths are generated; Worker paths outside the
 // router are listed here in the same `$param` / trailing `$` splat syntax.
 const WORKER_PATHS = [
+  "/__internal/background",
   "/.well-known/caldav",
   "/api/caldav",
   "/api/doorbell",

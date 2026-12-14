@@ -1,9 +1,10 @@
 import { parseJsonAs } from "@cubby/shared/parse-json-as";
-import { createLogger } from "@cubby/worker-tracing";
+import { createLogger, setLogContext } from "@cubby/worker-tracing";
 import {
   DEFAULT_MAX_REQUEST_BODY_SIZE,
   readRequestBody,
 } from "@modelcontextprotocol/server";
+import * as Sentry from "@sentry/tanstackstart-react";
 import { type JSONType, z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
@@ -202,11 +203,18 @@ export async function serveMcpWithPrincipal(
   const { request: served, parsedBody } = await progress.readBody();
   const { actorContext } = principal.context;
   const runId = principal.delegation?.runId;
+  const clientId =
+    actorContext.oauthClientId ?? actorContext.agentId ?? "unknown-client";
+  setLogContext({
+    userId: actorContext.userId,
+    mcpClientId: clientId,
+    ...(runId ? { runId } : {}),
+  });
+  Sentry.setUser({ id: actorContext.userId });
 
   return await handleMcpRequest(served, parsedBody, {
     token: "",
-    clientId:
-      actorContext.oauthClientId ?? actorContext.agentId ?? "unknown-client",
+    clientId,
     scopes: [],
     extra: {
       principal,

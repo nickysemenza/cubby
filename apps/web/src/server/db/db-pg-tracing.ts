@@ -132,9 +132,15 @@ const poolErrorFields = (
       : undefined),
 });
 
+const isExpectedIdleSocketClose = (error: Error): boolean =>
+  error.name === "TypeError" &&
+  error.message === "This socket has been closed.";
+
 /**
  * Attach an idempotent `pool.on("error")` listener so unexpected idle-client
- * socket disconnects log a warning instead of crashing the isolate.
+ * socket disconnects log a warning instead of crashing the isolate. Expected
+ * workerd/Hyperdrive idle socket teardown (`TypeError: This socket has been
+ * closed.`) is swallowed silently to keep logs focused on real faults.
  */
 export const attachPoolErrorListener = (
   pool: pg.Pool,
@@ -143,6 +149,7 @@ export const attachPoolErrorListener = (
   if (typeof pool.on !== "function" || poolErrorListeners.has(pool)) return;
   poolErrorListeners.add(pool);
   pool.on("error", (error: Error, client?: pg.PoolClient) => {
+    if (isExpectedIdleSocketClose(error)) return;
     log.warn(
       "Idle database client error",
       poolErrorFields(error, role, client),
@@ -793,7 +800,14 @@ export const tracePool = (
         });
         const durationMs = Math.round(performance.now() - startedAt);
         if (durationMs > 500) {
-          log.warn(`transaction=${inTransaction} duration_ms=${durationMs}`);
+          log.warn("slow database connection acquire", {
+            role,
+            inTransaction,
+            durationMs,
+            poolTotal: pool.totalCount,
+            poolIdle: pool.idleCount,
+            poolWaiting: pool.waitingCount,
+          });
         }
         transactionState.set(client, inTransaction);
         return traceClient(client, role, originStatementTimeoutMs);

@@ -1,5 +1,6 @@
 import { retryWithBackoff } from "@cubby/shared/retry";
-import { createLogger } from "@cubby/worker-tracing";
+import { createLogger, setLogContext } from "@cubby/worker-tracing";
+import * as Sentry from "@sentry/tanstackstart-react";
 import { z } from "zod";
 
 import type { QueryReadPolicy } from "~/contracts/define";
@@ -560,13 +561,23 @@ export function resolveOperation<Kind extends OperationKind>(
   };
 }
 
-/** Bind the verified principal to the span and to the request's freshness member. */
+/** Bind the verified principal to the span, log/Sentry context, and freshness member. */
 export function enterOperationSpan(span: AppSpan, principal: Principal): void {
   const { auth, actorContext } = principal.context;
   const origin = mutationOrigin.safeParse(
     principal.context.headers.get(MUTATION_ORIGIN_HEADER),
   );
   registerFreshnessMember(auth, origin.success ? origin.data : undefined);
+  setLogContext({
+    userId: actorContext.userId,
+    channel: actorContext.channel,
+    ...(auth.sessionId ? { sessionId: auth.sessionId } : {}),
+    ...(actorContext.oauthClientId
+      ? { oauthClientId: actorContext.oauthClientId }
+      : {}),
+    ...(actorContext.runId ? { runId: actorContext.runId } : {}),
+  });
+  Sentry.setUser({ id: actorContext.userId });
   span.setAttributes({
     "cubby.authenticated": true,
     ...actorSpanAttributes(auth.sessionId, actorContext),

@@ -10,6 +10,26 @@ export default defineConfig({
     compatibilityDate: "2026-09-19",
     workersDev: true,
     assets: { runWorkerFirst: true },
+    observability: {
+      enabled: true,
+      headSamplingRate: 1,
+      logs: {
+        enabled: true,
+        headSamplingRate: 1,
+        persist: true,
+        invocationLogs: true,
+        destinations: ["grafana-logs"],
+      },
+      traces: {
+        enabled: true,
+        persist: true,
+        headSamplingRate: 0.01,
+        destinations: ["grafana-traces"],
+      },
+      issues: {
+        enabled: true,
+      },
+    },
     env: {
       ASSETS: bindings.assets(),
       EVENTS: bindings.analyticsEngineDataset({ name: "cubby_nx_cache" }),

@@ -12,6 +12,8 @@ import {
   type TraceSpan,
   wrapCfSpan,
 } from "@cubby/worker-tracing";
+import { scrubCredentialValues } from "@cubby/worker-tracing/scrub-error-message";
+import * as Sentry from "@sentry/tanstackstart-react";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
@@ -108,9 +110,126 @@ export const databaseTraceCaller = (): string | undefined => {
   );
 };
 
+const MAX_SPAN_ERROR_MESSAGE = 1_000;
+
+const recordSpanErrorDetails = (span: TraceSpan, error: unknown): void => {
+  const raw = error instanceof Error ? error.message : String(error);
+  if (raw) {
+    span.setAttribute(
+      "error.message",
+      scrubCredentialValues(raw).slice(0, MAX_SPAN_ERROR_MESSAGE),
+    );
+  }
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof error.code === "string"
+  ) {
+    span.setAttribute("error.code", error.code);
+  }
+};
+
+const sentryOpForTrace = (name: string): string => {
+  if (name === "db.acquire" || name === "db.connect") return "db.connect";
+  if (name.startsWith("db.")) return "db.query";
+  if (name.startsWith("start.query.") || name.startsWith("start.mutation."))
+    return "rpc.server";
+  if (name.startsWith("mcp.tool.")) return "mcp.tool";
+  if (name.startsWith("api.")) return "http.client";
+  if (name.startsWith("job.")) return "queue.process";
+  if (name.startsWith("wasm.")) return "wasm";
+  if (name.startsWith("cf.")) return "cf.worker";
+  return "function";
+};
+
+const setSentryErrorAttributes = (
+  sentrySpan: Sentry.Span,
+  error: unknown,
+): void => {
+  sentrySpan.setAttribute(
+    "error.type",
+    error instanceof Error
+      ? error.name || "Error"
+      : typeof error === "string"
+        ? "string"
+        : "NonErrorThrow",
+  );
+  const raw = error instanceof Error ? error.message : String(error);
+  if (raw) {
+    sentrySpan.setAttribute(
+      "error.message",
+      scrubCredentialValues(raw).slice(0, MAX_SPAN_ERROR_MESSAGE),
+    );
+  }
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof error.code === "string"
+  ) {
+    sentrySpan.setAttribute("error.code", error.code);
+  }
+};
+
+const wrapMirroredSpan = (
+  cfSpan: AppSpan,
+  sentrySpan: Sentry.Span,
+): AppSpan => ({
+  isRecording: cfSpan.isRecording || sentrySpan.isRecording(),
+  setAttribute: (key, value) => {
+    cfSpan.setAttribute(key, value);
+    if (value !== undefined) sentrySpan.setAttribute(key, value);
+  },
+  setAttributes: (attrs) => {
+    cfSpan.setAttributes(attrs);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value !== undefined) sentrySpan.setAttribute(key, value);
+    }
+  },
+  setError: (message) => {
+    cfSpan.setError(message);
+    sentrySpan.setStatus({ code: 2, message });
+  },
+  recordException: (error) => {
+    cfSpan.recordException(error);
+    setSentryErrorAttributes(sentrySpan, error);
+  },
+});
+
+const runWithOptionalSentryChildSpan = <T>(
+  name: string,
+  cfSpan: AppSpan,
+  fn: (span: AppSpan) => Promise<T>,
+  attributes?: Record<string, SpanAttr>,
+): Promise<T> => {
+  // Mirror into Sentry only when the active transaction is already sampled
+  // (keeps Sentry's 5% Worker sample rate unchanged while turning flat 1-span
+  // transactions into full waterfalls).
+  if (!Sentry.getActiveSpan()?.isRecording()) {
+    return fn(cfSpan);
+  }
+  return Sentry.startSpan(
+    {
+      name,
+      op: sentryOpForTrace(name),
+      attributes,
+    },
+    async (sentrySpan) => {
+      try {
+        return await fn(wrapMirroredSpan(cfSpan, sentrySpan));
+      } catch (error) {
+        setSentryErrorAttributes(sentrySpan, error);
+        throw error;
+      }
+    },
+  );
+};
+
 /**
  * Run `fn` inside a Cloudflare span, mark thrown errors, and end it when work
- * settles. Outside Workers, run directly with a non-recording span.
+ * settles. Outside Workers, run directly with a non-recording span (still
+ * mirroring into Sentry if an active Sentry span is recording).
  */
 export const withTrace = async <T>(
   name: string,
@@ -121,9 +240,23 @@ export const withTrace = async <T>(
     [...(traceContext.getStore() ?? []), name],
     async () => {
       if (IS_CF) {
-        return enterSpan(await getCfTracing(), name, fn, { attributes });
+        return enterSpan(
+          await getCfTracing(),
+          name,
+          (cfSpan) =>
+            runWithOptionalSentryChildSpan(name, cfSpan, fn, attributes),
+          {
+            attributes,
+            onError: recordSpanErrorDetails,
+          },
+        );
       }
-      return fn(NOOP_TRACE_SPAN);
+      return runWithOptionalSentryChildSpan(
+        name,
+        NOOP_TRACE_SPAN,
+        fn,
+        attributes,
+      );
     },
   );
 };
@@ -154,6 +287,7 @@ export const withInvocationTrace = async <T>(
         if (IS_CF)
           return enterInvocationSpan(await getCfTracing(), name, fn, {
             attributes,
+            onError: recordSpanErrorDetails,
           });
         return fn(NOOP_TRACE_SPAN);
       },
@@ -171,7 +305,10 @@ export const withManualTrace = async <T>(
     [...(traceContext.getStore() ?? []), name],
     async () => {
       if (IS_CF) {
-        return enterManualSpan(await getCfTracing(), name, fn, { attributes });
+        return enterManualSpan(await getCfTracing(), name, fn, {
+          attributes,
+          onError: recordSpanErrorDetails,
+        });
       }
       return fn(NOOP_TRACE_SPAN, () => {});
     },

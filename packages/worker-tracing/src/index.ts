@@ -50,9 +50,16 @@ export {
 } from "./span";
 export {
   createLogger,
+  getLogContext,
+  type LogFields,
   type Logger,
   type LogLevel,
+  type LogObserver,
+  type ObservedLogEntry,
   originalLoggedError,
+  setLogContext,
+  setLogObserver,
+  withLogContext,
 } from "./log";
 
 /** The span surface `withSpan` callers use. */

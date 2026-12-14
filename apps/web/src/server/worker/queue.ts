@@ -3,11 +3,12 @@ import {
   type R2EventNotification,
 } from "@cubby/schemas/queue-messages";
 import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
+import { createLogger, withLogContext } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { withCfEnv } from "~/server/cf-env";
+import { unreportedReason } from "~/server/errors/unreported-error";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { QUEUE_NAMES } from "~/server/worker-identity";
 import {
@@ -285,176 +286,214 @@ async function runQueueInvocation(
   placed: boolean,
   forwardId?: string,
 ) {
-  return withCfEnv(env, () =>
-    withInvocationTrace(
-      "cf.queue",
-      async () => {
-        if (
-          batch.queue !== QUEUE_NAMES.telemetry &&
-          batch.queue !== QUEUE_NAMES.background
-        )
-          throw new Error(`Unexpected queue: ${batch.queue}`);
-        if (await staleRoutineBatch(batch)) {
-          for (const message of batch.messages) message.ack();
-          return;
-        }
-        if (
-          !placed &&
-          batch.queue === QUEUE_NAMES.background &&
-          (await forwardBackgroundQueue(batch, env))
-        )
-          return;
-
-        const partitioned =
-          batch.queue === QUEUE_NAMES.background
-            ? partitionBackgroundMessages(batch.messages)
-            : { r2Events: [], v4Jobs: [], retired: [] };
-        for (const retired of partitioned.retired) retired.ack();
-        const dbV4Jobs: typeof partitioned.v4Jobs = [];
-        if (partitioned.v4Jobs.length > 0) {
-          const { handleZeroDbBackgroundJob } =
-            await import("~/server/workflows/background-tasks/dispatch-v4");
-          const quietEnd = quietHoursEnd();
-          const seenFreshSweeps = new Set<string>();
-          for (const entry of partitioned.v4Jobs) {
-            if (quietEnd && quietHoursRoutine(entry.job)) {
-              entry.message.ack();
-              continue;
+  const workload = placed ? "queue.placed" : "queue";
+  return withLogContext(
+    {
+      workload,
+      queue: batch.queue,
+      messageCount: batch.messages.length,
+      ...(forwardId ? { forwardId } : {}),
+    },
+    () =>
+      withCfEnv(env, () =>
+        withInvocationTrace(
+          "cf.queue",
+          async () => {
+            if (
+              batch.queue !== QUEUE_NAMES.telemetry &&
+              batch.queue !== QUEUE_NAMES.background
+            )
+              throw new Error(`Unexpected queue: ${batch.queue}`);
+            if (await staleRoutineBatch(batch)) {
+              for (const message of batch.messages) message.ack();
+              return;
             }
             if (
-              quietEnd &&
-              entry.job.kind === "run_step" &&
-              entry.job.routine === true
-            ) {
-              const delaySeconds = Math.min(
-                43_200,
-                Math.max(
-                  60,
-                  Math.ceil((quietEnd.getTime() - Date.now()) / 1_000),
-                ),
-              );
-              entry.message.retry({ delaySeconds });
-              continue;
-            }
-            const sweepKey = isFreshSweepKickoff(entry.job);
-            if (sweepKey) {
-              if (seenFreshSweeps.has(sweepKey)) {
-                entry.message.ack();
-                continue;
-              }
-              seenFreshSweeps.add(sweepKey);
-            }
-            if (await handleZeroDbBackgroundJob(entry.job)) {
-              entry.message.ack();
-              continue;
-            }
-            dbV4Jobs.push(entry);
-          }
-          dbV4Jobs.sort(
-            (left, right) => v4JobPriority(left.job) - v4JobPriority(right.job),
-          );
-        }
-        if (
-          batch.queue === QUEUE_NAMES.background &&
-          !partitioned.r2Events.length &&
-          !dbV4Jobs.length
-        )
-          return;
+              !placed &&
+              batch.queue === QUEUE_NAMES.background &&
+              (await forwardBackgroundQueue(batch, env))
+            )
+              return;
 
-        // One shared two-socket pool per invocation, closed when it finishes
-        // (docs/infrastructure.md#background-connection-budget).
-        await withInvocationDbOperationMetric(
-          env,
-          {
-            route: `queue:${batch.queue}`,
-            workload: placed ? "queue.placed" : "queue",
-            routine:
-              dbV4Jobs.length > 0 &&
-              !partitioned.r2Events.length &&
-              dbV4Jobs.every((entry) => quietHoursRoutine(entry.job)),
-          },
-          async () => {
-            const { db, withInvocationDb } = await import("~/server/db");
-            await withInvocationDb(
-              env.HYPERDRIVE_BACKGROUND.connectionString,
-              async () => {
-                if (batch.queue === QUEUE_NAMES.telemetry) {
-                  const { processTelemetryQueueBatch } =
-                    await import("~/server/observability/telemetry-queue");
-                  await processTelemetryQueueBatch(db, {
-                    ...batch,
-                    queue: QUEUE_NAMES.telemetry,
-                  });
-                  return;
+            const partitioned =
+              batch.queue === QUEUE_NAMES.background
+                ? partitionBackgroundMessages(batch.messages)
+                : { r2Events: [], v4Jobs: [], retired: [] };
+            for (const retired of partitioned.retired) retired.ack();
+            const dbV4Jobs: typeof partitioned.v4Jobs = [];
+            if (partitioned.v4Jobs.length > 0) {
+              const { handleZeroDbBackgroundJob } =
+                await import("~/server/workflows/background-tasks/dispatch-v4");
+              const quietEnd = quietHoursEnd();
+              const seenFreshSweeps = new Set<string>();
+              for (const entry of partitioned.v4Jobs) {
+                if (quietEnd && quietHoursRoutine(entry.job)) {
+                  entry.message.ack();
+                  continue;
                 }
-
-                if (partitioned.r2Events.length > 0) {
-                  const { handleR2EventNotifications } =
-                    await import("~/server/domains/image/service/r2-event-handler");
-                  const wrote = await handleR2EventNotifications(
-                    db,
-                    partitioned.r2Events,
-                    {
-                      bucketName: env.R2_BUCKET_NAME,
-                      keyPrefix: env.R2_KEY_PREFIX,
-                      captureException: (error) => {
-                        Sentry.captureException(error);
-                      },
-                    },
+                if (
+                  quietEnd &&
+                  entry.job.kind === "run_step" &&
+                  entry.job.routine === true
+                ) {
+                  const delaySeconds = Math.min(
+                    43_200,
+                    Math.max(
+                      60,
+                      Math.ceil((quietEnd.getTime() - Date.now()) / 1_000),
+                    ),
                   );
-                  if (wrote) {
-                    const { recordDatabaseWrite } =
-                      await import("~/server/db/freshness/client");
-                    await recordDatabaseWrite("kernel");
-                  }
+                  entry.message.retry({ delaySeconds });
+                  continue;
                 }
+                const sweepKey = isFreshSweepKickoff(entry.job);
+                if (sweepKey) {
+                  if (seenFreshSweeps.has(sweepKey)) {
+                    entry.message.ack();
+                    continue;
+                  }
+                  seenFreshSweeps.add(sweepKey);
+                }
+                if (await handleZeroDbBackgroundJob(entry.job)) {
+                  entry.message.ack();
+                  continue;
+                }
+                dbV4Jobs.push(entry);
+              }
+              dbV4Jobs.sort(
+                (left, right) =>
+                  v4JobPriority(left.job) - v4JobPriority(right.job),
+              );
+            }
+            if (
+              batch.queue === QUEUE_NAMES.background &&
+              !partitioned.r2Events.length &&
+              !dbV4Jobs.length
+            )
+              return;
 
-                if (dbV4Jobs.length > 0) {
-                  const [{ executeBackgroundJobV4 }, { recordDatabaseWrite }] =
-                    await Promise.all([
-                      import("~/server/workflows/background-tasks/dispatch-v4"),
-                      import("~/server/db/freshness/client"),
-                    ]);
-                  let anySucceeded = false;
-                  for (const entry of dbV4Jobs) {
-                    try {
-                      await executeBackgroundJobV4(db, entry.job);
-                      entry.message.ack();
-                      anySucceeded = true;
-                    } catch (error) {
-                      queueLog.error("v4 background job failed", {
-                        kind: entry.job.kind,
-                        error: getErrorMessage(error),
+            // One shared two-socket pool per invocation, closed when it finishes
+            // (docs/infrastructure.md#background-connection-budget).
+            await withInvocationDbOperationMetric(
+              env,
+              {
+                route: `queue:${batch.queue}`,
+                workload: placed ? "queue.placed" : "queue",
+                routine:
+                  dbV4Jobs.length > 0 &&
+                  !partitioned.r2Events.length &&
+                  dbV4Jobs.every((entry) => quietHoursRoutine(entry.job)),
+              },
+              async () => {
+                const { db, withInvocationDb } = await import("~/server/db");
+                await withInvocationDb(
+                  env.HYPERDRIVE_BACKGROUND.connectionString,
+                  async () => {
+                    if (batch.queue === QUEUE_NAMES.telemetry) {
+                      const { processTelemetryQueueBatch } =
+                        await import("~/server/observability/telemetry-queue");
+                      await processTelemetryQueueBatch(db, {
+                        ...batch,
+                        queue: QUEUE_NAMES.telemetry,
                       });
-                      Sentry.captureException(error);
-                      entry.message.retry({ delaySeconds: 60 });
+                      return;
                     }
-                  }
-                  if (anySucceeded) {
-                    await recordDatabaseWrite("kernel");
-                  }
-                }
+
+                    if (partitioned.r2Events.length > 0) {
+                      const { handleR2EventNotifications } =
+                        await import("~/server/domains/image/service/r2-event-handler");
+                      const wrote = await handleR2EventNotifications(
+                        db,
+                        partitioned.r2Events,
+                        {
+                          bucketName: env.R2_BUCKET_NAME,
+                          keyPrefix: env.R2_KEY_PREFIX,
+                          captureException: (error) => {
+                            Sentry.captureException(error);
+                          },
+                        },
+                      );
+                      if (wrote) {
+                        const { recordDatabaseWrite } =
+                          await import("~/server/db/freshness/client");
+                        await recordDatabaseWrite("kernel");
+                      }
+                    }
+
+                    if (dbV4Jobs.length > 0) {
+                      const [
+                        { executeBackgroundJobV4 },
+                        { recordDatabaseWrite },
+                      ] = await Promise.all([
+                        import("~/server/workflows/background-tasks/dispatch-v4"),
+                        import("~/server/db/freshness/client"),
+                      ]);
+                      let anySucceeded = false;
+                      for (const entry of dbV4Jobs) {
+                        await withLogContext(
+                          {
+                            jobKind: entry.job.kind,
+                            ...(entry.message.id
+                              ? { messageId: entry.message.id }
+                              : {}),
+                            ...(entry.message.attempts !== undefined
+                              ? { attempts: entry.message.attempts }
+                              : {}),
+                          },
+                          async () => {
+                            try {
+                              await executeBackgroundJobV4(db, entry.job);
+                              entry.message.ack();
+                              anySucceeded = true;
+                            } catch (error) {
+                              const unreported = unreportedReason(error);
+                              if (unreported) {
+                                queueLog.warn(
+                                  "v4 background job deferred or retryable",
+                                  {
+                                    kind: entry.job.kind,
+                                    reason: unreported,
+                                    error: getErrorMessage(error),
+                                  },
+                                );
+                              } else {
+                                queueLog.error("v4 background job failed", {
+                                  kind: entry.job.kind,
+                                  error,
+                                });
+                              }
+                              Sentry.captureException(error);
+                              entry.message.retry({ delaySeconds: 60 });
+                            }
+                          },
+                        );
+                      }
+                      if (anySucceeded) {
+                        await recordDatabaseWrite("kernel");
+                      }
+                    }
+                  },
+                );
               },
             );
           },
-        );
-      },
-      {
-        "cubby.workload": placed ? "queue.placed" : "queue",
-        ...(forwardId ? { "cubby.forward.id": forwardId } : {}),
-        "messaging.destination.name": batch.queue,
-        "messaging.batch.message_count": batch.messages.length,
-        ...(batch.messages.some((message) => message.id)
-          ? {
-              "messaging.batch.message_ids": batch.messages
-                .flatMap((message) => (message.id ? [message.id] : []))
-                .slice(0, 50)
-                .join(","),
-            }
-          : {}),
-        "service.version": env.CF_VERSION_METADATA.id,
-        "cubby.telemetry.schema_version": TELEMETRY_SCHEMA_VERSION,
-      },
-    ),
+          {
+            "cubby.workload": placed ? "queue.placed" : "queue",
+            ...(forwardId ? { "cubby.forward.id": forwardId } : {}),
+            "messaging.destination.name": batch.queue,
+            "messaging.batch.message_count": batch.messages.length,
+            ...(batch.messages.some((message) => message.id)
+              ? {
+                  "messaging.batch.message_ids": batch.messages
+                    .flatMap((message) => (message.id ? [message.id] : []))
+                    .slice(0, 50)
+                    .join(","),
+                }
+              : {}),
+            "service.version": env.CF_VERSION_METADATA.id,
+            "cubby.telemetry.schema_version": TELEMETRY_SCHEMA_VERSION,
+          },
+        ),
+      ),
   );
 }

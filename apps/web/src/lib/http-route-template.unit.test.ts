@@ -77,4 +77,10 @@ describe("httpRouteTemplate", () => {
       "/api/calendar/:token/:feed",
     );
   });
+
+  it("recognizes the internal placed background endpoint", () => {
+    expect(httpRouteTemplate("/__internal/background")).toBe(
+      "/__internal/background",
+    );
+  });
 });
