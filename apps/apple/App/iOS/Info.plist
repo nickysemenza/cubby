@@ -60,6 +60,8 @@
 	<string>Cubby reads the clinical health records you choose so you can archive and review your medical history in your household Cubby account. Cubby never writes to Apple Health or shares health data with third parties for advertising.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Cubby reads the Apple Health categories you choose to archive your health, fitness, and nutrition history and show personal trends in your household Cubby account. Cubby never writes to Apple Health or shares health data with third parties for advertising.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Cubby reads the Apple Health data you choose to show your history and nutrition trends. Cubby does not request permission to add or change Apple Health records.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Cubby uses the microphone when you dictate a meal.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
