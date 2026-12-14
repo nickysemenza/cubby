@@ -42,7 +42,7 @@ test("the manifest asks for the companion's permissions and the build carries no
   const manifest = JSON.parse(
     await readFile(join(root, "manifest.json"), "utf8"),
   ) as Record<string, unknown>;
-  expect(manifest["version"]).toBe("0.10.1");
+  expect(manifest["version"]).toBe("0.11.0");
   expect(manifest["name"]).toBe("Cubby Capture");
   expect(manifest["permissions"]).toEqual([
     "storage",
@@ -62,7 +62,7 @@ test("the manifest asks for the companion's permissions and the build carries no
   const packageJson = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   ) as { version: string };
-  expect(packageJson.version).toBe("0.10.1");
+  expect(packageJson.version).toBe("0.11.0");
   // One generic pipeline: no retailer readers, registries or validators.
   const files = await readdir(dist);
   for (const gone of [
@@ -409,6 +409,116 @@ test("a saved connection for an excluded origin never sends requests", async () 
     await quiet();
     expect(blockedRequests).toHaveLength(0);
     expect(harness.mock.calls).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("captures structured evidenceDoc across mixed expanded and collapsed shipments and hydrating SPAs", async () => {
+  const harness = await launch("consented");
+  try {
+    approveShop(harness);
+    await connect(harness);
+    const spaUrl = `${ACCOUNT}/orders/spa-hydrated-701234`;
+    await harness.context.route(spaUrl, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: `<!doctype html><html><head><title>Order page</title></head><body>
+          <main id="app"><p>Loading order...</p></main>
+          <script>
+            setTimeout(() => {
+              document.getElementById("app").innerHTML = \`
+                <h1>Order #SYN-701234</h1>
+                <p>Order Total: $35.00</p>
+                <div class="shipment-expanded">
+                  <div class="order-item">
+                    <a href="/products/kettle?variant=black">Synthetic Kettle</a>
+                    <span>$20.00</span>
+                  </div>
+                </div>
+                <div class="shipment-collapsed" style="display:none">
+                  <div class="order-item">
+                    <a href="/products/mug?variant=blue">Synthetic Mug</a>
+                    <span>$15.00</span>
+                  </div>
+                </div>
+                <div id="account-info" style="display:none">
+                  Account ref PRIVATE_SENTINEL
+                </div>
+                <ul style="display:none">
+                  <li>Account ref HIDDEN_LI_SECRET</li>
+                </ul>
+                <button aria-expanded="false" aria-controls="shipment-note-panel">
+                  Show shipment notes
+                </button>
+                <div id="shipment-note-panel" style="display:none">
+                  <p>Disclosed shipment note</p>
+                </div>
+                <div style="display:none">
+                  <h2>Customers also bought</h2>
+                  <div class="order-item">
+                    <a href="/products/hidden-promo">Hidden Promo Item</a>
+                    <span>$49.00</span>
+                  </div>
+                </div>
+                <div style="display:none">
+                  <h2>Customers also bought</h2>
+                  <a href="/products/flat-promo">Flat Hidden Promo</a>
+                  <span>$55.00</span>
+                </div>
+                <section>
+                  <h2>Customers also bought</h2>
+                  <div class="order-item">
+                    <a href="/products/promo">Promo Recommendation</a>
+                    <span>$99.00</span>
+                  </div>
+                </section>
+              \`;
+            }, 900);
+          </script>
+        </body></html>`,
+      }),
+    );
+
+    await visit(harness, spaUrl);
+    await expect
+      .poll(() => passiveClips(harness).length, { timeout: 10_000 })
+      .toBe(1);
+    const [clip] = passiveClips(harness);
+    expect(clip!.orderId).toBe("SYN-701234");
+    expect(clip!.lineEvidence?.map((line) => line.title)).toEqual([
+      "Synthetic Kettle",
+      "Synthetic Mug",
+    ]);
+    expect(clip!.evidenceDoc).toBeDefined();
+    expect(
+      clip!.evidenceDoc!.blocks.some(
+        (block) =>
+          block.text.includes("Synthetic Mug") && block.collapsed === true,
+      ),
+    ).toBe(true);
+    expect(clip!.evidenceDoc!.links.map((link) => link.href)).toEqual([
+      `${ACCOUNT}/products/kettle?variant=black`,
+      `${ACCOUNT}/products/mug?variant=blue`,
+    ]);
+    expect(
+      clip!.evidenceDoc!.blocks.some(
+        (block) =>
+          block.text.includes("Disclosed shipment note") &&
+          block.collapsed === true,
+      ),
+    ).toBe(true);
+    expect(
+      clip!.evidenceDoc!.blocks.some(
+        (block) =>
+          block.text.includes("Promo Recommendation") ||
+          block.text.includes("Hidden Promo Item") ||
+          block.text.includes("Flat Hidden Promo") ||
+          block.text.includes("PRIVATE_SENTINEL") ||
+          block.text.includes("HIDDEN_LI_SECRET"),
+      ),
+    ).toBe(false);
   } finally {
     await harness.cleanup();
   }

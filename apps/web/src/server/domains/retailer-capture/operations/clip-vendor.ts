@@ -1,5 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -18,6 +18,7 @@ import { vendorNameResolution } from "~/server/domains/vendor/policy/vendor-iden
 import {
   financialAccount,
   financialTransaction,
+  ledgerParty,
   purchase,
 } from "~/server/generated/entity-table-definitions.gen";
 import { vendor } from "~/server/generated/identity-storage-tables.gen";
@@ -161,11 +162,24 @@ export async function ledgerCorroborates(
       financialAccount,
       eq(financialAccount.id, financialTransaction.accountId),
     )
+    .leftJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, financialAccount.ledgerPartyId),
+        isNull(ledgerParty.deletedAt),
+      ),
+    )
     .where(
       and(
         isNull(financialTransaction.deletedAt),
         isNull(financialAccount.deletedAt),
-        eq(financialAccount.ledgerPartyId, member.ledgerPartyId),
+        // The member's own accounts plus explicitly shared household accounts
+        // corroborate; unassigned accounts and another member's personal
+        // account never vouch.
+        or(
+          eq(financialAccount.ledgerPartyId, member.ledgerPartyId),
+          eq(ledgerParty.kind, "household"),
+        ),
         // A spending outflow is a positive `purchase` amount; a refund,
         // transfer or credit of the same magnitude never vouches for it.
         eq(financialTransaction.kind, "purchase"),

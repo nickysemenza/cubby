@@ -1,21 +1,28 @@
 import {
   DEFAULT_BROWSER_COMPANION_SETTINGS,
   type BrowserClipInput,
+  type BrowserEvidenceDocument,
 } from "@cubby/schemas/browser-companion";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
+import {
+  canFirstVisitEnrich,
+  decidePreReadOrderRoute,
+} from "../policy/order-clip-route";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
 import {
   claimUrlKey,
   ClipRefusal,
+  formatEvidenceDoc,
   handleClip,
   lineLinksFor,
   replayAliases,
+  resolveEvidenceBindings,
   safeLineEvidence,
   taskPageMatches,
   titlesMatch,
@@ -58,6 +65,9 @@ const extracted: BrowserExtractedOrder = {
       unitPrice: null,
       amount: 10,
       sku: null,
+      sourceBlockIds: [],
+      productLinkId: null,
+      imageId: null,
     },
   ],
   charges: [{ kind: "tax", label: "Tax", amount: 2.5 }],
@@ -393,27 +403,41 @@ describe("order clips", () => {
     expect(p.ingestOrder).not.toHaveBeenCalled();
   });
 
-  it("uses the page's JSON-LD order without a model call", async () => {
+  it("uses JSON-LD alone when no visible text exists, and supplements payment when receipt text is present", async () => {
     const p = ports();
+    const jsonLdOrder = {
+      "@type": "Order",
+      orderNumber: "SYN-1001",
+      orderDate: "2026-01-15",
+      totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
+      acceptedOffer: [
+        { price: "10.00", itemOffered: { name: "Synthetic widget" } },
+      ],
+    };
     await run(
       input({
         destination: "auto",
-        jsonLd: [
-          {
-            "@type": "Order",
-            orderNumber: "SYN-1001",
-            orderDate: "2026-01-15",
-            totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
-            acceptedOffer: [
-              { price: "10.00", itemOffered: { name: "Synthetic widget" } },
-            ],
-          },
-        ],
+        compactText: undefined,
+        jsonLd: [jsonLdOrder],
       }),
       p,
     );
     expect(p.extractOrder).not.toHaveBeenCalled();
     expect(p.ingestOrder).toHaveBeenCalledOnce();
+
+    // JSON-LD never carries printed payment amounts, so when visible receipt
+    // text is present, the model supplements payment details while keeping
+    // any JSON-LD conflict signals.
+    const withText = ports();
+    await run(
+      input({
+        destination: "auto",
+        compactText: "Order #SYN-1001 Visa ending 0000 $12.50",
+        jsonLd: [jsonLdOrder],
+      }),
+      withText,
+    );
+    expect(withText.extractOrder).toHaveBeenCalledOnce();
   });
 
   it("refuses a denied domain before reading anything", async () => {
@@ -1429,6 +1453,475 @@ describe("round 2 containment", () => {
           exactVendorIds: [store.vendorId],
         }),
       );
+    });
+  });
+
+  describe("structured evidence binding & first-visit enrichment", () => {
+    const IMG1 = parseShortcodeFor("image", "IMG-AAAA");
+    const IMG2 = parseShortcodeFor("image", "IMG-AAAB");
+    const doc: BrowserEvidenceDocument = {
+      blocks: [
+        {
+          id: "b1",
+          text: "Synthetic widget — Red · $10.00",
+          groupId: "g1",
+          linkIds: ["L1"],
+          imageIds: ["I1"],
+        },
+        {
+          id: "b2",
+          text: "Synthetic widget — Blue · $10.00",
+          groupId: "g2",
+          linkIds: ["L2"],
+          imageIds: ["I2"],
+          collapsed: true,
+        },
+      ],
+      links: [
+        {
+          id: "L1",
+          href: "https://shop.example.test/products/widget?variant=red",
+          text: "Synthetic widget",
+          groupId: "g1",
+        },
+        {
+          id: "L2",
+          href: "https://shop.example.test/products/widget?variant=blue",
+          text: "Synthetic widget",
+          groupId: "g2",
+        },
+        {
+          id: "L3",
+          href: "https://other.invalid/products/hijack",
+          text: "Off-store link",
+          groupId: "g1",
+        },
+      ],
+      images: [
+        {
+          id: "I1",
+          url: "https://cdn.example.test/red.jpg",
+          alt: "Red widget",
+          groupId: "g1",
+          stagedMediaKey: IMG1,
+        },
+        {
+          id: "I2",
+          url: "https://cdn.example.test/blue.jpg",
+          alt: "Blue widget",
+          groupId: "g2",
+          stagedMediaKey: IMG2,
+        },
+      ],
+    };
+
+    it("binds identical-title items in distinct groups deterministically and rejects cross-group or invented IDs", () => {
+      expect(formatEvidenceDoc(doc)).toContain(
+        "[b2 g=g2 collapsed] [L2] [I2] Synthetic widget — Blue · $10.00",
+      );
+      const order: BrowserExtractedOrder = {
+        ...extracted,
+        lines: [
+          {
+            ...extracted.lines[0]!,
+            title: "Synthetic widget",
+            amount: 10,
+            sourceBlockIds: ["b1"],
+            productLinkId: "L1",
+            imageId: "I1",
+          },
+          {
+            ...extracted.lines[0]!,
+            title: "Synthetic widget",
+            amount: 10,
+            sourceBlockIds: ["b2"],
+            productLinkId: "L2",
+            imageId: "I2",
+          },
+          {
+            ...extracted.lines[0]!,
+            title: "Cross-group hijack",
+            amount: 10,
+            sourceBlockIds: ["b1"],
+            productLinkId: "L2",
+            imageId: "I2",
+          },
+          {
+            ...extracted.lines[0]!,
+            title: "Off-store link rejected",
+            amount: 10,
+            sourceBlockIds: ["b1"],
+            productLinkId: "L3",
+            imageId: "I99",
+          },
+          {
+            ...extracted.lines[0]!,
+            title: "Ungrounded citation rejected",
+            amount: 10,
+            sourceBlockIds: [],
+            productLinkId: "L1",
+            imageId: "I1",
+          },
+          {
+            ...extracted.lines[0]!,
+            title: "Duplicate staged key claimed once",
+            amount: 10,
+            sourceBlockIds: ["b1"],
+            productLinkId: "L1",
+            imageId: "I1",
+          },
+          {
+            ...extracted.lines[0]!,
+            title: "Multi-group citation rejected",
+            amount: 10,
+            sourceBlockIds: ["b1", "b2"],
+            productLinkId: "L1",
+            imageId: "I2",
+          },
+        ],
+      };
+
+      const { lineLinks, boundLines } = resolveEvidenceBindings(
+        order,
+        doc,
+        "shop.example.test",
+      );
+      expect(lineLinks.get(0)).toEqual({
+        productUrl: "https://shop.example.test/products/widget?variant=red",
+        imageUrl: "https://cdn.example.test/red.jpg",
+      });
+      expect(lineLinks.get(1)).toEqual({
+        productUrl: "https://shop.example.test/products/widget?variant=blue",
+        imageUrl: "https://cdn.example.test/blue.jpg",
+      });
+      expect(lineLinks.has(2)).toBe(false);
+      expect(lineLinks.has(3)).toBe(false);
+      expect(lineLinks.has(4)).toBe(false);
+      expect(lineLinks.has(6)).toBe(false);
+      expect(boundLines.map((row) => row.stagedMediaKey)).toEqual([
+        IMG1,
+        IMG2,
+        undefined,
+      ]);
+    });
+
+    it("enriches a financially equivalent itemized Purchase on first passive visit and records its fingerprint", async () => {
+      const p = ports({
+        orderMemory: vi.fn(async () => ({
+          ...NO_MEMORY,
+          purchase: { ...booked({ missingCoverCount: 1 }), totalMinor: 1250n },
+        })),
+        extractOrder: vi.fn(async () => ({
+          ...extracted,
+          lines: [
+            {
+              ...extracted.lines[0]!,
+              sourceBlockIds: ["b1"],
+              productLinkId: "L1",
+              imageId: "I1",
+            },
+          ],
+        })),
+      });
+      const out = await run(
+        input({
+          trigger: "passive",
+          orderId: "SYN-1001",
+          compactText: "Order #SYN-1001 Total $12.50",
+          evidenceDoc: doc,
+        }),
+        p,
+        APPROVED,
+      );
+      expect(out.stage).toBe("updated");
+      expect(p.ingestOrder).not.toHaveBeenCalled();
+      expect(p.enrichOrder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          linkUnlinkedProducts: false,
+          lines: [
+            expect.objectContaining({
+              title: "Synthetic widget",
+              productUrl:
+                "https://shop.example.test/products/widget?variant=red",
+              imageUrl: "https://cdn.example.test/red.jpg",
+              stagedMediaKey: IMG1,
+            }),
+          ],
+        }),
+      );
+      expect(p.rememberOrder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderId: "SYN-1001",
+          fingerprint: expect.any(String),
+        }),
+      );
+    });
+
+    it("falls back to full ingestion when the booked total differs on first passive visit", async () => {
+      const p = ports({
+        orderMemory: vi.fn(async () => ({
+          ...NO_MEMORY,
+          purchase: { ...booked({ missingCoverCount: 1 }), totalMinor: 9999n },
+        })),
+        extractOrder: vi.fn(async () => ({
+          ...extracted,
+          lines: [
+            {
+              ...extracted.lines[0]!,
+              sourceBlockIds: ["b1"],
+              productLinkId: "L1",
+              imageId: "I1",
+            },
+          ],
+        })),
+      });
+      await run(
+        input({
+          trigger: "passive",
+          orderId: "SYN-1001",
+          compactText: "Order #SYN-1001 Total $12.50",
+          evidenceDoc: doc,
+        }),
+        p,
+        APPROVED,
+      );
+      expect(p.ingestOrder).toHaveBeenCalledOnce();
+    });
+
+    it("pure routing helper enforces hold priority and first-visit equivalence checks", () => {
+      const state: PurchaseState = {
+        stage: "settled",
+        itemized: true,
+        unlinkedItemCount: 0,
+        missingCoverCount: 1,
+        hasHeldEvidence: false,
+        completenessScore: 0.8,
+        openGapCount: 0,
+        openGaps: [],
+      };
+      expect(
+        decidePreReadOrderRoute({
+          intent: "enrich",
+          trigger: "manual",
+          held: true,
+          cues: [],
+          fingerprint: "fp1",
+          recordedFingerprint: "fp1",
+          hasExistingPurchase: true,
+          existingState: state,
+          hasLineLinks: true,
+          vendorResolved: true,
+          storeKind: "resolved",
+        }),
+      ).toEqual({
+        kind: "hold",
+        reasons: ["existing_browser_hold"],
+        useTier1Preview: false,
+      });
+      expect(
+        canFirstVisitEnrich({
+          trigger: "passive",
+          intent: "save",
+          recordedFingerprint: null,
+          existing: { state, totalMinor: 1250n },
+          extracted,
+          cues: [],
+          conservation: null,
+          hasEnrichmentData: true,
+        }),
+      ).toBe(true);
+      expect(
+        canFirstVisitEnrich({
+          trigger: "passive",
+          intent: "save",
+          recordedFingerprint: null,
+          existing: { state, totalMinor: 1250n },
+          extracted: {
+            ...extracted,
+            tender: "single_payment",
+            payments: [
+              {
+                tender: "card",
+                label: "Card 1",
+                amount: 6,
+                cardLastFour: "1111",
+              },
+              {
+                tender: "card",
+                label: "Card 2",
+                amount: 6.5,
+                cardLastFour: "2222",
+              },
+            ],
+          },
+          cues: [],
+          conservation: null,
+          hasEnrichmentData: true,
+        }),
+      ).toBe(false);
+    });
+
+    it("holds when high-confidence JSON-LD financial facts disagree with the payment-supplement model read", async () => {
+      const p = ports({
+        ledgerCorroborates: vi.fn(async () => true),
+        extractOrder: vi.fn(async () => ({
+          ...extracted,
+          currency: "USD",
+          total: 10,
+          lines: [{ ...extracted.lines[0]!, amount: 10 }],
+          charges: [],
+          payments: [
+            {
+              tender: "card" as const,
+              label: "Visa ending 0000",
+              amount: 10,
+              cardLastFour: "0000",
+            },
+          ],
+        })),
+      });
+      const out = await run(
+        input({
+          orderId: "SYN-1001",
+          compactText: "Order #SYN-1001 paid Visa ending 0000 $10.00",
+          jsonLd: [
+            {
+              "@type": "Order",
+              orderNumber: "SYN-1001",
+              orderDate: "2026-01-15",
+              price: 15,
+              priceCurrency: "CAD",
+              acceptedOffer: [
+                {
+                  "@type": "Offer",
+                  itemOffered: { "@type": "Product", name: "Synthetic widget" },
+                  price: 15,
+                  orderQuantity: 1,
+                },
+              ],
+            },
+          ],
+        }),
+        p,
+        APPROVED,
+      );
+      expect(out.stage).toBe("needs_review");
+      expect(out.reviewReasons).toContain("extraction_warnings");
+    });
+
+    it("merges verified fallback lineEvidence for uncited lines when evidenceDoc bindings are partial", async () => {
+      const p = ports({
+        orderMemory: vi.fn(async () => ({
+          ...NO_MEMORY,
+          purchase: { ...booked({ missingCoverCount: 2 }), totalMinor: 2000n },
+        })),
+        extractOrder: vi.fn(async () => ({
+          ...extracted,
+          total: 20,
+          subtotal: 20,
+          charges: [],
+          payments: [
+            {
+              tender: "card" as const,
+              label: "Visa ending 0000",
+              amount: 20,
+              cardLastFour: "0000",
+            },
+          ],
+          lines: [
+            {
+              ...extracted.lines[0]!,
+              title: "Synthetic widget",
+              amount: 10,
+              sourceBlockIds: ["b1"],
+              productLinkId: "L1",
+              imageId: "I1",
+            },
+            {
+              ...extracted.lines[0]!,
+              title: "Synthetic gadget",
+              amount: 10,
+              sourceBlockIds: [],
+              productLinkId: null,
+              imageId: null,
+            },
+          ],
+        })),
+      });
+      const out = await run(
+        input({
+          trigger: "passive",
+          orderId: "SYN-1001",
+          compactText: "Order #SYN-1001 Total $20.00",
+          evidenceDoc: doc,
+          lineEvidence: [
+            {
+              title: "Synthetic widget",
+              amount: 10,
+              productUrl:
+                "https://shop.example.test/products/widget?variant=red",
+              imageUrl: "https://cdn.example.test/red.jpg",
+              stagedMediaKey: IMG1,
+            },
+            {
+              title: "Synthetic gadget",
+              amount: 10,
+              productUrl: "https://shop.example.test/products/gadget",
+              imageUrl: "https://cdn.example.test/gadget.jpg",
+              stagedMediaKey: IMG2,
+            },
+          ],
+        }),
+        p,
+        APPROVED,
+      );
+      expect(out.stage).toBe("updated");
+      expect(p.enrichOrder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lines: [
+            expect.objectContaining({
+              title: "Synthetic widget",
+              stagedMediaKey: IMG1,
+            }),
+            expect.objectContaining({
+              title: "Synthetic gadget",
+              productUrl: "https://shop.example.test/products/gadget",
+              stagedMediaKey: IMG2,
+            }),
+          ],
+        }),
+      );
+    });
+  });
+
+  describe("recipe clips", () => {
+    const STAGED = parseShortcodeFor("image", "IMG-AAAA");
+
+    it("attaches browser-staged photos to imported recipes and falls back to compactText when recipeHtml is absent", async () => {
+      const p = ports();
+      const out = await run(
+        input({
+          destination: "recipe",
+          pageUrl: "https://recipes.example.test/chili-oil",
+          title: "Synthetic Chili Oil",
+          compactText: "Ingredients: 1 cup oil, 2 tbsp chili flakes.",
+          stagedMediaKeys: [STAGED],
+        }),
+        p,
+      );
+      expect(out.stage).toBe("created");
+      expect(out.attachedMedia).toEqual([STAGED]);
+      expect(p.importRecipe).toHaveBeenCalledWith({
+        text: "Ingredients: 1 cup oil, 2 tbsp chili flakes.",
+        url: "https://recipes.example.test/chili-oil",
+        hasStagedImages: true,
+      });
+      expect(p.attachStaged).toHaveBeenCalledWith({
+        entityKind: "recipe",
+        entityId: "REC-AAAA",
+        uploadId: STAGED,
+        sourcePageUrl: "https://recipes.example.test/chili-oil",
+      });
     });
   });
 });

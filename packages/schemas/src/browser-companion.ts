@@ -457,6 +457,44 @@ const browserClipTrigger = z.enum([
 export type BrowserClipTrigger = z.infer<typeof browserClipTrigger>;
 
 const BROWSER_LINE_EVIDENCE_MAX = 100;
+const EVIDENCE_ID = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,15}$/u);
+
+const browserEvidenceBlock = z.strictObject({
+  id: EVIDENCE_ID,
+  text: z.string().trim().min(1).max(600),
+  groupId: EVIDENCE_ID.optional(),
+  linkIds: z.array(EVIDENCE_ID).max(16).optional(),
+  imageIds: z.array(EVIDENCE_ID).max(8).optional(),
+  collapsed: z.boolean().optional(),
+});
+
+const browserEvidenceLink = z.strictObject({
+  id: EVIDENCE_ID,
+  href: httpsUrl,
+  text: z.string().trim().max(300).optional(),
+  groupId: EVIDENCE_ID.optional(),
+});
+
+const browserEvidenceImage = z.strictObject({
+  id: EVIDENCE_ID,
+  url: httpsUrl,
+  alt: z.string().trim().max(300).optional(),
+  groupId: EVIDENCE_ID.optional(),
+  stagedMediaKey: imageShortcode.optional(),
+});
+
+/**
+ * Structured main-content evidence read from one page pass: ordered text blocks
+ * with stable IDs, optional item-container `groupId`s, and indexed links and
+ * images. The model cites block/link/image IDs and the server resolves and
+ * verifies provenance and URL safety deterministically.
+ */
+const browserEvidenceDocument = z.strictObject({
+  blocks: z.array(browserEvidenceBlock).max(160),
+  links: z.array(browserEvidenceLink).max(120),
+  images: z.array(browserEvidenceImage).max(60),
+});
+export type BrowserEvidenceDocument = z.infer<typeof browserEvidenceDocument>;
 
 /**
  * One order row as the page printed it, with the literal links and image the
@@ -507,6 +545,8 @@ export const browserClipInput = z.strictObject({
     .array(browserLineEvidence)
     .max(BROWSER_LINE_EVIDENCE_MAX)
     .optional(),
+  /** Indexed main-content blocks, links and images for deterministic asset binding. */
+  evidenceDoc: browserEvidenceDocument.optional(),
   /** Cleaned visible text; inputs, passwords and tokens already stripped. */
   compactText: z.string().max(60_000).optional(),
   tables: z

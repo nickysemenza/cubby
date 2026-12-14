@@ -234,6 +234,9 @@ export function orderFromJsonLd(
       unitPrice: unit,
       amount: unit === null ? null : Math.round(unit * quantity * 100) / 100,
       sku: text(offered.sku ?? offered.gtin ?? offered.mpn),
+      sourceBlockIds: [],
+      productLinkId: null,
+      imageId: null,
     };
   });
   const total = dollars(
@@ -386,6 +389,9 @@ export function pageConflictCues(bundle: {
         rows: readonly (readonly string[])[];
       }[]
     | undefined;
+  evidenceDoc?:
+    | { blocks: readonly { text: string; collapsed?: boolean | undefined }[] }
+    | undefined;
   jsonLd?: readonly unknown[] | undefined;
 }): string[] {
   const orders = jsonLdOrders(bundle.jsonLd ?? []);
@@ -404,11 +410,19 @@ export function pageConflictCues(bundle: {
       ),
     )
     .join("\n");
+  const evidenceText = (bundle.evidenceDoc?.blocks ?? [])
+    .map((block) => block.text)
+    .join("\n");
   // The lifecycle, refund and tender words a clean receipt never carries are
   // `cubby-capture`'s settlement cues, the same ones the extension reads.
   if (
     captureWasm.detect_settlement_cues(
-      [bundle.title ?? "", bundle.compactText ?? "", tableText].join("\n"),
+      [
+        bundle.title ?? "",
+        bundle.compactText ?? "",
+        tableText,
+        evidenceText,
+      ].join("\n"),
       [...(bundle.jsonLd ?? [])],
     ).conflict
   )

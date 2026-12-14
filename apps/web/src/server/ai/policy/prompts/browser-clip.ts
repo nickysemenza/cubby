@@ -39,6 +39,12 @@ export const browserExtractedOrderSchema = z.object({
       /** Printed line total actually charged for this line, in dollars. */
       amount: z.number().nullable(),
       sku: z.string().nullable(),
+      /** Block IDs (`b1`, `b2`, ...) from `evidence` that print this line. */
+      sourceBlockIds: z.array(z.string()),
+      /** Indexed product link ID (`L1`, ...) from this line's block or group, else null. */
+      productLinkId: z.string().nullable(),
+      /** Indexed image ID (`I1`, ...) from this line's block or group, else null. */
+      imageId: z.string().nullable(),
     }),
   ),
   charges: z.array(
@@ -121,6 +127,8 @@ export type BrowserClipBundle = {
   tables: string;
   /** Row-associated order lines the page printed, when the client read them. */
   lineRows?: string;
+  /** Structured main-content blocks with indexed `[L#]` links and `[I#]` images. */
+  evidence?: string;
 };
 
 const bundleMessage = (bundle: BrowserClipBundle) =>
@@ -130,6 +138,7 @@ const bundleMessage = (bundle: BrowserClipBundle) =>
     text: bundle.compactText,
     tables: bundle.tables,
     ...(bundle.lineRows ? { lineRows: bundle.lineRows } : {}),
+    ...(bundle.evidence ? { evidence: bundle.evidence } : {}),
   });
 
 const ORDER_EXTRACTION_RULES = [
@@ -138,6 +147,7 @@ const ORDER_EXTRACTION_RULES = [
   "orderId is the number the page labels as the order, order number or confirmation number. Never use a tracking, shipment, invoice-only, card or phone number, and never a number taken from the page URL.",
   "Format orderedAt and refund creditedAt as ISO YYYY-MM-DD (convert printed dates like 'April 5, 2026' or 'Mar 9, 2026' to '2026-04-05' or '2026-03-09'). Use null if no order date is printed.",
   "Lines: one per purchased item, with its printed line total as amount. For a weighed item (produce, deli, meat), set quantity to the printed weight, unit to its printed unit (lb, kg, oz) and unitPrice to the printed price per unit; amount is the final printed charge for that line, not an estimate. For a substituted item, use the item actually delivered and its charged amount. Omit items printed as unavailable, removed or not charged.",
+  "Provenance and asset IDs: when `evidence` is present, cite the exact block IDs (`b1`, `b2`, ...) in `sourceBlockIds` where each purchased item appears, and set `productLinkId` (`L1`, ...) and `imageId` (`I1`, ...) to the exact link and image ID attached to that item's own block or `g#` group (or null if none). Never invent an ID or borrow an ID from another item or group. When `evidence` is absent, set `sourceBlockIds` to [] and `productLinkId` / `imageId` to null.",
   "Charges, never lines: shipping or delivery, tax, fees (service, bag, bottle deposit), tips, and discounts or coupons (negative amounts). A per-item discount printed under a line is a discount charge.",
   "subtotal is the printed item subtotal before charges, when shown.",
   "total is the final printed grand total charged for the order (after discounts, before any refund). If the page prints both an estimated and a final total, use the final one.",
@@ -145,7 +155,7 @@ const ORDER_EXTRACTION_RULES = [
   "refunds: each printed refund or return credit for this order, with toStoredValue true when credited to a gift card or store balance. Never subtract a refund from total.",
   "Set tender to single_payment only when exactly one card, wallet or bank payment covers the whole grand total and nothing else applies; split_or_stored_value when a gift card, points, store credit or several payments apply; not_printed when the payment is not shown. Also list any gift card, points, store credit, split tender or pending refund in tenderNotes.",
   "Set currency to the ISO 4217 code only when the page prints or states it (a $ sign on a US store page states USD).",
-  "Set confidence high only when the order number, date, every line amount and the grand total are printed and legible. List anything uncertain (estimated weights, pending charges, partially shipped orders) in warnings.",
+  "Set confidence high only when the order number, date, every line amount and the grand total are printed and legible. Leave warnings empty for normal completed or delivered orders with clear final amounts (even if split across multiple deliveries or showing a waived/free shipping note); only add warnings when money or fulfillment is genuinely uncertain (estimated weights, pending charges, unshipped or cancelled items).",
 ].join("\n");
 
 export function browserOrderExtractionRequest(

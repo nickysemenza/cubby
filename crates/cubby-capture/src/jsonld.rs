@@ -242,6 +242,7 @@ static LD_FIELDS: LazyLock<HashMap<&'static str, Vec<&'static str>>> = LazyLock:
         ("paymentmethod", join(&[NAMED, ENUM_OBJECT])),
         ("orderstatus", join(&[NAMED, ENUM_OBJECT])),
         ("paymentstatustype", join(&[NAMED, ENUM_OBJECT])),
+        ("webpage", vec!["@type", "@id", "mainEntity"]),
     ])
 });
 
@@ -251,6 +252,7 @@ fn alias(name: &str) -> &str {
         "aggregateoffer" => "offer",
         "unitpricespecification" => "pricespecification",
         "paymentcard" | "creditcard" => "paymentmethod",
+        "itempage" | "article" | "newsarticle" | "blogposting" => "webpage",
         other => other,
     }
 }
@@ -689,5 +691,35 @@ mod tests {
             .map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned()))
             .collect();
         assert_eq!(scrub_open_graph(&again, BASE), scrubbed);
+    }
+
+    #[test]
+    fn webpage_main_entity_keeps_recipe_and_drops_wrapper_metadata() {
+        let scrubbed = scrub_json_ld(
+            &[json!({
+                "@context": "https://schema.org",
+                "@type": "WebPage",
+                "name": "Example Blog",
+                "author": { "@type": "Person", "email": "chef@example.test" },
+                "mainEntity": {
+                    "@type": "Recipe",
+                    "name": "Synthetic Chili Oil",
+                    "recipeIngredient": ["1 cup neutral oil", "2 tbsp chili flakes"]
+                }
+            })],
+            BASE,
+        );
+        assert_eq!(
+            scrubbed,
+            [json!({
+                "@context": "https://schema.org",
+                "@type": "WebPage",
+                "mainEntity": {
+                    "@type": "Recipe",
+                    "name": "Synthetic Chili Oil",
+                    "recipeIngredient": ["1 cup neutral oil", "2 tbsp chili flakes"]
+                }
+            })]
+        );
     }
 }

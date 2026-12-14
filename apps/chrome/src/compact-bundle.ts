@@ -48,6 +48,39 @@ type BundleLine = {
   imageSrc?: string;
 };
 
+/** One structured main-content block in `PageBundle.evidenceDoc`. */
+type BundleEvidenceBlock = {
+  id: string;
+  text: string;
+  groupId?: string;
+  linkIds?: string[];
+  imageIds?: string[];
+  collapsed?: boolean;
+};
+
+/** One indexed same-store link in `PageBundle.evidenceDoc`. */
+type BundleEvidenceLink = {
+  id: string;
+  href: string;
+  text?: string;
+  groupId?: string;
+};
+
+/** One indexed image in `PageBundle.evidenceDoc` (`url` is stripped of query/fragment). */
+type BundleEvidenceImage = {
+  id: string;
+  url: string;
+  alt?: string;
+  groupId?: string;
+};
+
+/** One structured main-content evidence document for deterministic LLM asset binding. */
+type BundleEvidenceDoc = {
+  blocks: BundleEvidenceBlock[];
+  links: BundleEvidenceLink[];
+  images: BundleEvidenceImage[];
+};
+
 /** One order card or row of an order list, with its own detail link. */
 export type BundleOrderRow = { orderId: string; detailUrl: string };
 
@@ -72,10 +105,16 @@ export type PageBundle = {
   lines: string[];
   /** Repeated order-item rows with a printed amount, at most 100. */
   orderLines: BundleLine[];
+  /** Structured main-content blocks, links and images, read in one pass. */
+  evidenceDoc?: BundleEvidenceDoc;
+  /** Full fetchable image URLs keyed by `evidenceDoc.images[].id`; stays in the worker. */
+  evidenceImageSources?: Record<string, string>;
   /** Same-row (order number, detail link) pairs of an order list. */
   orderRows: BundleOrderRow[];
   /** Order-number query parameters of the page URL, and whether the page shows them. */
   queryOrderIds: { value: string; shown: boolean }[];
+  /** Length/hash snapshot of `document.body` at read time; stays in the worker for SPA settle checks. */
+  domSignature?: string;
   /** A sign-in, CAPTCHA or bot challenge rather than the page asked for. */
   challenge: boolean;
   /** A cart or checkout form, not a finished order. */
@@ -192,6 +231,7 @@ export function compactPageBundle(limits: {
    */
   const CART_SIDEBAR =
     "[aria-label*='shopping cart' i],[aria-label*='mini cart' i],#ewc,[id^='ewc-' i],[id^='nav-flyout-ewc' i],[class^='ewc-' i],[class*=' ewc-' i],[id*='minicart' i],[class*='minicart' i],[class*='mini-cart' i],[class*='cart-drawer' i],[class*='cart-sidebar' i],[class*='cart-flyout' i],[id*='cart-flyout' i],[data-feature-name*='cart' i]";
+  const SITE_CHROME = "nav,footer,[role='navigation'],[role='contentinfo']";
   const NON_LINE_CHROME = `nav,footer,aside,[class*='carousel' i],[aria-roledescription='carousel' i],[class*='recently-viewed' i],[id*='recently-viewed' i],[class*='related-product' i],[id*='similarities' i],${CART_SIDEBAR}`;
 
   /**
@@ -407,6 +447,7 @@ export function compactPageBundle(limits: {
     // `{"alternateName": "OrderCancelled"}`).
     orderstatus: [...NAMED, "value", "@value", "url", "alternateName"],
     paymentstatustype: [...NAMED, "value", "@value", "url", "alternateName"],
+    webpage: ["@type", "@id", "mainEntity"],
   };
   // Schema.org subtypes that read exactly like an allowed type.
   const LD_ALIASES: Record<string, string> = {
@@ -414,6 +455,10 @@ export function compactPageBundle(limits: {
     unitpricespecification: "pricespecification",
     paymentcard: "paymentmethod",
     creditcard: "paymentmethod",
+    itempage: "webpage",
+    article: "webpage",
+    newsarticle: "webpage",
+    blogposting: "webpage",
   };
   /**
    * What an object without `@type` is read as, by the field holding it. An
@@ -718,7 +763,13 @@ export function compactPageBundle(limits: {
       node = walker.nextNode()
     ) {
       const parent = node.parentElement;
-      if (!parent || !visible(parent) || parent.closest(CART_SIDEBAR)) continue;
+      if (
+        !parent ||
+        !visible(parent) ||
+        parent.closest(CART_SIDEBAR) ||
+        parent.closest(SITE_CHROME)
+      )
+        continue;
       const block = parent.closest(
         "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th",
       );
@@ -742,6 +793,22 @@ export function compactPageBundle(limits: {
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
       if (parent && visible(parent)) text += " " + (node.textContent ?? "");
+    }
+    return text;
+  };
+
+  /**
+   * Text inside a collapsed disclosure panel, still strictly excluding
+   * `PRIVATE` descendants (inputs, options, scripts, `[aria-hidden=true]`,
+   * `[hidden]`, `contenteditable`, `[data-private]`, `[data-sensitive]`).
+   */
+  const nonPrivateText = (root: Element) => {
+    let text = "";
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (parent && !parent.closest(PRIVATE))
+        text += " " + (node.textContent ?? "");
     }
     return text;
   };
@@ -1008,7 +1075,12 @@ export function compactPageBundle(limits: {
       ),
     ].slice(0, 6_000)) {
       if (lines.length >= 120) break;
-      if (!visible(element) || element.closest(CART_SIDEBAR)) continue;
+      if (
+        !visible(element) ||
+        element.closest(CART_SIDEBAR) ||
+        element.closest(SITE_CHROME)
+      )
+        continue;
       // A leaf-ish block: its own text, not a whole layout section.
       if (element.querySelector("h1,h2,h3,p,li,tr,table,section")) continue;
       const text = elementText(element);
@@ -1123,7 +1195,7 @@ export function compactPageBundle(limits: {
       allowCollapsed ? !element.closest(PRIVATE) : visible(element);
     const readText = (element: Element) =>
       allowCollapsed
-        ? clean(element.textContent ?? "")
+        ? clean(nonPrivateText(element))
         : clean(visibleText(element));
     let fallbackAnchor: {
       title: string;
@@ -1238,8 +1310,8 @@ export function compactPageBundle(limits: {
     // (`<select>`): those belong to shopping carts and mini-cart sidebars.
     if (row.querySelector("select")) return null;
     const text = allowCollapsed
-      ? clean(row.textContent ?? "")
-      : elementText(row);
+      ? clean(nonPrivateText(row))
+      : clean(visibleText(row));
     const amounts = [...text.matchAll(MONEY)].map((match) => match[0]);
     if (
       !amounts.length ||
@@ -1286,6 +1358,23 @@ export function compactPageBundle(limits: {
     );
   };
 
+  const containsRecommendationHeading = (
+    element: Element,
+    allowHidden = false,
+  ): boolean => {
+    const readable = (candidate: Element) =>
+      allowHidden ? !candidate.closest(PRIVATE) : visible(candidate);
+    const readHeading = (candidate: Element) =>
+      allowHidden
+        ? clean(nonPrivateText(candidate))
+        : clean(visibleText(candidate));
+    for (const heading of element.querySelectorAll("h1, h2, h3, h4")) {
+      if (!readable(heading) || isProductHeading(heading)) continue;
+      if (RECOMMENDATION_HEADING.test(readHeading(heading))) return true;
+    }
+    return false;
+  };
+
   /**
    * Whether `element` sits under a recommendation heading in its own section.
    * Walks up through `document.body`, scanning preceding siblings at each
@@ -1293,7 +1382,16 @@ export function compactPageBundle(limits: {
    * earlier sibling `<section>`/`<article>`/`<aside>`/`<nav>` never bleed into
    * the next section.
    */
-  const insideRecommendationSection = (element: Element): boolean => {
+  const insideRecommendationSection = (
+    element: Element,
+    allowHiddenHeadings = false,
+  ): boolean => {
+    const headingReadable = (candidate: Element) =>
+      allowHiddenHeadings ? !candidate.closest(PRIVATE) : visible(candidate);
+    const headingText = (candidate: Element) =>
+      allowHiddenHeadings
+        ? clean(nonPrivateText(candidate))
+        : clean(visibleText(candidate));
     let child: Element | null = element;
     for (
       let depth = 0;
@@ -1302,10 +1400,10 @@ export function compactPageBundle(limits: {
     ) {
       let sibling = child.previousElementSibling;
       while (sibling) {
-        if (visible(sibling)) {
+        if (headingReadable(sibling)) {
           if (sibling.matches("h1, h2, h3, h4")) {
             if (!isProductHeading(sibling)) {
-              const title = clean(visibleText(sibling));
+              const title = headingText(sibling);
               if (RECOMMENDATION_HEADING.test(title)) return true;
               if (
                 /\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(
@@ -1321,12 +1419,13 @@ export function compactPageBundle(limits: {
             const headings = [
               ...sibling.querySelectorAll("h1, h2, h3, h4"),
             ].filter((heading) => {
-              if (!visible(heading) || isProductHeading(heading)) return false;
+              if (!headingReadable(heading) || isProductHeading(heading))
+                return false;
               const sealed = heading.closest("section, article, aside, nav");
               return !sealed || !sibling!.contains(sealed);
             });
             for (let i = headings.length - 1; i >= 0; i--) {
-              const title = clean(visibleText(headings[i]!));
+              const title = headingText(headings[i]!);
               if (RECOMMENDATION_HEADING.test(title)) return true;
               if (
                 /\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(
@@ -1440,7 +1539,7 @@ export function compactPageBundle(limits: {
     element: Element;
     line: BundleLine;
   }[] => {
-    const COLLAPSED_CHROME = `${NON_LINE_CHROME},header,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
+    const COLLAPSED_CHROME = `${NON_LINE_CHROME},${SITE_CHROME},header,dialog,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
     const root = document.querySelector("main") ?? document.body;
     if (!root) return [];
     const hasVisibleAncestor = (element: Element) => {
@@ -1464,24 +1563,26 @@ export function compactPageBundle(limits: {
         !hasVisibleAncestor(anchor)
       )
         continue;
-      const label = clean(anchor.textContent ?? "");
+      const label = clean(nonPrivateText(anchor));
       if (label.length < 2 || ACTION_LINK.test(label)) continue;
       let current: Element | null = anchor.parentElement;
+      const isDisallowedCollapsed = (candidate: Element) =>
+        candidate === document.body ||
+        candidate.matches("main, html, body, section, article, table") ||
+        Boolean(candidate.closest(COLLAPSED_CHROME)) ||
+        Boolean(
+          candidate.querySelector(
+            "select, table, section, article, header, footer",
+          ),
+        ) ||
+        containsRecommendationHeading(candidate, true);
       for (
         let depth = 0;
         current && depth < 7;
         depth++, current = current.parentElement
       ) {
-        if (
-          current === document.body ||
-          current.matches("main, html, body, section, article, table") ||
-          current.closest(COLLAPSED_CHROME) ||
-          current.querySelector(
-            "select, table, section, article, header, footer",
-          )
-        )
-          break;
-        const text = clean(current.textContent ?? "");
+        if (isDisallowedCollapsed(current)) break;
+        const text = clean(nonPrivateText(current));
         if (text.length > 1_000 || SUMMARY_CUE.test(text)) break;
         if (distinctProductKeys(current, false) > 1) break;
         if (HAS_MONEY.test(text)) {
@@ -1522,8 +1623,21 @@ export function compactPageBundle(limits: {
       if (line) rows.push({ element, line });
     }
     // Collapsed shipment accordions (e.g. a visible order card whose item list
-    // starts folded): only when the visible pass found zero lines.
-    if (rows.length === 0) rows.push(...discoverCollapsedOrderLines());
+    // starts folded): always merge with visible rows so mixed expanded and
+    // collapsed shipments on the same page are both captured, checking hidden
+    // recommendation headings too so collapsed promos never leak in.
+    const collapsed = discoverCollapsedOrderLines().filter(
+      ({ element }) =>
+        !insideRecommendationSection(element, true) &&
+        !containsRecommendationHeading(element, true),
+    );
+    const seenElements = new Set(rows.map(({ element }) => element));
+    for (const entry of collapsed) {
+      if (!seenElements.has(entry.element)) {
+        seenElements.add(entry.element);
+        rows.push(entry);
+      }
+    }
     // The innermost row wins: a card holding a priced table row is not a
     // second item.
     return rows
@@ -1536,6 +1650,334 @@ export function compactPageBundle(limits: {
       )
       .slice(0, 100)
       .map(({ line }) => line);
+  };
+
+  const COLLAPSED_EVIDENCE_CHROME = `${NON_LINE_CHROME},${SITE_CHROME},header,dialog,[role='menu'],[role='dialog'],[role='tooltip'],[aria-modal='true']`;
+
+  const collectEvidenceContainers = (): Element[] => {
+    const visibleCandidateSet = new Set<Element>(
+      [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 1_500),
+    );
+    discoverLinkedOrderCards(visibleCandidateSet);
+    discoverLinklessOrderCards(visibleCandidateSet);
+    // Collapsed containers require positive order-item evidence from
+    // `discoverCollapsedOrderLines` (same-store product link + money + visible
+    // ancestor); generic hidden `<li>`/`<tr>` rows never qualify.
+    const collapsedContainerSet = new Set<Element>(
+      discoverCollapsedOrderLines().map(({ element }) => element),
+    );
+    const allCandidates = new Set<Element>([
+      ...visibleCandidateSet,
+      ...collapsedContainerSet,
+    ]);
+    const validContainers = [...allCandidates].filter((element) => {
+      const isVisible = visible(element);
+      if (!isVisible && !collapsedContainerSet.has(element)) return false;
+      if (
+        element.closest(PRIVATE) ||
+        element.closest(NON_LINE_CHROME) ||
+        insideRecommendationSection(element, !isVisible) ||
+        containsRecommendationHeading(element, !isVisible) ||
+        element.querySelector("select")
+      )
+        return false;
+      if (!isVisible && element.closest(COLLAPSED_EVIDENCE_CHROME))
+        return false;
+      const text = isVisible
+        ? clean(visibleText(element))
+        : clean(nonPrivateText(element));
+      return (
+        text.length >= 4 &&
+        text.length <= 1_500 &&
+        !SUMMARY_ROW.test(text) &&
+        !isRecommendationRow(element, text)
+      );
+    });
+    return validContainers.filter(
+      (element) =>
+        !validContainers.some(
+          (other) => other !== element && element.contains(other),
+        ),
+    );
+  };
+
+  const PRIVATE_NON_BUTTON =
+    "script,style,noscript,template,input,textarea,select,option,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[aria-hidden=true],[hidden],[type=password],[autocomplete*=cc-],[data-private],[data-sensitive]";
+
+  const toggleVisible = (element: Element) => {
+    if (
+      !element.matches("button, summary, a, [role='button']") ||
+      element.closest(PRIVATE_NON_BUTTON) ||
+      element.closest(COLLAPSED_EVIDENCE_CHROME) ||
+      insideRecommendationSection(element)
+    )
+      return false;
+    if (typeof element.checkVisibility === "function")
+      return element.checkVisibility();
+    const style = getComputedStyle(element);
+    return style.display !== "none" && style.visibility !== "hidden";
+  };
+
+  const collectControlledDisclosures = (): Element[] => {
+    const roots: Element[] = [];
+    if (!document.body) return roots;
+    for (const toggle of document.body.querySelectorAll(
+      '[aria-expanded="false"][aria-controls]',
+    )) {
+      // Native `<button>` controls live in `PRIVATE` so button labels stay out
+      // of page text; check visibility directly so disclosure toggles work.
+      if (!toggleVisible(toggle)) continue;
+      const rawIds = toggle.getAttribute("aria-controls") ?? "";
+      for (const token of rawIds.split(/\s+/u)) {
+        if (!token) continue;
+        const target = document.getElementById(token);
+        if (
+          target &&
+          !target.closest(PRIVATE) &&
+          !target.closest(COLLAPSED_EVIDENCE_CHROME) &&
+          !roots.includes(target)
+        )
+          roots.push(target);
+      }
+    }
+    return roots;
+  };
+
+  /**
+   * One structured main-content evidence document: ordered text blocks (`b1`…),
+   * repeating item groups (`g1`…), same-store links (`L1`…), and non-tiny
+   * images (`I1`…), including mounted disclosure/accordion panels (tagged
+   * `collapsed: true`) while excluding site chrome, cart sidebars, private
+   * elements, and recommendation sections.
+   */
+  const readEvidenceDocument = (): {
+    doc: BundleEvidenceDoc;
+    imageSources: Record<string, string>;
+  } | null => {
+    if (limits.text <= 0 || !document.body) return null;
+    const MAX_BLOCKS = 160;
+    const MAX_LINKS = 120;
+    const MAX_IMAGES = 60;
+    const itemContainers = collectEvidenceContainers();
+    const itemContainerSet = new Set(itemContainers);
+    const groupIds = new Map<Element, string>();
+    const groupIdFor = (element: Element): string | undefined => {
+      let current: Element | null = element;
+      for (let depth = 0; current && depth < 12; depth++) {
+        const existing = groupIds.get(current);
+        if (existing) return existing;
+        if (itemContainerSet.has(current)) {
+          const assigned = `g${groupIds.size + 1}`;
+          groupIds.set(current, assigned);
+          return assigned;
+        }
+        current = current.parentElement;
+      }
+      return undefined;
+    };
+
+    const hasVisibleAncestor = (element: Element) => {
+      let ancestor = element.parentElement;
+      for (let depth = 0; ancestor && depth < 12; depth++) {
+        if (visible(ancestor)) return true;
+        ancestor = ancestor.parentElement;
+      }
+      return false;
+    };
+
+    const blocks: BundleEvidenceBlock[] = [];
+    const links: BundleEvidenceLink[] = [];
+    const images: BundleEvidenceImage[] = [];
+    const imageSources: Record<string, string> = {};
+    const linkByKey = new Map<string, string>();
+    const imageByKey = new Map<string, string>();
+
+    const registerLink = (
+      anchor: HTMLAnchorElement,
+      groupId: string | undefined,
+      isCollapsed: boolean,
+    ): string | null => {
+      if (links.length >= MAX_LINKS) return null;
+      const rawHref = anchor.getAttribute("href");
+      if (!rawHref || RECOMMENDATION_LINK.test(rawHref)) return null;
+      const href = productLink(rawHref);
+      if (!href) return null;
+      const label = sliceSafe(
+        isCollapsed
+          ? clean(nonPrivateText(anchor))
+          : clean(visibleText(anchor)),
+        300,
+      );
+      if (label && ACTION_LINK.test(label)) return null;
+      const dedupeKey = `${groupId ?? ""}\0${href}`;
+      const existing = linkByKey.get(dedupeKey);
+      if (existing) return existing;
+      const id = `L${links.length + 1}`;
+      linkByKey.set(dedupeKey, id);
+      links.push({
+        id,
+        href,
+        ...(label ? { text: label } : {}),
+        ...(groupId ? { groupId } : {}),
+      });
+      return id;
+    };
+
+    const registerImage = (
+      img: HTMLImageElement,
+      groupId: string | undefined,
+    ): string | null => {
+      if (images.length >= MAX_IMAGES) return null;
+      if (
+        (img.naturalWidth > 0 && img.naturalWidth < 16) ||
+        (img.naturalHeight > 0 && img.naturalHeight < 16)
+      )
+        return null;
+      const rawSrc = img.currentSrc || img.src;
+      if (!rawSrc) return null;
+      let fullUrl: string;
+      try {
+        const parsed = new URL(rawSrc, location.href);
+        if (parsed.protocol !== "https:" || parsed.username || parsed.password)
+          return null;
+        parsed.hash = "";
+        if (parsed.href.length > 4_000) return null;
+        fullUrl = parsed.href;
+      } catch {
+        return null;
+      }
+      const stripped = bareUrl(fullUrl);
+      if (!stripped || stripped.length > 2_000) return null;
+      const dedupeKey = `${groupId ?? ""}\0${stripped}`;
+      const existing = imageByKey.get(dedupeKey);
+      if (existing) return existing;
+      const id = `I${images.length + 1}`;
+      imageByKey.set(dedupeKey, id);
+      imageSources[id] = fullUrl;
+      const alt = sliceSafe(clean(img.alt), 300);
+      images.push({
+        id,
+        url: stripped,
+        ...(alt ? { alt } : {}),
+        ...(groupId ? { groupId } : {}),
+      });
+      return id;
+    };
+
+    const collectBlockAssets = (
+      element: Element,
+      groupId: string | undefined,
+      isCollapsed: boolean,
+    ) => {
+      const blockLinkIds: string[] = [];
+      const blockImageIds: string[] = [];
+      for (const anchor of element.querySelectorAll<HTMLAnchorElement>(
+        "a[href]",
+      )) {
+        if (anchor.closest(PRIVATE) || anchor.closest(CART_SIDEBAR)) continue;
+        if (!isCollapsed && !visible(anchor)) continue;
+        const id = registerLink(anchor, groupId, isCollapsed);
+        if (id && !blockLinkIds.includes(id) && blockLinkIds.length < 16)
+          blockLinkIds.push(id);
+      }
+      for (const img of element.querySelectorAll("img")) {
+        if (img.closest(PRIVATE) || img.closest(CART_SIDEBAR)) continue;
+        if (!isCollapsed && !visible(img)) continue;
+        const id = registerImage(img, groupId);
+        if (id && !blockImageIds.includes(id) && blockImageIds.length < 8)
+          blockImageIds.push(id);
+      }
+      return { blockLinkIds, blockImageIds };
+    };
+
+    const insideEmitted = (element: Element, emitted: Set<Element>) => {
+      let ancestor = element.parentElement;
+      while (ancestor) {
+        if (emitted.has(ancestor)) return true;
+        ancestor = ancestor.parentElement;
+      }
+      return false;
+    };
+
+    const seenBlockText = new Set<string>();
+    const emittedContainers = new Set<Element>();
+    const controlledRoots = collectControlledDisclosures();
+    const isControlledDisclosure = (element: Element) =>
+      controlledRoots.some(
+        (root) => root === element || root.contains(element),
+      );
+    const BLOCK_SELECTOR =
+      "h1,h2,h3,h4,h5,h6,tr,li,p,dt,dd,caption,figcaption,[role='row'],div,section,article";
+    const elements = [...document.body.querySelectorAll(BLOCK_SELECTOR)].slice(
+      0,
+      6_000,
+    );
+
+    for (const element of elements) {
+      if (blocks.length >= MAX_BLOCKS) break;
+      const isCollapsed = !visible(element);
+      if (
+        element.closest(PRIVATE) ||
+        element.closest(SITE_CHROME) ||
+        element.closest(CART_SIDEBAR) ||
+        insideRecommendationSection(element, isCollapsed)
+      )
+        continue;
+
+      const isContainer = itemContainerSet.has(element);
+      if (!isContainer && insideEmitted(element, emittedContainers)) continue;
+
+      if (
+        isCollapsed &&
+        (element.closest(COLLAPSED_EVIDENCE_CHROME) ||
+          !hasVisibleAncestor(element) ||
+          (!isContainer &&
+            !element.closest("details") &&
+            !isControlledDisclosure(element)))
+      )
+        continue;
+
+      if (
+        !isContainer &&
+        (element.querySelector("h1,h2,h3,h4,p,li,tr,table,section,article") ||
+          itemContainers.some((container) => element.contains(container)))
+      )
+        continue;
+
+      const text = sliceSafe(
+        isCollapsed
+          ? clean(nonPrivateText(element))
+          : clean(visibleText(element)),
+        600,
+      );
+      if (text.length < 2 || isRecommendationRow(element, text)) continue;
+
+      const groupId = groupIdFor(element);
+      const { blockLinkIds, blockImageIds } =
+        isContainer || groupId || element.matches("tr, li, [role='row']")
+          ? collectBlockAssets(element, groupId, isCollapsed)
+          : { blockLinkIds: [], blockImageIds: [] };
+
+      const dedupeKey = `${groupId ?? ""}\0${text}`;
+      if (!isContainer && seenBlockText.has(dedupeKey)) continue;
+      seenBlockText.add(dedupeKey);
+      if (isContainer) emittedContainers.add(element);
+
+      blocks.push({
+        id: `b${blocks.length + 1}`,
+        text,
+        ...(groupId ? { groupId } : {}),
+        ...(blockLinkIds.length ? { linkIds: blockLinkIds } : {}),
+        ...(blockImageIds.length ? { imageIds: blockImageIds } : {}),
+        ...(isCollapsed ? { collapsed: true } : {}),
+      });
+    }
+
+    if (!blocks.length) return null;
+    return {
+      doc: { blocks, links, images },
+      imageSources,
+    };
   };
 
   /**
@@ -1888,6 +2330,7 @@ export function compactPageBundle(limits: {
             : "page";
   const pageKind = kind();
   const ordersPossible = pageKind !== "pdf" && pageKind !== "recipe";
+  const evidence = ordersPossible ? readEvidenceDocument() : null;
 
   return {
     pageUrl,
@@ -1904,11 +2347,131 @@ export function compactPageBundle(limits: {
     identifiers,
     lines: ordersPossible ? readLines() : [],
     orderLines: ordersPossible ? readOrderLines() : [],
+    ...(evidence
+      ? {
+          evidenceDoc: evidence.doc,
+          evidenceImageSources: evidence.imageSources,
+        }
+      : {}),
     orderRows: ordersPossible ? readOrderRows() : [],
     queryOrderIds: readQueryOrderIds(),
+    domSignature: (() => {
+      const visibleStr = document.body?.innerText ?? "";
+      const rawStr = (document.body?.textContent ?? "").slice(0, 65_536);
+      let hash = 0x811c9dc5;
+      for (const str of [visibleStr, "\0", rawStr]) {
+        for (let i = 0; i < str.length; i++) {
+          hash ^= str.charCodeAt(i);
+          hash = Math.imul(hash, 0x01000193);
+        }
+      }
+      const nodes = document.body?.getElementsByTagName("*").length ?? 0;
+      const hidden =
+        document.body?.querySelectorAll("[hidden],[aria-hidden='true']")
+          .length ?? 0;
+      return `${(hash >>> 0).toString(16)}:${visibleStr.length}:${rawStr.length}:${nodes}:${hidden}`;
+    })(),
     challenge: isChallenge(),
     checkoutForm: isCheckoutForm(),
   };
+}
+
+/**
+ * Waits for an SPA page's DOM to go quiet for `quietMs`, bounded by a hard
+ * `maxWaitMs` deadline and stopping immediately if `location.href` changes.
+ * Self-contained so Chrome can inject it via `chrome.scripting.executeScript`.
+ */
+export function waitForStableDom(options: {
+  quietMs: number;
+  maxWaitMs: number;
+  /** When true, wait for at least one DOM mutation before starting the quiet timer. */
+  waitForMutation?: boolean;
+  /**
+   * Compact DOM signature observed during the previous `compactPageBundle`
+   * read (FNV-1a hash of `body.innerText` + length + element/hidden counts):
+   * if the page already mutated during the gap before this observer attached
+   * (including equal-length replacements or hidden-attribute toggles), treat
+   * it as mutated immediately.
+   */
+  previousSignature?: string;
+}): Promise<{ settled: boolean; url: string; mutated: boolean }> {
+  return new Promise((resolve) => {
+    const startUrl = location.href;
+    const quietMs = Math.max(100, Math.min(options.quietMs, 2_000));
+    const maxWaitMs = Math.max(quietMs, Math.min(options.maxWaitMs, 10_000));
+    const waitForMutation = Boolean(options.waitForMutation);
+    let mutated = false;
+    let done = false;
+    let quietTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const currentSignature = () => {
+      const visibleStr = document.body?.innerText ?? "";
+      const rawStr = (document.body?.textContent ?? "").slice(0, 65_536);
+      let hash = 0x811c9dc5;
+      for (const str of [visibleStr, "\0", rawStr]) {
+        for (let i = 0; i < str.length; i++) {
+          hash ^= str.charCodeAt(i);
+          hash = Math.imul(hash, 0x01000193);
+        }
+      }
+      const nodes = document.body?.getElementsByTagName("*").length ?? 0;
+      const hidden =
+        document.body?.querySelectorAll("[hidden],[aria-hidden='true']")
+          .length ?? 0;
+      return `${(hash >>> 0).toString(16)}:${visibleStr.length}:${rawStr.length}:${nodes}:${hidden}`;
+    };
+
+    const finish = (settled: boolean) => {
+      if (done) return;
+      done = true;
+      if (quietTimer !== null) clearTimeout(quietTimer);
+      clearTimeout(maxTimer);
+      clearInterval(urlCheck);
+      observer.disconnect();
+      resolve({ settled, url: location.href, mutated });
+    };
+
+    const bumpQuiet = () => {
+      if (location.href !== startUrl) {
+        finish(false);
+        return;
+      }
+      if (quietTimer !== null) clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => finish(true), quietMs);
+    };
+
+    const observer = new MutationObserver((records) => {
+      if (records.length > 0) {
+        mutated = true;
+        bumpQuiet();
+      }
+    });
+
+    const target = document.body ?? document.documentElement;
+    if (target) {
+      observer.observe(target, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["hidden", "style", "class", "aria-hidden", "open"],
+      });
+    }
+
+    const maxTimer = setTimeout(() => finish(mutated), maxWaitMs);
+    const urlCheck = setInterval(() => {
+      if (location.href !== startUrl) finish(false);
+    }, 150);
+    if (
+      options.previousSignature !== undefined &&
+      currentSignature() !== options.previousSignature
+    ) {
+      mutated = true;
+      bumpQuiet();
+    } else if (!waitForMutation) {
+      bumpQuiet();
+    }
+  });
 }
 
 /**

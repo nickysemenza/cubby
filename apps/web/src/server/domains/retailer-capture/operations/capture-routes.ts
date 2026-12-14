@@ -39,6 +39,7 @@ import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-id
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import {
+  extractFromTextWorkflow,
   insertImportWorkflow,
   parseHtmlWorkflow,
 } from "~/server/domains/recipe/operations/recipe-import.server";
@@ -249,6 +250,7 @@ const clipPurchaseOf = (known: KnownPurchase | null): ClipPurchase | null =>
         shortcode: known.shortcode,
         orderId: known.orderId,
         vendorId: known.vendorId,
+        totalMinor: known.total,
         state: known.state,
       }
     : null;
@@ -257,7 +259,7 @@ const clipPurchaseOf = (known: KnownPurchase | null): ClipPurchase | null =>
 async function attachTarget(
   db: Database,
   member: CaptureMember,
-  entityKind: "product" | "purchase" | "project",
+  entityKind: "product" | "purchase" | "project" | "recipe",
   shortcode: string,
 ) {
   if (entityKind === "purchase") {
@@ -297,7 +299,7 @@ async function attachStagedMedia(
   grant: ActiveGrant,
   actor: ActorContext,
   input: {
-    entityKind: "product" | "purchase" | "project";
+    entityKind: "product" | "purchase" | "project" | "recipe";
     entityId: string;
     uploadId: ImageShortcode;
     sourcePageUrl: string;
@@ -990,15 +992,23 @@ function clipPorts(
       );
       return { shortcode, name: input.name };
     },
-    importRecipe: async ({ html, url }) => {
+    importRecipe: async ({ html, text, url, hasStagedImages }) => {
       const operation = requireActor(
         await createRequestContext({
           headers: request.headers,
           actor: { userId: member.userId, sessionId: null, channel: "api" },
         }),
       );
-      const parsed = await parseHtmlWorkflow(operation, { html, url });
-      const saved = await insertImportWorkflow(operation, parsed, undefined, {
+      const parsed = html
+        ? await parseHtmlWorkflow(operation, { html, url })
+        : await extractFromTextWorkflow(operation, { text: text ?? "", url });
+      // When Chrome already staged the recipe's photos from the member's
+      // browser, skip the redundant server-side URL fetch (which sites with
+      // bot protection block) so `clipRecipe` attaches the staged uploads.
+      const toImport = hasStagedImages
+        ? { ...parsed, image: undefined }
+        : parsed;
+      const saved = await insertImportWorkflow(operation, toImport, undefined, {
         beforeWrite: (tx) => fenceGrant(tx, grant),
       });
       return { shortcode: saved.id, title: parsed.meta.title };
