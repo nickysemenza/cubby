@@ -306,6 +306,7 @@ public actor HealthSyncEngine {
     @discardableResult
     public func refreshEarliestAuthorizedDates(for identifiers: [String]? = nil) async -> [String: Date] {
         guard HKHealthStore.isHealthDataAvailable() else { return [:] }
+        let requestedScope = activeScope
         let targetIDs = identifiers ?? selectedIdentifiers
         let resolved = HealthKitCatalog.authorizationReadTypes(
             for: targetIDs,
@@ -332,7 +333,7 @@ public actor HealthSyncEngine {
             }
         }
 
-        if let scope = activeScope {
+        if let scope = requestedScope, acceptsResult(for: scope) {
             for identifier in targetIDs {
                 var cp = loadCheckpoint(scope: scope, identifier: identifier)
                 let newDate = result[identifier]
@@ -394,8 +395,11 @@ public actor HealthSyncEngine {
         }
 
         await installLifecycleObserversIfNeeded()
+        guard acceptsResult(for: scope) else { return }
         await reconcileObserversAndBackgroundDelivery(for: ordered)
+        guard acceptsResult(for: scope) else { return }
         _ = await refreshEarliestAuthorizedDates(for: ordered)
+        guard acceptsResult(for: scope) else { return }
         broadcastStatus()
 
         if runInitialSync && !ordered.isEmpty {
@@ -522,6 +526,7 @@ public actor HealthSyncEngine {
             saveCheckpoint(cp, scope: scope, identifier: identifier)
         }
         _ = await refreshEarliestAuthorizedDates(for: selectedIdentifiers)
+        guard acceptsResult(for: scope) else { return }
         schedulePass(identifiers: selectedIdentifiers, forceFullReplay: false, allowInteractive: false)
     }
 
@@ -996,6 +1001,7 @@ public actor HealthSyncEngine {
                 preferredUnitString: preferredUnitString,
                 uploader: uploader
             )
+            try verifyActiveScope(scope)
             checkpoint = loadCheckpoint(scope: scope, identifier: identifier)
             checkpoint.recentPassComplete = true
             checkpoint.waitingForUnlock = false
@@ -1093,6 +1099,7 @@ public actor HealthSyncEngine {
 
             if isFinalPage { return }
         }
+        try verifyActiveScope(scope)
         // Round-robin long histories so one high-frequency stream cannot stall other types.
         pendingIdentifiers.insert(identifier)
     }
@@ -1473,6 +1480,7 @@ public actor HealthSyncEngine {
     ) async throws {
         try verifyActiveScope(scope)
         try await uploader(batch)
+        try verifyActiveScope(scope)
         callbacks.onBatchUploaded?(
             HealthSyncBatchSummary(
                 type: batch.type,
@@ -1491,6 +1499,7 @@ public actor HealthSyncEngine {
         scope: HealthSyncScope,
         identifier: String
     ) -> Bool {
+        guard acceptsResult(for: scope) else { return true }
         var cp = loadCheckpoint(scope: scope, identifier: identifier)
         let event: HealthSyncErrorEvent
 
@@ -1570,6 +1579,7 @@ public actor HealthSyncEngine {
         scope: HealthSyncScope,
         identifier: String
     ) {
+        guard acceptsResult(for: scope) else { return }
         let nsError = error as NSError
         var cp = loadCheckpoint(scope: scope, identifier: identifier)
 
@@ -1691,13 +1701,20 @@ public actor HealthSyncEngine {
         }
     }
 
+    // HealthKit and network callbacks can finish after teardown. The in-memory
+    // checkpoint map is keyed only by type, so reject superseded work before touching it.
+    private func acceptsResult(for scope: HealthSyncScope) -> Bool {
+        isRunning && activeScope == scope && !Task.isCancelled
+    }
+
     private func verifyActiveScope(_ expected: HealthSyncScope) throws {
-        guard isRunning, activeScope == expected, pausedReason == nil else {
+        guard acceptsResult(for: expected), pausedReason == nil else {
             throw HealthSyncControlError.scopeSuperseded
         }
     }
 
     private func loadCheckpoint(scope: HealthSyncScope, identifier: String) -> HealthTypeCheckpoint {
+        guard acceptsResult(for: scope) else { return HealthTypeCheckpoint() }
         if let cached = checkpoints[identifier] {
             return cached
         }
@@ -1711,6 +1728,7 @@ public actor HealthSyncEngine {
         scope: HealthSyncScope,
         identifier: String
     ) {
+        guard acceptsResult(for: scope) else { return }
         checkpoints[identifier] = checkpoint
         checkpointStore.save(checkpoint, scope: scope, identifier: identifier)
     }
