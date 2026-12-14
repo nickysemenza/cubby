@@ -188,7 +188,7 @@ export function compactPageBundle(limits: {
    * notices still reach page text, tables and conflict-cue detection.
    */
   const CART_SIDEBAR =
-    "[aria-label*='shopping cart' i],[aria-label*='mini cart' i],[id*='ewc' i],[class*='ewc-' i],[id*='minicart' i],[class*='minicart' i],[class*='mini-cart' i],[class*='cart-drawer' i],[class*='cart-sidebar' i],[class*='cart-flyout' i],[id*='cart-flyout' i],[data-feature-name*='cart' i]";
+    "[aria-label*='shopping cart' i],[aria-label*='mini cart' i],#ewc,[id^='ewc-' i],[id^='nav-flyout-ewc' i],[class^='ewc-' i],[class*=' ewc-' i],[id*='minicart' i],[class*='minicart' i],[class*='mini-cart' i],[class*='cart-drawer' i],[class*='cart-sidebar' i],[class*='cart-flyout' i],[id*='cart-flyout' i],[data-feature-name*='cart' i]";
   const NON_LINE_CHROME = `nav,footer,aside,${CART_SIDEBAR}`;
 
   /**

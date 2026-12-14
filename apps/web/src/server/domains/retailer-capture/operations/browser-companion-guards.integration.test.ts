@@ -2342,6 +2342,14 @@ describe("Browser Companion guards", () => {
         });
         lines.set(name, (row as { id: string }).id);
       }
+      await createPurchaseEventRecord(db, "expense", {
+        lineKind: "unclassified",
+        name: "Synthetic unclassified fee",
+        cost: 500n,
+        date: "2026-04-02",
+        costType: "materials",
+        purchaseId: order.id,
+      });
       const payload = {
         destination: "order",
         intent: "enrich",
@@ -2353,6 +2361,7 @@ describe("Browser Companion guards", () => {
           { title: "Synthetic matched widget", amount: 15 },
           { title: "Synthetic fresh carafe", amount: 25 },
           { title: "Synthetic ambiguous kettle", amount: 9 },
+          { title: "Synthetic unclassified fee", amount: 5 },
         ],
       };
       const firstRun = await a.post(
@@ -2364,7 +2373,7 @@ describe("Browser Companion guards", () => {
       expect((firstRun.body as BrowserClipOut).enrichment).toMatchObject({
         matchedLineCount: 2,
         ambiguousLineCount: 1,
-        unmatchedLineCount: 0,
+        unmatchedLineCount: 1,
         linkedProductsCount: 2,
       });
       const updated = await repositoryQueries(db)

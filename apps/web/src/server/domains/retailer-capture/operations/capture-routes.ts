@@ -16,7 +16,7 @@ import {
   parseShortcodeFor,
   type ImageShortcode,
 } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
@@ -125,6 +125,7 @@ import {
   recordOrderMemory,
   type KnownPurchase,
 } from "../repo/order-memory";
+import { recordProductEvidence } from "../repo/product-evidence";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readPurchaseStates } from "../repo/purchase-state";
 import {
@@ -685,7 +686,8 @@ function clipPorts(
                       expense.lineBasis,
                       expenseLineBasisSchema.enum.item_line,
                     ),
-                    inArray(expense.lineKind, ["principal", "unclassified"]),
+                    // Expense_lineKind_productId_check permits productId only on principal lines.
+                    eq(expense.lineKind, "principal"),
                   ),
                 )
                 .for("update");
@@ -727,11 +729,28 @@ function clipPorts(
                     hasCover: !!existing.hasCover,
                   };
               }
-              // Serialize Product lookup + creation on the normalized Product
-              // name so concurrent grants enriching different Expenses for the
-              // same new Product never insert duplicates.
+              // Serialize Product lookup + creation + URL/SKU evidence in
+              // deterministic key order so concurrent enrich grants targeting
+              // the same Product (by name, listing URL or vendor SKU) never
+              // insert duplicates.
+              const identityLocks = [
+                ...new Set([
+                  `browser-enrich-product:name:${trimmedName.toLowerCase()}`,
+                  ...(lineInput.url
+                    ? [`browser-enrich-product:url:${lineInput.url}`]
+                    : []),
+                  ...(lineInput.sku
+                    ? [
+                        `browser-enrich-product:sku:${lineInput.vendorId}:${lineInput.sku}`,
+                      ]
+                    : []),
+                ]),
+              ].toSorted();
               await q.execute(
-                sql`SELECT pg_advisory_xact_lock(hashtextextended(${`browser-enrich-product:${trimmedName.toLowerCase()}`}::text, 0))`,
+                sql`SELECT pg_advisory_xact_lock(hashtextextended(k, 0)) FROM unnest(ARRAY[${sql.join(
+                  identityLocks.map((key) => sql`${key}::text`),
+                  sql`,`,
+                )}]) AS k ORDER BY k`,
               );
               const matched = await findProductMatch(
                 tx,
@@ -783,6 +802,14 @@ function clipPorts(
                 nextProductId = parseEntityId("product", createdId);
                 nextShortcode = parseShortcodeFor("product", createdShortcode);
                 hasCover = false;
+              }
+              if (lineInput.url) {
+                await recordProductEvidence(tx, member, {
+                  vendorId: lineInput.vendorId,
+                  productId: nextProductId,
+                  url: lineInput.url,
+                  sku: lineInput.sku,
+                });
               }
               await q
                 .update(expense)

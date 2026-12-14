@@ -36,6 +36,7 @@ type OrderLine = {
   expenseId: string;
   name: string;
   cost: bigint | null;
+  lineKind: string;
   productQuantity: number | null;
   productId: string | null;
   productShortcode: string | null;
@@ -151,6 +152,7 @@ export async function enrichOrderLines(
       price: number | null;
       url: string | null;
       sku: string | null;
+      vendorId: VendorId;
       vendorIds: readonly VendorId[];
       exactVendorIds: readonly VendorId[];
       sourcePageUrl: string;
@@ -172,6 +174,7 @@ export async function enrichOrderLines(
       expenseId: expense.id,
       name: expense.name,
       cost: expense.cost,
+      lineKind: expense.lineKind,
       productQuantity: expense.productQuantity,
       productId: expense.productId,
       productShortcode: product.shortcode,
@@ -194,6 +197,7 @@ export async function enrichOrderLines(
     expenseId: row.expenseId,
     name: row.name,
     cost: row.cost,
+    lineKind: row.lineKind,
     productQuantity: row.productQuantity,
     productId: row.productShortcode ? (row.productId as string | null) : null,
     productShortcode: row.productShortcode,
@@ -238,7 +242,11 @@ export async function enrichOrderLines(
     let hasCover = line.hasCover;
 
     if (!resolvedProductId || !resolvedShortcode) {
-      if (input.linkUnlinkedProducts && deps.linkLineProduct) {
+      if (
+        input.linkUnlinkedProducts &&
+        line.lineKind === "principal" &&
+        deps.linkLineProduct
+      ) {
         const outcome = await deps.linkLineProduct({
           purchaseId: input.purchase.id,
           expenseId: line.expenseId,
@@ -248,6 +256,7 @@ export async function enrichOrderLines(
           price: unitPriceFor(line.cost, line.productQuantity, row.quantity),
           url: storeUrl,
           sku: row.sku ?? null,
+          vendorId: input.vendor.vendorId,
           vendorIds: input.vendor.vendorIds,
           exactVendorIds: [input.vendor.vendorId],
           sourcePageUrl: input.pageUrl,

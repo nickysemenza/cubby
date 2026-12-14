@@ -296,8 +296,8 @@ test("persistent mini-cart sidebars and Item(s) Subtotal summary rows are exclud
             </li>
           </ul>
         </main>
-        <aside class="order-summary">
-          <p>Refund issued: $5.00</p>
+        <aside id="orderReviewContainer" class="order-summary">
+          <div id="viewContent"><p>Refund issued: $5.00</p></div>
         </aside>
         <div id="ewc-content" class="cart-sidebar">
           <p>3 items $21.50</p>
