@@ -36,7 +36,7 @@ import {
   tenderClean,
   type LineLinks,
 } from "../policy/ai-receipt-extraction";
-import { sameStoreOrigin } from "../policy/domain-scope";
+import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
@@ -169,6 +169,12 @@ export type ClipPorts = {
     vendor: ClipStoreVendor;
     lines: readonly BrowserLineEvidence[];
     pageUrl: string;
+    /**
+     * Only true on an explicit member click on "Enrich order": resolve or
+     * create Products and link unlinked item Expenses (zero money writes).
+     * Automatic/passive enrichment stays proposal-only.
+     */
+    linkUnlinkedProducts: boolean;
   }): Promise<BrowserEnrichmentOutcome & { attachedMedia: ImageShortcode[] }>;
   /**
    * Ingest under the money lock, and settle only when `gateReasons` is empty
@@ -553,17 +559,11 @@ export function lineLinksFor(
   } = { vendorDomains: [], deniedDomains: [] },
 ): Map<number, LineLinks> {
   const hostOf = (url: string) => normalizeBrowserDomain(new URL(url).hostname);
-  const onStore = (url: string | null, allowVendorDomains: boolean) => {
+  const onStore = (url: string | null) => {
     const linkHost = url ? hostOf(url) : null;
     if (!url || !linkHost || isDeniedBrowserHost(linkHost, store.deniedDomains))
       return null;
-    return sameStoreOrigin(linkHost, pageHost) ||
-      (allowVendorDomains &&
-        store.vendorDomains.some((domain) =>
-          browserHostMatchesDomain(linkHost, domain),
-        ))
-      ? url
-      : null;
+    return sameStoreOrigin(linkHost, pageHost) ? url : null;
   };
   const links = new Map<number, LineLinks>();
   const candidates = order.lines.map((line) =>
@@ -584,12 +584,8 @@ export function lineLinksFor(
     const row = evidence[rows[0]!]!;
     const productUrl = onStore(
       row.productUrl ? verifiedPageUrl(row.productUrl) : null,
-      false,
     );
-    const imageUrl = onStore(
-      row.imageUrl ? verifiedPageUrl(row.imageUrl) : null,
-      true,
-    );
+    const imageUrl = safeImageUrl(row.imageUrl, store.deniedDomains);
     const entry: LineLinks = {
       ...(productUrl ? { productUrl } : {}),
       ...(imageUrl ? { imageUrl } : {}),
@@ -601,10 +597,10 @@ export function lineLinksFor(
 
 /**
  * Line evidence as enrichment may read it: a product link kept only on the
- * store's own origin, an image link only on the store, a domain its Vendor
- * records or the member approved (never a denied host), and a staged
- * thumbnail only beside such an image link, so a cover is never promoted
- * from an unverified image host. Titles, amounts and SKUs are kept as read.
+ * store's own origin, an image link on any verified non-denied public HTTPS
+ * host (so store CDNs like `cdn.shopify.com` work out of the box), and a
+ * staged thumbnail only beside such a verified image link. Titles, amounts
+ * and SKUs are kept as read.
  */
 export function safeLineEvidence(
   lines: readonly BrowserLineEvidence[],
@@ -618,8 +614,8 @@ export function safeLineEvidence(
       stagedMediaKey: rawStaged,
       ...rest
     } = line;
-    const productUrl = safeStoreUrl(rawProduct, pageHost, store, false);
-    const imageUrl = safeStoreUrl(rawImage, pageHost, store, true);
+    const productUrl = safeStoreUrl(rawProduct, pageHost, store.deniedDomains);
+    const imageUrl = safeImageUrl(rawImage, store.deniedDomains);
     return {
       ...rest,
       ...(productUrl ? { productUrl } : {}),
@@ -629,24 +625,45 @@ export function safeLineEvidence(
   });
 }
 
-/** A verified link on the store (or, for images, its Vendor's allowed hosts). */
+/** A verified product link on the store's own origin. */
 function safeStoreUrl(
   value: string | undefined,
   pageHost: string,
-  store: { vendorDomains: readonly string[]; deniedDomains: readonly string[] },
-  allowVendorDomains: boolean,
+  deniedDomains: readonly string[],
 ): string | null {
   const url = value ? verifiedPageUrl(value) : null;
   const linkHost = url ? normalizeBrowserDomain(new URL(url).hostname) : null;
-  if (!url || !linkHost || isDeniedBrowserHost(linkHost, store.deniedDomains))
+  if (!url || !linkHost || isDeniedBrowserHost(linkHost, deniedDomains))
     return null;
-  return sameStoreOrigin(linkHost, pageHost) ||
-    (allowVendorDomains &&
-      store.vendorDomains.some((domain) =>
-        browserHostMatchesDomain(linkHost, domain),
-      ))
-    ? url
-    : null;
+  return sameStoreOrigin(linkHost, pageHost) ? url : null;
+}
+
+const PRIVATE_IMAGE_HOST_SUFFIX =
+  /(?:^|\.)(?:localhost|local|internal|intranet|corp|lan|arpa)$/u;
+
+/**
+ * A verified public HTTPS image URL on any non-denied host: rejects IPs,
+ * custom ports, loopback/private suffixes (`localhost`, `.local`, `.internal`,
+ * `.arpa`, etc.) and denied domains. The server never fetches it (the browser
+ * staged verified image bytes to R2 with `credentials: "omit"`).
+ */
+function safeImageUrl(
+  value: string | undefined,
+  deniedDomains: readonly string[],
+): string | null {
+  const url = value ? verifiedPageUrl(value) : null;
+  if (!url) return null;
+  const parsed = new URL(url);
+  if (parsed.port) return null;
+  const linkHost = normalizeBrowserDomain(parsed.hostname);
+  if (
+    !linkHost ||
+    !registrableDomain(linkHost) ||
+    PRIVATE_IMAGE_HOST_SUFFIX.test(linkHost) ||
+    isDeniedBrowserHost(linkHost, deniedDomains)
+  )
+    return null;
+  return url;
 }
 
 const hasLineLinks = (lines: readonly BrowserLineEvidence[] | undefined) =>
@@ -756,6 +773,8 @@ async function enrichExisting(
     vendor,
     lines,
     pageUrl: input.pageUrl,
+    linkUnlinkedProducts:
+      input.trigger === "manual" && (input.intent ?? "save") === "enrich",
   });
   if (existing.orderId)
     await ports.rememberOrder({
@@ -918,6 +937,7 @@ async function afterBooking(
     vendor,
     lines,
     pageUrl: input.pageUrl,
+    linkUnlinkedProducts: false,
   });
   attachedMedia.push(...covers);
   return { attachedMedia, enrichment };

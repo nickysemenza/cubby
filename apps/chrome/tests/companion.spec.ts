@@ -123,7 +123,7 @@ test("config syncs with ETag, reports a heartbeat, and keeps the key out of page
       .poll(() => harness.mock.callsTo("heartbeat").length)
       .toBeGreaterThan(0);
     expect(harness.mock.callsTo("heartbeat")[0]!.body).toEqual({
-      extensionVersion: "0.9.0",
+      extensionVersion: "0.9.1",
       grantedOrigins: expect.arrayContaining(["https://*/*"]),
     });
     expect(harness.mock.configResponses[0]).toBe(200);
@@ -203,8 +203,8 @@ test("a Shopify-style order page in Cubby shows its gaps, and Enrich order sends
       orderId: FIRST_ORDER,
       orderLocatorUrl: ORDER_URL,
     });
-    // A manual action carries no trigger.
-    expect(clip!.trigger).toBeUndefined();
+    // A manual popup click sends `trigger: "manual"` explicitly.
+    expect(clip!.trigger).toBe("manual");
     const lines = clip!.lineEvidence ?? [];
     expect(lines.map((line) => line.title)).toEqual([
       "Synthetic Mug",

@@ -145,6 +145,7 @@ function ports(overrides: Partial<ClipPorts> = {}) {
       ambiguousLineCount: 0,
       unmatchedLineCount: 0,
       enrichedProductsCount: 1,
+      linkedProductsCount: 0,
       attachedCoversCount: 1,
       queuedEnrichmentCount: 1,
       attachedMedia: [parseShortcodeFor("image", "IMG-CCCC")],
@@ -895,34 +896,22 @@ describe("review blockers", () => {
     expect(product.attachStaged).not.toHaveBeenCalled();
   });
 
-  it("keeps image links on the store or its Vendor's domains, never denied", () => {
+  it("keeps public CDN image links, drops off-store product links and denied hosts", () => {
     const links = lineLinksFor(
       extracted,
       [
         {
           title: "Synthetic widget",
           amount: 10,
-          imageUrl: "https://tracker.other.test/widget.jpg",
+          productUrl: "https://other.store.test/p/widget",
+          imageUrl: "https://cdn.other.test/widget.jpg",
         },
       ],
       "shop.example.test",
       { vendorDomains: ["shop.example.test"], deniedDomains: [] },
     );
-    expect(links.size).toBe(0);
-    const cdn = lineLinksFor(
-      extracted,
-      [
-        {
-          title: "Synthetic widget",
-          amount: 10,
-          imageUrl: "https://images.shopcdn.test/widget.jpg",
-        },
-      ],
-      "shop.example.test",
-      { vendorDomains: ["shopcdn.test"], deniedDomains: [] },
-    );
-    expect(cdn.get(0)).toEqual({
-      imageUrl: "https://images.shopcdn.test/widget.jpg",
+    expect(links.get(0)).toEqual({
+      imageUrl: "https://cdn.other.test/widget.jpg",
     });
     const denied = lineLinksFor(
       extracted,
@@ -1280,13 +1269,13 @@ describe("round 2 containment", () => {
   });
 
   describe("enrichment image hosts", () => {
-    it("drops off-store images and their staged thumbnails before enrichment", () => {
+    it("keeps public CDN thumbnails, drops off-store product links, private hosts and denied image hosts", () => {
       const safe = safeLineEvidence(
         [
           {
             title: "Synthetic widget",
             productUrl: "https://elsewhere-shop.test/p/widget",
-            imageUrl: "https://tracker-cdn.test/pixel.jpg",
+            imageUrl: "https://cdn.commerce.example.test/widget.jpg",
             stagedMediaKey: STAGED,
             sku: "SKU-1",
           },
@@ -1297,8 +1286,28 @@ describe("round 2 containment", () => {
             stagedMediaKey: STAGED,
           },
           {
-            title: "Synthetic thing",
+            title: "Synthetic denied",
             imageUrl: "https://bank.example.test/thing.jpg",
+            stagedMediaKey: STAGED,
+          },
+          {
+            title: "Synthetic loopback",
+            imageUrl: "https://127.0.0.1/thing.jpg",
+            stagedMediaKey: STAGED,
+          },
+          {
+            title: "Synthetic local",
+            imageUrl: "https://images.local/thing.jpg",
+            stagedMediaKey: STAGED,
+          },
+          {
+            title: "Synthetic internal",
+            imageUrl: "https://images.internal/thing.jpg",
+            stagedMediaKey: STAGED,
+          },
+          {
+            title: "Synthetic sublocalhost",
+            imageUrl: "https://static.localhost/thing.jpg",
             stagedMediaKey: STAGED,
           },
         ],
@@ -1309,18 +1318,27 @@ describe("round 2 containment", () => {
         },
       );
       expect(safe).toEqual([
-        { title: "Synthetic widget", sku: "SKU-1" },
+        {
+          title: "Synthetic widget",
+          sku: "SKU-1",
+          imageUrl: "https://cdn.commerce.example.test/widget.jpg",
+          stagedMediaKey: STAGED,
+        },
         {
           title: "Synthetic gadget",
           productUrl: "https://shop.example.test/p/gadget",
           imageUrl: "https://cdn.vendor.example.test/gadget.jpg",
           stagedMediaKey: STAGED,
         },
-        { title: "Synthetic thing" },
+        { title: "Synthetic denied" },
+        { title: "Synthetic loopback" },
+        { title: "Synthetic local" },
+        { title: "Synthetic internal" },
+        { title: "Synthetic sublocalhost" },
       ]);
     });
 
-    it("passes enrichment only sanitized line evidence", async () => {
+    it("enables product linking only when trigger is explicitly manual", async () => {
       const p = ports({
         orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
       });
@@ -1331,15 +1349,37 @@ describe("round 2 containment", () => {
           lineEvidence: [
             {
               title: "Synthetic widget",
-              imageUrl: "https://tracker-cdn.test/pixel.jpg",
+              imageUrl: "https://bank.example.test/pixel.jpg",
               stagedMediaKey: STAGED,
             },
           ],
         }),
         p,
+        {
+          ...APPROVED,
+          deniedDomains: ["bank.example.test"],
+        },
       );
-      expect(p.enrichOrder).toHaveBeenCalledWith(
-        expect.objectContaining({ lines: [{ title: "Synthetic widget" }] }),
+      expect(p.enrichOrder).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          lines: [{ title: "Synthetic widget" }],
+          linkUnlinkedProducts: false,
+        }),
+      );
+      await run(
+        input({
+          intent: "enrich",
+          trigger: "manual",
+          orderId: "SYN-1001",
+          lineEvidence: [{ title: "Synthetic widget" }],
+        }),
+        p,
+        APPROVED,
+      );
+      expect(p.enrichOrder).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          linkUnlinkedProducts: true,
+        }),
       );
     });
   });

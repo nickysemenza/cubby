@@ -546,6 +546,7 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       return clipTab({
         tabId: request.tabId,
         destination: request.destination,
+        trigger: "manual",
         ...(request.intent ? { intent: request.intent } : {}),
         ...(request.targets ? { targets: request.targets } : {}),
       });

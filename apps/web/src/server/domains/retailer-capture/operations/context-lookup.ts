@@ -6,7 +6,13 @@ import {
   type BrowserContextOut,
   type VendorAccountBrowserPolicy,
 } from "@cubby/schemas/browser-companion";
-import { parseShortcodeFor, type VendorId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type ProductId,
+  type ProductShortcode,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
@@ -58,7 +64,7 @@ const BARCODE_KINDS = new Set(["gtin", "upc", "ean", "isbn"]);
 const VENDOR_SCOPED_KINDS = new Set(["sku", "variant_id", "mpn"]);
 
 type ProductQuery = {
-  url: string;
+  url?: string | undefined;
   canonicalUrl?: string | undefined;
   identifiers?: BrowserContextInput["identifiers"];
   title?: string | undefined;
@@ -173,32 +179,39 @@ async function productCandidates(
         .map((id) => id.value),
     ),
   ];
-  const global = await q
-    .selectDistinct({ id: product.id })
-    .from(entityExternalId)
-    .innerJoin(product, eq(product.id, entityExternalId.entityId))
-    .where(
-      and(
-        isNull(entityExternalId.deletedAt),
-        isNull(product.deletedAt),
-        or(
-          asins.length
-            ? and(
-                eq(entityExternalId.kind, "asin"),
-                inArray(entityExternalId.externalId, asins),
-              )
-            : undefined,
-          barcodes.length
-            ? and(
-                eq(entityExternalId.kind, "gtin_14"),
-                inArray(entityExternalId.externalId, barcodes),
-              )
-            : undefined,
-          inArray(entityExternalId.url, urls),
-        ),
-      ),
-    )
-    .limit(3);
+  const globalPredicates = [
+    ...(asins.length
+      ? [
+          and(
+            eq(entityExternalId.kind, "asin"),
+            inArray(entityExternalId.externalId, asins),
+          ),
+        ]
+      : []),
+    ...(barcodes.length
+      ? [
+          and(
+            eq(entityExternalId.kind, "gtin_14"),
+            inArray(entityExternalId.externalId, barcodes),
+          ),
+        ]
+      : []),
+    ...(urls.length ? [inArray(entityExternalId.url, urls)] : []),
+  ];
+  const global = globalPredicates.length
+    ? await q
+        .selectDistinct({ id: product.id })
+        .from(entityExternalId)
+        .innerJoin(product, eq(product.id, entityExternalId.entityId))
+        .where(
+          and(
+            isNull(entityExternalId.deletedAt),
+            isNull(product.deletedAt),
+            or(...globalPredicates),
+          ),
+        )
+        .limit(3)
+    : [];
   const scoped = [
     ...(await productsByEvidence(db, member, scope, { urls, skus })),
     ...(skus.length && scope.exactVendorIds.length
@@ -206,6 +219,65 @@ async function productCandidates(
       : []),
   ];
   return [...new Set([...global.map((row) => row.id as string), ...scoped])];
+}
+
+export type ProductMatchResult =
+  | {
+      kind: "matched";
+      id: ProductId;
+      shortcode: ProductShortcode;
+      name: string;
+      hasCover: boolean;
+    }
+  | { kind: "none" }
+  | { kind: "ambiguous" };
+
+/**
+ * Resolve one live Product from strong identifiers, listing URL, SKU or exact
+ * name (case-insensitive), distinguishing "no match" from "multiple candidates"
+ * so callers never create a duplicate when two Products match.
+ */
+export async function findProductMatch(
+  db: Database,
+  member: CaptureMember,
+  input: ProductQuery,
+  scope: ProductMatchScope = NO_VENDOR,
+): Promise<ProductMatchResult> {
+  const q = repositoryQueries(db);
+  const candidates = await productCandidates(db, member, input, scope);
+  if (candidates.length > 1) return { kind: "ambiguous" };
+  let productId = candidates.length === 1 ? candidates[0]! : null;
+  if (!productId && input.title) {
+    const byName = await q
+      .select({ id: product.id })
+      .from(product)
+      .where(
+        and(
+          isNull(product.deletedAt),
+          sql`lower(${product.name}) = lower(${input.title})`,
+        ),
+      )
+      .limit(2);
+    if (byName.length > 1) return { kind: "ambiguous" };
+    if (byName.length === 1) productId = byName[0]!.id;
+  }
+  if (!productId) return { kind: "none" };
+  const [row] = await q
+    .select({
+      shortcode: product.shortcode,
+      name: product.name,
+      hasCover: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
+    })
+    .from(product)
+    .where(eq(product.id, productId as never));
+  if (!row) return { kind: "none" };
+  return {
+    kind: "matched",
+    id: parseEntityId("product", productId),
+    shortcode: parseShortcodeFor("product", row.shortcode),
+    name: row.name,
+    hasCover: !!row.hasCover,
+  };
 }
 
 /**
@@ -220,37 +292,16 @@ export async function matchProduct(
   scope: ProductMatchScope = NO_VENDOR,
 ): Promise<BrowserContextOut["product"]> {
   const q = repositoryQueries(db);
-  const candidates = await productCandidates(db, member, input, scope);
-  let productId = candidates.length === 1 ? candidates[0]! : null;
-  if (!productId && candidates.length === 0 && input.title) {
-    const byName = await q
-      .select({ id: product.id })
-      .from(product)
-      .where(
-        and(
-          isNull(product.deletedAt),
-          sql`lower(${product.name}) = lower(${input.title})`,
-        ),
-      )
-      .limit(2);
-    if (byName.length === 1) productId = byName[0]!.id;
-  }
-  if (!productId) return null;
+  const found = await findProductMatch(db, member, input, scope);
+  if (found.kind !== "matched") return null;
+  const productId = found.id;
   const ownedExpense = and(
     eq(expense.productId, productId as never),
     isNull(expense.deletedAt),
     isNull(purchase.deletedAt),
     memberOwnsPurchase(member),
   );
-  const [[row], [history], [latest]] = await Promise.all([
-    q
-      .select({
-        shortcode: product.shortcode,
-        name: product.name,
-        hasCover: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
-      })
-      .from(product)
-      .where(eq(product.id, productId as never)),
+  const [[history], [latest]] = await Promise.all([
     q
       .select({
         purchaseCount: sql<number>`count(DISTINCT ${expense.purchaseId})::int`,
@@ -266,17 +317,16 @@ export async function matchProduct(
       .orderBy(desc(expense.date))
       .limit(1),
   ]);
-  if (!row) return null;
   return {
-    shortcode: parseShortcodeFor("product", row.shortcode),
-    name: row.name,
+    shortcode: found.shortcode,
+    name: found.name,
     purchaseCount: history?.purchaseCount ?? 0,
     lastPurchasedAt: latest?.date ?? null,
     lastPrice:
       latest?.cost === undefined || latest.cost === null
         ? null
         : Number(latest.cost) / 100,
-    hasCover: !!row.hasCover,
+    hasCover: found.hasCover,
   };
 }
 

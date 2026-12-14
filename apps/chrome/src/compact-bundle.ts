@@ -181,6 +181,15 @@ export function compactPageBundle(limits: {
   };
   const PRIVATE =
     "script,style,noscript,template,input,textarea,select,option,button,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[aria-hidden=true],[hidden],[type=password],[autocomplete*=cc-],[data-private],[data-sensitive]";
+  /**
+   * Persistent shopping-cart sidebars/flyouts and drawers that sit alongside
+   * an order page (for example, a grocery mini-cart sidebar). Deliberately
+   * omits generic `aside` and `dialog` so order-summary sidebars and refund
+   * notices still reach page text, tables and conflict-cue detection.
+   */
+  const CART_SIDEBAR =
+    "[aria-label*='shopping cart' i],[aria-label*='mini cart' i],#ewc,[id^='ewc-' i],[id^='nav-flyout-ewc' i],[class^='ewc-' i],[class*=' ewc-' i],[id*='minicart' i],[class*='minicart' i],[class*='mini-cart' i],[class*='cart-drawer' i],[class*='cart-sidebar' i],[class*='cart-flyout' i],[id*='cart-flyout' i],[data-feature-name*='cart' i]";
+  const NON_LINE_CHROME = `nav,footer,aside,${CART_SIDEBAR}`;
 
   /**
    * `raw` as origin and path only, resolved against the page; null when it
@@ -720,7 +729,7 @@ export function compactPageBundle(limits: {
       node = walker.nextNode()
     ) {
       const parent = node.parentElement;
-      if (!parent || !visible(parent)) continue;
+      if (!parent || !visible(parent) || parent.closest(CART_SIDEBAR)) continue;
       const block = parent.closest(
         "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th",
       );
@@ -751,7 +760,8 @@ export function compactPageBundle(limits: {
   const readTables = (): BundleTable[] => {
     const tables: BundleTable[] = [];
     for (const table of document.querySelectorAll("table")) {
-      if (tables.length >= 5 || !visible(table)) continue;
+      if (tables.length >= 5 || !visible(table) || table.closest(CART_SIDEBAR))
+        continue;
       const rows: string[][] = [];
       for (const row of table.querySelectorAll("tr")) {
         if (rows.length >= 40) break;
@@ -1005,7 +1015,7 @@ export function compactPageBundle(limits: {
       ),
     ].slice(0, 6_000)) {
       if (lines.length >= 120) break;
-      if (!visible(element)) continue;
+      if (!visible(element) || element.closest(CART_SIDEBAR)) continue;
       // A leaf-ish block: its own text, not a whole layout section.
       if (element.querySelector("h1,h2,h3,p,li,tr,table,section")) continue;
       const text = elementText(element);
@@ -1023,9 +1033,9 @@ export function compactPageBundle(limits: {
   };
 
   const SUMMARY_ROW =
-    /^(?:sub-?total|total|order total|grand total|estimated (?:tax|total)|(?:sales )?tax|vat|shipping|delivery|handling|discount|savings|promotion|coupon|tip|fees?|payment|paid|refund|gift card|balance|amount)\b/iu;
+    /^(?:item(?:\(s\)|s)?\s+sub-?total|sub-?total|total(?:\s+before\s+tax)?|order total|grand total|estimated (?:tax|total)|(?:sales )?tax|vat|shipping|delivery|handling|discount|savings|promotion|coupon|tip|fees?|payment|paid|refund|gift card|balance|amount|free shipping|order summary)\b/iu;
   const NOT_TITLE =
-    /^(?:price|unit price|each|qty|quantity|sku|item\s*#|size|colou?r|style|variant|subtotal|total|\$|€|£|x\s?\d|×)/iu;
+    /^(?:price|unit price|each|qty|quantity|sku|item\s*#|size|colou?r|style|variant|subtotal|total|\$|€|£|x\s?\d|×|out of stock|in stock|currently unavailable)/iu;
   const ACTION_LINK =
     /\b(?:buy|again|reorder|track|tracking|cancel|return|refund|invoice|pdf|review|help|support|problem|archive|hide|feedback|write|share|print|download|subscribe|cart|contact)\b/iu;
 
@@ -1130,7 +1140,8 @@ export function compactPageBundle(limits: {
     const image = [...row.querySelectorAll("img")].find(
       (candidate) =>
         visible(candidate) &&
-        !(candidate.naturalWidth > 0 && candidate.naturalWidth < 16),
+        !(candidate.naturalWidth > 0 && candidate.naturalWidth < 16) &&
+        !(candidate.naturalHeight > 0 && candidate.naturalHeight < 16),
     );
     if (!image) return undefined;
     try {
@@ -1146,12 +1157,16 @@ export function compactPageBundle(limits: {
 
   /** One order-item row: a titled, priced row of the page's order table or cards. */
   const readOrderLine = (row: Element): BundleLine | null => {
+    // Finished order lines never contain an interactive quantity/option picker
+    // (`<select>`): those belong to shopping carts and mini-cart sidebars.
+    if (row.querySelector("select")) return null;
     const text = elementText(row);
     const amounts = [...text.matchAll(MONEY)].map((match) => match[0]);
     if (!amounts.length || SUMMARY_ROW.test(text)) return null;
     const found = lineTitle(row);
     const title = redact(found.title.replace(MONEY, "").trim()).slice(0, 500);
-    if (title.length < 2 || SUMMARY_ROW.test(title)) return null;
+    if (title.length < 2 || SUMMARY_ROW.test(title) || NOT_TITLE.test(title))
+      return null;
     const amount = parseMoney(amounts.at(-1)!);
     const imageSrc = lineImage(row);
     return {
@@ -1171,7 +1186,7 @@ export function compactPageBundle(limits: {
     ].slice(0, 2_000);
     const rows: { element: Element; line: BundleLine }[] = [];
     for (const element of candidates) {
-      if (!visible(element) || element.closest("nav, footer, aside")) continue;
+      if (!visible(element) || element.closest(NON_LINE_CHROME)) continue;
       const text = elementText(element);
       if (text.length > 1_500 || !/\d/u.test(text)) continue;
       const line = readOrderLine(element);
@@ -1253,8 +1268,46 @@ export function compactPageBundle(limits: {
     return true;
   };
 
+  const LIST_PATH =
+    /\/(?:orders?|order-history|purchases|purchase-history)\/?$|\/account\/?$/iu;
+  const ORDER_DETAIL_PATH =
+    /\/(?:orders?|order-details?|purchases?|receipts?)\/[^/]+/iu;
+  const CARD_STATUS =
+    /\b(?:delivered|shipped|confirmed|placed|cancelled|canceled|processing|ordered|in transit|out for delivery|fulfilled|completed|pending)\b/iu;
+  const HAS_MONEY =
+    /(?:-\s?)?(?:[$€£]\s?-?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2}\s?(?:USD|EUR|GBP|CAD|AUD))/u;
+  /**
+   * Hash-prefixed order numbers on order-list cards (`#501234 · $42.00 USD`)
+   * that omit the literal word "Order". Used only inside `readOrderRows` on
+   * order-list paths or order-detail links, when the card also carries a
+   * price, delivery/status cue or order-detail path.
+   */
+  const cardOrderIds = (text: string, url: URL) => {
+    const isDetailPath = ORDER_DETAIL_PATH.test(url.pathname);
+    if (!isDetailPath && !HAS_MONEY.test(text) && !CARD_STATUS.test(text))
+      return [];
+    const found = new Map<string, string>();
+    const pattern =
+      /(?:^|[\s(•·|—–-])#([A-Z0-9](?:[A-Z0-9-]{2,62}[A-Z0-9])?)(?=$|[\s.,;:•·|—–)-])/giu;
+    for (const match of text.matchAll(pattern)) {
+      const id = match[1] ?? "";
+      if (
+        id.length < 3 ||
+        !/\d/u.test(id) ||
+        /^1Z[0-9A-Z]{16}$/iu.test(id) ||
+        /^\d{20,}$/u.test(id) ||
+        (!isDetailPath && /^(?:19|20)\d{2}$/u.test(id))
+      )
+        continue;
+      const key = id.toUpperCase();
+      if (!found.has(key)) found.set(key, id);
+    }
+    return [...found.values()];
+  };
+
   const readOrderRows = (): BundleOrderRow[] => {
     const here = location.origin + location.pathname + location.search;
+    const onListPath = LIST_PATH.test(location.pathname);
     const byRow = new Map<
       Element,
       { orderId: string; links: { href: string; strong: boolean }[] }
@@ -1291,13 +1344,21 @@ export function compactPageBundle(limits: {
         ].join(" "),
       );
       if (ACTION_LINK.test(label) || ACTION_LINK.test(url.pathname)) continue;
-      let row: Element | null = anchor.parentElement;
-      for (let depth = 0; row && depth < 8; depth++, row = row.parentElement) {
+      const isDetailPath = ORDER_DETAIL_PATH.test(url.pathname);
+      let row: Element | null = anchor;
+      for (let depth = 0; row && depth < 9; depth++, row = row.parentElement) {
         if (row === document.body || row.matches("main, html, body")) {
           row = null;
           break;
         }
-        const ids = labeledOrderIds(elementText(row));
+        const rowText = elementText(row);
+        const labeled = labeledOrderIds(rowText);
+        const ids =
+          labeled.length > 0
+            ? labeled
+            : onListPath || isDetailPath
+              ? cardOrderIds(rowText, url)
+              : [];
         if (!ids.length) continue;
         if (ids.length > 1) {
           ambiguous.add(row);
@@ -1311,7 +1372,8 @@ export function compactPageBundle(limits: {
             href: url.href,
             strong:
               label.toUpperCase().includes(orderId.toUpperCase()) ||
-              /\b(?:view|details?|order|receipt)\b/iu.test(label),
+              /\b(?:view|details?|order|receipt)\b/iu.test(label) ||
+              isDetailPath,
           });
         byRow.set(row, entry);
         break;

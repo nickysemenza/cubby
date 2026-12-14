@@ -8,6 +8,8 @@ import {
   parseShortcodeFor,
   type ImageShortcode,
   type ProductId,
+  type ProductShortcode,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
@@ -34,12 +36,47 @@ type OrderLine = {
   expenseId: string;
   name: string;
   cost: bigint | null;
+  lineKind: string;
+  productQuantity: number | null;
   productId: string | null;
   productShortcode: string | null;
   hasCover: boolean;
 };
 
+export type LinkLineProductOutcome =
+  | {
+      kind: "linked";
+      productId: ProductId;
+      productShortcode: ProductShortcode;
+      hasCover: boolean;
+    }
+  | {
+      kind: "already_linked";
+      productId: ProductId;
+      productShortcode: ProductShortcode;
+      hasCover: boolean;
+    }
+  | { kind: "ambiguous" }
+  | { kind: "defer_proposal" }
+  | { kind: "skipped" };
+
 const centsOf = (value: number) => BigInt(Math.round(value * 100));
+
+function unitPriceFor(
+  costMinor: bigint | null,
+  expenseQty: number | null,
+  rowQty: number | undefined,
+): number | null {
+  if (costMinor === null || costMinor <= 0n) return null;
+  const qty =
+    expenseQty !== null && expenseQty > 0
+      ? expenseQty
+      : rowQty !== undefined && rowQty > 0
+        ? rowQty
+        : 1;
+  const unitCents = Math.round(Number(costMinor) / qty);
+  return unitCents > 0 ? unitCents / 100 : null;
+}
 
 /**
  * Pair submitted rows with the Purchase's existing item lines one to one: a
@@ -80,16 +117,18 @@ function pairLines(
  * exactly one existing line gives that line's Product a literal listing URL
  * on the store's own origin and, when the Product has no cover, the row's
  * staged thumbnail (consumed from this browser's reservation under the key's
- * fence) when the row's image URL is on an allowed image host. Catalog and
- * cover lookups are queued for the paired Products. A paired line with no
- * Product yet is never skipped silently: its row's listing URL, SKU (alone
- * if that is all it has) and staged thumbnail key are staged as a
- * Product-link proposal on the order's memory, counted as queued; a row with
- * none of them is counted unmatched, never matched.
+ * fence). Catalog and cover lookups are queued for the paired Products.
+ *
+ * On an explicit member-clicked enrich (`linkUnlinkedProducts: true`), a paired
+ * unlinked item line resolves an existing Product (by URL, SKU, or exact name)
+ * or creates one and links only `Expense.productId` atomically under the
+ * browser key's fence — never creating a duplicate when multiple Products match
+ * and never touching money columns. On automatic/passive enrichment
+ * (`linkUnlinkedProducts: false`), unlinked lines only stage advisory
+ * Product-link proposals on the order's memory.
  *
  * Money is out of reach by construction: nothing here writes a Purchase, an
- * Expense, an allocation or a settlement; only Product evidence, images,
- * proposals and lookup requests.
+ * Expense amount/lineKind/allocation, or a settlement.
  */
 export async function enrichOrderLines(
   deps: {
@@ -101,6 +140,24 @@ export async function enrichOrderLines(
       uploadId: ImageShortcode,
       sourcePageUrl: string,
     ): Promise<ImageShortcode>;
+    /**
+     * Resolve an existing Product or create one and link `Expense.productId`
+     * atomically under the browser key's fence. Never writes money columns.
+     */
+    linkLineProduct?(input: {
+      purchaseId: string;
+      expenseId: string;
+      name: string;
+      rowTitle: string;
+      rowAmount?: number | undefined;
+      price: number | null;
+      url: string | null;
+      sku: string | null;
+      vendorId: VendorId;
+      vendorIds: readonly VendorId[];
+      exactVendorIds: readonly VendorId[];
+      sourcePageUrl: string;
+    }): Promise<LinkLineProductOutcome>;
     /** Run a write under the browser key's fence. */
     fenced<T>(write: (tx: Database) => Promise<T>): Promise<T>;
   },
@@ -109,6 +166,7 @@ export async function enrichOrderLines(
     vendor: ClipStoreVendor;
     lines: readonly BrowserLineEvidence[];
     pageUrl: string;
+    linkUnlinkedProducts?: boolean;
   },
 ): Promise<BrowserEnrichmentOutcome & { attachedMedia: ImageShortcode[] }> {
   const { db, member } = deps;
@@ -117,6 +175,8 @@ export async function enrichOrderLines(
       expenseId: expense.id,
       name: expense.name,
       cost: expense.cost,
+      lineKind: expense.lineKind,
+      productQuantity: expense.productQuantity,
       productId: expense.productId,
       productShortcode: product.shortcode,
       hasCover: productHasDisplayableImageSql(sql.raw('"Expense"."productId"')),
@@ -138,6 +198,8 @@ export async function enrichOrderLines(
     expenseId: row.expenseId,
     name: row.name,
     cost: row.cost,
+    lineKind: row.lineKind,
+    productQuantity: row.productQuantity,
     productId: row.productShortcode ? (row.productId as string | null) : null,
     productShortcode: row.productShortcode,
     hasCover: !!row.hasCover,
@@ -145,6 +207,7 @@ export async function enrichOrderLines(
   const { pairs, ambiguous, unmatched } = pairLines(input.lines, lines);
   const pageHost = new URL(input.pageUrl).hostname;
   const enriched = new Set<string>();
+  const linkedProducts = new Set<string>();
   const covered = new Set<string>();
   const attachedMedia: ImageShortcode[] = [];
   const productIds = new Set<ProductId>();
@@ -154,9 +217,10 @@ export async function enrichOrderLines(
   const promoted = new Set<string>();
 
   // Rows paired to a line but carrying nothing usable (an unlinked line with
-  // no store URL, no safe thumbnail and no SKU) enrich nothing: they are
-  // counted as unmatched, never as matched.
+  // no store URL, no safe thumbnail and no SKU on a passive/proposal-only run)
+  // enrich nothing: they are counted as unmatched, never as matched.
   let skipped = 0;
+  let extraAmbiguous = 0;
   for (const [rowIndex, lineIndex] of pairs) {
     const row = input.lines[rowIndex]!;
     const line = lines[lineIndex]!;
@@ -165,56 +229,118 @@ export async function enrichOrderLines(
       productUrl && sameStoreOrigin(new URL(productUrl).hostname, pageHost)
         ? productUrl
         : null;
-    // A staged thumbnail is promoted only with the row's own image URL, which
-    // the caller kept only on the store's allowed image hosts.
+    // A staged thumbnail is promoted only beside a verified non-denied image
+    // URL (already filtered by `safeLineEvidence`).
     const stagedMediaKey =
       row.stagedMediaKey && row.imageUrl && verifiedPageUrl(row.imageUrl)
         ? row.stagedMediaKey
         : null;
-    if (!line.productId || !line.productShortcode) {
-      // A SKU alone is still evidence: it is staged as a proposal under this
-      // exact Vendor, never compared against a sibling store's SKUs.
-      if (storeUrl || stagedMediaKey || row.sku)
-        proposals.push({
+    let resolvedProductId: ProductId | null =
+      line.productId && line.productShortcode
+        ? parseEntityId("product", line.productId)
+        : null;
+    let resolvedShortcode: string | null = line.productShortcode;
+    let hasCover = line.hasCover;
+
+    if (!resolvedProductId || !resolvedShortcode) {
+      if (
+        input.linkUnlinkedProducts &&
+        line.lineKind === "principal" &&
+        deps.linkLineProduct
+      ) {
+        const outcome = await deps.linkLineProduct({
+          purchaseId: input.purchase.id,
           expenseId: line.expenseId,
-          title: line.name,
-          productUrl: storeUrl,
+          name: line.name,
+          rowTitle: row.title,
+          ...(row.amount !== undefined ? { rowAmount: row.amount } : {}),
+          price: unitPriceFor(line.cost, line.productQuantity, row.quantity),
+          url: storeUrl,
           sku: row.sku ?? null,
-          stagedMediaKey,
+          vendorId: input.vendor.vendorId,
+          vendorIds: input.vendor.vendorIds,
+          exactVendorIds: [input.vendor.vendorId],
+          sourcePageUrl: input.pageUrl,
         });
-      else skipped++;
-      continue;
+        if (outcome.kind === "linked" || outcome.kind === "already_linked") {
+          resolvedProductId = outcome.productId;
+          resolvedShortcode = outcome.productShortcode;
+          hasCover = outcome.hasCover;
+          if (outcome.kind === "linked") {
+            linkedProducts.add(outcome.productId);
+            enriched.add(outcome.productId);
+          }
+        } else if (outcome.kind === "defer_proposal") {
+          if (storeUrl || stagedMediaKey || row.sku)
+            proposals.push({
+              expenseId: line.expenseId,
+              title: line.name,
+              productUrl: storeUrl,
+              sku: row.sku ?? null,
+              stagedMediaKey,
+            });
+          else skipped++;
+          continue;
+        } else if (outcome.kind === "ambiguous") {
+          if (storeUrl || stagedMediaKey || row.sku)
+            proposals.push({
+              expenseId: line.expenseId,
+              title: line.name,
+              productUrl: storeUrl,
+              sku: row.sku ?? null,
+              stagedMediaKey,
+            });
+          else extraAmbiguous++;
+          continue;
+        } else {
+          skipped++;
+          continue;
+        }
+      } else {
+        // A SKU alone is still evidence: it is staged as a proposal under this
+        // exact Vendor, never compared against a sibling store's SKUs.
+        if (storeUrl || stagedMediaKey || row.sku)
+          proposals.push({
+            expenseId: line.expenseId,
+            title: line.name,
+            productUrl: storeUrl,
+            sku: row.sku ?? null,
+            stagedMediaKey,
+          });
+        else skipped++;
+        continue;
+      }
     }
-    const productId = parseEntityId("product", line.productId);
-    productIds.add(productId);
+
+    productIds.add(resolvedProductId);
     if (
       storeUrl &&
       (await deps.fenced((tx) =>
         recordProductEvidence(tx, member, {
           vendorId: input.vendor.vendorId,
-          productId,
+          productId: resolvedProductId,
           url: storeUrl,
           sku: row.sku ?? null,
         }),
       ))
     )
-      enriched.add(line.productId);
+      enriched.add(resolvedProductId);
     if (
       stagedMediaKey &&
-      !line.hasCover &&
-      !covered.has(line.productId) &&
+      !hasCover &&
+      !covered.has(resolvedProductId) &&
       !promoted.has(stagedMediaKey)
     ) {
       promoted.add(stagedMediaKey);
       attachedMedia.push(
         await deps.attachCover(
-          parseShortcodeFor("product", line.productShortcode),
+          parseShortcodeFor("product", resolvedShortcode),
           stagedMediaKey,
           input.pageUrl,
         ),
       );
-      covered.add(line.productId);
-      enriched.add(line.productId);
+      covered.add(resolvedProductId);
+      enriched.add(resolvedProductId);
     }
   }
   const queued = productIds.size
@@ -237,10 +363,11 @@ export async function enrichOrderLines(
       )
     : 0;
   return {
-    matchedLineCount: pairs.size - skipped,
-    ambiguousLineCount: ambiguous,
+    matchedLineCount: pairs.size - skipped - extraAmbiguous,
+    ambiguousLineCount: ambiguous + extraAmbiguous,
     unmatchedLineCount: unmatched + skipped,
     enrichedProductsCount: enriched.size,
+    linkedProductsCount: linkedProducts.size,
     attachedCoversCount: covered.size,
     queuedEnrichmentCount: queued.requestedCovers.length + staged,
     attachedMedia,

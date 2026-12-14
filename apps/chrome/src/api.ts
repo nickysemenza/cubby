@@ -102,10 +102,15 @@ const plural = (count: number, one: string, many = one + "s") =>
  */
 export function enrichmentSummary(outcome: EnrichmentOutcome | null) {
   if (!outcome) return "";
+  const extraEnriched = Math.max(
+    0,
+    outcome.enrichedProductsCount - outcome.linkedProductsCount,
+  );
   return [
-    outcome.enrichedProductsCount > 0
-      ? plural(outcome.enrichedProductsCount, "product") + " enriched"
+    outcome.linkedProductsCount > 0
+      ? plural(outcome.linkedProductsCount, "product") + " linked"
       : "",
+    extraEnriched > 0 ? plural(extraEnriched, "product") + " enriched" : "",
     outcome.attachedCoversCount > 0
       ? plural(outcome.attachedCoversCount, "photo") + " added"
       : "",
