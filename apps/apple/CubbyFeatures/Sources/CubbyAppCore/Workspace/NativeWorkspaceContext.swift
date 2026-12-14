@@ -66,6 +66,9 @@ package enum NativeWorkspaceBrowserData {
     }
 
     package static func forgetIdentity() async {
+        // On a cold sign-out, enumerating identifiers before WebKit initializes its main run
+        // loop crashes in WebsiteDataStoreIO. Initialize it without clearing the default store.
+        _ = WKWebsiteDataStore.default()
         for id in await WKWebsiteDataStore.allDataStoreIdentifiers {
             let store = stores[id] ?? WKWebsiteDataStore(forIdentifier: id)
             await store.removeData(ofTypes: identityTypes, modifiedSince: .distantPast)

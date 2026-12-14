@@ -19,12 +19,8 @@ struct RootTabsView: View {
         TabView(
             selection: Binding(
                 get: {
-                    let tab = navigator.phoneTab
-                    // A compact width hides the sidebar-only tabs; selecting one asserts in UIKit's
-                    // tab model before `onChange` below can turn it into a push, so keep the tab
-                    // behind it selected meanwhile.
-                    let hidden = horizontalSizeClass == .compact && (tab == .calendar || tab == .settings)
-                    return tab == .capture || hidden ? tabBehindCapture : tab
+                    navigator.phoneTab.visibleSelection(
+                        behindCapture: tabBehindCapture, compact: horizontalSizeClass == .compact)
                 },
                 set: { tab in
                     // Re-tapping the active tab pops its stack to the root.
@@ -85,13 +81,17 @@ struct RootTabsView: View {
         }
         // A link or Today's week strip opens Calendar; a compact width has no tab for it.
         .onChange(of: navigator.section) { previous, section in
-            if section == .calendar, horizontalSizeClass == .compact {
+            guard horizontalSizeClass == .compact else { return }
+            if section == .settings {
+                navigator.adaptSettingsToCompactNavigation()
+            } else if section == .calendar {
                 navigator.adaptCalendarToCompactNavigation(from: previous)
             }
         }
         .onChange(of: navigator.phoneTab, initial: true) { _, tab in
-            let hidden = horizontalSizeClass == .compact && (tab == .calendar || tab == .settings)
-            if tab != .capture && !hidden { tabBehindCapture = tab }
+            if tab != .capture, horizontalSizeClass != .compact || PhoneTab.primary.contains(tab) {
+                tabBehindCapture = tab
+            }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .modifier(BackgroundActivityAccessory())
