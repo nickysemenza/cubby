@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { looksLikeShortcode } from "./shortcode-not-found-page";
+import { looksLikeShortcode } from "./looks-like-shortcode";
 
 describe("unknown addresses", () => {
   it.each(["widgets", "not-a-page", "transactions", "XYZ"])(

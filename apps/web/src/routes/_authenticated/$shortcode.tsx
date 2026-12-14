@@ -19,10 +19,8 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entity-identity";
 import { DetailPagePending } from "~/entity/navigation/route-pending";
-import {
-  looksLikeShortcode,
-  ShortcodeNotFoundPage,
-} from "~/features/shell/pages/shortcode-not-found-page";
+import { looksLikeShortcode } from "~/features/shell/pages/looks-like-shortcode";
+import { ShortcodeNotFoundPage } from "~/features/shell/pages/shortcode-not-found-page";
 import { pageTitle, shortcodeHead } from "~/lib/page-title";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
