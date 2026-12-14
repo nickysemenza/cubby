@@ -264,6 +264,7 @@
     "./entity-field-envelopes": "./src/entity-field-envelopes.ts",
     "./entity-fields": "./src/entity-fields.ts",
     "./entity-stored-derived": "./src/entity-stored-derived.ts",
+    "./entity-stored-results": "./src/entity-stored-results.ts",
     "./inventory-ownership": "./src/inventory-ownership.ts",
     "./image-processing": "./src/image-processing.ts",
     "./field-explanation": "./src/field-explanation.ts",

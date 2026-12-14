@@ -11,6 +11,7 @@ import {
   fieldDecision,
   fieldEnvelope,
   fieldResult,
+  unwrapFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
 import {
   fieldResolutionsSchema,
@@ -428,7 +429,7 @@ export function buildFieldEnvelopeRow<S extends z.ZodObject>({
     const refused =
       resolution?.assignmentAllowed === false ||
       classificationFieldRefusal(entity, currentPolicyRow, key) !== null;
-    const fieldSchema = fieldSchemas.shape[key];
+    const fieldSchema = unwrapFieldEnvelope(fieldSchemas.shape[key]);
     const computed =
       fieldSchema instanceof z.ZodObject &&
       fieldSchema.shape.current instanceof z.ZodObject &&

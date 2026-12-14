@@ -11,6 +11,8 @@ import { mediaWasm } from "~/server/wasm-media";
 const log = createLogger("image-analysis-rendition");
 
 const RENDITION_ERROR_BODY_CHARS = 500;
+/** An error body is read only this far: a refusal page never buffers whole. */
+const RENDITION_ERROR_BODY_BYTES = 4 * 1024;
 
 /** Cloudflare Images binding input ceiling (20 MB), below Cubby's 50 MiB upload cap. */
 export const MAX_IMAGES_BINDING_INPUT_BYTES = 20 * 1024 * 1024;
@@ -20,6 +22,54 @@ const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /** The in-process PNG fallback copies its source into WASM; matches the Rust bound. */
 const MAX_ANALYSIS_FALLBACK_SOURCE_BYTES = 16 * 1024 * 1024;
+/** `MAX_ANALYSIS_EDGE` in `crates/cubby-media/src/model_image.rs`. */
+const MAX_ANALYSIS_FALLBACK_EDGE = 16_384;
+/** `MAX_DECODED`: an interlaced PNG decodes whole frames within it. */
+const MAX_ANALYSIS_FALLBACK_DECODED_BYTES = 24 * 1024 * 1024;
+
+/**
+ * Whether the Rust fallback would refuse this PNG for its dimensions, read
+ * from the IHDR chunk before the bytes are copied into WASM: linear memory
+ * grows to its high-water mark and never shrinks for the isolate's life, so
+ * an oversized source must not reach it (#5075). Non-PNG bytes return false
+ * and are refused by the signature check instead.
+ */
+function pngExceedsAnalysisBudget(bytes: Uint8Array): boolean {
+  // Signature (8), IHDR length and type (8), width, height, depth, color,
+  // compression, filter, interlace.
+  if (bytes.byteLength < 29) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  const interlaced = bytes[28] === 1;
+  if (width > MAX_ANALYSIS_FALLBACK_EDGE || height > MAX_ANALYSIS_FALLBACK_EDGE)
+    return true;
+  // normalize_to_color8 preserves grayscale and RGB. A palette or tRNS
+  // can add alpha, so reject only when the minimum channel count is too
+  // large. Rust checks the exact output size after reading all chunks.
+  const color = bytes[25];
+  const channels = color === 6 ? 4 : color === 4 ? 2 : color === 0 ? 1 : 3;
+  return (
+    interlaced &&
+    width * height * channels > MAX_ANALYSIS_FALLBACK_DECODED_BYTES
+  );
+}
+
+const isPng = (bytes: Uint8Array) =>
+  PNG_SIGNATURE.every((value, index) => bytes[index] === value);
+
+/** At most `RENDITION_ERROR_BODY_BYTES` of a refusal's body, as text. */
+async function boundedErrorBody(response: Response): Promise<string> {
+  try {
+    return new TextDecoder().decode(
+      await readResponseWithLimit(response, RENDITION_ERROR_BODY_BYTES),
+    );
+  } catch {
+    // SILENT: an oversized or broken error body only loses its diagnostic
+    // text; `readResponseWithLimit` already cancelled the stream.
+    return "";
+  }
+}
 
 /**
  * The analysis JPEG for a PNG the image edge refuses to decode, bounded by
@@ -30,6 +80,8 @@ function prepareAnalysisPng(
   maxEdge: number,
   maxBytes: number,
 ): Uint8Array {
+  if (pngExceedsAnalysisBudget(bytes))
+    throw new Error("PNG exceeds analysis dimension budget");
   try {
     return mediaWasm.prepare_analysis_png(bytes, maxEdge, maxBytes);
   } catch (error) {
@@ -73,9 +125,7 @@ async function normalizePngFallbackFromStorage(input: {
     original,
     MAX_ANALYSIS_FALLBACK_SOURCE_BYTES,
   );
-  if (!PNG_SIGNATURE.every((value, index) => bytes[index] === value)) {
-    return null;
-  }
+  if (!isPng(bytes)) return null;
   try {
     return prepareAnalysisPng(bytes, input.maxEdge, input.maxBytes);
   } catch (error) {
@@ -134,12 +184,16 @@ export async function fetchAnalysisRendition(input: {
         // SAFETY: workerd ImagesTransformationResult.response() returns a standard Response.
         const response = transformed.response() as unknown as Response;
         if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
           throw new Error(
             `Cloudflare Images binding returned HTTP ${response.status}`,
           );
         }
         return await readResponseWithLimit(response, maxBytes);
       } catch (error) {
+        // A refused input may leave the R2 stream unread; release it before
+        // the fallback reads the original again.
+        await object.body.cancel().catch(() => undefined);
         const failure = new Error(
           `Analysis rendition via IMAGES binding failed (${imagesErrorSummary(error)})`,
           { cause: error },
@@ -170,20 +224,22 @@ export async function fetchAnalysisRendition(input: {
     fetcher,
   });
   if (response.ok) return await readResponseWithLimit(response, maxBytes);
-  const body = await response.text().catch(() => "");
+  const body = await boundedErrorBody(response);
   const refusal = new Error(
     `Analysis rendition fetch failed: HTTP ${response.status} ${response.statusText}`.trimEnd() +
       (body ? `: ${body.slice(0, RENDITION_ERROR_BODY_CHARS)}` : ""),
   );
   if (response.status !== 422) throw refusal;
   const original = await fetchExternalResponse(input.sourceUrl, { fetcher });
-  if (!original.ok) throw refusal;
+  if (!original.ok) {
+    await original.body?.cancel().catch(() => undefined);
+    throw refusal;
+  }
   const bytes = await readResponseWithLimit(
     original,
     MAX_ANALYSIS_FALLBACK_SOURCE_BYTES,
   );
-  if (!PNG_SIGNATURE.every((value, index) => bytes[index] === value))
-    throw refusal;
+  if (!isPng(bytes)) throw refusal;
   try {
     return prepareAnalysisPng(bytes, input.maxEdge, maxBytes);
   } catch (error) {

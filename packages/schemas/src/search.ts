@@ -32,22 +32,11 @@ export type { EmbeddableEntity, SearchableEntity } from "./entity-manifest";
 import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import type { SearchableEntity } from "./entity-manifest";
 
-/**
- * Search hits name their entity by key, but the roster of searchable entities
- * is not the catalog `EntityKey`; native reads the raw string and drops unknown kinds.
- */
-export const searchableEntitySchema = withNativeMeta(
-  z.enum(searchableEntities),
-  { swiftType: "Swift.String" },
-);
-
-export const fuzzyExcludedEntityKinds = [
-  "sourceTransactionRecord",
-  "financialTransaction",
-  "expense",
-  "transactionImport",
-  "shipment",
-] as const satisfies readonly SearchableEntity[];
+import { searchableEntitySchema } from "./search-types";
+export {
+  searchableEntitySchema,
+  fuzzyExcludedEntityKinds,
+} from "./search-types";
 
 export const embeddableEntitySchema = z.enum(embeddableEntities);
 export const isEmbeddableEntity = (

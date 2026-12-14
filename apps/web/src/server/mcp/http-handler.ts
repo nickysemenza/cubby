@@ -109,8 +109,10 @@ async function callWrites(
   action: string | undefined,
 ): Promise<boolean | undefined> {
   if (!tool) return undefined;
-  const { MCP_TOOL_BINDINGS } = await import("~/server/mcp/tool-bindings");
-  const binding = Object.entries(MCP_TOOL_BINDINGS).find(
+  // The generated data names each action's kind without loading a contract.
+  const { MCP_TOOL_DATA } =
+    await import("~/server/generated/mcp-tool-data.gen");
+  const binding = Object.entries(MCP_TOOL_DATA).find(
     ([name]) => name === tool,
   )?.[1];
   if (!binding) return undefined;

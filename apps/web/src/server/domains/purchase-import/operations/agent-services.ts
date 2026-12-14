@@ -66,11 +66,6 @@ import {
 import { memoizeInRequest, withRequestMemo } from "~/server/http/request-memo";
 import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
-import { unauthorizedResponse } from "~/server/mcp/auth";
-import {
-  handleMcpHttpRequest,
-  serveMcpWithPrincipal,
-} from "~/server/mcp/http-handler";
 import {
   buildRunActorInput,
   startOrResumeRunActor,
@@ -89,6 +84,23 @@ import { stopRunForReview, reconcileSettledRun } from "./run-review";
 
 /** The MCP endpoint the delegation bearer's audience names. */
 const MCP_URL = "https://cubby.internal/api/mcp";
+
+/**
+ * The MCP ingress (its auth, transport and, behind it, the tool registry)
+ * loads on the first delegated tool call, not with the coordinator's
+ * lifecycle services: a dispatch, admission check or `tool_search` turn never
+ * reaches it (#5075).
+ */
+async function loadMcpIngress() {
+  const [
+    { unauthorizedResponse },
+    { handleMcpHttpRequest, serveMcpWithPrincipal },
+  ] = await Promise.all([
+    import("~/server/mcp/auth"),
+    import("~/server/mcp/http-handler"),
+  ]);
+  return { unauthorizedResponse, handleMcpHttpRequest, serveMcpWithPrincipal };
+}
 
 /** Thrown when a coordinator dispatch fence observes a superseded or retired Run. */
 export class ClaimLapsedError extends WorkSupersededError {
@@ -520,7 +532,7 @@ export function runServicesFor(
             auth.party,
           )
         )
-          return unauthorizedResponse();
+          return (await loadMcpIngress()).unauthorizedResponse();
         if (!fence) {
           try {
             await fenceDispatchOnDb(
@@ -531,11 +543,13 @@ export function runServicesFor(
             );
           } catch (error) {
             if (error instanceof ClaimLapsedError)
-              return unauthorizedResponse();
+              return (await loadMcpIngress()).unauthorizedResponse();
             throw error;
           }
         }
         const grantId = auth.grantId;
+        const { handleMcpHttpRequest, serveMcpWithPrincipal } =
+          await loadMcpIngress();
         return withRequestMemo(async () => {
           await memoizeInRequest(
             `currentParty:strong:${auth.actorUserId}`,

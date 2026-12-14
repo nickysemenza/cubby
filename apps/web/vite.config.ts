@@ -17,6 +17,7 @@ import {
 import wasm from "vite-plugin-wasm";
 import { resolveDevProfile } from "./tooling/dev-services/dev-profile.ts";
 import { devLifecycle } from "./tooling/dev/lifecycle.ts";
+import { precomputeMcpCatalogs } from "./tooling/workerd/mcp-catalogs.ts";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -577,6 +578,19 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
             // Worker chunk splitting must initialize Drizzle's Column before
             // PgColumn, even when schema and pool imports form a chunk cycle.
             output: {
+              // `build.minify: true`, plus ASCII-only codegen: V8 keeps a
+              // module source with any code point above U+00FF as a two-byte
+              // string for the isolate's lifetime, and every Worker isolate
+              // holds its modules' source. Escaping (\uXXXX in strings,
+              // regexes and identifiers; tagged template raw text is left
+              // alone) keeps them one byte per character (#5075). Rolldown
+              // escapes while printing, so source maps and Sentry debug IDs
+              // describe the shipped text.
+              minify: {
+                compress: true,
+                mangle: true,
+                codegen: { asciiOnly: true },
+              },
               keepNames: true,
               strictExecutionOrder: true,
               // Workers Issues fingerprints errors by their top stack frame's
@@ -614,6 +628,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
         : [],
     },
     plugins: lazyPlugins(() => [
+      precomputeMcpCatalogs(),
       entryClosureGuard(),
       entryPreloadDependencies(),
       // Permit the JS Self-Profiling API in dev (`window.__jsProfile`, see

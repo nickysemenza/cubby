@@ -102,7 +102,7 @@ function normalizeClockToken(
 
 const CLOCK_PART = String.raw`(\d{1,2})(?::(\d{2}))?\s*([ap](?:\.?\s?m\.?)?)`;
 const EXPLICIT_RANGE_PATTERN = new RegExp(
-  String.raw`(?:between\s+)?\b${CLOCK_PART}\s*(?:[-–—]|\bto\b|\band\b)\s*${CLOCK_PART}\b`,
+  String.raw`(?:between\s+)?\b${CLOCK_PART}\s*(?:[-\u2013\u2014]|\bto\b|\band\b)\s*${CLOCK_PART}\b`,
   "iu",
 );
 const DEADLINE_CLOCK_PATTERN = new RegExp(

@@ -600,7 +600,7 @@ async function executeCoordinatorStep(
       sendBefore: Date.now() + COORDINATOR_SEND_WINDOW_MS,
     };
     const { deliverPurchaseDispatch, coordinatorEnvironment } =
-      loadCoordinatorRuntime();
+      await loadCoordinatorRuntime();
     const pending: Promise<unknown>[] = [];
     const hostEnv = coordinatorEnvironment(
       env,

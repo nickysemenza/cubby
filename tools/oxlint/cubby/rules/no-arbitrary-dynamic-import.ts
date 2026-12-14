@@ -26,6 +26,9 @@ const SANCTIONED_FILES = new Set<string>([
   "apps/web/src/server/entity-kernel/plugins.ts",
   "apps/web/src/server/entity-kernel/metadata/canonical-edit-validator.server.ts",
   "apps/web/src/features/plugin-loader.ts",
+  // Background job dispatch loads each job's module on its first dispatch so
+  // an isolate initializes only the jobs it runs (#5075).
+  "apps/web/src/server/workflows/background-tasks/dispatch-v4.ts",
 ]);
 
 const SANCTIONED_TARGETS: Record<string, ReadonlySet<string>> = {
@@ -48,6 +51,22 @@ const SANCTIONED_TARGETS: Record<string, ReadonlySet<string>> = {
     "~/server/observability/analytics-engine",
     "~/server/mcp/auth",
     "~/server/http/authenticate",
+    "~/server/generated/mcp-tool-data.gen",
+  ]),
+  // Lazy MCP tool sources and the coordinator's MCP ingress: tools compile on
+  // first use, and a Run's coordinator loads MCP only when a tool runs (#5075).
+  "apps/web/src/server/mcp/tool-binding.ts": new Set([
+    "~/contracts/mcp-tools",
+    "~/server/mcp/kernel-actions",
+  ]),
+  "apps/web/src/server/mcp/server.ts": new Set([
+    "~/server/entity-kernel/contracts",
+  ]),
+  "apps/web/src/server/domains/purchase-import/operations/agent-services.ts":
+    new Set(["~/server/mcp/auth", "~/server/mcp/http-handler"]),
+  "apps/web/src/server/workflows/runs/hosted-coordinator.ts": new Set([
+    "~/server/domains/purchase-agent/service/dispatch",
+    "~/server/domains/purchase-import/operations/agent-services",
   ]),
   "apps/web/src/server/mcp/mcp.server.ts": new Set(["~/server/mcp/server"]),
   "apps/web/src/server/mcp/purchase-agent-protocol.ts": new Set([

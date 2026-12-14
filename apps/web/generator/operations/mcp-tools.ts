@@ -5,7 +5,7 @@ import {
   kernelActionName,
   type McpActionOverride,
 } from "../../src/contracts/mcp-define.ts";
-import { tsModule } from "../artifacts.ts";
+import { generatedHeader, rawSource, tsModule } from "../artifacts.ts";
 import type { EntityArtifacts } from "../entities/declarations.ts";
 import {
   assertContractPurity,
@@ -17,7 +17,12 @@ import {
 type Kind = "query" | "mutation";
 
 /** Kernel tool declarations remain hand-written; operation actions are generated. */
-type ActionSpec = { op: object; destructive?: true; openWorld?: true };
+type ActionSpec = {
+  op: object;
+  destructive?: true;
+  openWorld?: true;
+  uiResourceUri?: string;
+};
 type ToolDeclaration = { actions: Record<string, ActionSpec> };
 type ActionOverride = McpActionOverride;
 
@@ -49,6 +54,24 @@ type ResolvedTool = {
   readOnly: boolean;
   destructive: boolean;
   openWorld: boolean;
+  /** A render tool's MCP Apps resource, from its kernel action spec. */
+  uiResourceUri?: string;
+};
+
+/** Operation actions cannot declare a UI resource; kernel action specs can. */
+const kernelUiResource = (
+  tool: ToolDeclaration | undefined,
+): { uiResourceUri?: string } => {
+  const uris = [
+    ...new Set(
+      Object.values(tool?.actions ?? {}).flatMap((spec) =>
+        spec.uiResourceUri ? [spec.uiResourceUri] : [],
+      ),
+    ),
+  ];
+  if (uris.length > 1)
+    throw new Error("An MCP render tool must own one UI resource");
+  return uris[0] ? { uiResourceUri: uris[0] } : {};
 };
 
 const IDENTIFIER = /^[a-z][a-z0-9_]*$/u;
@@ -322,6 +345,7 @@ const resolveMcpTools = async (): Promise<ResolvedTool[]> => {
       readOnly: toolKind(name, actions) === "query",
       destructive: actions.some((action) => action.destructive === true),
       openWorld: actions.some((action) => action.openWorld === true),
+      ...kernelUiResource(kernelTools[name]),
     });
   }
 
@@ -361,6 +385,7 @@ const resolveMcpTools = async (): Promise<ResolvedTool[]> => {
       readOnly: toolKind(name, actions) === "query",
       destructive: actions.some((action) => action.destructive === true),
       openWorld: actions.some((action) => action.openWorld === true),
+      ...kernelUiResource(tool),
     });
   }
   return resolved.sort((a, b) => a.name.localeCompare(b.name));
@@ -370,7 +395,7 @@ const renderServerBindings = (tools: ResolvedTool[]): string =>
   tsModule({
     imports: [
       {
-        from: "~/server/mcp/tool-bindings",
+        from: "~/server/mcp/tool-binding",
         names: ["McpToolData"],
         typeOnly: true,
       },
@@ -386,6 +411,9 @@ const renderServerBindings = (tools: ResolvedTool[]): string =>
               readOnly: tool.readOnly,
               destructive: tool.destructive,
               openWorld: tool.openWorld,
+              ...(tool.uiResourceUri
+                ? { uiResourceUri: tool.uiResourceUri }
+                : {}),
               actions: Object.fromEntries(
                 tool.actions.map((action) => [
                   action.name,
@@ -411,6 +439,36 @@ const renderServerBindings = (tools: ResolvedTool[]): string =>
       },
     ],
   });
+
+/**
+ * One dynamic import per contract an MCP action names, so a tool call loads
+ * only its own contracts' schemas instead of the `~/contracts` barrel (#5075).
+ */
+const renderContractLoaders = (tools: ResolvedTool[]): string => {
+  const contracts = new Map<string, string>();
+  for (const tool of tools)
+    for (const action of tool.actions)
+      if ("operation" in action)
+        contracts.set(action.contractExportName, action.contractModule);
+  const entries = [...contracts]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(
+      ([exportName, module]) =>
+        `  ${exportName}: () =>\n    import(${JSON.stringify(module)}).then((module) => module.${exportName}),`,
+    );
+  return rawSource(
+    `${generatedHeader}import type { OperationContractMember } from "~/contracts/define";
+
+type McpContract = { readonly ops: Readonly<Record<string, OperationContractMember>> };
+
+export const MCP_CONTRACT_LOADERS: Readonly<
+  Record<string, () => Promise<McpContract>>
+> = {
+${entries.join("\n")}
+};
+`,
+  );
+};
 
 const renderNames = (tools: ResolvedTool[]): string =>
   tsModule({
@@ -463,6 +521,10 @@ export const renderMcpToolArtifacts = async (): Promise<EntityArtifacts[]> => {
     {
       relativePath: "apps/web/src/server/generated/mcp-tool-data.gen.ts",
       source: renderServerBindings(tools),
+    },
+    {
+      relativePath: "apps/web/src/server/generated/mcp-contract-loaders.gen.ts",
+      source: renderContractLoaders(tools),
     },
     {
       relativePath: "packages/schemas/src/generated/mcp-tool-names.gen.ts",
