@@ -30,7 +30,7 @@ import {
   syncConfig,
   vendorAccountForUrl,
 } from "./config-sync.ts";
-import { displayDomain, hostOf } from "./deny-list.ts";
+import { displayDomain, hostOf, normalizedDomain } from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
 import { sendToWorker, type Detected } from "./messages.ts";
 import {
@@ -265,9 +265,7 @@ async function loadPage(state: ExtensionState) {
   const latestConfig = (await readState()).config?.config ?? config;
   const tabId = tab.id;
   await Promise.all([
-    latestConfig?.settings.livePopupMemory
-      ? loadContext(info).then(render)
-      : null,
+    maybeLoadContext(info),
     latestConfig && (info.detected?.visibleOrderCount ?? 0) > 0
       ? sendToWorker<MissingOrdersResult>({ type: "missing-orders", tabId })
           .catch(() => null)
@@ -277,6 +275,22 @@ async function loadPage(state: ExtensionState) {
           })
       : null,
   ]);
+  await render();
+}
+
+/** Pages whose context was already asked for, so it is asked once. */
+const contextRequested = new WeakSet<PageInfo>();
+
+/**
+ * Asks Cubby about the detected page once live popup memory is on. Called
+ * when the page is detected and again when the popup's config sync lands,
+ * so a policy that just turned it on is honored without a reopen.
+ */
+async function maybeLoadContext(info: PageInfo | null) {
+  if (!info?.detected || contextRequested.has(info)) return;
+  if (!(await readState()).config?.config.settings.livePopupMemory) return;
+  contextRequested.add(info);
+  await loadContext(info);
   await render();
 }
 
@@ -1084,11 +1098,13 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   drawPicker();
 
   // Cubby names the exact store scope "Remember" approves; before it answers
-  // (or with live memory off) only the page's own host is offered. The scope
-  // shown is the scope sent, so Cubby never approves more than the label.
-  const scope = info.context
+  // (or with live memory off) only the page's own host is offered, without a
+  // leading `www.` as Cubby normalizes it. The scope shown is the scope sent,
+  // so Cubby never approves more or other than the label.
+  const rawScope = info.context
     ? info.context.suggestedApprovalDomain
     : hostOf(info.url);
+  const scope = rawScope ? normalizedDomain(rawScope) : null;
   const approved = info.context
     ? info.context.domainApproved
     : domainApproved(config, info.url);
@@ -1364,6 +1380,7 @@ async function start() {
       .then((synced) =>
         synced ? null : syncConfig(connection, { force: true }),
       )
+      .then(() => maybeLoadContext(page))
       .then(() => render())
       .catch(() => {});
     if (state.config?.config) {

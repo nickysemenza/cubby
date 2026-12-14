@@ -50,13 +50,14 @@ import {
 import { clipTab, readBundle, type ClipResult } from "./clip.ts";
 import { isChallengePage } from "./compact-bundle.ts";
 import {
+  deniedDomains,
   domainApproved,
   hasHostPermission,
   isDenied,
   storePolicy,
   syncConfig,
 } from "./config-sync.ts";
-import { displayDomain, hostOf } from "./deny-list.ts";
+import { displayDomain, hostOf, safeOrderDetailUrl } from "./deny-list.ts";
 import { inspectBundle, orderKey, showsOrder } from "./inspect.ts";
 import {
   appendActivity,
@@ -664,13 +665,19 @@ async function scanOrderList(tabId: number): Promise<
     quiet,
     listUrl,
   };
-  // Only same-origin HTTPS detail links the list itself carries.
+  // Only same-origin HTTPS detail links the list itself carries, that only
+  // show a page: never an action, sign-in, secret or email in the link.
   const origin = new URL(tab.url).origin;
   const listed = visible.filter(
     (row) =>
       URL.canParse(row.detailUrl) &&
       new URL(row.detailUrl).origin === origin &&
-      !isDenied(row.detailUrl, state),
+      !isDenied(row.detailUrl, state) &&
+      safeOrderDetailUrl(
+        row.detailUrl,
+        tab.url!,
+        deniedDomains(state.config?.config),
+      ),
   );
   if (!listed.length) return { ok: true, result: empty, orders: new Map() };
   const request: MissingOrdersRequest = {
@@ -742,7 +749,18 @@ export async function startOrderSync(
     .map((id) => scan.orders.get(orderKey(id))!)
     .filter(Boolean);
   if (!orders.length) return { ok: true, started: 0 };
-  const run = syncOrders(tabId, scan.result.listUrl, mode, orders, quiet);
+  // Bound now, before the batch waits on the runner lock: a connection that
+  // replaces this one meanwhile never inherits the batch.
+  const binding = await currentBinding();
+  if (!binding) return { ok: false, message: "Connect Cubby first." };
+  const run = syncOrders(
+    binding,
+    tabId,
+    scan.result.listUrl,
+    mode,
+    orders,
+    quiet,
+  );
   if (quiet) await run.catch(() => {});
   else void run.catch(() => {});
   return { ok: true, started: orders.length };
@@ -788,17 +806,23 @@ function samePage(url: string, landed: URL) {
 /**
  * Reads each order's detail page, through the link its list row carries, in
  * one reusable background tab, and clips it with the order's intent
- * (`trigger: "backfill"`). A page that lands elsewhere or shows another
+ * (`trigger: "manual"` for a sync the member clicked, `"backfill"` for a
+ * quiet backfill). Each link is checked again before it opens: same store,
+ * HTTPS, and no action, sign-in, secret or email in it. A page that lands
+ * elsewhere or shows another
  * order is never clipped, and the page is checked again after its pictures
  * are staged: same origin and path it landed on, same order shown. Stops at
  * the first sign-in or challenge page. The batch is bound to the connection
  * it started under: a disconnect, account switch, revocation or pause stops
- * it at once, and nothing is ever sent under a replacement connection. A
+ * it at once, and nothing is ever sent under a replacement connection: the
+ * binding is taken before the batch waits on the runner lock and checked
+ * the moment it gets it. A
  * quiet backfill, which the member did not start, also counts each detail
  * page against the rolling `dailyCap` the background runner keeps, and
  * stops when it is reached.
  */
 function syncOrders(
+  binding: Binding,
   sourceTabId: number,
   listUrl: string,
   mode: "sync" | "enrich",
@@ -806,8 +830,10 @@ function syncOrders(
   quiet: { dailyCap: number } | null,
 ): Promise<{ synced: number; stopped: string | null }> {
   return navigator.locks.request(RUNNER_LOCK, async () => {
-    const binding = await currentBinding();
-    if (!binding || !orders.length) return { synced: 0, stopped: null };
+    // The connection may have changed while the batch waited on the lock.
+    const lostWaiting = await bindingBroken(binding);
+    if (lostWaiting) return { synced: 0, stopped: lostWaiting };
+    if (!orders.length) return { synced: 0, stopped: null };
     const { connection } = binding;
     let stopped: string | null = null;
     let tabId: number | undefined;
@@ -843,6 +869,18 @@ function syncOrders(
         if (broken) {
           stopped = broken;
           break;
+        }
+        // Checked again right before the link opens, against the deny list
+        // as it is now.
+        if (
+          !safeOrderDetailUrl(
+            order.detailUrl,
+            listUrl,
+            deniedDomains((await readState()).config?.config),
+          )
+        ) {
+          await failed(index);
+          continue;
         }
         if (quiet) {
           if ((await recentClaims()).length >= quiet.dailyCap) {
@@ -898,7 +936,9 @@ function syncOrders(
           tabId: pageTab,
           destination: "order",
           intent: order.intent,
-          trigger: "backfill",
+          // A quiet backfill Cubby enabled is `backfill`; a sync the member
+          // clicked in the popup is `manual`.
+          trigger: quiet ? "backfill" : "manual",
           expectedHost: host,
           expectedOrderId: order.orderId,
           connection,

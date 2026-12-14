@@ -50,13 +50,16 @@ import {
   syncConfig,
 } from "./config-sync.ts";
 import { hostOf } from "./deny-list.ts";
-import { inspectBundle, receiptFingerprint } from "./inspect.ts";
+import { inspectBundle, receiptFingerprint, showsOrder } from "./inspect.ts";
 import type { Detected, WorkerRequest } from "./messages.ts";
 import {
   prepareStorage,
   readSession,
   readState,
+  sameConnection,
   type CachedConfig,
+  type Connection,
+  type ExtensionState,
   setPendingDownload,
   writeSession,
 } from "./state.ts";
@@ -191,6 +194,68 @@ function onCubby(url: string, origin: string | undefined) {
   return Boolean(origin && URL.canParse(url) && new URL(url).origin === origin);
 }
 
+/** The connection and grant a passive capture started under. */
+type PassiveBinding = { connection: Connection; grantId: string };
+
+/** The current connection as a passive capture binds to it, or null. */
+async function passiveBinding(
+  connection: Connection,
+): Promise<PassiveBinding | null> {
+  const { connection: live, config, paused } = await readState();
+  const grantId = config?.config.grant.id;
+  if (paused || !live || live.refusedAt || !grantId) return null;
+  return sameConnection(live, connection) ? { connection, grantId } : null;
+}
+
+/**
+ * The effective capture policy for `url` from `state`, or null when nothing
+ * may read it: paused, not connected, denied, or its store not approved.
+ */
+function passivePolicy(state: ExtensionState, url: string) {
+  const config = state.config?.config;
+  if (
+    state.paused ||
+    !state.connection ||
+    state.connection.refusedAt ||
+    !config ||
+    isDenied(url, state) ||
+    !domainApproved(config, url)
+  )
+    return null;
+  return storePolicy(config, url);
+}
+
+/**
+ * Why a passive capture may no longer send, or null when it may: the same
+ * connection and grant, not paused, the page not denied, its store still
+ * approved with passive capture on, and the tab still on `url` showing
+ * `orderId` alone.
+ */
+async function passiveStillValid(
+  binding: PassiveBinding,
+  tabId: number,
+  url: string,
+  orderId: string,
+): Promise<string | null> {
+  // A config Cubby changed since the read is picked up here.
+  await syncConfig(binding.connection).catch(() => null);
+  const state = await readState();
+  if (
+    !state.connection ||
+    !sameConnection(state.connection, binding.connection) ||
+    state.config?.config.grant.id !== binding.grantId
+  )
+    return "disconnected";
+  if (!passivePolicy(state, url)?.passiveCapture) return "disabled";
+  const live = await chrome.tabs.get(tabId).catch(() => null);
+  if (live?.url !== url || live.pendingUrl) return "navigated";
+  const bundle = await readBundle(tabId, true).catch(() => null);
+  if (!bundle || !showsOrder(inspectBundle(bundle), orderId))
+    return "The page shows a different order.";
+  const after = await chrome.tabs.get(tabId).catch(() => null);
+  return after?.url === url && !after.pendingUrl ? null : "navigated";
+}
+
 /**
  * Reads a settled page on an approved store and, when it is a finished
  * order (one unambiguous order number and receipt signals, never a list,
@@ -213,19 +278,23 @@ async function onPageSettled(
   const { runner, backfill } = await readSession();
   // The runner's and the order-list sync's own tabs are theirs to read.
   if (runner?.tabId === tabId || backfill?.workerTabId === tabId) return null;
-  const state = await readState();
-  const config = state.config?.config;
-  if (!config || isDenied(url, state)) return null;
-  if (onCubby(url, state.connection?.origin)) return null;
-  if (!domainApproved(config, url)) {
+  const cached = await readState();
+  if (!cached.config || isDenied(url, cached)) return null;
+  if (onCubby(url, cached.connection?.origin)) return null;
+  // A stale "not approved" only ever reads less; it shows the local badge.
+  if (!domainApproved(cached.config.config, url)) {
     await checkoutBadge(tabId, url);
     return null;
   }
-  const policy = storePolicy(config, url);
-  if (!policy.passiveCapture && !policy.quietBackfill) return null;
+  // Everything that allows a read is decided on config fresh from Cubby, so
+  // a store paused, denied, unapproved or turned off there is never read.
   const connection = await usableConnection();
   if (!connection || !(await hasHostPermission(url))) return null;
   if (onCubby(url, connection.origin)) return null;
+  const binding = await passiveBinding(connection);
+  if (!binding) return null;
+  const policy = passivePolicy(await readState(), url);
+  if (!policy?.passiveCapture && !policy?.quietBackfill) return null;
   const bundle = await readBundle(tabId).catch(() => null);
   if (!bundle) return null;
   const inspection = inspectBundle(bundle);
@@ -248,6 +317,7 @@ async function onPageSettled(
     return policy.passiveCapture ? url : null;
   const fingerprint = await receiptFingerprint(inspection);
   if (!fingerprint || !(await claimFingerprint(fingerprint))) return null;
+  const orderId = inspection.orderId;
   try {
     // The tab must still show the page that was read.
     const now = await chrome.tabs.get(tabId).catch(() => null);
@@ -256,12 +326,13 @@ async function onPageSettled(
       destination: "order",
       intent: "save",
       trigger: "passive",
+      connection,
       expectedHost: hostOf(url),
-      expectedOrderId: inspection.orderId,
-      stillValid: async () => {
-        const live = await chrome.tabs.get(tabId).catch(() => null);
-        return live?.url === url ? null : "navigated";
-      },
+      expectedOrderId: orderId,
+      // Right after the read and again after the pictures are staged: the
+      // whole passive policy still holds, on the same connection and grant,
+      // and the tab still shows this page and this order alone.
+      stillValid: () => passiveStillValid(binding, tabId, url, orderId),
     });
     if (result.ok) await recordFingerprint(fingerprint);
     await setBadge(tabId, result.ok);

@@ -31,7 +31,12 @@ import {
   type PageBundle,
 } from "./compact-bundle.ts";
 import { isDenied, syncConfig } from "./config-sync.ts";
-import { displayDomain, hostMatches, hostOf } from "./deny-list.ts";
+import {
+  displayDomain,
+  hostMatches,
+  hostOf,
+  normalizedDomain,
+} from "./deny-list.ts";
 import {
   inspectBundle,
   orderKey,
@@ -83,7 +88,7 @@ export type ClipRequest = {
   destination: ClipDestination;
   /** Order pages: `save` (default), `itemize` or `enrich`. */
   intent?: ClipIntent;
-  /** Default `manual`. */
+  /** Sent only when named; a popup action names none (Cubby reads `manual`). */
   trigger?: ClipTrigger;
   targets?: ClipTargets;
   /** The background task this clip answers. */
@@ -201,10 +206,13 @@ const isPdfBundle = (bundle: PageBundle) =>
 
 /**
  * `approveDomain` with the exact scope the member saw, or nothing: a scope
- * that is missing or does not cover the page's host approves nothing.
+ * that is missing or does not cover the page's host approves nothing, and
+ * `approveDomain` is never sent without its scope. The scope is normalized
+ * as Cubby normalizes it (no leading `www.`), as the popup shows it.
  */
 function approvalFields(targets: ClipTargets, pageUrl: string) {
-  const scope = targets.approveDomainScope?.trim().toLowerCase();
+  const raw = targets.approveDomainScope?.trim();
+  const scope = raw ? normalizedDomain(raw) : null;
   const host = hostOf(pageUrl);
   if (!targets.approveDomain || !scope || !host || !hostMatches(host, scope))
     return {};
@@ -242,12 +250,17 @@ const bareHost = (host: string | null) => host?.replace(/^www\./u, "") ?? null;
  * receipt fingerprint and each row's evidence, with the row thumbnails staged
  * (one upload per distinct image) and each line pointing at its own key.
  */
-async function orderFields(connection: Connection, inspection: PageInspection) {
+async function orderFields(
+  connection: Connection,
+  inspection: PageInspection,
+  pageUrl: string,
+) {
   const sources = inspection.lineEvidence.map((line) => line.imageSrc ?? null);
   const images = new Set(sources.filter((src): src is string => Boolean(src)));
-  // Each line its own staged copy, even when lines share a thumbnail.
+  // Each line its own staged copy, even when lines share a thumbnail; only
+  // thumbnails on the page's own store are ever fetched.
   const staged = images.size
-    ? await stageEachImage(connection, sources, MAX_LINE_IMAGES)
+    ? await stageEachImage(connection, sources, pageUrl, MAX_LINE_IMAGES)
     : sources.map(() => null);
   const lineEvidence: LineEvidence[] = inspection.lineEvidence.map(
     ({ imageSrc: _src, ...line }, index) => {
@@ -287,7 +300,9 @@ async function clipPayload(
   const targets = request.targets ?? {};
   const order = isOrderClip(destination, inspection);
   const images = staged ? [] : candidateUrls(bundle.candidateImageUrls);
-  const orderPart = order ? await orderFields(connection, inspection) : null;
+  const orderPart = order
+    ? await orderFields(connection, inspection, bundle.pageUrl)
+    : null;
   // A line's photo is staged once, on its line, never again for the page.
   const stagedMediaKeys =
     staged ??
@@ -315,9 +330,9 @@ async function clipPayload(
   return {
     destination,
     ...(order ? { intent: request.intent ?? "save" } : {}),
-    ...(request.trigger && request.trigger !== "manual"
-      ? { trigger: request.trigger }
-      : {}),
+    // A popup action names no trigger; an order-list sync the member
+    // clicked says `manual` explicitly.
+    ...(request.trigger ? { trigger: request.trigger } : {}),
     pageUrl,
     ...(canonicalUrl ? { canonicalUrl } : {}),
     title: clipTitle(

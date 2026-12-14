@@ -80,6 +80,8 @@ export type MockCubby = {
   /** Tasks handed out by `POST /tasks/next`, first first. */
   tasks: MockTask[];
   reports: { id: string; body: BrowserTaskReportInput }[];
+  /** What Cubby answered each report, in order. */
+  reportAnswers: WireInput<typeof browserTaskReportOut>[];
   configResponses: number[];
   /** Requests and answers that broke the wire contract; must stay empty. */
   violations: ContractViolation[];
@@ -106,14 +108,42 @@ const SHORTCODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 export const orderKey = (orderId: string) =>
   orderId.trim().replace(/^#\s*/u, "").toUpperCase();
 
+type ClipInput = BrowserClipInput;
+
 /**
- * The clip contract, plus `approveDomainScope` (the exact store scope the
- * popup showed next to "Remember") until the shared schema carries it.
+ * The clip rules Cubby's clip handler enforces beyond the schema, checked on
+ * the raw body: `approveDomain: true` always names its `approveDomainScope`,
+ * which never keeps a leading `www.`; a `background` clip names its `taskId`
+ * and no other trigger does; a `backfill` clip (a quiet backfill) is only for
+ * an approved store whose effective quiet backfill is on. A member-clicked
+ * sync is `manual`.
  */
-const clipInput = browserClipInput.extend({
-  approveDomainScope: browserClipInput.shape.title.optional(),
-});
-type ClipInput = BrowserClipInput & { approveDomainScope?: string };
+function clipRuleIssues(raw: Record<string, unknown>, config: MockConfig) {
+  const issues: string[] = [];
+  const scope = raw["approveDomainScope"];
+  if (raw["approveDomain"] === true && typeof scope !== "string")
+    issues.push("approveDomain without approveDomainScope");
+  if (typeof scope === "string" && /^www\./iu.test(scope.trim()))
+    issues.push("approveDomainScope keeps www.");
+  if (raw["approveDomain"] !== true && scope !== undefined)
+    issues.push("approveDomainScope without approveDomain");
+  const trigger = raw["trigger"];
+  if ((trigger === "background") !== (raw["taskId"] !== undefined))
+    issues.push("taskId goes with trigger background only");
+  if (trigger === "backfill") {
+    const host = URL.canParse(String(raw["pageUrl"]))
+      ? new URL(String(raw["pageUrl"])).hostname
+      : "";
+    const account = config.vendorAccounts.find((candidate) =>
+      covers(candidate.vendorDomains, host),
+    );
+    const quiet =
+      account?.quietBackfill.value ?? config.settings.quietOrderListBackfill;
+    if (!covers(config.approvedDomains, host) || !quiet)
+      issues.push("backfill on a store without quiet backfill");
+  }
+  return issues;
+}
 
 /** The synthetic Purchase shortcode the mock files an order under. */
 export const purchaseShortcodeFor = (orderId: string) =>
@@ -240,6 +270,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     contexts: new Map<string, Partial<MockContext>>(),
     tasks: [] as MockTask[],
     reports: [] as { id: string; body: BrowserTaskReportInput }[],
+    reportAnswers: [] as WireInput<typeof browserTaskReportOut>[],
     configResponses: [] as number[],
     violations: [] as ContractViolation[],
     revokedBy: null as MockCubby["revokedBy"],
@@ -314,7 +345,19 @@ export async function startMockCubby(): Promise<MockCubby> {
 
   /** `POST /api/capture/clip`. */
   const answerClip = (path: string, body: unknown, send: Send) => {
-    const input: ClipInput | null = accept(path, clipInput, body, send);
+    const issues = clipRuleIssues(
+      (body ?? {}) as Record<string, unknown>,
+      state.config,
+    );
+    if (issues.length) {
+      state.violations.push({ path, side: "request", issues });
+      return send(422, {
+        error: "invalid_payload",
+        message: "The clip breaks the Browser Companion clip rules.",
+        issues,
+      });
+    }
+    const input: ClipInput | null = accept(path, browserClipInput, body, send);
     if (!input) return;
     state.clips.push(input);
     const resolved =
@@ -554,24 +597,25 @@ export async function startMockCubby(): Promise<MockCubby> {
       const input = accept(path, browserTaskReportInput, body, send);
       if (!input) return;
       state.reports.push({ id, body: input });
-      return reply(
-        path,
-        browserTaskReportOut,
-        {
-          accepted: true,
-          stillEligible: input.outcome !== "completed",
-          status:
-            input.outcome === "completed"
-              ? "closed"
-              : input.outcome === "needs_human"
-                ? "needs_human"
-                : input.reason === "held_for_review"
-                  ? "cooldown"
-                  : "active",
-          heldForReview: input.reason === "held_for_review",
-        },
-        send,
-      );
+      // A receipt Cubby holds for review cools the gap down: it is not
+      // eligible again until the member settles it.
+      const held =
+        input.outcome === "failed" && input.reason === "held_for_review";
+      const answer = {
+        accepted: true,
+        stillEligible: input.outcome !== "completed" && !held,
+        status:
+          input.outcome === "completed"
+            ? ("closed" as const)
+            : input.outcome === "needs_human"
+              ? ("needs_human" as const)
+              : held
+                ? ("cooldown" as const)
+                : ("active" as const),
+        heldForReview: held,
+      };
+      state.reportAnswers.push(answer);
+      return reply(path, browserTaskReportOut, answer, send);
     }
     const resumeMatch = /^\/api\/capture\/handoffs\/([^/]+)\/resume$/u.exec(
       path,
@@ -708,6 +752,9 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     get reports() {
       return state.reports;
+    },
+    get reportAnswers() {
+      return state.reportAnswers;
     },
     get configResponses() {
       return state.configResponses;

@@ -20,8 +20,9 @@ import {
   type MediaUploadRequest,
   type MediaUploadResponse,
 } from "./api.ts";
-import { isDenied } from "./config-sync.ts";
-import { readState, type Connection } from "./state.ts";
+import { isDenied, vendorAccountForUrl } from "./config-sync.ts";
+import { hostMatches, sameStore } from "./deny-list.ts";
+import { readState, type Connection, type ExtensionState } from "./state.ts";
 
 const MAX_IMAGE_EDGE = 1600;
 const MAX_RAW_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -243,23 +244,66 @@ export async function stageImages(
 }
 
 /**
+ * Whether an order line's thumbnail may be fetched for the page at
+ * `pageUrl`, as Cubby's line-link policy keeps it: HTTPS with no credentials
+ * or port, not denied (which also rules out IPs and private hosts), and on
+ * the page's own store scope or a domain the page's VendorAccount records.
+ * Anything else, such as a third-party tracking pixel, is never fetched.
+ */
+function thumbnailAllowed(
+  url: string,
+  pageUrl: string,
+  state: ExtensionState,
+): boolean {
+  if (!URL.canParse(url) || !URL.canParse(pageUrl)) return false;
+  const image = new URL(url);
+  const page = new URL(pageUrl);
+  if (
+    image.protocol !== "https:" ||
+    page.protocol !== "https:" ||
+    image.username ||
+    image.password ||
+    image.port ||
+    isDenied(image.href, state) ||
+    isDenied(page.href, state)
+  )
+    return false;
+  const host = image.hostname.toLowerCase().replace(/\.$/u, "");
+  if (sameStore(host, page.hostname)) return true;
+  const config = state.config?.config;
+  const account = config ? vendorAccountForUrl(config, page.href) : null;
+  return Boolean(
+    account?.vendorDomains.some((domain) => hostMatches(host, domain)),
+  );
+}
+
+/**
  * Stages one image per entry of `urls`, keeping each entry's place: the
  * answer at an index is that entry's own staged key, or null. Each distinct
  * URL is fetched once, but two entries naming the same picture (two order
  * lines sharing a thumbnail) each get their own staged copy, so each line's
  * enrichment consumes its own reservation. At most `max` entries are staged
- * (one media-upload call); a URL that redirects to a denied or non-HTTPS
- * host, or fails to fetch or decode, gets none.
+ * (one media-upload call). A URL off the page's store (see
+ * `thumbnailAllowed`) is never fetched, and one that redirects to a denied or
+ * non-HTTPS host, or fails to fetch or decode, gets none.
  */
 export async function stageEachImage(
   connection: Connection,
   urls: readonly (string | null | undefined)[],
+  pageUrl: string,
   max = MAX_FILES,
 ): Promise<(string | null)[]> {
   const limit = Math.min(max, MAX_FILES);
+  const state = await readState();
   const wanted: number[] = [];
   urls.forEach((url, index) => {
-    if (url && isHttpsUrl(url) && wanted.length < limit) wanted.push(index);
+    if (
+      url &&
+      isHttpsUrl(url) &&
+      thumbnailAllowed(url, pageUrl, state) &&
+      wanted.length < limit
+    )
+      wanted.push(index);
   });
   const distinct = [...new Set(wanted.map((index) => urls[index]!))];
   const fetched = new Map(
