@@ -30,6 +30,7 @@ import {
   TemplateDriftAlerts,
   VendorFunnelTable,
 } from "./email-funnel";
+import { GoogleCalendarSyncPanel } from "./google-calendar-sync";
 import { AttachmentSearch, BankBalanceSheet } from "./intake-ledgers";
 import { MessageIntakePanel } from "./message-intake";
 import { ParcelSyncPanel } from "./parcel-sync";
@@ -49,6 +50,7 @@ type SourceRowId =
   | "mail"
   | "shop"
   | "parcel"
+  | "google-calendar"
   | "messages"
   | "bank"
   | "attachments"
@@ -191,6 +193,30 @@ function buildSourceRows(data: Data): SourceSummaryRow[] {
         : `${formatCount(data.parcelTimeline.totalUpstream429s)} 429s`,
     },
     {
+      id: "google-calendar",
+      name: "Google Calendar",
+      status:
+        data.googleCalendarTimeline.authRequiredCalendars > 0
+          ? "Reconnect"
+          : data.googleCalendarTimeline.failingCalendars > 0
+            ? "Attention"
+            : data.googleCalendarTimeline.enabledCalendars > 0
+              ? "Healthy"
+              : data.googleCalendarTimeline.connectedAccounts > 0
+                ? "No calendars enabled"
+                : "Unconnected",
+      tone:
+        data.googleCalendarTimeline.authRequiredCalendars > 0
+          ? "destructive"
+          : data.googleCalendarTimeline.failingCalendars > 0
+            ? "warning"
+            : data.googleCalendarTimeline.enabledCalendars > 0
+              ? "positive"
+              : "slate",
+      metric: `${formatCount(data.googleCalendarTimeline.enabledCalendars)} enabled · ${formatCount(data.googleCalendarTimeline.recentReceipts.length)} recent syncs`,
+      detail: `${formatCount(data.googleCalendarTimeline.connectedAccounts)} accounts · ${formatCount(data.googleCalendarTimeline.failingCalendars)} failing`,
+    },
+    {
       id: "messages",
       name: "Messages",
       status: messages7d.failed > 0 ? "Attention" : "Healthy",
@@ -243,6 +269,7 @@ function SourceInspector({
     mail: "Mail",
     shop: "Shop sync",
     parcel: "Parcel sync",
+    "google-calendar": "Google Calendar sync",
     messages: "Message intake",
     bank: "Bank & card imports",
     attachments: "Attachment search",
@@ -278,6 +305,9 @@ function SourceInspector({
         ) : null}
         {selected === "parcel" ? (
           <ParcelSyncPanel timeline={data.parcelTimeline} />
+        ) : null}
+        {selected === "google-calendar" ? (
+          <GoogleCalendarSyncPanel timeline={data.googleCalendarTimeline} />
         ) : null}
         {selected === "messages" ? (
           <MessageIntakePanel timeline={data.messageIntakeTimeline} />
@@ -507,6 +537,7 @@ export function SourcesObservability({
           <CoverageCalendar months={data.coverageCalendar} />
           <ShopSyncTimeline timeline={data.shopTimeline} />
           <ParcelSyncPanel timeline={data.parcelTimeline} />
+          <GoogleCalendarSyncPanel timeline={data.googleCalendarTimeline} />
           <MessageIntakePanel timeline={data.messageIntakeTimeline} />
           <AttachmentSearch attachments={data.attachmentSearch} />
         </Stack>

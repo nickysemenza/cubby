@@ -7,14 +7,20 @@ import { PARCEL_CAP_WARNING_AT } from "@cubby/schemas/parcel";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 
+import { hasGoogleCalendarReadonlyScope } from "~/lib/google-auth";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  account,
+  googleCalendarSource,
+  googleCalendarSync,
+  googleCalendarSyncReceipt,
   ledgerParty,
   parcelSyncReceipt,
   run,
   shopSyncWindowReceipt,
 } from "~/server/db/retained-tables";
+import { googleCalendarErrorMessage } from "~/server/domains/calendar/repo/google-calendar-client";
 import { readMessageIntakeTimeline } from "~/server/domains/message-intake/repo/receipt-queries";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
 
@@ -201,6 +207,99 @@ async function parcelTimeline(
   });
 }
 
+async function googleCalendarTimeline(db: Database) {
+  const q = repositoryQueries(db);
+  const googleAccounts = await q
+    .select({ scope: account.scope })
+    .from(account)
+    .where(eq(account.providerId, "google"));
+  const connectedAccounts = googleAccounts.filter((row) =>
+    hasGoogleCalendarReadonlyScope(
+      (row.scope ?? "").split(/[,\s]+/).filter(Boolean),
+    ),
+  ).length;
+  const enabledSources = await q
+    .select({
+      unavailableAt: googleCalendarSource.unavailableAt,
+      lastSuccessAt: googleCalendarSync.lastSuccessAt,
+      lastErrorCode: googleCalendarSync.lastErrorCode,
+    })
+    .from(googleCalendarSource)
+    .leftJoin(
+      googleCalendarSync,
+      eq(googleCalendarSync.sourceId, googleCalendarSource.id),
+    )
+    .where(
+      and(
+        eq(googleCalendarSource.enabled, true),
+        isNotNull(googleCalendarSource.accountId),
+      ),
+    );
+  const receipts = await q
+    .select({
+      sourceName: googleCalendarSource.name,
+      sourceKind: googleCalendarSource.kind,
+      ledgerPartyId: ledgerParty.shortcode,
+      trigger: googleCalendarSyncReceipt.trigger,
+      status: googleCalendarSyncReceipt.status,
+      eventsUpserted: googleCalendarSyncReceipt.eventsUpserted,
+      eventsDeleted: googleCalendarSyncReceipt.eventsDeleted,
+      durationMs: googleCalendarSyncReceipt.durationMs,
+      errorCode: googleCalendarSyncReceipt.errorCode,
+      createdAt: googleCalendarSyncReceipt.createdAt,
+    })
+    .from(googleCalendarSyncReceipt)
+    .leftJoin(
+      googleCalendarSource,
+      eq(googleCalendarSource.id, googleCalendarSyncReceipt.sourceId),
+    )
+    .leftJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, googleCalendarSource.memberId),
+        isNull(ledgerParty.deletedAt),
+      ),
+    )
+    .orderBy(
+      desc(googleCalendarSyncReceipt.createdAt),
+      desc(googleCalendarSyncReceipt.id),
+    )
+    .limit(30);
+  const lastSuccessAt =
+    enabledSources
+      .flatMap((row) =>
+        row.lastSuccessAt ? [row.lastSuccessAt.toISOString()] : [],
+      )
+      .sort()
+      .at(-1) ?? null;
+  return sourcesOverviewData.shape.googleCalendarTimeline.parse({
+    connectedAccounts,
+    enabledCalendars: enabledSources.length,
+    failingCalendars: enabledSources.filter(
+      (row) => row.lastErrorCode !== null || row.unavailableAt !== null,
+    ).length,
+    authRequiredCalendars: enabledSources.filter(
+      (row) => row.lastErrorCode === "auth_required",
+    ).length,
+    lastSuccessAt,
+    recentReceipts: receipts.map((receipt) => ({
+      sourceName: receipt.sourceName,
+      sourceKind: receipt.sourceKind,
+      ledgerPartyId: receipt.ledgerPartyId,
+      trigger: receipt.trigger,
+      status: receipt.status,
+      eventsUpserted: receipt.eventsUpserted,
+      eventsDeleted: receipt.eventsDeleted,
+      durationMs: receipt.durationMs,
+      errorCode: receipt.errorCode,
+      errorMessage: receipt.errorCode
+        ? googleCalendarErrorMessage(receipt.errorCode)
+        : null,
+      createdAt: receipt.createdAt.toISOString(),
+    })),
+  });
+}
+
 export type SourcesOverviewPorts = {
   shopGate: (id: string) => ReturnType<ExternalAccountRpc["gateState"]>;
   parcelAccount: (id: string) => Promise<ParcelAccountSnapshot | null>;
@@ -222,6 +321,7 @@ export async function readSourcesOverview(
   const coverageCalendar = await readCoverageCalendar(db);
   const shop = await shopTimeline(db, gate);
   const parcel = await parcelTimeline(db, ports.parcelAccount);
+  const googleCalendar = await googleCalendarTimeline(db);
   const messageIntakeTimeline = await readMessageIntakeTimeline(db);
   const purchaseConvergence = await readConvergence(db);
   const orderRecoveryInbox = await readRecovery(db);
@@ -234,6 +334,7 @@ export async function readSourcesOverview(
     coverageCalendar,
     shopTimeline: shop,
     parcelTimeline: parcel,
+    googleCalendarTimeline: googleCalendar,
     messageIntakeTimeline,
     providerGates,
     purchaseConvergence,

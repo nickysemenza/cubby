@@ -226,6 +226,28 @@ const populated = {
         },
       ],
     },
+    googleCalendarTimeline: {
+      connectedAccounts: 1,
+      enabledCalendars: 2,
+      failingCalendars: 0,
+      authRequiredCalendars: 0,
+      lastSuccessAt: at(-10),
+      recentReceipts: [
+        {
+          sourceName: "Personal",
+          sourceKind: "google",
+          ledgerPartyId: ledgerPartyShortcode.parse("LPY-2345"),
+          trigger: "scheduled",
+          status: "ok",
+          eventsUpserted: 12,
+          eventsDeleted: 1,
+          durationMs: 420,
+          errorCode: null,
+          errorMessage: null,
+          createdAt: at(-10),
+        },
+      ],
+    },
     messageIntakeTimeline: {
       last7Days: {
         total: 2,

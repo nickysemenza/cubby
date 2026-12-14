@@ -41,3 +41,41 @@ const calendarItemKind = z
   .enum([...entityCalendarItemKind.options, "event"])
   .meta({ id: "CalendarItemKind" });
 export type CalendarItemKind = z.infer<typeof calendarItemKind>;
+
+/**
+ * @public `google` is an ordinary calendar on a connected account; `birthdays` and
+ * `us_holidays` are Google's built-in calendars; `company_holidays` is the
+ * household-wide virtual source with no account.
+ */
+export const googleCalendarKindSchema = z
+  .enum(["google", "birthdays", "us_holidays", "company_holidays"])
+  .meta({ id: "GoogleCalendarKind" });
+export type GoogleCalendarKind = z.infer<typeof googleCalendarKindSchema>;
+
+/** @public */
+export const googleCalendarSyncModeSchema = z.enum([
+  "idle",
+  "full",
+  "incremental",
+]);
+export type GoogleCalendarSyncMode = z.infer<
+  typeof googleCalendarSyncModeSchema
+>;
+
+/** @public */
+export const googleCalendarSyncTriggerSchema = z.enum([
+  "scheduled",
+  "manual",
+  "stale",
+]);
+export type GoogleCalendarSyncTrigger = z.infer<
+  typeof googleCalendarSyncTriggerSchema
+>;
+
+/** @public */
+export const googleCalendarReceiptStatusSchema = z
+  .enum(["ok", "error", "auth_required"])
+  .meta({ id: "GoogleCalendarReceiptStatus" });
+export type GoogleCalendarReceiptStatus = z.infer<
+  typeof googleCalendarReceiptStatusSchema
+>;
