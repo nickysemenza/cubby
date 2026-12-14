@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { scoredEntities } from "./generated/data-quality-checks.gen";
+import {
+  googleCalendarKindSchema,
+  googleCalendarReceiptStatusSchema,
+  googleCalendarSyncTriggerSchema,
+} from "./calendar";
 import { entityQualityCheckState, qualityCounts } from "./data-quality-shape";
 import {
   ledgerPartyShortcode,
@@ -54,6 +59,28 @@ const window = z.object({
   pagesFetched: count,
   upstream429Count: count,
   localDeferralCount: count,
+});
+/** One Google Calendar sync attempt; the receipt row's own id stays storage-only. */
+const googleCalendarTimelineReceipt = z.object({
+  sourceName: z.string().nullable(),
+  sourceKind: googleCalendarKindSchema.nullable(),
+  ledgerPartyId: ledgerPartyShortcode.nullable(),
+  trigger: googleCalendarSyncTriggerSchema,
+  status: googleCalendarReceiptStatusSchema,
+  eventsUpserted: count,
+  eventsDeleted: count,
+  durationMs: count,
+  errorCode: z.string().nullable(),
+  errorMessage: z.string().nullable(),
+  createdAt: z.iso.datetime(),
+});
+const googleCalendarTimeline = z.object({
+  connectedAccounts: count,
+  enabledCalendars: count,
+  failingCalendars: count,
+  authRequiredCalendars: count,
+  lastSuccessAt: z.iso.datetime().nullable(),
+  recentReceipts: z.array(googleCalendarTimelineReceipt),
 });
 export const sourcesOverviewData = z.object({
   globalEmailFunnel: funnel.extend({
@@ -112,6 +139,14 @@ export const sourcesOverviewData = z.object({
     recentWindows: z.array(window),
   }),
   parcelTimeline,
+  googleCalendarTimeline: googleCalendarTimeline.default({
+    connectedAccounts: 0,
+    enabledCalendars: 0,
+    failingCalendars: 0,
+    authRequiredCalendars: 0,
+    lastSuccessAt: null,
+    recentReceipts: [],
+  }),
   messageIntakeTimeline,
   providerGates: z.array(providerGateState).default([]),
   purchaseConvergence: z.object({
