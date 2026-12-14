@@ -20,14 +20,14 @@ struct BrowserCompanionSettingsSection: View {
     var focusedHandoffID: String?
     @Environment(AppModel.self) private var model
     @State private var overview: BrowserCompanionOverview?
-    @State private var handoffs: [BrowserCaptureHandoff] = []
+    @State private var handoffs: [BrowserHandoff] = []
     @State private var loadError: String?
     @State private var actionError: String?
     @State private var loading = false
     @State private var busyIDs: Set<String> = []
     @State private var deviceLabel = Self.defaultDeviceLabel
     @State private var issuing = false
-    @State private var issued: CreateBrowserCompanionGrantResult?
+    @State private var issued: CreateBrowserCompanionGrantOut?
     @State private var savingNotifications = false
     @State private var pendingRevoke: BrowserCompanionGrantSummary?
 
@@ -225,7 +225,8 @@ struct BrowserCompanionSettingsSection: View {
         issuing = true
         defer { issuing = false }
         do {
-            issued = try await model.client.createBrowserCompanionGrant(deviceLabel: label)
+            issued = try await model.client.createBrowserCompanionGrant(
+                CreateBrowserCompanionGrantInput(deviceLabel: label))
             actionError = nil
             await load()
         } catch {
@@ -238,7 +239,8 @@ struct BrowserCompanionSettingsSection: View {
         busyIDs.insert(grant.id)
         defer { busyIDs.remove(grant.id) }
         do {
-            try await model.client.revokeBrowserCompanionGrant(id: grant.id)
+            _ = try await model.client.revokeBrowserCompanionGrant(
+                RevokeBrowserCompanionGrantInput(grantId: grant.id))
             actionError = nil
             await load()
         } catch {
@@ -246,11 +248,12 @@ struct BrowserCompanionSettingsSection: View {
         }
     }
 
-    private func resume(_ handoff: BrowserCaptureHandoff) async {
+    private func resume(_ handoff: BrowserHandoff) async {
         busyIDs.insert(handoff.id)
         defer { busyIDs.remove(handoff.id) }
         do {
-            try await model.client.resumeBrowserCaptureHandoff(id: handoff.id)
+            _ = try await model.client.resumeBrowserCaptureHandoff(
+                ResumeBrowserHandoffInput(coordinationId: handoff.id))
             actionError = nil
             handoffs.removeAll { $0.id == handoff.id }
             BrowserCompanionNotificationCoordinator.shared.apply(handoffs: handoffs)
@@ -269,7 +272,7 @@ struct BrowserCompanionSettingsSection: View {
                 ])
             }
             let settings = try await model.client.updateBrowserCompanionSettings(
-                BrowserCompanionSettingsPatch(macSignInNotifications: enabled))
+                UpdateMemberBrowserCompanionSettingsInput(macSignInNotifications: enabled))
             overview?.settings = settings
             actionError = nil
             BrowserCompanionNotificationCoordinator.shared.apply(settings)

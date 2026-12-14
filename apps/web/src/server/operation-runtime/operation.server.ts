@@ -771,9 +771,16 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         const supplied =
           context.headers.get("idempotency-key") ??
           options.request.headers.get("idempotency-key");
+        // Operations that return one-time plaintext credentials (such as a
+        // Browser Companion connection code) must never persist their output
+        // in the replay ledger, preserving the hash-only storage guarantee.
+        const NO_REPLAY_OPERATIONS = new Set<string>([
+          "browserCompanion.createGrant",
+        ]);
         const isSessionWrite =
           state.mutationStarted &&
           supplied !== null &&
+          !NO_REPLAY_OPERATIONS.has(definition.id) &&
           !context.actorContext.receiptRunId &&
           !principal.delegation;
         const outputSchema = isOutputSchemaResolver(options.outputSchema)

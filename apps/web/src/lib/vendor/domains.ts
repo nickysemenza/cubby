@@ -1,4 +1,5 @@
 import { GENERIC_SENDER_ADDRESSES } from "@cubby/schemas/vendor-import-fields";
+import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/shared/browser-domains";
 import { getDomain } from "tldts";
 
 /** The bare address from a From header, without its display name. */
@@ -26,21 +27,9 @@ export const SHARED_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([
   "rsgsv.net",
   "sendgrid.net",
   "sendinblue.com",
-  "sparkpostmail.com",
-  "bigcartel.com",
-  "ecwid.com",
-  "exploretock.com",
-  "memberful.com",
-  "order.online",
-  "paypal.com",
-  "shopify.com",
   "shopifyemail.com",
-  "square.site",
-  "squarespace.com",
-  "squareup.com",
-  "stripe.com",
-  "wix.com",
-  "wixsite.com",
+  "sparkpostmail.com",
+  ...SHARED_COMMERCE_PLATFORM_DOMAINS,
 ]);
 
 /** Personal mailbox providers. */

@@ -1,10 +1,8 @@
 import {
-  BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
   BROWSER_COMPANION_CONFIG_VERSION,
   BROWSER_MEDIA_CONTENT_TYPES,
   BROWSER_MEDIA_MAX_BYTES,
   normalizeBrowserDomain,
-  type BrowserCompanionSettings,
   type BrowserTask,
   type BrowserTaskClaimOut,
 } from "@cubby/schemas/browser-companion";
@@ -60,11 +58,6 @@ import {
 import { setEntityCoverPreference } from "~/server/generic/entity-links/repo/entity-media";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
-  authenticate,
-  BROWSER_AUTH,
-  isChallenge,
-} from "~/server/http/authenticate";
-import {
   buildCrudServices,
   createRequestContext,
   requireActor,
@@ -88,9 +81,6 @@ import {
 } from "../repo/coordination";
 import {
   fenceGrant,
-  grantSummary,
-  insertMemberGrant,
-  listMemberGrants,
   lockCapture,
   lookupGrant,
   memberAccounts,
@@ -98,7 +88,6 @@ import {
   recordGrantCapture,
   recordHeartbeat,
   revokeGrantByToken,
-  revokeMemberGrant,
   touchGrant,
   toBinding,
   withGrantFence,
@@ -107,13 +96,13 @@ import {
 import {
   findUnreleasedHold,
   mergeHeldReceiptAliases,
-  releaseHeldReceipt,
 } from "../repo/held-receipts";
 import {
   consumeMediaReservation,
   readMediaReservation,
   reserveBrowserMedia,
 } from "../repo/media-reservations";
+import { readMemberPolicies } from "../repo/member-policies";
 import {
   findMemberPurchasesByOrder,
   heldOrderKeys,
@@ -130,11 +119,8 @@ import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readPurchaseStates } from "../repo/purchase-state";
 import {
   approveBrowserDomain,
-  liveOrigins,
   lockMemberSettings,
   readMemberSettings,
-  readVendorPolicies,
-  updateMemberSettings,
 } from "../repo/settings";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
 import {
@@ -148,11 +134,7 @@ import {
   targetHeldForReview,
   targetStillEligible,
 } from "./background-tasks";
-import {
-  createCaptureHandlers,
-  type ActiveGrant,
-  type AuthenticatedMember,
-} from "./capture-endpoint";
+import { createCaptureHandlers, type ActiveGrant } from "./capture-endpoint";
 import {
   ClipRefusal,
   handleClip,
@@ -169,22 +151,6 @@ import {
 } from "./context-lookup";
 import { findMissingOrders } from "./missing-orders";
 import { enrichOrderLines } from "./order-enrichment";
-
-async function memberFrom(
-  request: Request,
-): Promise<AuthenticatedMember | null> {
-  const principal = await authenticate(request, BROWSER_AUTH);
-  if (isChallenge(principal)) return null;
-  const party = await principal.context.currentParty();
-  if (!party) return null;
-  return {
-    member: {
-      userId: principal.context.actorContext.userId,
-      ledgerPartyId: party.id,
-    },
-    actor: principal.context.actorContext,
-  };
-}
 
 const actorFor = (member: CaptureMember) =>
   buildActorContext(member.userId, "api");
@@ -286,23 +252,6 @@ const clipPurchaseOf = (known: KnownPurchase | null): ClipPurchase | null =>
         state: known.state,
       }
     : null;
-
-async function memberPolicies(
-  db: Database,
-  member: CaptureMember,
-  settings: BrowserCompanionSettings,
-) {
-  const grants = await listMemberGrants(db, member.userId);
-  return {
-    grants,
-    policies: await readVendorPolicies(
-      db,
-      member,
-      settings,
-      liveOrigins(grants),
-    ),
-  };
-}
 
 /** A staged media target the member may attach to, or null. */
 async function attachTarget(
@@ -1123,34 +1072,12 @@ export function captureDepsForDatabase(
   return {
     lookupGrant: (tokenHash) => lookupGrant(db, tokenHash),
     revokeGrantByToken: (tokenHash) => revokeGrantByToken(db, tokenHash),
-    sessionMember: memberFrom,
-
-    overview: async (member) => {
-      const settings = await readMemberSettings(db, member);
-      const [{ grants, policies }, handoffs] = await Promise.all([
-        memberPolicies(db, member, settings),
-        listHandoffs(db, member),
-      ]);
-      return {
-        settings,
-        builtInDeniedDomains: [...BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS],
-        grants: grants.map(grantSummary),
-        vendorAccounts: policies,
-        handoffs,
-      };
-    },
-    insertGrant: (member, deviceLabel, tokenHash) =>
-      insertMemberGrant(db, member, deviceLabel, tokenHash),
-    revokeMemberGrant: (userId, grantId) =>
-      revokeMemberGrant(db, userId, grantId),
-    readSettings: (member) => readMemberSettings(db, member),
-    updateSettings: (member, patch) => updateMemberSettings(db, member, patch),
 
     config: async (grant) => {
       await withGrantFence(db, grant, (tx) => touchGrant(tx, grant.grantId));
       const settings = await readMemberSettings(db, grant.member);
       const [{ policies }, handoffs] = await Promise.all([
-        memberPolicies(db, grant.member, settings),
+        readMemberPolicies(db, grant.member, settings),
         listHandoffs(db, grant.member),
       ]);
       return {
@@ -1225,7 +1152,7 @@ export function captureDepsForDatabase(
     },
     context: async (grant, input) => {
       const settings = await readMemberSettings(db, grant.member);
-      const { policies } = await memberPolicies(db, grant.member, settings);
+      const { policies } = await readMemberPolicies(db, grant.member, settings);
       return lookupContext(db, grant.member, settings, input, policies);
     },
     missingOrders: (grant, input) => findMissingOrders(db, grant.member, input),
@@ -1319,29 +1246,10 @@ export function captureDepsForDatabase(
         );
       });
     },
-    handoffs: async (member) => ({ handoffs: await listHandoffs(db, member) }),
-    resumeHandoff: ({ member, grantId }, coordinationId) =>
-      grantId
-        ? withGrantFence(db, { member, grantId }, (tx) =>
-            resumeHandoff(tx, member, coordinationId),
-          )
-        : resumeHandoff(db, member, coordinationId),
-    releaseHeldReceipt: async ({ member, actor }, observationId) => {
-      const out = await releaseHeldReceipt(db, actor, member, observationId);
-      if (!out.released) return null;
-      const [row] = out.purchaseId
-        ? await repositoryQueries(db)
-            .select({ shortcode: purchase.shortcode })
-            .from(purchase)
-            .where(eq(purchase.id, out.purchaseId as never))
-        : [];
-      return {
-        released: true,
-        purchaseShortcode: row
-          ? parseShortcodeFor("purchase", row.shortcode)
-          : null,
-      };
-    },
+    resumeHandoff: (grant, coordinationId) =>
+      withGrantFence(db, grant, (tx) =>
+        resumeHandoff(tx, grant.member, coordinationId),
+      ),
   };
 }
 

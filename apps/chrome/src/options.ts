@@ -1191,6 +1191,7 @@ function renderBackfill(
   const status = byId("backfill-status");
   const sync = byId<HTMLButtonElement>("backfill-sync");
   const enrich = byId<HTMLButtonElement>("backfill-enrich");
+  const matchedList = byId<HTMLUListElement>("backfill-matched");
   const missing = info.missing;
   // A finished sync belongs to the very order list page it ran on: another
   // page or filter in the same tab offers its own Sync.
@@ -1205,6 +1206,8 @@ function renderBackfill(
       : null;
   sync.hidden = true;
   enrich.hidden = true;
+  matchedList.hidden = true;
+  matchedList.replaceChildren();
   if (!missing && !progress) {
     box.hidden = true;
     return;
@@ -1235,20 +1238,32 @@ function renderBackfill(
   }
   const syncIds = missing.syncOrderIds;
   const enrichIds = missing.enrichOrderIds;
+  const matched = missing.matched ?? [];
+  const missingCount = missing.missingCount;
+  const unitemizedCount = missing.unitemizedCount;
+  const actionParts = [
+    missingCount
+      ? `${missingCount} of ${missing.visible} orders on this page ${missingCount === 1 ? "isn’t" : "aren’t"} in Cubby yet.`
+      : "",
+    unitemizedCount
+      ? `${unitemizedCount} ${unitemizedCount === 1 ? "order needs" : "orders need"} item details.`
+      : "",
+    enrichIds.length
+      ? `${enrichIds.length} ${enrichIds.length === 1 ? "order needs" : "orders need"} Product links or photos.`
+      : "",
+    missing.held > 0
+      ? `${missing.held} ${missing.held === 1 ? "order waits" : "orders wait"} for review in Cubby.`
+      : "",
+  ].filter(Boolean);
   status.textContent =
     finished ||
-    (syncIds.length === 0 && enrichIds.length === 0
-      ? `All ${missing.visible} orders on this page are in Cubby.`
-      : [
-          syncIds.length
-            ? `${syncIds.length} of ${missing.visible} orders on this page aren’t in Cubby yet.`
-            : "",
-          enrichIds.length
-            ? `${enrichIds.length} ${enrichIds.length === 1 ? "order needs" : "orders need"} Product links or photos.`
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" "));
+    (!missing.vendorResolved
+      ? "Cubby doesn’t have a matching store for this site yet."
+      : actionParts.length > 0
+        ? actionParts.join(" ")
+        : matched.length >= missing.visible
+          ? `All ${missing.visible} orders on this page are in Cubby.`
+          : `${matched.length} of ${missing.visible} orders on this page matched in Cubby.`);
   const orders = (count: number) => `order${count === 1 ? "" : "s"}`;
   const offer = (
     button: HTMLButtonElement,
@@ -1261,7 +1276,7 @@ function renderBackfill(
     const done = progress !== null && !incomplete && progress.mode === mode;
     button.hidden = ids.length === 0 || state.paused || done;
     const retry = progress?.mode === mode && incomplete;
-    button.textContent = `${retry ? "Retry" : mode === "sync" ? "Sync" : "Enrich"} ${ids.length} ${label} ${orders(ids.length)}`;
+    button.textContent = `${retry ? "Retry" : mode === "sync" ? "Sync" : "Enrich"} ${ids.length}${label ? ` ${label}` : ""} ${orders(ids.length)}`;
     button.disabled = false;
     handle(button, "click", () => {
       if (info.tab.id === undefined) return;
@@ -1274,8 +1289,44 @@ function renderBackfill(
       });
     });
   };
-  offer(sync, "sync", syncIds, "missing");
+  const syncLabel =
+    missingCount > 0 && unitemizedCount === 0
+      ? "missing"
+      : missingCount === 0 && unitemizedCount > 0
+        ? "unitemized"
+        : "";
+  offer(sync, "sync", syncIds, syncLabel);
   offer(enrich, "enrich", enrichIds, "existing");
+  const origin = state.connection?.origin;
+  if (origin && matched.length) {
+    const MAX_MATCHED_ROWS = 10;
+    const rows = matched.slice(0, MAX_MATCHED_ROWS).map((item) => {
+      const li = element("li");
+      li.append(
+        element("span", {
+          className: "backfill-order-id",
+          text: `#${item.orderId.replace(/^#/u, "")}`,
+        }),
+      );
+      const links = entityLinks(
+        origin,
+        item.purchaseShortcode,
+        item.purchaseShortcode,
+      );
+      links.classList.add("backfill-matched-links");
+      li.append(links);
+      return li;
+    });
+    if (matched.length > MAX_MATCHED_ROWS)
+      rows.push(
+        element("li", {
+          className: "muted",
+          text: `+${matched.length - MAX_MATCHED_ROWS} more in Cubby`,
+        }),
+      );
+    matchedList.replaceChildren(...rows);
+    matchedList.hidden = false;
+  }
 }
 
 function renderCurrent(state: ExtensionState, session: SessionState) {

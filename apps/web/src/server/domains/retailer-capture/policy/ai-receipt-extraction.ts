@@ -11,6 +11,7 @@ import type {
   BrowserExtractedOrder,
   BrowserExtractedProduct,
 } from "~/server/ai/policy/prompts/browser-clip";
+import { captureWasm } from "~/server/wasm-capture";
 
 /**
  * The Browser Companion's receipt gates. An extracted order (tier 1 from the
@@ -367,10 +368,6 @@ function orderStatusNames(value: unknown, depth = 0): string[] {
   return [name || "Unknown"];
 }
 
-/** Lifecycle, refund and tender words a receipt page should not carry clean. */
-const PAGE_CONFLICT_CUES =
-  /\b(cancel(?:l)?ed|cancellations?|refund(?:ed|s)?|returned|returns? (?:started|initiated|received|processed)|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment)\b/iu;
-
 /**
  * The deterministic conflicts of a page bundle, read straight from it before
  * and independently of any model read: every unsettled lifecycle status any
@@ -407,12 +404,13 @@ export function pageConflictCues(bundle: {
       ),
     )
     .join("\n");
-  const jsonText = bundle.jsonLd?.length ? JSON.stringify(bundle.jsonLd) : "";
+  // The lifecycle, refund and tender words a clean receipt never carries are
+  // `cubby-capture`'s settlement cues, the same ones the extension reads.
   if (
-    PAGE_CONFLICT_CUES.test(bundle.title ?? "") ||
-    PAGE_CONFLICT_CUES.test(bundle.compactText ?? "") ||
-    PAGE_CONFLICT_CUES.test(tableText) ||
-    PAGE_CONFLICT_CUES.test(jsonText)
+    captureWasm.detect_settlement_cues(
+      [bundle.title ?? "", bundle.compactText ?? "", tableText].join("\n"),
+      [...(bundle.jsonLd ?? [])],
+    ).conflict
   )
     cues.push("page_conflict_cue");
   return [...new Set(cues)];

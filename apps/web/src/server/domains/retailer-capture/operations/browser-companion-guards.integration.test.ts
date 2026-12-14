@@ -91,6 +91,7 @@ import {
   readMemberSettings,
   updateMemberSettings,
 } from "../repo/settings";
+import { resolveStoreVendor } from "../repo/store-resolver";
 import {
   deriveTaskCandidates,
   orderFetchEnabled,
@@ -2408,6 +2409,90 @@ describe("Browser Companion guards", () => {
         ambiguousLineCount: 1,
         linkedProductsCount: 0,
       });
+    });
+
+    it("resolves retailer root websites over private-label sub-paths and breaks root ties via the member's sole VendorAccount", async () => {
+      const { db, first: a, second: b } = await setup();
+
+      // 1. Root homepage Vendor beats private-label brand Vendors with sub-path URLs.
+      const retailer = await insert(db, "vendor", {
+        name: "Synthetic Department Store",
+        website: "https://www.deptstore.example.test/",
+      });
+      await insert(db, "vendor", {
+        name: "Synthetic House Label",
+        website: "https://www.deptstore.example.test/stores/house-label",
+      });
+      await insert(db, "vendor", {
+        name: "Synthetic Pantry Label",
+        website: "https://www.deptstore.example.test/b/pantry-label?ref=nav",
+      });
+      const rootWin = await resolveStoreVendor(
+        db,
+        a.key,
+        "www.deptstore.example.test",
+      );
+      expect(rootWin).toMatchObject({
+        kind: "resolved",
+        vendor: { vendorId: retailer.id },
+      });
+
+      // 2. When two primary root Vendors tie, 0 accounts -> ambiguous, 1 account -> resolved (for that member only), 2 accounts -> ambiguous.
+      const hardware = await insert(db, "vendor", {
+        name: "Synthetic Hardware",
+        website: "https://www.hardware.example.test/",
+      });
+      const toolBrand = await insert(db, "vendor", {
+        name: "Synthetic Tool Line",
+        website: "https://www.hardware.example.test",
+      });
+      expect(
+        (await resolveStoreVendor(db, a.key, "www.hardware.example.test")).kind,
+      ).toBe("ambiguous");
+
+      await insert(db, "vendorAccount", {
+        vendorId: hardware.id,
+        ledgerPartyId: a.party.id,
+      });
+      const accountWin = await resolveStoreVendor(
+        db,
+        a.key,
+        "www.hardware.example.test",
+      );
+      expect(accountWin).toMatchObject({
+        kind: "resolved",
+        vendor: { vendorId: hardware.id },
+      });
+      // Another member without an account still sees ambiguous (no cross-member leak).
+      expect(
+        (await resolveStoreVendor(db, b.key, "www.hardware.example.test")).kind,
+      ).toBe("ambiguous");
+
+      await insert(db, "vendorAccount", {
+        vendorId: toolBrand.id,
+        ledgerPartyId: a.party.id,
+      });
+      expect(
+        (await resolveStoreVendor(db, a.key, "www.hardware.example.test")).kind,
+      ).toBe("ambiguous");
+
+      // 3. Sub-path-only ties (e.g. two marketplace sellers with no root Vendor)
+      // never disambiguate via a VendorAccount.
+      const sellerA = await insert(db, "vendor", {
+        name: "Synthetic Seller A",
+        website: "https://www.bazaar.example.test/shop/seller-a",
+      });
+      await insert(db, "vendor", {
+        name: "Synthetic Seller B",
+        website: "https://www.bazaar.example.test/shop/seller-b",
+      });
+      await insert(db, "vendorAccount", {
+        vendorId: sellerA.id,
+        ledgerPartyId: a.party.id,
+      });
+      expect(
+        (await resolveStoreVendor(db, a.key, "www.bazaar.example.test")).kind,
+      ).toBe("ambiguous");
     });
   });
 });

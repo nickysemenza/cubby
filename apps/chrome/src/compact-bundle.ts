@@ -36,7 +36,7 @@ type BundleTable = { caption?: string; rows: string[][] };
 type BundleLink = { href: string; text?: string };
 
 /** One order row the page printed, with the link and picture it carries. */
-export type BundleLine = {
+type BundleLine = {
   title: string;
   variant?: string;
   quantity?: number;
@@ -85,9 +85,16 @@ export type PageBundle = {
 export function compactPageBundle(limits: {
   text: number;
   recipeHtml: number;
+  sharedPlatformHosts?: readonly string[];
 }): PageBundle {
   const clean = (value: string | null | undefined) =>
     (value ?? "").replace(/\s+/gu, " ").trim();
+  /** Slice up to `max` UTF-16 code units without splitting a surrogate pair. */
+  const sliceSafe = (value: string, max: number) => {
+    if (value.length <= max) return value;
+    const last = value.charCodeAt(max - 1);
+    return value.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+  };
   const redact = (value: string) =>
     value
       .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/gu, "[email]")
@@ -128,6 +135,11 @@ export function compactPageBundle(limits: {
       const url = new URL(raw, location.href);
       if (url.protocol !== "https:" || url.username || url.password)
         return null;
+      if (!keepQuery) {
+        const decodedPath = decodeStrict(url.pathname);
+        if (!decodedPath || decodedPath.some((form) => form.includes("@")))
+          return null;
+      }
       url.hash = "";
       if (!keepQuery) {
         // Parse raw query tokens BEFORE URLSearchParams replaces invalid `%FF`
@@ -189,7 +201,7 @@ export function compactPageBundle(limits: {
    */
   const CART_SIDEBAR =
     "[aria-label*='shopping cart' i],[aria-label*='mini cart' i],#ewc,[id^='ewc-' i],[id^='nav-flyout-ewc' i],[class^='ewc-' i],[class*=' ewc-' i],[id*='minicart' i],[class*='minicart' i],[class*='mini-cart' i],[class*='cart-drawer' i],[class*='cart-sidebar' i],[class*='cart-flyout' i],[id*='cart-flyout' i],[data-feature-name*='cart' i]";
-  const NON_LINE_CHROME = `nav,footer,aside,${CART_SIDEBAR}`;
+  const NON_LINE_CHROME = `nav,footer,aside,[class*='carousel' i],[aria-roledescription='carousel' i],[class*='recently-viewed' i],[id*='recently-viewed' i],[class*='related-product' i],[id*='similarities' i],${CART_SIDEBAR}`;
 
   /**
    * `raw` as origin and path only, resolved against the page; null when it
@@ -939,6 +951,16 @@ export function compactPageBundle(limits: {
         for (const attribute of Array.from(element.attributes))
           if (!allowed.has(attribute.name))
             element.removeAttribute(attribute.name);
+          else if (attribute.name === "href" || attribute.name === "src") {
+            const cleanAttr = safeUrl(attribute.value);
+            if (!cleanAttr) element.removeAttribute(attribute.name);
+            else {
+              const bare = new URL(cleanAttr);
+              bare.search = "";
+              bare.hash = "";
+              element.setAttribute(attribute.name, bare.href);
+            }
+          }
       const html = copy.outerHTML;
       const withLd = fromLd ? `<div>${fromLd.script}${html}</div>` : html;
       if (withLd.length <= limits.recipeHtml) recipeHtml = withLd;
@@ -1039,12 +1061,64 @@ export function compactPageBundle(limits: {
   const ACTION_LINK =
     /\b(?:buy|again|reorder|track|tracking|cancel|return|refund|invoice|pdf|review|help|support|problem|archive|hide|feedback|write|share|print|download|subscribe|cart|contact)\b/iu;
 
-  /** A row link as Cubby may see it: origin and path, plus a variant or SKU. */
+  const SHARED_PLATFORM_HOSTS = new Set([
+    ...(limits.sharedPlatformHosts ?? []),
+    "co.jp",
+    "co.kr",
+    "co.nz",
+    "co.uk",
+    "co.za",
+    "com.au",
+    "com.br",
+    "com.cn",
+    "com.mx",
+    "com.sg",
+    "org.uk",
+  ]);
+
+  /**
+   * Whether `candidateHost` belongs to the same store as `pageHost` (exact
+   * match, `www.` sibling, or storefront root of an `account.`/`orders.`
+   * subdomain on a non-platform host). Keeps third-party seller profiles and
+   * multi-tenant platform siblings (e.g. `orders.wixsite.com` vs
+   * `www.wixsite.com`) out of `productUrl`.
+   */
+  const sameStoreHost = (candidateHost: string, pageHost: string) => {
+    const a = candidateHost.toLowerCase().replace(/\.$/u, "");
+    const b = pageHost.toLowerCase().replace(/\.$/u, "");
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (
+      (a === `www.${b}` && !SHARED_PLATFORM_HOSTS.has(b)) ||
+      (b === `www.${a}` && !SHARED_PLATFORM_HOSTS.has(a))
+    )
+      return true;
+    const pageBase = b.replace(/^(?:account|accounts|orders)\./u, "");
+    if (
+      pageBase !== b &&
+      pageBase.includes(".") &&
+      !SHARED_PLATFORM_HOSTS.has(pageBase) &&
+      (a === pageBase || a === `www.${pageBase}`)
+    )
+      return true;
+    return false;
+  };
+
+  /** A row link as Cubby may see it: same-store origin and path, plus a variant or SKU. */
   const productLink = (raw: string | null) => {
     if (!raw) return undefined;
     try {
       const url = new URL(raw, location.href);
-      if (url.protocol !== "https:" || url.username || url.password)
+      if (
+        url.protocol !== "https:" ||
+        url.username ||
+        url.password ||
+        url.port ||
+        !sameStoreHost(url.hostname, location.hostname)
+      )
+        return undefined;
+      const decodedPath = decodeStrict(url.pathname);
+      if (!decodedPath || decodedPath.some((form) => form.includes("@")))
         return undefined;
       const kept = new URLSearchParams();
       // Each kept value is checked like the page URL's: an email or a long
@@ -1061,8 +1135,14 @@ export function compactPageBundle(limits: {
     }
   };
 
+  const PRODUCT_HREF_PATH = /\/(?:dp|gp\/product|products?|p|ip|items?)\//iu;
+
   /** The row's product link title and link, else its first titled cell. */
   const lineTitle = (row: Element) => {
+    let fallbackAnchor: {
+      title: string;
+      productUrl: string | undefined;
+    } | null = null;
     for (const anchor of row.querySelectorAll<HTMLAnchorElement>("a[href]")) {
       if (!visible(anchor)) continue;
       const label = clean(visibleText(anchor));
@@ -1073,11 +1153,12 @@ export function compactPageBundle(limits: {
         NOT_TITLE.test(label)
       )
         continue;
-      return {
-        title: label,
-        productUrl: productLink(anchor.getAttribute("href")),
-      };
+      const href = productLink(anchor.getAttribute("href"));
+      if (href && PRODUCT_HREF_PATH.test(new URL(href).pathname))
+        return { title: label, productUrl: href };
+      fallbackAnchor ??= { title: label, productUrl: href };
     }
+    if (fallbackAnchor) return fallbackAnchor;
     for (const candidate of row.querySelectorAll(
       "[itemprop=name], [class*='title' i], [class*='name' i], h2, h3, h4, h5, strong, b",
     )) {
@@ -1178,15 +1259,163 @@ export function compactPageBundle(limits: {
     };
   };
 
+  const BASE_LINE_SELECTOR =
+    "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']";
+  const SUMMARY_CUE =
+    /(?:^|[\s(])(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total|(?:sub-?total|total|shipping|delivery|handling|tax|amount paid|balance due)(?:\s*\(\s*\d+\s+(?:items?|products?|units?)\s*\))?(?:\s*:|\s*(?:-\s*)?(?:[$€£¥]|US\$|CA\$|AU\$)\s*-?\d|\s+-?\d[\d,]*\.\d{2}))/iu;
+  const RECOMMENDATION_HEADING =
+    /\b(?:pick up where you left off|customers? also|you (?:may|might) also like|recommended for you|inspired by|similar items?|related products?|frequently bought|more items? to consider|recently viewed|sponsored|keep shopping for|buy again)\b/iu;
+
+  const productLinkKey = (anchor: HTMLAnchorElement) => {
+    const safe = productLink(anchor.getAttribute("href"));
+    if (!safe) return null;
+    const url = new URL(safe);
+    // Include allowlisted `variant`/`sku` query params so two rows sharing
+    // one product path with different variants stay distinct.
+    return PRODUCT_HREF_PATH.test(url.pathname) ? safe : null;
+  };
+
+  const isProductHeading = (heading: Element) => {
+    const enclosing = heading.closest<HTMLAnchorElement>("a[href]");
+    if (enclosing && productLinkKey(enclosing) !== null) return true;
+    return [...heading.querySelectorAll<HTMLAnchorElement>("a[href]")].some(
+      (anchor) => productLinkKey(anchor) !== null,
+    );
+  };
+
+  /**
+   * Whether `element` sits under a recommendation heading in its own section.
+   * Walks up through `document.body`, scanning preceding siblings at each
+   * level so `<body>`-level headings are seen while headings sealed inside an
+   * earlier sibling `<section>`/`<article>`/`<aside>`/`<nav>` never bleed into
+   * the next section.
+   */
+  const insideRecommendationSection = (element: Element): boolean => {
+    let child: Element | null = element;
+    for (
+      let depth = 0;
+      child && child.parentElement && depth < 10;
+      depth++, child = child.parentElement
+    ) {
+      let sibling = child.previousElementSibling;
+      while (sibling) {
+        if (visible(sibling)) {
+          if (sibling.matches("h1, h2, h3, h4")) {
+            if (!isProductHeading(sibling)) {
+              const title = clean(visibleText(sibling));
+              if (RECOMMENDATION_HEADING.test(title)) return true;
+              if (
+                /\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(
+                  title,
+                )
+              )
+                return false;
+            }
+          } else if (!sibling.matches("section, article, aside, nav")) {
+            // Scan unsealed headings inside `sibling` backward until hitting a
+            // recommendation or order-section boundary (skipping product-card
+            // headings and neutral status headings like `<h4>In stock</h4>`).
+            const headings = [
+              ...sibling.querySelectorAll("h1, h2, h3, h4"),
+            ].filter((heading) => {
+              if (!visible(heading) || isProductHeading(heading)) return false;
+              const sealed = heading.closest("section, article, aside, nav");
+              return !sealed || !sibling!.contains(sealed);
+            });
+            for (let i = headings.length - 1; i >= 0; i--) {
+              const title = clean(visibleText(headings[i]!));
+              if (RECOMMENDATION_HEADING.test(title)) return true;
+              if (
+                /\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(
+                  title,
+                )
+              )
+                return false;
+            }
+          }
+        }
+        sibling = sibling.previousElementSibling;
+      }
+      if (child.parentElement === document.body) break;
+    }
+    return false;
+  };
+
   const readOrderLines = (): BundleLine[] => {
-    const candidates = [
-      ...document.querySelectorAll(
-        "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']",
-      ),
-    ].slice(0, 2_000);
+    const candidateSet = new Set<Element>(
+      [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 2_000),
+    );
+    // Also discover order-item `<div>` grids that do not use `<li>` or `<tr>`
+    // (for example, multi-column product rows with a thumbnail on the left and
+    // a product link + price on the right). Never run inside an existing base
+    // row (so innermost-row filtering never truncates `<tr>`/`<li>` evidence),
+    // and never walk into chrome, carts, summary totals or recommendations.
+    const distinctProductKeys = (container: Element) => {
+      const keys = new Set<string>();
+      for (const anchor of container.querySelectorAll<HTMLAnchorElement>(
+        "a[href]",
+      )) {
+        if (!visible(anchor)) continue;
+        const key = productLinkKey(anchor);
+        if (key) keys.add(key);
+        if (keys.size > 1) return keys.size;
+      }
+      return keys.size;
+    };
+    for (const anchor of [
+      ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
+    ].slice(0, 1_500)) {
+      if (
+        !visible(anchor) ||
+        anchor.closest(NON_LINE_CHROME) ||
+        anchor.closest(BASE_LINE_SELECTOR) ||
+        insideRecommendationSection(anchor)
+      )
+        continue;
+      if (!productLinkKey(anchor)) continue;
+      const label = clean(visibleText(anchor));
+      if (label.length < 2 || ACTION_LINK.test(label)) continue;
+      let pricedFallback: Element | null = null;
+      let withImage: Element | null = null;
+      let current: Element | null = anchor.parentElement;
+      for (
+        let depth = 0;
+        current && depth < 6;
+        depth++, current = current.parentElement
+      ) {
+        if (
+          current === document.body ||
+          current.matches("main, html, body, section, article, table") ||
+          current.matches(BASE_LINE_SELECTOR) ||
+          current.closest(NON_LINE_CHROME) ||
+          current.querySelector(NON_LINE_CHROME) ||
+          current.querySelector(BASE_LINE_SELECTOR) ||
+          current.querySelector(
+            "select, table, section, article, header, footer",
+          )
+        )
+          break;
+        const text = elementText(current);
+        if (text.length > 1_500 || SUMMARY_CUE.test(text)) break;
+        if (distinctProductKeys(current) > 1) break;
+        if (!HAS_MONEY.test(text)) continue;
+        if (!pricedFallback) pricedFallback = current;
+        if (lineImage(current)) {
+          withImage = current;
+          break;
+        }
+      }
+      const chosen = withImage ?? pricedFallback;
+      if (chosen) candidateSet.add(chosen);
+    }
     const rows: { element: Element; line: BundleLine }[] = [];
-    for (const element of candidates) {
-      if (!visible(element) || element.closest(NON_LINE_CHROME)) continue;
+    for (const element of candidateSet) {
+      if (
+        !visible(element) ||
+        element.closest(NON_LINE_CHROME) ||
+        insideRecommendationSection(element)
+      )
+        continue;
       const text = elementText(element);
       if (text.length > 1_500 || !/\d/u.test(text)) continue;
       const line = readOrderLine(element);
@@ -1417,10 +1646,14 @@ export function compactPageBundle(limits: {
     ])
       for (const raw of params.getAll(name)) {
         const value = raw.trim();
+        const forms = decodeStrict(value);
         if (
           value.length < 3 ||
           value.length > 64 ||
           !/^[\w-]+$/u.test(value) ||
+          secretValue(value) ||
+          !forms ||
+          forms.some((form) => form.includes("@")) ||
           ids.some((id) => id.value === value)
         )
           continue;
@@ -1487,8 +1720,8 @@ export function compactPageBundle(limits: {
     );
   const isRecipe = types.has("recipe") || Boolean(recipeRoot);
   // `og:title` is redacted as it is read; the document title is redacted here.
-  const title = clean(openGraph["og:title"] ?? redact(document.title)).slice(
-    0,
+  const title = sliceSafe(
+    clean(openGraph["og:title"] ?? redact(document.title)),
     300,
   );
   const recipeHtml = readRecipe();
@@ -1497,7 +1730,19 @@ export function compactPageBundle(limits: {
       document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href,
       false,
     ) ?? undefined;
-  const pageUrl = safeUrl(location.href) ?? location.origin + location.pathname;
+  const sanitizePathFallback = (pathname: string) =>
+    pathname
+      .split("/")
+      .map((segment) => {
+        const forms = decodeStrict(segment);
+        if (!forms || forms.some((form) => form.includes("@")))
+          return "[redacted]";
+        return redact(segment);
+      })
+      .join("/");
+  const pageUrl =
+    safeUrl(location.href) ??
+    location.origin + sanitizePathFallback(location.pathname);
   const path = location.pathname.toLowerCase();
   const kind = (): BundleKind =>
     document.contentType === "application/pdf" || path.endsWith(".pdf")

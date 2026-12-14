@@ -254,7 +254,7 @@ async function passiveStillValid(
   const live = await chrome.tabs.get(tabId).catch(() => null);
   if (live?.url !== url || live.pendingUrl) return "navigated";
   const bundle = await readBundle(tabId, true).catch(() => null);
-  if (!bundle || !showsOrder(inspectBundle(bundle), orderId))
+  if (!bundle || !showsOrder(await inspectBundle(bundle), orderId))
     return "The page shows a different order.";
   const after = await chrome.tabs.get(tabId).catch(() => null);
   return after?.url === url && !after.pendingUrl ? null : "navigated";
@@ -302,7 +302,7 @@ async function onPageSettled(
   if (!policy?.passiveCapture && !policy?.quietBackfill) return null;
   const bundle = await readBundle(tabId).catch(() => null);
   if (!bundle) return null;
-  const inspection = inspectBundle(bundle);
+  const inspection = await inspectBundle(bundle);
   if (inspection.kind === "order_list") {
     if (policy.quietBackfill) await quietBackfill(tabId, url);
     return null;
@@ -510,7 +510,7 @@ async function detect(tabId: number): Promise<Detected | null> {
     };
   const bundle = await readBundle(tabId, true).catch(() => null);
   if (!bundle) return null;
-  const inspection = inspectBundle(bundle);
+  const inspection = await inspectBundle(bundle);
   return {
     kind: inspection.kind,
     title: bundle.title,

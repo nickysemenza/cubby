@@ -2,9 +2,7 @@ import {
   DEFAULT_BROWSER_COMPANION_SETTINGS,
   type BrowserClipOut,
   type BrowserCompanionConfig,
-  type ReleaseHeldReceiptOut,
 } from "@cubby/schemas/browser-companion";
-import { buildActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   userId as userIdSchema,
@@ -116,26 +114,6 @@ function harness(initial: GrantLookup["kind"] = "active") {
       state.kind = "revoked";
       return true;
     }),
-    sessionMember: vi.fn(async (request: Request) =>
-      request.headers.get("cookie") === "session=1"
-        ? { member, actor: buildActorContext(memberUser, "web") }
-        : null,
-    ),
-    overview: vi.fn(unexpected),
-    insertGrant: vi.fn(async (_member, deviceLabel: string) => ({
-      id: GRANT_ID,
-      deviceLabel,
-      extensionVersion: null,
-      grantedOrigins: [],
-      createdAt: new Date(0).toISOString(),
-      revokedAt: null,
-      lastSeenAt: null,
-      lastCaptureAt: null,
-      captureCount: 0,
-    })),
-    revokeMemberGrant: vi.fn(async () => true),
-    readSettings: vi.fn(async () => DEFAULT_BROWSER_COMPANION_SETTINGS),
-    updateSettings: vi.fn(unexpected),
     config: vi.fn(async () => config),
     heartbeat: vi.fn(async () => undefined),
     mediaUpload: vi.fn(unexpected),
@@ -149,12 +127,7 @@ function harness(initial: GrantLookup["kind"] = "active") {
     missingOrders: vi.fn(unexpected),
     claimTask: vi.fn(unexpected),
     reportTask: vi.fn(async () => null),
-    handoffs: vi.fn(async () => ({ handoffs: [] })),
     resumeHandoff: vi.fn(async () => false),
-    releaseHeldReceipt: vi.fn(
-      async (): Promise<ReleaseHeldReceiptOut | null> => null,
-    ),
-    mintToken: () => TOKEN,
   } satisfies CaptureEndpointDeps;
   return { deps, state, handlers: createCaptureHandlers(deps) };
 }
@@ -484,137 +457,41 @@ describe("token-authenticated JSON routes", () => {
     expect(deps.heartbeat).toHaveBeenCalledOnce();
   });
 
-  it("lists handoffs for a key or a Cubby session, not anonymously", async () => {
+  it("resumes a handoff only for the extension's own key", async () => {
     const { handlers, deps } = harness();
-    const viaKey = await handlers.handoffs.GET({
-      request: new Request(`${ORIGIN}/api/capture/handoffs`, {
-        headers: keyed,
-      }),
-      params: {},
+    const resume = (headers: Record<string, string>, id = GRANT_ID) =>
+      Promise.resolve(
+        handlers.handoffResume.POST({
+          request: new Request(`${ORIGIN}/api/capture/handoffs/${id}/resume`, {
+            method: "POST",
+            headers,
+          }),
+          params: { coordinationId: id },
+        }),
+      ).then(read);
+    // Cubby web and the Mac app resume through `browserCompanion.resumeHandoff`.
+    expect((await resume({ cookie: "session=1", origin: ORIGIN })).status).toBe(
+      401,
+    );
+    expect((await resume(keyed, "not-a-uuid")).status).toBe(422);
+    expect(deps.resumeHandoff).not.toHaveBeenCalled();
+    expect(await resume(keyed)).toMatchObject({
+      status: 404,
+      body: { error: "not_found" },
     });
-    expect(viaKey.status).toBe(200);
-    const viaSession = await handlers.handoffs.GET({
-      request: new Request(`${ORIGIN}/api/capture/handoffs`, {
-        headers: { cookie: "session=1" },
-      }),
-      params: {},
-    });
-    expect(viaSession.status).toBe(200);
-    const anonymous = await handlers.handoffs.GET({
-      request: new Request(`${ORIGIN}/api/capture/handoffs`),
-      params: {},
-    });
-    expect(anonymous.status).toBe(401);
-    expect(deps.handoffs).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("POST /api/capture/held-receipts/:id/release", () => {
-  const OBSERVATION = "00000000-0000-4000-8000-0000000000dd";
-  const release = (
-    handlers: ReturnType<typeof harness>["handlers"],
-    headers: Record<string, string>,
-    observationId = OBSERVATION,
-  ) =>
-    Promise.resolve(
-      handlers.heldReceiptRelease.POST({
-        request: new Request(
-          `${ORIGIN}/api/capture/held-receipts/${observationId}/release`,
-          { method: "POST", headers },
-        ),
-        params: { observationId },
-      }),
-    ).then(read);
-
-  it("releases only for a signed-in member, never a browser key", async () => {
-    const { handlers, deps } = harness();
-    // A browser key is neither a session nor same-origin.
-    expect((await release(handlers, keyed)).status).toBe(403);
-    expect(
-      (await release(handlers, { authorization: keyed.authorization })).status,
-    ).toBe(401);
-    expect(deps.releaseHeldReceipt).not.toHaveBeenCalled();
-    const missing = await release(handlers, {
-      origin: ORIGIN,
-      cookie: "session=1",
-    });
-    expect(missing.status).toBe(404);
-    deps.releaseHeldReceipt.mockResolvedValueOnce({
-      released: true as const,
-      purchaseShortcode: null,
-    });
-    const ok = await release(handlers, { origin: ORIGIN, cookie: "session=1" });
-    expect(ok).toMatchObject({
+    deps.resumeHandoff.mockResolvedValueOnce(true);
+    expect(await resume(keyed)).toMatchObject({
       status: 200,
-      body: { released: true, purchaseShortcode: null },
+      body: { resumed: true },
     });
-    expect(deps.releaseHeldReceipt).toHaveBeenLastCalledWith(
-      expect.objectContaining({ member }),
-      OBSERVATION,
+    expect(deps.resumeHandoff).toHaveBeenLastCalledWith(
+      expect.objectContaining({ grantId: GRANT_ID, member }),
+      GRANT_ID,
     );
-  });
-
-  it("refuses a cross-site release and a malformed id", async () => {
-    const { handlers, deps } = harness();
-    expect(
-      (
-        await release(handlers, {
-          origin: "https://evil.example.test",
-          cookie: "session=1",
-        })
-      ).status,
-    ).toBe(403);
-    expect(
-      (await release(handlers, { cookie: "session=1" }, "not-a-uuid")).status,
-    ).toBe(422);
-    expect(deps.releaseHeldReceipt).not.toHaveBeenCalled();
   });
 });
 
-describe("grant management", () => {
-  it("issues a one-time connection code for the signed-in member", async () => {
-    const { handlers, deps } = harness();
-    const response = await handlers.grants.POST({
-      request: new Request(`${ORIGIN}/api/capture/grants`, {
-        method: "POST",
-        headers: { origin: ORIGIN, cookie: "session=1" },
-        body: JSON.stringify({ deviceLabel: "Synthetic laptop" }),
-      }),
-      params: {},
-    });
-    expect(response.status).toBe(201);
-    const body = (await response.json()) as { connectionCode: string };
-    expect(body.connectionCode.endsWith(`.${TOKEN}`)).toBe(true);
-    expect(deps.insertGrant).toHaveBeenCalledWith(
-      member,
-      "Synthetic laptop",
-      await sha256Hex(TOKEN),
-    );
-  });
-
-  it("refuses cross-origin and unauthenticated grant changes", async () => {
-    const { handlers, deps } = harness();
-    const crossSite = await handlers.grants.POST({
-      request: new Request(`${ORIGIN}/api/capture/grants`, {
-        method: "POST",
-        headers: { origin: "https://evil.example.test", cookie: "session=1" },
-        body: "{}",
-      }),
-      params: {},
-    });
-    expect(crossSite.status).toBe(403);
-    const anonymous = await handlers.grantById.DELETE({
-      request: new Request(`${ORIGIN}/api/capture/grants/x`, {
-        method: "DELETE",
-        headers: { origin: ORIGIN },
-      }),
-      params: { grantId: GRANT_ID },
-    });
-    expect(anonymous.status).toBe(401);
-    expect(deps.insertGrant).not.toHaveBeenCalled();
-    expect(deps.revokeMemberGrant).not.toHaveBeenCalled();
-  });
-
+describe("the extension's own key", () => {
   it("reports the extension's own grant status", async () => {
     const { handlers } = harness();
     const response = await handlers.grant.GET({

@@ -1,3 +1,11 @@
+import {
+  BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
+  MARKETPLACE_DOMAINS,
+  browserHostMatchesDomain,
+  isDeniedBrowserHost,
+  normalizeBrowserDomain,
+  originCoversDomain,
+} from "@cubby/shared/browser-domains";
 import { z } from "zod";
 
 import { fieldResolutionSchema } from "./field-resolution";
@@ -22,98 +30,17 @@ import {
 export const BROWSER_COMPANION_CONFIG_VERSION = 1 as const;
 
 // ---------------------------------------------------------------------------
-// Domains
+// Domains (canonical definitions live in `@cubby/shared/browser-domains`)
 // ---------------------------------------------------------------------------
 
-/**
- * Hosts the companion never reads, whatever a member approves: banks and
- * brokerages, webmail, workplace tools and patient portals. A member's own
- * `deniedDomains` extend this list; nothing removes an entry.
- */
-export const BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS = [
-  // Banks, cards, brokerages and payment apps.
-  "americanexpress.com",
-  "ally.com",
-  "bankofamerica.com",
-  "capitalone.com",
-  "chase.com",
-  "citi.com",
-  "discover.com",
-  "fidelity.com",
-  "paypal.com",
-  "robinhood.com",
-  "schwab.com",
-  "sofi.com",
-  "usbank.com",
-  "vanguard.com",
-  "venmo.com",
-  "wellsfargo.com",
-  // Mail and identity providers.
-  "accounts.google.com",
-  "mail.google.com",
-  "fastmail.com",
-  "icloud.com",
-  "login.microsoftonline.com",
-  "mail.yahoo.com",
-  "outlook.live.com",
-  "outlook.office.com",
-  "proton.me",
-  // Workplace tools.
-  "atlassian.net",
-  "okta.com",
-  "slack.com",
-  "workday.com",
-  "zoom.us",
-  // Patient portals and labs.
-  "labcorp.com",
-  "mychart.com",
-  "kp.org",
-  "questdiagnostics.com",
-  "zocdoc.com",
-  // Government accounts.
-  "irs.gov",
-  "ssa.gov",
-] as const;
-
-const DOMAIN_PATTERN =
-  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
-
-/**
- * A registrable host spelled one way: lowercase, no scheme, port, path or
- * leading `www.`. A URL or bare host both work; anything else is null.
- */
-export function normalizeBrowserDomain(value: string): string | null {
-  const trimmed = value.trim().toLowerCase();
-  if (!trimmed) return null;
-  let host: string;
-  try {
-    const url = new URL(
-      trimmed.includes("://") ? trimmed : `https://${trimmed}`,
-    );
-    if (url.username || url.password) return null;
-    host = url.hostname;
-  } catch {
-    return null;
-  }
-  host = host.replace(/^www\./u, "").replace(/\.$/u, "");
-  return DOMAIN_PATTERN.test(host) ? host : null;
-}
-
-/** Whether `host` is `domain` or one of its subdomains. */
-export const browserHostMatchesDomain = (host: string, domain: string) =>
-  host === domain || host.endsWith(`.${domain}`);
-
-/** Whether a page host falls under any denied domain. */
-export function isDeniedBrowserHost(
-  host: string,
-  deniedDomains: readonly string[],
-): boolean {
-  const normalized = normalizeBrowserDomain(host);
-  if (!normalized) return true;
-  return deniedDomains.some((domain) =>
-    browserHostMatchesDomain(normalized, domain),
-  );
-}
+export {
+  BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
+  MARKETPLACE_DOMAINS,
+  browserHostMatchesDomain,
+  isDeniedBrowserHost,
+  normalizeBrowserDomain,
+  originCoversDomain,
+};
 
 const browserDomain = z
   .string()
@@ -198,7 +125,7 @@ export const DEFAULT_BROWSER_COMPANION_SETTINGS: BrowserCompanionSettings = {
   deniedDomains: [],
 };
 
-/** `PUT /api/capture/settings`: any subset; omitted fields keep their value. */
+/** `browserCompanion.updateSettings`: any subset; omitted fields keep their value. */
 export const updateMemberBrowserCompanionSettingsInput = z.strictObject({
   passiveOrderCapture: z.boolean().optional(),
   quietOrderListBackfill: z.boolean().optional(),
@@ -223,18 +150,20 @@ export type UpdateMemberBrowserCompanionSettingsInput = z.infer<
 // ---------------------------------------------------------------------------
 
 /** One connected Chrome installation, as the member sees it. */
-const browserCompanionGrantSummary = z.object({
-  id: z.uuid(),
-  deviceLabel: z.string(),
-  extensionVersion: z.string().nullable(),
-  /** Host permission patterns Chrome reported on its last heartbeat. */
-  grantedOrigins: z.array(z.string()),
-  createdAt: z.iso.datetime(),
-  revokedAt: z.iso.datetime().nullable(),
-  lastSeenAt: z.iso.datetime().nullable(),
-  lastCaptureAt: z.iso.datetime().nullable(),
-  captureCount: z.int().nonnegative(),
-});
+const browserCompanionGrantSummary = z
+  .object({
+    id: z.uuid(),
+    deviceLabel: z.string(),
+    extensionVersion: z.string().nullable(),
+    /** Host permission patterns Chrome reported on its last heartbeat. */
+    grantedOrigins: z.array(z.string()),
+    createdAt: z.iso.datetime(),
+    revokedAt: z.iso.datetime().nullable(),
+    lastSeenAt: z.iso.datetime().nullable(),
+    lastCaptureAt: z.iso.datetime().nullable(),
+    captureCount: z.int().nonnegative(),
+  })
+  .meta({ id: "BrowserCompanionGrantSummary" });
 export type BrowserCompanionGrantSummary = z.infer<
   typeof browserCompanionGrantSummary
 >;
@@ -243,14 +172,20 @@ export const createBrowserCompanionGrantInput = z.strictObject({
   deviceLabel: z.string().trim().min(1).max(80),
 });
 
+/** `browserCompanion.revokeGrant`: one of the member's own keys. */
+export const revokeBrowserCompanionGrantInput = z.strictObject({
+  grantId: z.uuid(),
+});
+
+export const revokeBrowserCompanionGrantOut = z.object({
+  revoked: z.boolean(),
+});
+
 export const createBrowserCompanionGrantOut = z.object({
   grant: browserCompanionGrantSummary,
   /** Shown once; the server keeps only the token's hash. */
   connectionCode: z.string(),
 });
-export type CreateBrowserCompanionGrantOut = z.infer<
-  typeof createBrowserCompanionGrantOut
->;
 
 /** `GET /api/capture/grant`: what the extension may learn about its own key. */
 export const browserCompanionGrantStatus = z.object({
@@ -289,29 +224,34 @@ const browserPolicyResolution = fieldResolutionSchema
     storedValue: z.boolean().nullable(),
     value: z.boolean(),
     fallbackValue: z.boolean(),
-  });
+  })
+  .meta({ id: "BrowserPolicyResolution" });
 export type BrowserPolicyResolution = z.infer<typeof browserPolicyResolution>;
 
-const browserCaptureHealth = z.object({
-  lastCaptureAt: z.iso.datetime().nullable(),
-  needsHumanCount: z.int().nonnegative(),
-  /** Whether a live connected browser holds a host permission for the vendor. */
-  chromePermissionHealthy: z.boolean(),
-});
+const browserCaptureHealth = z
+  .object({
+    lastCaptureAt: z.iso.datetime().nullable(),
+    needsHumanCount: z.int().nonnegative(),
+    /** Whether a live connected browser holds a host permission for the vendor. */
+    chromePermissionHealthy: z.boolean(),
+  })
+  .meta({ id: "BrowserCaptureHealth" });
 
-const vendorAccountBrowserPolicy = z.object({
-  vendorAccountId: vendorAccountShortcode,
-  vendorId: vendorShortcode,
-  vendorName: z.string(),
-  accountLabel: z.string(),
-  vendorDomains: z.array(z.string()),
-  /** Domains of the vendor's known sibling retailer (Amazon ↔ Whole Foods Market). */
-  siblingDomains: z.array(z.string()),
-  passiveCapture: browserPolicyResolution,
-  quietBackfill: browserPolicyResolution,
-  backgroundFetch: browserPolicyResolution,
-  health: browserCaptureHealth,
-});
+const vendorAccountBrowserPolicy = z
+  .object({
+    vendorAccountId: vendorAccountShortcode,
+    vendorId: vendorShortcode,
+    vendorName: z.string(),
+    accountLabel: z.string(),
+    vendorDomains: z.array(z.string()),
+    /** Domains of the vendor's known sibling retailer (Amazon ↔ Whole Foods Market). */
+    siblingDomains: z.array(z.string()),
+    passiveCapture: browserPolicyResolution,
+    quietBackfill: browserPolicyResolution,
+    backgroundFetch: browserPolicyResolution,
+    health: browserCaptureHealth,
+  })
+  .meta({ id: "VendorAccountBrowserPolicy" });
 export type VendorAccountBrowserPolicy = z.infer<
   typeof vendorAccountBrowserPolicy
 >;
@@ -348,34 +288,44 @@ export const browserTaskFailureReason = z.enum([
 export type BrowserTaskFailureReason = z.infer<typeof browserTaskFailureReason>;
 
 /** One deduplicated sign-in handoff: at most one per VendorAccount. */
-const browserHandoff = z.object({
-  id: z.uuid(),
-  vendorAccountId: vendorAccountShortcode.nullable(),
-  vendorName: z.string().nullable(),
-  accountLabel: z.string().nullable(),
-  targetKind: browserTaskKind,
-  reason: browserTaskFailureReason.nullable(),
-  /** A verified retailer URL to open for sign-in; never a link from mail. */
-  resumeUrl: z.url().nullable(),
-  createdAt: z.iso.datetime(),
-  notifiedAt: z.iso.datetime().nullable(),
-});
+const browserHandoff = z
+  .object({
+    id: z.uuid(),
+    vendorAccountId: vendorAccountShortcode.nullable(),
+    vendorName: z.string().nullable(),
+    accountLabel: z.string().nullable(),
+    targetKind: browserTaskKind,
+    reason: browserTaskFailureReason.nullable(),
+    /** A verified retailer URL to open for sign-in; never a link from mail. */
+    resumeUrl: z.url().nullable(),
+    createdAt: z.iso.datetime(),
+    notifiedAt: z.iso.datetime().nullable(),
+  })
+  .meta({ id: "BrowserHandoff" });
 export type BrowserHandoff = z.infer<typeof browserHandoff>;
 
 export const browserHandoffsOut = z.object({
   handoffs: z.array(browserHandoff),
 });
-export type BrowserHandoffsOut = z.infer<typeof browserHandoffsOut>;
+
+/** `browserCompanion.resumeHandoff`: one open sign-in handoff. */
+export const resumeBrowserHandoffInput = z.strictObject({
+  coordinationId: z.uuid(),
+});
 
 export const resumeBrowserHandoffOut = z.object({
   resumed: z.boolean(),
 });
 
 /**
- * `POST /api/capture/held-receipts/:observationId/release`: a member releases
- * a clipped receipt the Browser Companion held for review. Only this books
- * it; nothing else (bank matching, later captures) settles a held receipt.
+ * `work.releaseHeldReceipt`: a member releases a clipped receipt the Browser
+ * Companion held for review. Only this books it; nothing else (bank
+ * matching, later captures) settles a held receipt.
  */
+export const releaseHeldReceiptInput = z.strictObject({
+  observationId: z.uuid(),
+});
+
 export const releaseHeldReceiptOut = z.object({
   released: z.literal(true),
   purchaseShortcode: purchaseShortcode.nullable(),
@@ -386,7 +336,7 @@ export type ReleaseHeldReceiptOut = z.infer<typeof releaseHeldReceiptOut>;
 // Settings overview (Cubby web, Mac app)
 // ---------------------------------------------------------------------------
 
-/** `GET /api/capture/grants`: everything the settings screen shows. */
+/** `browserCompanion.overview`: everything the settings screen shows. */
 export const browserCompanionOverview = z.object({
   settings: browserCompanionSettings,
   builtInDeniedDomains: z.array(z.string()),

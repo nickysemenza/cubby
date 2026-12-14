@@ -42,7 +42,7 @@ test("the manifest asks for the companion's permissions and the build carries no
   const manifest = JSON.parse(
     await readFile(join(root, "manifest.json"), "utf8"),
   ) as Record<string, unknown>;
-  expect(manifest["version"]).toBe("0.9.1");
+  expect(manifest["version"]).toBe("0.10.0");
   expect(manifest["name"]).toBe("Cubby Capture");
   expect(manifest["permissions"]).toEqual([
     "storage",
@@ -56,12 +56,13 @@ test("the manifest asks for the companion's permissions and the build carries no
   expect(manifest["content_scripts"]).toBeUndefined();
   expect(manifest["optional_host_permissions"]).toBeUndefined();
   expect(manifest["content_security_policy"]).toEqual({
-    extension_pages: "script-src 'self'; object-src 'none'; base-uri 'none'",
+    extension_pages:
+      "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'",
   });
   const packageJson = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   ) as { version: string };
-  expect(packageJson.version).toBe("0.9.1");
+  expect(packageJson.version).toBe("0.10.0");
   // One generic pipeline: no retailer readers, registries or validators.
   const files = await readdir(dist);
   for (const gone of [
@@ -77,7 +78,10 @@ test("the manifest asks for the companion's permissions and the build carries no
     expect(files).not.toContain(gone);
   for (const file of files.filter((name) => name.endsWith(".js"))) {
     const source = await readFile(join(dist, file), "utf8");
-    expect(source, file).not.toMatch(/amazon|whole ?foods|capture\/retailer/iu);
+    // `amazonaws.com` is a shared hosting platform in browser-domains, not a store.
+    expect(source, file).not.toMatch(
+      /amazon(?!aws\.com)|whole ?foods|capture\/retailer/iu,
+    );
     // Types only: no shared module is loaded at run time.
     expect(source, file).not.toMatch(/\bfrom\s*["']@cubby\//u);
   }

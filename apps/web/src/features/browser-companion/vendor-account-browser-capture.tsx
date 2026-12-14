@@ -23,7 +23,6 @@ import { Stack } from "~/ui/surfaces/stack";
 import {
   storeApproved,
   useBrowserCompanionOverview,
-  useRefreshBrowserCompanion,
 } from "./browser-companion-data";
 import { SignInHandoffList } from "./sign-in-handoffs";
 
@@ -171,7 +170,6 @@ export function BrowserCapturePanel({
   write: WriteOverride;
 }) {
   const overview = useBrowserCompanionOverview();
-  const refresh = useRefreshBrowserCompanion();
   const now = useDisplayNow();
   const [pending, setPending] =
     useState<VendorAccountBrowserOverrideField | null>(null);
@@ -206,10 +204,7 @@ export function BrowserCapturePanel({
       .catch(() => {
         // SILENT: the entity update mutation already toasts the failure.
       })
-      .finally(() => {
-        setPending(null);
-        void refresh();
-      });
+      .finally(() => setPending(null));
   };
   const settingsLink = (
     <Link

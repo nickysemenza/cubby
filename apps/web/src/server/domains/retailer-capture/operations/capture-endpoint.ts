@@ -4,11 +4,8 @@ import {
   browserCompanionConfig,
   browserCompanionGrantStatus,
   browserCompanionHeartbeatInput,
-  browserCompanionOverview,
-  browserCompanionSettings,
   browserContextInput,
   browserContextOut,
-  browserHandoffsOut,
   browserMediaUploadInput,
   browserMediaUploadOut,
   browserMissingOrdersInput,
@@ -17,23 +14,15 @@ import {
   browserTaskClaimOut,
   browserTaskReportInput,
   browserTaskReportOut,
-  createBrowserCompanionGrantInput,
-  createBrowserCompanionGrantOut,
-  releaseHeldReceiptOut,
   resumeBrowserHandoffOut,
-  updateMemberBrowserCompanionSettingsInput,
   type BrowserClipInput,
   type BrowserClipOut,
   type BrowserCompanionConfig,
   type BrowserCompanionErrorCode,
   type BrowserCompanionGrantStatus,
-  type BrowserCompanionGrantSummary,
   type BrowserCompanionHeartbeatInput,
-  type BrowserCompanionOverview,
-  type BrowserCompanionSettings,
   type BrowserContextInput,
   type BrowserContextOut,
-  type BrowserHandoffsOut,
   type BrowserMediaUploadInput,
   type BrowserMediaUploadOut,
   type BrowserMissingOrdersInput,
@@ -42,12 +31,7 @@ import {
   type BrowserTaskClaimOut,
   type BrowserTaskReportInput,
   type BrowserTaskReportOut,
-  type CreateBrowserCompanionGrantOut,
-  type ReleaseHeldReceiptOut,
-  type UpdateMemberBrowserCompanionSettingsInput,
 } from "@cubby/schemas/browser-companion";
-import type { ActorContext } from "@cubby/schemas/context";
-import type { UserId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
@@ -60,8 +44,6 @@ import { reportServerError } from "~/server/errors/report-error";
 import { configEtag, etagMatches } from "../policy/browser-policy";
 import {
   captureTokenHash,
-  connectionCode,
-  mintCaptureToken,
   presentedCaptureToken,
 } from "../policy/capture-token";
 import {
@@ -76,11 +58,6 @@ const MAX_CAPTURE_BODY_BYTES = 128 * 1024;
 /** A clip carries a compact page bundle and, for recipes, preserved markup. */
 export const MAX_CLIP_BODY_BYTES = 768 * 1024;
 
-export type AuthenticatedMember = {
-  member: CaptureMember;
-  actor: ActorContext;
-};
-
 /** The member a live Browser Companion key speaks for. */
 export type ActiveGrant = {
   grantId: string;
@@ -92,21 +69,6 @@ export type ActiveGrant = {
 export type CaptureEndpointDeps = {
   lookupGrant(tokenHash: string): Promise<GrantLookup>;
   revokeGrantByToken(tokenHash: string): Promise<boolean>;
-  /** The member behind a Cubby web or app session, or null. */
-  sessionMember(request: Request): Promise<AuthenticatedMember | null>;
-
-  overview(member: CaptureMember): Promise<BrowserCompanionOverview>;
-  insertGrant(
-    member: CaptureMember,
-    deviceLabel: string,
-    tokenHash: string,
-  ): Promise<BrowserCompanionGrantSummary>;
-  revokeMemberGrant(userId: UserId, grantId: string): Promise<boolean>;
-  readSettings(member: CaptureMember): Promise<BrowserCompanionSettings>;
-  updateSettings(
-    member: CaptureMember,
-    patch: UpdateMemberBrowserCompanionSettingsInput,
-  ): Promise<BrowserCompanionSettings>;
 
   config(grant: ActiveGrant): Promise<BrowserCompanionConfig>;
   heartbeat(
@@ -140,18 +102,8 @@ export type CaptureEndpointDeps = {
     taskId: string,
     input: BrowserTaskReportInput,
   ): Promise<BrowserTaskReportOut | null>;
-  handoffs(member: CaptureMember): Promise<BrowserHandoffsOut>;
-  /** `grantId` is set when a browser key (not a session) asks. */
-  resumeHandoff(
-    caller: { member: CaptureMember; grantId: string | null },
-    coordinationId: string,
-  ): Promise<boolean>;
-  /** Null when the observation is not the member's held receipt. */
-  releaseHeldReceipt(
-    session: AuthenticatedMember,
-    observationId: string,
-  ): Promise<ReleaseHeldReceiptOut | null>;
-  mintToken?: () => string;
+  /** Clear a sign-in pause for this browser's member, under its key's fence. */
+  resumeHandoff(grant: ActiveGrant, coordinationId: string): Promise<boolean>;
 };
 
 const STATUS_BY_CODE: Record<BrowserCompanionErrorCode, number> = {
@@ -204,9 +156,6 @@ function originAllowed(request: Request): boolean {
     origin === new URL(request.url).origin
   );
 }
-
-const sameOrigin = (request: Request) =>
-  request.headers.get("origin") === new URL(request.url).origin;
 
 const json = (body: unknown, status: number, headers: Headers) => {
   headers.set("Content-Type", "application/json");
@@ -406,29 +355,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     }
   }
 
-  /** A browser key or a Cubby session: both name one member. */
-  async function eitherMember(
-    request: Request,
-    headers: Headers,
-  ): Promise<
-    | { ok: true; member: CaptureMember; grantId: string | null }
-    | { ok: false; refusal: Response }
-  > {
-    if (presentedCaptureToken(request.headers)) {
-      const grant = await activeGrant(request, headers);
-      return grant.ok
-        ? { ok: true, member: grant.grant.member, grantId: grant.grant.grantId }
-        : grant;
-    }
-    const session = await deps.sessionMember(request);
-    return session
-      ? { ok: true, member: session.member, grantId: null }
-      : {
-          ok: false,
-          refusal: refuse("unauthorized", "Sign in to Cubby.", headers),
-        };
-  }
-
   /** One token-authenticated JSON POST. */
   function tokenPost<T, Out>(
     schema: z.ZodType<T>,
@@ -497,116 +423,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         return refuse("unauthorized", "Unknown browser key.", headers);
       await deps.revokeGrantByToken(found.tokenHash);
       return new Response(null, { status: 204, headers });
-    },
-  };
-
-  /** Session-authenticated handler for Cubby web and the Mac app. */
-  async function sessionFor(
-    request: Request,
-    headers: Headers,
-    mutation: boolean,
-  ) {
-    if (mutation && !sameOrigin(request) && request.headers.get("origin"))
-      return {
-        ok: false as const,
-        refusal: refuse("origin_forbidden", "Not allowed.", headers),
-      };
-    const member = await deps.sessionMember(request);
-    return member
-      ? { ok: true as const, member }
-      : {
-          ok: false as const,
-          refusal: refuse("unauthorized", "Sign in to Cubby.", headers),
-        };
-  }
-
-  /** `GET|POST /api/capture/grants`: connected browsers and defaults. */
-  const grants: HttpRouteHandlers<Record<never, never>, "GET" | "POST"> = {
-    GET: async ({ request }) => {
-      const headers = new Headers({ "Cache-Control": "private, no-store" });
-      const session = await sessionFor(request, headers, false);
-      if (!session.ok) return session.refusal;
-      return json(
-        browserCompanionOverview.parse(
-          await deps.overview(session.member.member),
-        ),
-        200,
-        headers,
-      );
-    },
-    POST: async ({ request }) => {
-      const headers = new Headers({ "Cache-Control": "private, no-store" });
-      const session = await sessionFor(request, headers, true);
-      if (!session.ok) return session.refusal;
-      const body = await parseBody(
-        request,
-        createBrowserCompanionGrantInput,
-        headers,
-      );
-      if (!body.ok) return body.response;
-      const token = (deps.mintToken ?? mintCaptureToken)();
-      const summary = await deps.insertGrant(
-        session.member.member,
-        body.value.deviceLabel,
-        await captureTokenHash(token),
-      );
-      const out: CreateBrowserCompanionGrantOut = {
-        grant: summary,
-        connectionCode: connectionCode(new URL(request.url).origin, token),
-      };
-      return json(createBrowserCompanionGrantOut.parse(out), 201, headers);
-    },
-  };
-
-  /** `DELETE /api/capture/grants/$grantId`: revoke from Cubby web. */
-  const grantById: HttpRouteHandlers<{ grantId: string }, "DELETE"> = {
-    DELETE: async ({ request, params }) => {
-      const headers = new Headers({ "Cache-Control": "private, no-store" });
-      const session = await sessionFor(request, headers, true);
-      if (!session.ok) return session.refusal;
-      if (!z.uuid().safeParse(params.grantId).success)
-        return refuse("invalid_payload", "Not a grant id.", headers);
-      const revoked = await deps.revokeMemberGrant(
-        session.member.member.userId,
-        params.grantId,
-      );
-      return revoked
-        ? new Response(null, { status: 204, headers })
-        : refuse("not_found", "No live key with that id.", headers);
-    },
-  };
-
-  /** `GET|PUT /api/capture/settings`: the member's defaults. */
-  const settings: HttpRouteHandlers<Record<never, never>, "GET" | "PUT"> = {
-    GET: async ({ request }) => {
-      const headers = new Headers({ "Cache-Control": "private, no-store" });
-      const session = await sessionFor(request, headers, false);
-      if (!session.ok) return session.refusal;
-      return json(
-        browserCompanionSettings.parse(
-          await deps.readSettings(session.member.member),
-        ),
-        200,
-        headers,
-      );
-    },
-    PUT: async ({ request }) => {
-      const headers = new Headers({ "Cache-Control": "private, no-store" });
-      const session = await sessionFor(request, headers, true);
-      if (!session.ok) return session.refusal;
-      const body = await parseBody(
-        request,
-        updateMemberBrowserCompanionSettingsInput,
-        headers,
-      );
-      if (!body.ok) return body.response;
-      return json(
-        browserCompanionSettings.parse(
-          await deps.updateSettings(session.member.member, body.value),
-        ),
-        200,
-        headers,
-      );
     },
   };
 
@@ -714,22 +530,10 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       },
     };
 
-  /** `GET /api/capture/handoffs`: extension, Cubby web or the Mac app. */
-  const handoffs: HttpRouteHandlers<Record<never, never>, "GET" | "OPTIONS"> = {
-    OPTIONS: preflight,
-    GET: async ({ request }) => {
-      const headers = corsHeaders(request);
-      const member = await eitherMember(request, headers);
-      if (!member.ok) return member.refusal;
-      return json(
-        browserHandoffsOut.parse(await deps.handoffs(member.member)),
-        200,
-        headers,
-      );
-    },
-  };
-
-  /** `POST /api/capture/handoffs/$coordinationId/resume`. */
+  /**
+   * `POST /api/capture/handoffs/$coordinationId/resume`: the extension's own
+   * key. Cubby web and the Mac app resume through `browserCompanion.resumeHandoff`.
+   */
   const handoffResume: HttpRouteHandlers<
     { coordinationId: string },
     "POST" | "OPTIONS"
@@ -737,15 +541,13 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     OPTIONS: preflight,
     POST: async ({ request, params }) => {
       const headers = corsHeaders(request);
-      if (!originAllowed(request))
-        return refuse("origin_forbidden", "Not allowed.", headers);
-      const member = await eitherMember(request, headers);
-      if (!member.ok) return member.refusal;
+      const grant = await activeGrant(request, headers);
+      if (!grant.ok) return grant.refusal;
       if (!z.uuid().safeParse(params.coordinationId).success)
         return refuse("invalid_payload", "Not a handoff id.", headers);
       return guarded(headers, async () => {
         const resumed = await deps.resumeHandoff(
-          { member: member.member, grantId: member.grantId },
+          grant.grant,
           params.coordinationId,
         );
         return resumed
@@ -755,41 +557,8 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     },
   };
 
-  /**
-   * `POST /api/capture/held-receipts/$observationId/release`: Cubby web or the
-   * Mac app. A browser key never releases its own held receipt.
-   */
-  const heldReceiptRelease: HttpRouteHandlers<
-    { observationId: string },
-    "POST"
-  > = {
-    POST: async ({ request, params }) => {
-      const headers = new Headers({ "Cache-Control": "private, no-store" });
-      const session = await sessionFor(request, headers, true);
-      if (!session.ok) return session.refusal;
-      if (!z.uuid().safeParse(params.observationId).success)
-        return refuse("invalid_payload", "Not a held receipt id.", headers);
-      return guarded(headers, async () => {
-        const out = await deps.releaseHeldReceipt(
-          session.member,
-          params.observationId,
-        );
-        return out
-          ? json(releaseHeldReceiptOut.parse(out), 200, headers)
-          : refuse(
-              "not_found",
-              "No held receipt of yours with that id.",
-              headers,
-            );
-      });
-    },
-  };
-
   return {
     grant,
-    grants,
-    grantById,
-    settings,
     config,
     heartbeat,
     mediaUpload,
@@ -798,8 +567,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     missingOrders,
     tasksNext,
     taskReport,
-    handoffs,
     handoffResume,
-    heldReceiptRelease,
   };
 }

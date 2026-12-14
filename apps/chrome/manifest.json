@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Cubby Capture",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Saves orders, products, recipes and PDFs you choose to Cubby, and keeps orders from the stores you approve in sync.",
   "minimum_chrome_version": "120",
   "permissions": [
@@ -26,6 +26,6 @@
     "open_in_tab": true
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'"
   }
 }

@@ -12,6 +12,11 @@
  * `expectedOrderId`) gets nothing sent when the page shows another.
  */
 import {
+  MARKETPLACE_DOMAINS,
+  SHARED_COMMERCE_PLATFORM_DOMAINS,
+} from "@cubby/shared/browser-domains";
+
+import {
   bareUrl,
   clipSummary,
   enrichmentSummary,
@@ -39,6 +44,7 @@ import {
   showsOrder,
   type PageInspection,
 } from "./inspect.ts";
+import { captureWasm } from "./wasm.ts";
 import {
   cropVisibleTab,
   fetchImage,
@@ -60,7 +66,15 @@ import {
   type PendingCover,
 } from "./state.ts";
 
-const BUNDLE_LIMITS = { text: 12_000, recipeHtml: 60_000 };
+const SHARED_PLATFORM_HOSTS = [
+  ...SHARED_COMMERCE_PLATFORM_DOMAINS,
+  ...MARKETPLACE_DOMAINS,
+];
+const BUNDLE_LIMITS = {
+  text: 12_000,
+  recipeHtml: 60_000,
+  sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
+};
 /** Distinct order-line thumbnails staged per clip (one media-upload call). */
 const MAX_LINE_IMAGES = 10;
 
@@ -147,7 +161,15 @@ export async function readBundle(
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId },
     func: compactPageBundle,
-    args: [light ? { text: 0, recipeHtml: 0 } : BUNDLE_LIMITS],
+    args: [
+      light
+        ? {
+            text: 0,
+            recipeHtml: 0,
+            sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
+          }
+        : BUNDLE_LIMITS,
+    ],
   });
   const bundle = injected?.result ?? null;
   // The page may have navigated to a denied URL while it was read, or
@@ -180,18 +202,15 @@ const fetchableUrls = (urls: readonly string[]) =>
 
 /**
  * The image URLs Cubby is told about: no query string or fragment, so a
- * CDN's signed token never leaves the browser. The worker fetches with the
- * full URL; Cubby only learns where the picture lives.
+ * CDN's signed token never leaves the browser, and malformed or email-bearing
+ * paths are dropped via `bareUrl`.
  */
 const candidateUrls = (urls: readonly string[]) =>
   [
     ...new Set(
-      fetchableUrls(urls).map((raw) => {
-        const url = new URL(raw);
-        url.search = "";
-        url.hash = "";
-        return url.href;
-      }),
+      fetchableUrls(urls)
+        .map((raw) => bareUrl(raw))
+        .filter((url): url is string => url !== null),
     ),
   ].slice(0, 10);
 
@@ -315,10 +334,23 @@ async function clipPayload(
       ),
       destination === "recipe" || destination === "product" ? 3 : 1,
     ));
+  // The page reader already redacted and allowlisted the page; the worker
+  // applies the same `cubby-capture` rules again before anything leaves, so
+  // a page reader that missed one never sends it.
+  const wasm = await captureWasm();
   const note = targets.note?.trim();
   const compactText = (
-    (note ? `Member note: ${note}\n` : "") + bundle.compactText
+    (note ? `Member note: ${note}\n` : "") +
+    wasm.redact_text(bundle.compactText)
   ).slice(0, 60_000);
+  const jsonLd = wasm.scrub_json_ld(
+    bundle.jsonLd.slice(0, 20),
+    bundle.pageUrl,
+  ) as NonNullable<ClipPayload["jsonLd"]>;
+  const openGraph = wasm.scrub_open_graph(bundle.openGraph, bundle.pageUrl);
+  const recipeHtml = bundle.recipeHtml
+    ? rebuildRecipeHtmlWithScrubbedLd(bundle.recipeHtml, jsonLd, bundle.pageUrl)
+    : undefined;
   // A PDF link is often signed in its query: Cubby gets only where it lives.
   const pdf = isPdfBundle(bundle);
   const pageUrl = pdf
@@ -345,17 +377,9 @@ async function clipPayload(
     ...(compactText ? { compactText } : {}),
     ...(bundle.tables.length ? { tables: bundle.tables.slice(0, 20) } : {}),
     // Parsed with JSON.parse in the page, so every entry is plain JSON.
-    ...(bundle.jsonLd.length
-      ? {
-          jsonLd: bundle.jsonLd.slice(0, 20) as NonNullable<
-            ClipPayload["jsonLd"]
-          >,
-        }
-      : {}),
-    ...(Object.keys(bundle.openGraph).length
-      ? { openGraph: bundle.openGraph }
-      : {}),
-    ...(bundle.recipeHtml ? { recipeHtml: bundle.recipeHtml } : {}),
+    ...(jsonLd.length ? { jsonLd } : {}),
+    ...(Object.keys(openGraph).length ? { openGraph } : {}),
+    ...(recipeHtml ? { recipeHtml } : {}),
     ...(bundle.links.length
       ? {
           links: bundle.links
@@ -377,6 +401,80 @@ const ORDER_STAGES = new Set([
   "settled",
   "needs_review",
 ]);
+
+/** Find the first scrubbed Recipe object in WASM-scrubbed JSON-LD. */
+function findScrubbedRecipe(
+  node: unknown,
+  depth = 0,
+): Record<string, unknown> | null {
+  if (depth > 6 || !node || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findScrubbedRecipe(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  const record = node as Record<string, unknown>;
+  const rawType = record["@type"];
+  const types = (Array.isArray(rawType) ? rawType : [rawType])
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.replace(/^.*[/:#]/u, "").toLowerCase());
+  if (types.includes("recipe")) return record;
+  return findScrubbedRecipe(record["@graph"], depth + 1);
+}
+
+/** Sanitize `href` and `src` attributes in retained recipe HTML markup. */
+function sanitizeRecipeHtmlUrls(html: string, baseUrl: string): string {
+  return html.replace(
+    /\s(href|src)=("([^"]*)"|'([^']*)')/giu,
+    (_match, attr: string, _quoted: string, dbl?: string, sgl?: string) => {
+      const raw = (dbl ?? sgl ?? "").replaceAll("&amp;", "&").trim();
+      let resolved: string;
+      try {
+        resolved = new URL(raw, baseUrl).href;
+      } catch {
+        return "";
+      }
+      const clean = bareUrl(resolved);
+      if (!clean) return "";
+      const escaped = clean.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+      return ` ${attr.toLowerCase()}="${escaped}"`;
+    },
+  );
+}
+
+/**
+ * Replace any pre-WASM JSON-LD script block inside `recipeHtml` with a script
+ * serialized from the WASM-scrubbed `jsonLd`, and sanitize retained `href`/
+ * `src` URL attributes so no un-scrubbed `@type` IRI, signed query or encoded
+ * email can survive inside `recipeHtml`.
+ */
+function rebuildRecipeHtmlWithScrubbedLd(
+  rawHtml: string,
+  scrubbedJsonLd: readonly unknown[],
+  baseUrl: string,
+): string {
+  const stripped = sanitizeRecipeHtmlUrls(
+    rawHtml.replace(
+      /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/giu,
+      "",
+    ),
+    baseUrl,
+  );
+  const recipe = findScrubbedRecipe(scrubbedJsonLd);
+  if (!recipe) return stripped.slice(0, BUNDLE_LIMITS.recipeHtml);
+  const script = `<script type="application/ld+json">${JSON.stringify({
+    "@context": "https://schema.org",
+    ...recipe,
+  }).replaceAll("<", "\\u003c")}</script>`;
+  const injected = /^<(?:div|article)>/iu.test(stripped)
+    ? stripped.replace(/^(<(?:div|article)>)/iu, (open) => open + script)
+    : `<div>${script}${stripped}</div>`;
+  return injected.length <= BUNDLE_LIMITS.recipeHtml
+    ? injected
+    : stripped.slice(0, BUNDLE_LIMITS.recipeHtml);
+}
 
 /** The activity record a sent clip leaves for the popup. */
 function activityFor(
@@ -486,7 +584,7 @@ export async function clipBundle(
   bundle: PageBundle,
   request: Omit<ClipRequest, "tabId">,
 ): Promise<ClipResult> {
-  const inspection = inspectBundle(bundle);
+  const inspection = await inspectBundle(bundle);
   const live = await chrome.tabs.get(tabId).catch(() => null);
   const mismatch = identityProblem(request, bundle, inspection, live?.url);
   if (mismatch) return failure("identity_mismatch", mismatch);
@@ -550,7 +648,7 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
       await clipPayload(
         connection,
         bundle,
-        inspectBundle(bundle),
+        await inspectBundle(bundle),
         request,
         staged,
       ),

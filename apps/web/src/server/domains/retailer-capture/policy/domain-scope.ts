@@ -1,4 +1,5 @@
 import {
+  MARKETPLACE_DOMAINS as SHARED_MARKETPLACE_DOMAINS,
   browserHostMatchesDomain,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
@@ -29,13 +30,9 @@ const HOSTING_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([
 ]);
 
 /** Marketplaces: the merchant of record may be the platform itself. */
-const MARKETPLACE_DOMAINS: ReadonlySet<string> = new Set([
-  "ebay.com",
-  "etsy.com",
-  "faire.com",
-  "mercari.com",
-  "poshmark.com",
-]);
+const MARKETPLACE_DOMAINS: ReadonlySet<string> = new Set(
+  SHARED_MARKETPLACE_DOMAINS,
+);
 
 /**
  * Hosts that serve many unrelated merchants. Approving one of these would
@@ -84,7 +81,69 @@ function safeScope(host: string, domain: string): string | null {
 }
 
 /** The domains a Vendor row records, normalized. */
-export type VendorDomainRow = { domains: readonly string[] };
+export type VendorDomainRow = {
+  domains: readonly string[];
+  /** Explicit `browserDomains` configured on the Vendor (normalized), if known. */
+  explicitDomains?: readonly string[];
+  /** Raw `website` URL of the Vendor, used to prefer root homepages over brand sub-paths. */
+  website?: string | null;
+};
+
+/**
+ * Whether `raw` is a root homepage URL (`https://shop.example` or
+ * `https://shop.example/`, no port, credentials, query or hash — including
+ * explicit default ports like `:443` or empty `/?`/`/#` delimiters) covering
+ * `host` at the winning match specificity `expectedLength`.
+ */
+function isRootWebsiteForHost(
+  raw: string | null | undefined,
+  host: string,
+  expectedLength: number,
+): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed || /[?#]/u.test(trimmed)) return false;
+  const withoutScheme = trimmed.replace(/^https?:\/\//iu, "");
+  const slashIndex = withoutScheme.indexOf("/");
+  const authority =
+    slashIndex === -1 ? withoutScheme : withoutScheme.slice(0, slashIndex);
+  if (!authority || authority.includes(":") || authority.includes("@"))
+    return false;
+  const withScheme = /^https?:\/\//iu.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  const parsed = URL.parse(withScheme);
+  if (!parsed) return false;
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.port ||
+    (parsed.pathname && parsed.pathname !== "/") ||
+    parsed.search ||
+    parsed.hash
+  )
+    return false;
+  const domain = normalizeBrowserDomain(parsed.hostname);
+  return (
+    domain !== null &&
+    domain.length === expectedLength &&
+    identifiesVendor(domain) &&
+    browserHostMatchesDomain(host, domain)
+  );
+}
+
+/** Whether a candidate lists `host` explicitly via `browserDomains` at `expectedLength`. */
+const hasExplicitDomainForHost = (
+  row: VendorDomainRow,
+  host: string,
+  expectedLength: number,
+): boolean =>
+  (row.explicitDomains ?? []).some(
+    (domain) =>
+      identifiesVendor(domain) &&
+      domain.length === expectedLength &&
+      browserHostMatchesDomain(host, domain),
+  );
 
 /** Whether a recorded Vendor domain can identify that Vendor at all. */
 const identifiesVendor = (domain: string) =>
@@ -106,34 +165,91 @@ function vendorMatchLength(host: string, row: VendorDomainRow): number {
 }
 
 /**
+ * Narrow a set of equally-specific Vendor candidates covering `normalized`:
+ * 1. Sibling reconciliation: a Vendor listing the domain only as a sibling
+ *    retailer yields to the Vendor that owns it (runs before explicit/root
+ *    tie-breaks so a sibling alias can never outrank the domain owner).
+ * 2. Explicit `browserDomains` covering `normalized` beats website-only matches.
+ * 3. A root homepage `website` (`https://store.example/`) beats brand/category
+ *    sub-path URLs (`https://store.example/stores/brand-a`).
+ * Returns the remaining tied candidates (1 = unique winner; >1 = still tied),
+ * plus whether every remaining candidate is a primary non-marketplace store
+ * match eligible for member-account tie-breaking.
+ */
+export function resolveVendorCandidates<T extends VendorDomainRow>(
+  host: string,
+  rows: readonly T[],
+  siblingDomainsOf: (row: T) => readonly string[] = () => [],
+): { candidates: T[]; primaryTie: boolean } {
+  const normalized = normalizeBrowserDomain(host);
+  if (!normalized) return { candidates: [], primaryTie: false };
+  const scored = rows
+    .map((row) => ({ row, score: vendorMatchLength(normalized, row) }))
+    .filter((entry) => entry.score > 0)
+    .sort((left, right) => right.score - left.score);
+  const top = scored[0];
+  if (!top) return { candidates: [], primaryTie: false };
+  let candidates = scored
+    .filter((entry) => entry.score === top.score)
+    .map((entry) => entry.row);
+  if (candidates.length === 1) return { candidates, primaryTie: false };
+
+  const owners = candidates.filter(
+    (row) =>
+      !siblingDomainsOf(row).some((domain) =>
+        browserHostMatchesDomain(normalized, domain),
+      ),
+  );
+  if (owners.length > 0 && owners.length < candidates.length) {
+    candidates = owners;
+    if (candidates.length === 1) return { candidates, primaryTie: false };
+  }
+
+  // Primary claims (explicit `browserDomains` or root homepage `website`) beat
+  // secondary sub-path matches (`https://store.example/stores/brand-a`),
+  // without letting an explicit alias silently outrank another Vendor's root
+  // homepage on the same domain.
+  const isPrimary = (row: T) =>
+    hasExplicitDomainForHost(row, normalized, top.score) ||
+    isRootWebsiteForHost(row.website, normalized, top.score);
+  const primaries = candidates.filter(isPrimary);
+  if (primaries.length > 0 && primaries.length < candidates.length) {
+    candidates = primaries;
+    if (candidates.length === 1) return { candidates, primaryTie: false };
+  }
+
+  const winningDomains = new Set(
+    candidates.flatMap((row) =>
+      row.domains.filter(
+        (domain) =>
+          identifiesVendor(domain) &&
+          domain.length === top.score &&
+          browserHostMatchesDomain(normalized, domain),
+      ),
+    ),
+  );
+  const registrable = registrableDomain(normalized);
+  const multiMerchantTie =
+    (registrable !== null && isMultiMerchantDomain(registrable)) ||
+    [...winningDomains].some((domain) => isMultiMerchantDomain(domain));
+  const primaryTie =
+    candidates.length > 1 && !multiMerchantTie && candidates.every(isPrimary);
+  return { candidates, primaryTie };
+}
+
+/**
  * The single Vendor whose recorded domain covers the host most specifically.
- * A tie is resolved only by sibling reconciliation: a Vendor that records the
- * tied domain only as its sibling retailer's (a Whole Foods Market Vendor
- * that also lists amazon.com) yields to the Vendor that owns it. Any other
- * tie is ambiguous and refused, never guessed.
+ * Ties narrow by explicit `browserDomains`, root homepage `website` over brand
+ * sub-paths, and sibling reconciliation; any remaining tie is `"ambiguous"`.
  */
 export function bestVendorMatch<T extends VendorDomainRow>(
   host: string,
   rows: readonly T[],
   siblingDomainsOf: (row: T) => readonly string[] = () => [],
 ): T | "ambiguous" | null {
-  const normalized = normalizeBrowserDomain(host);
-  if (!normalized) return null;
-  const scored = rows
-    .map((row) => ({ row, score: vendorMatchLength(normalized, row) }))
-    .filter((entry) => entry.score > 0)
-    .sort((left, right) => right.score - left.score);
-  const top = scored[0];
-  if (!top) return null;
-  const tied = scored.filter((entry) => entry.score === top.score);
-  if (tied.length === 1) return top.row;
-  const owners = tied.filter(
-    (entry) =>
-      !siblingDomainsOf(entry.row).some((domain) =>
-        browserHostMatchesDomain(normalized, domain),
-      ),
-  );
-  return owners.length === 1 ? owners[0]!.row : "ambiguous";
+  const { candidates } = resolveVendorCandidates(host, rows, siblingDomainsOf);
+  if (candidates.length === 0) return null;
+  return candidates.length === 1 ? candidates[0]! : "ambiguous";
 }
 
 /**

@@ -86,6 +86,7 @@ export type RippleKey =
   | "sourceTransactionRecord"
   | "shipment"
   | "device"
+  | "browserCompanion"
   | "problems";
 
 /** The cache policy of a query member. */

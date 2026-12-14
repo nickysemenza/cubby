@@ -49,16 +49,19 @@ export function ConnectBrowserForm({ compact = false }: { compact?: boolean }) {
 
   const submit = () => {
     const label = deviceLabel.trim() || DEFAULT_DEVICE_LABEL;
-    create.mutate(label, {
-      onSuccess: (out) => {
-        setIssued({
-          code: out.connectionCode,
-          deviceLabel: out.grant.deviceLabel,
-        });
-        setCopied(false);
-        setDeviceLabel("");
+    create.mutate(
+      { deviceLabel: label },
+      {
+        onSuccess: (out) => {
+          setIssued({
+            code: out.connectionCode,
+            deviceLabel: out.grant.deviceLabel,
+          });
+          setCopied(false);
+          setDeviceLabel("");
+        },
       },
-    });
+    );
   };
 
   if (issued)
@@ -294,8 +297,10 @@ export function ConnectedBrowserList({
               key={grant.id}
               grant={grant}
               policies={policies}
-              revoking={revoke.isPending && revoke.variables === grant.id}
-              onRevoke={(id) => revoke.mutate(id)}
+              revoking={
+                revoke.isPending && revoke.variables?.grantId === grant.id
+              }
+              onRevoke={(grantId) => revoke.mutate({ grantId })}
             />
           ))}
         </ul>

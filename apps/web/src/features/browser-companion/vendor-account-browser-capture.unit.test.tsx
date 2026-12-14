@@ -5,7 +5,14 @@ import {
   within,
   fireEvent,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -15,6 +22,7 @@ import {
   overview,
   policy,
   resolution,
+  restoreCaptureServer,
   stubCaptureServer,
   SYNTHETIC_ACCOUNT,
 } from "./browser-companion.fixtures";
@@ -23,11 +31,13 @@ import {
   type WriteOverride,
 } from "./vendor-account-browser-capture";
 
-let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
+let harness: ReturnType<typeof createBrowserTestHarness>;
+beforeEach(() => {
+  harness = createBrowserTestHarness();
+});
 afterEach(() => {
-  harness?.dispose();
-  harness = undefined;
-  vi.unstubAllGlobals();
+  restoreCaptureServer();
+  harness.dispose();
 });
 
 const INHERITING = {
@@ -40,7 +50,6 @@ function renderPanel(
   write: WriteOverride,
   stored: Parameters<typeof BrowserCapturePanel>[0]["stored"] = INHERITING,
 ) {
-  harness = createBrowserTestHarness();
   render(
     <BrowserCapturePanel
       vendorAccountId={SYNTHETIC_ACCOUNT}
@@ -59,6 +68,7 @@ const modeRow = (name: string) => screen.getByRole("group", { name });
 describe("VendorAccount browser capture", () => {
   it("separates inherited modes from overrides and resets to null", async () => {
     stubCaptureServer(
+      harness,
       overview({
         grants: [grant()],
         vendorAccounts: [
@@ -110,6 +120,7 @@ describe("VendorAccount browser capture", () => {
 
   it("warns when Chrome lacks access Cubby's policy expects, with a resume", async () => {
     stubCaptureServer(
+      harness,
       overview({
         settings: {
           ...overview().settings,
@@ -146,6 +157,7 @@ describe("VendorAccount browser capture", () => {
 
   it("flags a store that isn't approved, and clears once a parent domain is", async () => {
     stubCaptureServer(
+      harness,
       overview({
         grants: [grant()],
         vendorAccounts: [policy({ passiveCapture: resolution(null, false) })],
@@ -166,6 +178,7 @@ describe("VendorAccount browser capture", () => {
 
   it("treats a store under an approved parent domain as approved", async () => {
     stubCaptureServer(
+      harness,
       overview({
         settings: {
           ...overview().settings,
@@ -183,7 +196,7 @@ describe("VendorAccount browser capture", () => {
   });
 
   it("still offers overrides for an account Cubby resolved no policy for", async () => {
-    stubCaptureServer(overview());
+    stubCaptureServer(harness, overview());
     const write = vi.fn<WriteOverride>(async () => {});
     renderPanel(write, { ...INHERITING, browserBackgroundFetchOverride: true });
     const fetchRow = await waitFor(() =>

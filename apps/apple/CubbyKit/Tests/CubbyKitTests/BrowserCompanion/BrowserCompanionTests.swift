@@ -1,20 +1,67 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CubbyKit
 @testable import CubbyKitCore
 
-@Suite("Browser Companion")
+private final class BrowserCompanionStub: URLProtocol, @unchecked Sendable {
+    static let handler = Mutex<StubNetworking.Handler?>(nil)
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        StubNetworking.startLoading(
+            request, client: client, target: self, handler: Self.handler.withLock { $0 })
+    }
+    override func stopLoading() {}
+    static func session() -> URLSession { StubNetworking.session(protocolClass: self) }
+}
+
+@Suite("Browser Companion", .serialized)
 struct BrowserCompanionTests {
     private static func handoff(
         _ id: String, vendor: String? = "Example Shop", account: String? = "VACCT-EXAMPLE1",
         url: String? = "https://shop.example/", minute: Int = 0
-    ) -> BrowserCaptureHandoff {
-        BrowserCaptureHandoff(
-            id: id, vendorAccountId: account, vendorName: vendor, accountLabel: vendor,
-            targetKind: .orderDetail, reason: .loginRequired, resumeUrl: url,
-            createdAt: Date(timeIntervalSince1970: 1_800_000_000 + Double(minute * 60)),
-            notifiedAt: nil)
+    ) -> BrowserHandoff {
+        let object: [String: Any] = [
+            "id": id, "vendorAccountId": account ?? NSNull(), "vendorName": vendor ?? NSNull(),
+            "accountLabel": vendor ?? NSNull(), "targetKind": "order_detail",
+            "reason": "login_required", "resumeUrl": url ?? NSNull(),
+            "createdAt": ISO8601DateFormatter().string(
+                from: Date(timeIntervalSince1970: 1_800_000_000 + Double(minute * 60))),
+            "notifiedAt": NSNull(),
+        ]
+        // Built from the wire shape: the generated model has no memberwise initializer.
+        let data = try! JSONSerialization.data(withJSONObject: object)
+        return try! JSONDecoder.cubby().decode(BrowserHandoff.self, from: data)
+    }
+
+    private func client() throws -> CubbyClient {
+        let store = InMemorySessionTokenStore()
+        try store.save(.bearer("synthetic-token"), for: "localhost:3000")
+        return CubbyClient(
+            baseURL: URL(string: "http://localhost:3000")!,
+            credentials: CredentialProvider(host: "localhost:3000", store: store),
+            session: BrowserCompanionStub.session())
+    }
+
+    /// Answers every request with `reply` and returns each operation id and input it saw.
+    private func capture(
+        status: Int = 200, reply: String, _ body: (CubbyClient) async throws -> Void
+    ) async throws -> [(operation: String, input: JSONValue?)] {
+        defer { BrowserCompanionStub.handler.withLock { $0 = nil } }
+        let seen = Mutex<[(operation: String, input: JSONValue?)]>([])
+        BrowserCompanionStub.handler.withLock {
+            $0 = { request in
+                #expect(request.url?.path.hasPrefix("/api/operations/") == true)
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-token")
+                let operation = request.url?.lastPathComponent ?? ""
+                seen.withLock { $0.append((operation, StubNetworking.operationInput(of: request))) }
+                return (status, Data(reply.utf8))
+            }
+        }
+        try await body(try client())
+        return seen.withLock { $0 }
     }
 
     private static let settingsJSON = """
@@ -126,7 +173,7 @@ struct BrowserCompanionTests {
             "captureCount":0},"connectionCode":"cubbycap1.synthetic"}
             """
         let result = try JSONDecoder.cubby().decode(
-            CreateBrowserCompanionGrantResult.self, from: Data(created.utf8))
+            CreateBrowserCompanionGrantOut.self, from: Data(created.utf8))
         #expect(result.connectionCode == "cubbycap1.synthetic")
 
         let list = """
@@ -141,9 +188,10 @@ struct BrowserCompanionTests {
                "reason":null,"resumeUrl":null,"createdAt":"2026-12-01T10:00:00Z","notifiedAt":null}
             ]}
             """
-        let handoffs = try JSONDecoder.cubby().decode(BrowserCaptureHandoffList.self, from: Data(list.utf8))
+        let handoffs = try JSONDecoder.cubby().decode(BrowserHandoffsOut.self, from: Data(list.utf8))
             .handoffs
-        #expect(handoffs.map(\.targetKind) == [.orderDetail, .productEnrichment, .other("something_new")])
+        #expect(
+            handoffs.map(\.targetKind) == [.orderDetail, .productEnrichment, .unrecognized("something_new")])
         #expect(handoffs.map(\.accountKey) == ["VACCT-EXAMPLE1", "handoff:h2", "handoff:h3"])
         #expect(handoffs.map(\.displayName) == ["Example Shop", "Other Shop", "Store"])
         #expect(handoffs.map(\.safeResumeURL?.absoluteString) == ["https://shop.example/", nil, nil])
@@ -156,14 +204,14 @@ struct BrowserCompanionTests {
     }
 
     @Test func settingsUpdateAndResumeDecodeTheirTopLevelBodies() throws {
-        // `PUT /api/capture/settings` answers with the settings themselves, not a wrapper.
+        // `browserCompanion.updateSettings` answers with the settings themselves, not a wrapper.
         let settings = try JSONDecoder.cubby().decode(
-            BrowserCompanionSettingsState.self, from: Data(Self.settingsJSON.utf8))
+            BrowserCompanionSettings.self, from: Data(Self.settingsJSON.utf8))
         #expect(settings.backgroundDailyCap == 15)
         // New members start with nothing approved.
         #expect(settings.approvedDomains.isEmpty)
         let resumed = try JSONDecoder.cubby().decode(
-            BrowserCaptureHandoffResumeResult.self, from: Data(#"{"resumed":true}"#.utf8))
+            ResumeBrowserHandoffOut.self, from: Data(#"{"resumed":true}"#.utf8))
         #expect(resumed.resumed)
     }
 
@@ -181,9 +229,10 @@ struct BrowserCompanionTests {
                "createdAt":"2026-12-01T10:00:00Z","notifiedAt":null}
             ]}
             """
-        let handoffs = try JSONDecoder.cubby().decode(BrowserCaptureHandoffList.self, from: Data(list.utf8))
+        let handoffs = try JSONDecoder.cubby().decode(BrowserHandoffsOut.self, from: Data(list.utf8))
             .handoffs
-        #expect(handoffs.map(\.reason) == [.heldForReview, .identityMismatch, .unknown("something_new")])
+        #expect(
+            handoffs.map(\.reason) == [.heldForReview, .identityMismatch, .unrecognized("something_new")])
         #expect(handoffs.map(\.needsSignIn) == [false, false, false])
         #expect(handoffs.map(\.title) == ["Check Example Shop", "Check Other Shop", "Check Third Shop"])
         #expect(
@@ -194,23 +243,15 @@ struct BrowserCompanionTests {
         // Unknown reasons round-trip as sent.
         let encoded = try JSONEncoder.cubby().encode(handoffs[2].reason)
         #expect(String(decoding: encoded, as: UTF8.self) == #""something_new""#)
-        #expect(BrowserCaptureHandoff.Reason(rawValue: "identity_mismatch") == .identityMismatch)
-        #expect(BrowserCaptureHandoff.Reason.heldForReview.rawValue == "held_for_review")
-    }
-
-    @Test func captureRefusalsDecodeTheirCode() {
-        let error = CubbyAPIError.decode(
-            status: 404, operationID: "capture.handoffs.resume",
-            body: Data(#"{"error":"not_found","message":"No open handoff with that id."}"#.utf8))
-        #expect(error.detail?.code == "not_found")
-        #expect(error.detail?.message == "No open handoff with that id.")
+        #expect(BrowserTaskFailureReason(rawValue: "identity_mismatch") == .identityMismatch)
+        #expect(BrowserTaskFailureReason.heldForReview.rawValue == "held_for_review")
     }
 
     @Test func settingsPatchSendsOnlySetFields() throws {
         let data = try JSONEncoder.cubby().encode(
-            BrowserCompanionSettingsPatch(macSignInNotifications: false))
+            UpdateMemberBrowserCompanionSettingsInput(macSignInNotifications: false))
         #expect(String(decoding: data, as: UTF8.self) == #"{"macSignInNotifications":false}"#)
-        let empty = try JSONEncoder.cubby().encode(BrowserCompanionSettingsPatch())
+        let empty = try JSONEncoder.cubby().encode(UpdateMemberBrowserCompanionSettingsInput())
         #expect(String(decoding: empty, as: UTF8.self) == "{}")
     }
 
@@ -231,12 +272,60 @@ struct BrowserCompanionTests {
         #expect((Self.handoff("h", url: url).safeResumeURL != nil) == opens)
     }
 
-    @Test func pathIDsCannotAddSegments() throws {
-        #expect(try CubbyClient.capturePathID("00000000-0000-4000-8000-000000000001").count == 36)
-        #expect(throws: URLError.self) { try CubbyClient.capturePathID("") }
-        #expect(throws: URLError.self) { try CubbyClient.capturePathID("../grants") }
-        #expect(throws: URLError.self) { try CubbyClient.capturePathID("a?b=c") }
-        #expect(throws: URLError.self) { try CubbyClient.capturePathID("a/b") }
+    @Test func readsAndWritesGoThroughTheOperationTransport() async throws {
+        let handoffs = try await capture(
+            reply: #"{"handoffs":[]}"#,
+            { client in
+                let out = try await client.fetchBrowserCaptureHandoffs()
+                #expect(out.handoffs.isEmpty)
+            })
+        #expect(handoffs.map(\.operation) == ["browserCompanion.listHandoffs"])
+
+        let revoke = try await capture(
+            reply: #"{"revoked":true}"#,
+            { client in
+                let out = try await client.revokeBrowserCompanionGrant(
+                    RevokeBrowserCompanionGrantInput(grantId: "00000000-0000-4000-8000-000000000001"))
+                #expect(out.revoked)
+            })
+        #expect(revoke.map(\.operation) == ["browserCompanion.revokeGrant"])
+        #expect(revoke.first?.input?["grantId"]?.stringValue == "00000000-0000-4000-8000-000000000001")
+
+        let settings = try await capture(
+            reply: Self.settingsJSON,
+            { client in
+                let out = try await client.updateBrowserCompanionSettings(
+                    UpdateMemberBrowserCompanionSettingsInput(macSignInNotifications: true))
+                #expect(out.macSignInNotifications)
+            })
+        #expect(settings.map(\.operation) == ["browserCompanion.updateSettings"])
+        #expect(settings.first?.input?.objectValue?.keys.sorted() == ["macSignInNotifications"])
+
+        let release = try await capture(
+            reply: #"{"released":true,"purchaseShortcode":null}"#,
+            { client in
+                let out = try await client.releaseHeldReceipt(
+                    ReleaseHeldReceiptInput(observationId: "00000000-0000-4000-8000-0000000000b1"))
+                #expect(out.purchaseShortcode == nil)
+            })
+        #expect(release.map(\.operation) == ["work.releaseHeldReceipt"])
+    }
+
+    @Test func aClosedHandoffIsRefusedAsNotFound() async throws {
+        let seen = try await capture(
+            status: 404, reply: #"{"code":"NOT_FOUND","message":"No open handoff with that id."}"#,
+            { client in
+                do {
+                    _ = try await client.resumeBrowserCaptureHandoff(
+                        ResumeBrowserHandoffInput(coordinationId: "00000000-0000-4000-8000-0000000000aa"))
+                    Issue.record("Expected a refusal")
+                } catch let error as CubbyAPIError {
+                    #expect(error.status == 404)
+                    #expect(error.detail?.code == "NOT_FOUND")
+                }
+            })
+        #expect(seen.map(\.operation) == ["browserCompanion.resumeHandoff"])
+        #expect(seen.first?.input?["coordinationId"]?.stringValue == "00000000-0000-4000-8000-0000000000aa")
     }
 
     @Test func ledgerNotifiesEachAccountOnceUntilResolved() {

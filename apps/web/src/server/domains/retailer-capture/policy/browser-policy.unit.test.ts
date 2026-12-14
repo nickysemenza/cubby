@@ -26,6 +26,7 @@ import {
   isApprovableDomain,
   registrableDomain,
   requestedApprovalScope,
+  resolveVendorCandidates,
   sameStoreOrigin,
 } from "./domain-scope";
 
@@ -513,6 +514,129 @@ describe("store scope", () => {
       ),
     ).toBe(parent);
     expect(bestVendorMatch("www.other.example", [parent])).toBeNull();
+  });
+
+  it("narrows domain ties by explicit browserDomains, then root homepage over brand sub-paths", () => {
+    const store = {
+      id: "store",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example/",
+    };
+    const privateBrand = {
+      id: "brand",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example/stores/house-brand",
+    };
+    expect(
+      bestVendorMatch("www.megastore.example", [privateBrand, store]),
+    ).toBe(store);
+
+    // Explicit browserDomains beats sub-path website matches on the same domain,
+    // but ties with another Vendor's root homepage rather than silently outranking it.
+    const explicit = {
+      id: "explicit",
+      domains: ["megastore.example"],
+      explicitDomains: ["megastore.example"],
+      website: "https://www.megastore.example/orders",
+    };
+    expect(
+      bestVendorMatch("www.megastore.example", [privateBrand, explicit]),
+    ).toBe(explicit);
+    expect(bestVendorMatch("www.megastore.example", [store, explicit])).toBe(
+      "ambiguous",
+    );
+
+    // Two root-homepage Vendors remain a primary tie (eligible for account tie-break).
+    const secondRoot = {
+      id: "root-brand",
+      domains: ["megastore.example"],
+      website: "https://megastore.example",
+    };
+    expect(
+      resolveVendorCandidates("www.megastore.example", [store, secondRoot]),
+    ).toEqual({ candidates: [store, secondRoot], primaryTie: true });
+
+    // Two sub-path-only Vendors are NOT a primary tie.
+    const secondSubPath = {
+      id: "brand-b",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example/stores/other-brand",
+    };
+    expect(
+      resolveVendorCandidates("www.megastore.example", [
+        privateBrand,
+        secondSubPath,
+      ]),
+    ).toEqual({ candidates: [privateBrand, secondSubPath], primaryTie: false });
+
+    // A root website on a shorter parent domain cannot break a tie at a more specific subdomain.
+    const subA = {
+      id: "sub-a",
+      domains: ["shop.megastore.example", "megastore.example"],
+      website: "https://megastore.example/",
+    };
+    const subB = {
+      id: "sub-b",
+      domains: ["shop.megastore.example"],
+      website: "https://shop.megastore.example/stores/b",
+    };
+    expect(bestVendorMatch("shop.megastore.example", [subA, subB])).toBe(
+      "ambiguous",
+    );
+
+    // Sibling reconciliation runs before explicit browserDomains so a sibling
+    // alias can never outrank the domain owner.
+    const owner = {
+      id: "owner",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example/",
+    };
+    const siblingAlias = {
+      id: "sibling",
+      domains: ["megastore.example"],
+      explicitDomains: ["megastore.example"],
+      website: "https://www.grocer.example/",
+    };
+    expect(
+      bestVendorMatch("www.megastore.example", [owner, siblingAlias], (row) =>
+        row.id === "sibling" ? ["megastore.example"] : [],
+      ),
+    ).toBe(owner);
+
+    // Explicit default ports (`:443`) and empty query/hash delimiters (`/?`, `/#`)
+    // do not qualify as root homepage URLs.
+    const withDefaultPort = {
+      id: "port",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example:443/",
+    };
+    const withEmptyQuery = {
+      id: "query",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example/?",
+    };
+    expect(
+      bestVendorMatch("www.megastore.example", [privateBrand, withDefaultPort]),
+    ).toBe("ambiguous");
+    expect(
+      bestVendorMatch("www.megastore.example", [privateBrand, withEmptyQuery]),
+    ).toBe("ambiguous");
+
+    // Marketplace roots and seller subdomains are never eligible for
+    // account-based tie-breaking (`primaryTie: false`).
+    const marketA = {
+      id: "market-a",
+      domains: ["etsy.com"],
+      website: "https://www.etsy.com/",
+    };
+    const marketB = {
+      id: "market-b",
+      domains: ["etsy.com"],
+      website: "https://etsy.com",
+    };
+    expect(
+      resolveVendorCandidates("seller.etsy.com", [marketA, marketB]),
+    ).toEqual({ candidates: [marketA, marketB], primaryTie: false });
   });
 
   it("never identifies a Vendor by a bare hosting platform", () => {

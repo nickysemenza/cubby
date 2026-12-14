@@ -11,7 +11,7 @@ import UserNotifications
 #endif
 
 /// Raises one local "sign in to finish" notification per store account when the Browser
-/// Companion pauses a background capture (`GET /api/capture/handoffs`). Mac only: the extension
+/// Companion pauses a background capture (`browserCompanion.listHandoffs`). Mac only: the extension
 /// runs in this Mac's Chrome, so the notification's tap opens the store's own page there.
 /// Nothing here signs in or gets past a CAPTCHA; the member does that in Chrome.
 ///
@@ -41,7 +41,7 @@ package final class BrowserCompanionNotificationCoordinator {
     }
 
     /// The last handoffs read, for the Settings pane to show without a second request.
-    package private(set) var handoffs: [BrowserCaptureHandoff] = []
+    package private(set) var handoffs: [BrowserHandoff] = []
     /// The member's `macSignInNotifications`, once read.
     package private(set) var notificationsEnabled: Bool?
 
@@ -82,14 +82,14 @@ package final class BrowserCompanionNotificationCoordinator {
     }
 
     /// The Settings pane read or wrote the member's defaults; follow them without a request.
-    package func apply(_ settings: BrowserCompanionSettingsState) {
+    package func apply(_ settings: BrowserCompanionSettings) {
         notificationsEnabled = settings.macSignInNotifications
         settingsReadAt = .now
         if !settings.macSignInNotifications { withdrawAll() }
     }
 
     /// The Settings pane resumed or read handoffs; keep this list and the ledger in step.
-    package func apply(handoffs: [BrowserCaptureHandoff]) {
+    package func apply(handoffs: [BrowserHandoff]) {
         self.handoffs = handoffs
         let plan = ledger.plan(for: handoffs)
         withdraw(accounts: plan.withdraw)
@@ -147,12 +147,12 @@ package final class BrowserCompanionNotificationCoordinator {
                 apply(overview.settings)
             }
             guard notificationsEnabled == true else { return }
-            let pending = try await client.fetchBrowserCaptureHandoffs()
+            let pending = try await client.fetchBrowserCaptureHandoffs().handoffs
             guard Self.current(model, client) else { return }
             handoffs = pending
             await deliver(pending)
         } catch {
-            // A server without these routes yet answers 404; that is not worth a report.
+            // A server without these operations yet answers 404; that is not worth a report.
             if error.isCancellation || (error as? CubbyAPIError)?.status == 404 { return }
             Diagnostics.report(error, context: "browserCompanion.handoffs.check")
         }
@@ -162,7 +162,7 @@ package final class BrowserCompanionNotificationCoordinator {
         model.phase == .signedIn && model.client === client
     }
 
-    private func deliver(_ pending: [BrowserCaptureHandoff]) async {
+    private func deliver(_ pending: [BrowserHandoff]) async {
         let plan = ledger.plan(for: pending)
         withdraw(accounts: plan.withdraw)
         guard !plan.deliver.isEmpty else { return }
@@ -225,7 +225,7 @@ package final class BrowserCompanionNotificationCoordinator {
     /// Cubby shows the handoff in Settings instead.
     package func handle(actionIdentifier: String, handoffID: String?, resumeURL: String?) {
         guard actionIdentifier != UNNotificationDismissActionIdentifier else { return }
-        if let url = resumeURL.flatMap(BrowserCaptureHandoff.safeURL) {
+        if let url = resumeURL.flatMap(BrowserHandoff.safeURL) {
             Self.openInBrowser(url)
         } else if let handoffID {
             model?.navigator.open(.browserHandoff(coordinationId: handoffID))

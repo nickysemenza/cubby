@@ -24,3 +24,5 @@ Documentation.
 - [Cloudflare platform architecture](cloudflare-platform.md) maps Worker
   entrypoints, R2 media and Images, Vectorize and AI Search,
   Browser Run, Dynamic Workers and Analytics Engine.
+- [Chrome Web Store private release](chrome-web-store-release.md) covers
+  packaging and shipping Cubby Capture to a private Trusted Testers listing.

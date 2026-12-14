@@ -23,7 +23,7 @@
  * Cubby and arrives through `config`; there is no local copy to drift.
  */
 import type { CaptureConfig, Stage } from "./api.ts";
-import { CAPTURE_ORIGINS } from "./capture-origins.ts";
+import { ALLOW_LOCAL_ORIGINS, CAPTURE_ORIGINS } from "./capture-origins.ts";
 
 export type Connection = {
   origin: string;
@@ -433,7 +433,9 @@ const TOKEN_PATTERN = /^cct_[A-Za-z0-9_-]{43}$/u;
 export function isAllowedCaptureOrigin(origin: string): boolean {
   try {
     const url = new URL(origin);
-    const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+    const local =
+      ALLOW_LOCAL_ORIGINS &&
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1");
     return (
       url.origin === origin &&
       (CAPTURE_ORIGINS.includes(url.origin) ||

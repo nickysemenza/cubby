@@ -92,16 +92,6 @@ struct NativeHTTPTransport: Sendable {
         return try Self.decoder.decode(Output.self, from: payload)
     }
 
-    /// One authenticated REST request outside the operation envelope (`api/capture/…`). The
-    /// response is the raw body; a refusal decodes into `CubbyAPIError` named `operationName`.
-    func sendREST(method: String, path: String, body: Data?, operationName: String) async throws -> Data {
-        let (data, _) = try await mappingHTTPFailure {
-            try await http.exchangeREST(method: method, path: path, body: body, operationName: operationName)
-        }
-        try Task.checkCancellation()
-        return data
-    }
-
     /// One wire decoder for every typed response; `JSONDecoder` is safe to share once configured.
     static let decoder = JSONDecoder.cubby()
 

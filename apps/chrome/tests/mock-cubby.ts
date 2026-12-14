@@ -482,6 +482,21 @@ export async function startMockCubby(): Promise<MockCubby> {
     const account = state.config.vendorAccounts.find((candidate) =>
       covers(candidate.vendorDomains, host),
     );
+    if (!account) {
+      return reply(
+        path,
+        browserMissingOrdersOut,
+        {
+          vendor: null,
+          items: [],
+          missingOrderIds: [],
+          unitemizedOrderIds: [],
+          enrichableOrderIds: [],
+          heldOrderIds: [],
+        },
+        send,
+      );
+    }
     const items = [...new Set(input.orderIds.map((id) => id.trim()))].map(
       (orderId) => {
         const known = state.orders.get(orderKey(orderId));
@@ -502,9 +517,10 @@ export async function startMockCubby(): Promise<MockCubby> {
       path,
       browserMissingOrdersOut,
       {
-        vendor: account
-          ? { vendorId: account.vendorId, vendorName: account.vendorName }
-          : null,
+        vendor: {
+          vendorId: account.vendorId,
+          vendorName: account.vendorName,
+        },
         items,
         missingOrderIds: ids("missing"),
         unitemizedOrderIds: ids("unitemized"),

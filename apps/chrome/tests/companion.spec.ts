@@ -123,7 +123,7 @@ test("config syncs with ETag, reports a heartbeat, and keeps the key out of page
       .poll(() => harness.mock.callsTo("heartbeat").length)
       .toBeGreaterThan(0);
     expect(harness.mock.callsTo("heartbeat")[0]!.body).toEqual({
-      extensionVersion: "0.9.1",
+      extensionVersion: "0.10.0",
       grantedOrigins: expect.arrayContaining(["https://*/*"]),
     });
     expect(harness.mock.configResponses[0]).toBe(200);
@@ -643,7 +643,7 @@ test("an order list syncs the orders Cubby lacks, enriches the ones it has, and 
     expect(harness.mock.callsTo("missing-orders")).toHaveLength(0);
     await popupFor(options, list);
     await expect(options.locator("#backfill-status")).toHaveText(
-      "2 of 3 orders on this page aren’t in Cubby yet. 1 order needs Product links or photos.",
+      "1 of 3 orders on this page isn’t in Cubby yet. 1 order needs item details. 1 order needs Product links or photos.",
     );
     // Only the printed numbers: never detail paths, the card that names two
     // orders, or the card with no detail link.
@@ -654,9 +654,7 @@ test("an order list syncs the orders Cubby lacks, enriches the ones it has, and 
     });
     const opened: string[] = [];
     harness.context.on("page", (page) => opened.push(page.url()));
-    await options
-      .getByRole("button", { name: "Sync 2 missing orders" })
-      .click();
+    await options.getByRole("button", { name: "Sync 2 orders" }).click();
     await expect
       .poll(() => harness.mock.clips.length, { timeout: 30_000 })
       .toBe(2);

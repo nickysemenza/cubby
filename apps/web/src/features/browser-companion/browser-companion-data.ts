@@ -1,163 +1,71 @@
 import {
-  browserCompanionOverview,
   browserHostMatchesDomain,
-  createBrowserCompanionGrantOut,
   isDeniedBrowserHost,
-  normalizeBrowserDomain,
-  resumeBrowserHandoffOut,
-  browserCompanionSettings,
+  originCoversDomain,
   type BrowserCompanionGrantSummary,
   type BrowserCompanionOverview,
   type BrowserCompanionSettings,
   type BrowserHandoff,
   type BrowserTaskFailureReason,
   type BrowserTaskKind,
-  type UpdateMemberBrowserCompanionSettingsInput,
   type VendorAccountBrowserPolicy,
 } from "@cubby/schemas/browser-companion";
-import {
-  useMutation,
-  useQuery,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { browserCompanion } from "~/integrations/tanstack-query/generated/domains/browserCompanion.gen";
 
 /**
  * The member's Browser Companion as Cubby web reads it: one overview query
- * (`GET /api/capture/grants`) that every surface shares, and the session
- * writes that refresh it. Settings, Work → Laptop and VendorAccount detail
- * all read the same cache entry, so a change in one shows in the others.
+ * (`browserCompanion.overview`) that every surface shares, and the member's
+ * writes, whose invalidation tags refresh it. Settings, Work → Laptop and
+ * VendorAccount detail all read the same cache entry, and the overview also
+ * answers to VendorAccount writes, so a change in one shows in the others.
  */
-const BROWSER_COMPANION_OVERVIEW_KEY = [
-  "browser-companion",
-  "overview",
-] as const;
-
-class CaptureRequestError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-    this.name = "CaptureRequestError";
-  }
-}
-
-async function captureRequest(path: string, init?: RequestInit) {
-  const response = await fetch(path, {
-    ...init,
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-  });
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as {
-      message?: string;
-    } | null;
-    throw new CaptureRequestError(
-      body?.message ?? `Request failed (${response.status})`,
-      response.status,
-    );
-  }
-  return response.status === 204 ? null : ((await response.json()) as unknown);
-}
-
 export function useBrowserCompanionOverview() {
-  return useQuery({
-    queryKey: BROWSER_COMPANION_OVERVIEW_KEY,
-    queryFn: async () =>
-      browserCompanionOverview.parse(
-        await captureRequest("/api/capture/grants"),
-      ),
-  });
+  return useQuery(browserCompanion.overview.queryOptions());
 }
-
-// A plain fetch query has no operation tags; reread it outright, mounted or not.
-const refresh = (client: QueryClient) =>
-  client.refetchQueries({
-    queryKey: BROWSER_COMPANION_OVERVIEW_KEY,
-    type: "all",
-  });
 
 export function useCreateBrowserGrant() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: async (deviceLabel: string) =>
-      createBrowserCompanionGrantOut.parse(
-        await captureRequest("/api/capture/grants", {
-          method: "POST",
-          body: JSON.stringify({ deviceLabel }),
-        }),
-      ),
-    onSettled: () => refresh(client),
-  });
+  return useMutation(browserCompanion.createGrant.mutationOptions());
 }
 
 export function useRevokeBrowserGrant() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: async (grantId: string) => {
-      await captureRequest(
-        `/api/capture/grants/${encodeURIComponent(grantId)}`,
-        { method: "DELETE" },
-      );
-    },
-    onSettled: () => refresh(client),
-  });
+  return useMutation(browserCompanion.revokeGrant.mutationOptions());
 }
 
 /**
- * `PUT /api/capture/settings` with any subset. The cache takes the patch at
- * once so a switch never lags the click, and the server's answer replaces it.
+ * Write any subset of the member's defaults. The cache takes the patch at
+ * once so a switch never lags the click; the operation's invalidation then
+ * rereads the overview, whose account policies inherit these defaults.
  */
 export function useUpdateBrowserSettings() {
   const client = useQueryClient();
-  return useMutation({
-    mutationFn: async (patch: UpdateMemberBrowserCompanionSettingsInput) =>
-      browserCompanionSettings.parse(
-        await captureRequest("/api/capture/settings", {
-          method: "PUT",
-          body: JSON.stringify(patch),
-        }),
-      ),
-    onMutate: async (patch) => {
-      await client.cancelQueries({ queryKey: BROWSER_COMPANION_OVERVIEW_KEY });
-      const previous = client.getQueryData<BrowserCompanionOverview>(
-        BROWSER_COMPANION_OVERVIEW_KEY,
-      );
-      if (previous)
-        client.setQueryData<BrowserCompanionOverview>(
-          BROWSER_COMPANION_OVERVIEW_KEY,
-          { ...previous, settings: { ...previous.settings, ...patch } },
-        );
-      return { previous };
-    },
-    onError: (_error, _patch, context) => {
-      if (context?.previous)
-        client.setQueryData(BROWSER_COMPANION_OVERVIEW_KEY, context.previous);
-    },
-    // Account policies inherit these defaults; reread them too.
-    onSettled: () => refresh(client),
-  });
+  const overviewKey = browserCompanion.overview.queryKey();
+  return useMutation(
+    browserCompanion.updateSettings.mutationOptions({
+      onMutate: async (patch) => {
+        await client.cancelQueries({ queryKey: overviewKey });
+        const previous =
+          client.getQueryData<BrowserCompanionOverview>(overviewKey);
+        if (previous)
+          client.setQueryData<BrowserCompanionOverview>(overviewKey, {
+            ...previous,
+            settings: { ...previous.settings, ...patch },
+          });
+        return { previous };
+      },
+      onError: (_error, _patch, context) => {
+        const previous = (
+          context as { previous?: BrowserCompanionOverview } | undefined
+        )?.previous;
+        if (previous) client.setQueryData(overviewKey, previous);
+      },
+    }),
+  );
 }
 
 export function useResumeBrowserHandoff() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: async (handoffId: string) =>
-      resumeBrowserHandoffOut.parse(
-        await captureRequest(
-          `/api/capture/handoffs/${encodeURIComponent(handoffId)}/resume`,
-          { method: "POST" },
-        ),
-      ),
-    onSettled: () => refresh(client),
-  });
-}
-
-/** Invalidate after a VendorAccount override write elsewhere. */
-export function useRefreshBrowserCompanion() {
-  const client = useQueryClient();
-  return () => refresh(client);
+  return useMutation(browserCompanion.resumeHandoff.mutationOptions());
 }
 
 // ---------------------------------------------------------------------------
@@ -166,22 +74,6 @@ export function useRefreshBrowserCompanion() {
 
 export const liveGrants = (grants: readonly BrowserCompanionGrantSummary[]) =>
   grants.filter((grant) => grant.revokedAt === null);
-
-/** Whether a Chrome host permission pattern covers a store domain. */
-function originCoversDomain(pattern: string, domain: string): boolean {
-  const host = /^(?:https?|\*):\/\/([^/]+)\//u.exec(pattern)?.[1];
-  if (!host) return false;
-  if (host === "*") return true;
-  if (host.startsWith("*.")) {
-    const base = host.slice(2);
-    return base === domain || browserHostMatchesDomain(domain, base);
-  }
-  const normalized = normalizeBrowserDomain(host);
-  return (
-    normalized !== null &&
-    (normalized === domain || browserHostMatchesDomain(normalized, domain))
-  );
-}
 
 /**
  * Whether the member approved one of the store's unblocked domains (or a

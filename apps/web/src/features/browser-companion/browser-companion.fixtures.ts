@@ -8,7 +8,12 @@ import {
   type VendorAccountBrowserPolicy,
 } from "@cubby/schemas/browser-companion";
 import { testShortcode } from "@cubby/schemas/testing";
-import { vi } from "vite-plus/test";
+import type { QueryClient } from "@tanstack/react-query";
+
+import { browserCompanion } from "~/integrations/tanstack-query/generated/domains/browserCompanion.gen";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import type { OperationWireValue } from "~/lib/operation-result";
 
 // Synthetic only: invented stores, browsers and ids.
 export const SYNTHETIC_ACCOUNT = testShortcode(
@@ -91,72 +96,89 @@ export const overview = (
   ...overrides,
 });
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-
 interface CaptureCall {
-  method: string;
-  path: string;
-  body: unknown;
+  operation: string;
+  input: unknown;
+}
+
+let restoreDispatch: (() => void) | null = null;
+
+const WRITES = [
+  browserCompanion.createGrant,
+  browserCompanion.revokeGrant,
+  browserCompanion.updateSettings,
+  browserCompanion.resumeHandoff,
+];
+
+/** Undo `stubCaptureServer`; call before the harness is disposed. */
+export function restoreCaptureServer() {
+  restoreDispatch?.();
+  restoreDispatch = null;
 }
 
 /**
- * A stand-in for the session capture routes: it answers from `state` and
- * applies each write to it, so a refetch shows what the server would.
+ * A stand-in for the `browserCompanion` operations: it answers from `state`
+ * and applies each write to it. The app's root MutationCache invalidates each
+ * write's tags; the test harness has no such cache, so the stub invalidates
+ * the same tags itself.
+ * Install it after the harness, whose own dispatch refuses every operation.
  */
-export function stubCaptureServer(initial: BrowserCompanionOverview) {
+export function stubCaptureServer(
+  harness: { queryClient: QueryClient },
+  initial: BrowserCompanionOverview,
+) {
   const state = structuredClone(initial);
   const calls: CaptureCall[] = [];
-  const fetchStub = vi.fn(
-    async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
-      const method = init?.method ?? "GET";
-      const body = init?.body
-        ? (JSON.parse(String(init.body)) as unknown)
-        : null;
-      calls.push({ method, path, body });
-      if (method === "GET" && path === "/api/capture/grants")
-        return json(state);
-      if (method === "POST" && path === "/api/capture/grants") {
+  const answer = (operation: string, input: unknown): unknown => {
+    switch (operation) {
+      case "browserCompanion.overview":
+        return structuredClone(state);
+      case "browserCompanion.createGrant": {
         const created = grant({
           id: "00000000-0000-4000-8000-000000000099",
-          deviceLabel: (body as { deviceLabel: string }).deviceLabel,
+          deviceLabel: (input as { deviceLabel: string }).deviceLabel,
           grantedOrigins: [],
           lastSeenAt: null,
           createdAt: "2026-12-13T10:00:00.000Z",
         });
         state.grants.push(created);
-        return json(
-          { grant: created, connectionCode: "cubby-test-connection-code" },
-          201,
-        );
+        return { grant: created, connectionCode: "cubby-test-connection-code" };
       }
-      const revoke = /^\/api\/capture\/grants\/([^/]+)$/u.exec(path);
-      if (method === "DELETE" && revoke) {
-        const target = state.grants.find((entry) => entry.id === revoke[1]);
+      case "browserCompanion.revokeGrant": {
+        const { grantId } = input as { grantId: string };
+        const target = state.grants.find((entry) => entry.id === grantId);
         if (target) target.revokedAt = "2026-12-13T11:00:00.000Z";
-        return new Response(null, { status: 204 });
+        return { revoked: Boolean(target) };
       }
-      if (method === "PUT" && path === "/api/capture/settings") {
-        Object.assign(state.settings, body);
-        return json(state.settings);
-      }
-      const resume = /^\/api\/capture\/handoffs\/([^/]+)\/resume$/u.exec(path);
-      if (method === "POST" && resume) {
+      case "browserCompanion.updateSettings":
+        Object.assign(state.settings, input);
+        return structuredClone(state.settings);
+      case "browserCompanion.resumeHandoff": {
+        const { coordinationId } = input as { coordinationId: string };
         state.handoffs = state.handoffs.filter(
-          (entry) => entry.id !== resume[1],
+          (entry) => entry.id !== coordinationId,
         );
-        return json({ resumed: true });
+        return { resumed: true };
       }
-      return json({ message: `Unexpected ${method} ${path}` }, 404);
-    },
-  );
-  vi.stubGlobal("fetch", fetchStub);
+      default:
+        throw new Error(`Unexpected operation: ${operation}`);
+    }
+  };
+  restoreCaptureServer();
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    calls.push({ operation, input });
+    const data = answer(operation, input) as OperationWireValue;
+    const write = WRITES.find((descriptor) => descriptor.id === operation);
+    if (write)
+      void invalidateOperationTags(
+        harness.queryClient,
+        write.invalidates(input as never),
+      );
+    return { ok: true, data };
+  });
   return {
     state,
-    writes: () => calls.filter((call) => call.method !== "GET"),
+    writes: () =>
+      calls.filter((call) => call.operation !== "browserCompanion.overview"),
   };
 }

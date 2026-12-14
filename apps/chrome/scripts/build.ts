@@ -3,11 +3,16 @@
  * stripped. The extension imports only types from `@cubby/schemas`, which the
  * strip removes, so no shared runtime module is copied into the build.
  *
+ * The worker's post-DOM logic is the `cubby-capture` Rust crate built for the
+ * web (`packages/wasm/capture-web`, made by `node scripts/ensure.ts wasm
+ * --build`); its bindings and `.wasm` are copied into `dist/wasm/`.
+ *
  * `CUBBY_CAPTURE_ORIGINS` (comma-separated `https://` origins) names the Cubby
  * deployments a connection code may point at. Unset, only a local development
  * server is accepted.
  */
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
@@ -17,10 +22,21 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = join(root, "../..");
 const src = join(root, "src");
 const dist = join(root, "dist");
+const captureWeb = join(repo, "packages/wasm/capture-web");
+const CAPTURE_FILES = ["cubby_capture.js", "cubby_capture_bg.wasm"] as const;
 const toJs = async (file: string) =>
   stripTypeScriptTypes(await readFile(file, "utf8"), {
     mode: "strip",
-  }).replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2");
+  })
+    .replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2")
+    .replaceAll(
+      /from\s+["']@cubby\/shared\/browser-domains["']/gu,
+      'from "./browser-domains.js"',
+    )
+    .replaceAll(
+      /from\s+["'](?:\.\.\/)+packages\/wasm\/capture-web\/cubby_capture\.js["']/gu,
+      'from "./wasm/cubby_capture.js"',
+    );
 
 function gitBuildLabel() {
   const git = (...args: string[]) =>
@@ -53,6 +69,14 @@ for (const origin of captureOrigins)
   else if (new URL(origin).protocol !== "https:")
     throw new Error(`CUBBY_CAPTURE_ORIGINS: ${origin} is not https`);
 
+const missing = CAPTURE_FILES.filter(
+  (file) => !existsSync(join(captureWeb, file)),
+);
+if (missing.length)
+  throw new Error(
+    `packages/wasm/capture-web is missing ${missing.join(", ")}: run \`node scripts/ensure.ts wasm --build\` from the repository root first.`,
+  );
+
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 for (const name of await readdir(src)) {
@@ -71,9 +95,17 @@ for (const name of await readdir(src)) {
   else await cp(from, join(dist, name));
 }
 await writeFile(
-  join(dist, "capture-origins.js"),
-  `export const CAPTURE_ORIGINS = ${JSON.stringify(captureOrigins)};\n`,
+  join(dist, "browser-domains.js"),
+  await toJs(join(repo, "packages/shared/src/browser-domains.ts")),
 );
+const allowLocalOrigins = process.env["CUBBY_CAPTURE_RELEASE"] !== "1";
+await writeFile(
+  join(dist, "capture-origins.js"),
+  `export const CAPTURE_ORIGINS = ${JSON.stringify(captureOrigins)};\nexport const ALLOW_LOCAL_ORIGINS = ${JSON.stringify(allowLocalOrigins)};\n`,
+);
+await mkdir(join(dist, "wasm"));
+for (const file of CAPTURE_FILES)
+  await cp(join(captureWeb, file), join(dist, "wasm", file));
 await cp(manifestPath, join(dist, "manifest.json"));
 await cp(
   join(repo, "packages/design-tokens/brand.css"),

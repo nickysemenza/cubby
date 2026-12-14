@@ -24,6 +24,7 @@ const ADAPTER_FILES = [
   "packages/wasm/workerd.js",
   "packages/wasm/media-workerd.js",
   "packages/wasm/html-workerd.js",
+  "packages/wasm/capture-workerd.js",
 ] as const;
 
 export function prepareWasm(mode: string | undefined, runTarget: () => void) {
@@ -50,9 +51,20 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
     }
     return rustFingerprint(
       join(ROOT, "Cargo.toml"),
-      ["recipebridge", "cubby-media", "cubby-html", "recipebridge-cookbook"],
+      [
+        "recipebridge",
+        "cubby-media",
+        "cubby-html",
+        "cubby-capture",
+        "recipebridge-cookbook",
+      ],
       tools,
-      ["recipebridge/wasm", "cubby-media/wasm", "cubby-html/wasm"],
+      [
+        "recipebridge/wasm",
+        "cubby-media/wasm",
+        "cubby-html/wasm",
+        "cubby-capture/wasm",
+      ],
     );
   };
   // Check before delegating too: a nested Nx run hides its task's output. Inside
@@ -68,6 +80,15 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
       ["media", "crates/cubby-media", ["--", "--features", "wasm"]],
       // Worker-only HTML compaction and recipe scraping (`cubby-html`).
       ["html", "crates/cubby-html", ["--", "--features", "wasm"]],
+      // Post-DOM capture logic (`cubby-capture`) for the Worker and Node.
+      ["capture", "crates/cubby-capture", ["--", "--features", "wasm"]],
+      // The same crate for the Chrome extension's MV3 service worker, which
+      // loads it with `fetch` + `WebAssembly.instantiateStreaming`.
+      [
+        "capture-web",
+        "crates/cubby-capture",
+        ["--target", "web", "--", "--features", "wasm"],
+      ],
       // Browser cookbook Web Worker only.
       ["cookbook", "crates/cookbook-wasm", []],
     ] as const) {

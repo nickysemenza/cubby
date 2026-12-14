@@ -398,7 +398,7 @@ function taskBlocked(
  */
 async function stillShowsOrder(tabId: number, orderId: string) {
   const bundle = await readBundle(tabId, true).catch(() => null);
-  return Boolean(bundle && showsOrder(inspectBundle(bundle), orderId));
+  return Boolean(bundle && showsOrder(await inspectBundle(bundle), orderId));
 }
 
 /** Whether any order task could run: the default or any one account. */
@@ -606,6 +606,13 @@ export function nudgeRunner() {
 /** One order of an order list, with the detail link the list itself carries. */
 type ListedOrder = { orderId: string; detailUrl: string; intent: ClipIntent };
 
+/** One order on the current order list that Cubby already holds. */
+type MatchedListOrder = {
+  orderId: string;
+  purchaseShortcode: string;
+  status: MissingOrdersResponse["items"][number]["status"];
+};
+
 export type MissingOrdersResult =
   | {
       ok: true;
@@ -613,8 +620,16 @@ export type MissingOrdersResult =
       visible: number;
       /** Missing orders, then orders Cubby holds without lines. */
       syncOrderIds: string[];
+      /** Count of orders not yet recorded in Cubby at all. */
+      missingCount: number;
+      /** Count of orders already linked to a Purchase that still lack items. */
+      unitemizedCount: number;
       /** Itemized orders whose lines lack Product links or photos. */
       enrichOrderIds: string[];
+      /** Orders on this page already linked to a Cubby Purchase (ephemeral). */
+      matched: MatchedListOrder[];
+      /** Whether Cubby resolved a unique store Vendor for this order list. */
+      vendorResolved: boolean;
       held: number;
       /** Whether quiet backfill is on for this store. */
       quiet: boolean;
@@ -660,7 +675,7 @@ async function scanOrderList(
     return { ok: false, message: "Cubby doesn’t read this page." };
   const config = sync.config.config;
   const bundle = await readBundle(tabId, true).catch(() => null);
-  const visible = bundle ? inspectBundle(bundle).visibleOrders : [];
+  const visible = bundle ? (await inspectBundle(bundle)).visibleOrders : [];
   const quiet =
     domainApproved(config, tab.url) &&
     storePolicy(config, tab.url).quietBackfill;
@@ -668,7 +683,11 @@ async function scanOrderList(
     ok: true as const,
     visible: 0,
     syncOrderIds: [],
+    missingCount: 0,
+    unitemizedCount: 0,
     enrichOrderIds: [],
+    matched: [] as MatchedListOrder[],
+    vendorResolved: false,
     held: 0,
     quiet,
     listUrl,
@@ -715,6 +734,17 @@ async function scanOrderList(
   const missing = pick(answer.body.missingOrderIds, "save");
   const unitemized = pick(answer.body.unitemizedOrderIds, "itemize");
   const enrich = pick(answer.body.enrichableOrderIds, "enrich");
+  const matched: MatchedListOrder[] = answer.body.items.flatMap((item) =>
+    item.purchaseShortcode
+      ? [
+          {
+            orderId: item.orderId,
+            purchaseShortcode: item.purchaseShortcode,
+            status: item.status,
+          },
+        ]
+      : [],
+  );
   return {
     ok: true,
     orders,
@@ -722,7 +752,11 @@ async function scanOrderList(
       ...empty,
       visible: listed.length,
       syncOrderIds: [...missing, ...unitemized],
+      missingCount: missing.length,
+      unitemizedCount: unitemized.length,
       enrichOrderIds: enrich,
+      matched,
+      vendorResolved: answer.body.vendor !== null,
       held: answer.body.heldOrderIds.length,
     },
   };

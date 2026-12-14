@@ -82,6 +82,7 @@ jobs:
               - 'crates/recipebridge/**'
               - 'crates/cubby-media/**'
               - 'crates/cubby-html/**'
+              - 'crates/cubby-capture/**'
               - 'crates/cookbook-wasm/**'
               - 'crates/cubby-ffi/**'
               - 'Cargo.{toml,lock}'
@@ -106,10 +107,12 @@ jobs:
               - 'packages/shared/src/apple-{client-version,app-identity}.ts'
             chrome:
               - 'apps/chrome/**'
+              - 'crates/cubby-capture/**'
               - 'apps/web/src/server/domains/retailer-capture/**'
               - 'packages/schemas/src/retailer-*.ts'
               - 'packages/schemas/src/receipt-validator.ts'
               - 'packages/schemas/src/__fixtures__/receipt-vectors.json'
+              - 'packages/shared/src/browser-domains.ts'
               - 'packages/design-tokens/brand.css'
               - '.github/workflows/ci.yaml'
             purchase:
@@ -416,6 +419,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-node-with-deps
         with:
+          wasm: restore
           postinstall-generate: "false"
       # The headless shell used in web shards cannot load extensions.
       - run: pnpm --dir apps/chrome test:ci

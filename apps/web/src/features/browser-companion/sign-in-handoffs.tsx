@@ -82,8 +82,11 @@ export function SignInHandoffList({
                   size="sm"
                   variant="outline"
                   aria-label={`Resume ${store}`}
-                  disabled={resume.isPending && resume.variables === handoff.id}
-                  onClick={() => resume.mutate(handoff.id)}
+                  disabled={
+                    resume.isPending &&
+                    resume.variables?.coordinationId === handoff.id
+                  }
+                  onClick={() => resume.mutate({ coordinationId: handoff.id })}
                 >
                   Resume
                 </Button>

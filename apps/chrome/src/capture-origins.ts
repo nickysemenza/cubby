@@ -5,3 +5,5 @@
  * `CUBBY_CAPTURE_ORIGINS` (comma-separated `https://` origins).
  */
 export const CAPTURE_ORIGINS: readonly string[] = [];
+/** Whether `localhost` / `127.0.0.1` servers are accepted (false in store release builds). */
+export const ALLOW_LOCAL_ORIGINS = true;

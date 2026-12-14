@@ -22,8 +22,8 @@ import {
 } from "../policy/browser-policy";
 import {
   approvalScope,
-  bestVendorMatch,
   registrableDomain,
+  resolveVendorCandidates,
 } from "../policy/domain-scope";
 import { memberAccounts, type AccountRow, type CaptureMember } from "./grants";
 
@@ -53,7 +53,7 @@ export type StoreResolution =
   | { kind: "unknown" }
   | { kind: "ambiguous" };
 
-const MAX_CANDIDATES = 50;
+const MAX_CANDIDATES = 200;
 
 /**
  * The one Vendor whose recorded domain covers this host, read the same way by
@@ -92,14 +92,46 @@ export async function resolveStoreVendor(
         ),
       ),
     )
-    .limit(MAX_CANDIDATES);
-  const match = bestVendorMatch(
+    .orderBy(
+      sql`CASE WHEN EXISTS (SELECT 1 FROM unnest(${vendor.browserDomains}) AS d WHERE lower(d) LIKE ${like}) THEN 0 ELSE 1 END`,
+      sql`CASE WHEN ${vendor.website} IS NULL THEN 1 ELSE 0 END`,
+      sql`length(coalesce(${vendor.website}, ''))`,
+      vendor.id,
+    )
+    .limit(MAX_CANDIDATES + 1);
+  // Fail closed rather than resolving on a truncated candidate set that could
+  // hide a tied competitor or the true domain owner.
+  if (rows.length > MAX_CANDIDATES) return { kind: "ambiguous" };
+  const { candidates, primaryTie } = resolveVendorCandidates(
     normalized,
-    rows.map((row) => ({ ...row, domains: vendorDomainsOf(row) })),
+    rows.map((row) => ({
+      ...row,
+      domains: vendorDomainsOf(row),
+      explicitDomains: (row.browserDomains ?? [])
+        .map((domain) => normalizeBrowserDomain(domain))
+        .filter((domain): domain is string => domain !== null),
+    })),
     siblingRetailerDomains,
   );
-  if (match === "ambiguous") return { kind: "ambiguous" };
-  if (!match) return { kind: "unknown" };
+  if (candidates.length === 0) return { kind: "unknown" };
+  let match = candidates.length === 1 ? candidates[0]! : null;
+  if (!match) {
+    // Final tie-break: when multiple primary store Vendors still tie (for
+    // example, a retailer and private-label brand rows sharing its root URL),
+    // resolve if the member holds a VendorAccount at exactly one of them.
+    // Never use this for sub-path-only ties (e.g. two marketplace sellers).
+    if (!primaryTie) return { kind: "ambiguous" };
+    const tiedIds = candidates.map((row) => parseEntityId("vendor", row.id));
+    const tiedAccounts = await memberAccounts(db, member, {
+      vendorIds: tiedIds,
+    });
+    const accountVendorIds = new Set(tiedAccounts.map((row) => row.vendorId));
+    const owned = candidates.filter((row) =>
+      accountVendorIds.has(parseEntityId("vendor", row.id)),
+    );
+    if (owned.length !== 1) return { kind: "ambiguous" };
+    match = owned[0]!;
+  }
   const vendorId = parseEntityId("vendor", match.id);
   const [siblings, accounts] = await Promise.all([
     loadSiblingVendorIds(db, match),

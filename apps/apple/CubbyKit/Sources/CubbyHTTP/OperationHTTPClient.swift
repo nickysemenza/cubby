@@ -253,21 +253,6 @@ package struct OperationHTTPClient: Sendable {
         }
     }
 
-    /// One authenticated JSON request to a REST route outside `/api/operations/`, such as
-    /// `api/capture/grants`. It carries the same credential, identity and response hooks as an
-    /// operation; a non-2xx status throws the bare body as `OperationHTTPFailure`.
-    package func exchangeREST(
-        method: String, path: String, body: Data?, operationName: String
-    ) async throws -> (Data, Int) {
-        try Task.checkCancellation()
-        guard path.hasPrefix("api/"), !path.hasPrefix("api/operations"), !path.contains("..") else {
-            throw URLError(.badURL)
-        }
-        return try await perform(
-            method: method, url: baseURL.appending(path: path), body: body, accept: "application/json",
-            operationName: operationName, idempotencyKey: nil)
-    }
-
     /// One authenticated POST under `/api/operations/`. `authorize` and its `receive` hook run
     /// once per HTTP request; a non-2xx status throws the bare `ApiError` body.
     private func post(

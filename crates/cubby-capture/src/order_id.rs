@@ -1,0 +1,104 @@
+//! Order-number keys and labeled order-number extraction.
+
+use crate::{js, lazy_regex};
+use std::sync::LazyLock;
+
+/// `Order #501234`, `Order Number: SYN-1001`, `Confirmation #A1B2C3`.
+pub(crate) static ORDER_LABEL_SOURCE: LazyLock<String> = LazyLock::new(|| {
+    let ws = js::WS;
+    format!(
+        r"(?i)(?-u:\b)(?:order|confirmation)(?-u:\b)(?:[{ws}]+(?:number|no\.?|num|id|code))?[{ws}]*(?:[:#]|is)?[{ws}]*#?[{ws}]*([A-Z0-9](?:[A-Z0-9-]{{0,62}}[A-Z0-9])?)"
+    )
+});
+lazy_regex!(ORDER_LABEL, *ORDER_LABEL_SOURCE);
+lazy_regex!(UPS_TRACKING, r"(?i)^1Z[0-9A-Z]{16}$");
+lazy_regex!(LONG_DIGITS, r"^[0-9]{20,}$");
+
+/// An order number as Cubby keys it: trimmed, a leading `#` dropped,
+/// upper-cased. Hyphens and suffixes stay, so `#SYN-1001` and `syn-1001`
+/// compare equal while `SYN-1001` and `SYN1001` (or a split shipment's `-2`)
+/// stay different orders.
+pub fn normalize_order_key(raw: &str) -> String {
+    let trimmed = js::trim(raw);
+    let unhashed = match trimmed.strip_prefix('#') {
+        Some(rest) => rest.trim_start_matches(js::is_space),
+        None => trimmed,
+    };
+    unhashed.to_uppercase()
+}
+
+/// Whether `value` can be an order number rather than a word, a UPS tracking
+/// number or a long carrier number: 3–64 characters with a digit.
+pub fn plausible_order_id(value: &str) -> bool {
+    let length = js::len16(value);
+    (3..=64).contains(&length)
+        && value.bytes().any(|byte| byte.is_ascii_digit())
+        && !UPS_TRACKING.is_match(value)
+        && !LONG_DIGITS.is_match(value)
+}
+
+/// Order numbers `text` labels as such (`Order #…`, `Confirmation number …`),
+/// in reading order. A number nobody labels (a price, a phone number) is
+/// never one.
+pub fn extract_order_numbers(text: &str) -> Vec<String> {
+    ORDER_LABEL
+        .captures_iter(text)
+        .filter_map(|captures| captures.get(1))
+        .map(|id| id.as_str())
+        .filter(|id| plausible_order_id(id))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Adds `value` to `list` unless an equal order number is there already.
+pub(crate) fn add_order_id(list: &mut Vec<String>, value: &str) {
+    let key = normalize_order_key(value);
+    if !list
+        .iter()
+        .any(|existing| normalize_order_key(existing) == key)
+    {
+        list.push(value.to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_keep_hyphens_and_suffixes() {
+        assert_eq!(normalize_order_key("  #SYN-1001 "), "SYN-1001");
+        assert_eq!(normalize_order_key("# syn-1001"), "SYN-1001");
+        assert_ne!(
+            normalize_order_key("SYN-1001"),
+            normalize_order_key("SYN1001")
+        );
+        assert_ne!(normalize_order_key("A-100"), normalize_order_key("A-100-2"));
+    }
+
+    #[test]
+    fn plausibility() {
+        assert!(plausible_order_id("501234"));
+        assert!(plausible_order_id("SYN-1001"));
+        assert!(!plausible_order_id("ABC"));
+        assert!(!plausible_order_id("12"));
+        assert!(!plausible_order_id("1Z999AA10123456784"));
+        assert!(!plausible_order_id("12345678901234567890"));
+        assert!(plausible_order_id("1234567890123456789"));
+    }
+
+    #[test]
+    fn extracts_labeled_numbers() {
+        assert_eq!(extract_order_numbers("Order #501234 - Shop"), ["501234"]);
+        assert_eq!(
+            extract_order_numbers("Order Number: SYN-1001\nConfirmation #A1B2C3"),
+            ["SYN-1001", "A1B2C3"]
+        );
+        assert_eq!(extract_order_numbers("order no. 77-ABC"), ["77-ABC"]);
+        assert_eq!(extract_order_numbers("Your order is 9000123"), ["9000123"]);
+        // Words and unlabeled numbers are not order numbers.
+        assert!(extract_order_numbers("Order status: Shipped").is_empty());
+        assert!(extract_order_numbers("Call 555-0100 for $12.50").is_empty());
+        assert!(extract_order_numbers("Reorder 123456").is_empty());
+    }
+}
