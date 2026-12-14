@@ -88,6 +88,7 @@ import {
 } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { appendEmailIdentity } from "~/server/domains/purchase-money/repo/order-evidence";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { writeGoogleOAuthTokens } from "~/server/lib/google-oauth";
 
 import { deferClassificationRefresh } from "./admitted-source";
 import {
@@ -1603,25 +1604,7 @@ export const createBetterAuthGmailAccountStore = (
       throw new GmailAuthorizationError(
         "The connected Google account was removed during token refresh.",
       );
-    if (patch.refreshToken) {
-      await database
-        .update(account)
-        .set({
-          accessToken: patch.accessToken,
-          accessTokenExpiresAt: patch.accessTokenExpiresAt,
-          refreshToken: patch.refreshToken,
-          updatedAt: new Date(),
-        })
-        .where(eq(account.id, selected.id));
-      return;
-    }
-    await database
-      .update(account)
-      .set({
-        accessToken: patch.accessToken,
-        accessTokenExpiresAt: patch.accessTokenExpiresAt,
-        updatedAt: new Date(),
-      })
-      .where(eq(account.id, selected.id));
+    // Exact `account.id`, fenced on expiry; an omitted refresh token is kept.
+    await writeGoogleOAuthTokens(db, selected.id, patch);
   },
 });

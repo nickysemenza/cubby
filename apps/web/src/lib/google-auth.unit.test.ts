@@ -3,9 +3,14 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   authorizeGoogleUserInfo,
   getGoogleUserInfo,
+  hasGmailReadonlyScope,
+  hasGoogleCalendarReadonlyScope,
   isGoogleIdTokenOnlyRequest,
 } from "./google-auth";
-import { GMAIL_READONLY_SCOPE } from "./google-auth-constants";
+import {
+  GMAIL_READONLY_SCOPE,
+  GOOGLE_CALENDAR_READONLY_SCOPE,
+} from "./google-auth-constants";
 
 const completeTokens = {
   accessToken: "access-token",
@@ -39,6 +44,41 @@ describe("Google authentication policy", () => {
 
     expect(result).toBeNull();
     expect(verifyIdToken).not.toHaveBeenCalled();
+  });
+
+  it("keeps Calendar optional: Gmail-only consent still signs in", async () => {
+    await expect(
+      getGoogleUserInfo(completeTokens, "web-client", verifyIdToken),
+    ).resolves.toMatchObject({ user: { email: "member@example.test" } });
+    expect(hasGmailReadonlyScope(completeTokens.scopes)).toBe(true);
+    expect(hasGoogleCalendarReadonlyScope(completeTokens.scopes)).toBe(false);
+
+    const withCalendar = [
+      ...completeTokens.scopes,
+      GOOGLE_CALENDAR_READONLY_SCOPE,
+    ];
+    await expect(
+      getGoogleUserInfo(
+        { ...completeTokens, scopes: withCalendar },
+        "web-client",
+        verifyIdToken,
+      ),
+    ).resolves.toMatchObject({ user: { email: "member@example.test" } });
+    expect(hasGoogleCalendarReadonlyScope(withCalendar)).toBe(true);
+    expect(hasGoogleCalendarReadonlyScope(null)).toBe(false);
+  });
+
+  it("does not accept Calendar consent in place of Gmail", async () => {
+    await expect(
+      getGoogleUserInfo(
+        {
+          ...completeTokens,
+          scopes: ["openid", "email", GOOGLE_CALENDAR_READONLY_SCOPE],
+        },
+        "web-client",
+        verifyIdToken,
+      ),
+    ).resolves.toBeNull();
   });
 
   it("requires Google's verified email claim", async () => {

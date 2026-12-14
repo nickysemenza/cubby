@@ -1,7 +1,7 @@
 import {
   CALENDAR_PLANTING_MILESTONE_LABELS,
   calendarItemKey,
-  type CalendarItem,
+  type EntityCalendarItem,
 } from "@cubby/schemas/calendar";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { TRADE_LABELS } from "@cubby/schemas/project";
@@ -53,7 +53,7 @@ type EntryFact = {
 const dayLabel = (day: string) => formatCalendarDay(day, "weekdayMonthDay");
 
 /** The item's days: its span when it crosses days, else its one day. */
-const whenLabel = (item: CalendarItem, today: string) =>
+const whenLabel = (item: EntityCalendarItem, today: string) =>
   itemSpanLabel(item, today || undefined) ?? dayLabel(item.startDate);
 
 const present = (
@@ -65,7 +65,7 @@ const present = (
  * project, subject and trade, so a member can read a task without leaving
  * the day. Every kind keeps its money, people and any record gap.
  */
-function entryFacts(item: CalendarItem, today: string): EntryFact[] {
+function entryFacts(item: EntityCalendarItem, today: string): EntryFact[] {
   const { card } = calendarItemPresentation(item, today);
   const gap: EntryFact | null = card.gap
     ? { label: "Needs", value: card.gap, tone: "warning" }
@@ -208,12 +208,12 @@ function CalendarDayEntry({
   onExpandedChange,
   onOpen,
 }: {
-  item: CalendarItem;
+  item: EntityCalendarItem;
   today: string;
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
   /** Opens the full record; absent, the entry only expands. */
-  onOpen?: (item: CalendarItem) => void;
+  onOpen?: (item: EntityCalendarItem) => void;
 }) {
   const detailsId = useId();
   const resolvedImage = useEntityDisplayImage({
@@ -359,8 +359,9 @@ function CalendarDayEntry({
 export function useCalendarEntryExpansion() {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   return {
-    isExpanded: (item: CalendarItem) => expandedKey === calendarItemKey(item),
-    setExpanded: (item: CalendarItem, expanded: boolean) =>
+    isExpanded: (item: EntityCalendarItem) =>
+      expandedKey === calendarItemKey(item),
+    setExpanded: (item: EntityCalendarItem, expanded: boolean) =>
       setExpandedKey(expanded ? calendarItemKey(item) : null),
   };
 }
@@ -377,10 +378,10 @@ export function CalendarDayEntryList({
   label,
   className,
 }: {
-  items: readonly CalendarItem[];
+  items: readonly EntityCalendarItem[];
   today: string;
   expansion: CalendarEntryExpansion;
-  onOpen?: (item: CalendarItem) => void;
+  onOpen?: (item: EntityCalendarItem) => void;
   /** Accessible name of the list ("Tasks", "On this day"). */
   label?: string;
   className?: string;

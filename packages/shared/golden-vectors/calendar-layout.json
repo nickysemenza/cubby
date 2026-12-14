@@ -1,5 +1,5 @@
 {
-  "_doc": "Calendar layout engine. Read by packages/shared/src/calendar-layout/layout.unit.test.ts and the Apple CubbyKit calendar layout tests. Dates are YYYY-MM-DD and every range end is exclusive; columns and lanes count from 0 and a run covers columns `from` up to but not including `to`. In a `grid`, each row lists its cells left to right: a date is an in-range day, `~date` is render-only padding outside the range, and an empty string is a month-row cell with no day. `lane` -1 means the item overflowed the cap. A lane cap of 64 means uncapped.",
+  "_doc": "Calendar layout engine. Read by packages/shared/src/calendar-layout/layout.unit.test.ts and the Apple CubbyKit calendar layout tests. Dates are YYYY-MM-DD and every range end is exclusive; columns and lanes count from 0 and a run covers columns `from` up to but not including `to`. In a `grid`, each row lists its cells left to right: a date is an in-range day, `~date` is render-only padding outside the range, and an empty string is a month-row cell with no day. `lane` -1 means the item overflowed the cap. A lane cap of 64 means uncapped. `placeContinuous` and `segmentContinuous` pin the continuous grid: consecutive days in rows of `cols` from the range's first day, with trailing cells past the range as \"\" (no day).",
   "placeWeeks": [
     {
       "name": "a month that fills four whole weeks has no padding",
@@ -1840,6 +1840,319 @@
         "lanes": 0,
         "placed": []
       }
+    }
+  ],
+  "placeContinuous": [
+    {
+      "name": "a leap-year February runs straight across rows and pads only the last row",
+      "range": {
+        "start": "2028-02-20",
+        "end": "2028-03-05"
+      },
+      "cols": 5,
+      "rows": 3,
+      "grid": [
+        ["2028-02-20", "2028-02-21", "2028-02-22", "2028-02-23", "2028-02-24"],
+        ["2028-02-25", "2028-02-26", "2028-02-27", "2028-02-28", "2028-02-29"],
+        ["2028-03-01", "2028-03-02", "2028-03-03", "2028-03-04", ""]
+      ]
+    },
+    {
+      "name": "a compact 15-column strip starts on its first day with no week alignment",
+      "range": {
+        "start": "2026-12-16",
+        "end": "2027-01-20"
+      },
+      "cols": 15,
+      "rows": 3,
+      "grid": [
+        [
+          "2026-12-16",
+          "2026-12-17",
+          "2026-12-18",
+          "2026-12-19",
+          "2026-12-20",
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23",
+          "2026-12-24",
+          "2026-12-25",
+          "2026-12-26",
+          "2026-12-27",
+          "2026-12-28",
+          "2026-12-29",
+          "2026-12-30"
+        ],
+        [
+          "2026-12-31",
+          "2027-01-01",
+          "2027-01-02",
+          "2027-01-03",
+          "2027-01-04",
+          "2027-01-05",
+          "2027-01-06",
+          "2027-01-07",
+          "2027-01-08",
+          "2027-01-09",
+          "2027-01-10",
+          "2027-01-11",
+          "2027-01-12",
+          "2027-01-13",
+          "2027-01-14"
+        ],
+        [
+          "2027-01-15",
+          "2027-01-16",
+          "2027-01-17",
+          "2027-01-18",
+          "2027-01-19",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "a range that fills its rows exactly has no padding",
+      "range": {
+        "start": "2026-03-01",
+        "end": "2026-03-31"
+      },
+      "cols": 15,
+      "rows": 2,
+      "grid": [
+        [
+          "2026-03-01",
+          "2026-03-02",
+          "2026-03-03",
+          "2026-03-04",
+          "2026-03-05",
+          "2026-03-06",
+          "2026-03-07",
+          "2026-03-08",
+          "2026-03-09",
+          "2026-03-10",
+          "2026-03-11",
+          "2026-03-12",
+          "2026-03-13",
+          "2026-03-14",
+          "2026-03-15"
+        ],
+        [
+          "2026-03-16",
+          "2026-03-17",
+          "2026-03-18",
+          "2026-03-19",
+          "2026-03-20",
+          "2026-03-21",
+          "2026-03-22",
+          "2026-03-23",
+          "2026-03-24",
+          "2026-03-25",
+          "2026-03-26",
+          "2026-03-27",
+          "2026-03-28",
+          "2026-03-29",
+          "2026-03-30"
+        ]
+      ]
+    },
+    {
+      "name": "a wide 25-column strip crosses the year",
+      "range": {
+        "start": "2026-12-14",
+        "end": "2027-01-20"
+      },
+      "cols": 25,
+      "rows": 2,
+      "grid": [
+        [
+          "2026-12-14",
+          "2026-12-15",
+          "2026-12-16",
+          "2026-12-17",
+          "2026-12-18",
+          "2026-12-19",
+          "2026-12-20",
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23",
+          "2026-12-24",
+          "2026-12-25",
+          "2026-12-26",
+          "2026-12-27",
+          "2026-12-28",
+          "2026-12-29",
+          "2026-12-30",
+          "2026-12-31",
+          "2027-01-01",
+          "2027-01-02",
+          "2027-01-03",
+          "2027-01-04",
+          "2027-01-05",
+          "2027-01-06",
+          "2027-01-07"
+        ],
+        [
+          "2027-01-08",
+          "2027-01-09",
+          "2027-01-10",
+          "2027-01-11",
+          "2027-01-12",
+          "2027-01-13",
+          "2027-01-14",
+          "2027-01-15",
+          "2027-01-16",
+          "2027-01-17",
+          "2027-01-18",
+          "2027-01-19",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ]
+      ]
+    }
+  ],
+  "segmentContinuous": [
+    {
+      "name": "spans clip at the range edges and break at each row",
+      "placement": {
+        "range": {
+          "start": "2026-12-16",
+          "end": "2027-01-20"
+        },
+        "cols": 15
+      },
+      "spans": [
+        {
+          "id": "trip",
+          "start": "2026-12-10",
+          "end": "2026-12-19"
+        },
+        {
+          "id": "holiday",
+          "start": "2026-12-28",
+          "end": "2027-01-04"
+        },
+        {
+          "id": "late",
+          "start": "2027-01-18",
+          "end": "2027-01-25"
+        },
+        {
+          "id": "day",
+          "start": "2027-01-01",
+          "end": "2027-01-02"
+        }
+      ],
+      "runs": [
+        {
+          "id": "trip",
+          "row": 0,
+          "from": 0,
+          "to": 3,
+          "firstDay": "2026-12-16",
+          "lastDay": "2026-12-18",
+          "clippedStart": true,
+          "clippedEnd": false
+        },
+        {
+          "id": "holiday",
+          "row": 0,
+          "from": 12,
+          "to": 15,
+          "firstDay": "2026-12-28",
+          "lastDay": "2026-12-30",
+          "clippedStart": false,
+          "clippedEnd": true
+        },
+        {
+          "id": "holiday",
+          "row": 1,
+          "from": 0,
+          "to": 4,
+          "firstDay": "2026-12-31",
+          "lastDay": "2027-01-03",
+          "clippedStart": true,
+          "clippedEnd": false
+        },
+        {
+          "id": "late",
+          "row": 2,
+          "from": 3,
+          "to": 5,
+          "firstDay": "2027-01-18",
+          "lastDay": "2027-01-19",
+          "clippedStart": false,
+          "clippedEnd": true
+        },
+        {
+          "id": "day",
+          "row": 1,
+          "from": 1,
+          "to": 2,
+          "firstDay": "2027-01-01",
+          "lastDay": "2027-01-01",
+          "clippedStart": false,
+          "clippedEnd": false
+        }
+      ]
+    },
+    {
+      "name": "a leap day bar crosses a row break inside February",
+      "placement": {
+        "range": {
+          "start": "2028-02-20",
+          "end": "2028-03-05"
+        },
+        "cols": 5
+      },
+      "spans": [
+        {
+          "id": "leap",
+          "start": "2028-02-28",
+          "end": "2028-03-02"
+        }
+      ],
+      "runs": [
+        {
+          "id": "leap",
+          "row": 1,
+          "from": 3,
+          "to": 5,
+          "firstDay": "2028-02-28",
+          "lastDay": "2028-02-29",
+          "clippedStart": false,
+          "clippedEnd": true
+        },
+        {
+          "id": "leap",
+          "row": 2,
+          "from": 0,
+          "to": 1,
+          "firstDay": "2028-03-01",
+          "lastDay": "2028-03-01",
+          "clippedStart": true,
+          "clippedEnd": false
+        }
+      ]
     }
   ]
 }

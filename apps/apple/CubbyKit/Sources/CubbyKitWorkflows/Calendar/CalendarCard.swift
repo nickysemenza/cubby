@@ -179,7 +179,7 @@ extension CalendarCard {
             card.detail = isETA ? shipment.etaWindow : nil
             card.people = people(purchaser: shipment.purchaser, context: nil)
 
-        case .unrecognized:
+        case .event, .unrecognized:
             break
         }
         return card

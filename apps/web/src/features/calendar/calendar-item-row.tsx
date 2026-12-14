@@ -1,5 +1,5 @@
 import {
-  type CalendarItem,
+  type EntityCalendarItem,
   calendarItemLateDays,
 } from "@cubby/schemas/calendar";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
@@ -39,7 +39,10 @@ type CardPersonMark = {
 };
 
 function cardPersonMarks(
-  item: Extract<CalendarItem, { kind: "expense" | "purchase" | "shipment" }>,
+  item: Extract<
+    EntityCalendarItem,
+    { kind: "expense" | "purchase" | "shipment" }
+  >,
   showInherited: boolean,
 ): CardPersonMark[] {
   const marks: CardPersonMark[] = [];
@@ -76,7 +79,7 @@ function CalendarBeneficiaries({
   compact = false,
   showInherited = false,
 }: {
-  item: CalendarItem;
+  item: EntityCalendarItem;
   compact?: boolean;
   showInherited?: boolean;
 }) {
@@ -136,7 +139,7 @@ function CalendarBeneficiaries({
  * (a meal, a purchase's product, a parcel's contents), else nothing.
  */
 function useCalendarItemImage(
-  item: CalendarItem,
+  item: EntityCalendarItem,
   card: ReturnType<typeof calendarItemPresentation>["card"],
 ) {
   const resolvedImage = useEntityDisplayImage({
@@ -193,7 +196,7 @@ const TENTATIVE_CARD_CLASS = {
 } as const;
 
 /** The date a late record was due: a Task's last due day, an Expense's date. */
-const dueDay = (item: CalendarItem) =>
+const dueDay = (item: EntityCalendarItem) =>
   formatCalendarDay(
     item.kind === "task"
       ? shiftPlainDate(item.endDateExclusive, -1)
@@ -211,7 +214,7 @@ function CalendarItemGlance({
   item,
   brief,
 }: {
-  item: CalendarItem;
+  item: EntityCalendarItem;
   brief: boolean;
 }) {
   const today = useHouseholdToday();
@@ -313,7 +316,7 @@ function CalendarItemPresentation({
   variant,
   edge = true,
 }: {
-  item: CalendarItem;
+  item: EntityCalendarItem;
   variant: CalendarItemPresentationVariant;
   edge?: boolean;
 }) {
@@ -327,7 +330,7 @@ function CalendarItemCard({
   variant,
   edge,
 }: {
-  item: CalendarItem;
+  item: EntityCalendarItem;
   variant: "card" | "row";
   edge: boolean;
 }) {

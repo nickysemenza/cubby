@@ -28,7 +28,10 @@ import { MaintenanceSettings } from "~/features/maintenance/maintenance-settings
 import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
 import { authClient } from "~/lib/auth-client";
 import { hasGmailReadonlyScope } from "~/lib/google-auth";
-import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
+import {
+  GMAIL_READONLY_SCOPE,
+  GOOGLE_CALENDAR_READONLY_SCOPE,
+} from "~/lib/google-auth-constants";
 import { IndexedSections } from "~/ui/data-ink/table/indexed-sections";
 import { RecordList } from "~/ui/domain/record-list";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
@@ -291,7 +294,7 @@ function GmailAccessSettings() {
     const result = await authClient.linkSocial({
       provider: "google",
       callbackURL: "/settings",
-      scopes: [GMAIL_READONLY_SCOPE],
+      scopes: [GMAIL_READONLY_SCOPE, GOOGLE_CALENDAR_READONLY_SCOPE],
     });
     if (result.error) {
       showErrorToast(

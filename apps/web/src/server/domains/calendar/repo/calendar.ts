@@ -18,6 +18,7 @@ import type {
   CalendarSourceKind,
   CalendarRangeInput,
   CalendarRangeOut,
+  EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import {
   calendarSources,
@@ -167,7 +168,7 @@ const sourceScaffolds = {
   planting: plantingScaffold,
   shipment: shipmentScaffold,
 } satisfies Record<
-  CalendarSourceKind,
+  EntityCalendarSourceKind,
   NestedListScaffold<
     "meal" | "task" | "expense" | "project" | "planting" | "shipment"
   >
@@ -180,7 +181,7 @@ const sourceScaffolds = {
 const calendarSourceWhere = async (
   db: Database,
   input: CalendarRangeInput,
-  kind: CalendarSourceKind,
+  kind: EntityCalendarSourceKind,
 ): Promise<SQL> => {
   if (!calendarSourceMatches(kind, input)) return sql`false`;
   const scaffold = sourceScaffolds[kind];
@@ -1105,6 +1106,8 @@ async function getCalendarItems(
           if (parties.length > 0) return [];
           return item.purchaser ? [item.purchaser.id] : [];
         }
+        case "event":
+          return item.memberIds;
       }
     };
     filtered = hydrated.filter((item) =>

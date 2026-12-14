@@ -1,7 +1,9 @@
 import {
   calendarItemKey,
+  isEntityCalendarItem,
   type CalendarDaySummary,
   type CalendarItem,
+  type EntityCalendarItem,
   type CalendarRangeInput,
 } from "@cubby/schemas/calendar";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -247,19 +249,23 @@ function usePanelRead(
 }
 
 /** The items whose server buckets put them on `day`. */
+/** The day's entity items; Google Calendar events have no inspector card yet. */
 function itemsOnDay(
   items: readonly CalendarItem[],
   summary: CalendarDaySummary | undefined,
-) {
+): EntityCalendarItem[] {
   if (!summary) return [];
   const keys = new Set(summary.itemIds);
-  return items.filter((item) => keys.has(calendarItemKey(item)));
+  return items.filter(
+    (item): item is EntityCalendarItem =>
+      isEntityCalendarItem(item) && keys.has(calendarItemKey(item)),
+  );
 }
 
 interface CalendarPanelSelection {
   record?: CalendarRecordRef;
   onRecordChange: (record: CalendarRecordRef | undefined) => void;
-  onInspect: (item: CalendarItem) => void;
+  onInspect: (item: EntityCalendarItem) => void;
 }
 
 /** The inspector's day: reads the day, lists it, drills into its records. */

@@ -175,7 +175,8 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
                 title: shipment.title, detail: shipment.statusLabel ?? shipment.carrierName,
                 start: day(shipment.startDate), end: day(shipment.endDateExclusive),
                 isETA: shipment.stage == .eta)
-        case .unrecognized:
+        // Google Calendar events are not mapped yet; skip them like an unknown kind.
+        case .event, .unrecognized:
             return nil
         }
     }

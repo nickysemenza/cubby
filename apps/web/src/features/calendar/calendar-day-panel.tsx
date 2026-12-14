@@ -1,6 +1,6 @@
 import {
   type CalendarDaySummary,
-  type CalendarItem,
+  type EntityCalendarItem,
 } from "@cubby/schemas/calendar";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
@@ -36,7 +36,7 @@ const CREATE_LABELS: Record<CalendarCreatableKind, string> = {
 
 /** Urgency order for deliveries in the day drawer: active trucks first, delivered last. */
 function shipmentUrgencyRank(
-  item: Extract<CalendarItem, { kind: "shipment" }>,
+  item: Extract<EntityCalendarItem, { kind: "shipment" }>,
 ): number {
   if (item.stage === "delivered") return 4;
   switch (item.statusLabel) {
@@ -59,20 +59,22 @@ interface DayGroup {
   id: string;
   label: string;
   trailing?: string;
-  items: CalendarItem[];
+  items: EntityCalendarItem[];
 }
 
-function groupDayItems(items: readonly CalendarItem[]): {
+function groupDayItems(items: readonly EntityCalendarItem[]): {
   groups: DayGroup[];
-  ongoing: CalendarItem[];
+  ongoing: EntityCalendarItem[];
 } {
-  const ongoing: CalendarItem[] = [];
-  const meals: CalendarItem[] = [];
-  const spending: Extract<CalendarItem, { kind: "expense" | "purchase" }>[] =
-    [];
-  const shipments: Extract<CalendarItem, { kind: "shipment" }>[] = [];
-  const tasks: CalendarItem[] = [];
-  const garden: CalendarItem[] = [];
+  const ongoing: EntityCalendarItem[] = [];
+  const meals: EntityCalendarItem[] = [];
+  const spending: Extract<
+    EntityCalendarItem,
+    { kind: "expense" | "purchase" }
+  >[] = [];
+  const shipments: Extract<EntityCalendarItem, { kind: "shipment" }>[] = [];
+  const tasks: EntityCalendarItem[] = [];
+  const garden: EntityCalendarItem[] = [];
 
   for (const item of items) {
     if (isOngoingItem(item)) {
@@ -147,7 +149,7 @@ function groupDayItems(items: readonly CalendarItem[]): {
 }
 
 function daySummaryLine(
-  items: readonly CalendarItem[],
+  items: readonly EntityCalendarItem[],
   summary: CalendarDaySummary,
 ): string {
   const activeCount = items.filter((item) => !isOngoingItem(item)).length;
@@ -222,9 +224,9 @@ function DayGroups({
   today,
   onInspect,
 }: {
-  items: readonly CalendarItem[];
+  items: readonly EntityCalendarItem[];
   today: string;
-  onInspect: (item: CalendarItem) => void;
+  onInspect: (item: EntityCalendarItem) => void;
 }) {
   const [ongoingOpen, setOngoingOpen] = useState(false);
   const expansion = useCalendarEntryExpansion();
@@ -334,14 +336,14 @@ export function CalendarDayPanel({
   onInspect,
 }: {
   day: string;
-  items: readonly CalendarItem[];
+  items: readonly EntityCalendarItem[];
   summary: CalendarDaySummary;
   today: string;
   status?: CalendarPanelStatus;
   onDayChange: (day: string) => void;
   onClose: () => void;
   onCreate: (kind: CalendarCreatableKind) => void;
-  onInspect: (item: CalendarItem) => void;
+  onInspect: (item: EntityCalendarItem) => void;
 }) {
   const stepDay = (delta: -1 | 1) => onDayChange(shiftPlainDate(day, delta));
   const dayLabel = formatCalendarDay(
@@ -438,11 +440,11 @@ export function CalendarRangePanel({
   summaryLine?: string;
   /** The range's own actions, under its title. */
   headerRow?: ReactNode;
-  days: readonly { day: string; items: readonly CalendarItem[] }[];
+  days: readonly { day: string; items: readonly EntityCalendarItem[] }[];
   today: string;
   status?: CalendarPanelStatus;
   onClose: () => void;
-  onInspect: (item: CalendarItem) => void;
+  onInspect: (item: EntityCalendarItem) => void;
 }) {
   const filled = days.filter((entry) => entry.items.length > 0);
   const expansion = useCalendarEntryExpansion();
@@ -501,11 +503,11 @@ export function CalendarDayPeekBody({
   onOpen,
   expansion: hostExpansion,
 }: {
-  items: readonly CalendarItem[];
+  items: readonly EntityCalendarItem[];
   summary: CalendarDaySummary;
   today: string;
   /** Opens the full record; absent, entries only expand. */
-  onOpen?: (item: CalendarItem) => void;
+  onOpen?: (item: EntityCalendarItem) => void;
   /** Kept by a host that re-renders the body (a popover); else its own. */
   expansion?: CalendarEntryExpansion;
 }) {

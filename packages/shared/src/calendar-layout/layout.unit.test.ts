@@ -4,6 +4,7 @@ import vectors from "../../golden-vectors/calendar-layout.json";
 import { type DayRange, epochDayOf, plainDateOfEpochDay } from "./days";
 import {
   fitRows,
+  placeContinuous,
   placeMonths,
   placeWeeks,
   type Placement,
@@ -74,6 +75,46 @@ describe("calendar layout golden vectors", () => {
     ).toEqual(vector.runs);
   });
 
+  it.each(vectors.placeContinuous)("placeContinuous: $name", (vector) => {
+    const placement = placeContinuous(rangeOf(vector.range), vector.cols);
+    expect({
+      kind: placement.kind,
+      cols: placement.cols,
+      rows: placement.rows,
+      grid: gridOf(placement),
+    }).toEqual({
+      kind: "continuous",
+      cols: vector.cols,
+      rows: vector.rows,
+      grid: vector.grid,
+    });
+    expect(placement.position.size).toBe(
+      placement.range.end - placement.range.start,
+    );
+  });
+
+  it.each(vectors.segmentContinuous)("segmentContinuous: $name", (vector) => {
+    const placement = placeContinuous(
+      rangeOf(vector.placement.range),
+      vector.placement.cols,
+    );
+    const runs = segment(
+      vector.spans.map((span) => ({
+        id: span.id,
+        start: epochDayOf(span.start),
+        end: epochDayOf(span.end),
+      })),
+      placement,
+    );
+    expect(
+      runs.map((run) => ({
+        ...run,
+        firstDay: plainDateOfEpochDay(run.firstDay),
+        lastDay: plainDateOfEpochDay(run.lastDay),
+      })),
+    ).toEqual(vector.runs);
+  });
+
   it.each(vectors.stackRow)("stackRow: $name", (vector) => {
     const runs = structuredClone(vector.runs);
     const chips = structuredClone(vector.chips);
@@ -102,5 +143,30 @@ describe("calendar layout golden vectors", () => {
       lanes: stacked.lanes,
       placed: stacked.placed.map(({ id, lane }) => ({ id, lane })),
     }).toEqual(vector.expect);
+  });
+});
+
+describe("placeContinuous", () => {
+  it("places nothing for an empty range", () => {
+    const day = epochDayOf("2026-12-14");
+    const placement = placeContinuous({ start: day, end: day }, 25);
+    expect(placement).toMatchObject({ rows: 0, cells: [] });
+  });
+
+  it("never pads before the first day", () => {
+    const placement = placeContinuous(
+      rangeOf({ start: "2026-12-16", end: "2026-12-20" }),
+      7,
+    );
+    expect(placement.cells[0]).toEqual({
+      day: epochDayOf("2026-12-16"),
+      row: 0,
+      col: 0,
+      out: false,
+    });
+    expect(placement.cells.filter((cell) => cell.out)).toHaveLength(3);
+    expect(
+      placement.cells.filter((cell) => cell.out).every((c) => c.day === null),
+    ).toBe(true);
   });
 });

@@ -57,6 +57,16 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
     ).clearUncertainWrite(input.collection, input.filename);
     return { cleared: true as const };
   },
+  // Wave 1 stubs: the Google Calendar sync engine replaces these.
+  listGoogleCalendars: async () => ({ connections: [], householdSources: [] }),
+  discoverGoogleCalendars: async () => ({
+    connections: [],
+    householdSources: [],
+  }),
+  updateGoogleCalendar: async () => {
+    throw createAppError("CONSTRAINT_VIOLATION", "Google calendar not found.");
+  },
+  syncGoogle: async () => ({ results: [] }),
   rotateFeed: async (context) => ({
     token: await (await calendarClient(context)).rotate(),
   }),

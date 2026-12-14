@@ -1,8 +1,9 @@
 import {
   calendarItemKey,
+  isEntityCalendarItem,
   sumCalendarDays,
   type CalendarDaySummary,
-  type CalendarItem,
+  type EntityCalendarItem,
   type CalendarPlantingSeason,
   type CalendarRangeInput,
   type CalendarRangeOut,
@@ -157,7 +158,12 @@ const CALENDAR_ACTIVATION = {
   touchTolerancePx: 12,
 } as const;
 function defaultCreateKind(source?: CalendarSourceKind): CalendarCreatableKind {
-  const entity = source === "spending" ? "expense" : (source ?? "meal");
+  const entity =
+    source === "spending"
+      ? "expense"
+      : source === undefined || source === "event"
+        ? "meal"
+        : source;
   return entity === "planting" || entity === "shipment" ? "task" : entity;
 }
 const NO_EVENTS: CalendarEvent<CalendarGridDatum>[] = [];
@@ -266,10 +272,10 @@ type CalendarSeasonDatum = {
   season: CalendarPlantingSeason;
 };
 /** What a grid event carries: a calendar item, or a planting season. */
-type CalendarGridDatum = CalendarItem | CalendarSeasonDatum;
+type CalendarGridDatum = EntityCalendarItem | CalendarSeasonDatum;
 
 /** What opening a record from the calendar needs to name it. */
-type CalendarInspectTarget = Pick<CalendarItem, "kind" | "id" | "title">;
+type CalendarInspectTarget = Pick<EntityCalendarItem, "kind" | "id" | "title">;
 
 const canDropCalendarEvent = (
   update: EventCalendarProposedUpdate<CalendarGridDatum>,
@@ -292,7 +298,7 @@ const DASHED_BAR =
  * (its true dates stay on the item, for a move and its undo).
  */
 const toEvent = (
-  item: CalendarItem,
+  item: EntityCalendarItem,
   today: string,
   rolled: { date: string; keys: ReadonlySet<string> },
 ): CalendarEvent<CalendarGridDatum> => {
@@ -605,7 +611,7 @@ export function UnifiedCalendar({
   );
   /** A record from the open panel opens as its next level. */
   const inspectInPanel = useCallback(
-    (item: CalendarItem) => changeSelection({ record: remember(item) }),
+    (item: EntityCalendarItem) => changeSelection({ record: remember(item) }),
     [changeSelection, remember],
   );
   const closeInspector = useCallback(() => {
@@ -1091,7 +1097,12 @@ function CalendarRangeRead({
     calendar.range.queryOptions(input),
   );
   usePrefetchNeighbours(neighbours);
-  const { items, days: summaries, rollForward, plantingSeasons } = data;
+  const { days: summaries, rollForward, plantingSeasons } = data;
+  // Google Calendar events have no entity card yet; the grid shows entities.
+  const items = useMemo(
+    () => data.items.filter(isEntityCalendarItem),
+    [data.items],
+  );
   const imageRefs = useMemo<EntityRef[]>(
     () => [
       ...items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
@@ -1163,7 +1174,7 @@ function CalendarRangeRead({
    */
   const moveItem = useCallback(
     (
-      item: CalendarItem,
+      item: EntityCalendarItem,
       start: string,
     ): { label: string; request: Promise<unknown> } | null => {
       if (item.kind === "meal")
@@ -1256,7 +1267,7 @@ function CalendarRangeRead({
   // Which items a day holds is the server's `days[day].itemIds`, not a span
   // comparison here — native renders the same buckets.
   const itemIncludesDay = useCallback(
-    (item: CalendarItem, day: string) =>
+    (item: EntityCalendarItem, day: string) =>
       summaries[day]?.itemIds.includes(calendarItemKey(item)) ?? false,
     [summaries],
   );

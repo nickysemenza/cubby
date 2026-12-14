@@ -1,6 +1,6 @@
 import {
   calendarSourceEntity,
-  type CalendarSourceKind,
+  type EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import { multiFilterSpec } from "@cubby/schemas/entity-definitions/list-filters";
 import {
@@ -19,12 +19,14 @@ import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 
 import { CALENDAR_KINDS_FILTER, calendarKinds } from "./calendar-search";
 
-export const calendarFilterKey = (kind: CalendarSourceKind, key: string) =>
-  `${kind}.${key}`;
+export const calendarFilterKey = (
+  kind: EntityCalendarSourceKind,
+  key: string,
+) => `${kind}.${key}`;
 
 export function calendarEntityFilterSpecs(
   queryClient: QueryClient,
-  kind: CalendarSourceKind,
+  kind: EntityCalendarSourceKind,
 ): readonly FilterSpec[] {
   const entity = calendarSourceEntity(kind);
   const primary = entityMetadata(queryClient, entity).summary.primarySearch;

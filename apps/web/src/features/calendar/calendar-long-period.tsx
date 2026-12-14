@@ -2,7 +2,7 @@ import {
   calendarItemKey,
   calendarItemLateDays,
   type CalendarDaySummary,
-  type CalendarItem,
+  type EntityCalendarItem,
   type CalendarPlantingSeason,
   sumCalendarDays,
 } from "@cubby/schemas/calendar";
@@ -141,10 +141,10 @@ function textWidth(text: string, mono = false): number {
   return width;
 }
 
-const spansDays = (item: CalendarItem) =>
+const spansDays = (item: EntityCalendarItem) =>
   epochDayOf(item.endDateExclusive) - epochDayOf(item.startDate) > 1;
 
-const spendOf = (item: CalendarItem) =>
+const spendOf = (item: EntityCalendarItem) =>
   item.kind === "purchase"
     ? item.ledgerAmount
     : item.kind === "expense"
@@ -153,7 +153,7 @@ const spendOf = (item: CalendarItem) =>
 
 type ChipDraw = {
   key: string;
-  item: CalendarItem;
+  item: EntityCalendarItem;
   day: string;
   /** Lower ink for what is finished; urgency for what is late. */
   tone: "default" | "muted" | "late";
@@ -168,7 +168,7 @@ type ChipDraw = {
 type RunDraw =
   | {
       type: "item";
-      item: CalendarItem;
+      item: EntityCalendarItem;
       color: string;
       dashed: boolean;
       planned: boolean;
@@ -218,7 +218,7 @@ type RowLayout = {
 
 /** How one single-day record reads as a line in the grid. */
 function chipDraw(
-  item: CalendarItem,
+  item: EntityCalendarItem,
   day: string,
   today: string,
   rolled: boolean,
@@ -290,7 +290,7 @@ type LayoutInput = {
   period: CalendarLongPeriodKind;
   start: string;
   end: string;
-  items: readonly CalendarItem[];
+  items: readonly EntityCalendarItem[];
   summaries: Readonly<Record<string, CalendarDaySummary>>;
   plantingSeasons: readonly CalendarPlantingSeason[];
   rolled: { date: string; keys: ReadonlySet<string> };
@@ -733,7 +733,7 @@ interface CalendarLongPeriodProps {
   start: string;
   /** Exclusive end, a plain date. */
   end: string;
-  items: readonly CalendarItem[];
+  items: readonly EntityCalendarItem[];
   summaries: Readonly<Record<string, CalendarDaySummary>>;
   plantingSeasons?: readonly CalendarPlantingSeason[];
   /** The late items the read bucketed on today, and that day. */
@@ -745,7 +745,7 @@ interface CalendarLongPeriodProps {
   selectedDay?: string;
   onSelectDay: (day: string) => void;
   /** A record opened under the day it was clicked on. */
-  onInspect: (item: CalendarItem, day: string) => void;
+  onInspect: (item: EntityCalendarItem, day: string) => void;
   /** A planting opened from its season bar, which belongs to no one day. */
   onOpenSeason: (season: CalendarPlantingSeason) => void;
   renderPeek?: (day: string) => ReactNode;
@@ -755,7 +755,7 @@ interface CalendarLongPeriodProps {
 }
 
 const NO_SEASONS: readonly CalendarPlantingSeason[] = [];
-const NO_ITEMS: readonly CalendarItem[] = [];
+const NO_ITEMS: readonly EntityCalendarItem[] = [];
 const NO_SUMMARIES: Readonly<Record<string, CalendarDaySummary>> = {};
 const NOT_ROLLED = { date: "", keys: new Set<string>() };
 const NO_HEAT_CONTEXT: CalendarHeatContext = {
@@ -956,7 +956,7 @@ function LongPeriodFrame({
   heatContext: CalendarHeatContext;
   showsMeals: boolean;
   busy?: boolean;
-  onInspect?: (item: CalendarItem, day: string) => void;
+  onInspect?: (item: EntityCalendarItem, day: string) => void;
   onOpenSeason?: (season: CalendarPlantingSeason) => void;
 }) {
   const { placement, rows } = layout;
@@ -1286,7 +1286,7 @@ function LongPeriodRun({
   cols: number;
   /** A shade is on: the bar steps back to an outline over the tint. */
   outlined: boolean;
-  onInspect?: (item: CalendarItem, day: string) => void;
+  onInspect?: (item: EntityCalendarItem, day: string) => void;
   onOpenSeason?: (season: CalendarPlantingSeason) => void;
 }) {
   const { draw } = run;
@@ -1433,7 +1433,7 @@ function LongPeriodChip({
 }: {
   chip: PlacedChip;
   cols: number;
-  onInspect?: (item: CalendarItem, day: string) => void;
+  onInspect?: (item: EntityCalendarItem, day: string) => void;
 }) {
   const { draw } = chip;
   const Mark = draw.mark;

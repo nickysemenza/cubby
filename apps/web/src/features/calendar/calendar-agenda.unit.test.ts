@@ -1,4 +1,4 @@
-import type { CalendarItem } from "@cubby/schemas/calendar";
+import type { EntityCalendarItem } from "@cubby/schemas/calendar";
 import { testShortcode } from "@cubby/schemas/testing";
 import { addDays, format, parseISO } from "date-fns";
 import { describe, expect, it } from "vite-plus/test";
@@ -15,7 +15,7 @@ import {
 const nextDay = (day: string) =>
   format(addDays(parseISO(day), 1), "yyyy-MM-dd");
 
-const meal = (id: string, startDate: string): CalendarItem => ({
+const meal = (id: string, startDate: string): EntityCalendarItem => ({
   kind: "meal",
   id: testShortcode("meal", id),
   title: id,
@@ -38,7 +38,7 @@ const task = (
   id: string,
   startDate: string,
   endDateExclusive: string,
-): CalendarItem => ({
+): EntityCalendarItem => ({
   kind: "task",
   id: testShortcode("task", id),
   title: id,
@@ -52,7 +52,7 @@ const task = (
   subjectProductName: null,
 });
 
-const planting = (id: string, startDate: string): CalendarItem => ({
+const planting = (id: string, startDate: string): EntityCalendarItem => ({
   kind: "planting",
   source: plantingCalendarSourceFixture(testShortcode("planting", id)),
   id: testShortcode("planting", id),
@@ -66,7 +66,7 @@ const planting = (id: string, startDate: string): CalendarItem => ({
 });
 
 /** The month grid's own rule, passed in so the agenda can't disagree with it. */
-const includesDay = (item: CalendarItem, day: string) =>
+const includesDay = (item: EntityCalendarItem, day: string) =>
   day >= item.startDate && day < item.endDateExclusive;
 
 describe("groupItemsByDay", () => {

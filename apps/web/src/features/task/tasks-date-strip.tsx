@@ -1,4 +1,7 @@
-import type { CalendarItem, CalendarSourceKind } from "@cubby/schemas/calendar";
+import type {
+  EntityCalendarItem,
+  EntityCalendarSourceKind,
+} from "@cubby/schemas/calendar";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import {
@@ -58,8 +61,8 @@ const LazyEntityEditDialog = browserOnlyLazy<
         ),
 );
 
-const SOURCE: CalendarSourceKind = "task";
-const LOCKED_KINDS: CalendarSourceKind[] = [SOURCE];
+const SOURCE: EntityCalendarSourceKind = "task";
+const LOCKED_KINDS: EntityCalendarSourceKind[] = [SOURCE];
 const WEEK_DAYS = 7;
 
 /** The row inspector the strip shares the floating card's edge with. */
@@ -181,7 +184,7 @@ export function TasksDateStrip({
     [week.endExclusive, week.start],
   );
   const inspect = useCallback(
-    (item: CalendarItem) => {
+    (item: EntityCalendarItem) => {
       void prefetchEntityPreview(queryClient, item.kind, item.id);
       setRecord({ kind: item.kind, id: item.id });
     },

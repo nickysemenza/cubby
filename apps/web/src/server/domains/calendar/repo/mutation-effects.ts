@@ -3,6 +3,8 @@ import { mailResolveInput } from "@cubby/schemas/mailbox-research";
 import type { OperationIdOfKind } from "~/lib/generated/operation-registry.gen";
 
 // Lease/assignment and push-registration state are not calendar projection inputs.
+// Google Calendar imports are read-only inputs that the outbound ICS/CalDAV
+// feeds never publish, so their writes never republish a feed.
 // Pull and completion still invalidate: they can retire or publish image work.
 const transportOnlyMutations: ReadonlySet<string> = new Set([
   "imageProcessing.renew",
@@ -10,6 +12,9 @@ const transportOnlyMutations: ReadonlySet<string> = new Set([
   "device.register",
   "device.setAllPaused",
   "devicePush.end",
+  "calendar.discoverGoogleCalendars",
+  "calendar.updateGoogleCalendar",
+  "calendar.syncGoogle",
 ] satisfies OperationIdOfKind<"mutation">[]);
 
 /** Unknown and entity-kernel writes conservatively refresh the projection. */

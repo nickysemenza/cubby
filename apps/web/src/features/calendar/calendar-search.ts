@@ -1,8 +1,8 @@
 import {
-  calendarItemKind,
-  type CalendarItemKind,
-  calendarSourceKind,
-  type CalendarSourceKind,
+  entityCalendarItemKind,
+  type EntityCalendarItemKind,
+  entityCalendarSourceKind,
+  type EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar-kinds";
 import { multiFilterSpec } from "@cubby/schemas/entity-definitions/list-filters";
 import { z } from "zod";
@@ -36,8 +36,10 @@ const calendarViewPeriodParam = z
 
 // Lives here, not beside the filter specs, because the route's eager
 // `beforeLoad` reads it and the specs module pulls in React and filter UI.
-export const calendarKinds: CalendarSourceKind[] = [
-  ...calendarSourceKind.options,
+// Entity sources only: Google Calendar events carry no entity metadata or
+// entity filters.
+export const calendarKinds: EntityCalendarSourceKind[] = [
+  ...entityCalendarSourceKind.options,
 ];
 
 /** The Show filter over item kinds; its URL keys are `kinds` and
@@ -56,7 +58,7 @@ export const calendarMembersFilterCore = multiFilterSpec({
 });
 
 /** The record open in the inspector, as `kind:id` (`meal:MEA-7K2P`). */
-export type CalendarRecordRef = { kind: CalendarItemKind; id: string };
+export type CalendarRecordRef = { kind: EntityCalendarItemKind; id: string };
 
 export const formatCalendarRecord = (record: CalendarRecordRef) =>
   `${record.kind}:${record.id}`;
@@ -67,7 +69,7 @@ export function parseCalendarRecord(
 ): CalendarRecordRef | undefined {
   if (!value) return undefined;
   const split = value.indexOf(":");
-  const kind = calendarItemKind.safeParse(value.slice(0, split));
+  const kind = entityCalendarItemKind.safeParse(value.slice(0, split));
   const id = value.slice(split + 1);
   return split > 0 && kind.success && id ? { kind: kind.data, id } : undefined;
 }

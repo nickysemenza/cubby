@@ -1,6 +1,6 @@
 import {
   type CalendarDaySummary,
-  type CalendarItem,
+  type EntityCalendarItem,
   calendarItemKey,
   sumCalendarDays,
 } from "@cubby/schemas/calendar";
@@ -41,11 +41,11 @@ import { calendarRangeLabel } from "./calendar-range-bar";
  */
 
 /** Days carry items; empty days collapse into a single line between them. */
-type AgendaGroup = { day: string; items: CalendarItem[] };
+type AgendaGroup = { day: string; items: EntityCalendarItem[] };
 
 export const groupItemsByDay = (
-  items: readonly CalendarItem[],
-  includesDay: (item: CalendarItem, day: string) => boolean,
+  items: readonly EntityCalendarItem[],
+  includesDay: (item: EntityCalendarItem, day: string) => boolean,
   range?: { startDate: string; endDateExclusive: string },
   includeEmptyDays = false,
 ): AgendaGroup[] => {
@@ -108,7 +108,7 @@ export function offersPlanDinner(
 const SLOT_TYPES = ["lunch", "dinner"] as const;
 type SlotType = (typeof SLOT_TYPES)[number];
 
-const slotOf = (item: CalendarItem): SlotType | null => {
+const slotOf = (item: EntityCalendarItem): SlotType | null => {
   if (item.kind !== "meal") return null;
   const type = fieldValueOf(item.source.fields.mealType);
   return type === "lunch" || type === "dinner" ? type : null;
@@ -137,8 +137,8 @@ export function CalendarAgenda({
   onInspect,
   emptyMessage,
 }: {
-  items: readonly CalendarItem[];
-  includesDay: (item: CalendarItem, day: string) => boolean;
+  items: readonly EntityCalendarItem[];
+  includesDay: (item: EntityCalendarItem, day: string) => boolean;
   /** The period being viewed. */
   range: { startDate: string; endDateExclusive: string };
   today: string;
@@ -152,10 +152,10 @@ export function CalendarAgenda({
   /** Absent when meals are not shown. */
   onPlanDinner?: (day: string) => void;
   onDayClick: (day: string) => void;
-  onInspect: (item: CalendarItem, day: string) => void;
+  onInspect: (item: EntityCalendarItem, day: string) => void;
   emptyMessage: ReactNode;
 }) {
-  const days: { day: string; items: CalendarItem[] }[] = [];
+  const days: { day: string; items: EntityCalendarItem[] }[] = [];
   for (
     let day = range.startDate;
     day < range.endDateExclusive;
@@ -271,14 +271,14 @@ function AgendaDay({
   onInspect,
 }: {
   day: string;
-  items: readonly CalendarItem[];
+  items: readonly EntityCalendarItem[];
   today: string;
   summary: CalendarDaySummary | undefined;
   lateKeys: ReadonlySet<string>;
   lateOverflow: number;
   onPlanDinner?: (day: string) => void;
   onDayClick: (day: string) => void;
-  onInspect: (item: CalendarItem, day: string) => void;
+  onInspect: (item: EntityCalendarItem, day: string) => void;
 }) {
   const isToday = day === today;
   const slotted = SLOT_TYPES.map((type) => ({
@@ -293,7 +293,7 @@ function AgendaDay({
   const rest = items.filter(
     (item) => slotOf(item) === null && !lateKeys.has(calendarItemKey(item)),
   );
-  const row = (item: CalendarItem) => (
+  const row = (item: EntityCalendarItem) => (
     <button
       type="button"
       className={rowClassName}

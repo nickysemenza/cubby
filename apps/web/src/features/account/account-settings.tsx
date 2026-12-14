@@ -17,7 +17,10 @@ import {
 } from "~/features/account/account-queries";
 import { authClient } from "~/lib/auth-client";
 import { hasGmailReadonlyScope } from "~/lib/google-auth";
-import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
+import {
+  GMAIL_READONLY_SCOPE,
+  GOOGLE_CALENDAR_READONLY_SCOPE,
+} from "~/lib/google-auth-constants";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
@@ -330,7 +333,7 @@ function GoogleRow({
         authClient.linkSocial({
           provider: "google",
           callbackURL: "/settings#sign-in",
-          scopes: [GMAIL_READONLY_SCOPE],
+          scopes: [GMAIL_READONLY_SCOPE, GOOGLE_CALENDAR_READONLY_SCOPE],
         }),
       ),
   });
