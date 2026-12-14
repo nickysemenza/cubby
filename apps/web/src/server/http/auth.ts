@@ -14,7 +14,10 @@ import {
   authorizeGoogleUserInfo,
   isGoogleIdTokenOnlyRequest,
 } from "~/lib/google-auth";
-import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
+import {
+  GMAIL_READONLY_SCOPE,
+  GOOGLE_CALENDAR_READONLY_SCOPE,
+} from "~/lib/google-auth-constants";
 import { drizzle } from "~/server/db";
 import * as schema from "~/server/db/auth.schema";
 import { forgetDoorbellSessions } from "~/server/http/doorbell-session-cache";
@@ -315,7 +318,7 @@ function createAuth(env: AuthConfiguration) {
               clientSecret: env.GOOGLE_CLIENT_SECRET,
               accessType: "offline",
               prompt: "consent",
-              scope: [GMAIL_READONLY_SCOPE],
+              scope: [GMAIL_READONLY_SCOPE, GOOGLE_CALENDAR_READONLY_SCOPE],
               disableSignUp: true,
               getUserInfo: (tokens) =>
                 getAuthorizedGoogleUserInfo(tokens, env.GOOGLE_CLIENT_ID!),

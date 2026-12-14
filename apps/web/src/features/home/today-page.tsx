@@ -17,6 +17,7 @@ import { TodayMeals } from "./meals-card";
 import { NeedsYouDigest } from "./needs-you";
 import { PinnedViews } from "./pinned-views";
 import { RecentActivityFeed } from "./recent-activity-feed";
+import { TodayEvents } from "./today-events";
 import { WhereIsMyUpdate } from "./where-is-my-update";
 import { WorkStatusLine } from "./work-status-line";
 
@@ -53,6 +54,7 @@ export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
               title="Schedule"
               action={<Link to="/calendar">Calendar</Link>}
             >
+              <TodayEvents day={asOf.meals.from} />
               <HomeCard>
                 <TodayAttention />
               </HomeCard>

@@ -88,6 +88,11 @@ function calendarRead({
       filters: filters?.filters,
       ...kinds,
       ...members,
+      calendars: filters?.calendars,
+      calendarsExclude: filters?.calendarsExclude,
+      includeTimed:
+        filters?.includeTimed ?? (period === "year" ? false : undefined),
+      includeRecurring: filters?.includeRecurring,
     },
   };
 }

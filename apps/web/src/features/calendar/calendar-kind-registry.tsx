@@ -1,7 +1,7 @@
 import {
   CALENDAR_PLANTING_MILESTONE_LABELS,
-  type CalendarItem,
-  type CalendarItemKind,
+  type EntityCalendarItem,
+  type EntityCalendarItemKind,
 } from "@cubby/schemas/calendar";
 import { calendarItemEvent } from "@cubby/schemas/calendar-kind-spec";
 import { dataQuality } from "@cubby/schemas/data-quality-shape";
@@ -56,7 +56,10 @@ import {
 import { KIND_ICONS } from "./calendar-icons";
 import { itemSpanLabel } from "./calendar-span";
 
-type ItemOf<K extends CalendarItemKind> = Extract<CalendarItem, { kind: K }>;
+type ItemOf<K extends EntityCalendarItemKind> = Extract<
+  EntityCalendarItem,
+  { kind: K }
+>;
 
 /** How an amount or status reads: planned spend in warning ink, overdue planned in destructive, refunds positive, active deliveries in accent. */
 type CalendarMoneyTone =
@@ -104,7 +107,7 @@ type CalendarCardLines = {
 // are data in `@cubby/schemas/calendar-kind-spec`, shared with the Apple
 // client. `satisfies` makes a newly-added CalendarItem arm a compile-time
 // registry decision rather than an accidental generic card.
-type CalendarKindSpec<K extends CalendarItemKind> = {
+type CalendarKindSpec<K extends EntityCalendarItemKind> = {
   // Optional: a kind with no calendar-originated creation flow (`planting`,
   // whose records only ever start from the generic plantings pages, not the
   // calendar) omits it entirely rather than supplying a throwing stub.
@@ -405,10 +408,10 @@ const calendarKindRegistry = {
     },
   },
 } satisfies {
-  [K in CalendarItemKind]: CalendarKindSpec<K>;
+  [K in EntityCalendarItemKind]: CalendarKindSpec<K>;
 };
 
-function calendarItemPresentationFor<K extends CalendarItemKind>(
+function calendarItemPresentationFor<K extends EntityCalendarItemKind>(
   item: ItemOf<K>,
   spec: CalendarKindSpec<K>,
   today: string,
@@ -431,7 +434,8 @@ function calendarItemPresentationFor<K extends CalendarItemKind>(
   };
 }
 
-function calendarItemPresentation(item: CalendarItem, today = "") {
+/** Entity items only: Google Calendar events have no entity card yet. */
+function calendarItemPresentation(item: EntityCalendarItem, today = "") {
   switch (item.kind) {
     case "meal":
       return calendarItemPresentationFor(
@@ -478,7 +482,10 @@ function calendarItemPresentation(item: CalendarItem, today = "") {
   }
 }
 
-function calendarItemCreateRequest(kind: CalendarItemKind, date?: string) {
+function calendarItemCreateRequest(
+  kind: EntityCalendarItemKind,
+  date?: string,
+) {
   // SAFETY: indexing the registry by a union key yields a union of specs
   // whose `item` parameters are incompatible; only the `create` member is
   // needed, and every member's `create` is optional with this same shape.

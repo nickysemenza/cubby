@@ -5,7 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AuthEntryFrame } from "~/features/auth/auth-entry-frame";
 import { createCubbyAuthClient } from "~/lib/auth-client";
 import { getAppErrorDetails } from "~/lib/error-utils";
-import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
+import {
+  GMAIL_READONLY_SCOPE,
+  GOOGLE_CALENDAR_READONLY_SCOPE,
+} from "~/lib/google-auth-constants";
 import { nativeAuthCallbackURLs } from "~/lib/native-auth";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -96,7 +99,7 @@ function NativeAuthStart({
           provider: "google",
           ...callbackURLs,
           requestSignUp: false,
-          scopes: [GMAIL_READONLY_SCOPE],
+          scopes: [GMAIL_READONLY_SCOPE, GOOGLE_CALENDAR_READONLY_SCOPE],
         },
         {
           query: {

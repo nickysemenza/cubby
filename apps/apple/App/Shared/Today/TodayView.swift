@@ -214,7 +214,7 @@ struct TodayView: View {
                 let nutrition = nutrition
                 TodayContent(
                     dateText: displayDate,
-                    tasks: today.tasks, meals: today.meals,
+                    tasks: today.tasks, meals: today.meals, events: today.events,
                     taskCommands: today.taskCommands,
                     nutrition: nutrition?.state ?? .loading,
                     nutritionDay: householdDay,
@@ -233,12 +233,15 @@ struct TodayView: View {
                         _ = await (changesRefresh, countsRefresh, needsYouRefresh)
                     },
                     tasksError: today.tasksError, mealsError: today.mealsError,
+                    eventsError: today.eventsError,
                     nutritionError: nutrition?.refreshError,
                     onRetryTasks: { await today.refreshTasks() },
+                    onRetryEvents: { await today.refreshEvents() },
                     onRetryMeals: { await today.refreshMeals() },
                     onRetryNutrition: { await nutrition?.refresh() },
                     tasksIsLoading: today.tasksIsLoading,
                     mealsIsLoading: today.mealsIsLoading,
+                    eventsIsLoading: today.eventsIsLoading,
                     nutritionIsLoading: nutrition?.isLoading ?? false,
                     highlights: highlights,
                     browseCounts: browseCounts,
@@ -404,6 +407,7 @@ struct TodayContent: View {
     let dateText: String
     let tasks: TodaySectionState<EntityReportOut>
     let meals: TodaySectionState<[EntityRow]>
+    var events: TodaySectionState<[CalendarEntry]> = .loaded([])
     /// Runs the briefing rows' commands; nil (previews) draws them inert.
     var taskCommands: ReportSlotModel? = nil
     var nutrition: TodaySectionState<MealNutritionOut> = .loading
@@ -411,12 +415,15 @@ struct TodayContent: View {
     let onRefresh: @Sendable () async -> Void
     var tasksError: String?
     var mealsError: String?
+    var eventsError: String?
     var nutritionError: String?
     var onRetryTasks: (@Sendable () async -> Void)?
+    var onRetryEvents: (@Sendable () async -> Void)?
     var onRetryMeals: (@Sendable () async -> Void)?
     var onRetryNutrition: (@Sendable () async -> Void)?
     var tasksIsLoading = false
     var mealsIsLoading = false
+    var eventsIsLoading = false
     var nutritionIsLoading = false
     var highlights: WorkHighlightsModel?
     var browseCounts: BrowseCountsModel?
@@ -430,6 +437,7 @@ struct TodayContent: View {
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @State private var macDashboardWidth: CGFloat = 0
+    @State private var selectedEvent: CalendarEntry?
 
     private let pinned = EntityCatalog.pinnedSavedViews(surface: "home")
     private let browseEntities: [EntityDescriptor] = {
@@ -445,7 +453,7 @@ struct TodayContent: View {
         Group {
             if let message = TodayModel.failureMessage(
                 tasks: tasks, meals: meals, nutrition: nutrition,
-                changesError: highlights?.entries.isEmpty == true ? highlights?.error : nil)
+                changesError: highlights?.entries.isEmpty == true ? highlights?.error : nil, events: events)
             {
                 LoadFailureView(title: "Couldn’t load Today", message: message, retry: onRefresh)
             } else {
@@ -455,6 +463,19 @@ struct TodayContent: View {
                     iOSList
                 #endif
             }
+        }
+        .sheet(item: $selectedEvent) { entry in
+            NavigationStack {
+                CalendarEventDetail(entry: entry)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { selectedEvent = nil }
+                        }
+                    }
+            }
+            #if os(macOS)
+                .frame(minWidth: 360, minHeight: 280)
+            #endif
         }
         #if os(iOS)
             .navigationSubtitle(dynamicTypeSize.isAccessibilitySize ? "" : dateText)
@@ -480,6 +501,7 @@ struct TodayContent: View {
                     if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
                         TodayNeedsYouRows(model: needsYou, style: .cards)
                     }
+                    eventsSection
                     TodayGroup(section: .meals) { mealContent }
                     TodayGroup(section: .nutrition) { nutritionContent }
                     if !browseEntities.isEmpty {
@@ -560,6 +582,61 @@ struct TodayContent: View {
             .accessibilityIdentifier("today.work.all")
         #endif
         problemsLink
+    }
+
+    @ViewBuilder
+    private var eventsSection: some View {
+        switch events {
+        case .loading:
+            eventGroup { loadingRow("Loading calendar") }
+        case .failed(let message):
+            eventGroup { eventFailure(message) }
+        case .loaded(let entries):
+            if !entries.isEmpty || eventsError != nil {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    let schedule = TodaySchedule(entries: entries, now: context.date)
+                    if !schedule.isEmpty || eventsError != nil {
+                        eventGroup {
+                            ForEach(schedule.ongoing) { eventButton($0, ongoing: true) }
+                            ForEach(schedule.upcoming) { eventButton($0) }
+                            if !schedule.allDay.isEmpty {
+                                Text("All day")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityAddTraits(.isHeader)
+                                ForEach(schedule.allDay) { eventButton($0, compact: true) }
+                            }
+                            if let eventsError { eventFailure(eventsError) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func eventGroup(@ViewBuilder content: () -> some View) -> some View {
+        #if os(macOS)
+            MacTodayGroup(title: "Calendar", content: content)
+        #else
+            TodayGroup(section: .events, content: content)
+        #endif
+    }
+
+    private func eventButton(_ entry: CalendarEntry, compact: Bool = false, ongoing: Bool = false)
+        -> some View
+    {
+        Button {
+            selectedEvent = entry
+        } label: {
+            CalendarEventRow(entry: entry, compact: compact, ongoing: ongoing)
+        }
+        .todayRowStyle()
+    }
+
+    private func eventFailure(_ message: String) -> some View {
+        InlineLoadFailure(
+            message: message, isRetrying: eventsIsLoading, retry: onRetryEvents ?? onRefresh)
     }
 
     @ViewBuilder private var mealContent: some View {
@@ -728,6 +805,7 @@ struct TodayContent: View {
 
         private var macRightColumn: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+                eventsSection
                 MacTodayGroup(title: TodaySection.meals.rawValue) { mealContent }
                 MacTodayGroup(title: TodaySection.nutrition.rawValue) { nutritionContent }
                 MacTodayGroup(title: "Recent changes") { recentChanges }

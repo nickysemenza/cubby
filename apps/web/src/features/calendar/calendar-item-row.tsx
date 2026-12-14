@@ -1,4 +1,5 @@
 import {
+  type EntityCalendarItem,
   type CalendarItem,
   calendarItemLateDays,
 } from "@cubby/schemas/calendar";
@@ -15,6 +16,12 @@ import { shiftPlainDate } from "~/lib/household-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 
+import {
+  calendarEventClass,
+  calendarEventLabel,
+  calendarEventStyle,
+  calendarEventTitle,
+} from "./calendar-event-style";
 import {
   type CalendarMoneyTone,
   calendarItemPresentation,
@@ -39,7 +46,10 @@ type CardPersonMark = {
 };
 
 function cardPersonMarks(
-  item: Extract<CalendarItem, { kind: "expense" | "purchase" | "shipment" }>,
+  item: Extract<
+    EntityCalendarItem,
+    { kind: "expense" | "purchase" | "shipment" }
+  >,
   showInherited: boolean,
 ): CardPersonMark[] {
   const marks: CardPersonMark[] = [];
@@ -76,7 +86,7 @@ function CalendarBeneficiaries({
   compact = false,
   showInherited = false,
 }: {
-  item: CalendarItem;
+  item: EntityCalendarItem;
   compact?: boolean;
   showInherited?: boolean;
 }) {
@@ -136,7 +146,7 @@ function CalendarBeneficiaries({
  * (a meal, a purchase's product, a parcel's contents), else nothing.
  */
 function useCalendarItemImage(
-  item: CalendarItem,
+  item: EntityCalendarItem,
   card: ReturnType<typeof calendarItemPresentation>["card"],
 ) {
   const resolvedImage = useEntityDisplayImage({
@@ -193,7 +203,7 @@ const TENTATIVE_CARD_CLASS = {
 } as const;
 
 /** The date a late record was due: a Task's last due day, an Expense's date. */
-const dueDay = (item: CalendarItem) =>
+const dueDay = (item: EntityCalendarItem) =>
   formatCalendarDay(
     item.kind === "task"
       ? shiftPlainDate(item.endDateExclusive, -1)
@@ -211,7 +221,7 @@ function CalendarItemGlance({
   item,
   brief,
 }: {
-  item: CalendarItem;
+  item: EntityCalendarItem;
   brief: boolean;
 }) {
   const today = useHouseholdToday();
@@ -308,6 +318,7 @@ function CalendarItemGlance({
  * record's 2px kind edge unless `edge` is false, as inside a tinted bar that
  * already carries the colour.
  */
+
 function CalendarItemPresentation({
   item,
   variant,
@@ -317,6 +328,19 @@ function CalendarItemPresentation({
   variant: CalendarItemPresentationVariant;
   edge?: boolean;
 }) {
+  if (item.kind === "event")
+    return (
+      <span
+        title={calendarEventLabel(item)}
+        className={cn(
+          calendarEventClass,
+          "block min-w-0 flex-1 truncate rounded-sm py-0.5 text-xs",
+        )}
+        style={calendarEventStyle(item)}
+      >
+        {calendarEventTitle(item)}
+      </span>
+    );
   if (variant === "line" || variant === "brief")
     return <CalendarItemGlance item={item} brief={variant === "brief"} />;
   return <CalendarItemCard item={item} variant={variant} edge={edge} />;
@@ -327,7 +351,7 @@ function CalendarItemCard({
   variant,
   edge,
 }: {
-  item: CalendarItem;
+  item: EntityCalendarItem;
   variant: "card" | "row";
   edge: boolean;
 }) {

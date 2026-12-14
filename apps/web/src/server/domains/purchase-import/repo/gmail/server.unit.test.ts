@@ -11,6 +11,7 @@ const NOW = new Date("2026-09-19T12:00:00.000Z");
 const account = (
   patch: Partial<GmailAccountTokenRecord> = {},
 ): GmailAccountTokenRecord => ({
+  id: "account-placeholder",
   userId: "user-placeholder",
   providerId: "google",
   accessToken: "access-old",
@@ -24,13 +25,14 @@ describe("Gmail Better Auth token boundary", () => {
     "refreshes expired Google credentials with readOnly=%s",
     async (readOnly) => {
       let stored = account();
-      const update = vi.fn(async (_userId, patch) => {
+      const update = vi.fn(async (_accountId, patch) => {
         stored = {
           ...stored,
           accessToken: patch.accessToken,
           refreshToken: patch.refreshToken ?? stored.refreshToken,
           accessTokenExpiresAt: patch.accessTokenExpiresAt,
         };
+        return true;
       });
       const requests: { url: string; body: string }[] = [];
       const resolve = createGmailAccessTokenResolver({
@@ -63,7 +65,21 @@ describe("Gmail Better Auth token boundary", () => {
           body: expect.stringContaining("grant_type=refresh_token"),
         },
       ]);
-      expect(update).toHaveBeenCalledTimes(readOnly ? 0 : 1);
+      expect(update.mock.calls).toEqual(
+        readOnly
+          ? []
+          : [
+              [
+                "account-placeholder",
+                {
+                  accessToken: "access-new",
+                  accessTokenExpiresAt: new Date("2026-09-19T12:30:00.000Z"),
+                  refreshToken: "refresh-rotated",
+                },
+                "refresh-placeholder",
+              ],
+            ],
+      );
       expect(stored.refreshToken).toBe(
         readOnly ? "refresh-placeholder" : "refresh-rotated",
       );
@@ -79,7 +95,7 @@ describe("Gmail Better Auth token boundary", () => {
             accessToken: "access-fresh",
             accessTokenExpiresAt: new Date("2026-09-19T14:00:00.000Z"),
           }),
-        updateGoogleAccount: async () => undefined,
+        updateGoogleAccount: async () => true,
       },
       clientId: "client-placeholder",
       clientSecret: "secret-placeholder",
@@ -99,7 +115,7 @@ describe("Gmail Better Auth token boundary", () => {
     const resolve = createGmailAccessTokenResolver({
       store: {
         findGoogleAccount: async () => account(),
-        updateGoogleAccount: async () => undefined,
+        updateGoogleAccount: async () => true,
       },
       clientId: "client-placeholder",
       clientSecret: "secret-placeholder",
@@ -123,7 +139,7 @@ describe("Gmail Better Auth token boundary", () => {
     const resolve = createGmailAccessTokenResolver({
       store: {
         findGoogleAccount: async () => account({ refreshToken: null }),
-        updateGoogleAccount: async () => undefined,
+        updateGoogleAccount: async () => true,
       },
       clientId: "client-placeholder",
       clientSecret: "secret-placeholder",
@@ -132,6 +148,36 @@ describe("Gmail Better Auth token boundary", () => {
 
     await expect(resolve("user-placeholder")).rejects.toBeInstanceOf(
       GmailAuthorizationError,
+    );
+  });
+
+  it("returns the winning token when the fenced write declines", async () => {
+    const winner = account({
+      accessToken: "access-winner",
+      accessTokenExpiresAt: new Date("2026-09-19T13:00:00.000Z"),
+    });
+    const find = vi
+      .fn<() => Promise<GmailAccountTokenRecord | null>>()
+      .mockResolvedValueOnce(account())
+      .mockResolvedValueOnce(winner);
+    const update = vi.fn(async () => false);
+    const resolve = createGmailAccessTokenResolver({
+      store: { findGoogleAccount: find, updateGoogleAccount: update },
+      clientId: "client-placeholder",
+      clientSecret: "secret-placeholder",
+      now: () => NOW,
+      fetcher: async () =>
+        Response.json({ access_token: "access-attempted", expires_in: 600 }),
+    });
+
+    await expect(resolve("user-placeholder")).resolves.toEqual({
+      accessToken: "access-winner",
+      accessTokenExpiresAt: winner.accessTokenExpiresAt,
+    });
+    expect(update).toHaveBeenCalledWith(
+      "account-placeholder",
+      expect.objectContaining({ accessToken: "access-attempted" }),
+      "refresh-placeholder",
     );
   });
 });

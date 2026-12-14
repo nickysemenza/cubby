@@ -105,6 +105,7 @@ function peekPlacement(cell: DOMRect): CSSProperties {
 export function CalendarDayInteractionProvider({
   days,
   columns = 7,
+  verticalDay,
   today,
   selectedDay,
   onSelectDay,
@@ -117,6 +118,7 @@ export function CalendarDayInteractionProvider({
   days: readonly string[];
   /** Days per row: what ↑/↓ step by. */
   columns?: number;
+  verticalDay?: (day: string, direction: -1 | 1) => string | undefined;
   today: string;
   selectedDay?: string;
   onSelectDay: (day: string) => void;
@@ -217,7 +219,11 @@ export function CalendarDayInteractionProvider({
                 ? columns
                 : 0;
       if (step === 0) return;
-      const next = current.days[current.days.indexOf(day) + step];
+      const vertical = event.key === "ArrowUp" || event.key === "ArrowDown";
+      const next =
+        vertical && verticalDay
+          ? verticalDay(day, step < 0 ? -1 : 1)
+          : current.days[current.days.indexOf(day) + step];
       event.preventDefault();
       if (!next) return;
       moveFocus(next);
@@ -230,7 +236,7 @@ export function CalendarDayInteractionProvider({
       // With the inspector open, it follows the focused day.
       if (current.selectedDay) current.onSelectDay(next);
     },
-    [columns, moveFocus, openPeek, renderPeek],
+    [columns, moveFocus, openPeek, renderPeek, verticalDay],
   );
 
   const onPointerDown = useCallback(

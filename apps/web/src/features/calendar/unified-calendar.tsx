@@ -1,5 +1,6 @@
 import {
   calendarItemKey,
+  isEntityCalendarItem,
   sumCalendarDays,
   type CalendarDaySummary,
   type CalendarItem,
@@ -106,8 +107,19 @@ import {
   type CalendarCreatableKind,
   CalendarDayPeekBody,
 } from "./calendar-day-panel";
+import {
+  calendarEventClass,
+  calendarEventLabel,
+  calendarEventStyle,
+  calendarEventTitle,
+  eventColor,
+} from "./calendar-event-style";
 import type { CalendarKindCounts } from "./calendar-filter-bar";
 import type { CalendarFilters } from "./calendar-filters";
+import {
+  CalendarGoogleControls,
+  type CalendarGoogleOptions,
+} from "./calendar-google-controls";
 import type { CalendarShade } from "./calendar-heat";
 import {
   CalendarDayInspector,
@@ -115,6 +127,7 @@ import {
   calendarInspectorTitle,
   CalendarRangeInspector,
   CalendarRecordInspector,
+  findCalendarEvent,
   calendarRecordSeedName,
 } from "./calendar-inspector";
 import { CalendarItemPresentation } from "./calendar-item-row";
@@ -149,6 +162,7 @@ import {
   type CalendarRecordRef,
   formatCalendarRecord,
 } from "./calendar-search";
+import { type CalendarYearLayout, yearLayouts } from "./calendar-search";
 
 import "./calendar.css";
 
@@ -157,7 +171,12 @@ const CALENDAR_ACTIVATION = {
   touchTolerancePx: 12,
 } as const;
 function defaultCreateKind(source?: CalendarSourceKind): CalendarCreatableKind {
-  const entity = source === "spending" ? "expense" : (source ?? "meal");
+  const entity =
+    source === "spending"
+      ? "expense"
+      : source === undefined || source === "event"
+        ? "meal"
+        : source;
   return entity === "planting" || entity === "shipment" ? "task" : entity;
 }
 const NO_EVENTS: CalendarEvent<CalendarGridDatum>[] = [];
@@ -246,6 +265,9 @@ interface UnifiedCalendarProps {
   /** How the long periods shade their days; the host keeps it (the URL). */
   shade?: CalendarShade;
   onShadeChange?: (shade: CalendarShade) => void;
+  yearLayout?: CalendarYearLayout;
+  onYearLayoutChange?: (layout: CalendarYearLayout) => void;
+  googleOptions?: Omit<CalendarGoogleOptions, "timed">;
   onPeriodChange: (period: CalendarViewPeriod) => void;
   onDateChange: (date?: string) => void;
   /**
@@ -296,10 +318,10 @@ const toEvent = (
   today: string,
   rolled: { date: string; keys: ReadonlySet<string> },
 ): CalendarEvent<CalendarGridDatum> => {
-  const { color, priority, dashed } = calendarItemPresentation(
-    item,
-    today,
-  ).event;
+  const { color, priority, dashed } =
+    item.kind === "event"
+      ? { color: eventColor(item), priority: 0, dashed: false }
+      : calendarItemPresentation(item, today).event;
   const key = calendarItemKey(item);
   const onRolledDay = rolled.keys.has(key);
   return {
@@ -307,7 +329,7 @@ const toEvent = (
     priority: onRolledDay ? LATE_PRIORITY + priority : priority,
     className: dashed && spansDays(item) ? DASHED_BAR : undefined,
     id: key,
-    title: item.title,
+    title: item.kind === "event" ? calendarEventTitle(item) : item.title,
     start: householdCalendarDate(onRolledDay ? rolled.date : item.startDate),
     end: householdCalendarDate(
       onRolledDay ? shiftPlainDate(rolled.date, 1) : item.endDateExclusive,
@@ -361,6 +383,12 @@ function CalendarGridEvent({
 }: EventCalendarRenderEventProps<CalendarGridDatum>) {
   const datum = occurrence.event.data;
   if (!datum) return occurrence.event.title;
+  if (datum.kind === "event")
+    return (
+      <span className="min-w-0 truncate py-0.5 text-xs">
+        {occurrence.event.title}
+      </span>
+    );
   if (segment.lane === undefined && datum.kind !== "planting-season")
     return (
       <CalendarItemPresentation item={datum} variant={density ?? "line"} />
@@ -390,6 +418,23 @@ function CalendarGridEvent({
         </>
       )}
     </span>
+  );
+}
+
+function renderGoogleEventRoot({
+  occurrence,
+}: EventCalendarRenderEventProps<CalendarGridDatum>) {
+  const item = occurrence.event.data;
+  if (item?.kind !== "event") return undefined;
+  const label = calendarEventLabel(item);
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      className={calendarEventClass}
+      style={calendarEventStyle(item)}
+    />
   );
 }
 
@@ -499,6 +544,9 @@ export function UnifiedCalendar({
   onShowAllKinds,
   shade: hostShade,
   onShadeChange,
+  yearLayout = "weeks",
+  onYearLayoutChange,
+  googleOptions,
   onPeriodChange,
   onDateChange,
   onPeriodDateChange,
@@ -590,7 +638,8 @@ export function UnifiedCalendar({
     (item: CalendarInspectTarget): CalendarRecordRef => {
       const record = { kind: item.kind, id: item.id };
       recordNames.current.set(formatCalendarRecord(record), item.title);
-      void prefetchEntityPreview(queryClient, item.kind, item.id);
+      if (item.kind !== "event")
+        void prefetchEntityPreview(queryClient, item.kind, item.id);
       return record;
     },
     [queryClient],
@@ -696,6 +745,7 @@ export function UnifiedCalendar({
       <CalendarRecordInspector
         record={inspectorRoot.record}
         seedName={recordSeedName}
+        event={findCalendarEvent(inspectorRoot.record, cachedRange?.items)}
         onClose={closeInspector}
       />
     )
@@ -799,12 +849,36 @@ export function UnifiedCalendar({
                 if (next) onPeriodChange(next.value);
               }}
             />
+            {googleOptions && (
+              <CalendarGoogleControls
+                options={{
+                  ...googleOptions,
+                  timed: filters?.includeTimed ?? period !== "year",
+                }}
+              />
+            )}
             <CalendarMoreMenu items={menu} />
           </div>
         </Row>
         {filterControls || surface.kind === "long" ? (
           <Row align="center" wrap gap="xs">
             {filterControls}
+            {period === "year" && onYearLayoutChange && (
+              <Picker<CalendarYearLayout>
+                mode="segmented"
+                label="Year layout"
+                options={[
+                  { value: "weeks", label: "Weeks" },
+                  { value: "months", label: "Month rows" },
+                  { value: "continuous", label: "Continuous" },
+                ]}
+                value={yearLayout}
+                onValueChange={(value) => {
+                  const layout = yearLayouts.find((kind) => kind === value);
+                  if (layout) onYearLayoutChange(layout);
+                }}
+              />
+            )}
             {surface.kind === "long" ? (
               <CalendarShadeControl shade={shade} onShadeChange={changeShade} />
             ) : null}
@@ -845,6 +919,7 @@ export function UnifiedCalendar({
                     surface={surface}
                     anchor={anchor}
                     activePeriod={activePeriod}
+                    yearLayout={yearLayout}
                   />
                 }
               >
@@ -864,6 +939,7 @@ export function UnifiedCalendar({
                     shownKinds={shownKinds}
                     dinnersMetric={!lockedKinds && shownKinds.includes("meal")}
                     shade={shade}
+                    yearLayout={yearLayout}
                     selectedDay={selection.day}
                     onSelectDay={selectDay}
                     onInspect={inspectOnDay}
@@ -908,10 +984,12 @@ export function UnifiedCalendar({
 /** Each surface's own frame while its period streams, never another period's records. */
 function CalendarPeriodPlaceholder({
   surface,
+  yearLayout,
   anchor,
   activePeriod,
 }: {
   surface: CalendarSurface;
+  yearLayout: CalendarYearLayout;
   anchor: Date;
   activePeriod: ActivePeriod;
 }) {
@@ -940,6 +1018,7 @@ function CalendarPeriodPlaceholder({
       return (
         <CalendarLongPeriodPlaceholder
           period={surface.period}
+          yearLayout={yearLayout}
           start={activePeriod.startDate}
           end={activePeriod.endDateExclusive}
         />
@@ -1058,6 +1137,7 @@ function CalendarRangeRead({
   shownKinds,
   dinnersMetric,
   shade,
+  yearLayout,
   selectedDay,
   onSelectDay,
   onInspect,
@@ -1076,6 +1156,7 @@ function CalendarRangeRead({
   /** The week gutter's Dinners x/7: off when meals are hidden or kinds are pinned. */
   dinnersMetric: boolean;
   shade: CalendarShade;
+  yearLayout: CalendarYearLayout;
   selectedDay?: string;
   onSelectDay: (day?: string) => void;
   /** A record opened on the day it was clicked on. */
@@ -1091,22 +1172,30 @@ function CalendarRangeRead({
     calendar.range.queryOptions(input),
   );
   usePrefetchNeighbours(neighbours);
-  const { items, days: summaries, rollForward, plantingSeasons } = data;
+  const { days: summaries, rollForward, plantingSeasons } = data;
+  const items = data.items;
+  const entityItems = useMemo(
+    () => items.filter(isEntityCalendarItem),
+    [items],
+  );
   const imageRefs = useMemo<EntityRef[]>(
     () => [
-      ...items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
+      ...entityItems.map((item) => ({
+        entityKind: item.kind,
+        entityId: item.id,
+      })),
       ...items.flatMap((item) =>
         item.kind === "shipment" && item.carrierId
           ? [{ entityKind: "vendor" as const, entityId: item.carrierId }]
           : [],
       ),
     ],
-    [items],
+    [items, entityItems],
   );
   const seededImages = useMemo(
     () =>
       Object.fromEntries([
-        ...items.map((item) => [
+        ...entityItems.map((item) => [
           entityDisplayImageKey({ entityKind: item.kind, entityId: item.id }),
           fieldValueOf(item.source.fields.displayImages)?.[0] ?? null,
         ]),
@@ -1124,7 +1213,7 @@ function CalendarRangeRead({
             : [],
         ),
       ]),
-    [items],
+    [items, entityItems],
   );
 
   const rolled = useMemo(
@@ -1391,6 +1480,7 @@ function CalendarRangeRead({
       ) : surface.kind === "long" ? (
         <CalendarLongPeriod
           period={surface.period}
+          yearLayout={yearLayout}
           start={activePeriod.startDate}
           end={activePeriod.endDateExclusive}
           items={items}
@@ -1437,6 +1527,7 @@ function CalendarRangeRead({
               timeZone={HOUSEHOLD_TIMEZONE}
               activation={CALENDAR_ACTIVATION}
               renderEvent={CalendarGridEvent}
+              renderEventRoot={renderGoogleEventRoot}
               renderWeekRail={renderWeekRail}
               renderDayNote={renderDayNote}
               renderDaySlot={renderDaySlot}

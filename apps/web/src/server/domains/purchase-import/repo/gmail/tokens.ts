@@ -1,21 +1,20 @@
-import { z } from "zod";
-
 import type { UnparsedError } from "~/lib/error-utils";
 import {
   GmailApiError,
   type GmailProvider,
 } from "~/server/domains/purchase-import/repo/gmail/types";
-
 import {
-  createGmailApiClient,
-  gmailRequestSignal,
-  type GmailFetcher,
-} from "./client";
+  resolveAndPersistGoogleAccessToken,
+  type GoogleAccessToken,
+  type GoogleOAuthRefreshOptions,
+  type GoogleOAuthTokenPatch,
+} from "~/server/lib/google-oauth";
 
-const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
-const DEFAULT_REFRESH_SKEW_MS = 60_000;
+import { createGmailApiClient, type GmailFetcher } from "./client";
 
 export type GmailAccountTokenRecord = {
+  /** The exact Better Auth `account.id` this record was read from. */
+  id: string;
   userId: string;
   providerId: string;
   accessToken: string | null;
@@ -23,24 +22,22 @@ export type GmailAccountTokenRecord = {
   accessTokenExpiresAt: Date | null;
 };
 
-export type GmailAccountTokenPatch = {
-  accessToken: string;
-  accessTokenExpiresAt: Date;
-  refreshToken?: string;
-};
+type GmailAccountTokenPatch = GoogleOAuthTokenPatch;
 
 export interface GmailAccountTokenStore {
   findGoogleAccount(userId: string): Promise<GmailAccountTokenRecord | null>;
+  /**
+   * Persist refreshed tokens to exactly `accountId`, fenced on the refresh
+   * token the refresh used and on expiry; false when another write won.
+   */
   updateGoogleAccount(
-    userId: string,
+    accountId: string,
     patch: GmailAccountTokenPatch,
-  ): Promise<void>;
+    usedRefreshToken: string,
+  ): Promise<boolean>;
 }
 
-export type GmailAccessToken = {
-  accessToken: string;
-  accessTokenExpiresAt: Date | null;
-};
+export type GmailAccessToken = GoogleAccessToken;
 
 export class GmailAuthorizationError extends Error {
   readonly code = "gmail_authorization_required";
@@ -72,117 +69,33 @@ export type GmailTokenResolverOptions = {
   signal?: AbortSignal;
 };
 
-const googleRefreshResponse = z.object({
-  access_token: z.string().optional(),
-  expires_in: z.number().finite().optional(),
-  refresh_token: z.string().optional(),
-  error: z.string().optional(),
-  error_description: z.string().optional(),
-});
-type GoogleRefreshResponse = z.infer<typeof googleRefreshResponse>;
-
-const isUsableToken = (value: unknown): value is string =>
-  z.string().min(1).safeParse(value).success;
-
-const isFresh = (
-  account: GmailAccountTokenRecord,
-  now: Date,
-  refreshSkewMs: number,
-): account is GmailAccountTokenRecord & {
-  accessToken: string;
-  accessTokenExpiresAt: Date;
-} =>
-  isUsableToken(account.accessToken) &&
-  account.accessTokenExpiresAt !== null &&
-  account.accessTokenExpiresAt.getTime() > now.getTime() + refreshSkewMs;
-
-const parseRefreshResponse = async (
-  response: Response,
-  signal: AbortSignal,
-): Promise<GoogleRefreshResponse> => {
-  let body: GoogleRefreshResponse = {};
-  try {
-    body = googleRefreshResponse.parse(await response.json());
-  } catch {
-    // An aborted body read is a timeout or lost claim, not a refusal.
-    signal.throwIfAborted();
-    // SILENT: an unparseable body leaves `body` at its `{}` default; the
-    // `!response.ok` branch below already falls back to `HTTP ${status}`
-    // when none of `body`'s fields are usable.
-  }
-  if (!response.ok) {
-    const detail = isUsableToken(body.error_description)
-      ? body.error_description
-      : isUsableToken(body.error)
-        ? body.error
-        : `HTTP ${response.status}`;
-    throw new GmailAuthorizationError(`Gmail token refresh failed: ${detail}`);
-  }
-  return body;
-};
-
 export const createGmailAccessTokenResolver = (
   options: GmailTokenResolverOptions,
 ): ((userId: string) => Promise<GmailAccessToken>) => {
-  const fetcher = options.fetcher ?? fetch;
-  const now = options.now ?? (() => new Date());
-  const refreshSkewMs = options.refreshSkewMs ?? DEFAULT_REFRESH_SKEW_MS;
-  const tokenEndpoint = options.tokenEndpoint ?? GOOGLE_TOKEN_ENDPOINT;
-
-  return async (userId) => {
-    const account = await options.store.findGoogleAccount(userId);
-    if (!account || account.providerId !== "google") {
-      throw new GmailAuthorizationError("No Google account is connected");
-    }
-
-    const current = now();
-    if (isFresh(account, current, refreshSkewMs)) {
-      return {
-        accessToken: account.accessToken,
-        accessTokenExpiresAt: account.accessTokenExpiresAt,
-      };
-    }
-
-    if (!isUsableToken(account.refreshToken)) {
-      throw new GmailAuthorizationError(
-        "The connected Google account has no refresh token; reconnect Gmail",
-      );
-    }
-
-    const signal = gmailRequestSignal(options.signal);
-    const response = await fetcher(tokenEndpoint, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: options.clientId,
-        client_secret: options.clientSecret,
-        grant_type: "refresh_token",
-        refresh_token: account.refreshToken,
-      }).toString(),
-      signal,
-    }).catch((error: unknown) => {
-      signal.throwIfAborted();
-      throw error;
-    });
-    const body = await parseRefreshResponse(response, signal);
-    if (!isUsableToken(body.access_token)) {
-      throw new GmailAuthorizationError(
-        "Gmail token refresh returned no access token",
-      );
-    }
-    const expiresIn = Math.max(0, body.expires_in ?? 3600);
-    const accessTokenExpiresAt = new Date(current.getTime() + expiresIn * 1000);
-    const patch: GmailAccountTokenPatch = {
-      accessToken: body.access_token,
-      accessTokenExpiresAt,
-    };
-    if (isUsableToken(body.refresh_token)) {
-      patch.refreshToken = body.refresh_token;
-    }
-    if (!options.readOnly)
-      await options.store.updateGoogleAccount(userId, patch);
-    return { accessToken: body.access_token, accessTokenExpiresAt };
+  const refreshOptions: GoogleOAuthRefreshOptions = {
+    clientId: options.clientId,
+    clientSecret: options.clientSecret,
+    tokenEndpoint: options.tokenEndpoint,
+    fetcher: options.fetcher,
+    now: options.now,
+    refreshSkewMs: options.refreshSkewMs,
+    signal: options.signal,
+    product: "Gmail",
+    authorizationError: (message) => new GmailAuthorizationError(message),
   };
+
+  // The shared loop persists to the loaded row's exact `account.id` and, when
+  // its fence declines, returns the winning token instead of the stale one.
+  return (userId) =>
+    resolveAndPersistGoogleAccessToken(
+      async () => {
+        const account = await options.store.findGoogleAccount(userId);
+        return account?.providerId === "google" ? account : null;
+      },
+      (accountId, patch, usedRefreshToken) =>
+        options.store.updateGoogleAccount(accountId, patch, usedRefreshToken),
+      { ...refreshOptions, readOnly: options.readOnly },
+    );
 };
 
 export type GmailProviderFactoryOptions = GmailTokenResolverOptions & {

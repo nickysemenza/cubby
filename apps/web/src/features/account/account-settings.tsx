@@ -1,5 +1,5 @@
 import { getErrorMessage } from "@cubby/shared";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -15,9 +15,17 @@ import {
   authSessionsQuery,
   unwrapAuth,
 } from "~/features/account/account-queries";
+import {
+  GoogleCalendarPicker,
+  useGrantGoogleCalendar,
+} from "~/features/calendar/google-calendar-picker";
+import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { authClient } from "~/lib/auth-client";
-import { hasGmailReadonlyScope } from "~/lib/google-auth";
-import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
+import {
+  hasGmailReadonlyScope,
+  hasGoogleCalendarReadonlyScope,
+} from "~/lib/google-auth";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
@@ -164,6 +172,7 @@ function ProfileSettings() {
 
 function SignInSettings() {
   const accounts = useQuery(authAccountsQuery);
+  const queryClient = useQueryClient();
   if (accounts.isError)
     return (
       <ErrorDisplay
@@ -179,20 +188,44 @@ function SignInSettings() {
     (account) => account.providerId === "google",
   );
   return (
-    <RecordList
-      aria-label="Sign-in methods"
-      state={accounts.isPending ? { status: "pending", rows: 2 } : undefined}
-    >
-      <PasswordRow hasPassword={credential !== undefined} />
-      <GoogleRow
-        accountId={google?.id}
-        linkedAt={google?.createdAt}
-        gmail={hasGmailReadonlyScope(google?.scopes)}
-        onUnlinked={async () => {
-          await accounts.refetch();
-        }}
-      />
-    </RecordList>
+    <div className="space-y-4">
+      <RecordList
+        aria-label="Sign-in methods"
+        state={accounts.isPending ? { status: "pending", rows: 2 } : undefined}
+      >
+        <PasswordRow hasPassword={credential !== undefined} />
+        <GoogleRow
+          accountId={google?.id}
+          linkedAt={google?.createdAt}
+          gmail={hasGmailReadonlyScope(google?.scopes)}
+          calendarAccess={hasGoogleCalendarReadonlyScope(google?.scopes)}
+          onUnlinked={async () => {
+            // Unlinking drops the account's calendars and their events.
+            await Promise.all([
+              accounts.refetch(),
+              invalidateOperationTags(
+                queryClient,
+                rippleFor(["calendarGoogle", "calendarRange"]),
+              ),
+            ]);
+          }}
+        />
+      </RecordList>
+      {accounts.isSuccess && (
+        <section aria-labelledby="settings-google-calendars">
+          <h3
+            id="settings-google-calendars"
+            className="mb-2 text-sm font-semibold"
+          >
+            Google calendars
+          </h3>
+          <GoogleCalendarPicker
+            callbackURL="/settings#sign-in"
+            showGrant={false}
+          />
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -314,26 +347,18 @@ function GoogleRow({
   accountId,
   linkedAt,
   gmail,
+  calendarAccess,
   onUnlinked,
 }: {
   accountId: string | undefined;
   linkedAt: Date | undefined;
   gmail: boolean;
+  calendarAccess: boolean;
   onUnlinked: () => Promise<void>;
 }) {
   const linked = accountId !== undefined;
   const [confirmUnlink, setConfirmUnlink] = useState(false);
-  const link = useMutation({
-    // Navigates to Google on success; the account list refreshes on return.
-    mutationFn: () =>
-      unwrapAuth(
-        authClient.linkSocial({
-          provider: "google",
-          callbackURL: "/settings#sign-in",
-          scopes: [GMAIL_READONLY_SCOPE],
-        }),
-      ),
-  });
+  const link = useGrantGoogleCalendar("/settings#sign-in");
   const unlink = useMutation({
     mutationFn: (id: string) =>
       unwrapAuth(authClient.unlinkAccount({ accountId: id })),
@@ -352,9 +377,8 @@ function GoogleRow({
         secondary={
           linked ? (
             <>
-              {gmail
-                ? "Linked with read-only Gmail access"
-                : "Linked; read-only Gmail access is missing"}
+              Gmail {gmail ? "connected" : "access not granted"} · Calendar{" "}
+              {calendarAccess ? "connected" : "access not granted"}
               {linkedAt ? (
                 <>
                   {" · since "}
@@ -368,13 +392,25 @@ function GoogleRow({
         }
         actions={
           linked ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setConfirmUnlink(true)}
-            >
-              Unlink
-            </Button>
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {!calendarAccess && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={link.isPending}
+                  onClick={() => link.mutate()}
+                >
+                  {link.isPending ? "Opening Google…" : "Grant Calendar access"}
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirmUnlink(true)}
+              >
+                Unlink
+              </Button>
+            </div>
           ) : (
             <Button
               size="sm"
@@ -389,7 +425,7 @@ function GoogleRow({
       <ConfirmDialog
         irreversible={false}
         title="Unlink Google?"
-        description="You can no longer sign in with Google, and Gmail order discovery stops until you link it again."
+        description="You can no longer sign in with Google, and Gmail order discovery and Google Calendar sync stop until you link it again."
         action="Unlink"
         pendingAction="Unlinking…"
         pending={unlink.isPending}

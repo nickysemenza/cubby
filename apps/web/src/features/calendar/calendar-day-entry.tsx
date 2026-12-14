@@ -1,6 +1,7 @@
 import {
   CALENDAR_PLANTING_MILESTONE_LABELS,
   calendarItemKey,
+  type EntityCalendarItem,
   type CalendarItem,
 } from "@cubby/schemas/calendar";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
@@ -24,6 +25,12 @@ import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 import { OpenIcon } from "~/ui/icons/open.gen";
 
+import {
+  calendarEventClass,
+  calendarEventLabel,
+  calendarEventStyle,
+  calendarEventTitle,
+} from "./calendar-event-style";
 import {
   type CalendarMoneyTone,
   calendarItemPresentation,
@@ -53,7 +60,7 @@ type EntryFact = {
 const dayLabel = (day: string) => formatCalendarDay(day, "weekdayMonthDay");
 
 /** The item's days: its span when it crosses days, else its one day. */
-const whenLabel = (item: CalendarItem, today: string) =>
+const whenLabel = (item: EntityCalendarItem, today: string) =>
   itemSpanLabel(item, today || undefined) ?? dayLabel(item.startDate);
 
 const present = (
@@ -65,7 +72,7 @@ const present = (
  * project, subject and trade, so a member can read a task without leaving
  * the day. Every kind keeps its money, people and any record gap.
  */
-function entryFacts(item: CalendarItem, today: string): EntryFact[] {
+function entryFacts(item: EntityCalendarItem, today: string): EntryFact[] {
   const { card } = calendarItemPresentation(item, today);
   const gap: EntryFact | null = card.gap
     ? { label: "Needs", value: card.gap, tone: "warning" }
@@ -208,12 +215,12 @@ function CalendarDayEntry({
   onExpandedChange,
   onOpen,
 }: {
-  item: CalendarItem;
+  item: EntityCalendarItem;
   today: string;
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
   /** Opens the full record; absent, the entry only expands. */
-  onOpen?: (item: CalendarItem) => void;
+  onOpen?: (item: EntityCalendarItem) => void;
 }) {
   const detailsId = useId();
   const resolvedImage = useEntityDisplayImage({
@@ -359,8 +366,9 @@ function CalendarDayEntry({
 export function useCalendarEntryExpansion() {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   return {
-    isExpanded: (item: CalendarItem) => expandedKey === calendarItemKey(item),
-    setExpanded: (item: CalendarItem, expanded: boolean) =>
+    isExpanded: (item: EntityCalendarItem) =>
+      expandedKey === calendarItemKey(item),
+    setExpanded: (item: EntityCalendarItem, expanded: boolean) =>
       setExpandedKey(expanded ? calendarItemKey(item) : null),
   };
 }
@@ -369,6 +377,7 @@ export type CalendarEntryExpansion = ReturnType<
 >;
 
 /** A run of entries under thin rules. */
+
 export function CalendarDayEntryList({
   items,
   today,
@@ -393,16 +402,51 @@ export function CalendarDayEntryList({
         className,
       )}
     >
-      {items.map((item) => (
-        <CalendarDayEntry
-          key={calendarItemKey(item)}
-          item={item}
-          today={today}
-          expanded={expansion.isExpanded(item)}
-          onExpandedChange={(expanded) => expansion.setExpanded(item, expanded)}
-          onOpen={onOpen}
-        />
-      ))}
+      {items.map((item) =>
+        item.kind === "event" ? (
+          <li
+            key={calendarItemKey(item)}
+            className="px-[var(--calendar-entry-inset,0.75rem)] py-1"
+          >
+            {onOpen ? (
+              <button
+                type="button"
+                className={cn(
+                  calendarEventClass,
+                  "block w-full rounded-sm py-2 text-start text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
+                )}
+                style={calendarEventStyle(item)}
+                title={calendarEventLabel(item)}
+                aria-label={calendarEventLabel(item)}
+                data-calendar-entry-toggle=""
+                onKeyDown={stepEntryFocus}
+                onClick={() => onOpen(item)}
+              >
+                {calendarEventTitle(item)}
+              </button>
+            ) : (
+              <p
+                className={cn(calendarEventClass, "rounded-sm py-2 text-xs")}
+                style={calendarEventStyle(item)}
+                title={calendarEventLabel(item)}
+              >
+                {calendarEventTitle(item)}
+              </p>
+            )}
+          </li>
+        ) : (
+          <CalendarDayEntry
+            key={calendarItemKey(item)}
+            item={item}
+            today={today}
+            expanded={expansion.isExpanded(item)}
+            onExpandedChange={(expanded) =>
+              expansion.setExpanded(item, expanded)
+            }
+            onOpen={onOpen}
+          />
+        ),
+      )}
     </ul>
   );
 }

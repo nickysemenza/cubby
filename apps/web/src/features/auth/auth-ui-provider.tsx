@@ -6,7 +6,10 @@ import { toast } from "sonner";
 import { z } from "zod";
 
 import { authClient } from "~/lib/auth-client";
-import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
+import {
+  GMAIL_READONLY_SCOPE,
+  GOOGLE_CALENDAR_READONLY_SCOPE,
+} from "~/lib/google-auth-constants";
 
 // Scoped to the better-auth-ui sign-in views (`/auth/$authView`) rather than
 // the root provider, so the library loads with that route chunk instead of
@@ -41,7 +44,7 @@ const signInWithGoogle = (params: unknown) => {
     errorCallbackURL: "/auth/sign-in?google_error=true",
     fetchOptions: { throw: true },
     requestSignUp: false,
-    scopes: [GMAIL_READONLY_SCOPE],
+    scopes: [GMAIL_READONLY_SCOPE, GOOGLE_CALENDAR_READONLY_SCOPE],
   });
 };
 

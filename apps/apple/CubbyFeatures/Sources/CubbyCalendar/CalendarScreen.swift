@@ -64,9 +64,9 @@ package struct CalendarScreen: View {
         let period =
             request.period ?? (locked != nil ? .month : isRegular ? .fourWeeks : .week)
         var narrow: CalendarModel.Narrow?
-        if case .slot(let filters) = host, let locked, !filters.isEmpty {
+        if case .slot(let filters) = host, let locked, let entity = locked.entity, !filters.isEmpty {
             narrow = { window in
-                let ids = try await client.listAllIDs(EntityCatalog[locked.entity], filters: filters)
+                let ids = try await client.listAllIDs(EntityCatalog[entity], filters: filters)
                 return window.keeping(recordIDs: ids, of: locked)
             }
         }
@@ -89,7 +89,7 @@ private struct CalendarContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var detail: CalendarDetailSubject?
-    @State private var detailPath: [Route] = []
+    @State private var detailPath: [CalendarDetailDestination] = []
     @State private var detent: PresentationDetent = .medium
     @State private var shade: CalendarShade = .events
     @State private var rangeSelection: DayRange?
@@ -179,11 +179,17 @@ private struct CalendarContent: View {
                     if model.lockedKinds == nil {
                         ToolbarItem(placement: .topBarTrailing) { CalendarKindsMenu(model: model) }
                     }
+                    if model.supportsGoogleCalendars {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            GoogleCalendarsMenu(model: model, showsYearLayout: false)
+                        }
+                    }
                 }
             }
         #endif
         .sheet(isPresented: sheetPresented) { sheet }
-        .task(id: model.range.visible) { await model.load() }
+        .task(id: model.windowKey) { await model.load() }
+        .task { await model.refreshStaleGoogleCalendars() }
         .onChange(of: appModel.entityMutationRevision) { _, _ in
             Task { await model.handleMutation(of: appModel.entityMutationKeys) }
         }
@@ -272,15 +278,13 @@ private struct CalendarContent: View {
         case .day(let selected): day = selected
         case .range(let range): day = range.start
         }
-        let start = CalendarDays.startOfWeek(model.range.visible.start)
-        let week = (CalendarDays.startOfWeek(day) - start) / 7
-        // A day before the visible range still lands in a column, never a negative one.
-        let col = ((week % weeksPerRow) + weeksPerRow) % weeksPerRow * 7 + CalendarDays.weekday(day)
-        return Double(col) / Double(weeksPerRow * 7) >= 0.5 ? .leading : .trailing
+        let placement =
+            model.period == .year
+            ? model.yearLayout.placement(in: model.range.active)
+            : CalendarLayout.placeWeeks(model.range.visible, weeksPerRow: 1)
+        let col = placement.position[day]?.col ?? CalendarDays.weekday(day)
+        return Double(col) / Double(placement.cols) >= 0.5 ? .leading : .trailing
     }
-
-    /// Year lays four weeks side by side; every other grid one week per row.
-    private var weeksPerRow: Int { model.period == .year ? 4 : 1 }
 
     private func card(_ subject: CalendarDetailSubject, window: CalendarWindow) -> some View {
         let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
@@ -347,9 +351,10 @@ private struct CalendarContent: View {
 
     /// An item tapped in an agenda or list opens its record inside the day's own stack.
     private func open(_ entry: CalendarEntry, on day: EpochDay) {
-        model.jump(to: day)
-        detail = .day(day)
-        detailPath = [entry.route]
+        let selected = entry.kind == .event ? min(max(day, entry.start), entry.end - 1) : day
+        model.jump(to: selected)
+        detail = .day(selected)
+        detailPath = CalendarDetailDestination(entry).map { [$0] } ?? []
         if !usesCard { detent = .large }
     }
 
@@ -413,9 +418,14 @@ private struct CalendarContent: View {
     private func handleKey(_ key: KeyEquivalent) -> Bool {
         switch key {
         case .leftArrow, .rightArrow, .upArrow, .downArrow:
-            let row = 7 * weeksPerRow
-            let step = key == .leftArrow ? -1 : key == .rightArrow ? 1 : key == .upArrow ? -row : row
-            model.moveSelection(by: step)
+            if model.period == .year, model.yearLayout == .months, key == .upArrow || key == .downArrow {
+                let day = model.selectedDay ?? model.today
+                model.moveSelection(by: CalendarDays.addMonths(day, key == .upArrow ? -1 : 1) - day)
+            } else {
+                let row = model.period == .year ? model.yearLayout.columns : 7
+                let step = key == .leftArrow ? -1 : key == .rightArrow ? 1 : key == .upArrow ? -row : row
+                model.moveSelection(by: step)
+            }
             if let day = model.selectedDay, detail != nil { select(day) }
             return true
         case .return:
@@ -423,8 +433,10 @@ private struct CalendarContent: View {
             let day = model.selectedDay ?? model.today
             if detail == nil {
                 select(day)
-            } else if detailPath.isEmpty, let first = window.entries(on: day, where: model.isVisible).first {
-                detailPath = [first.route]
+            } else if detailPath.isEmpty, let first = window.entries(on: day, where: model.isVisible).first,
+                let destination = CalendarDetailDestination(first)
+            {
+                detailPath = [destination]
             } else {
                 return false
             }
@@ -515,6 +527,9 @@ private struct CalendarHeader: View {
     private var tools: some View {
         HStack(spacing: CubbyTokens.Space.xs) {
             if model.lockedKinds == nil { CalendarKindsMenu(model: model) }
+            if model.supportsGoogleCalendars {
+                GoogleCalendarsMenu(model: model, showsYearLayout: isRegular && model.period == .year)
+            }
             if showsCardToggle {
                 Button(
                     isCardShown ? "Hide Day Details" : "Show Day Details",
@@ -582,6 +597,54 @@ private struct CalendarKindsMenu: View {
         }
         .labelStyle(.iconOnly)
         .help("Choose which kinds show")
+        .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+    }
+}
+
+private struct GoogleCalendarsMenu: View {
+    @Bindable var model: CalendarModel
+    let showsYearLayout: Bool
+
+    var body: some View {
+        Menu {
+            ForEach(model.googleCalendars.filter { $0.enabled && !$0.isCubbySubscription }, id: \.id) {
+                calendar in
+                Toggle(
+                    calendar.name,
+                    isOn: Binding(
+                        get: { !model.hiddenCalendarIDs.contains(calendar.id) },
+                        set: { visible in
+                            if visible {
+                                model.hiddenCalendarIDs.remove(calendar.id)
+                            } else {
+                                model.hiddenCalendarIDs.insert(calendar.id)
+                            }
+                        }))
+            }
+            if !model.googleCalendars.isEmpty { Divider() }
+            Toggle("Show timed events", isOn: $model.showTimed)
+            Toggle("Hide recurring", isOn: $model.hideRecurring)
+            if showsYearLayout {
+                Picker("Year layout", selection: $model.yearLayout) {
+                    ForEach(CalendarModel.YearLayout.allCases, id: \.self) { layout in
+                        Text(layout.rawValue).tag(layout)
+                    }
+                }
+            }
+            Divider()
+            Button(
+                model.isSyncingGoogle ? "Refreshing Google Calendar…" : "Refresh Google Calendar",
+                systemImage: CubbyIcon.refresh.systemName
+            ) {
+                Task { await model.refreshGoogleCalendars() }
+            }
+            .disabled(model.isSyncingGoogle)
+            if let message = model.googleSyncError { Text(message) }
+        } label: {
+            Label("Calendars", systemImage: CubbyIcon.calendar.systemName)
+        }
+        .labelStyle(.iconOnly)
+        .help("Choose calendars and event filters")
         .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
     }
 }

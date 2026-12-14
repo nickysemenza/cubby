@@ -3,6 +3,8 @@ import {
   calendarSourceEntity,
   calendarSourceKind,
   type CalendarSourceKind,
+  type EntityCalendarItemKind,
+  type EntityCalendarSourceKind,
 } from "./calendar-kinds";
 import { type MealOut } from "@cubby/schemas/entities/meal";
 import { type ExpenseOut } from "@cubby/schemas/entities/expense";
@@ -77,7 +79,13 @@ function calendarRangeDays(value: {
   return epochDayOf(value.endDateExclusive) - epochDayOf(value.startDate);
 }
 
-export { type CalendarItemKind, calendarSourceEntity, type CalendarSourceKind };
+export {
+  type CalendarItemKind,
+  calendarSourceEntity,
+  type CalendarSourceKind,
+  type EntityCalendarItemKind,
+  type EntityCalendarSourceKind,
+};
 
 const calendarInteraction = z
   .enum(["move", "read-only"])
@@ -358,6 +366,50 @@ export const calendarShipmentItem = z.object({
   interaction: z.literal("read-only"),
 });
 
+/** @public One Google calendar an event occurrence appears on. */
+export const calendarEventCalendarRef = z
+  .object({
+    /** The `GoogleCalendarSource` id. */
+    id: z.string().min(1),
+    name: z.string(),
+    /** The calendar's Google background colour, `#rrggbb`. */
+    color: z.string(),
+    /** The household member this calendar belongs to, when assigned. */
+    memberId: ledgerPartyShortcode.nullable(),
+  })
+  .meta({ id: "CalendarEventCalendarRef" });
+/** @public */
+export type CalendarEventCalendarRef = z.infer<typeof calendarEventCalendarRef>;
+
+/**
+ * @public One Google Calendar occurrence, read-only. The same event on several
+ * enabled calendars (matched by iCalUID and start) arrives once, listing every
+ * calendar. `startDate`/`endDateExclusive` are household-local layout days even
+ * for timed events; `startAt`/`endAt` carry the instants for timed ones.
+ */
+export const calendarEventItem = z.object({
+  kind: z.literal("event"),
+  /** Stable occurrence key; not a Cubby shortcode. */
+  id: z.string().min(1),
+  title: z.string(),
+  ...calendarItemBase,
+  interaction: z.literal("read-only"),
+  allDay: z.boolean(),
+  recurring: z.boolean(),
+  startAt: z.iso.datetime().nullable(),
+  endAt: z.iso.datetime().nullable(),
+  timeZone: z.string().nullable(),
+  location: z.string().nullable(),
+  htmlLink: z.string().nullable(),
+  calendars: z.array(calendarEventCalendarRef).min(1),
+  /** Members of every listed calendar; empty when none is assigned. */
+  memberIds: z.array(ledgerPartyShortcode),
+  /** Listed on more than one member's calendar, or on an unassigned one. */
+  shared: z.boolean(),
+});
+/** @public */
+export type CalendarEventItem = z.infer<typeof calendarEventItem>;
+
 const calendarItem = z.discriminatedUnion("kind", [
   calendarMealItem,
   calendarTaskItem,
@@ -366,8 +418,15 @@ const calendarItem = z.discriminatedUnion("kind", [
   calendarProjectItem,
   calendarPlantingItem,
   calendarShipmentItem,
+  calendarEventItem,
 ]);
 export type CalendarItem = z.infer<typeof calendarItem>;
+/** A calendar item backed by a Cubby entity: everything but Google events. */
+export type EntityCalendarItem = Exclude<CalendarItem, { kind: "event" }>;
+
+export const isEntityCalendarItem = (
+  item: CalendarItem,
+): item is EntityCalendarItem => item.kind !== "event";
 
 /**
  * How many days an open commitment is past due on `today`, or null when it is
@@ -396,6 +455,7 @@ export function calendarItemLateDays(
 
 /** Entity identity owns links/media; occurrence identity owns layout/selection. */
 export const calendarItemKey = (item: CalendarItem): string => {
+  if (item.kind === "event") return `event:${item.id}`;
   const base = `${item.kind}:${item.id}`;
   if (item.kind === "purchase")
     return `${base}:${item.occurrence}:${item.startDate}`;
@@ -523,6 +583,7 @@ export const calendarSources = {
   project: { projection: "subtree-date-windows" },
   planting: { dates: ["season", "transplantedOn"] },
   shipment: { projection: "delivery-and-eta" },
+  event: { projection: "google-calendar" },
 } as const satisfies {
   meal: { dates: readonly (keyof MealOut)[] };
   task: { dates: readonly (keyof TaskOut)[] };
@@ -530,6 +591,7 @@ export const calendarSources = {
   project: { projection: "subtree-date-windows" };
   planting: { dates: readonly (keyof z.infer<typeof plantingOut>)[] };
   shipment: { projection: "delivery-and-eta" };
+  event: { projection: "google-calendar" };
 };
 
 const calendarFiltersInput = z
@@ -537,6 +599,25 @@ const calendarFiltersInput = z
   .strict()
   .meta({ id: "CalendarFiltersInput" });
 export type CalendarFiltersInput = z.infer<typeof calendarFiltersInput>;
+
+/**
+ * Google Calendar event filters. They sit beside `kinds`, never inside
+ * `filters`, so they narrow events without hiding any other kind.
+ */
+const calendarEventFilterFields = {
+  ...valueListFilterFields(
+    "calendars",
+    z.array(z.string().min(1)).nonempty().optional(),
+  ),
+  includeTimed: z
+    .boolean()
+    .optional()
+    .describe("Include timed Google Calendar events. Default true."),
+  includeRecurring: z
+    .boolean()
+    .optional()
+    .describe("Include recurring Google Calendar occurrences. Default true."),
+};
 
 export const calendarSourceMatches = (
   kind: CalendarSourceKind,
@@ -558,6 +639,7 @@ export const calendarWindowInput = z
     endDateExclusive: plainDate,
     ...calendarKindFields,
     ...calendarMemberFields,
+    ...calendarEventFilterFields,
     rollForwardTo: plainDate
       .optional()
       .describe(
@@ -791,3 +873,151 @@ export const clearCalendarUncertainWriteInput = z.object({
 });
 
 export type CalendarScheduleOut = z.infer<typeof calendarScheduleOut>;
+
+// --- Google Calendar sources -------------------------------------------------
+
+/**
+ * @public `google` is an ordinary calendar on a connected account; `birthdays` and
+ * `us_holidays` are Google's built-in calendars; `company_holidays` is the
+ * household-wide virtual source with no account.
+ */
+export const googleCalendarKindSchema = z
+  .enum(["google", "birthdays", "us_holidays", "company_holidays"])
+  .meta({ id: "GoogleCalendarKind" });
+export type GoogleCalendarKind = z.infer<typeof googleCalendarKindSchema>;
+
+/** @public */
+export const googleCalendarSyncModeSchema = z.enum([
+  "idle",
+  "full",
+  "incremental",
+]);
+export type GoogleCalendarSyncMode = z.infer<
+  typeof googleCalendarSyncModeSchema
+>;
+
+/** @public */
+export const googleCalendarSyncTriggerSchema = z.enum([
+  "scheduled",
+  "manual",
+  "stale",
+]);
+export type GoogleCalendarSyncTrigger = z.infer<
+  typeof googleCalendarSyncTriggerSchema
+>;
+
+/** @public */
+export const googleCalendarReceiptStatusSchema = z
+  .enum(["ok", "error", "auth_required"])
+  .meta({ id: "GoogleCalendarReceiptStatus" });
+export type GoogleCalendarReceiptStatus = z.infer<
+  typeof googleCalendarReceiptStatusSchema
+>;
+
+const googleCalendarSyncState = z
+  .object({
+    lastSuccessAt: z.iso.datetime().nullable(),
+    lastAttemptAt: z.iso.datetime().nullable(),
+    lastErrorCode: z.string().nullable(),
+    lastErrorMessage: z.string().nullable(),
+    /** A sync currently holds the source's lease. */
+    syncing: z.boolean(),
+  })
+  .meta({ id: "GoogleCalendarSyncState" });
+
+/** @public */
+export const googleCalendarSourceOut = z
+  .object({
+    id: z.string().min(1),
+    /** Better Auth `account.id`; null only for `company_holidays`. */
+    accountId: z.string().nullable(),
+    remoteCalendarId: z.string(),
+    kind: googleCalendarKindSchema,
+    name: z.string(),
+    color: z.string(),
+    timeZone: z.string().nullable(),
+    accessRole: z.string().nullable(),
+    primary: z.boolean(),
+    /** Cubby's own published feed, subscribed back into Google. */
+    isCubbySubscription: z.boolean(),
+    enabled: z.boolean(),
+    memberId: ledgerPartyShortcode.nullable(),
+    /** Google stopped listing the calendar for its account. */
+    unavailableAt: z.iso.datetime().nullable(),
+    sync: googleCalendarSyncState.nullable(),
+  })
+  .meta({ id: "GoogleCalendarSource" });
+/** @public */
+export type GoogleCalendarSourceOut = z.infer<typeof googleCalendarSourceOut>;
+
+/** @public */
+export const googleCalendarConnectionOut = z
+  .object({
+    /** Better Auth `account.id`. */
+    accountId: z.string(),
+    email: z.string().nullable(),
+    /**
+     * The viewer owns this connection and may edit its calendars. Another
+     * member's connection lists only its enabled calendars, read-only.
+     */
+    canManage: z.boolean(),
+    /** The account granted `calendar.readonly`; false means reconnect. */
+    calendarScopeGranted: z.boolean(),
+    sources: z.array(googleCalendarSourceOut),
+  })
+  .meta({ id: "GoogleCalendarConnection" });
+/** @public */
+export type GoogleCalendarConnectionOut = z.infer<
+  typeof googleCalendarConnectionOut
+>;
+
+export const listGoogleCalendarsOut = z.object({
+  connections: z.array(googleCalendarConnectionOut),
+  /** Household-wide virtual sources such as `company_holidays`. */
+  householdSources: z.array(googleCalendarSourceOut),
+});
+/** @public */
+export type ListGoogleCalendarsOut = z.infer<typeof listGoogleCalendarsOut>;
+
+export const updateGoogleCalendarInput = z
+  .object({
+    id: z.string().min(1),
+    enabled: z.boolean().optional(),
+    /** Assign to a household member, or null for shared. */
+    memberId: ledgerPartyShortcode.nullable().optional(),
+  })
+  .strict()
+  .refine(
+    (value) => value.enabled !== undefined || value.memberId !== undefined,
+    { message: "Provide enabled or memberId" },
+  );
+/** @public */
+export type UpdateGoogleCalendarInput = z.infer<
+  typeof updateGoogleCalendarInput
+>;
+
+export const syncGoogleCalendarsInput = z
+  .object({
+    /** Limit the sync to these sources; absent = every enabled source. */
+    sourceIds: z.array(z.string().min(1)).nonempty().optional(),
+    /** Discard sync tokens and resync from scratch. */
+    full: z.boolean().optional(),
+  })
+  .strict();
+/** @public */
+export type SyncGoogleCalendarsInput = z.infer<typeof syncGoogleCalendarsInput>;
+
+export const syncGoogleCalendarsOut = z.object({
+  results: z.array(
+    z.object({
+      sourceId: z.string(),
+      status: googleCalendarReceiptStatusSchema,
+      eventsUpserted: z.number().int().nonnegative(),
+      eventsDeleted: z.number().int().nonnegative(),
+      errorCode: z.string().nullable(),
+      errorMessage: z.string().nullable(),
+    }),
+  ),
+});
+/** @public */
+export type SyncGoogleCalendarsOut = z.infer<typeof syncGoogleCalendarsOut>;

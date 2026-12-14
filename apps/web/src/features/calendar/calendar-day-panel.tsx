@@ -73,13 +73,17 @@ function groupDayItems(items: readonly CalendarItem[]): {
   const shipments: Extract<CalendarItem, { kind: "shipment" }>[] = [];
   const tasks: CalendarItem[] = [];
   const garden: CalendarItem[] = [];
+  const events: CalendarItem[] = [];
 
   for (const item of items) {
-    if (isOngoingItem(item)) {
+    if (item.kind !== "event" && isOngoingItem(item)) {
       ongoing.push(item);
       continue;
     }
     switch (item.kind) {
+      case "event":
+        events.push(item);
+        break;
       case "meal":
         meals.push(item);
         break;
@@ -140,6 +144,8 @@ function groupDayItems(items: readonly CalendarItem[]): {
     });
   if (tasks.length > 0)
     groups.push({ id: "tasks", label: "Tasks", items: tasks });
+  if (events.length > 0)
+    groups.unshift({ id: "events", label: "Events", items: events });
   if (garden.length > 0)
     groups.push({ id: "garden", label: "Garden", items: garden });
 

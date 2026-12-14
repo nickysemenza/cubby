@@ -17,7 +17,6 @@ import {
   type CalendarSelection,
   UnifiedCalendar,
 } from "~/features/calendar/unified-calendar";
-import { SyncIcon } from "~/ui/icons/sync.gen";
 
 const route = getRouteApi("/_authenticated/calendar");
 
@@ -37,12 +36,21 @@ function ReadyCalendarBody() {
   const queryClient = useQueryClient();
   const search = route.useSearch();
   const navigate = route.useNavigate();
-  // `search` is referentially stable per navigation, and `filters` is a
-  // `useMemo` dependency of the query range downstream — building it inline
-  // would allocate a fresh object every render and churn the range.
+  const filterSearch = route.useSearch({
+    select: ({
+      period: _period,
+      date: _date,
+      day: _day,
+      record: _record,
+      shade: _shade,
+      yearLayout: _yearLayout,
+      ...params
+    }) => params,
+    structuralSharing: true,
+  });
   const filters = useMemo(
-    () => buildCalendarFilters(queryClient, search),
-    [queryClient, search],
+    () => buildCalendarFilters(queryClient, filterSearch),
+    [queryClient, filterSearch],
   );
   // Schedule's Show filter offers only its two sources.
   const filterBarSearch = useMemo(() => {
@@ -65,6 +73,7 @@ function ReadyCalendarBody() {
       void navigate({
         search: (previous) => ({ ...previous, ...params }),
         replace: true,
+        resetScroll: false,
       }),
     [navigate],
   );
@@ -104,6 +113,35 @@ function ReadyCalendarBody() {
         selection={selection}
         onSelectionChange={onSelectionChange}
         shade={search.shade}
+        yearLayout={search.yearLayout}
+        onYearLayoutChange={(layout) =>
+          onSearchChange({
+            yearLayout: layout === "weeks" ? undefined : layout,
+          })
+        }
+        googleOptions={{
+          includes: filters.calendars,
+          excludes: filters.calendarsExclude ?? [],
+          showEventFilters: search.period !== "schedule",
+          hideRecurring: filters.includeRecurring === false,
+          onExclusionChange: (id, excluded) => {
+            const next = new Set(filters.calendarsExclude);
+            if (excluded) next.add(id);
+            else next.delete(id);
+            onSearchChange({
+              calendars:
+                !excluded && filters.calendars
+                  ? [...new Set([...filters.calendars, id])].join(",")
+                  : search.calendars,
+              calendarsExclude: [...next].join(",") || undefined,
+            });
+          },
+          onTimedChange: (timed) =>
+            onSearchChange({ timed: timed ? "1" : "0" }),
+          onRecurringChange: (hide) =>
+            onSearchChange({ hideRecurring: hide ? "1" : undefined }),
+          onManage: () => setConnectOpen(true),
+        }}
         onShadeChange={(shade) =>
           void navigate({
             search: (previous) => ({
@@ -142,14 +180,6 @@ function ReadyCalendarBody() {
             kindCounts={kindCounts}
           />
         )}
-        menuItems={() => [
-          {
-            key: "connect",
-            label: "Connect Calendar…",
-            icon: SyncIcon,
-            onSelect: () => setConnectOpen(true),
-          },
-        ]}
         onPeriodChange={(period) =>
           void navigate({
             search: (previous) => ({

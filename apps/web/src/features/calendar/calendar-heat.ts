@@ -20,6 +20,7 @@ export type HeatStep = 0 | 1 | 2 | 3 | 4 | 5;
 export type CalendarHeatContext = {
   /** Splits what happened from what is planned. */
   today: string;
+  allDayEventKeys?: ReadonlySet<string>;
   /** Records that cover more than one day, by item key, with their first day. */
   spanStart: ReadonlyMap<string, string>;
 };
@@ -63,10 +64,10 @@ type CalendarHeatSpec = {
 const recordsOtherThanMeals = (
   summary: CalendarDaySummary,
   day: string,
-  { spanStart }: CalendarHeatContext,
+  { spanStart, allDayEventKeys }: CalendarHeatContext,
 ) =>
   summary.itemIds.reduce((count, key) => {
-    if (key.startsWith("meal:")) return count;
+    if (key.startsWith("meal:") || allDayEventKeys?.has(key)) return count;
     const start = spanStart.get(key);
     return start === undefined || start === day ? count + 1 : count;
   }, 0);

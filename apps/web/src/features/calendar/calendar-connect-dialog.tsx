@@ -21,6 +21,8 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { GoogleCalendarPicker } from "./google-calendar-picker";
+
 const FEEDS = [
   { file: "all.ics", label: "Everything" },
   { file: "meals.ics", label: "Meals" },
@@ -402,7 +404,7 @@ export function CalendarConnectDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="Connect Calendar"
-      description="Use Calendar as an editable Cubby account or add read-only subscriptions."
+      description="Import Google calendars or subscribe to Cubby from another calendar app."
       trigger={
         controlled ? undefined : (
           <DialogTrigger
@@ -416,6 +418,21 @@ export function CalendarConnectDialog({
         )
       }
     >
+      {open && (
+        <section
+          aria-labelledby="connect-google-calendars"
+          className="mb-4 border-b pb-4"
+        >
+          <h2
+            id="connect-google-calendars"
+            className="mb-2 text-sm font-semibold"
+          >
+            Google calendars
+          </h2>
+          <GoogleCalendarPicker callbackURL="/calendar" />
+        </section>
+      )}
+      <h2 className="mb-2 text-sm font-semibold">Subscribe to Cubby</h2>
       {credential.error ? (
         <CalendarAccessError
           error={credential.error}

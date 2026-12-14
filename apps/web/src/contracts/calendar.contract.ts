@@ -10,6 +10,10 @@ import {
   calendarRevokeCredentialOut,
   calendarRotateCredentialOut,
   calendarRotateFeedOut,
+  listGoogleCalendarsOut,
+  syncGoogleCalendarsInput,
+  syncGoogleCalendarsOut,
+  updateGoogleCalendarInput,
 } from "@cubby/schemas/calendar";
 import { plantingFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/planting";
 import { taskFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/task";
@@ -24,7 +28,7 @@ export const calendarContract = defineContract(
       native: true,
       exposure: "capability",
       description:
-        "Read the unified household calendar window (meals, tasks, spending, projects, garden plantings, and shipment deliveries/ETAs) with per-day summaries. Supports optional kinds/kindsExclude and members/membersExclude (household member LPY- shortcodes plus 'shared').",
+        "Read the unified household calendar window (meals, tasks, spending, projects, garden plantings, shipment deliveries/ETAs, and read-only Google Calendar events) with per-day summaries. Supports optional kinds/kindsExclude and members/membersExclude (household member LPY- shortcodes plus 'shared'). Google Calendar events (kind 'event') also take calendars/calendarsExclude (GoogleCalendarSource ids), includeTimed and includeRecurring (both default true).",
       // Clients use entity.list for per-source filters; the public/MCP wire
       // carries the bounded calendar window, kinds, and member filters.
       operationWire: { input: calendarWindowInput, output: calendarRangeOut },
@@ -80,6 +84,35 @@ export const calendarContract = defineContract(
         z.object({ cleared: z.literal(false), waitingFor: z.string() }),
       ]),
       invalidates: ["calendarFeed"],
+    }),
+    // Google Calendar sources: read-only import from connected Google accounts.
+    listGoogleCalendars: query({
+      native: true,
+      exposure: "view",
+      note: "Connected Google accounts and their calendars",
+      input: z.undefined(),
+      output: listGoogleCalendarsOut,
+      cache: { tags: [["calendar", "google"]] },
+    }),
+    discoverGoogleCalendars: mutation({
+      note: "Refresh the calendar list of every connected Google account",
+      input: z.undefined(),
+      output: listGoogleCalendarsOut,
+      invalidates: ["calendarGoogle", "calendarRange"],
+    }),
+    updateGoogleCalendar: mutation({
+      note: "Enable a Google calendar or assign it to a member",
+      input: updateGoogleCalendarInput,
+      output: listGoogleCalendarsOut,
+      invalidates: ["calendarGoogle", "calendarRange"],
+    }),
+    syncGoogle: mutation({
+      native: true,
+      exposure: "view",
+      note: "Sync enabled Google calendars now; an interactive refresh, not an agent action",
+      input: syncGoogleCalendarsInput,
+      output: syncGoogleCalendarsOut,
+      invalidates: ["calendarGoogle", "calendarRange"],
     }),
     rotateFeed: mutation({
       input: z.undefined(),

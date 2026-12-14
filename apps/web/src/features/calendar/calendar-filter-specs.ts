@@ -1,6 +1,6 @@
 import {
   calendarSourceEntity,
-  type CalendarSourceKind,
+  type EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import { multiFilterSpec } from "@cubby/schemas/entity-definitions/list-filters";
 import {
@@ -17,14 +17,20 @@ import {
 } from "~/entity/filter-manifest";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 
-import { CALENDAR_KINDS_FILTER, calendarKinds } from "./calendar-search";
+import {
+  CALENDAR_KINDS_FILTER,
+  calendarKinds,
+  entityCalendarKinds,
+} from "./calendar-search";
 
-export const calendarFilterKey = (kind: CalendarSourceKind, key: string) =>
-  `${kind}.${key}`;
+export const calendarFilterKey = (
+  kind: EntityCalendarSourceKind,
+  key: string,
+) => `${kind}.${key}`;
 
 export function calendarEntityFilterSpecs(
   queryClient: QueryClient,
-  kind: CalendarSourceKind,
+  kind: EntityCalendarSourceKind,
 ): readonly FilterSpec[] {
   const entity = calendarSourceEntity(kind);
   const primary = entityMetadata(queryClient, entity).summary.primarySearch;
@@ -57,13 +63,15 @@ const calendarFilterSpecs = (
       label:
         kind === "spending"
           ? "Spending"
-          : (entityMetadata(queryClient, calendarSourceEntity(kind)).summary
-              .plural ??
-            entityMetadata(queryClient, calendarSourceEntity(kind)).summary
-              .singular),
+          : kind === "event"
+            ? "Events"
+            : (entityMetadata(queryClient, calendarSourceEntity(kind)).summary
+                .plural ??
+              entityMetadata(queryClient, calendarSourceEntity(kind)).summary
+                .singular),
     })),
   }),
-  ...calendarKinds.flatMap((kind) =>
+  ...entityCalendarKinds.flatMap((kind) =>
     calendarEntityFilterSpecs(queryClient, kind).map((spec) => ({
       ...spec,
       columnId: calendarFilterKey(kind, spec.columnId),
@@ -115,7 +123,7 @@ const calendarMetadataResults = (
 /** Non-entity Calendar admits just its declared source slices before compiling filters. */
 export function useCalendarMetadata() {
   const state = useQueries({
-    queries: calendarKinds.map((kind) =>
+    queries: entityCalendarKinds.map((kind) =>
       entityMetadataQueryOptions(calendarSourceEntity(kind)),
     ),
     combine: calendarMetadataResults,

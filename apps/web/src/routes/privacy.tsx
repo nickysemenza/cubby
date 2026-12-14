@@ -5,7 +5,7 @@ import { pageTitle } from "~/lib/page-title";
 
 // Public by design: Google's OAuth consent screen requires an unauthenticated
 // privacy-policy URL on an authorized domain, and the restricted `gmail.readonly`
-// scope requires the Limited Use disclosure below.
+// and `calendar.readonly` scopes require the Limited Use disclosure below.
 export const Route = createFileRoute("/privacy")({
   head: () => ({ meta: [{ title: pageTitle("Privacy") }] }),
   component: PrivacyPage,

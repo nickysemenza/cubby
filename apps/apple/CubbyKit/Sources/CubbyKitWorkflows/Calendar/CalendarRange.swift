@@ -10,14 +10,85 @@ extension CubbyClient {
     /// window contains it: late open Tasks and unpaid planned Expenses then bucket on that day,
     /// keeping their true dates (`calendar.range`). Day buckets and totals come only from here.
     public func calendarRange(
-        _ window: DayRange, kinds: [CalendarSourceKind]? = nil, rollForwardTo: EpochDay? = nil
+        _ window: DayRange, kinds: [CalendarSourceKind]? = nil, rollForwardTo: EpochDay? = nil,
+        calendarsExclude: [String]? = nil, includeTimed: Bool? = nil, includeRecurring: Bool? = nil
     ) async throws -> CalendarRangeOut {
         try await native_calendar_range(
             body: CalendarWindowInput(
                 startDate: PlainDate(rawValue: CalendarDays.plainDate(window.start)),
                 endDateExclusive: PlainDate(rawValue: CalendarDays.plainDate(window.end)),
-                kinds: kinds,
+                kinds: kinds, calendarsExclude: calendarsExclude, includeTimed: includeTimed,
+                includeRecurring: includeRecurring,
                 rollForwardTo: rollForwardTo.map { PlainDate(rawValue: CalendarDays.plainDate($0)) }))
+    }
+
+    public func listGoogleCalendars() async throws -> GoogleCalendarList {
+        let result = try await native_calendar_listGoogleCalendars()
+        var seen: Set<String> = []
+        let sources = (result.connections.flatMap(\.sources) + result.householdSources)
+            .filter { seen.insert($0.id).inserted }
+        let own = result.connections.filter(\.canManage).flatMap(\.sources).map(\.id)
+        return GoogleCalendarList(sources: sources, ownSourceIDs: Set(own))
+    }
+
+    /// Explicit refresh bypasses the age check but still uses Google's incremental sync.
+    public func syncGoogle(force: Bool = false, staleAfterMinutes: Int = 5) async throws
+        -> (changed: Bool, error: String?)
+    {
+        let calendars = try await listGoogleCalendars()
+        return try await syncGoogle(calendars, force: force, staleAfterMinutes: staleAfterMinutes)
+    }
+
+    /// Syncs only calendars on the viewer's own Google connections: the server refuses to sync
+    /// another member's account, so their calendars refresh on their own schedule.
+    func syncGoogle(
+        _ calendars: GoogleCalendarList, force: Bool, staleAfterMinutes: Int
+    ) async throws -> (changed: Bool, error: String?) {
+        let cutoff = Date.now.addingTimeInterval(-Double(staleAfterMinutes) * 60)
+        let sources = calendars.sources.filter { calendar in
+            guard calendars.ownSourceIDs.contains(calendar.id), calendar.enabled,
+                calendar.kind != .companyHolidays, !calendar.isCubbySubscription,
+                calendar.unavailableAt == nil, calendar.sync?.syncing != true
+            else { return false }
+            let latest = max(
+                calendar.sync?.lastSuccessAt ?? .distantPast, calendar.sync?.lastAttemptAt ?? .distantPast)
+            return force || latest <= cutoff
+        }
+        guard !sources.isEmpty else { return (false, nil) }
+        let result = try await native_calendar_syncGoogle(body: .init(sourceIds: sources.map(\.id)))
+        let changed = result.results.contains { $0.eventsUpserted > 0 || $0.eventsDeleted > 0 }
+        let failed = result.results.first { $0.status != .ok }
+        return (changed, failed.map { $0.errorMessage ?? "A Google Calendar could not be refreshed." })
+    }
+}
+
+/// Every Google calendar the viewer can see, and which of them are on the viewer's own
+/// connections (the only ones the viewer may sync or edit).
+public struct GoogleCalendarList: Hashable, Sendable {
+    public let sources: [GoogleCalendarSource]
+    public let ownSourceIDs: Set<String>
+
+    public init(sources: [GoogleCalendarSource], ownSourceIDs: Set<String>) {
+        self.sources = sources
+        self.ownSourceIDs = ownSourceIDs
+    }
+
+    /// What a calendar read depends on: which sources show, their metadata, and when each last imported.
+    var readSignature: [String: String] {
+        Dictionary(
+            uniqueKeysWithValues: sources.map { source in
+                (
+                    source.id,
+                    [
+                        source.enabled ? "1" : "0",
+                        source.name,
+                        source.color,
+                        source.memberId ?? "",
+                        source.unavailableAt.map { "\($0.timeIntervalSince1970)" } ?? "",
+                        source.sync?.lastSuccessAt.map { "\($0.timeIntervalSince1970)" } ?? "",
+                    ].joined(separator: "|")
+                )
+            })
     }
 }
 
@@ -25,9 +96,9 @@ extension CubbyClient {
 
 /// The calendar's item kinds, spelled as `CalendarItem.kind` (the `CalendarKindSpec` keys).
 public enum CalendarEntryKind: String, CaseIterable, Codable, Hashable, Sendable {
-    case project, task, planting, meal, shipment, expense, purchase
+    case project, task, planting, meal, shipment, expense, purchase, event
 
-    public var entity: EntityKey {
+    public var entity: EntityKey? {
         switch self {
         case .project: .project
         case .task: .task
@@ -36,6 +107,7 @@ public enum CalendarEntryKind: String, CaseIterable, Codable, Hashable, Sendable
         case .shipment: .shipment
         case .expense: .expense
         case .purchase: .purchase
+        case .event: nil
         }
     }
 
@@ -48,6 +120,7 @@ public enum CalendarEntryKind: String, CaseIterable, Codable, Hashable, Sendable
         case .meal: .meal
         case .shipment: .shipment
         case .expense, .purchase: .spending
+        case .event: .event
         }
     }
 
@@ -61,12 +134,26 @@ public enum CalendarMealSlot: Hashable, Sendable {
     case unslotted
 }
 
+public struct CalendarEventSourceBadge: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let hexColor: String
+    public let memberId: String?
+
+    public init(id: String, name: String, hexColor: String, memberId: String? = nil) {
+        self.id = id
+        self.name = name
+        self.hexColor = hexColor
+        self.memberId = memberId
+    }
+}
+
 /// One calendar item, flattened for drawing. `key` is the occurrence identity the server uses in
 /// `days[day].itemIds` (`calendarItemKey`); `recordID` is the record it opens.
 public struct CalendarEntry: Identifiable, Hashable, Sendable {
     public let key: String
     public let kind: CalendarEntryKind
-    public let recordID: String
+    public let recordID: String?
     public let title: String
     /// One meta line: meal type, project, vendor, bed, carrier.
     public let detail: String?
@@ -80,13 +167,24 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
     /// A planned (not yet paid) Expense.
     public let isPlanned: Bool
     public let isETA: Bool
+    public let isAllDay: Bool
+    public let isRecurring: Bool
+    public let startAt: Date?
+    public let endAt: Date?
+    public let timeZone: String?
+    public let location: String?
+    public let htmlLink: URL?
+    public let eventCalendars: [CalendarEventSourceBadge]
     /// The last day a Task or planned Expense is still on time; nil for anything never late.
     private let dueDay: EpochDay?
     /// The wire item this entry was read from; nil for a synthetic entry.
     private let source: CalendarRangeOutItemsItem?
 
     public var id: String { key }
-    public var record: (key: EntityKey, id: String) { (kind.entity, recordID) }
+    public var record: (key: EntityKey, id: String)? {
+        guard let entity = kind.entity, let recordID else { return nil }
+        return (entity, recordID)
+    }
     public var isMultiDay: Bool { end - start > 1 }
 
     /// Days past due on `today`, or nil when not late (`calendarItemLateDays`).
@@ -110,6 +208,11 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
     /// amount.
     public func card(today: EpochDay) -> CalendarCard {
         if let source { return CalendarCard.make(source, today: today) }
+        if kind == .event {
+            return CalendarCard.event(
+                allDay: isAllDay, recurring: isRecurring, startAt: startAt, endAt: endAt,
+                location: location, calendars: eventCalendars.map(\.name))
+        }
         var card = CalendarCard()
         card.context = detail
         if let amount { card.money = .init(text: ValueFormat.currency(amount), tone: .standard, symbol: nil) }
@@ -175,6 +278,17 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
                 title: shipment.title, detail: shipment.statusLabel ?? shipment.carrierName,
                 start: day(shipment.startDate), end: day(shipment.endDateExclusive),
                 isETA: shipment.stage == .eta)
+        case .event(let event):
+            self.init(
+                source: item, key: "event:\(event.id)", kind: .event, title: event.title,
+                start: day(event.startDate), end: day(event.endDateExclusive),
+                isAllDay: event.allDay, isRecurring: event.recurring, startAt: event.startAt,
+                endAt: event.endAt, timeZone: event.timeZone, location: event.location,
+                htmlLink: event.htmlLink.flatMap(URL.init(string:)),
+                eventCalendars: event.calendars.map {
+                    CalendarEventSourceBadge(
+                        id: $0.id, name: $0.name, hexColor: $0.color, memberId: $0.memberId)
+                })
         case .unrecognized:
             return nil
         }
@@ -183,9 +297,12 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
     /// A synthetic or adapted item; the parsing initializer above is the production path.
     public init(
         source: CalendarRangeOutItemsItem? = nil,
-        key: String, kind: CalendarEntryKind, recordID: String, title: String, detail: String? = nil,
+        key: String, kind: CalendarEntryKind, recordID: String? = nil, title: String, detail: String? = nil,
         start: EpochDay, end: EpochDay, amount: Double? = nil, mealSlot: CalendarMealSlot? = nil,
-        isDone: Bool = false, isPlanned: Bool = false, isETA: Bool = false, dueDay: EpochDay? = nil
+        isDone: Bool = false, isPlanned: Bool = false, isETA: Bool = false, dueDay: EpochDay? = nil,
+        isAllDay: Bool = true, isRecurring: Bool = false, startAt: Date? = nil, endAt: Date? = nil,
+        timeZone: String? = nil, location: String? = nil, htmlLink: URL? = nil,
+        eventCalendars: [CalendarEventSourceBadge] = []
     ) {
         self.key = key
         self.kind = kind
@@ -199,6 +316,14 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
         self.isDone = isDone
         self.isPlanned = isPlanned
         self.isETA = isETA
+        self.isAllDay = isAllDay
+        self.isRecurring = isRecurring
+        self.startAt = startAt
+        self.endAt = endAt
+        self.timeZone = timeZone
+        self.location = location.flatMap { $0.isEmpty ? nil : $0 }
+        self.htmlLink = htmlLink?.scheme == "https" ? htmlLink : nil
+        self.eventCalendars = eventCalendars
         self.dueDay = dueDay
         self.source = source
     }
@@ -355,7 +480,7 @@ public struct CalendarWindow: Hashable, Sendable {
     public func keeping(recordIDs: Set<String>, of kind: CalendarEntryKind) -> CalendarWindow {
         CalendarWindow(
             range: range,
-            entries: entries.values.filter { $0.kind != kind || recordIDs.contains($0.recordID) },
+            entries: entries.values.filter { $0.kind != kind || $0.recordID.map(recordIDs.contains) == true },
             days: days.mapValues { day in
                 CalendarDay(
                     actualSpend: day.actualSpend, plannedSpend: day.plannedSpend, mealKcal: day.mealKcal,
@@ -363,7 +488,7 @@ public struct CalendarWindow: Hashable, Sendable {
                     dinnerCount: day.dinnerCount, unslottedMealCount: day.unslottedMealCount,
                     itemKeys: day.itemKeys.filter { key in
                         guard let entry = entries[key] else { return false }
-                        return entry.kind != kind || recordIDs.contains(entry.recordID)
+                        return entry.kind != kind || entry.recordID.map(recordIDs.contains) == true
                     })
             },
             seasons: seasons, rolledDay: rolledDay, rolledKeys: rolledKeys, rolledOverflow: rolledOverflow)

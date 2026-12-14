@@ -18,6 +18,7 @@ import type {
   CalendarSourceKind,
   CalendarRangeInput,
   CalendarRangeOut,
+  EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import {
   calendarSources,
@@ -116,6 +117,7 @@ import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-r
 import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
 import type { NestedListScaffold } from "~/server/generic/list/repo/list";
 
+import { loadCalendarEventItems } from "./calendar-events";
 import {
   loadCalendarPlantings,
   loadCalendarPlantingSeasons,
@@ -167,7 +169,7 @@ const sourceScaffolds = {
   planting: plantingScaffold,
   shipment: shipmentScaffold,
 } satisfies Record<
-  CalendarSourceKind,
+  EntityCalendarSourceKind,
   NestedListScaffold<
     "meal" | "task" | "expense" | "project" | "planting" | "shipment"
   >
@@ -180,7 +182,7 @@ const sourceScaffolds = {
 const calendarSourceWhere = async (
   db: Database,
   input: CalendarRangeInput,
-  kind: CalendarSourceKind,
+  kind: EntityCalendarSourceKind,
 ): Promise<SQL> => {
   if (!calendarSourceMatches(kind, input)) return sql`false`;
   const scaffold = sourceScaffolds[kind];
@@ -533,6 +535,13 @@ const mapProjectItems = async (
   }));
 };
 
+/** Google events within a day: all-day first, then by start time. */
+const eventTimeDelta = (a: CalendarItem, b: CalendarItem): number => {
+  if (a.kind !== "event" || b.kind !== "event") return 0;
+  if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
+  return (a.startAt ?? "").localeCompare(b.startAt ?? "");
+};
+
 const sortCalendarItems = (items: CalendarItem[]) =>
   items.sort(
     (a, b) =>
@@ -540,6 +549,7 @@ const sortCalendarItems = (items: CalendarItem[]) =>
       CALENDAR_KIND_SPECS[a.kind].sectionOrder -
         CALENDAR_KIND_SPECS[b.kind].sectionOrder ||
       mealSlotDelta(a, b) ||
+      eventTimeDelta(a, b) ||
       a.title.localeCompare(b.title) ||
       // Source reads return rows in storage order; keep ties stable.
       calendarItemKey(a).localeCompare(calendarItemKey(b)),
@@ -1105,6 +1115,10 @@ async function getCalendarItems(
           if (parties.length > 0) return [];
           return item.purchaser ? [item.purchaser.id] : [];
         }
+        // Google events never come from this entity read (see
+        // `loadCalendarEventItems`); the case keeps the switch exhaustive.
+        case "event":
+          return item.memberIds;
       }
     };
     filtered = hydrated.filter((item) =>
@@ -1369,22 +1383,25 @@ const loadPlantingSeasons = async (db: Database, input: CalendarRangeInput) => {
 
 /**
  * The window's items and day summaries. This read, not `getCalendarItems`,
- * owns roll-forward and planting seasons, so the ICS and CalDAV feeds and any
- * caller that omits `rollForwardTo` keep every item on its own date.
+ * owns roll-forward, planting seasons and read-only Google Calendar events,
+ * so the ICS and CalDAV feeds and any caller that omits `rollForwardTo` keep
+ * every item on its own date and never republish an imported event.
  */
 export async function getCalendarRange(
   db: Database,
   input: CalendarRangeInput,
 ): Promise<CalendarRangeOut> {
   const rollTo = rollForwardDay(input);
-  const [window, late, plantingSeasons] = await Promise.all([
+  const [window, late, plantingSeasons, events] = await Promise.all([
     getCalendarItems(db, input),
     rollTo === null ? null : loadRolledForwardItems(db, input),
     loadPlantingSeasons(db, input),
+    loadCalendarEventItems(db, input),
   ]);
-  const items = late?.items.length
-    ? sortCalendarItems([...late.items, ...window.items])
-    : window.items;
+  const items =
+    late?.items.length || events.length
+      ? sortCalendarItems([...(late?.items ?? []), ...window.items, ...events])
+      : window.items;
   const { days, rolled } = summarizeCalendarDays(input, items);
   return {
     items,
