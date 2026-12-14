@@ -214,6 +214,12 @@ In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
 `apps/chrome/out/cubby-capture-0.9.2.zip`. The build uses Node 24+.
 
+For a Chrome Web Store upload, add `-- --release` to the package command. It
+refuses an empty or local `CUBBY_CAPTURE_ORIGINS`, checks the built files,
+and prints the zip path, SHA-256 and version. The private trusted-testers
+listing, submission copy and update flow are in
+[Chrome Web Store release](../../docs/guide/chrome-web-store-release.md).
+
 Playwright uses synthetic pages and a local mock of every capture endpoint
 (`tests/mock-cubby.ts`). Every request is parsed with the server's own schema
 from `@cubby/schemas/browser-companion`, and every mock answer with the server's output schema, so contract drift fails
