@@ -126,7 +126,7 @@ export async function sendHeartbeat(connection: Connection) {
 }
 
 /** Built-in deny list plus Cubby's effective list. */
-function deniedDomains(config: CaptureConfig | null | undefined) {
+export function deniedDomains(config: CaptureConfig | null | undefined) {
   return [
     ...(config?.effectiveDeniedDomains ?? []),
     ...(config?.settings.deniedDomains ?? []),

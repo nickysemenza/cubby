@@ -1183,7 +1183,7 @@ test("a backfill stops at once when the member switches accounts, sending nothin
     // Only the page read before the switch was sent, under its own key.
     expect(harness.mock.clips).toHaveLength(1);
     expect(harness.mock.clips[0]).toMatchObject({
-      trigger: "backfill",
+      trigger: "manual",
       orderId: FIRST_ORDER,
     });
     expect(await backfillState(harness)).toBeUndefined();

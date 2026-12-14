@@ -93,6 +93,14 @@ export function compactPageBundle(limits: {
       .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/gu, "[email]")
       .replace(/\b(?:\d[ -]?){13,19}\b/gu, "[number]")
       .replace(/\b[A-Za-z0-9_\-+/=]{32,}\b/gu, "[token]");
+  /**
+   * Whether a query value is a secret rather than an identifier: a long
+   * opaque run (24 or more hex, base64url or token characters) such as a
+   * session, signature or one-time code. Such a value is dropped; an email
+   * is redacted where it is kept, and never kept in a product link.
+   */
+  const secretValue = (value: string) =>
+    /[A-Za-z0-9_\-+/=.~%]{24,}/u.test(value) || value.length > 40;
   const safeUrl = (raw: string | null | undefined, keepQuery = false) => {
     if (!raw) return null;
     try {
@@ -106,7 +114,7 @@ export function compactPageBundle(limits: {
         const kept = new URLSearchParams();
         for (const name of ["orderID", "orderId", "order_id", "sku", "id", "v"])
           for (const value of url.searchParams.getAll(name))
-            if (value.length <= 40) kept.append(name, redact(value));
+            if (!secretValue(value)) kept.append(name, redact(value));
         url.search = kept.toString();
       }
       return url.href;
@@ -324,6 +332,10 @@ export function compactPageBundle(limits: {
       "itemShipped",
     ],
     paymentmethod: NAMED,
+    // An order's or payment's status as an object (`{"@id":
+    // "https://schema.org/OrderCancelled"}`): its name and vocabulary id.
+    orderstatus: NAMED,
+    paymentstatustype: NAMED,
   };
   // Schema.org subtypes that read exactly like an allowed type.
   const LD_ALIASES: Record<string, string> = {
@@ -372,6 +384,9 @@ export function compactPageBundle(limits: {
     referencesOrder: ["order"],
     orderDelivery: ["parceldelivery"],
     paymentMethod: ["paymentmethod"],
+    orderStatus: ["orderstatus"],
+    orderItemStatus: ["orderstatus"],
+    paymentStatus: ["paymentstatustype"],
   };
   // Enumeration values, whose vocabulary URL may name its member in a
   // fragment (GoodRelations' `#VISA`); kept whole on vocabulary hosts.
@@ -480,8 +495,13 @@ export function compactPageBundle(limits: {
       if (clean !== undefined) out[key] = clean;
     }
     // An object left with nothing but its type and id says nothing,
-    // except a PaymentMethod whose vocabulary `@id` names the tender.
-    if (readAs.includes("paymentmethod") && typeof out["@id"] === "string")
+    // except a PaymentMethod or a status whose vocabulary `@id` names it.
+    if (
+      readAs.some((type) =>
+        ["paymentmethod", "orderstatus", "paymentstatustype"].includes(type),
+      ) &&
+      typeof out["@id"] === "string"
+    )
       return out;
     return Object.keys(out).some(
       (key) => key !== "@type" && key !== "@id" && key !== "@context",
@@ -958,9 +978,12 @@ export function compactPageBundle(limits: {
       if (url.protocol !== "https:" || url.username || url.password)
         return undefined;
       const kept = new URLSearchParams();
+      // Each kept value is checked like the page URL's: an email or a long
+      // token-like run riding in `sku=` or `variant=` is dropped.
       for (const name of ["variant", "sku"])
         for (const value of url.searchParams.getAll(name))
-          if (/^[\w-]{1,40}$/u.test(value)) kept.append(name, value);
+          if (/^[\w-]{1,40}$/u.test(value) && !secretValue(value))
+            kept.append(name, value);
       url.search = kept.toString();
       url.hash = "";
       return url.href.length <= 2_000 ? url.href : undefined;
@@ -1116,6 +1139,35 @@ export function compactPageBundle(limits: {
    * PDF), and its row names exactly one order; a row naming two, or holding
    * two candidate links, is skipped. No URL is ever built from a number.
    */
+  const UNSAFE_LINK_WORD =
+    /(?:^|[^a-z])(?:cancel|delete|logout|log-out|signout|sign-out|unsubscribe|reorder|buy|checkout|cart|return|refund|confirm|approve|verify|reset|token|auth|login|log-in|signin|sign-in|oauth|sso|magic)(?:s|ed|ing)?(?:[^a-z]|$)/iu;
+  const SECRET_QUERY_KEY =
+    /^(?:token|sig|signature|auth|key|secret|password|session|email|code)$|token|signature|secret|password|session/iu;
+  /**
+   * Whether a detail link only shows a page: neither its path nor any query
+   * key or value, decoded up to twice (a malformed escape fails), names an
+   * action, a sign-in, a secret or an email address.
+   */
+  const readOnlyLink = (url: URL) => {
+    const parts = [url.pathname, url.search];
+    for (const [key, value] of url.searchParams) {
+      if (SECRET_QUERY_KEY.test(key)) return false;
+      parts.push(key, value);
+    }
+    for (const part of parts) {
+      let decoded = part;
+      for (let round = 0; round < 2 && decoded.includes("%"); round++) {
+        try {
+          decoded = decodeURIComponent(decoded);
+        } catch {
+          return false;
+        }
+      }
+      if (UNSAFE_LINK_WORD.test(decoded) || decoded.includes("@")) return false;
+    }
+    return true;
+  };
+
   const readOrderRows = (): BundleOrderRow[] => {
     const here = location.origin + location.pathname + location.search;
     const byRow = new Map<
@@ -1142,7 +1194,8 @@ export function compactPageBundle(limits: {
         url.pathname === "/" ||
         /\.pdf$/iu.test(url.pathname) ||
         url.origin + url.pathname + url.search === here ||
-        url.href.length > 2_000
+        url.href.length > 2_000 ||
+        !readOnlyLink(url)
       )
         continue;
       const label = clean(
@@ -1185,11 +1238,13 @@ export function compactPageBundle(limits: {
       const chosen =
         links.length === 1 ? links : links.filter((link) => link.strong);
       if (chosen.length !== 1) continue;
-      const key = orderId.toUpperCase().replace(/[^A-Z0-9]/gu, "");
+      // Keyed as `orderKey` keys it: hyphens stay, so `AB-123` and `AB123`
+      // are two orders.
+      const key = orderId.trim().replace(/^#\s*/u, "").toUpperCase();
       if (
         pairs.some(
           (pair) =>
-            pair.orderId.toUpperCase().replace(/[^A-Z0-9]/gu, "") === key,
+            pair.orderId.trim().replace(/^#\s*/u, "").toUpperCase() === key,
         )
       )
         continue;
@@ -1276,7 +1331,7 @@ export function compactPageBundle(limits: {
     if (value && !identifiers[field]) identifiers[field] = value.slice(0, 60);
   }
   const variantId = new URL(location.href).searchParams.get("variant");
-  if (variantId && /^[\w-]{1,40}$/u.test(variantId))
+  if (variantId && /^[\w-]{1,40}$/u.test(variantId) && !secretValue(variantId))
     identifiers["variant_id"] = variantId;
   const recipeRoot =
     document.querySelector('[itemtype*="schema.org/Recipe" i]') ??

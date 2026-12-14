@@ -667,8 +667,9 @@ test("an order list syncs the orders Cubby lacks, enriches the ones it has, and 
         clip.trigger,
       ]),
     ).toEqual([
-      [SECOND_ORDER, "save", "backfill"],
-      [THIRD_ORDER, "itemize", "backfill"],
+      // The member clicked Sync: a manual clip, never a quiet backfill.
+      [SECOND_ORDER, "save", "manual"],
+      [THIRD_ORDER, "itemize", "manual"],
     ]);
     await expect(options.locator("#backfill-status")).toHaveText(
       "Synced 2 of 2 orders.",
@@ -694,7 +695,7 @@ test("an order list syncs the orders Cubby lacks, enriches the ones it has, and 
     expect(harness.mock.clips[2]).toMatchObject({
       orderId: FIRST_ORDER,
       intent: "enrich",
-      trigger: "backfill",
+      trigger: "manual",
       orderLocatorUrl: ORDER_URL,
     });
     await expect(options.locator("#backfill-status")).toHaveText(
@@ -835,6 +836,14 @@ test("the background runner reads tasks on any store, checks the host and order,
         },
       },
     ]);
+    // A held receipt parks its task: Cubby answers cooldown, not eligible,
+    // and the runner moves on to the next task without retrying it.
+    expect(harness.mock.reportAnswers[3]).toEqual({
+      accepted: true,
+      stillEligible: false,
+      status: "cooldown",
+      heldForReview: true,
+    });
     // Every task reads through the one clip path, tagged with its task.
     expect(
       harness.mock.clips.map((clip) => [

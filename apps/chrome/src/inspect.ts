@@ -62,6 +62,11 @@ export type PageInspection = {
    * prints, normalized; part of the receipt fingerprint, never sent.
    */
   statusCues: string[];
+  /**
+   * Every JSON-LD Order's and Invoice's facts (status, payment, prices,
+   * items); part of the receipt fingerprint, never sent.
+   */
+  orderFacts: unknown[];
   /** The page reads as a finished receipt: lines, an Order, or a total. */
   receiptSignals: boolean;
   challenge: boolean;
@@ -121,6 +126,92 @@ function jsonLdOrderNumbers(node: unknown, found: string[] = [], depth = 0) {
     "referencesOrder",
   ])
     jsonLdOrderNumbers(record[key], found, depth + 1);
+  return found;
+}
+
+/** Fields of a JSON-LD order that say what was bought, paid and changed. */
+const ORDER_FACT_FIELDS = new Set([
+  "@type",
+  "orderNumber",
+  "orderStatus",
+  "orderItemStatus",
+  "orderItemNumber",
+  "orderQuantity",
+  "orderedItem",
+  "acceptedOffer",
+  "paymentMethod",
+  "paymentStatus",
+  "paymentDueDate",
+  "price",
+  "totalPrice",
+  "priceCurrency",
+  "currency",
+  "value",
+  "totalPaymentDue",
+  "priceSpecification",
+  "discount",
+  "discountCurrency",
+  "orderDelivery",
+  "deliveryStatus",
+  "name",
+  "sku",
+  "partOfInvoice",
+  "referencesOrder",
+]);
+
+/** A JSON-LD value reduced to its order facts, with stable key order. */
+function orderFacts(node: unknown, depth = 0): unknown {
+  if (depth > 8 || node === null || node === undefined) return null;
+  if (typeof node === "string")
+    return node
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\/(?:www\.)?schema\.org\//u, "");
+  if (typeof node === "number" || typeof node === "boolean") return node;
+  if (Array.isArray(node))
+    return node.slice(0, 100).map((item) => orderFacts(item, depth + 1));
+  if (typeof node !== "object") return null;
+  const record = node as Record<string, unknown>;
+  return Object.keys(record)
+    .filter((key) => ORDER_FACT_FIELDS.has(key))
+    .sort()
+    .map((key) => [key, orderFacts(record[key], depth + 1)]);
+}
+
+/** Whether a JSON-LD node is an Order or Invoice. */
+function isOrderNode(record: Record<string, unknown>) {
+  const types = [record["@type"]]
+    .flat()
+    .filter((type): type is string => typeof type === "string")
+    .map((type) => type.replace(/^.*[/:#]/u, "").toLowerCase());
+  return (
+    record["orderNumber"] !== undefined ||
+    types.includes("order") ||
+    types.includes("invoice")
+  );
+}
+
+/**
+ * The facts of every JSON-LD Order and Invoice on the page: number, status
+ * (a string, list or object), payment methods and status, prices, currency,
+ * and each item's quantity, price and status. A JSON-LD-only change, such as
+ * an order turning `OrderCancelled` or a refund, changes them.
+ */
+function jsonLdOrderFacts(
+  node: unknown,
+  found: unknown[] = [],
+  depth = 0,
+): unknown[] {
+  if (!node || typeof node !== "object" || depth > 8 || found.length >= 20)
+    return found;
+  if (Array.isArray(node)) {
+    for (const item of node) jsonLdOrderFacts(item, found, depth + 1);
+    return found;
+  }
+  const record = node as Record<string, unknown>;
+  if (isOrderNode(record)) found.push(orderFacts(record));
+  for (const key of ["@graph", "mainEntity"])
+    jsonLdOrderFacts(record[key], found, depth + 1);
   return found;
 }
 
@@ -234,11 +325,29 @@ const STATUS_CUE =
 
 const pathOf = (url: URL) => url.pathname.replace(/\/+$/u, "") || "/";
 
+/** Query parameters that name which order a page shows. */
+const IDENTITY_PARAM =
+  /^(?:id|order|orderid|order_id|ordernumber|order_number|number|code)$/iu;
+
+/**
+ * A URL's path and its order-identity query parameters, sorted, so
+ * `/orders` and `/orders?id=AB123` are different pages while a tracking
+ * parameter changes nothing.
+ */
+function pageIdentity(url: URL) {
+  const identity = [...url.searchParams]
+    .filter(([key]) => IDENTITY_PARAM.test(key))
+    .map(([key, value]) => `${key.toLowerCase()}=${value.trim()}`)
+    .sort();
+  return [pathOf(url), ...identity].join("&");
+}
+
 /**
  * Whether order rows make the page an order list: two or more rows, or one
- * row on a list path (`/orders`) whose detail link leads to another page or
- * that names no single strong order. Such a card names its own order, never
- * the page's.
+ * row on a list path (`/orders`) whose detail link leads to another page (a
+ * different path, or the same path naming an order the page URL does not,
+ * as `/orders?id=AB123` does from `/orders`) or that names no single strong
+ * order. Such a card names its own order, never the page's.
  */
 function isOrderList(
   rows: readonly BundleOrderRow[],
@@ -250,7 +359,7 @@ function isOrderList(
   if (!only || !page || !LIST_PATH.test(page.pathname)) return false;
   const linksElsewhere =
     URL.canParse(only.detailUrl) &&
-    pathOf(new URL(only.detailUrl)) !== pathOf(page);
+    pageIdentity(new URL(only.detailUrl)) !== pageIdentity(page);
   return strongCount !== 1 || linksElsewhere;
 }
 
@@ -338,6 +447,7 @@ export function inspectBundle(bundle: PageBundle): PageInspection {
     total,
     storeHost: page?.hostname.toLowerCase().replace(/^www\./u, "") ?? null,
     statusCues: statusCues(bundle.lines),
+    orderFacts: jsonLdOrderFacts(bundle.jsonLd),
     receiptSignals: kind === "order" && receiptSignals,
     challenge: bundle.challenge,
     checkoutForm: bundle.checkoutForm,
@@ -356,10 +466,11 @@ export function showsOrder(inspection: PageInspection, expected: string) {
 /**
  * A deterministic SHA-256 hex digest of the receipt facts: the store host,
  * normalized order number, each line's title, quantity, amount, product link
- * and photo (origin and path), the total, and every refund, return,
- * cancellation, adjustment or status line. The same receipt read twice gives
- * the same fingerprint; another store, a changed line or photo, a new refund
- * or a new status does not.
+ * and photo (origin and path), the total, every refund, return,
+ * cancellation, adjustment or status line, and every JSON-LD Order's status,
+ * payment and price facts. The same receipt read twice gives the same
+ * fingerprint; another store, a changed line or photo, a new refund or a new
+ * status (printed or only in JSON-LD) does not.
  */
 export async function receiptFingerprint(
   inspection: PageInspection,
@@ -377,6 +488,7 @@ export async function receiptFingerprint(
     ]),
     total: inspection.total,
     status: inspection.statusCues,
+    orders: inspection.orderFacts,
   });
   const digest = await crypto.subtle.digest(
     "SHA-256",
