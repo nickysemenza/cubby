@@ -23,6 +23,9 @@ interface UuidFinding {
 /** Exact permanent UUID exceptions. A newly exposed UUID must be named here
  * deliberately; field-name heuristics are intentionally not accepted. */
 const DECLARED_UUID_OUTPUT_PATHS = new Set([
+  // Source HealthKit UUIDs identify the exact record for health.detail.
+  // These are external identifiers, never internal Cubby member keys.
+  "health.samples[].uuid",
   // Product unit-mapping rows keep their uuid: it is the only handle
   // `syncProductUnitMappings` accepts to update a row in place (a mapping
   // resent without it is deleted and reinserted). Declared on product get/list

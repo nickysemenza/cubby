@@ -40,6 +40,17 @@ nonisolated enum HealthJSONValue: Sendable, Hashable, Encodable {
 }
 
 nonisolated enum HealthDetailJSON {
+    static func label(_ object: [String: HealthJSONValue]) -> String? {
+        for key in [
+            "displayName", "categoryLabel", "workoutActivityName", "classification",
+            "logStatus", "prescriptionType", "bloodType", "biologicalSex", "fitzpatrickSkinType",
+            "wheelchairUse", "severity", "kind",
+        ] {
+            if case .string(let value) = object[key] { return String(value.unicodeScalars.prefix(200)) }
+        }
+        return nil
+    }
+
     static func encode(_ object: [String: HealthJSONValue]) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

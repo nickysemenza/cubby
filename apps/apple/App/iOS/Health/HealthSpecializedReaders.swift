@@ -161,7 +161,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
             unit: numericValue == nil ? nil : resolvedUnit.unitString,
             value: numericValue,
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -183,7 +183,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
             unit: nil,
             value: Double(sample.value),
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -246,7 +246,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: correlation),
             unit: systolicMmHg != nil ? "mmHg" : nil,
             value: systolicMmHg,
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -283,7 +283,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: workout),
             unit: "s",
             value: workout.duration,
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -466,7 +466,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: route),
             unit: "count",
             value: Double(points.count),
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -498,7 +498,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
             unit: "count",
             value: Double(beats.count),
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -550,7 +550,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: ecg),
             unit: avgHR == nil ? nil : bpmUnit.unitString,
             value: avgHR,
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -601,7 +601,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: audiogram),
             unit: nil,
             value: Double(points.count),
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -626,7 +626,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
             unit: nil,
             value: sample.valence,
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -647,7 +647,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
             unit: "count",
             value: Double(sample.score),
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -666,7 +666,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
             unit: "count",
             value: Double(sample.score),
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -699,7 +699,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: prescription),
             unit: nil,
             value: nil,
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -790,7 +790,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: event),
             unit: event.unit.unitString,
             value: event.doseQuantity,
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -823,7 +823,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
             unit: nil,
             value: nil,
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -869,7 +869,7 @@ nonisolated enum HealthSpecializedReaders {
             source: sourceID,
             unit: nil,
             value: nil,
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -882,7 +882,7 @@ nonisolated enum HealthSpecializedReaders {
             source: HealthProvenanceEncoder.sourceIdentifier(for: sample),
             unit: nil,
             value: nil,
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -961,7 +961,7 @@ nonisolated enum HealthSpecializedReaders {
             source: "com.apple.health",
             unit: nil,
             value: numericValue,
-            detail: HealthDetailJSON.encode(detail)
+            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
         )
     }
 
@@ -1060,7 +1060,7 @@ nonisolated enum HealthSpecializedReaders {
                     source: "com.apple.health",
                     unit: "kcal",
                     value: activeEnergy,
-                    detail: HealthDetailJSON.encode(detail)
+                    detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
                 )
             )
         }
@@ -1123,7 +1123,7 @@ nonisolated enum HealthSpecializedReaders {
                 source: "com.apple.health",
                 unit: nil,
                 value: nil,
-                detail: HealthDetailJSON.encode(detail)
+                detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
             )
         }
     }
@@ -1250,116 +1250,10 @@ nonisolated enum HealthSpecializedReaders {
                 source: HealthProvenanceEncoder.sourceIdentifier(for: workout),
                 unit: primaryScore == nil ? nil : effortUnit.unitString,
                 value: primaryScore,
-                detail: HealthDetailJSON.encode(detail)
+                detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
             )
         }
         return (samples, result.newAnchor)
-    }
-
-    // MARK: - Specialized Reader: Daily Deduplicated Activity Statistics
-
-    /// Computes HealthKit-deduplicated daily cumulative sums (with per-source breakdown) so overlapping
-    /// Apple Watch + iPhone + third-party samples are never double-counted.
-    static func readDailyActivityStatistics(
-        quantityIdentifier: HKQuantityTypeIdentifier,
-        healthStore: HKHealthStore,
-        earliestDate: Date?,
-        timeZone: TimeZone,
-        now: Date = Date()
-    ) async throws -> [HealthSyncSample] {
-        let quantityType = HKQuantityType(quantityIdentifier)
-        let unit = HealthKitCatalog.canonicalUnit(for: quantityIdentifier)
-
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-
-        let effectiveStart: Date
-        if let earliestDate {
-            effectiveStart = earliestDate
-        } else {
-            // Find the earliest accessible sample date for this quantity type so we cover complete history
-            // without enumerating empty decades.
-            let earliestQuery = HKSampleQueryDescriptor(
-                predicates: [.quantitySample(type: quantityType)],
-                sortDescriptors: [SortDescriptor(\.startDate, order: .forward)],
-                limit: 1
-            )
-            let earliestSamples = try await earliestQuery.result(for: healthStore)
-            guard let firstSample = earliestSamples.first else {
-                return []
-            }
-            effectiveStart = firstSample.startDate
-        }
-
-        let anchorDate = calendar.startOfDay(for: min(effectiveStart, now))
-        guard let endBoundary = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))
-        else {
-            return []
-        }
-        let rangePredicate = HKQuery.predicateForSamples(
-            withStart: anchorDate,
-            end: endBoundary,
-            options: [.strictStartDate]
-        )
-
-        let queryDescriptor = HKStatisticsCollectionQueryDescriptor(
-            predicate: .quantitySample(type: quantityType, predicate: rangePredicate),
-            options: [.cumulativeSum, .separateBySource],
-            anchorDate: anchorDate,
-            intervalComponents: DateComponents(day: 1)
-        )
-        let collection = try await queryDescriptor.result(for: healthStore)
-
-        var results: [HealthSyncSample] = []
-        collection.enumerateStatistics(from: anchorDate, to: now) { stats, _ in
-            guard let total = stats.sumQuantity(), total.is(compatibleWith: unit) else { return }
-            let totalValue = total.doubleValue(for: unit)
-            let dayComponents = calendar.dateComponents([.year, .month, .day], from: stats.startDate)
-            guard let dayKey = HealthISO8601.calendarDateString(from: dayComponents) else { return }
-
-            var perSource: [HealthJSONValue] = []
-            for source in stats.sources ?? [] {
-                if let sourceQty = stats.sumQuantity(for: source), sourceQty.is(compatibleWith: unit) {
-                    perSource.append(
-                        .object([
-                            "name": .string(source.name),
-                            "bundleIdentifier": .string(source.bundleIdentifier),
-                            "sum": .number(sourceQty.doubleValue(for: unit)),
-                        ])
-                    )
-                }
-            }
-
-            let detail: [String: HealthJSONValue] = [
-                "snapshotKind": .string("dailyActivityStatistics"),
-                "quantityType": .string(quantityIdentifier.rawValue),
-                "date": .string(dayKey),
-                "timeZone": .string(timeZone.identifier),
-                "unit": .string(unit.unitString),
-                "deduplicatedSum": .number(totalValue),
-                "sources": .array(perSource),
-            ]
-            let uuid = HealthDeterministicUUID.make(
-                namespace: "dailyStatistics",
-                key: "\(quantityIdentifier.rawValue)|\(dayKey)|\(timeZone.identifier)"
-            )
-
-            results.append(
-                HealthSyncSample(
-                    uuid: uuid,
-                    start: HealthISO8601.string(from: stats.startDate),
-                    end: HealthISO8601.string(from: stats.endDate),
-                    source: "com.apple.health.statistics",
-                    unit: unit.unitString,
-                    value: totalValue,
-                    detail: HealthDetailJSON.encode(detail)
-                )
-            )
-        }
-
-        // Most recent days first so recent-first uploads deliver today/recent week immediately.
-        results.sort { $0.start > $1.start }
-        return results
     }
 
     // MARK: - Helpers & Enum Labels

@@ -1,6 +1,6 @@
 import type { HealthGrant } from "@cubby/schemas/health";
 import { type LedgerPartyShortcode } from "@cubby/schemas/identifiers";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
@@ -16,7 +16,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { Reading, Trace } from "./reading";
+
 
 function title(type: string) {
   return type
@@ -346,29 +346,6 @@ function Measurement({
       ) : !rows.length ? (
         <EmptyState size="inline">No samples returned.</EmptyState>
       ) : null}
-      {!type.toLowerCase().includes("electrocardiogram") &&
-        rows.length > 1 &&
-        rows.every(
-          (row) => row.unit === rows[0]?.unit && row.value !== null,
-        ) && (
-          <Trace
-            label={
-              title(type) +
-              " · " +
-              (rows[0]?.unit ?? "") +
-              " · " +
-              formatCount(rows.length) +
-              " readings, oldest first"
-            }
-            points={rows
-              .flatMap((row) =>
-                row.value === null
-                  ? []
-                  : [{ x: Date.parse(row.start), y: row.value }],
-              )
-              .reverse()}
-          />
-        )}
       {rows.map((sample) => (
         <Disclosure
           key={sample.uuid}
@@ -383,7 +360,7 @@ function Measurement({
           <Description>
             {sample.source} · Ends {formatInstant(sample.end, "dateShortTime")}
           </Description>
-          <SampleDetails type={type} member={member} uuid={sample.uuid} />
+          {sample.label && <Description>{sample.label}</Description>}
         </Disclosure>
       ))}
       <Row gap="md">
@@ -405,84 +382,5 @@ function Measurement({
         )}
       </Row>
     </Section>
-  );
-}
-function SampleDetails({
-  type,
-  member,
-  uuid,
-}: {
-  type: string;
-  member?: LedgerPartyShortcode;
-  uuid: string;
-}) {
-  const [index, setIndex] = useState(0);
-  const client = useQueryClient();
-  const series = useMutation({
-    gcTime: 0,
-    mutationFn: async (parts: number) => {
-      const values: string[] = [];
-      for (let part = 0; part < parts; part++) {
-        const value = await client.fetchQuery({
-          ...health.detail.queryOptions({ member, type, uuid, index: part }),
-          ...ephemeral,
-        });
-        values.push(value.data);
-      }
-      return values.join("");
-    },
-  });
-  const query = useQuery({
-    ...health.detail.queryOptions({ member, type, uuid, index }),
-    ...ephemeral,
-  });
-  if (query.isError)
-    return <Description role="alert">Details unavailable.</Description>;
-  if (!query.data) return <Description>Loading details…</Description>;
-  return (
-    <Stack gap="sm">
-      {query.data.parts === 1 || series.data ? (
-        <Reading data={series.data ?? query.data.data} />
-      ) : (
-        <>
-          {query.data.parts <= 96 && (
-            <Button
-              variant="outline"
-              disabled={series.isPending}
-              onClick={() => series.mutate(query.data.parts)}
-            >
-              {series.isPending ? "Loading series…" : "View full series"}
-            </Button>
-          )}
-          {series.isError && (
-            <Description role="alert">
-              Couldn’t load the full series. Try again.
-            </Description>
-          )}
-          <pre className="max-h-72 overflow-auto text-xs break-all whitespace-pre-wrap">
-            {query.data.data}
-          </pre>
-        </>
-      )}
-      {query.data.parts > 1 && !series.data && (
-        <Row gap="sm">
-          <Button
-            variant="outline"
-            disabled={!index}
-            onClick={() => setIndex(index - 1)}
-          >
-            Previous
-          </Button>
-          {formatCount(index + 1)} of {formatCount(query.data.parts)}
-          <Button
-            variant="outline"
-            disabled={index + 1 === query.data.parts}
-            onClick={() => setIndex(index + 1)}
-          >
-            Next
-          </Button>
-        </Row>
-      )}
-    </Stack>
   );
 }

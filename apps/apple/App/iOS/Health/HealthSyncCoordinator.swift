@@ -111,7 +111,8 @@ final class HealthSyncCoordinator {
             samples: try batch.samples.map { row in
                 HealthBatchSamplesItem(
                     uuid: row.uuid, start: try time(row.start), end: try time(row.end),
-                    source: row.source, unit: row.unit, value: row.value, detail: row.detail, parts: 0)
+                    source: row.source, unit: row.unit, value: row.value, detail: row.detail, parts: 0,
+                    label: .init(ifPresent: row.label))
             }, deleted: batch.deleted, complete: batch.complete)
     }
 

@@ -34,6 +34,7 @@ const healthSample = identity.omit({ type: true }).extend({
   value: z.number().nullable(),
   detail: z.string().max(128000).nullable(),
   parts: z.number().int().min(0).max(8192),
+  label: z.string().max(400).nullable().optional(),
 });
 export const healthPart = identity.extend({
   ...connection.shape,

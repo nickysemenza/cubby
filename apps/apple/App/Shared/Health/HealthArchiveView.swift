@@ -1,4 +1,3 @@
-import Charts
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
@@ -174,25 +173,12 @@ private struct MeasurementHistory: View {
 
     var body: some View {
         List {
-            let points = samples.reversed().filter { $0.value != nil }
-            if !type.localizedCaseInsensitiveContains("electrocardiogram"), points.count > 1,
-                Set(points.map(\.unit)).count == 1
-            {
-                Section(points.first?.unit ?? "History") {
-                    Chart(points, id: \.uuid) { sample in
-                        if let value = sample.value {
-                            PointMark(x: .value("Time", sample.start), y: .value("Reading", value))
-                        }
-                    }
-                    .chartYScale(domain: .automatic(includesZero: false))
-                    .frame(height: 172)
-                }
-            }
             ForEach(samples, id: \.uuid) { sample in
                 NavigationLink {
-                    HealthReadingDetail(member: member, type: type, sample: sample)
+                    HealthReadingDetail(type: type, sample: sample)
                 } label: {
                     VStack(alignment: .leading) {
+                        if case .value(let label?) = sample.label { Text(label) }
                         if let value = sample.value {
                             Text("\(value.formatted()) \(sample.unit ?? "")").monospacedDigit()
                         }
@@ -228,108 +214,19 @@ private struct MeasurementHistory: View {
 }
 
 private struct HealthReadingDetail: View {
-    @Environment(AppModel.self) private var model
-    let member: String
     let type: String
     let sample: HealthPageSamplesItem
-    @State private var index = 0
-    @State private var data: String?
-    @State private var reading: Reading?
-    @State private var fullSeries = false
-    @State private var failed = false
 
     var body: some View {
         List {
-            Section("Source") {
-                Text(sample.source)
+            Section("Measurement") {
+                if case .value(let label?) = sample.label { Text(label).font(.headline) }
+                if let value = sample.value { Text("\(value.formatted()) \(sample.unit ?? "")").monospacedDigit() }
                 LabeledContent("Start") { Text(DatePresentation.absolute(sample.start)) }
                 LabeledContent("End") { Text(DatePresentation.absolute(sample.end)) }
             }
-            if let reading { ReadingPreview(reading: reading) }
-            Section("Sample details") {
-                if sample.parts > 1 && sample.parts <= 96 {
-                    Toggle("Load full series", isOn: $fullSeries)
-                }
-                if sample.parts > 1 && !fullSeries {
-                    Stepper("Part \(index + 1) of \(sample.parts)", value: $index, in: 0...(sample.parts - 1))
-                }
-                if let data {
-                    DisclosureGroup("Source details") {
-                        Text(String(data.prefix(12000))).font(.caption.monospaced()).textSelection(.enabled)
-                        if data.count > 12000 {
-                            Text("Showing the first 12,000 characters.")
-                            NavigationLink("View full text") {
-                                ScrollView { Text(data).font(.caption.monospaced()).textSelection(.enabled) }
-                            }
-                        }
-                    }
-                } else if failed {
-                    Text("Details unavailable.")
-                } else {
-                    ProgressView("Loading details")
-                }
-            }
+            Section("Source") { Text(sample.source) }
         }
         .navigationTitle(measurementTitle(type))
-        .task(id: fullSeries ? -1 : index) {
-            data = nil
-            reading = nil
-            failed = false
-            do {
-                let client = model.client
-                var joined = ""
-                for part in (fullSeries ? 0..<sample.parts : index..<(index + 1)) {
-                    try Task.checkCancellation()
-                    let result = try await client.healthDetail(
-                        .init(member: member, type: type, uuid: sample.uuid, index: part))
-                    joined += result.data
-                }
-                let parsed = await Reading.decode(joined)
-                if !Task.isCancelled { data = joined; reading = parsed }
-            } catch { if !Task.isCancelled { failed = true } }
-        }
-    }
-}
-
-private nonisolated struct Reading: Decodable, Sendable {
-    struct Point: Decodable, Sendable { let lat, lon: Double }
-    let displayName, classification, categoryLabel: String?
-    let labels: [String]?
-    let locations: [Point]?
-
-    @concurrent static func decode(_ data: String) async -> Reading? {
-        try? JSONDecoder().decode(Reading.self, from: Data(data.utf8))
-    }
-}
-
-private struct ReadingPreview: View {
-    let reading: Reading
-    var body: some View {
-        if let name = reading.displayName ?? reading.categoryLabel ?? reading.classification {
-            Text(name).font(.headline)
-        }
-        if let labels = reading.labels, !labels.isEmpty { Text(labels.joined(separator: ", ")) }
-        if let points = reading.locations, let first = points.first {
-            Section("Workout route") {
-                Canvas { context, size in
-                    let correction = cos(first.lat * .pi / 180)
-                    let coordinates = points.map { CGPoint(x: $0.lon * correction, y: -$0.lat) }
-                    let bounds = coordinates.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
-                    let scale = min(
-                        (size.width - 8) / max(0.000001, bounds.width),
-                        (size.height - 8) / max(0.000001, bounds.height))
-                    var path = Path()
-                    path.addLines(
-                        coordinates.map {
-                            CGPoint(
-                                x: ($0.x - bounds.midX) * scale + size.width / 2,
-                                y: ($0.y - bounds.midY) * scale + size.height / 2)
-                        })
-                    context.stroke(path, with: .color(.accentColor), lineWidth: 2)
-                }
-                .frame(height: 200)
-                .accessibilityLabel("Workout route with \(points.count) recorded points")
-            }
-        }
     }
 }

@@ -20,7 +20,7 @@ nonisolated struct HealthTypeCheckpoint: Sendable, Codable, Equatable {
     var waitingForUnlock: Bool = false
     var needsAuthorization: Bool = false
     /// For non-anchored snapshot types (characteristics, activity summaries, annotated medications,
-    /// daily statistics): maps deterministic UUID -> SHA-256 digest of serialized sample so changes
+    /// workout relationships): maps deterministic UUID -> SHA-256 digest of serialized sample so changes
     /// and removals are detected without storing any health data on disk.
     var snapshotDigests: [String: String] = [:]
 

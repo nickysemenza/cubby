@@ -12,6 +12,7 @@ public nonisolated struct HealthSyncSample: Sendable, Hashable, Codable {
     public let unit: String?
     public let value: Double?
     public let detail: String
+    public let label: String?
 
     public init(
         uuid: String,
@@ -20,7 +21,7 @@ public nonisolated struct HealthSyncSample: Sendable, Hashable, Codable {
         source: String,
         unit: String?,
         value: Double?,
-        detail: String
+        detail: String, label: String? = nil
     ) {
         self.uuid = uuid
         self.start = start
@@ -29,6 +30,7 @@ public nonisolated struct HealthSyncSample: Sendable, Hashable, Codable {
         self.unit = unit
         self.value = value
         self.detail = detail
+        self.label = label
     }
 }
 
@@ -383,7 +385,6 @@ public nonisolated struct HealthCoverageReport: Sendable, Hashable, Codable {
     public let availableCount: Int
     public let perObjectAuthorizationCount: Int
     public let clinicalRecordCount: Int
-    public let derivedStatisticsCount: Int
     public let unavailableTypes: [UnavailableHealthType]
 
     public nonisolated struct UnavailableHealthType: Sendable, Hashable, Codable {
@@ -401,14 +402,12 @@ public nonisolated struct HealthCoverageReport: Sendable, Hashable, Codable {
         availableCount: Int,
         perObjectAuthorizationCount: Int,
         clinicalRecordCount: Int,
-        derivedStatisticsCount: Int,
         unavailableTypes: [UnavailableHealthType]
     ) {
         self.totalCatalogTypes = totalCatalogTypes
         self.availableCount = availableCount
         self.perObjectAuthorizationCount = perObjectAuthorizationCount
         self.clinicalRecordCount = clinicalRecordCount
-        self.derivedStatisticsCount = derivedStatisticsCount
         self.unavailableTypes = unavailableTypes
     }
 }

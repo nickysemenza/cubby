@@ -565,17 +565,6 @@ public actor HealthSyncEngine {
                 if let frequency = descriptor.backgroundCadence.hkFrequency {
                     desiredBackground[identifier] = (sampleType, frequency)
                 }
-            } else if descriptor.kind == .dailyActivityStatistics,
-                let qtyID = HealthSyntheticTypeIdentifier.quantityIdentifier(fromDailyStatistics: identifier)
-            {
-                let qtyType = HKQuantityType(qtyID)
-                let qtyKey = qtyID.rawValue
-                if desiredObservers[qtyKey] == nil {
-                    desiredObservers[qtyKey] = qtyType
-                }
-                if desiredBackground[qtyKey] == nil {
-                    desiredBackground[qtyKey] = (qtyType, .hourly)
-                }
             }
         }
 
@@ -652,10 +641,6 @@ public actor HealthSyncEngine {
         var affected: [String] = []
         if selectedIdentifiers.contains(sourceIdentifier) {
             affected.append(sourceIdentifier)
-        }
-        let dailyStatsID = "\(HealthSyntheticTypeIdentifier.dailyStatisticsPrefix)\(sourceIdentifier)"
-        if selectedIdentifiers.contains(dailyStatsID) {
-            affected.append(dailyStatsID)
         }
         if sourceIdentifier == HKObjectType.workoutType().identifier,
             selectedIdentifiers.contains(HealthSyntheticTypeIdentifier.workoutEffortRelationship)
@@ -840,27 +825,6 @@ public actor HealthSyncEngine {
                     uploader: uploader,
                     forceFullReplay: forceFullReplay
                 )
-            case .dailyActivityStatistics:
-                guard
-                    let qtyID = HealthSyntheticTypeIdentifier.quantityIdentifier(
-                        fromDailyStatistics: identifier)
-                else {
-                    return false
-                }
-                try await syncSnapshotType(
-                    descriptor: descriptor,
-                    scope: scope,
-                    uploader: uploader,
-                    forceFullReplay: forceFullReplay
-                ) { earliest in
-                    let tz = TimeZone(identifier: self.configuration.timeZoneIdentifier) ?? .current
-                    return try await HealthSpecializedReaders.readDailyActivityStatistics(
-                        quantityIdentifier: qtyID,
-                        healthStore: self.healthStore,
-                        earliestDate: earliest,
-                        timeZone: tz
-                    )
-                }
             case .verifiableClinicalRecord:
                 return false
             case .quantity, .category, .correlation, .workout, .workoutRoute, .heartbeatSeries,

@@ -67,6 +67,7 @@ export const healthCoverage = pgTable(
   {
     memberId: owner(),
     type: text("type").notNull(),
+    count: integer("count").notNull().default(0),
     checkedAt: timestamp("checkedAt").notNull(),
     complete: boolean("complete").notNull(),
   },
@@ -80,6 +81,7 @@ export const healthSample = pgTable(
     start: timestamp("start"),
     end: timestamp("end"),
     source: text("source"),
+    label: text("label"),
     unit: text("unit"),
     value: doublePrecision("value"),
     detail: text("detail"),

@@ -20,7 +20,6 @@ public nonisolated enum HealthTypeGroup: String, Sendable, Hashable, Codable, Ca
     case medications
     case characteristics
     case clinicalRecords
-    case derivedStatistics
     case other
 }
 
@@ -43,7 +42,6 @@ public nonisolated enum HealthTypeKind: String, Sendable, Hashable, Codable {
     case cdaDocument
     case clinicalRecord
     case workoutEffortRelationship
-    case dailyActivityStatistics
     case verifiableClinicalRecord
 }
 
@@ -126,24 +124,13 @@ public nonisolated struct HealthTypeDescriptor: Sendable, Hashable, Codable, Ide
 public nonisolated enum HealthSyntheticTypeIdentifier {
     public static let workoutEffortRelationship = "CubbyHealthTypeWorkoutEffortRelationship"
     public static let verifiableClinicalRecord = "CubbyHealthTypeVerifiableClinicalRecord"
-    public static let dailyStatisticsPrefix = "CubbyHealthDailyStatistics."
 
-    public static func dailyStatistics(for quantityIdentifier: HKQuantityTypeIdentifier) -> String {
-        "\(dailyStatisticsPrefix)\(quantityIdentifier.rawValue)"
-    }
-
-    public static func quantityIdentifier(fromDailyStatistics identifier: String) -> HKQuantityTypeIdentifier?
-    {
-        guard identifier.hasPrefix(dailyStatisticsPrefix) else { return nil }
-        let suffix = String(identifier.dropFirst(dailyStatisticsPrefix.count))
-        return HKQuantityTypeIdentifier(rawValue: suffix)
-    }
 }
 
 // MARK: - Complete iOS 27.2 HealthKit Catalog
 
 /// Exhaustive catalog of every HealthKit data type in the iOS 27.2 SDK plus specialized
-/// relationship and daily deduplicated statistics readers.
+/// workout relationships.
 public nonisolated enum HealthKitCatalog {
 
     /// High-priority core identifiers synced first during recent-first catch-up and recommended as defaults.
@@ -165,23 +152,6 @@ public nonisolated enum HealthKitCatalog {
         HKCategoryTypeIdentifier.sleepAnalysis.rawValue,
         HKObjectType.workoutType().identifier,
         HKObjectType.activitySummaryType().identifier,
-        HealthSyntheticTypeIdentifier.dailyStatistics(for: .activeEnergyBurned),
-        HealthSyntheticTypeIdentifier.dailyStatistics(for: .basalEnergyBurned),
-        HealthSyntheticTypeIdentifier.dailyStatistics(for: .stepCount),
-    ]
-
-    /// Cumulative activity types for which HealthKit statistics deduplicate overlapping sources.
-    public static let dailyStatisticsQuantityIdentifiers: [HKQuantityTypeIdentifier] = [
-        .activeEnergyBurned,
-        .basalEnergyBurned,
-        .stepCount,
-        .distanceWalkingRunning,
-        .distanceCycling,
-        .distanceSwimming,
-        .flightsClimbed,
-        .appleExerciseTime,
-        .appleMoveTime,
-        .appleStandTime,
     ]
 
     /// Every cataloged HealthKit type in deterministic display order.
@@ -210,13 +180,9 @@ public nonisolated enum HealthKitCatalog {
         var available = 0
         var perObject = 0
         var clinical = 0
-        var derived = 0
         var unavailable: [HealthCoverageReport.UnavailableHealthType] = []
 
         for item in allDescriptors {
-            if item.kind == .dailyActivityStatistics {
-                derived += 1
-            }
             switch item.availability {
             case .available:
                 available += 1
@@ -234,7 +200,6 @@ public nonisolated enum HealthKitCatalog {
             availableCount: available,
             perObjectAuthorizationCount: perObject,
             clinicalRecordCount: clinical,
-            derivedStatisticsCount: derived,
             unavailableTypes: unavailable
         )
     }
@@ -282,7 +247,7 @@ public nonisolated enum HealthKitCatalog {
             return HKDocumentType(HKDocumentTypeIdentifier(rawValue: identifier))
         case .clinicalRecord:
             return HKClinicalType(HKClinicalTypeIdentifier(rawValue: identifier))
-        case .workoutEffortRelationship, .dailyActivityStatistics, .verifiableClinicalRecord:
+        case .workoutEffortRelationship, .verifiableClinicalRecord:
             return nil
         }
     }
@@ -301,7 +266,7 @@ public nonisolated enum HealthKitCatalog {
     /// - Excludes types requiring per-object authorization (`requiresPerObjectAuthorization()`),
     ///   which must be requested via `requestPerObjectReadAuthorization(for:predicate:)`.
     /// - Excludes clinical record types when `supportsHealthRecords` is `false`.
-    /// - Expands synthetic workout effort relationship & daily statistics types to their underlying types.
+    /// - Expands workout effort relationships to their underlying types.
     public static func authorizationReadTypes(
         for identifiers: [String],
         supportsHealthRecords: Bool
@@ -347,12 +312,6 @@ public nonisolated enum HealthKitCatalog {
                 bulkTypes.insert(HKObjectType.workoutType())
                 bulkTypes.insert(HKQuantityType(.workoutEffortScore))
                 bulkTypes.insert(HKQuantityType(.estimatedWorkoutEffortScore))
-            case .dailyActivityStatistics:
-                if let qtyID = HealthSyntheticTypeIdentifier.quantityIdentifier(
-                    fromDailyStatistics: identifier)
-                {
-                    bulkTypes.insert(HKQuantityType(qtyID))
-                }
             case .verifiableClinicalRecord:
                 skipped.append(identifier)
             default:
@@ -1214,28 +1173,7 @@ public nonisolated enum HealthKitCatalog {
             )
         }
 
-        // 12. Daily Deduplicated Activity Statistics (10 synthetic cumulative readers)
-        for qtyID in dailyStatisticsQuantityIdentifiers {
-            let base = quantitySpecs.first { $0.id == qtyID }
-            let unit = base?.unit ?? "count"
-            let baseName = base?.name ?? qtyID.rawValue
-            list.append(
-                HealthTypeDescriptor(
-                    identifier: HealthSyntheticTypeIdentifier.dailyStatistics(for: qtyID),
-                    displayName: "\(baseName) (Daily Deduplicated)",
-                    group: .derivedStatistics,
-                    kind: .dailyActivityStatistics,
-                    canonicalUnit: unit,
-                    backgroundCadence: .none,
-                    supportsAnchoredQuery: false,
-                    availability: .available,
-                    notes:
-                        "Computes HealthKit deduplicated daily cumulative sums via HKStatisticsCollectionQueryDescriptor."
-                )
-            )
-        }
-
-        // 13. Explicitly Documented Unavailable / Deprecated SDK Types
+        // 12. Explicitly Documented Unavailable / Deprecated SDK Types
         list.append(
             HealthTypeDescriptor(
                 identifier: HealthSyntheticTypeIdentifier.verifiableClinicalRecord,

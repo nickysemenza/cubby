@@ -22,7 +22,6 @@ import {
   isNull,
   lt,
   max,
-  min,
   or,
   notExists,
   sql,
@@ -328,6 +327,24 @@ export function uploadHealth(
       return;
     }
     const deleted = new Set(input.deleted.map((id) => id.toLowerCase()));
+    // Owner writes hold the member row lock. Count transitions for the affected keys
+    // only, so opening Health never scans an entire multi-year archive.
+    const incoming = new Set(
+      input.samples.map((row) => row.uuid.toLowerCase()),
+    );
+    const keys = [...new Set([...incoming, ...deleted])];
+    const prior = keys.length
+      ? await client
+          .select({ uuid: sample.uuid, start: sample.start })
+          .from(sample)
+          .where(and(scope, inArray(sample.uuid, keys)))
+      : [];
+    let delta = 0;
+    for (const row of prior) {
+      incoming.delete(row.uuid);
+      if (row.start && deleted.has(row.uuid)) delta--;
+    }
+    for (const uuid of incoming) if (!deleted.has(uuid)) delta++;
     if (deleted.size) {
       await client
         .insert(sample)
@@ -338,6 +355,7 @@ export function uploadHealth(
             start: null,
             end: null,
             source: null,
+            label: null,
             unit: null,
             value: null,
             detail: null,
@@ -366,7 +384,7 @@ export function uploadHealth(
         if (row.end < row.start || row.parts > 0 !== (row.detail === null))
           throw new Error("Invalid Health sample envelope.");
       }
-      // Snapshot queries (daily statistics, characteristics, medications) return revised
+      // Snapshot queries (activity summaries, characteristics, medications) return revised
       // values under a stable key. An explicit deletion always wins, even on a replay.
       const inserted = await client
         .insert(sample)
@@ -377,6 +395,7 @@ export function uploadHealth(
             start: sql`excluded."start"`,
             end: sql`excluded."end"`,
             source: sql`excluded."source"`,
+            label: sql`excluded."label"`,
             unit: sql`excluded."unit"`,
             value: sql`excluded."value"`,
             detail: sql`excluded."detail"`,
@@ -385,8 +404,8 @@ export function uploadHealth(
             isNotNull(sample.start),
             eq(sample.parts, 0),
             sql`excluded."parts" = 0`,
-            sql`(${sample.detail},${sample.value},${sample.unit},${sample.source},${sample.start},${sample.end})
-              IS DISTINCT FROM (excluded."detail",excluded."value",excluded."unit",excluded."source",excluded."start",excluded."end")`,
+            sql`(${sample.label},${sample.detail},${sample.value},${sample.unit},${sample.source},${sample.start},${sample.end})
+              IS DISTINCT FROM (excluded."label",excluded."detail",excluded."value",excluded."unit",excluded."source",excluded."start",excluded."end")`,
           ),
         })
         .returning({ uuid: sample.uuid, parts: sample.parts });
@@ -422,10 +441,10 @@ export function uploadHealth(
     const status = { checkedAt: new Date(), complete: input.complete };
     await client
       .insert(coverage)
-      .values({ memberId, type, ...status })
+      .values({ memberId, type, ...status, count: delta })
       .onConflictDoUpdate({
         target: [coverage.memberId, coverage.type],
-        set: status,
+        set: { ...status, count: sql`${coverage.count} + ${delta}` },
       });
   });
 }
@@ -465,25 +484,18 @@ export async function healthStatus(
       type: coverage.type,
       checkedAt: coverage.checkedAt,
       complete: coverage.complete,
-      count: count(sample.start),
-      earliest: min(sample.start),
-      latest: max(sample.start),
+      count: coverage.count,
+      earliest:
+        sql<Date | null>`(select min("start") from "HealthSample" where "memberId" = ${coverage.memberId} and "type" = ${coverage.type})`.mapWith(
+          coverage.checkedAt,
+        ),
+      latest:
+        sql<Date | null>`(select max("start") from "HealthSample" where "memberId" = ${coverage.memberId} and "type" = ${coverage.type})`.mapWith(
+          coverage.checkedAt,
+        ),
     })
     .from(coverage)
-    .leftJoin(
-      sample,
-      and(
-        eq(coverage.memberId, sample.memberId),
-        eq(coverage.type, sample.type),
-      ),
-    )
     .where(eq(coverage.memberId, target.id))
-    .groupBy(
-      coverage.memberId,
-      coverage.type,
-      coverage.checkedAt,
-      coverage.complete,
-    )
     .orderBy(coverage.type);
   return {
     member: target.shortcode,
@@ -530,6 +542,7 @@ export async function browseHealth(
       start: sample.start,
       end: sample.end,
       source: sample.source,
+      label: sample.label,
       value: sample.value,
       unit: sample.unit,
       parts: sample.parts,
