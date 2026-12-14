@@ -563,3 +563,136 @@ test("order-list rows keep hyphens, so AB-123 and AB123 are two orders", async (
     await harness.cleanup();
   }
 });
+
+test("div-grid order lines are read while recommendation carousels are excluded", async () => {
+  const harness = await launch("consented");
+  try {
+    const page = orderUrl(FIRST_ORDER);
+    await harness.serve(
+      page,
+      `<!doctype html><html><head><title>Order Details</title></head><body>
+        <main>
+          <h1>Order #${FIRST_ORDER}</h1>
+          <div class="summary-grid">
+            <div>Item(s) Subtotal: $64.50</div>
+            <div>Grand Total: $64.50</div>
+          </div>
+          <div class="shipment-items">
+            <div class="item-grid-row">
+              <div class="col-left">
+                <a href="/dp/SYN0000001"><img src="https://cdn.shop.example/files/mug.png" width="80" height="80" alt="Synthetic Ceramic Pour-Over" /></a>
+              </div>
+              <div class="col-right">
+                <div class="title-row"><a href="/dp/SYN0000001?ref=od_item">Synthetic Ceramic Pour-Over</a></div>
+                <div class="price-row">$42.50</div>
+              </div>
+            </div>
+            <div class="item-grid-row">
+              <div class="col-left">
+                <a href="/products/synthetic-filters"><img src="https://cdn.shop.example/files/tea.png" width="80" height="80" alt="Synthetic Paper Filters" /></a>
+              </div>
+              <div class="col-right">
+                <div class="title-row"><a href="/products/synthetic-filters">Synthetic Paper Filters</a></div>
+                <div class="price-row">$22.00</div>
+              </div>
+            </div>
+          </div>
+          <section class="recommendations-box">
+            <h2>Pick up where you left off</h2>
+            <div class="store-carousel-viewport">
+              <ol class="store-carousel">
+                <li class="store-carousel-card">
+                  <a href="/dp/REC0000009">Synthetic Recommended Novel</a>
+                  <span>$18.99</span>
+                </li>
+              </ol>
+            </div>
+          </section>
+          <aside id="orderReviewContainer"><p>Refund issued: $5.00</p></aside>
+        </main>
+      </body></html>`,
+    );
+    const options = await connect(harness);
+    await visit(harness, page);
+    expect(
+      await message(options, page, { type: "clip", destination: "order" }),
+    ).toMatchObject({ ok: true });
+    const lines = clipBody(harness)["lineEvidence"] as {
+      title: string;
+      amount?: number;
+      productUrl?: string;
+      stagedMediaKey?: string;
+    }[];
+    expect(
+      lines.map((line) => [
+        line.title,
+        line.amount,
+        Boolean(line.stagedMediaKey),
+      ]),
+    ).toEqual([
+      ["Synthetic Ceramic Pour-Over", 42.5, true],
+      ["Synthetic Paper Filters", 22, true],
+    ]);
+    expect(lines[0]?.productUrl).toBe(
+      "https://account.shop.example/dp/SYN0000001",
+    );
+    expect(String(clipBody(harness)["compactText"] ?? "")).toContain(
+      "Refund issued",
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("order list links matched orders to Cubby and does not claim unresolved stores are in Cubby", async () => {
+  const harness = await launch("consented");
+  try {
+    harness.mock.orders.set(FIRST_ORDER, {
+      status: "complete",
+      purchaseShortcode: "PUR-SYN23",
+    });
+    harness.mock.orders.set(SECOND_ORDER, {
+      status: "needs_enrichment",
+      purchaseShortcode: "PUR-SYN22",
+      unlinkedItemCount: 1,
+    });
+    const options = await connect(harness);
+    const tab = await visit(harness, LIST_URL);
+    await popupFor(options, tab);
+    await expect(options.locator("#backfill")).toBeVisible();
+    await expect(options.locator("#backfill-matched li")).toHaveCount(2);
+    const firstLink = options
+      .locator("#backfill-matched a")
+      .filter({ hasText: "PUR-SYN23 ↗" });
+    await expect(firstLink).toHaveAttribute(
+      "href",
+      `${harness.mock.origin}/PUR-SYN23`,
+    );
+    const secondApp = options
+      .locator("#backfill-matched li")
+      .nth(1)
+      .getByRole("link", { name: "App" });
+    await expect(secondApp).toHaveAttribute("href", "cubby://entity/PUR-SYN22");
+
+    // An order list on a store Cubby could not resolve must never say
+    // "All N orders on this page are in Cubby."
+    const unknownList = "https://unknown-store.example/orders";
+    await harness.serve(
+      unknownList,
+      listOf(
+        cardLinking("UK-101", "/orders/UK-101") +
+          cardLinking("UK-102", "/orders/UK-102"),
+      ),
+    );
+    const unknownTab = await visit(harness, unknownList);
+    await popupFor(options, unknownTab);
+    await expect(options.locator("#backfill")).toBeVisible();
+    await expect(options.locator("#backfill-status")).toHaveText(
+      "Cubby doesn’t have a matching store for this site yet.",
+    );
+    await expect(options.locator("#backfill-sync")).toBeHidden();
+    await expect(options.locator("#backfill-matched")).toBeHidden();
+  } finally {
+    await harness.cleanup();
+  }
+});

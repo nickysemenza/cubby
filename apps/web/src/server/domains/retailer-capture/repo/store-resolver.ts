@@ -22,8 +22,8 @@ import {
 } from "../policy/browser-policy";
 import {
   approvalScope,
-  bestVendorMatch,
   registrableDomain,
+  resolveVendorCandidates,
 } from "../policy/domain-scope";
 import { memberAccounts, type AccountRow, type CaptureMember } from "./grants";
 
@@ -92,14 +92,42 @@ export async function resolveStoreVendor(
         ),
       ),
     )
+    .orderBy(
+      sql`CASE WHEN coalesce(cardinality(${vendor.browserDomains}), 0) > 0 THEN 0 ELSE 1 END`,
+      sql`CASE WHEN ${vendor.website} IS NULL THEN 1 ELSE 0 END`,
+      sql`length(coalesce(${vendor.website}, ''))`,
+    )
     .limit(MAX_CANDIDATES);
-  const match = bestVendorMatch(
+  const { candidates, primaryTie } = resolveVendorCandidates(
     normalized,
-    rows.map((row) => ({ ...row, domains: vendorDomainsOf(row) })),
+    rows.map((row) => ({
+      ...row,
+      domains: vendorDomainsOf(row),
+      explicitDomains: (row.browserDomains ?? [])
+        .map((domain) => normalizeBrowserDomain(domain))
+        .filter((domain): domain is string => domain !== null),
+    })),
     siblingRetailerDomains,
   );
-  if (match === "ambiguous") return { kind: "ambiguous" };
-  if (!match) return { kind: "unknown" };
+  if (candidates.length === 0) return { kind: "unknown" };
+  let match = candidates.length === 1 ? candidates[0]! : null;
+  if (!match) {
+    // Final tie-break: when multiple primary store Vendors still tie (for
+    // example, a retailer and private-label brand rows sharing its root URL),
+    // resolve if the member holds a VendorAccount at exactly one of them.
+    // Never use this for sub-path-only ties (e.g. two marketplace sellers).
+    if (!primaryTie) return { kind: "ambiguous" };
+    const tiedIds = candidates.map((row) => parseEntityId("vendor", row.id));
+    const tiedAccounts = await memberAccounts(db, member, {
+      vendorIds: tiedIds,
+    });
+    const accountVendorIds = new Set(tiedAccounts.map((row) => row.vendorId));
+    const owned = candidates.filter((row) =>
+      accountVendorIds.has(parseEntityId("vendor", row.id)),
+    );
+    if (owned.length !== 1) return { kind: "ambiguous" };
+    match = owned[0]!;
+  }
   const vendorId = parseEntityId("vendor", match.id);
   const [siblings, accounts] = await Promise.all([
     loadSiblingVendorIds(db, match),

@@ -606,6 +606,13 @@ export function nudgeRunner() {
 /** One order of an order list, with the detail link the list itself carries. */
 type ListedOrder = { orderId: string; detailUrl: string; intent: ClipIntent };
 
+/** One order on the current order list that Cubby already holds. */
+type MatchedListOrder = {
+  orderId: string;
+  purchaseShortcode: string;
+  status: MissingOrdersResponse["items"][number]["status"];
+};
+
 export type MissingOrdersResult =
   | {
       ok: true;
@@ -615,6 +622,10 @@ export type MissingOrdersResult =
       syncOrderIds: string[];
       /** Itemized orders whose lines lack Product links or photos. */
       enrichOrderIds: string[];
+      /** Orders on this page already linked to a Cubby Purchase (ephemeral). */
+      matched: MatchedListOrder[];
+      /** Whether Cubby resolved a unique store Vendor for this order list. */
+      vendorResolved: boolean;
       held: number;
       /** Whether quiet backfill is on for this store. */
       quiet: boolean;
@@ -669,6 +680,8 @@ async function scanOrderList(
     visible: 0,
     syncOrderIds: [],
     enrichOrderIds: [],
+    matched: [] as MatchedListOrder[],
+    vendorResolved: false,
     held: 0,
     quiet,
     listUrl,
@@ -715,6 +728,17 @@ async function scanOrderList(
   const missing = pick(answer.body.missingOrderIds, "save");
   const unitemized = pick(answer.body.unitemizedOrderIds, "itemize");
   const enrich = pick(answer.body.enrichableOrderIds, "enrich");
+  const matched: MatchedListOrder[] = answer.body.items.flatMap((item) =>
+    item.purchaseShortcode
+      ? [
+          {
+            orderId: item.orderId,
+            purchaseShortcode: item.purchaseShortcode,
+            status: item.status,
+          },
+        ]
+      : [],
+  );
   return {
     ok: true,
     orders,
@@ -723,6 +747,8 @@ async function scanOrderList(
       visible: listed.length,
       syncOrderIds: [...missing, ...unitemized],
       enrichOrderIds: enrich,
+      matched,
+      vendorResolved: answer.body.vendor !== null,
       held: answer.body.heldOrderIds.length,
     },
   };

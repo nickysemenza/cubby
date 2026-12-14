@@ -189,7 +189,7 @@ export function compactPageBundle(limits: {
    */
   const CART_SIDEBAR =
     "[aria-label*='shopping cart' i],[aria-label*='mini cart' i],#ewc,[id^='ewc-' i],[id^='nav-flyout-ewc' i],[class^='ewc-' i],[class*=' ewc-' i],[id*='minicart' i],[class*='minicart' i],[class*='mini-cart' i],[class*='cart-drawer' i],[class*='cart-sidebar' i],[class*='cart-flyout' i],[id*='cart-flyout' i],[data-feature-name*='cart' i]";
-  const NON_LINE_CHROME = `nav,footer,aside,${CART_SIDEBAR}`;
+  const NON_LINE_CHROME = `nav,footer,aside,[class*='carousel' i],[aria-roledescription='carousel' i],[class*='recently-viewed' i],[id*='recently-viewed' i],[class*='related-product' i],[id*='similarities' i],${CART_SIDEBAR}`;
 
   /**
    * `raw` as origin and path only, resolved against the page; null when it
@@ -1178,14 +1178,81 @@ export function compactPageBundle(limits: {
     };
   };
 
+  const PRODUCT_HREF_PATH = /\/(?:dp|gp\/product|products?|p|ip|items?)\//iu;
+
   const readOrderLines = (): BundleLine[] => {
-    const candidates = [
-      ...document.querySelectorAll(
-        "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']",
-      ),
-    ].slice(0, 2_000);
+    const candidateSet = new Set<Element>(
+      [
+        ...document.querySelectorAll(
+          "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']",
+        ),
+      ].slice(0, 2_000),
+    );
+    // Also discover order-item `<div>` grids that do not use `<li>` or `<tr>`
+    // (for example, multi-column product rows with a thumbnail on the left and
+    // a product link + price on the right). Walk up at most 6 hops from each
+    // visible product link to the smallest single-product container carrying a
+    // price (preferring one that also holds the item's thumbnail).
+    const productLinkPath = (anchor: HTMLAnchorElement) => {
+      try {
+        const url = new URL(anchor.getAttribute("href") ?? "", location.href);
+        if (url.protocol !== "https:" || url.origin !== location.origin)
+          return null;
+        return PRODUCT_HREF_PATH.test(url.pathname)
+          ? url.origin + url.pathname
+          : null;
+      } catch {
+        return null;
+      }
+    };
+    const distinctProductPaths = (container: Element) => {
+      const paths = new Set<string>();
+      for (const anchor of container.querySelectorAll<HTMLAnchorElement>(
+        "a[href]",
+      )) {
+        if (!visible(anchor)) continue;
+        const path = productLinkPath(anchor);
+        if (path) paths.add(path);
+        if (paths.size > 1) return paths.size;
+      }
+      return paths.size;
+    };
+    for (const anchor of [
+      ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
+    ].slice(0, 1_500)) {
+      if (!visible(anchor) || anchor.closest(NON_LINE_CHROME)) continue;
+      if (!productLinkPath(anchor)) continue;
+      const label = clean(visibleText(anchor));
+      if (label.length < 2 || ACTION_LINK.test(label)) continue;
+      let pricedFallback: Element | null = null;
+      let withImage: Element | null = null;
+      let current: Element | null = anchor.parentElement;
+      for (
+        let depth = 0;
+        current && depth < 6;
+        depth++, current = current.parentElement
+      ) {
+        if (
+          current === document.body ||
+          current.matches("main, html, body") ||
+          current.closest(NON_LINE_CHROME)
+        )
+          break;
+        const text = elementText(current);
+        if (text.length > 1_500) break;
+        if (distinctProductPaths(current) > 1) break;
+        if (!HAS_MONEY.test(text)) continue;
+        if (!pricedFallback) pricedFallback = current;
+        if (lineImage(current)) {
+          withImage = current;
+          break;
+        }
+      }
+      const chosen = withImage ?? pricedFallback;
+      if (chosen) candidateSet.add(chosen);
+    }
     const rows: { element: Element; line: BundleLine }[] = [];
-    for (const element of candidates) {
+    for (const element of candidateSet) {
       if (!visible(element) || element.closest(NON_LINE_CHROME)) continue;
       const text = elementText(element);
       if (text.length > 1_500 || !/\d/u.test(text)) continue;

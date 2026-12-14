@@ -752,6 +752,38 @@ button.cover-choice:hover:not(:disabled) {
   font-size: var(--text-meta);
 }
 
+.backfill-matched {
+  display: grid;
+  gap: var(--brand-space-1);
+  margin: var(--brand-space-1) 0 0;
+  padding: var(--brand-space-2) 0 0;
+  list-style: none;
+  border-top: 1px solid var(--brand-hairline);
+}
+
+.backfill-matched li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--brand-space-2);
+  font-size: var(--text-meta);
+}
+
+.backfill-order-id {
+  color: var(--brand-graphite-secondary);
+  font-family: var(--brand-font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backfill-matched-links {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--brand-space-2);
+  flex: none;
+}
+
 .order-list {
   display: grid;
   gap: var(--brand-space-2);

@@ -26,6 +26,7 @@ import {
   isApprovableDomain,
   registrableDomain,
   requestedApprovalScope,
+  resolveVendorCandidates,
   sameStoreOrigin,
 } from "./domain-scope";
 
@@ -513,6 +514,71 @@ describe("store scope", () => {
       ),
     ).toBe(parent);
     expect(bestVendorMatch("www.other.example", [parent])).toBeNull();
+  });
+
+  it("narrows domain ties by explicit browserDomains, then root homepage over brand sub-paths", () => {
+    const store = {
+      id: "store",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example/",
+    };
+    const privateBrand = {
+      id: "brand",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example/stores/house-brand",
+    };
+    expect(
+      bestVendorMatch("www.megastore.example", [privateBrand, store]),
+    ).toBe(store);
+
+    // Explicit browserDomains beats website-only matches on the same domain.
+    const explicit = {
+      id: "explicit",
+      domains: ["megastore.example"],
+      explicitDomains: ["megastore.example"],
+      website: "https://www.megastore.example/orders",
+    };
+    expect(bestVendorMatch("www.megastore.example", [store, explicit])).toBe(
+      explicit,
+    );
+
+    // Two root-homepage Vendors remain a primary tie (eligible for account tie-break).
+    const secondRoot = {
+      id: "root-brand",
+      domains: ["megastore.example"],
+      website: "https://megastore.example",
+    };
+    expect(
+      resolveVendorCandidates("www.megastore.example", [store, secondRoot]),
+    ).toEqual({ candidates: [store, secondRoot], primaryTie: true });
+
+    // Two sub-path-only Vendors are NOT a primary tie.
+    const secondSubPath = {
+      id: "brand-b",
+      domains: ["megastore.example"],
+      website: "https://www.megastore.example/stores/other-brand",
+    };
+    expect(
+      resolveVendorCandidates("www.megastore.example", [
+        privateBrand,
+        secondSubPath,
+      ]),
+    ).toEqual({ candidates: [privateBrand, secondSubPath], primaryTie: false });
+
+    // A root website on a shorter parent domain cannot break a tie at a more specific subdomain.
+    const subA = {
+      id: "sub-a",
+      domains: ["shop.megastore.example", "megastore.example"],
+      website: "https://megastore.example/",
+    };
+    const subB = {
+      id: "sub-b",
+      domains: ["shop.megastore.example"],
+      website: "https://shop.megastore.example/stores/b",
+    };
+    expect(bestVendorMatch("shop.megastore.example", [subA, subB])).toBe(
+      "ambiguous",
+    );
   });
 
   it("never identifies a Vendor by a bare hosting platform", () => {
