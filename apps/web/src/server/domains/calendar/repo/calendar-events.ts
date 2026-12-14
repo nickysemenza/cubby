@@ -31,7 +31,6 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
 
-import { companyHolidayOccurrences } from "./company-holidays";
 import {
   type ExpandedOccurrence,
   type ExpansionWindow,
@@ -69,7 +68,6 @@ const KIND_ORDER: Record<GoogleCalendarKind, number> = {
   google: 0,
   birthdays: 1,
   us_holidays: 2,
-  company_holidays: 3,
 };
 
 const compareSources = (a: EventSourceRef, b: EventSourceRef) =>
@@ -393,9 +391,8 @@ const loadHouseholdMembers = async (db: Database) =>
   ).map((row) => row.shortcode);
 
 /**
- * The window's Google Calendar items: enabled, available sources (plus the
- * virtual Company Holidays) after calendar, timed, recurring and member
- * filters, consolidated across calendars.
+ * The window's Google Calendar items: enabled, available sources after
+ * calendar, timed, recurring and member filters, consolidated across calendars.
  */
 export async function loadCalendarEventItems(
   db: Database,
@@ -434,6 +431,7 @@ export async function loadCalendarEventItems(
     .where(
       and(
         eq(googleCalendarSource.enabled, true),
+        isNotNull(googleCalendarSource.accountId),
         isNull(googleCalendarSource.unavailableAt),
       ),
     );
@@ -456,9 +454,7 @@ export async function loadCalendarEventItems(
   });
   const contributions: EventContribution[] = [];
   const synced = sources.flatMap((source) =>
-    source.kind !== "company_holidays" &&
-    source.synced !== null &&
-    source.generation !== null
+    source.synced !== null && source.generation !== null
       ? [{ ...source, generation: source.generation }]
       : [],
   );
@@ -510,11 +506,6 @@ export async function loadCalendarEventItems(
           contributions.push({ source: refOf(source), occurrence });
       }
     }
-  }
-  for (const source of sources) {
-    if (source.kind !== "company_holidays") continue;
-    for (const occurrence of companyHolidayOccurrences(window))
-      contributions.push({ source: refOf(source), occurrence });
   }
   const filtered = contributions.filter(
     ({ occurrence }) =>

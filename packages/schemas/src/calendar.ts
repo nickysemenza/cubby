@@ -904,7 +904,7 @@ const googleCalendarSyncState = z
 export const googleCalendarSourceOut = z
   .object({
     id: z.string().min(1),
-    /** Better Auth `account.id`; null only for `company_holidays`. */
+    /** Better Auth `account.id`. */
     accountId: z.string().nullable(),
     remoteCalendarId: z.string(),
     kind: googleCalendarKindSchema,
@@ -948,8 +948,6 @@ export type GoogleCalendarConnectionOut = z.infer<
 
 export const listGoogleCalendarsOut = z.object({
   connections: z.array(googleCalendarConnectionOut),
-  /** Household-wide virtual sources such as `company_holidays`. */
-  householdSources: z.array(googleCalendarSourceOut),
 });
 /** @public */
 export type ListGoogleCalendarsOut = z.infer<typeof listGoogleCalendarsOut>;

@@ -25,7 +25,8 @@ extension CubbyClient {
     public func listGoogleCalendars() async throws -> GoogleCalendarList {
         let result = try await native_calendar_listGoogleCalendars()
         var seen: Set<String> = []
-        let sources = (result.connections.flatMap(\.sources) + result.householdSources)
+        let sources = result.connections
+            .flatMap(\.sources)
             .filter { seen.insert($0.id).inserted }
         let own = result.connections.filter(\.canManage).flatMap(\.sources).map(\.id)
         return GoogleCalendarList(sources: sources, ownSourceIDs: Set(own))
@@ -47,7 +48,7 @@ extension CubbyClient {
         let cutoff = Date.now.addingTimeInterval(-Double(staleAfterMinutes) * 60)
         let sources = calendars.sources.filter { calendar in
             guard calendars.ownSourceIDs.contains(calendar.id), calendar.enabled,
-                calendar.kind != .companyHolidays, !calendar.isCubbySubscription,
+                !calendar.isCubbySubscription,
                 calendar.unavailableAt == nil, calendar.sync?.syncing != true
             else { return false }
             let latest = max(

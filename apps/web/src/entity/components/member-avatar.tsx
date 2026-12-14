@@ -31,7 +31,7 @@ export function MemberAvatar({
     <PersonAvatar
       id={resolved.toneKey}
       name={resolved.name}
-      image={image}
+      image={image ?? resolved.image}
       size={size}
       title={title}
       className={className}

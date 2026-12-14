@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { companyHolidayOccurrences } from "./company-holidays";
 import {
   type CalendarEventRecord,
   expandCalendarEvents,
@@ -442,37 +441,6 @@ describe("rules and filters", () => {
     );
     expect(exdateOut.map((o) => o.startAt?.toISOString())).toEqual([
       "2026-11-02T09:30:00.000Z",
-    ]);
-  });
-});
-
-describe("company holidays", () => {
-  it("includes New Year's Day observed on the prior December 31", () => {
-    const out = companyHolidayOccurrences({
-      startDate: "2027-12-01",
-      endDateExclusive: "2028-01-01",
-    });
-    expect(out.map((o) => [o.startDate, o.summary])).toEqual([
-      ["2027-12-24", "Christmas (observed)"],
-      ["2027-12-31", "New Year's Day (observed)"],
-    ]);
-  });
-
-  it("computes the nine rule-based holidays of a year", () => {
-    const out = companyHolidayOccurrences({
-      startDate: "2026-01-01",
-      endDateExclusive: "2027-01-01",
-    });
-    expect(out.map((o) => o.startDate)).toEqual([
-      "2026-01-01",
-      "2026-01-19",
-      "2026-02-16",
-      "2026-05-25",
-      "2026-07-03",
-      "2026-09-07",
-      "2026-11-26",
-      "2026-11-27",
-      "2026-12-25",
     ]);
   });
 });

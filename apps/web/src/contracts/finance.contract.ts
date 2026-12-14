@@ -42,6 +42,7 @@ const memberLogins = z.object({
       id: z.string(),
       name: z.string(),
       email: z.email(),
+      image: z.string().nullable(),
       ledgerParty: z
         .object({ shortcode: ledgerPartyShortcode, name: z.string() })
         .nullable(),

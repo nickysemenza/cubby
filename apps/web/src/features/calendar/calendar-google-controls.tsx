@@ -63,10 +63,9 @@ export function CalendarGoogleControls({
   );
   const sources = useMemo(
     () =>
-      [
-        ...(query.data?.connections.flatMap(({ sources }) => sources) ?? []),
-        ...(query.data?.householdSources ?? []),
-      ].filter(({ enabled }) => enabled),
+      (query.data?.connections.flatMap(({ sources }) => sources) ?? []).filter(
+        ({ enabled }) => enabled,
+      ),
     [query.data],
   );
   const lastSuccess = sources.reduce<string | undefined>((latest, source) => {
