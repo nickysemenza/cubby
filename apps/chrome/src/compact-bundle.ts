@@ -515,23 +515,35 @@ export function compactPageBundle(limits: {
     return false;
   };
 
+  const BLOCK_SEPARATOR =
+    "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th,header,footer,main,aside,a";
+
   /**
    * An element's text without `PRIVATE` descendants; when `allowCollapsed` is
-   * false (default), also skips hidden descendants.
+   * false (default), also skips hidden descendants. Preserves inline text
+   * continuity (`Order #SYN-12<span>34</span>` stays `Order #SYN-1234`) while
+   * separating distinct block/cell/link boundaries with a space.
    */
   const walkText = (root: Element, allowCollapsed = false) => {
     let text = "";
+    let lastBlock: Element | null = null;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
-      if (parent && readableElement(parent, allowCollapsed))
-        text += " " + (node.textContent ?? "");
+      if (!parent || !readableElement(parent, allowCollapsed)) continue;
+      const chunk = node.textContent ?? "";
+      if (!chunk) continue;
+      const block = parent.closest(BLOCK_SEPARATOR);
+      if (text && block !== lastBlock) text += " ";
+      text += chunk;
+      lastBlock = block;
     }
     return text;
   };
 
   const readText = (): string => {
-    // Visible text, one line per block, bounded.
+    // Visible text, one line per block, bounded, with `---` breaks across
+    // structural section boundaries so order labels never pair across sections.
     const lines: string[] = [];
     let length = 0;
     const walker = document.createTreeWalker(
@@ -539,6 +551,8 @@ export function compactPageBundle(limits: {
       NodeFilter.SHOW_TEXT,
     );
     let lastParent: Element | null = null;
+    let lastAnchor: Element | null = null;
+    let lastSection: Element | null | undefined = undefined;
     let current = "";
     const flush = () => {
       const line = clean(current);
@@ -563,14 +577,33 @@ export function compactPageBundle(limits: {
         isInSupportLinkCluster(parent)
       )
         continue;
+      const chunk = node.textContent ?? "";
+      if (!chunk) continue;
       const block = parent.closest(
         "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th",
       );
+      const section = parent.closest("main, section, article, aside");
+      const anchor = parent.closest("a");
       if (block !== lastParent) {
         flush();
+        if (
+          lastSection !== undefined &&
+          section !== lastSection &&
+          lines.length > 0 &&
+          lines.at(-1) !== "---" &&
+          length + 4 <= limits.text
+        ) {
+          lines.push("---");
+          length += 4;
+        }
         lastParent = block;
+        lastSection = section;
+        lastAnchor = anchor;
+      } else if (current && anchor !== lastAnchor) {
+        current += " ";
+        lastAnchor = anchor;
       }
-      current += " " + (node.textContent ?? "");
+      current += chunk;
     }
     flush();
     return lines.join("\n");
@@ -1208,7 +1241,7 @@ export function compactPageBundle(limits: {
   };
 
   const CONFLICT_CUE_WORD =
-    /\b(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|(?:store|account|promo(?:tional)?|gift)\s+credit|credited|credit\s+(?:applied|issued|balance)|points|balance\s+(?:applied|used)|split\s+(?:payment|tender)|adjust(?:ed|ment)s?|substitut(?:ed|ion)|dispute)\b/iu;
+    /\b(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|(?:store|account|promo(?:tional)?|gift) ?credit|credited|credit\s+(?:applied|issued|balance)|(?:reward\s+)?points|balance\s+(?:applied|used)|split\s+(?:payment|tender)|additional\s+charges?|extra\s+charges?|price\s+adjustment|adjust(?:ed|ment)s?|substitut(?:ed|ion)|replace(?:d|ment)|dispute)\b/iu;
   const GENERIC_POLICY_LINK =
     /^(?:order\s+cancellation|(?:order\s+)?(?:return|refund|cancellation|exchange)\s+(?:polic(?:y|ies)|info(?:rmation)?|center|faq|help)|returns?\s*(?:&|and)\s*(?:refunds?|exchanges?|cancellations?))$/iu;
   const clusterCache = new WeakMap<Element, boolean>();
@@ -2147,9 +2180,7 @@ export function compactPageBundle(limits: {
   };
 
   const readQueryOrderIds = () => {
-    const shownText = document.body
-      ? ((document.body as HTMLElement).innerText ?? "")
-      : "";
+    const shownText = document.body ? walkText(document.body) : "";
     const ids: { value: string; shown: boolean }[] = [];
     const params = new URL(location.href).searchParams;
     for (const name of [
