@@ -711,13 +711,22 @@ struct QuickLogFoodSheet: View {
                         assignments: buildAssignments(baseAmount: parsedAmount),
                         isEstimate: isEstimate)
                 case .usdaFood(_, let k, let p, let c, let f):
-                    let factor = (parsedAmount?.value ?? 100) / 100.0
+                    guard let amount = parsedAmount, amount.unit.lowercased() == "g", amount.value.isFinite
+                    else {
+                        errorMessage = "Enter the USDA food weight in grams."
+                        return
+                    }
+                    let factor = amount.value / 100.0
                     var nutrients: [String: Double] = [:]
                     if let k { nutrients["kcal"] = k * factor }
                     if let p { nutrients["protein"] = p * factor }
                     if let c { nutrients["carbs"] = c * factor }
                     if let f { nutrients["fat"] = f * factor }
-                    if nutrients.isEmpty { nutrients["kcal"] = 0 }
+                    guard !nutrients.isEmpty else {
+                        errorMessage =
+                            "This USDA food has no nutrition values. Choose another food or enter quick macros."
+                        return
+                    }
                     try await model.saveFoodEntries(
                         slot: selectedSlot, existingMealID: initialMealID, editingID: editingEntryID,
                         sourceKind: "manual", manualName: hit.title, manualNutrients: nutrients,

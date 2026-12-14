@@ -368,6 +368,7 @@ package struct DailyNutritionView: View {
                 .keyboardShortcut(.rightArrow, modifiers: .command)
         }
         .buttonStyle(.borderless)
+        .labelStyle(.iconOnly)
         .controlSize(.large)
         .padding(.horizontal, CubbyTokens.Space.md)
         .frame(minHeight: CubbyTokens.hitTarget)

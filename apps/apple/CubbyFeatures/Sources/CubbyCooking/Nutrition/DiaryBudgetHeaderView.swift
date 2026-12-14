@@ -13,6 +13,12 @@ struct DiaryBudgetHeaderView: View {
     @State private var showMicronutrients = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private var budgetLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
+    }
+
     private var scopeOptions: [(value: NutritionDiaryModel.DiaryScope, label: String)] {
         var options = model.people.map { (NutritionDiaryModel.DiaryScope.person($0.id), $0.name) }
         if model.people.count > 1 {
@@ -42,20 +48,26 @@ struct DiaryBudgetHeaderView: View {
 
     @ViewBuilder private var topControlRow: some View {
         if !scopeOptions.isEmpty {
-            HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+            budgetLayout {
                 let selection = Binding(get: { model.scope }, set: { model.selectScope($0) })
                 if dynamicTypeSize.isAccessibilitySize
                     || scopeOptions.contains(where: { $0.label.count > 10 })
                 {
-                    Picker("Person", selection: selection) {
-                        ForEach(scopeOptions, id: \.value) { option in
-                            Text(option.label).tag(option.value)
+                    Menu {
+                        Picker("Person", selection: selection) {
+                            ForEach(scopeOptions, id: \.value) { option in
+                                Text(option.label).tag(option.value)
+                            }
                         }
+                    } label: {
+                        Text(scopeOptions.first(where: { $0.value == model.scope })?.label ?? "Person")
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(minHeight: CubbyTokens.hitTarget)
                     }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
+                    .accessibilityHint("Select a diary")
                     .accessibilityIdentifier("nutrition.diary.scope")
-                    Spacer(minLength: 0)
+                    if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 } else {
                     ChoiceStrip("Person", selection: selection, options: scopeOptions)
                         .accessibilityIdentifier("nutrition.diary.scope")
@@ -101,10 +113,10 @@ struct DiaryBudgetHeaderView: View {
     @ViewBuilder private func heroHeader(progress: NutritionDayProgress) -> some View {
         let activeTotals = showProjected ? progress.projected : progress.consumed
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            budgetLayout {
                 Text(heroEyebrow(for: progress))
                     .cubbyEyebrow()
-                Spacer(minLength: CubbyTokens.Space.xs)
+                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: CubbyTokens.Space.xs) }
                 if progress.hasPlannedItems {
                     Button {
                         withAnimation(.snappy(duration: 0.16)) {
@@ -123,11 +135,12 @@ struct DiaryBudgetHeaderView: View {
 
             if let target = progress.target {
                 let remaining = target.calories - activeTotals.calories
+                let unavailable = activeTotals.entryCount > 0 && !activeTotals.hasKnownCalories
                 let isOver = remaining < -0.5
-                let prefix = progress.hasEstimates ? "~" : ""
-                let suffix = progress.hasMissingNutrients ? "+" : ""
+                let prefix = activeTotals.hasEstimates ? "~" : ""
+                let suffix = activeTotals.partialCalories ? (isOver ? "+" : " or less") : ""
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                    Text("\(prefix)\(NutritionFormat.kcal(abs(remaining)))\(suffix)")
+                    Text(unavailable ? "—" : "\(prefix)\(NutritionFormat.kcal(abs(remaining)))\(suffix)")
                         .font(.cubbyFigure)
                         .foregroundStyle(isOver ? CubbyTokens.urgency : CubbyTokens.foreground)
                         .lineLimit(1)
@@ -135,7 +148,7 @@ struct DiaryBudgetHeaderView: View {
                     Text(isOver ? "kcal over" : "kcal left")
                         .font(.subheadline)
                         .foregroundStyle(isOver ? CubbyTokens.urgency : CubbyTokens.graphiteSecondary)
-                    if progress.hasMissingNutrients {
+                    if activeTotals.partialCalories {
                         SummaryFloorMarker(
                             reason: "Some logged foods are missing calorie data, so totals are a lower bound."
                         )
@@ -145,24 +158,26 @@ struct DiaryBudgetHeaderView: View {
 
                 heroSubmetrics(progress: progress, target: target)
             } else {
-                let prefix = progress.hasEstimates && activeTotals.hasKnownCalories ? "~" : ""
+                let prefix = activeTotals.hasEstimates && activeTotals.hasKnownCalories ? "~" : ""
                 let valueText =
                     activeTotals.hasKnownCalories
-                    ? "\(prefix)\(NutritionFormat.kcal(activeTotals.calories))\(progress.hasMissingNutrients ? "+" : "")"
+                    ? "\(prefix)\(NutritionFormat.kcal(activeTotals.calories))\(activeTotals.partialCalories ? "+" : "")"
                     : "—"
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                    Text(valueText)
-                        .font(.cubbyFigure)
-                        .foregroundStyle(CubbyTokens.foreground)
-                    if activeTotals.hasKnownCalories {
-                        Text("kcal")
-                            .font(.subheadline)
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                budgetLayout {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(valueText)
+                            .font(.cubbyFigure)
+                            .foregroundStyle(CubbyTokens.foreground)
+                        if activeTotals.hasKnownCalories {
+                            Text("kcal")
+                                .font(.subheadline)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        }
+                        if activeTotals.partialCalories {
+                            SummaryFloorMarker()
+                        }
                     }
-                    if progress.hasMissingNutrients {
-                        SummaryFloorMarker()
-                    }
-                    Spacer()
+                    if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                     CubbyButton("Set up program", icon: .target, role: .quiet, action: onEditTargets)
                 }
             }
@@ -184,9 +199,9 @@ struct DiaryBudgetHeaderView: View {
         target: NutritionBudgetTarget
     ) -> some View {
         let items: [(label: String, value: String)] = [
-            ("Consumed", "\(NutritionFormat.kcal(progress.consumed.calories)) kcal"),
+            ("Consumed", progress.consumed.calorieLabel),
             progress.hasPlannedItems
-                ? ("Planned", "+\(NutritionFormat.kcal(progress.plannedOnly.calories)) kcal") : nil,
+                ? ("Planned", progress.plannedOnly.calorieLabel) : nil,
             ("Budget", "\(NutritionFormat.kcal(target.calories)) kcal"),
         ].compactMap { $0 }
 
@@ -209,13 +224,14 @@ struct DiaryBudgetHeaderView: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             DiaryMacroBarRow(
                 label: "Calories",
+                known: (showProjected ? progress.projected : progress.consumed).hasKnownCalories,
                 consumed: progress.consumed.calories,
                 projected: showProjected ? progress.projected.calories : progress.consumed.calories,
                 target: target.calories,
                 unit: "kcal",
                 isCalories: true,
                 estimated: progress.hasEstimates,
-                partial: progress.hasMissingNutrients,
+                partial: (showProjected ? progress.projected : progress.consumed).partialCalories,
                 fillColor: CubbyTokens.interaction)
 
             if dynamicTypeSize.isAccessibilitySize {
@@ -242,6 +258,7 @@ struct DiaryBudgetHeaderView: View {
     ) -> some View {
         DiaryMacroBarRow(
             label: "Protein",
+            known: (showProjected ? progress.projected : progress.consumed).hasKnownProtein,
             consumed: progress.consumed.protein,
             projected: showProjected ? progress.projected.protein : progress.consumed.protein,
             target: target.protein,
@@ -252,6 +269,7 @@ struct DiaryBudgetHeaderView: View {
             fillColor: CubbyTokens.positive)
         DiaryMacroBarRow(
             label: "Carbs",
+            known: (showProjected ? progress.projected : progress.consumed).hasKnownCarbs,
             consumed: progress.consumed.carbs,
             projected: showProjected ? progress.projected.carbs : progress.consumed.carbs,
             target: target.carbs,
@@ -262,6 +280,7 @@ struct DiaryBudgetHeaderView: View {
             fillColor: CubbyTokens.categoryRamp[1])
         DiaryMacroBarRow(
             label: "Fat",
+            known: (showProjected ? progress.projected : progress.consumed).hasKnownFat,
             consumed: progress.consumed.fat,
             projected: showProjected ? progress.projected.fat : progress.consumed.fat,
             target: target.fat,
@@ -273,6 +292,7 @@ struct DiaryBudgetHeaderView: View {
         if let fiberTarget = target.fiber, fiberTarget > 0 {
             DiaryMacroBarRow(
                 label: "Fiber",
+                known: (showProjected ? progress.projected : progress.consumed).hasKnownFiber,
                 consumed: progress.consumed.fiber,
                 projected: showProjected ? progress.projected.fiber : progress.consumed.fiber,
                 target: fiberTarget,
@@ -286,7 +306,7 @@ struct DiaryBudgetHeaderView: View {
 
     private func noTargetSummary(progress: NutritionDayProgress) -> some View {
         let totals = showProjected ? progress.projected : progress.consumed
-        return HStack(spacing: CubbyTokens.Space.md) {
+        return budgetLayout {
             macroPill(label: "Protein", value: totals.protein, known: totals.hasKnownProtein, unit: "g")
             macroPill(label: "Carbs", value: totals.carbs, known: totals.hasKnownCarbs, unit: "g")
             macroPill(label: "Fat", value: totals.fat, known: totals.hasKnownFat, unit: "g")
@@ -366,7 +386,7 @@ struct DiaryBudgetHeaderView: View {
                                 .foregroundStyle(
                                     remaining < -0.5 ? CubbyTokens.urgency : CubbyTokens.positive)
                         } else {
-                            Text("\(NutritionFormat.kcal(item.projected.calories)) kcal")
+                            Text(item.projected.calorieLabel)
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                         }
@@ -375,15 +395,17 @@ struct DiaryBudgetHeaderView: View {
                         let fraction = target.calories > 0 ? item.projected.calories / target.calories : 0
                         ProgressMeter(fraction: fraction, variant: .block)
                         let proteinLeft = target.protein - item.projected.protein
-                        Text("Protein: \(NutritionFormat.signedDelta(proteinLeft, unit: "g"))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    } else {
                         Text(
-                            "P \(NutritionFormat.grams(item.projected.protein))g · C \(NutritionFormat.grams(item.projected.carbs))g · F \(NutritionFormat.grams(item.projected.fat))g"
+                            item.projected.hasKnownProtein
+                                ? "Protein: \(NutritionFormat.signedDelta(proteinLeft, unit: "g"))"
+                                : "Protein —"
                         )
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    } else {
+                        Text(item.projected.macroLabel)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                 }
                 .padding(CubbyTokens.Space.sm)
@@ -428,7 +450,7 @@ struct DiaryBudgetHeaderView: View {
                                 .foregroundStyle(
                                     remaining < -0.5 ? CubbyTokens.urgency : CubbyTokens.foreground)
                         } else {
-                            Text("\(NutritionFormat.kcal(item.projected.calories)) kcal")
+                            Text(item.projected.calorieLabel)
                                 .font(.subheadline.weight(.semibold).monospacedDigit())
                         }
                     }
@@ -555,6 +577,7 @@ struct DiaryBudgetHeaderView: View {
 /// Dual-segment progress bar: solid fill for consumed intake + muted extension for planned projection.
 private struct DiaryMacroBarRow: View {
     let label: String
+    let known: Bool
     let consumed: Double
     let projected: Double
     let target: Double
@@ -588,10 +611,13 @@ private struct DiaryMacroBarRow: View {
                 let targetText = isCalories ? NutritionFormat.kcal(target) : NutritionFormat.grams(target)
                 let prefix = estimated ? "~" : ""
                 let suffix = partial ? "+" : ""
-                Text("\(prefix)\(valText)\(suffix) / \(targetText) \(unit)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(isOver ? CubbyTokens.urgency : CubbyTokens.foreground)
-                    .lineLimit(1)
+                Text(
+                    known
+                        ? "\(prefix)\(valText)\(suffix) / \(targetText) \(unit)" : "— / \(targetText) \(unit)"
+                )
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(isOver ? CubbyTokens.urgency : CubbyTokens.foreground)
+                .lineLimit(1)
             }
             GeometryReader { proxy in
                 let width = proxy.size.width
@@ -610,9 +636,13 @@ private struct DiaryMacroBarRow: View {
             .frame(height: 6)
             .accessibilityHidden(true)
 
-            Text(NutritionFormat.signedDelta(remaining, unit: unit, calories: isCalories))
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(isOver ? CubbyTokens.urgency : CubbyTokens.graphiteSecondary)
+            Text(
+                known
+                    ? NutritionFormat.signedDelta(remaining, unit: unit, calories: isCalories)
+                    : "No value recorded"
+            )
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(isOver ? CubbyTokens.urgency : CubbyTokens.graphiteSecondary)
         }
         .accessibilityElement(children: .combine)
     }

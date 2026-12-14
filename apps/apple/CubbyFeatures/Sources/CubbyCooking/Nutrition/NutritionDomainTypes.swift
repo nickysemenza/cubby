@@ -172,6 +172,7 @@ struct MacroRollup: Hashable, Sendable {
     var hasKnownFat = false
     var hasKnownFiber = false
     var hasPartial = false
+    var partialCalories = false
     var hasUnavailable = false
     var hasEstimates = false
     var entryCount = 0
@@ -187,6 +188,7 @@ struct MacroRollup: Hashable, Sendable {
     }
 
     mutating func add(totals: MealTotals) {
+        if case .partial = totals.macros.calories { partialCalories = true }
         Self.accumulate(
             estimate: totals.macros.calories, into: &calories, known: &hasKnownCalories,
             hasPartial: &hasPartial, hasUnavailable: &hasUnavailable)
@@ -240,12 +242,19 @@ struct MacroRollup: Hashable, Sendable {
         }
     }
 
-    static func from(person: MealNutritionPerson) -> MacroRollup {
-        var rollup = MacroRollup()
-        rollup.entryCount = person.foods.count
-        rollup.hasEstimates = person.hasEstimates
-        rollup.add(totals: person.totals)
-        return rollup
+    var calorieLabel: String {
+        guard hasKnownCalories else { return "—" }
+        return "\(NutritionFormat.kcal(calories)) kcal"
+    }
+
+    var macroLabel: String {
+        func grams(_ value: Double, known: Bool) -> String {
+            known ? "\(NutritionFormat.grams(value))g" : "—"
+        }
+        let p = grams(protein, known: hasKnownProtein)
+        let c = grams(carbs, known: hasKnownCarbs)
+        let f = grams(fat, known: hasKnownFat)
+        return "P \(p) · C \(c) · F \(f)"
     }
 }
 
@@ -268,13 +277,13 @@ struct NutritionDayProgress: Sendable {
 
     /// Remaining calories after consumed + assumed foods (`nil` if no target).
     var remainingCalories: Double? {
-        guard let target else { return nil }
+        guard let target, consumed.entryCount == 0 || consumed.hasKnownCalories else { return nil }
         return target.calories - consumed.calories
     }
 
     /// Remaining calories after all planned items are included (`nil` if no target).
     var projectedRemainingCalories: Double? {
-        guard let target else { return nil }
+        guard let target, projected.entryCount == 0 || projected.hasKnownCalories else { return nil }
         return target.calories - projected.calories
     }
 
@@ -304,33 +313,28 @@ struct NutritionDayProgress: Sendable {
             switch food.diaryState {
             case .logged:
                 loggedCount += 1
-                consumed.add(food: food)
-                projected.add(food: food)
             case .assumed:
                 assumedCount += 1
-                consumed.add(food: food)
-                projected.add(food: food)
             case .planned:
                 plannedCount += 1
                 plannedOnly.add(food: food)
-                projected.add(food: food)
             case .skipped:
                 skippedCount += 1
             }
         }
 
-        // When no items were skipped or split across planned/consumed, align with the server's
-        // authoritative `person.totals` so rounding/bounds match the backend identically.
-        if plannedCount == 0 && skippedCount == 0 && !person.foods.isEmpty {
-            let serverRollup = MacroRollup.from(person: person)
-            consumed = serverRollup
-            projected = serverRollup
-        } else if skippedCount == 0 && !person.foods.isEmpty {
-            projected = MacroRollup.from(person: person)
+        // Server totals already exclude skipped entries and resolve the household meal clock.
+        consumed.entryCount = loggedCount + assumedCount
+        projected.entryCount = consumed.entryCount + plannedCount
+        if consumed.entryCount > 0 {
+            consumed.add(totals: person.totals)
+            consumed.hasEstimates = person.hasEstimates
         }
-
-        let hasMissing =
-            projected.hasPartial || projected.hasUnavailable || person.totals.macros.containsPartialEstimate
+        if projected.entryCount > 0 {
+            projected.add(totals: person.projectedTotals)
+            projected.hasEstimates = person.projectedHasEstimates
+        }
+        let hasMissing = projected.hasPartial || projected.hasUnavailable
         return NutritionDayProgress(
             personID: personID, personName: personName,
             consumed: consumed, plannedOnly: plannedOnly, projected: projected,
