@@ -944,7 +944,7 @@ public actor HealthSyncEngine {
             case .verifiableClinicalRecord:
                 return false
             case .quantity, .category, .correlation, .workout, .workoutRoute, .heartbeatSeries,
-                .electrocardiogram, .audiogram, .stateOfMind, .scoredAssessment, .visionPrescription,
+                .electrocardiogram, .audiogram, .stateOfMind, .scoredAssessment,
                 .medicationDoseEvent, .clinicalRecord:
                 guard let sampleType = HealthKitCatalog.sampleType(for: identifier) else {
                     return false

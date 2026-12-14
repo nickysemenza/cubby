@@ -36,7 +36,6 @@ public nonisolated enum HealthTypeKind: String, Sendable, Hashable, Codable {
     case activitySummary
     case stateOfMind
     case scoredAssessment
-    case visionPrescription
     case medicationDoseEvent
     case userAnnotatedMedication
     case cdaDocument
@@ -245,8 +244,6 @@ public nonisolated enum HealthKitCatalog {
             return HKObjectType.stateOfMindType()
         case .scoredAssessment:
             return HKScoredAssessmentType(HKScoredAssessmentTypeIdentifier(rawValue: identifier))
-        case .visionPrescription:
-            return HKObjectType.visionPrescriptionType()
         case .medicationDoseEvent:
             return HKObjectType.medicationDoseEventType()
         case .userAnnotatedMedication:
@@ -1161,22 +1158,7 @@ public nonisolated enum HealthKitCatalog {
             )
         )
 
-        // 8. Vision Prescriptions (per-object authorization)
-        list.append(
-            HealthTypeDescriptor(
-                identifier: HKObjectType.visionPrescriptionType().identifier,
-                displayName: "Vision Prescriptions",
-                group: .bodyMeasurements,
-                kind: .visionPrescription,
-                canonicalUnit: nil,
-                backgroundCadence: .none,
-                supportsAnchoredQuery: true,
-                availability: .requiresPerObjectAuthorization,
-                notes: "Requires interactive per-object authorization via requestPerObjectReadAuthorization."
-            )
-        )
-
-        // 9. Medications (iOS 26+)
+        // 8. Medications (iOS 26+)
         list.append(
             HealthTypeDescriptor(
                 identifier: HKObjectType.medicationDoseEventType().identifier,
@@ -1204,7 +1186,7 @@ public nonisolated enum HealthKitCatalog {
             )
         )
 
-        // 10. CDA Clinical Document (per-object authorization via HKDocumentQuery)
+        // 9. CDA Clinical Document (per-object authorization via HKDocumentQuery)
         list.append(
             HealthTypeDescriptor(
                 identifier: HKDocumentTypeIdentifier.CDA.rawValue,
@@ -1219,7 +1201,7 @@ public nonisolated enum HealthKitCatalog {
             )
         )
 
-        // 11. Clinical Health Records (9 FHIR-backed types, gated by supportsHealthRecords & entitlement)
+        // 10. Clinical Health Records (9 FHIR-backed types, gated by supportsHealthRecords & entitlement)
         let clinicalRecords: [(HKClinicalTypeIdentifier, String)] = [
             (.allergyRecord, "Allergies (Clinical)"),
             (.clinicalNoteRecord, "Clinical Notes"),
@@ -1248,7 +1230,7 @@ public nonisolated enum HealthKitCatalog {
             )
         }
 
-        // 12. Explicitly Documented Unavailable / Deprecated SDK Types
+        // 11. Explicitly Documented Unavailable / Deprecated SDK Types
         list.append(
             HealthTypeDescriptor(
                 identifier: HealthSyntheticTypeIdentifier.verifiableClinicalRecord,

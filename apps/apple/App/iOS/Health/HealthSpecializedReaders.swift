@@ -59,9 +59,6 @@ nonisolated enum HealthSpecializedReaders {
         if let phq9 = sample as? HKPHQ9Assessment {
             return serializePHQ9(phq9)
         }
-        if let vision = sample as? HKVisionPrescription {
-            return serializeVisionPrescription(vision)
-        }
         if let medicationDose = sample as? HKMedicationDoseEvent {
             return serializeMedicationDoseEvent(medicationDose)
         }
@@ -727,97 +724,6 @@ nonisolated enum HealthSpecializedReaders {
         )
     }
 
-    // MARK: - Vision Prescriptions (iOS 16+)
-
-    private static func serializeVisionPrescription(_ prescription: HKVisionPrescription) -> HealthSyncSample
-    {
-        var detail = HealthProvenanceEncoder.baseDetail(for: prescription)
-        detail["prescriptionType"] = .string(
-            prescription.prescriptionType == .glasses ? "glasses" : "contacts"
-        )
-        detail["dateIssued"] = .string(HealthISO8601.string(from: prescription.dateIssued))
-        if let expiration = prescription.expirationDate {
-            detail["expirationDate"] = .string(HealthISO8601.string(from: expiration))
-        }
-
-        if let glasses = prescription as? HKGlassesPrescription {
-            if let right = glasses.rightEye { detail["rightEye"] = encodeGlassesLens(right) }
-            if let left = glasses.leftEye { detail["leftEye"] = encodeGlassesLens(left) }
-        } else if let contacts = prescription as? HKContactsPrescription {
-            detail["brand"] = .string(contacts.brand)
-            if let right = contacts.rightEye { detail["rightEye"] = encodeContactsLens(right) }
-            if let left = contacts.leftEye { detail["leftEye"] = encodeContactsLens(left) }
-        }
-
-        return HealthSyncSample(
-            uuid: prescription.uuid.uuidString,
-            start: HealthISO8601.string(from: prescription.startDate),
-            end: HealthISO8601.string(from: prescription.endDate),
-            source: HealthProvenanceEncoder.sourceIdentifier(for: prescription),
-            unit: nil,
-            value: nil,
-            detail: HealthDetailJSON.encode(detail), label: HealthDetailJSON.label(detail)
-        )
-    }
-
-    private static func encodeBaseLens(_ lens: HKLensSpecification) -> [String: HealthJSONValue] {
-        var obj: [String: HealthJSONValue] = [
-            "sphere": HealthProvenanceEncoder.encodeQuantity(lens.sphere, preferredUnit: .diopter())
-        ]
-        if let cylinder = lens.cylinder {
-            obj["cylinder"] = HealthProvenanceEncoder.encodeQuantity(cylinder, preferredUnit: .diopter())
-        }
-        if let axis = lens.axis {
-            obj["axis"] = HealthProvenanceEncoder.encodeQuantity(axis, preferredUnit: .degreeAngle())
-        }
-        if let addPower = lens.addPower {
-            obj["addPower"] = HealthProvenanceEncoder.encodeQuantity(addPower, preferredUnit: .diopter())
-        }
-        return obj
-    }
-
-    private static func encodeGlassesLens(_ lens: HKGlassesLensSpecification) -> HealthJSONValue {
-        let mmUnit = HKUnit.meterUnit(with: .milli)
-        var obj = encodeBaseLens(lens)
-        if let vertex = lens.vertexDistance {
-            obj["vertexDistance"] = HealthProvenanceEncoder.encodeQuantity(vertex, preferredUnit: mmUnit)
-        }
-        if let farPD = lens.farPupillaryDistance {
-            obj["farPupillaryDistance"] = HealthProvenanceEncoder.encodeQuantity(farPD, preferredUnit: mmUnit)
-        }
-        if let nearPD = lens.nearPupillaryDistance {
-            obj["nearPupillaryDistance"] = HealthProvenanceEncoder.encodeQuantity(
-                nearPD, preferredUnit: mmUnit)
-        }
-        if let prism = lens.prism {
-            obj["prism"] = .object([
-                "eye": .string(prism.eye == .left ? "left" : "right"),
-                "amount": HealthProvenanceEncoder.encodeQuantity(
-                    prism.amount, preferredUnit: .prismDiopter()),
-                "angle": HealthProvenanceEncoder.encodeQuantity(prism.angle, preferredUnit: .degreeAngle()),
-                "verticalAmount": HealthProvenanceEncoder.encodeQuantity(
-                    prism.verticalAmount, preferredUnit: .prismDiopter()),
-                "verticalBase": .string(prismBaseLabel(prism.verticalBase)),
-                "horizontalAmount": HealthProvenanceEncoder.encodeQuantity(
-                    prism.horizontalAmount, preferredUnit: .prismDiopter()),
-                "horizontalBase": .string(prismBaseLabel(prism.horizontalBase)),
-            ])
-        }
-        return .object(obj)
-    }
-
-    private static func encodeContactsLens(_ lens: HKContactsLensSpecification) -> HealthJSONValue {
-        let mmUnit = HKUnit.meterUnit(with: .milli)
-        var obj = encodeBaseLens(lens)
-        if let baseCurve = lens.baseCurve {
-            obj["baseCurve"] = HealthProvenanceEncoder.encodeQuantity(baseCurve, preferredUnit: mmUnit)
-        }
-        if let diameter = lens.diameter {
-            obj["diameter"] = HealthProvenanceEncoder.encodeQuantity(diameter, preferredUnit: mmUnit)
-        }
-        return .object(obj)
-    }
-
     // MARK: - Medication Dose Events (iOS 26+)
 
     private static func serializeMedicationDoseEvent(_ event: HKMedicationDoseEvent) -> HealthSyncSample {
@@ -963,7 +869,16 @@ nonisolated enum HealthSpecializedReaders {
 
         switch charID {
         case .dateOfBirth:
-            let components = try healthStore.dateOfBirthComponents()
+            // An unset birthday can return nil without an NSError. Swift bridges
+            // that as a generic error. Preserve explicit HealthKit failures.
+            let components: DateComponents
+            do {
+                components = try healthStore.dateOfBirthComponents()
+            } catch let error as NSError
+                where error.domain == "Foundation._GenericObjCError" && error.code == 0
+            {
+                return nil
+            }
             guard let dateString = HealthISO8601.calendarDateString(from: components) else {
                 return nil
             }

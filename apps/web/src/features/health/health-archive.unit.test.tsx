@@ -51,6 +51,12 @@ it("distinguishes a stale empty read from denial and clears the filter when swit
       <HealthArchive />
     </QueryClientProvider>,
   );
+  expect(screen.queryByText("No samples returned")).toBeNull();
+  const search = screen.getByRole("textbox", { name: "Find a measurement" });
+  fireEvent.change(search, { target: { value: "weight" } });
+  expect(screen.getByText("Weight")).toBeTruthy();
+  fireEvent.change(search, { target: { value: "" } });
+  fireEvent.click(screen.getByText("Show all measurements"));
   expect(screen.getByText("No samples returned")).toBeTruthy();
   expect(screen.getByText(/Possibly stale/)).toBeTruthy();
   expect(screen.queryByText(/permission denied/i)).toBeNull();
