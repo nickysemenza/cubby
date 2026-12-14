@@ -1034,7 +1034,10 @@ export async function listGoogleCalendars(
     const own = row.userId === actorUserId;
     const accountSources = sources.filter(
       (entry) =>
-        entry.source.accountId === row.id && (own || entry.source.enabled),
+        entry.source.accountId === row.id &&
+        (own
+          ? entry.source.enabled || entry.source.unavailableAt === null
+          : entry.source.enabled),
     );
     if (!own && !accountSources.length) return [];
     return [
@@ -1168,14 +1171,25 @@ export async function discoverGoogleCalendars(
           });
       }
       const listed = calendars.map((calendar) => calendar.remoteCalendarId);
+      const missingFromGoogle = sql`NOT (${googleCalendarSource.remoteCalendarId} = ANY(${textArrayParam(listed)}))`;
+      await getDb(tx)
+        .delete(googleCalendarSource)
+        .where(
+          and(
+            eq(googleCalendarSource.accountId, row.id),
+            eq(googleCalendarSource.enabled, false),
+            missingFromGoogle,
+          ),
+        );
       await getDb(tx)
         .update(googleCalendarSource)
         .set({ unavailableAt: now, updatedAt: now })
         .where(
           and(
             eq(googleCalendarSource.accountId, row.id),
+            eq(googleCalendarSource.enabled, true),
             isNull(googleCalendarSource.unavailableAt),
-            sql`NOT (${googleCalendarSource.remoteCalendarId} = ANY(${textArrayParam(listed)}))`,
+            missingFromGoogle,
           ),
         );
     });
@@ -1262,6 +1276,12 @@ export async function updateGoogleCalendar(
     memberId = member.id as LedgerPartyId;
   }
   const newlyEnabled = input.enabled === true && !source.enabled;
+  if (input.enabled === false && source.unavailableAt !== null) {
+    await getDb(db)
+      .delete(googleCalendarSource)
+      .where(eq(googleCalendarSource.id, source.id));
+    return listGoogleCalendars(db, actorUserId);
+  }
   await withTransactionDatabase(db, async (tx) => {
     await getDb(tx)
       .update(googleCalendarSource)

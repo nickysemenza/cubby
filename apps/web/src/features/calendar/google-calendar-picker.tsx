@@ -1,7 +1,8 @@
 import type { GoogleCalendarSourceOut } from "@cubby/schemas/calendar";
 import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { cn } from "cn";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
@@ -11,6 +12,7 @@ import {
 } from "~/features/account/account-queries";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { authClient } from "~/lib/auth-client";
+import { formatInstant } from "~/lib/date-format";
 import {
   hasGmailReadonlyScope,
   hasGoogleCalendarReadonlyScope,
@@ -19,10 +21,15 @@ import {
   GMAIL_READONLY_SCOPE,
   GOOGLE_CALENDAR_READONLY_SCOPE,
 } from "~/lib/google-auth-constants";
+import { formatCount } from "~/lib/number-format";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Picker } from "~/ui/forms/picker";
+import { SyncIcon } from "~/ui/icons/sync.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Input } from "~/ui/primitives/input";
+import { StatusText } from "~/ui/primitives/status-text";
 import { Switch } from "~/ui/primitives/switch";
 
 import { calendarColor } from "./calendar-event-style";
@@ -57,18 +64,58 @@ export function useGrantGoogleCalendar(
 const listOptions = calendar.listGoogleCalendars.queryOptions();
 export const useGoogleCalendars = () => useQuery(listOptions);
 
+type CalendarRow = {
+  source: GoogleCalendarSourceOut;
+  editable: boolean;
+  accountEmail: string | null;
+  blocked: boolean;
+};
+
+function SyncCell({ source }: { source: GoogleCalendarSourceOut }) {
+  const { sync } = source;
+  if (sync?.syncing)
+    return <span className="text-muted-foreground">Syncing…</span>;
+  if (sync?.lastErrorCode === "auth_required")
+    return (
+      <StatusText tone="warning" title={sync.lastErrorMessage ?? undefined}>
+        Reconnect
+      </StatusText>
+    );
+  if (sync?.lastErrorCode)
+    return (
+      <StatusText tone="destructive" title={sync.lastErrorMessage ?? undefined}>
+        Error
+      </StatusText>
+    );
+  if (!source.enabled) return <span className="text-muted-foreground">—</span>;
+  if (sync?.lastSuccessAt)
+    return (
+      <span
+        className="font-mono text-muted-foreground tabular-nums"
+        title={formatInstant(sync.lastSuccessAt, "timestampExact")}
+      >
+        {formatInstant(sync.lastSuccessAt, "monthDayTime")}
+      </span>
+    );
+  return <span className="text-muted-foreground">Pending</span>;
+}
+
 export function GoogleCalendarPicker({
   callbackURL,
   showGrant = true,
+  compact = false,
 }: {
   callbackURL: "/calendar" | "/settings#sign-in";
   showGrant?: boolean;
+  /** Compact table for modal dialogs (hides Sync column and caps height). */
+  compact?: boolean;
 }) {
   const query = useGoogleCalendars();
   const accounts = useQuery(authAccountsQuery);
   const members = useCachedHouseholdMembers();
   const grant = useGrantGoogleCalendar(callbackURL);
   const queryClient = useQueryClient();
+  const [filter, setFilter] = useState("");
   const setSourceList = (data: NonNullable<typeof query.data>) => {
     queryClient.setQueryData(listOptions.queryKey, data);
   };
@@ -117,107 +164,106 @@ export function GoogleCalendarPicker({
     );
   const busy = discover.isPending || update.isPending;
 
-  /**
-   * One calendar row. `editable` is false on another member's connection:
-   * only its owner changes it.
-   */
-  const sourceRow = (source: GoogleCalendarSourceOut, editable: boolean) => {
-    const blocked = source.isCubbySubscription || Boolean(source.unavailableAt);
-    return (
-      <li
-        key={source.id}
-        className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline-soft py-1.5 last:border-b-0"
-      >
-        <CalendarSwatch color={source.color} />
-        <div className="min-w-0 flex-1 text-sm">
-          <p className="wrap-break-word">{source.name}</p>
-          {source.isCubbySubscription && (
-            <p className="text-xs text-warning-ink">Cubby subscription</p>
-          )}
-          {source.unavailableAt && (
-            <p className="text-xs text-muted-foreground">Unavailable</p>
-          )}
-        </div>
-        <Picker
-          mode="choose"
-          compact
-          className="w-36 shrink-0"
-          label={`Member for ${source.name}`}
-          disabled={!editable || busy || blocked}
-          clearable={false}
-          value={source.memberId ?? "shared"}
-          options={[
-            { value: "shared", label: "Shared" },
-            ...members.map(({ shortcode, label }) => ({
-              value: shortcode,
-              label,
-            })),
-            ...(source.memberId &&
-            !members.some(({ shortcode }) => shortcode === source.memberId)
-              ? [{ value: source.memberId, label: "Member" }]
-              : []),
-          ]}
-          onValueChange={(value) => {
-            const member = ledgerPartyShortcode
-              .nullable()
-              .safeParse(value === "shared" ? null : value);
-            if (member.success)
-              update.mutate({ id: source.id, memberId: member.data });
-          }}
-        />
-        <Switch
-          aria-label={`Import ${source.name}`}
-          checked={source.enabled}
-          disabled={!editable || busy || (blocked && !source.enabled)}
-          onCheckedChange={(enabled) =>
-            update.mutate({ id: source.id, enabled })
-          }
-        />
-      </li>
-    );
-  };
+  const visibleConnections = useMemo(
+    () =>
+      (query.data?.connections ?? []).filter(
+        (connection) =>
+          connection.calendarScopeGranted || connection.sources.length > 0,
+      ),
+    [query.data],
+  );
+  const allRows = useMemo<CalendarRow[]>(
+    () =>
+      visibleConnections.flatMap((connection) =>
+        connection.sources.map((source) => ({
+          source,
+          editable: connection.canManage,
+          accountEmail: connection.email,
+          blocked: source.isCubbySubscription || Boolean(source.unavailableAt),
+        })),
+      ),
+    [visibleConnections],
+  );
+  const normalizedFilter = filter.trim().toLowerCase();
+  const rows = useMemo(
+    () =>
+      normalizedFilter
+        ? allRows.filter(
+            ({ source, accountEmail }) =>
+              source.name.toLowerCase().includes(normalizedFilter) ||
+              (accountEmail?.toLowerCase().includes(normalizedFilter) ?? false),
+          )
+        : allRows,
+    [allRows, normalizedFilter],
+  );
+  const enabledCount = useMemo(
+    () => allRows.filter(({ source }) => source.enabled).length,
+    [allRows],
+  );
+  const memberLabel = (memberId: string | null) =>
+    memberId
+      ? (members.find(({ shortcode }) => shortcode === memberId)?.label ??
+        "Member")
+      : "Shared";
+  const singleAccountEmail =
+    visibleConnections.length === 1 ? visibleConnections[0]?.email : null;
+  const multipleAccounts = visibleConnections.length > 1;
 
   return (
-    <div className="flex flex-col gap-2 text-sm">
-      <p className="text-xs text-muted-foreground">
-        Enabled calendars appear on the household calendar and are available to
-        authorized MCP clients.
-      </p>
-      {accounts.isSuccess && (
+    <div className="flex flex-col gap-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
-          Gmail {gmail ? "connected" : "access not granted"} · Calendar{" "}
-          {connected ? "connected" : "access not granted"}
+          Enabled calendars appear on the household calendar and are available
+          to authorized MCP clients.
+        </p>
+        <div className="flex items-center gap-2">
+          {accounts.isSuccess && query.isSuccess && !connected && showGrant && (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={grant.isPending}
+              onClick={() => grant.mutate()}
+            >
+              {grant.isPending ? "Opening Google…" : "Grant Calendar access"}
+            </Button>
+          )}
+          {connected && (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={busy}
+              onClick={() => discover.mutate(undefined)}
+            >
+              <SyncIcon
+                aria-hidden
+                className={cn("size-3", discover.isPending && "animate-spin")}
+              />
+              {discover.isPending ? "Refreshing…" : "Refresh list"}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {showGrant && accounts.isSuccess && !connected && (
+        <p className="text-xs text-muted-foreground">
+          Gmail {gmail ? "connected" : "access not granted"} · Calendar access
+          not granted.
         </p>
       )}
-      <div className="flex flex-wrap gap-2">
-        {accounts.isSuccess && query.isSuccess && !connected && showGrant && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={grant.isPending}
-            onClick={() => grant.mutate()}
-          >
-            {grant.isPending ? "Opening Google…" : "Grant Calendar access"}
-          </Button>
-        )}
-        {connected && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => discover.mutate(undefined)}
-          >
-            {discover.isPending
-              ? "Refreshing calendar list…"
-              : "Refresh calendar list"}
-          </Button>
-        )}
-      </div>
+
+      {!showGrant && accounts.isSuccess && query.isSuccess && !connected && (
+        <p className="text-xs text-muted-foreground">
+          Grant Calendar access above to choose which Google calendars to
+          import.
+        </p>
+      )}
+
       {query.isPending && (
         <output className="text-xs text-muted-foreground">
           Loading calendars…
         </output>
       )}
+
       {query.isError && (
         <ErrorDisplay
           error={query.error}
@@ -225,36 +271,162 @@ export function GoogleCalendarPicker({
           onRetry={() => void query.refetch()}
         />
       )}
-      {query.data?.connections
-        .filter(
-          (connection) =>
-            connection.calendarScopeGranted || connection.sources.length > 0,
-        )
-        .map((connection) => (
-          <div key={connection.accountId}>
-            {connection.email && (
-              <p className="text-xs font-medium text-muted-foreground">
-                {connection.email}
-              </p>
+
+      {query.isSuccess && connected && allRows.length === 0 && (
+        <p className="text-xs text-muted-foreground">
+          {discover.isPending
+            ? "Loading calendars from Google…"
+            : "No calendars found yet. Click Refresh list to load calendars from Google."}
+        </p>
+      )}
+
+      {allRows.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span className="font-mono tabular-nums">
+              {formatCount(enabledCount)} of {formatCount(allRows.length)}{" "}
+              enabled
+              {singleAccountEmail ? (
+                <span className="font-sans"> · {singleAccountEmail}</span>
+              ) : null}
+            </span>
+            {allRows.length >= 8 && (
+              <Input
+                type="search"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                placeholder="Filter calendars…"
+                aria-label="Filter Google calendars"
+                className="h-7 w-48 text-xs"
+              />
             )}
-            {connection.sources.length > 0 && (
-              <ul>
-                {connection.sources.map((source) =>
-                  sourceRow(source, connection.canManage),
-                )}
-              </ul>
-            )}
-            {connection.canManage &&
-              connection.calendarScopeGranted &&
-              connection.sources.length === 0 && (
-                <p className="text-xs text-muted-foreground">
-                  {discover.isPending
-                    ? "Loading calendars…"
-                    : "Refresh the calendar list to find calendars."}
-                </p>
-              )}
           </div>
-        ))}
+          <StaticTable
+            rows={rows}
+            rowKey={({ source }) => source.id}
+            aria-label="Google calendars"
+            containerClassName={cn(
+              "rounded-md border border-hairline-soft bg-card",
+              compact && "max-h-72 overflow-y-auto",
+            )}
+            rowClassName={({ blocked }) => (blocked ? "opacity-60" : undefined)}
+            emptyMessage="No calendars match that filter."
+            columns={[
+              {
+                id: "calendar",
+                header: "Calendar",
+                rowHeader: true,
+                cell: ({ source }) => (
+                  <div className="flex min-w-0 items-center gap-2">
+                    <CalendarSwatch color={source.color} />
+                    <span
+                      className="min-w-0 truncate font-medium text-foreground"
+                      title={source.name}
+                    >
+                      {source.name}
+                    </span>
+                    {source.primary && (
+                      <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+                        Primary
+                      </span>
+                    )}
+                    {source.isCubbySubscription && (
+                      <span className="shrink-0 text-[11px] font-normal text-warning-ink">
+                        Cubby feed
+                      </span>
+                    )}
+                    {source.unavailableAt && (
+                      <span className="shrink-0 text-[11px] font-normal text-muted-foreground">
+                        Unavailable
+                      </span>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                id: "account",
+                header: "Account",
+                hidden: !multipleAccounts,
+                width: "180px",
+                truncate: true,
+                cellClassName: "text-muted-foreground",
+                cell: ({ accountEmail }) => accountEmail ?? "—",
+              },
+              {
+                id: "member",
+                header: "Member",
+                width: "152px",
+                cell: ({ source, editable, blocked }) =>
+                  editable && !blocked ? (
+                    <Picker
+                      mode="choose"
+                      compact
+                      label={`Member for ${source.name}`}
+                      disabled={busy}
+                      clearable={false}
+                      value={source.memberId ?? "shared"}
+                      options={[
+                        { value: "shared", label: "Shared" },
+                        ...members.map(({ shortcode, label }) => ({
+                          value: shortcode,
+                          label,
+                        })),
+                        ...(source.memberId &&
+                        !members.some(
+                          ({ shortcode }) => shortcode === source.memberId,
+                        )
+                          ? [{ value: source.memberId, label: "Member" }]
+                          : []),
+                      ]}
+                      onValueChange={(value) => {
+                        const member = ledgerPartyShortcode
+                          .nullable()
+                          .safeParse(value === "shared" ? null : value);
+                        if (member.success)
+                          update.mutate({
+                            id: source.id,
+                            memberId: member.data,
+                          });
+                      }}
+                    />
+                  ) : (
+                    <span className="text-muted-foreground">
+                      {memberLabel(source.memberId)}
+                    </span>
+                  ),
+              },
+              {
+                id: "sync",
+                header: "Sync",
+                hidden: compact,
+                width: "124px",
+                cell: ({ source }) => <SyncCell source={source} />,
+              },
+              {
+                id: "import",
+                header: "Import",
+                width: "68px",
+                headClassName: "text-right",
+                cellClassName: "text-right",
+                cell: ({ source, editable, blocked }) => (
+                  <div className="flex justify-end">
+                    <Switch
+                      aria-label={`Import ${source.name}`}
+                      checked={source.enabled}
+                      disabled={
+                        !editable || busy || (blocked && !source.enabled)
+                      }
+                      onCheckedChange={(enabled) =>
+                        update.mutate({ id: source.id, enabled })
+                      }
+                    />
+                  </div>
+                ),
+              },
+            ]}
+          />
+        </div>
+      )}
     </div>
   );
 }

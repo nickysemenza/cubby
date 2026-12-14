@@ -429,7 +429,7 @@ export function CalendarConnectDialog({
           >
             Google calendars
           </h2>
-          <GoogleCalendarPicker callbackURL="/calendar" />
+          <GoogleCalendarPicker callbackURL="/calendar" compact />
         </section>
       )}
       <h2 className="mb-2 text-sm font-semibold">Subscribe to Cubby</h2>
