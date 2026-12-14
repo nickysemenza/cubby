@@ -16,7 +16,6 @@ import {
   type VendorAccountPolicy,
 } from "./api.ts";
 import { hostMatches, hostOf, isDeniedUrl } from "./deny-list.ts";
-import { RETAILERS, type Retailer } from "./retailers.ts";
 import {
   readState,
   writeConfig,
@@ -91,13 +90,15 @@ function isCurrentConfig(value: unknown): value is CaptureConfig {
     config.grant &&
     config.settings &&
     Array.isArray(config.vendorAccounts) &&
+    Array.isArray(config.approvedDomains) &&
     Array.isArray(config.effectiveDeniedDomains) &&
     Array.isArray(config.activeHandoffs) &&
     config.vendorAccounts.every(
       (account) =>
         Array.isArray(account.vendorDomains) &&
-        Array.isArray(account.siblingDomains) &&
-        typeof account.passiveCapture?.value === "boolean",
+        typeof account.passiveCapture?.value === "boolean" &&
+        typeof account.quietBackfill?.value === "boolean" &&
+        typeof account.backgroundFetch?.value === "boolean",
     ),
   );
 }
@@ -136,16 +137,11 @@ export function isDenied(url: string | undefined, state: ExtensionState) {
   return isDeniedUrl(url, deniedDomains(state.config?.config));
 }
 
-const WHOLE_FOODS_DOMAIN = "wholefoodsmarket.com";
-
-const listsDomain = (domains: readonly string[], domain: string) =>
-  domains.some((value) => hostMatches(value, domain));
-
 /**
- * The Cubby VendorAccount whose domains cover `url`, if any. It mirrors how
- * Cubby binds a receipt: a Whole Foods `/fopo/` receipt on amazon.com files
- * under the one account whose own `vendorDomains` name wholefoodsmarket.com;
- * any other Amazon page belongs to an Amazon account that does not. A
+ * The Cubby VendorAccount whose recorded domains cover `url`: the account
+ * with the most specific matching domain (`account.shop.example` under
+ * `shop.example`). Two accounts tied on the same domain name no single
+ * account, so the answer is null and the member defaults apply. A
  * `siblingDomains` entry never makes an account own a host.
  */
 export function vendorAccountForUrl(
@@ -154,51 +150,33 @@ export function vendorAccountForUrl(
 ): VendorAccountPolicy | null {
   const host = hostOf(url);
   if (!host) return null;
-  const retailer = RETAILERS.find((candidate) =>
-    candidate.hosts.includes(host),
-  );
-  if (retailer && new URL(url).pathname.startsWith("/fopo/")) {
-    const wholeFoods = config.vendorAccounts.filter((account) =>
-      listsDomain(account.vendorDomains, WHOLE_FOODS_DOMAIN),
+  let best: VendorAccountPolicy[] = [];
+  let bestLength = 0;
+  for (const account of config.vendorAccounts) {
+    const length = Math.max(
+      0,
+      ...account.vendorDomains
+        .filter((domain) => hostMatches(host, domain))
+        .map((domain) => domain.replace(/^\*?\./u, "").length),
     );
-    return wholeFoods.length === 1 ? wholeFoods[0]! : null;
+    if (!length) continue;
+    if (length > bestLength) {
+      best = [account];
+      bestLength = length;
+    } else if (length === bestLength) best.push(account);
   }
-  const covering = config.vendorAccounts.filter((account) =>
-    account.vendorDomains.some((domain) => hostMatches(host, domain)),
-  );
-  if (!retailer) return covering[0] ?? null;
-  return (
-    covering.find(
-      (account) => !listsDomain(account.vendorDomains, WHOLE_FOODS_DOMAIN),
-    ) ?? null
-  );
+  return best.length === 1 ? best[0]! : null;
 }
 
-/** The registered retailer whose vendor domains include `domain`. */
-const retailerForDomain = (domain: string): Retailer | undefined =>
-  RETAILERS.find((candidate) =>
-    candidate.vendorDomains.some((value) => hostMatches(domain, value)),
-  );
-
-/**
- * Chrome host patterns covering a VendorAccount's pages: its own domains,
- * plus a sibling retailer's order pages when its receipts live there (Whole
- * Foods Market receipts are read on amazon.com).
- */
+/** Chrome host patterns covering a VendorAccount's own domains. */
 export function originPatternsFor(account: VendorAccountPolicy): string[] {
   const patterns = new Set<string>();
   for (const domain of account.vendorDomains) {
-    const retailer = retailerForDomain(domain);
-    if (retailer) retailer.originPatterns.forEach((p) => patterns.add(p));
-    else {
-      const clean = domain.toLowerCase().replace(/^\*?\./u, "");
-      patterns.add(`https://${clean}/*`);
-      patterns.add(`https://*.${clean}/*`);
-    }
+    const clean = domain.toLowerCase().replace(/^\*?\./u, "");
+    if (!clean) continue;
+    patterns.add(`https://${clean}/*`);
+    patterns.add(`https://*.${clean}/*`);
   }
-  if (listsDomain(account.vendorDomains, WHOLE_FOODS_DOMAIN))
-    for (const domain of account.siblingDomains)
-      retailerForDomain(domain)?.originPatterns.forEach((p) => patterns.add(p));
   return [...patterns];
 }
 
@@ -218,16 +196,31 @@ export function hasBroadAccess() {
   return chrome.permissions.contains({ origins: BROAD_ORIGINS });
 }
 
-/** True when the member approved `url`'s domain for capture in Cubby. */
+/**
+ * True when the member approved `url`'s store for capture: Cubby's
+ * `approvedDomains` alone decide, as they do on the server. A VendorAccount
+ * Cubby merely knows about is not an approval.
+ */
 export function domainApproved(config: CaptureConfig, url: string) {
   const host = hostOf(url);
   return Boolean(
-    host &&
-    (config.settings.approvedDomains.some((domain) =>
-      hostMatches(host, domain),
-    ) ||
-      config.vendorAccounts.some((account) =>
-        account.vendorDomains.some((domain) => hostMatches(host, domain)),
-      )),
+    host && config.approvedDomains.some((domain) => hostMatches(host, domain)),
   );
+}
+
+/**
+ * The effective policy for `url`'s store: its VendorAccount's resolved value
+ * (which already folds in the member default), else the member default.
+ */
+export function storePolicy(config: CaptureConfig, url: string) {
+  const account = vendorAccountForUrl(config, url);
+  return {
+    account,
+    passiveCapture:
+      account?.passiveCapture.value ?? config.settings.passiveOrderCapture,
+    quietBackfill:
+      account?.quietBackfill.value ?? config.settings.quietOrderListBackfill,
+    backgroundFetch:
+      account?.backgroundFetch.value ?? config.settings.backgroundOrderFetch,
+  };
 }

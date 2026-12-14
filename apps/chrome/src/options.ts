@@ -3,24 +3,24 @@
  *
  * It shows the connection and local pause switch, sign-in handoffs, a staged
  * cover photo or downloaded PDF waiting for a destination, the live Cubby
- * memory for the current page (`POST /api/capture/context`), the one primary
- * save action, the missing-orders strip on Your Orders, Chrome access gaps,
- * and recent activity. Nothing is injected into any web page.
+ * memory for the current page (`POST /api/capture/context`) with the one
+ * action that moves it forward (Save, Itemize, Enrich, Review or View), the
+ * order-list strip (Sync missing orders, Enrich existing orders) on any
+ * store's order list, Chrome access gaps, and recent activity. Nothing is
+ * injected into any web page.
  */
 import type {
   ClipDestination,
+  ClipIntent,
   ContextRequest,
   Handoff,
-  MissingOrder,
   PageContext,
-  ProductIdentifier,
   Stage,
   TaskFailureReason,
 } from "./api.ts";
 import { bareUrl, clipSummary, cubby, isHttpsUrl } from "./api.ts";
 import type { MissingOrdersResult } from "./background-tasks.ts";
 import type { ClipResult, ClipTargets, CoverPick } from "./clip.ts";
-import type { PageKind } from "./compact-bundle.ts";
 import {
   BROAD_ORIGINS,
   domainApproved,
@@ -31,8 +31,8 @@ import {
   vendorAccountForUrl,
 } from "./config-sync.ts";
 import { displayDomain } from "./deny-list.ts";
-import { sendToWorker } from "./messages.ts";
-import { orderNumber, retailerForOrderPage } from "./retailers.ts";
+import type { PageKind } from "./inspect.ts";
+import { sendToWorker, type Detected } from "./messages.ts";
 import {
   orderListKey,
   parseConnectionCode,
@@ -56,8 +56,6 @@ const account = byId("account");
 const manage = byId<HTMLAnchorElement>("manage");
 const pauseRow = byId<HTMLLabelElement>("pause-row");
 const pause = byId<HTMLInputElement>("pause");
-const capture = byId<HTMLButtonElement>("capture");
-const orderList = byId<HTMLOListElement>("orders");
 const result = byId<HTMLParagraphElement>("result");
 const captureList = byId<HTMLOListElement>("captures");
 const capturesEmpty = byId<HTMLParagraphElement>("captures-empty");
@@ -70,6 +68,7 @@ const STAGE_LABELS: Record<Stage, string> = {
 };
 const KIND_LABELS: Record<PageKind, string> = {
   order: "Order",
+  order_list: "Orders",
   product: "Product",
   recipe: "Recipe",
   pdf: "PDF",
@@ -188,15 +187,6 @@ function picker(
   draw();
 }
 
-type Detected = {
-  kind: PageKind;
-  title: string;
-  pageUrl: string;
-  identifiers: Record<string, string>;
-  image: string | null;
-  orderId: string | null;
-};
-
 type PageInfo = {
   tab: chrome.tabs.Tab;
   url: string;
@@ -215,43 +205,34 @@ async function currentTab() {
   return tab;
 }
 
-/** JSON-LD identifier keys, as the kinds `POST /api/capture/context` takes. */
-const IDENTIFIER_KIND: Record<string, ProductIdentifier["kind"]> = {
-  asin: "asin",
-  gtin: "gtin",
-  gtin8: "gtin",
-  gtin14: "gtin",
-  gtin12: "upc",
-  gtin13: "ean",
-  isbn: "isbn",
-  mpn: "mpn",
-  sku: "sku",
-};
-
 /** `browserContextInput` for the detected page. */
 function contextRequest(detected: Detected): ContextRequest {
-  const identifiers: ProductIdentifier[] = [];
-  for (const [key, raw] of Object.entries(detected.identifiers)) {
-    const kind = IDENTIFIER_KIND[key];
-    const value = raw.trim();
-    if (
-      kind &&
-      value &&
-      value.length <= 64 &&
-      !identifiers.some((id) => id.kind === kind && id.value === value)
-    )
-      identifiers.push({ kind, value });
-  }
-  const orderId = detected.orderId?.trim();
   const title = detected.title.replace(/\s+/gu, " ").trim().slice(0, 500);
+  const candidates = detected.candidateOrderIds
+    .map((id) => id.trim())
+    .filter((id) => id && id.length <= 64)
+    .slice(0, 5);
   return {
     // A PDF's link may be signed: only its origin and path are looked up.
     url:
       detected.kind === "pdf"
         ? (bareUrl(detected.pageUrl) ?? detected.pageUrl)
         : detected.pageUrl,
-    ...(orderId && orderId.length <= 64 ? { orderId } : {}),
-    ...(identifiers.length ? { identifiers: identifiers.slice(0, 10) } : {}),
+    ...(detected.canonicalUrl && isHttpsUrl(detected.canonicalUrl)
+      ? { canonicalUrl: detected.canonicalUrl }
+      : {}),
+    // Weaker candidates go only when no single order number stands out.
+    ...(detected.orderId && detected.orderId.length <= 64
+      ? { orderId: detected.orderId }
+      : candidates.length
+        ? { candidateOrderIds: candidates }
+        : {}),
+    ...(detected.orderLocatorUrl && isHttpsUrl(detected.orderLocatorUrl)
+      ? { orderLocatorUrl: detected.orderLocatorUrl }
+      : {}),
+    ...(detected.identifiers.length
+      ? { identifiers: detected.identifiers.slice(0, 10) }
+      : {}),
     ...(title ? { title } : {}),
   };
 }
@@ -282,26 +263,32 @@ async function loadPage(state: ExtensionState) {
   }).catch(() => null);
   await render();
   const latestConfig = (await readState()).config?.config ?? config;
-  if (
-    latestConfig?.settings.livePopupMemory &&
-    info.detected &&
-    isHttpsUrl(info.detected.pageUrl)
-  ) {
-    const response = await cubby<PageContext>(connection, "context", {
-      body: contextRequest(info.detected),
-    }).catch(() => null);
-    if (response?.ok) info.context = response.body;
-  }
-  if (
-    latestConfig &&
-    vendorAccountForUrl(latestConfig, url)?.passiveCapture.value &&
-    /\/(?:order-history|your-orders\/orders)/u.test(new URL(url).pathname)
-  )
-    info.missing = await sendToWorker<MissingOrdersResult>({
-      type: "missing-orders",
-      tabId: tab.id,
-    }).catch(() => null);
+  const tabId = tab.id;
+  await Promise.all([
+    latestConfig?.settings.livePopupMemory
+      ? loadContext(info).then(render)
+      : null,
+    latestConfig && (info.detected?.visibleOrderCount ?? 0) > 0
+      ? sendToWorker<MissingOrdersResult>({ type: "missing-orders", tabId })
+          .catch(() => null)
+          .then((missing) => {
+            info.missing = missing;
+            return render();
+          })
+      : null,
+  ]);
   await render();
+}
+
+/** Asks Cubby what it knows about the detected page. */
+async function loadContext(info: PageInfo) {
+  const { connection } = await readState();
+  if (!connection || !info.detected || !isHttpsUrl(info.detected.pageUrl))
+    return;
+  const response = await cubby<PageContext>(connection, "context", {
+    body: contextRequest(info.detected),
+  }).catch(() => null);
+  if (response?.ok) info.context = response.body;
 }
 
 let revision = 0;
@@ -356,6 +343,8 @@ const HANDOFF_REASONS: Record<TaskFailureReason, string> = {
   layout_changed: "The page looked different than expected.",
   network: "The page didn’t load.",
   denied_domain: "Cubby doesn’t read this site.",
+  held_for_review: "An order waits for your review in Cubby.",
+  identity_mismatch: "The page showed a different order or product.",
   other: "Cubby needs you to open this page.",
 };
 
@@ -665,8 +654,6 @@ function shortDate(value: string | null) {
 }
 
 function outcomeLabel(record: ActivityRecord) {
-  if (record.detail === "unsupported_payment") return "Payment needs review";
-  if (record.detail === "unsupported_currency") return "Unsupported currency";
   if (record.outcome === "failed") return "Not sent";
   if (record.outcome === "refused") return "Refused";
   if (record.outcome === "needs_human") return "Needs you";
@@ -679,20 +666,17 @@ const isProblem = (record: ActivityRecord) =>
   ["failed", "refused", "needs_human"].includes(record.outcome) ||
   record.stage === "needs_review";
 
-function thumbnail(imageUrl: string | undefined) {
-  if (!imageUrl || !URL.canParse(imageUrl)) return null;
+/**
+ * An order line's thumbnail: an HTTPS image on a host the extension may read
+ * (Cubby's own media or the store's), with no query string, credentials or
+ * referrer.
+ */
+function thumbnail(imageUrl: string | undefined, state: ExtensionState) {
+  if (!imageUrl || !isHttpsUrl(imageUrl)) return null;
   const url = new URL(imageUrl);
-  if (
-    ![
-      "https://m.media-amazon.com",
-      "https://images-na.ssl-images-amazon.com",
-    ].includes(url.origin) ||
-    !url.pathname.startsWith("/images/I/") ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  )
+  const cubbyHosted =
+    state.connection !== null && url.origin === state.connection.origin;
+  if (url.search || url.hash || (!cubbyHosted && isDenied(url.href, state)))
     return null;
   const image = element("img", { className: "order-thumb" });
   image.alt = "";
@@ -703,7 +687,11 @@ function thumbnail(imageUrl: string | undefined) {
   return image;
 }
 
-function activityRow(origin: string, record: ActivityRecord, current = false) {
+function activityRow(
+  origin: string,
+  record: ActivityRecord,
+  state: ExtensionState,
+) {
   const row = element("li");
   const heading = element("div", { className: "order-heading" });
   heading.append(
@@ -718,7 +706,7 @@ function activityRow(origin: string, record: ActivityRecord, current = false) {
     );
   const meta = element("div", { className: "order-meta" });
   const when = new Date(record.at);
-  if (!current && !Number.isNaN(when.getTime())) {
+  if (!Number.isNaN(when.getTime())) {
     const time = element("time", {
       text:
         (record.kind === "clip" ? "Saved " : "Captured ") +
@@ -731,7 +719,7 @@ function activityRow(origin: string, record: ActivityRecord, current = false) {
     meta.append(
       link(
         new URL("/" + record.entityShortcode, origin).href,
-        current ? "View order ↗" : record.entityShortcode + " ↗",
+        record.entityShortcode + " ↗",
         "order-link",
       ),
       link(
@@ -741,13 +729,7 @@ function activityRow(origin: string, record: ActivityRecord, current = false) {
       ),
     );
   } else if (record.orderId)
-    meta.append(
-      searchLink(
-        origin,
-        record.orderId,
-        current ? "View order ↗" : record.orderId + " ↗",
-      ),
-    );
+    meta.append(searchLink(origin, record.orderId, record.orderId + " ↗"));
   const status = element("span", {
     className: "order-status",
     text: outcomeLabel(record),
@@ -757,12 +739,16 @@ function activityRow(origin: string, record: ActivityRecord, current = false) {
     status.textContent += ` · ${Math.round(record.completenessScore * (record.completenessScore <= 1 ? 100 : 1))}% complete`;
   meta.append(status);
   row.append(heading, meta);
+  if (record.enrichment)
+    row.append(
+      element("p", { className: "order-enrichment", text: record.enrichment }),
+    );
   const previews = record.previews ?? [];
   if (previews.length) {
     const products = element("ul", { className: "order-products" });
     for (const product of previews.slice(0, 2)) {
       const item = element("li", { className: "order-item" });
-      const image = thumbnail(product.imageUrl);
+      const image = thumbnail(product.imageUrl, state);
       if (image) item.append(image);
       item.append(
         element("span", { className: "order-item-body", text: product.title }),
@@ -784,8 +770,88 @@ function percent(score: number | null) {
   return Math.round(score <= 1 ? score * 100 : score);
 }
 
+const plural = (count: number, one: string, many: string) =>
+  `${count} ${count === 1 ? one : many}`;
+
+/** What an itemized order still lacks, in plain words. */
+function gapSummary(purchase: NonNullable<PageContext["purchase"]>) {
+  return [
+    purchase.unlinkedItemCount > 0
+      ? plural(
+          purchase.unlinkedItemCount,
+          "item needs a Product link",
+          "items need Product links",
+        )
+      : "",
+    purchase.missingCoverCount > 0
+      ? plural(purchase.missingCoverCount, "missing photo", "missing photos")
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** The outcome of the memory card's last action, kept across re-renders. */
+let memoryOutcome: {
+  url: string;
+  text: string;
+  problem: boolean;
+  shortcode: string | null;
+} | null = null;
+
+/** Sends the current order page with `intent`, then refreshes the memory. */
+function runOrderAction(
+  info: PageInfo,
+  intent: ClipIntent,
+  targetPurchaseId: string,
+  button: HTMLButtonElement,
+) {
+  if (info.tab.id === undefined) return;
+  button.disabled = true;
+  memoryOutcome = {
+    url: info.url,
+    text:
+      intent === "enrich"
+        ? "Enriching…"
+        : intent === "itemize"
+          ? "Itemizing…"
+          : "Refreshing…",
+    problem: false,
+    shortcode: null,
+  };
+  void render();
+  void sendToWorker<ClipResult>({
+    type: "clip",
+    tabId: info.tab.id,
+    destination: "order",
+    intent,
+    targets: { targetPurchaseId },
+  })
+    .catch(() => null)
+    .then(async (outcome) => {
+      memoryOutcome = outcome?.ok
+        ? {
+            url: info.url,
+            text: clipSummary(outcome.response),
+            problem:
+              outcome.response.stage === "needs_review" ||
+              outcome.response.reviewReasons.length > 0,
+            shortcode: outcome.response.entity?.shortcode ?? null,
+          }
+        : {
+            url: info.url,
+            text: outcome?.message ?? "Couldn’t send this order.",
+            problem: true,
+            shortcode: null,
+          };
+      if (outcome?.ok) await loadContext(info);
+      await render();
+    });
+}
+
 /** The live Cubby memory card for a known Purchase or Product. */
-function renderMemory(origin: string, context: PageContext | null) {
+function renderMemory(origin: string, info: PageInfo) {
+  const context = info.context;
   const memory = byId("memory");
   memory.replaceChildren();
   if (context?.purchase) {
@@ -805,8 +871,56 @@ function renderMemory(origin: string, context: PageContext | null) {
           .filter(Boolean)
           .join(" · "),
       }),
-      entityLinks(origin, purchase.shortcode),
     );
+    const gaps = purchase.itemized ? gapSummary(purchase) : "";
+    if (gaps)
+      memory.append(element("p", { className: "memory-gaps", text: gaps }));
+    const actions = element("div", { className: "actions memory-actions" });
+    const href = new URL("/" + purchase.shortcode, origin).href;
+    const actionButton = (
+      text: string,
+      intent: ClipIntent,
+      secondary = false,
+    ) => {
+      const button = element("button", {
+        text,
+        ...(secondary ? { className: "secondary" } : {}),
+      });
+      button.type = "button";
+      button.id = secondary ? "memory-refresh" : "memory-action";
+      button.addEventListener("click", () =>
+        runOrderAction(info, intent, purchase.shortcode, button),
+      );
+      return button;
+    };
+    switch (purchase.recommendedAction) {
+      case "itemize":
+        actions.append(actionButton("Itemize order", "itemize"));
+        break;
+      case "enrich":
+        actions.append(actionButton("Enrich order", "enrich"));
+        break;
+      case "review":
+        actions.append(link(href, "Review in Cubby ↗", "button-link"));
+        break;
+      case "view":
+        actions.append(
+          link(href, "View in Cubby ↗", "button-link"),
+          actionButton("Refresh", "save", true),
+        );
+        break;
+    }
+    memory.append(actions, entityLinks(origin, purchase.shortcode));
+    if (memoryOutcome?.url === info.url) {
+      const outcome = element("p", {
+        className: "memory-result",
+        text: memoryOutcome.text,
+      });
+      outcome.id = "memory-result";
+      outcome.setAttribute("role", "status");
+      outcome.classList.toggle("problem", memoryOutcome.problem);
+      memory.append(outcome);
+    }
   } else if (context?.product) {
     const product = context.product;
     const bought = [
@@ -882,12 +996,12 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   const detected = info.detected;
   const config = state.config?.config;
   const known = info.context?.purchase || info.context?.product;
-  if (!detected || !config || known || retailerForOrderPage(info.url)) {
+  if (!detected || !config || known || detected.kind === "order_list") {
     clipper.hidden = true;
     return;
   }
   clipper.hidden = false;
-  const key = `${info.url}|${detected.kind}|${info.context ? 1 : 0}`;
+  const key = `${info.url}|${detected.kind}|${info.context ? JSON.stringify([info.context.domainApproved, info.context.suggestedApprovalDomain]) : 0}`;
   if (clipKey === key) return;
   clipKey = key;
   byId("clip-kind").textContent = KIND_LABELS[detected.kind];
@@ -950,12 +1064,18 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     handle(radio, "change", drawPicker);
   drawPicker();
 
-  const approved =
-    info.context?.domainApproved ?? domainApproved(config, info.url);
+  // Cubby names the exact store scope "Remember" approves; before it
+  // answers, the page's own domain stands in.
+  const scope = info.context
+    ? info.context.suggestedApprovalDomain
+    : displayDomain(info.url);
+  const approved = info.context
+    ? info.context.domainApproved
+    : domainApproved(config, info.url);
   const rememberRow = byId("remember-row");
-  rememberRow.hidden = approved;
+  rememberRow.hidden = approved || !scope;
   byId("remember-label").textContent =
-    `Remember ${displayDomain(info.url)} for future captures`;
+    `Remember ${scope ?? ""} for future captures`;
   byId<HTMLInputElement>("remember").checked = false;
 
   const destination: ClipDestination =
@@ -998,6 +1118,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       type: "clip",
       tabId: info.tab.id,
       destination,
+      ...(destination === "order" ? { intent: "save" as const } : {}),
       targets,
     }).then((outcome) => {
       save.disabled = ambiguous && !chosen && destination !== "product";
@@ -1031,8 +1152,9 @@ function renderBackfill(
   const box = byId("backfill");
   const status = byId("backfill-status");
   const sync = byId<HTMLButtonElement>("backfill-sync");
+  const enrich = byId<HTMLButtonElement>("backfill-enrich");
   const missing = info.missing;
-  // A finished sync belongs to the very Your Orders page it ran on: another
+  // A finished sync belongs to the very order list page it ran on: another
   // page or filter in the same tab offers its own Sync.
   const listUrl = orderListKey(info.url);
   const backfill = session.backfill;
@@ -1043,78 +1165,85 @@ function renderBackfill(
     backfill.listUrl === listUrl
       ? backfill
       : null;
+  sync.hidden = true;
+  enrich.hidden = true;
   if (!missing && !progress) {
     box.hidden = true;
     return;
   }
   box.hidden = false;
   if (progress?.running) {
-    status.textContent = `Syncing ${progress.done} of ${progress.total} orders…`;
-    sync.hidden = true;
+    status.textContent = `${progress.mode === "enrich" ? "Enriching" : "Syncing"} ${progress.done} of ${progress.total} orders…`;
     return;
   }
   // A finished sync that left orders behind (a failure, a sign-in, a pause or
-  // a worker restart) keeps Retry, for whatever Cubby still lacks.
+  // a worker restart) keeps Retry, for whatever Cubby still reports.
   const incomplete =
     progress !== null &&
     (progress.failed > 0 ||
       progress.interrupted === true ||
       progress.done < progress.total);
-  if (progress && !incomplete) {
-    status.textContent = `Synced ${progress.succeeded} of ${progress.total} orders.`;
-    sync.hidden = true;
-    return;
-  }
-  if (!missing?.ok) {
-    status.textContent = progress
-      ? `Synced ${progress.succeeded} of ${progress.total} orders.`
-      : (missing?.message ?? "");
-    sync.hidden = true;
-    return;
-  }
-  const count = missing.orders.length;
-  status.textContent = progress
-    ? `Synced ${progress.succeeded} of ${progress.total} orders.` +
+  const finished = progress
+    ? `${progress.mode === "enrich" ? "Enriched" : "Synced"} ${progress.succeeded} of ${progress.total} orders.` +
       (progress.interrupted
         ? " The sync was interrupted."
         : progress.failed > 0
           ? ` ${progress.failed} couldn’t be read.`
           : "")
-    : count === 0
+    : "";
+  if (!missing?.ok) {
+    status.textContent = finished || (missing?.message ?? "");
+    return;
+  }
+  const syncIds = missing.syncOrderIds;
+  const enrichIds = missing.enrichOrderIds;
+  status.textContent =
+    finished ||
+    (syncIds.length === 0 && enrichIds.length === 0
       ? `All ${missing.visible} orders on this page are in Cubby.`
-      : `${count} of ${missing.visible} orders on this page aren’t in Cubby yet.`;
-  sync.hidden = count === 0 || state.paused;
-  sync.textContent = progress
-    ? `Retry ${count} missing order${count === 1 ? "" : "s"}`
-    : `Sync ${count} missing order${count === 1 ? "" : "s"}`;
-  sync.disabled = false;
-  handle(sync, "click", () => {
-    if (!info.tab.id) return;
-    sync.disabled = true;
-    const orders: MissingOrder[] = missing.orders;
-    void sendToWorker({ type: "sync-missing", tabId: info.tab.id, orders });
-  });
-}
-
-function captureMessage(id: string, latest: ActivityRecord | undefined) {
-  if (latest?.detail === "incomplete_receipt")
-    return "Couldn’t verify every item against the receipt total. Nothing sent.";
-  if (!latest) return "Captures automatically when the order page loads.";
-  if (latest.detail === "unsupported_payment")
-    return "Payment needs review. Nothing sent.";
-  if (latest.outcome === "failed")
-    return outcomeLabel(latest) + ". Check the order details and try again.";
-  if (latest.outcome === "refused")
-    return "Cubby refused this capture. Check the account in Cubby.";
-  return id ? outcomeLabel(latest) : "";
+      : [
+          syncIds.length
+            ? `${syncIds.length} of ${missing.visible} orders on this page aren’t in Cubby yet.`
+            : "",
+          enrichIds.length
+            ? `${enrichIds.length} ${enrichIds.length === 1 ? "order needs" : "orders need"} Product links or photos.`
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" "));
+  const orders = (count: number) => `order${count === 1 ? "" : "s"}`;
+  const offer = (
+    button: HTMLButtonElement,
+    mode: "sync" | "enrich",
+    ids: string[],
+    label: string,
+  ) => {
+    // A sync that just finished cleanly is not offered again from the
+    // counts read before it ran.
+    const done = progress !== null && !incomplete && progress.mode === mode;
+    button.hidden = ids.length === 0 || state.paused || done;
+    const retry = progress?.mode === mode && incomplete;
+    button.textContent = `${retry ? "Retry" : mode === "sync" ? "Sync" : "Enrich"} ${ids.length} ${label} ${orders(ids.length)}`;
+    button.disabled = false;
+    handle(button, "click", () => {
+      if (info.tab.id === undefined) return;
+      button.disabled = true;
+      void sendToWorker({
+        type: "sync-orders",
+        tabId: info.tab.id,
+        mode,
+        orderIds: ids,
+      });
+    });
+  };
+  offer(sync, "sync", syncIds, "missing");
+  offer(enrich, "enrich", enrichIds, "existing");
 }
 
 function renderCurrent(state: ExtensionState, session: SessionState) {
   const section = byId("current");
   const { connection } = state;
   const config = state.config?.config;
-  orderList.replaceChildren();
-  capture.hidden = true;
   result.textContent = "";
   result.classList.remove("problem");
   if (!connection || connection.refusedAt || !config || !page) {
@@ -1123,53 +1252,18 @@ function renderCurrent(state: ExtensionState, session: SessionState) {
   }
   section.hidden = false;
   const info = page;
-  if (info.denied) {
+  if (info.denied || state.paused) {
     byId("memory").hidden = true;
     byId("clipper").hidden = true;
     byId("backfill").hidden = true;
-    result.textContent = "Cubby doesn’t read this page.";
+    result.textContent = info.denied
+      ? "Cubby doesn’t read this page."
+      : "Paused. Nothing on this browser is read or sent.";
     return;
   }
-  if (state.paused) {
-    byId("memory").hidden = true;
-    byId("clipper").hidden = true;
-    byId("backfill").hidden = true;
-    result.textContent = "Paused. Nothing on this browser is read or sent.";
-    return;
-  }
-  renderMemory(connection.origin, info.context);
+  renderMemory(connection.origin, info);
   renderClipper(state, info);
   renderBackfill(state, session, info);
-
-  const id = orderNumber(info.url);
-  if (!retailerForOrderPage(info.url) || !id) return;
-  const vendor = vendorAccountForUrl(config, info.url);
-  const latest = state.activity.find((record) => record.key === "order:" + id);
-  if (!vendor?.passiveCapture.value) {
-    result.textContent = vendor
-      ? `${vendor.vendorName} capture is off in Cubby.`
-      : "Turn on this retailer in Cubby to capture its orders.";
-    return;
-  }
-  result.textContent = captureMessage(id, latest);
-  result.classList.toggle("problem", Boolean(latest && isProblem(latest)));
-  orderList.append(
-    activityRow(
-      connection.origin,
-      latest ?? {
-        key: "order:" + id,
-        kind: "order",
-        at: "",
-        title: `${new URL(info.url).pathname.startsWith("/uff/") ? "Fresh" : new URL(info.url).pathname.startsWith("/fopo/") ? "Whole Foods" : "Amazon"} order`,
-        orderId: id,
-        outcome: "saved",
-        detail: "",
-      },
-      true,
-    ),
-  );
-  orderList.querySelector(".order-status")?.toggleAttribute("hidden", !latest);
-  capture.hidden = latest?.outcome !== "failed";
 }
 
 function renderRecent(state: ExtensionState) {
@@ -1180,35 +1274,12 @@ function renderRecent(state: ExtensionState) {
     captureList.replaceChildren();
     return;
   }
-  const currentKey = page ? "order:" + orderNumber(page.url) : "";
-  const rows = state.activity
-    .filter((record) => record.key !== currentKey)
-    .slice(0, 20);
+  const rows = state.activity.slice(0, 20);
   captureList.replaceChildren(
-    ...rows.map((record) => activityRow(connection.origin, record)),
+    ...rows.map((record) => activityRow(connection.origin, record, state)),
   );
   capturesEmpty.hidden = rows.length > 0;
 }
-
-capture.addEventListener("click", () => {
-  if (!page?.tab.id) return;
-  capture.disabled = true;
-  capture.textContent = "Checking order…";
-  showError(null);
-  void sendToWorker<ActivityRecord | null>({
-    type: "capture-now",
-    tabId: page.tab.id,
-  })
-    .then((record) => {
-      if (!record) showError("Open the order page and try again.");
-    })
-    .catch(() => showError("Couldn’t check the order. Reopen Cubby Capture."))
-    .finally(() => {
-      capture.disabled = false;
-      capture.textContent = "Retry capture";
-      void render();
-    });
-});
 
 pause.addEventListener("change", () => {
   void setPaused(pause.checked);

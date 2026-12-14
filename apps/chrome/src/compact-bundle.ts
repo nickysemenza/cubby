@@ -1,9 +1,12 @@
 /**
  * Page functions that summarize a page for Cubby without its private parts.
  *
- * Like the receipt readers, each function here is serialized into the tab by
+ * Each function here is serialized into the tab by
  * `chrome.scripting.executeScript`, so it stays self-contained: no imports and
- * no references outside its own body.
+ * no references outside its own body. Nothing here knows any store: order
+ * rows, order lists and identifiers are read from generic page structure
+ * (schema.org JSON-LD, OpenGraph, labeled text, repeated rows and cards), and
+ * `inspect.ts` ranks what they found in the worker.
  *
  * `compactPageBundle` never reads form fields, inline scripts, cookies, CSRF
  * or other token meta tags, hidden or editable regions, or iframes. Text is
@@ -15,19 +18,44 @@
  * loyalty fields and untyped objects never pass. Every URL in JSON-LD and
  * OpenGraph keeps only its origin and path, and every other string is
  * redacted the same way as the text.
+ *
+ * A few parts stay in the worker and never reach Cubby as read: `lines`
+ * (short labeled lines `inspect.ts` reads order numbers and totals from),
+ * each order row's `imageSrc` (the fetchable thumbnail, signed query and
+ * all, which the worker stages and Cubby sees only stripped), and
+ * `orderRows` (an order list's detail links, which open in the worker tab and
+ * are never sent or stored).
  */
-export type PageKind = "order" | "product" | "recipe" | "pdf" | "page";
+
+/** What the page itself suggests; `inspect.ts` decides the final kind. */
+type BundleKind = "order" | "product" | "recipe" | "pdf" | "page";
 
 /** One visible table, as `browserClipInput.tables` takes it. */
 type BundleTable = { caption?: string; rows: string[][] };
 /** One same-site product, order or recipe link, as `browserClipInput.links` takes it. */
 type BundleLink = { href: string; text?: string };
 
+/** One order row the page printed, with the link and picture it carries. */
+export type BundleLine = {
+  title: string;
+  variant?: string;
+  quantity?: number;
+  amount?: number;
+  sku?: string;
+  /** HTTPS, origin and path plus a variant or SKU parameter only. */
+  productUrl?: string;
+  /** The row's own thumbnail as the page loads it; stays in the worker. */
+  imageSrc?: string;
+};
+
+/** One order card or row of an order list, with its own detail link. */
+export type BundleOrderRow = { orderId: string; detailUrl: string };
+
 export type PageBundle = {
   pageUrl: string;
   canonicalUrl?: string;
   title: string;
-  kind: PageKind;
+  kind: BundleKind;
   compactText: string;
   tables: BundleTable[];
   jsonLd: unknown[];
@@ -35,8 +63,20 @@ export type PageBundle = {
   recipeHtml?: string;
   links: BundleLink[];
   candidateImageUrls: string[];
-  /** Product identifiers found in JSON-LD (gtin, sku, mpn, asin). */
+  /** Product identifiers from JSON-LD, OpenGraph and the URL, by field name. */
   identifiers: Record<string, string>;
+  /** Short visible lines naming an order, confirmation, receipt or total. */
+  lines: string[];
+  /** Repeated order-item rows with a printed amount, at most 100. */
+  orderLines: BundleLine[];
+  /** Same-row (order number, detail link) pairs of an order list. */
+  orderRows: BundleOrderRow[];
+  /** Order-number query parameters of the page URL, and whether the page shows them. */
+  queryOrderIds: { value: string; shown: boolean }[];
+  /** A sign-in, CAPTCHA or bot challenge rather than the page asked for. */
+  challenge: boolean;
+  /** A cart or checkout form, not a finished order. */
+  checkoutForm: boolean;
 };
 
 export function compactPageBundle(limits: {
@@ -469,6 +509,7 @@ export function compactPageBundle(limits: {
       "sku",
       "mpn",
       "asin",
+      "isbn",
     ]) {
       const value = record[key];
       if (
@@ -483,6 +524,8 @@ export function compactPageBundle(limits: {
       "itemListElement",
       "acceptedOffer",
       "orderedItem",
+      "offers",
+      "hasVariant",
     ])
       collectTypes(record[key], depth + 1);
   };
@@ -818,8 +861,415 @@ export function compactPageBundle(limits: {
     return recipeHtml;
   };
 
+  // ---------------------------------------------------------------------
+  // Orders: labeled lines, repeated item rows and order-list cards.
+  // ---------------------------------------------------------------------
+
+  /** Local-only text: emails and tokens go, order and amount digits stay. */
+  const redactLocal = (value: string) =>
+    value
+      .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/gu, "[email]")
+      .replace(/\b[A-Za-z0-9_\-+/=]{32,}\b/gu, "[token]");
+  /**
+   * Order numbers a text labels as such (`Order #103565`, `Order Number:
+   * SYN-1001`, `Confirmation #A1B2C3`), never a bare number. The same rule
+   * `inspect.ts` applies; a page function cannot import it.
+   */
+  const labeledOrderIds = (text: string) => {
+    const found = new Map<string, string>();
+    const pattern =
+      /\b(?:order|confirmation)\b(?:\s+(?:number|no\.?|num|id|code))?\s*(?:[:#]|is)?\s*#?\s*([A-Z0-9](?:[A-Z0-9-]{0,62}[A-Z0-9])?)/giu;
+    for (const match of text.matchAll(pattern)) {
+      const id = match[1] ?? "";
+      if (
+        id.length < 3 ||
+        !/\d/u.test(id) ||
+        /^1Z[0-9A-Z]{16}$/iu.test(id) ||
+        /^\d{20,}$/u.test(id)
+      )
+        continue;
+      const key = id.toUpperCase().replace(/[^A-Z0-9]/gu, "");
+      if (!found.has(key)) found.set(key, id);
+    }
+    return [...found.values()];
+  };
+  const MONEY =
+    /(?:-\s?)?(?:[$€£]\s?-?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2}\s?(?:USD|EUR|GBP|CAD|AUD))/gu;
+  const parseMoney = (raw: string) => {
+    const negative = /-/u.test(raw);
+    const value = Number(raw.replace(/[^\d.]/gu, ""));
+    return Number.isFinite(value) ? (negative ? -value : value) : undefined;
+  };
+  const elementText = (element: Element) =>
+    clean((element as HTMLElement).innerText ?? element.textContent ?? "");
+
+  /** Short visible lines about the order: labels, confirmations and totals. */
+  const readLines = (): string[] => {
+    const lines: string[] = [];
+    const add = (raw: string) => {
+      const line = redactLocal(clean(raw)).slice(0, 300);
+      if (line && !lines.includes(line) && lines.length < 120) lines.push(line);
+    };
+    const body = document.body;
+    if (!body) return lines;
+    for (const element of [
+      ...body.querySelectorAll(
+        "h1,h2,h3,h4,h5,h6,p,li,dt,dd,td,th,span,strong,div,section,header",
+      ),
+    ].slice(0, 6_000)) {
+      if (lines.length >= 120) break;
+      if (!visible(element)) continue;
+      // A leaf-ish block: its own text, not a whole layout section.
+      if (element.querySelector("h1,h2,h3,p,li,tr,table,section")) continue;
+      const text = elementText(element);
+      if (
+        text.length < 4 ||
+        text.length > 300 ||
+        !/\b(?:order|confirmation|total|receipt|invoice|purchase|paid)\b/iu.test(
+          text,
+        )
+      )
+        continue;
+      add(text);
+    }
+    return lines;
+  };
+
+  const SUMMARY_ROW =
+    /^(?:sub-?total|total|order total|grand total|estimated (?:tax|total)|(?:sales )?tax|vat|shipping|delivery|handling|discount|savings|promotion|coupon|tip|fees?|payment|paid|refund|gift card|balance|amount)\b/iu;
+  const NOT_TITLE =
+    /^(?:price|unit price|each|qty|quantity|sku|item\s*#|size|colou?r|style|variant|subtotal|total|\$|€|£|x\s?\d|×)/iu;
+  const ACTION_LINK =
+    /\b(?:buy|again|reorder|track|tracking|cancel|return|refund|invoice|pdf|review|help|support|problem|archive|hide|feedback|write|share|print|download|subscribe|cart|contact)\b/iu;
+
+  /** A row link as Cubby may see it: origin and path, plus a variant or SKU. */
+  const productLink = (raw: string | null) => {
+    if (!raw) return undefined;
+    try {
+      const url = new URL(raw, location.href);
+      if (url.protocol !== "https:" || url.username || url.password)
+        return undefined;
+      const kept = new URLSearchParams();
+      for (const name of ["variant", "sku"])
+        for (const value of url.searchParams.getAll(name))
+          if (/^[\w-]{1,40}$/u.test(value)) kept.append(name, value);
+      url.search = kept.toString();
+      url.hash = "";
+      return url.href.length <= 2_000 ? url.href : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** The row's product link title and link, else its first titled cell. */
+  const lineTitle = (row: Element) => {
+    for (const anchor of row.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+      if (!visible(anchor)) continue;
+      const label = clean(visibleText(anchor));
+      if (
+        label.length < 2 ||
+        !/\p{L}/u.test(label) ||
+        ACTION_LINK.test(label) ||
+        NOT_TITLE.test(label)
+      )
+        continue;
+      return {
+        title: label,
+        productUrl: productLink(anchor.getAttribute("href")),
+      };
+    }
+    for (const candidate of row.querySelectorAll(
+      "[itemprop=name], [class*='title' i], [class*='name' i], h2, h3, h4, h5, strong, b",
+    )) {
+      if (!visible(candidate)) continue;
+      const label = clean(visibleText(candidate));
+      if (label.length >= 2 && /\p{L}/u.test(label) && !NOT_TITLE.test(label))
+        return { title: label, productUrl: undefined };
+    }
+    for (const cell of row.querySelectorAll("td, th, div, span, p")) {
+      if (!visible(cell) || cell.children.length > 2) continue;
+      const label = clean(visibleText(cell));
+      if (
+        label.length >= 2 &&
+        /\p{L}/u.test(label) &&
+        !NOT_TITLE.test(label) &&
+        !SUMMARY_ROW.test(label) &&
+        label.replace(MONEY, "").trim().length >= 2
+      )
+        return { title: label, productUrl: undefined };
+    }
+    return { title: "", productUrl: undefined };
+  };
+
+  /** The row's quantity, variant and SKU, from its own text. */
+  const lineDetails = (row: Element, text: string, title: string) => {
+    const quantity = Number(
+      /\b(?:qty|quantity)\s*:?\s*(\d{1,4}(?:\.\d+)?)/iu.exec(text)?.[1] ??
+        /(?:^|\s)[x×]\s?(\d{1,4})\b/u.exec(text)?.[1] ??
+        /\b(\d{1,4})\s?[x×](?=\s)/u.exec(text)?.[1] ??
+        NaN,
+    );
+    let variant = "";
+    for (const candidate of row.querySelectorAll(
+      "[class*='variant' i], [class*='option' i]",
+    )) {
+      if (!visible(candidate)) continue;
+      variant = clean(visibleText(candidate));
+      if (variant && variant !== title) break;
+      variant = "";
+    }
+    variant ||=
+      /(?:^|\n|\s)((?:size|colou?r|style|variant|flavou?r|scent|option)s?\s*:\s*[^\n$€£]{1,120})/iu
+        .exec((row as HTMLElement).innerText ?? "")?.[1]
+        ?.trim() ?? "";
+    const sku =
+      /\b(?:sku|item\s*(?:#|no\.?|number)|model)\s*[:#]?\s*([A-Z0-9][\w-]{1,60})/iu.exec(
+        text,
+      )?.[1];
+    return {
+      ...(variant && variant !== title
+        ? { variant: redact(variant).slice(0, 200) }
+        : {}),
+      ...(Number.isFinite(quantity) && quantity > 0 ? { quantity } : {}),
+      ...(sku ? { sku: sku.slice(0, 100) } : {}),
+    };
+  };
+
+  /** The row's thumbnail as the worker may fetch it (HTTPS, no fragment). */
+  const lineImage = (row: Element): string | undefined => {
+    const image = [...row.querySelectorAll("img")].find(
+      (candidate) =>
+        visible(candidate) &&
+        !(candidate.naturalWidth > 0 && candidate.naturalWidth < 16),
+    );
+    if (!image) return undefined;
+    try {
+      const url = new URL(image.currentSrc || image.src, location.href);
+      if (url.protocol !== "https:" || url.username || url.password)
+        return undefined;
+      url.hash = "";
+      return url.href.length <= 4_000 ? url.href : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** One order-item row: a titled, priced row of the page's order table or cards. */
+  const readOrderLine = (row: Element): BundleLine | null => {
+    const text = elementText(row);
+    const amounts = [...text.matchAll(MONEY)].map((match) => match[0]);
+    if (!amounts.length || SUMMARY_ROW.test(text)) return null;
+    const found = lineTitle(row);
+    const title = redact(found.title.replace(MONEY, "").trim()).slice(0, 500);
+    if (title.length < 2 || SUMMARY_ROW.test(title)) return null;
+    const amount = parseMoney(amounts.at(-1)!);
+    const imageSrc = lineImage(row);
+    return {
+      title,
+      ...lineDetails(row, text, title),
+      ...(amount !== undefined ? { amount } : {}),
+      ...(found.productUrl ? { productUrl: found.productUrl } : {}),
+      ...(imageSrc ? { imageSrc } : {}),
+    };
+  };
+
+  const readOrderLines = (): BundleLine[] => {
+    const candidates = [
+      ...document.querySelectorAll(
+        "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']",
+      ),
+    ].slice(0, 2_000);
+    const rows: { element: Element; line: BundleLine }[] = [];
+    for (const element of candidates) {
+      if (!visible(element) || element.closest("nav, footer, aside")) continue;
+      const text = elementText(element);
+      if (text.length > 1_500 || !/\d/u.test(text)) continue;
+      const line = readOrderLine(element);
+      if (line) rows.push({ element, line });
+    }
+    // The innermost row wins: a card holding a priced table row is not a
+    // second item.
+    return rows
+      .filter(
+        ({ element }) =>
+          !rows.some(
+            (other) =>
+              other.element !== element && element.contains(other.element),
+          ),
+      )
+      .slice(0, 100)
+      .map(({ line }) => line);
+  };
+
+  /**
+   * Same-row (order number, detail link) pairs on an order list. A link
+   * counts only when it is an HTTPS same-origin `<a href>` the row itself
+   * carries, is not an action (Buy again, Track, Cancel, Return, Invoice
+   * PDF), and its row names exactly one order; a row naming two, or holding
+   * two candidate links, is skipped. No URL is ever built from a number.
+   */
+  const readOrderRows = (): BundleOrderRow[] => {
+    const here = location.origin + location.pathname + location.search;
+    const byRow = new Map<
+      Element,
+      { orderId: string; links: { href: string; strong: boolean }[] }
+    >();
+    const ambiguous = new Set<Element>();
+    for (const anchor of [
+      ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
+    ].slice(0, 2_000)) {
+      if (!visible(anchor)) continue;
+      let url: URL;
+      try {
+        url = new URL(anchor.getAttribute("href") ?? "", location.href);
+      } catch {
+        continue;
+      }
+      url.hash = "";
+      if (
+        url.protocol !== "https:" ||
+        url.origin !== location.origin ||
+        url.username ||
+        url.password ||
+        url.pathname === "/" ||
+        /\.pdf$/iu.test(url.pathname) ||
+        url.origin + url.pathname + url.search === here ||
+        url.href.length > 2_000
+      )
+        continue;
+      const label = clean(
+        [
+          visibleText(anchor),
+          anchor.getAttribute("aria-label") ?? "",
+          anchor.getAttribute("title") ?? "",
+        ].join(" "),
+      );
+      if (ACTION_LINK.test(label) || ACTION_LINK.test(url.pathname)) continue;
+      let row: Element | null = anchor.parentElement;
+      for (let depth = 0; row && depth < 8; depth++, row = row.parentElement) {
+        if (row === document.body || row.matches("main, html, body")) {
+          row = null;
+          break;
+        }
+        const ids = labeledOrderIds(elementText(row));
+        if (!ids.length) continue;
+        if (ids.length > 1) {
+          ambiguous.add(row);
+          row = null;
+          break;
+        }
+        const orderId = ids[0]!;
+        const entry = byRow.get(row) ?? { orderId, links: [] };
+        if (!entry.links.some((link) => link.href === url.href))
+          entry.links.push({
+            href: url.href,
+            strong:
+              label.toUpperCase().includes(orderId.toUpperCase()) ||
+              /\b(?:view|details?|order|receipt)\b/iu.test(label),
+          });
+        byRow.set(row, entry);
+        break;
+      }
+    }
+    const pairs: BundleOrderRow[] = [];
+    for (const [row, { orderId, links }] of byRow) {
+      if (ambiguous.has(row) || pairs.length >= 100) continue;
+      const chosen =
+        links.length === 1 ? links : links.filter((link) => link.strong);
+      if (chosen.length !== 1) continue;
+      const key = orderId.toUpperCase().replace(/[^A-Z0-9]/gu, "");
+      if (
+        pairs.some(
+          (pair) =>
+            pair.orderId.toUpperCase().replace(/[^A-Z0-9]/gu, "") === key,
+        )
+      )
+        continue;
+      pairs.push({ orderId: orderId.slice(0, 64), detailUrl: chosen[0]!.href });
+    }
+    return pairs;
+  };
+
+  const readQueryOrderIds = () => {
+    const shownText = document.body
+      ? ((document.body as HTMLElement).innerText ?? "")
+      : "";
+    const ids: { value: string; shown: boolean }[] = [];
+    const params = new URL(location.href).searchParams;
+    for (const name of [
+      "orderID",
+      "orderId",
+      "orderid",
+      "order_id",
+      "orderNumber",
+      "ordernumber",
+      "order_number",
+    ])
+      for (const raw of params.getAll(name)) {
+        const value = raw.trim();
+        if (
+          value.length < 3 ||
+          value.length > 64 ||
+          !/^[\w-]+$/u.test(value) ||
+          ids.some((id) => id.value === value)
+        )
+          continue;
+        ids.push({ value, shown: shownText.includes(value) });
+      }
+    return ids.slice(0, 5);
+  };
+
+  const isChallenge = () =>
+    /\/(?:signin|sign-in|login|challenge|captcha)\b/iu.test(
+      location.pathname,
+    ) ||
+    /just a moment|attention required|verify you are human|robot check|^(?:sign|log) ?in\b/iu.test(
+      document.title.trim(),
+    ) ||
+    Boolean(
+      document.querySelector(
+        "#challenge-form, #cf-challenge-running, .cf-turnstile, [data-sitekey], iframe[src*='challenges.cloudflare.com'], iframe[src*='captcha']",
+      ),
+    ) ||
+    [
+      ...document.querySelectorAll<HTMLInputElement>("input[type=password]"),
+    ].some(
+      (input) =>
+        typeof input.checkVisibility !== "function" || input.checkVisibility(),
+    );
+
+  const isCheckoutForm = () =>
+    (/(?:^|\/)(?:cart|basket|bag|checkout)(?:\/|$)/iu.test(location.pathname) &&
+      !/thank|confirm|complete|success|receipt|order-status|orders?\//iu.test(
+        location.pathname,
+      )) ||
+    [
+      ...document.querySelectorAll<HTMLInputElement>(
+        "input[autocomplete^='cc-'], input[name*='card' i], input[name*='cvv' i]",
+      ),
+    ].some(
+      (input) =>
+        typeof input.checkVisibility !== "function" || input.checkVisibility(),
+    );
+
   readJsonLd();
   const openGraph = readOpenGraph();
+  // OpenGraph and the URL name identifiers JSON-LD may not.
+  for (const [key, field] of [
+    ["product:retailer_item_id", "sku"],
+    ["product:upc", "gtin12"],
+    ["og:upc", "gtin12"],
+    ["product:ean", "gtin13"],
+    ["product:isbn", "isbn"],
+    ["books:isbn", "isbn"],
+    ["product:mfr_part_no", "mpn"],
+  ] as const) {
+    const value = openGraph[key];
+    if (value && !identifiers[field]) identifiers[field] = value.slice(0, 60);
+  }
+  const variantId = new URL(location.href).searchParams.get("variant");
+  if (variantId && /^[\w-]{1,40}$/u.test(variantId))
+    identifiers["variant_id"] = variantId;
   const recipeRoot =
     document.querySelector('[itemtype*="schema.org/Recipe" i]') ??
     document.querySelector(
@@ -835,27 +1285,26 @@ export function compactPageBundle(limits: {
     ) ?? undefined;
   const pageUrl = safeUrl(location.href) ?? location.origin + location.pathname;
   const path = location.pathname.toLowerCase();
-  const kind = (): PageKind =>
+  const kind = (): BundleKind =>
     document.contentType === "application/pdf" || path.endsWith(".pdf")
       ? "pdf"
       : isRecipe
         ? "recipe"
-        : types.has("order") ||
-            /order[-_ ]?(?:details|confirmation|status|summary)|\/orders?\/[\w-]+|receipt|thank-?you/u.test(
-              path,
-            )
+        : types.has("order") || types.has("invoice")
           ? "order"
           : types.has("product") ||
               openGraph["og:type"] === "product" ||
               Boolean(openGraph["product:price:amount"])
             ? "product"
             : "page";
+  const pageKind = kind();
+  const ordersPossible = pageKind !== "pdf" && pageKind !== "recipe";
 
   return {
     pageUrl,
     ...(canonicalUrl ? { canonicalUrl } : {}),
     title,
-    kind: kind(),
+    kind: pageKind,
     compactText: readText(),
     tables: readTables(),
     jsonLd,
@@ -864,6 +1313,12 @@ export function compactPageBundle(limits: {
     links: readLinks(),
     candidateImageUrls: readImages(),
     identifiers,
+    lines: ordersPossible ? readLines() : [],
+    orderLines: ordersPossible ? readOrderLines() : [],
+    orderRows: ordersPossible ? readOrderRows() : [],
+    queryOrderIds: readQueryOrderIds(),
+    challenge: isChallenge(),
+    checkoutForm: isCheckoutForm(),
   };
 }
 
@@ -891,28 +1346,6 @@ export function looksLikeCheckout(): boolean {
   return false;
 }
 
-/** Order numbers linked from a retailer's order list page, in page order. */
-export function visibleOrderIds(pattern: string): string[] {
-  const orderId = new RegExp(pattern, "u");
-  const ids: string[] = [];
-  for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
-    "a[href]",
-  )) {
-    try {
-      const url = new URL(anchor.href, location.href);
-      for (const name of ["orderID", "orderId"]) {
-        const value = url.searchParams.get(name);
-        if (value && orderId.test(value) && !ids.includes(value))
-          ids.push(value);
-      }
-    } catch {
-      // Ignore malformed links.
-    }
-    if (ids.length >= 100) break;
-  }
-  return ids;
-}
-
 /**
  * Whether the loaded page is a sign-in, CAPTCHA or bot challenge rather than
  * the page that was asked for.
@@ -921,10 +1354,8 @@ export function isChallengePage(): boolean {
   const path = location.pathname.toLowerCase();
   const title = document.title.toLowerCase();
   return (
-    /\/(?:ap\/signin|signin|sign-in|login|challenge|captcha|errors\/validatecaptcha)\b/u.test(
-      path,
-    ) ||
-    /just a moment|attention required|verify you are human|robot check|(?:^|\b(?:amazon|account)\s)sign[- ]in\b|^log ?in\b|(?:sign|log) ?in to /u.test(
+    /\/(?:signin|sign-in|login|challenge|captcha)\b/u.test(path) ||
+    /just a moment|attention required|verify you are human|robot check|(?:^|\baccount\s)sign[- ]in\b|^log ?in\b|(?:sign|log) ?in to /u.test(
       title,
     ) ||
     Boolean(

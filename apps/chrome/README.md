@@ -1,46 +1,86 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.8.0 is a private Manifest V3 companion for Cubby, ready for
+Cubby Capture 0.9.0 is a private Manifest V3 companion for Cubby, ready for
 a Chrome Web Store private trusted-testers listing. It keeps the name of
 earlier builds, so an installed extension upgrades in place. Automated tests
 use a disposable profile.
 
 ## What it does
 
-- **Receipt capture.** Amazon, Amazon Fresh and Whole Foods order details
-  pages you open are read by the deterministic readers (`extract-amazon.ts`,
-  `fresh.ts`, `grocery.ts`), checked by the shared receipt validator and sent
-  to `POST /api/capture/retailer`. The popup shows Cubby's answer: the stage
-  (**Settled**, **Itemized**, **Needs review** or **Captured**), the
-  completeness score, and links to the Purchase on the web
-  (`<origin>/PUR-…`) and in the app (`cubby://entity/PUR-…`).
+- **One reader for every store.** No store has its own code. A page is read
+  once by `compactPageBundle` (`compact-bundle.ts`) and ranked by
+  `inspectBundle` (`inspect.ts`) into a page kind (`pdf`, `recipe`, `order`,
+  `order_list`, `product` or `page`) and:
+  - **Order number.** The number comes from JSON-LD, a labeled heading
+    ("Order #103565"), the page title, or a query parameter the page also
+    shows. Up to five candidates are kept, and tracking numbers are never
+    candidates. Two different strong numbers on one page are a conflict, and
+    such a page is never sent on its own.
+  - **Order locator.** An opaque detail path such as
+    `/orders/8172986007750` is sent as `orderLocatorUrl`, never as the order
+    number.
+  - **Order lines.** Each line carries its title, variant, quantity, amount,
+    SKU and product link (origin and path, plus a `variant` or `sku`
+    parameter), at most 100 lines. Each line's thumbnail is staged and
+    referenced by its own `stagedMediaKey`.
+  - **Order lists.** List rows pair an order number with a same-origin
+    detail link in the same row. Action links ("Buy again", "Track
+    package") and rows that name two orders are skipped.
+  - **Product identifiers** and a SHA-256 receipt fingerprint.
+- **One clip path.** Every send goes through `clip.ts` to
+  `POST /api/capture/clip`: the popup, passive capture, order-list syncs and
+  background tasks, with `intent` (`save`, `itemize` or `enrich`),
+  `trigger`, and `taskId` where one applies. A caller that expects a store
+  or an order (`expectedHost`, `expectedOrderId`) sends nothing when the page
+  shows another. Activity records the shortcode, stage and an enrichment
+  summary such as "2 products enriched · 1 photo added".
+- **Passive capture.** On an approved store whose policy turns passive
+  capture on, an order page is sent once it settles (600 ms after load or an
+  in-page route change). Three things must hold: one strong unambiguous
+  order number, receipt signals (lines or a total), and no checkout form or
+  challenge. A revisit with the same receipt fingerprint sends nothing.
 - **Live Cubby memory.** When the popup opens on a page, it asks
-  `POST /api/capture/context` what Cubby already knows: a Purchase with its
-  stage and completeness, or a Product with "Bought N× · last $X" and
-  **Update cover**.
+  `POST /api/capture/context` what Cubby already knows. It sends the page URL,
+  canonical URL, order number or candidates, order locator, identifiers and
+  title. A known Purchase shows its stage, completeness and gaps ("2 items
+  need Product links · 1 missing photo") with Cubby's recommended action:
+  **Itemize order**, **Enrich order**, **Review in Cubby** or **View in
+  Cubby** with **Refresh**. A known Product shows "Bought N× · last $X" and
+  **Update cover**. The popup skips Cubby's own pages.
 - **Universal clipper.** An unseen page gets one primary action. Orders and
   recipes save in one click. Products and PDFs show a compact preview and a
   searchable destination picker (create a Product, attach to a Project,
-  Product or Purchase). On a store Cubby hasn't approved yet, **Remember
-  <domain> for future captures** sends `approveDomain: true`.
+  Product or Purchase). An order with no Purchase gets **Save order**. On a
+  store Cubby hasn't approved yet, **Remember <domain> for future captures**
+  names the scope Cubby suggests (`suggestedApprovalDomain`) and sends
+  `approveDomain: true`.
 - **Cover photos.** **Set as Cubby Product cover photo** on any image (or
   **Update cover** in the popup) stages the image and shows a preview with a
   Product picker. The worker fetches the image itself; when the CDN refuses,
   it crops the image out of a screenshot of the visible tab; when that fails
   too, Cubby gets the image URL.
-- **Your Orders sync.** On Amazon Your Orders, the popup sends the visible
-  order numbers to `POST /api/capture/missing-orders` and offers **Sync N
-  missing orders**. The sync reads those detail pages in one reusable
-  background tab. With quiet backfill on in Cubby, the sync starts when the
-  page loads. The extension never stores an order list.
+- **Order-list sync.** On any store's order list, the popup sends the
+  visible order numbers with the page's origin and path to
+  `POST /api/capture/missing-orders`. It then offers **Sync N missing
+  orders** (missing and unitemized orders) and **Enrich N existing orders**
+  (orders whose lines lack Product links or photos). The sync re-reads the
+  list and opens each detail link in one reusable background tab. It checks
+  that the landed page is on the same store and shows the expected order.
+  It pauses between orders and stops at a sign-in. On an approved store with
+  quiet backfill on, the sync starts when the page loads, within the rolling
+  daily cap. The extension never stores an order list or detail links.
 - **Background tasks.** When Cubby enables background order fetch or Product
   enrichment, a one-minute alarm claims one task at a time from
   `POST /api/capture/tasks/next`. Each task opens at most one quiet tab,
   waits up to 15 s and closes the tab. Tasks are spaced 3–5 s apart and
-  capped by `backgroundDailyCap`. What the tab read goes to
-  `POST /api/capture/retailer` (a receipt) or `POST /api/capture/clip` first;
-  then `POST /api/capture/tasks/:id/report` sends only the outcome and a
-  `browserTaskFailureReason`. A sign-in, CAPTCHA or Cloudflare challenge
+  capped by `backgroundDailyCap`. The landed page must stay on the task's
+  `expectedHost`, and an order page must show `expectedOrderId`. Otherwise
+  the task reports `failed` with `identity_mismatch`, as it does when the
+  page navigates while it is read. What the tab read goes to
+  `POST /api/capture/clip` (`trigger: "background"`) first; then
+  `POST /api/capture/tasks/:id/report` sends only the outcome and a
+  `browserTaskFailureReason`. A receipt Cubby holds for review reports
+  `failed` with `held_for_review`. A sign-in, CAPTCHA or Cloudflare challenge
   page closes the tab and reports `needs_human`. A worker that restarts
   mid-task closes the orphaned tab and reports the task `skipped`.
 - **Sign-in handoffs.** Paused accounts appear as **Sign in to <store> to
@@ -65,17 +105,18 @@ with `If-None-Match`/`ETag` when it starts, when the popup opens, and every
 extension version and the Chrome host permissions this profile holds, so
 Cubby can show policy-versus-Chrome gaps per browser.
 
-A retailer is captured only when all of these hold:
+An order page is captured passively only when all of these hold:
 
-- Cubby's `passiveCapture.value` is on for its VendorAccount. A Whole Foods
-  `/fopo/` receipt on amazon.com belongs to the one account whose
-  `vendorDomains` name wholefoodsmarket.com.
+- The store is in Cubby's `approvedDomains` (approval comes from nowhere
+  else).
+- The store's effective `passiveCapture` is on: its VendorAccount's value,
+  else the member default.
 - Chrome grants host access.
 - This browser isn't paused.
 
 The extension requests `https://*/*` host permission up front so approved stores
 work without per-site prompts. If a profile restricts site access in Chrome, the
-popup lists any Cubby-enabled retailer that is missing Chrome access, with
+popup lists any Cubby-enabled store that is missing Chrome access, with
 **Grant Chrome access**.
 
 Locally the extension keeps only:
@@ -85,10 +126,11 @@ Locally the extension keeps only:
 - the **Pause this browser** switch;
 - recent activity, with entity shortcodes and stages;
 - a pending PDF prompt;
-- the automatic-retry throttle.
+- the rolling daily count of background tabs.
 
 In-flight work stays in `chrome.storage.session`, which Chrome clears when
-it quits: the runner's tab, a staged cover photo and sync progress counts.
+it quits: the runner's tab, a staged cover photo, sync progress counts and
+the receipt fingerprints passive capture already sent.
 Both storage areas are restricted to trusted extension contexts with
 `setAccessLevel("TRUSTED_CONTEXTS")`, so no page script can read the key.
 
@@ -101,12 +143,16 @@ pages, IP addresses and `.local`/`.internal`/`.corp` hosts are denied too.
 Cubby's `effectiveDeniedDomains` adds to it. A denied page shows **Cubby
 doesn’t read this page.**, and nothing about it is sent.
 
-Receipts carry only allowlisted order facts. Clips carry a compact bundle:
+Clips carry a compact bundle:
 
 - JSON-LD and OpenGraph metadata;
 - visible text and tables, bounded in size;
 - the canonical URL, product and order links, and candidate image URLs;
-- for recipes, a cleaned copy of the recipe card markup.
+- for recipes, a cleaned copy of the recipe card markup;
+- for orders, the order number, locator, fingerprint and line evidence.
+  Product links lose tracking and signed query parameters. Thumbnails are
+  fetched by the worker from their full URL, but Cubby sees only the bare
+  image URL.
 
 The bundle never includes form fields, passwords, inline scripts, CSRF or
 token meta tags, hidden or editable regions, or cookies. Email addresses,
@@ -126,9 +172,9 @@ A connection code is accepted only for a Cubby origin this build allows:
 origins in `CUBBY_CAPTURE_ORIGINS` at build time.
 
 Install-time permissions are `storage`, `scripting`, `activeTab`,
-`contextMenus`, `alarms` and `downloads`. Host access is optional:
-`https://www.amazon.com/*` for Amazon, a store's own origin when you grant
-it, and `https://*/*` only if you allow the checkout badge on all sites. The
+`contextMenus`, `alarms` and `downloads`, with `https://*/*` host access so
+approved stores work without prompts. A profile that restricts site access
+can grant a store's own origin from the popup. The
 extension ships no remote code, and its CSP is `script-src 'self';
 object-src 'none'; base-uri 'none'`.
 
@@ -143,13 +189,14 @@ pnpm --dir apps/chrome test
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
-`apps/chrome/out/cubby-capture-0.8.0.zip`. The build uses Node 24+.
+`apps/chrome/out/cubby-capture-0.9.0.zip`. The build uses Node 24+.
 
 Playwright uses synthetic pages and a local mock of every capture endpoint
 (`tests/mock-cubby.ts`). Every request is parsed with the server's own schema
-from `@cubby/schemas/browser-companion` (receipts with the intake schema), and
-every mock answer with the server's output schema, so contract drift fails
-the test that hit it. `src/api.ts` takes its wire types from the same module. Some tests stand in for things Chrome for Testing can't do under
+from `@cubby/schemas/browser-companion`, and every mock answer with the server's output schema, so contract drift fails
+the test that hit it. `src/api.ts` takes its wire types from the same module, type-only, so the
+build loads no shared code at run time. The store pages are a synthetic
+Shopify-style account (`tests/fixtures/shop-order*.html`). Some tests stand in for things Chrome for Testing can't do under
 automation:
 
 - **Accepting a host-permission prompt:** they load a copy of the manifest
@@ -159,8 +206,10 @@ automation:
 - **Downloads of routed responses:** Chrome cancels them, so the PDF test
   starts from the state the downloads listener records.
 
-`tests/capture.spec.ts` covers receipt capture, and
-`tests/receipt-engine.spec.ts` runs the shared golden receipt vectors in the
-service worker. `tests/companion.spec.ts` covers config sync, live memory, the
-clipper, covers, Your Orders sync, the background runner, handoffs and the
-deny list.
+`tests/capture.spec.ts` covers passive capture (approval, SPA route changes,
+revisit dedup, conflicts) and the switches that stop it.
+`tests/companion.spec.ts` covers config sync, live memory with gaps and
+Enrich, the clipper, covers, order-list sync and enrichment, the background
+runner, handoffs and the deny list. `tests/hardening.spec.ts` covers landing
+checks, late navigation, the daily cap, sync recovery and what a bundle never
+carries.

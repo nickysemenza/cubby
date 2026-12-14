@@ -2,8 +2,8 @@ import { defineConfig } from "@playwright/test";
 
 /**
  * Loads the built extension into a disposable Chrome for Testing profile per
- * test. Retailer pages are synthetic fixtures served by request routing and
- * Cubby is a local mock; nothing reaches a real retailer or a real Cubby.
+ * test. Store pages are synthetic fixtures served by request routing and
+ * Cubby is a local mock; nothing reaches a real store or a real Cubby.
  */
 export default defineConfig({
   testDir: "./tests",

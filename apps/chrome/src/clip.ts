@@ -1,21 +1,29 @@
 /**
- * The universal clipper: sends a page, a picked cover photo, or a downloaded
- * PDF to Cubby's `POST /api/capture/clip`.
+ * The one capture coordinator: every order, product, recipe, PDF and cover
+ * photo goes to Cubby's `POST /api/capture/clip`, whatever started it.
  *
- * A clip only ever starts from the member: the popup's save button, a context
- * menu item, or the background runner's server-issued task. The page is read
- * by `compactPageBundle` and its pictures are staged through `media-upload`;
- * the deny list is checked first, every time.
+ * A clip starts from the member (the popup's actions, a context menu item),
+ * from passive capture on an approved store, from an order-list sync, or from
+ * the background runner's server-issued task; `trigger` says which. The page
+ * is read by `compactPageBundle`, ranked by `inspectBundle`, and its pictures
+ * (the page's own and each order line's thumbnail) are staged through
+ * `media-upload`. The deny list is checked first, every time, and a caller
+ * that expects a particular store or order (`expectedHost`,
+ * `expectedOrderId`) gets nothing sent when the page shows another.
  */
 import {
   bareUrl,
   clipSummary,
+  enrichmentSummary,
   pdfTitle,
   cubby,
   isHttpsUrl,
   type ClipDestination,
+  type ClipIntent,
   type ClipPayload,
   type ClipResponse,
+  type ClipTrigger,
+  type LineEvidence,
 } from "./api.ts";
 import {
   compactPageBundle,
@@ -23,12 +31,20 @@ import {
   type PageBundle,
 } from "./compact-bundle.ts";
 import { isDenied, syncConfig } from "./config-sync.ts";
-import { displayDomain } from "./deny-list.ts";
+import { displayDomain, hostOf } from "./deny-list.ts";
+import {
+  inspectBundle,
+  orderKey,
+  receiptFingerprint,
+  showsOrder,
+  type PageInspection,
+} from "./inspect.ts";
 import {
   cropVisibleTab,
   fetchImage,
   fetchPdf,
   previewDataUrl,
+  stageEachImage,
   stageFiles,
   stageImages,
 } from "./media-upload.ts";
@@ -38,11 +54,14 @@ import {
   readState,
   setPendingDownload,
   writeSession,
+  type ActivityRecord,
   type Connection,
   type PendingCover,
 } from "./state.ts";
 
 const BUNDLE_LIMITS = { text: 12_000, recipeHtml: 60_000 };
+/** Distinct order-line thumbnails staged per clip (one media-upload call). */
+const MAX_LINE_IMAGES = 10;
 
 export type ClipTargets = {
   targetProductId?: string;
@@ -53,26 +72,68 @@ export type ClipTargets = {
   note?: string;
 };
 
-export type ClipResult =
-  | { ok: true; response: ClipResponse }
-  | { ok: false; message: string };
+export type ClipRequest = {
+  tabId: number;
+  destination: ClipDestination;
+  /** Order pages: `save` (default), `itemize` or `enrich`. */
+  intent?: ClipIntent;
+  /** Default `manual`. */
+  trigger?: ClipTrigger;
+  targets?: ClipTargets;
+  /** The background task this clip answers. */
+  taskId?: string;
+  /** The order number the page must show, alone; anything else is refused. */
+  expectedOrderId?: string | null;
+  /** The host the page must still be on. */
+  expectedHost?: string | null;
+  /**
+   * Checked right after the page is read and again just before sending:
+   * a reason stops the clip with nothing sent.
+   */
+  stillValid?: (readUrl: string) => Promise<string | null>;
+};
 
-async function usableConnection(): Promise<Connection | null> {
+type ClipFailure =
+  | "unavailable"
+  | "denied"
+  | "unreadable"
+  | "identity_mismatch"
+  | "navigated"
+  | "refused";
+
+export type ClipResult =
+  | { ok: true; response: ClipResponse; inspection: PageInspection | null }
+  | { ok: false; message: string; reason: ClipFailure };
+
+const failure = (reason: ClipFailure, message: string): ClipResult => ({
+  ok: false,
+  reason,
+  message,
+});
+
+/** The connection when this browser may send anything at all. */
+export async function usableConnection(): Promise<Connection | null> {
   const { connection, paused } = await readState();
   if (!connection || connection.refusedAt || paused) return null;
   const sync = await syncConfig(connection);
   return sync.status === "ok" ? connection : null;
 }
 
-/** Reads the compact bundle from `tabId`, or null when the page is denied. */
-export async function readBundle(tabId: number): Promise<PageBundle | null> {
+/**
+ * Reads the compact bundle from `tabId`, or null when the page is denied.
+ * `light` skips the text and recipe markup a clip sends, for inspection only.
+ */
+export async function readBundle(
+  tabId: number,
+  light = false,
+): Promise<PageBundle | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
   if (!tab?.url || isDenied(tab.url, state)) return null;
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId },
     func: compactPageBundle,
-    args: [BUNDLE_LIMITS],
+    args: [light ? { text: 0, recipeHtml: 0 } : BUNDLE_LIMITS],
   });
   const bundle = injected?.result ?? null;
   // The page may have navigated to a denied URL while it was read, or
@@ -141,24 +202,80 @@ function targetFields(targets: ClipTargets) {
   };
 }
 
+/** Whether a clip of this page is an order clip. */
+const isOrderClip = (
+  destination: ClipDestination,
+  inspection: PageInspection,
+) =>
+  destination === "order" ||
+  (destination === "auto" && inspection.kind === "order");
+
+/** A host without a leading `www.`, so `www.shop.example` is `shop.example`. */
+const bareHost = (host: string | null) => host?.replace(/^www\./u, "") ?? null;
+
+/**
+ * The order part of a clip: the ranked order number, its opaque locator, the
+ * receipt fingerprint and each row's evidence, with the row thumbnails staged
+ * (one upload per distinct image) and each line pointing at its own key.
+ */
+async function orderFields(connection: Connection, inspection: PageInspection) {
+  const images = [
+    ...new Set(
+      inspection.lineEvidence
+        .map((line) => line.imageSrc)
+        .filter((src): src is string => Boolean(src)),
+    ),
+  ].slice(0, MAX_LINE_IMAGES);
+  const staged = images.length
+    ? await stageEachImage(connection, images, MAX_LINE_IMAGES)
+    : new Map<string, string>();
+  const lineEvidence: LineEvidence[] = inspection.lineEvidence.map(
+    ({ imageSrc, ...line }) => {
+      const key = imageSrc ? staged.get(imageSrc) : undefined;
+      return key ? { ...line, stagedMediaKey: key } : line;
+    },
+  );
+  const fingerprint = await receiptFingerprint(inspection);
+  return {
+    lineImages: new Set(images),
+    fields: {
+      ...(inspection.orderId
+        ? { orderId: inspection.orderId.slice(0, 64) }
+        : {}),
+      ...(inspection.orderLocatorUrl
+        ? { orderLocatorUrl: inspection.orderLocatorUrl }
+        : {}),
+      ...(fingerprint ? { receiptFingerprint: fingerprint } : {}),
+      ...(lineEvidence.length ? { lineEvidence } : {}),
+    },
+  };
+}
+
 /**
  * The clip payload for a bundle, with its pictures staged when possible.
  * `staged` replaces the pictures with media the caller already staged, such
  * as the bytes of a PDF.
  */
-export async function clipPayload(
+async function clipPayload(
   connection: Connection,
   bundle: PageBundle,
-  destination: ClipDestination,
-  targets: ClipTargets = {},
+  inspection: PageInspection,
+  request: Omit<ClipRequest, "tabId">,
   staged?: string[],
 ): Promise<ClipPayload> {
+  const { destination } = request;
+  const targets = request.targets ?? {};
+  const order = isOrderClip(destination, inspection);
   const images = staged ? [] : candidateUrls(bundle.candidateImageUrls);
+  const orderPart = order ? await orderFields(connection, inspection) : null;
+  // A line's photo is staged once, on its line, never again for the page.
   const stagedMediaKeys =
     staged ??
     (await stageImages(
       connection,
-      fetchableUrls(bundle.candidateImageUrls),
+      fetchableUrls(bundle.candidateImageUrls).filter(
+        (url) => !orderPart?.lineImages.has(url),
+      ),
       destination === "recipe" || destination === "product" ? 3 : 1,
     ));
   const note = targets.note?.trim();
@@ -177,12 +294,17 @@ export async function clipPayload(
       : null;
   return {
     destination,
+    ...(order ? { intent: request.intent ?? "save" } : {}),
+    ...(request.trigger && request.trigger !== "manual"
+      ? { trigger: request.trigger }
+      : {}),
     pageUrl,
     ...(canonicalUrl ? { canonicalUrl } : {}),
     title: clipTitle(
       pdf ? pdfTitle(bundle.title, pageUrl) : bundle.title,
       pageUrl,
     ),
+    ...orderPart?.fields,
     ...(compactText ? { compactText } : {}),
     ...(bundle.tables.length ? { tables: bundle.tables.slice(0, 20) } : {}),
     // Parsed with JSON.parse in the page, so every entry is plain JSON.
@@ -207,14 +329,72 @@ export async function clipPayload(
     ...(stagedMediaKeys.length ? { stagedMediaKeys } : {}),
     ...(images.length ? { candidateImageUrls: images } : {}),
     ...targetFields(targets),
+    ...(request.taskId ? { taskId: request.taskId } : {}),
     ...(targets.approveDomain ? { approveDomain: true } : {}),
   };
 }
 
+const ORDER_STAGES = new Set([
+  "captured",
+  "itemized",
+  "settled",
+  "needs_review",
+]);
+
+/** The activity record a sent clip leaves for the popup. */
+function activityFor(
+  payload: ClipPayload,
+  response: ClipResponse,
+  trigger: ClipTrigger,
+): ActivityRecord {
+  const order =
+    payload.destination === "order" || response.destination === "order";
+  const host = hostOf(payload.pageUrl) ?? "";
+  const enrichment = enrichmentSummary(response.enrichment);
+  const lines = payload.lineEvidence ?? [];
+  return {
+    key:
+      order && payload.orderId
+        ? `order:${bareHost(host)}:${orderKey(payload.orderId)}`
+        : "clip:" + crypto.randomUUID(),
+    kind: order
+      ? trigger === "background" || trigger === "backfill"
+        ? "background"
+        : "order"
+      : "clip",
+    at: new Date().toISOString(),
+    title: response.entity?.title || payload.title,
+    outcome: response.deduped ? "replayed" : "saved",
+    detail: clipSummary(response),
+    stage: ORDER_STAGES.has(response.stage)
+      ? (response.stage as ActivityRecord["stage"])
+      : null,
+    entityShortcode: response.entity?.shortcode ?? null,
+    ...(payload.orderId ? { orderId: payload.orderId } : {}),
+    ...(payload.receiptFingerprint
+      ? { fingerprint: payload.receiptFingerprint }
+      : {}),
+    ...(enrichment ? { enrichment } : {}),
+    ...(response.preview.total != null
+      ? { total: response.preview.total }
+      : {}),
+    ...(lines.length
+      ? {
+          productCount: lines.length,
+          previews: lines.slice(0, 4).map(({ title, imageUrl }) => ({
+            title,
+            ...(imageUrl ? { imageUrl } : {}),
+          })),
+        }
+      : {}),
+  };
+}
+
 /** `POST /api/capture/clip`, recorded in the popup's activity list. */
-export async function sendClip(
+async function sendClip(
   connection: Connection,
   payload: ClipPayload,
+  inspection: PageInspection | null = null,
 ): Promise<ClipResult> {
   try {
     const { ok, body, revoked } = await cubby<ClipResponse>(
@@ -222,73 +402,107 @@ export async function sendClip(
       "clip",
       { body: payload },
     );
-    if (revoked) return { ok: false, message: "Reconnect in Cubby." };
+    if (revoked) return failure("refused", "Reconnect in Cubby.");
     if (!ok)
-      return { ok: false, message: body.message ?? "Cubby refused this clip." };
-    const stage = body.stage;
-    await appendActivity(connection, {
-      key: "clip:" + crypto.randomUUID(),
-      kind: "clip",
-      at: new Date().toISOString(),
-      title: body.entity?.title || payload.title,
-      outcome: "saved",
-      detail: clipSummary(body),
-      stage:
-        stage === "captured" ||
-        stage === "itemized" ||
-        stage === "settled" ||
-        stage === "needs_review"
-          ? stage
-          : null,
-      entityShortcode: body.entity?.shortcode ?? null,
-      ...(body.preview.total != null ? { total: body.preview.total } : {}),
-    });
-    return { ok: true, response: body };
+      return failure("refused", body.message ?? "Cubby refused this clip.");
+    await appendActivity(
+      connection,
+      activityFor(payload, body, payload.trigger ?? "manual"),
+    );
+    return { ok: true, response: body, inspection };
   } catch {
-    return { ok: false, message: "Cubby unreachable. Try again when online." };
+    return failure("unavailable", "Cubby unreachable. Try again when online.");
   }
 }
 
-/** Clips the page open in `tabId`. */
-export async function clipTab(
+/**
+ * Whether the page read is the one the caller expects: still on the expected
+ * host, and showing the expected order number alone.
+ */
+function identityProblem(
+  request: Omit<ClipRequest, "tabId">,
+  bundle: PageBundle,
+  inspection: PageInspection,
+  liveUrl: string | undefined,
+): string | null {
+  if (request.expectedHost) {
+    const expected = bareHost(request.expectedHost.toLowerCase());
+    for (const url of [bundle.pageUrl, liveUrl])
+      if (url !== undefined && bareHost(hostOf(url)) !== expected)
+        return "The page is on another site.";
+  }
+  if (
+    request.expectedOrderId &&
+    !showsOrder(inspection, request.expectedOrderId)
+  )
+    return "The page shows a different order.";
+  return null;
+}
+
+/**
+ * Clips an already read page: checks identity and the caller's guard, stages
+ * the pictures, checks again, and sends.
+ */
+export async function clipBundle(
+  connection: Connection,
   tabId: number,
-  destination: ClipDestination,
-  targets: ClipTargets = {},
+  bundle: PageBundle,
+  request: Omit<ClipRequest, "tabId">,
 ): Promise<ClipResult> {
+  const inspection = inspectBundle(bundle);
+  const live = await chrome.tabs.get(tabId).catch(() => null);
+  const mismatch = identityProblem(request, bundle, inspection, live?.url);
+  if (mismatch) return failure("identity_mismatch", mismatch);
+  const guard = async () =>
+    request.stillValid ? request.stillValid(bundle.pageUrl) : null;
+  const strayed = await guard();
+  if (strayed) return failure("navigated", strayed);
+  const payload = await clipPayload(connection, bundle, inspection, request);
+  // Staging took a while: nothing is sent once the page has moved on.
+  const late = await guard();
+  if (late) return failure("navigated", late);
+  return sendClip(connection, payload, inspection);
+}
+
+/** Reads and clips the page open in `tabId`. */
+export async function clipTab(request: ClipRequest): Promise<ClipResult> {
   const connection = await usableConnection();
-  if (!connection) return { ok: false, message: "Connect Cubby first." };
+  if (!connection) return failure("unavailable", "Connect Cubby first.");
   let bundle: PageBundle | null;
   try {
-    bundle = await readBundle(tabId);
+    bundle = await readBundle(request.tabId);
   } catch {
-    return { ok: false, message: "Chrome didn’t let Cubby read this page." };
+    return failure("unreadable", "Chrome didn’t let Cubby read this page.");
   }
-  if (!bundle) return { ok: false, message: "Cubby doesn’t read this page." };
-  if (destination === "document" && isPdfBundle(bundle)) {
+  if (!bundle) return failure("denied", "Cubby doesn’t read this page.");
+  if (request.destination === "document" && isPdfBundle(bundle)) {
     // The document is the PDF itself, never the pictures around it. The
     // worker fetches it with the tab's full URL, which may carry a signed
     // query; that URL is used for this fetch only, and Cubby is sent the
     // PDF's origin and path alone.
-    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    const tab = await chrome.tabs.get(request.tabId).catch(() => null);
     const file =
       tab?.url && isHttpsUrl(tab.url)
         ? await fetchPdf(tab.url, pdfTitle(null, tab.url))
         : null;
     const staged = file ? await stageFiles(connection, [file]) : [];
     if (!staged.length)
-      return {
-        ok: false,
-        message: "Couldn’t copy this PDF. Download it, then send it to Cubby.",
-      };
+      return failure(
+        "unreadable",
+        "Couldn’t copy this PDF. Download it, then send it to Cubby.",
+      );
     return sendClip(
       connection,
-      await clipPayload(connection, bundle, destination, targets, staged),
+      await clipPayload(
+        connection,
+        bundle,
+        inspectBundle(bundle),
+        request,
+        staged,
+      ),
     );
   }
-  return sendClip(
-    connection,
-    await clipPayload(connection, bundle, destination, targets),
-  );
+  return clipBundle(connection, request.tabId, bundle, request);
 }
 
 /**
@@ -376,10 +590,10 @@ export async function commitCover(
   targetProductId: string,
 ): Promise<ClipResult> {
   const connection = await usableConnection();
-  if (!connection) return { ok: false, message: "Connect Cubby first." };
+  if (!connection) return failure("unavailable", "Connect Cubby first.");
   const { pendingCover } = await readSession();
   if (!pendingCover?.stagedMediaKey)
-    return { ok: false, message: "Pick an image first." };
+    return failure("unreadable", "Pick an image first.");
   const images = candidateUrls([pendingCover.sourceUrl]);
   const result = await sendClip(connection, {
     destination: "product_cover",
@@ -400,13 +614,13 @@ export async function commitCover(
 export async function sendDownload(targets: ClipTargets): Promise<ClipResult> {
   const connection = await usableConnection();
   const { pendingDownload } = await readState();
-  if (!connection) return { ok: false, message: "Connect Cubby first." };
-  if (!pendingDownload) return { ok: false, message: "No PDF waiting." };
+  if (!connection) return failure("unavailable", "Connect Cubby first.");
+  if (!pendingDownload) return failure("unreadable", "No PDF waiting.");
   // The full, possibly signed, URL is only fetched here; Cubby is told the
   // PDF's origin and path.
   const pageUrl = bareUrl(pendingDownload.url);
   if (!pageUrl)
-    return { ok: false, message: "Cubby only takes PDFs from https pages." };
+    return failure("denied", "Cubby only takes PDFs from https pages.");
   const file = await fetchPdf(pendingDownload.url, pendingDownload.filename);
   const stagedMediaKeys = file ? await stageFiles(connection, [file]) : [];
   const result = await sendClip(connection, {
