@@ -291,10 +291,38 @@ describe("counted line amount normalization", () => {
           productLinkId: null,
           imageId: null,
         },
+        {
+          title: "Sub-Cent Drift Unit Price",
+          quantity: 2,
+          unit: null,
+          unitPrice: 1.000000001,
+          amount: null,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        },
+        {
+          title: "Unsafe Integer Quantity",
+          quantity: 2 ** 53,
+          unit: null,
+          unitPrice: 0,
+          amount: null,
+          sku: null,
+          sourceBlockIds: [],
+          productLinkId: null,
+          imageId: null,
+        },
       ],
     };
     const normalized = normalizeCountedLineAmounts(raw);
     expect(normalized).toBe(raw);
-    expect(normalized.lines.map((l) => l.amount)).toEqual([5.5, null, null]);
+    expect(normalized.lines.map((l) => l.amount)).toEqual([
+      5.5,
+      null,
+      null,
+      null,
+      null,
+    ]);
   });
 });

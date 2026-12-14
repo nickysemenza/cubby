@@ -507,6 +507,8 @@ const browserLineEvidence = z.strictObject({
   quantity: z.number().positive().max(10_000).optional(),
   /** The row's printed line total, in the order currency. */
   amount: z.number().finite().optional(),
+  /** Printed unit price when a multi-quantity row omits an extended line total. */
+  unitPrice: z.number().finite().nonnegative().optional(),
   sku: z.string().trim().min(1).max(100).optional(),
   productUrl: httpsUrl.optional(),
   imageUrl: httpsUrl.optional(),

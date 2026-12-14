@@ -46,6 +46,8 @@ pub struct BundleLine {
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub amount: Option<f64>,
     #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub unit_price: Option<f64>,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
     pub sku: Option<String>,
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub product_url: Option<String>,
@@ -140,6 +142,9 @@ pub struct InspectedLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub amount: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub unit_price: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub sku: Option<String>,
@@ -629,6 +634,9 @@ fn line_evidence(line: &BundleLine) -> Option<InspectedLine> {
             .quantity
             .filter(|quantity| *quantity > 0.0 && *quantity <= 10_000.0),
         amount: line.amount.filter(|amount| amount.is_finite()),
+        unit_price: line
+            .unit_price
+            .filter(|price| price.is_finite() && *price >= 0.0),
         sku,
         product_url: line
             .product_url

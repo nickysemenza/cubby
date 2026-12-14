@@ -280,7 +280,11 @@ const lineRowsOf = (lines: readonly BrowserLineEvidence[] | undefined) =>
         line.title,
         line.variant,
         line.quantity !== undefined ? `qty ${line.quantity}` : null,
-        line.amount !== undefined ? `$${line.amount.toFixed(2)}` : null,
+        line.amount !== undefined
+          ? `$${line.amount.toFixed(2)}`
+          : line.unitPrice !== undefined
+            ? `$${line.unitPrice.toFixed(2)} each`
+            : null,
         line.sku ? `sku ${line.sku}` : null,
       ]
         .filter(Boolean)

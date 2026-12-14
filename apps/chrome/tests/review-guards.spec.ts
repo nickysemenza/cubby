@@ -877,14 +877,16 @@ test("split-line order heading + #id captures passively, and non-semantic suppor
       title: string;
       quantity?: number;
       amount?: number;
+      unitPrice?: number;
     }[];
     expect(lines).toEqual([
       expect.objectContaining({
         title: "Synthetic Brass Bolt",
         quantity: 4,
+        unitPrice: 4.25,
       }),
     ]);
-    // Explicit `/each` unit price with quantity > 1 must not be reported as line amount.
+    // Explicit `/each` unit price with quantity > 1 must report `unitPrice`, not `amount`.
     expect(lines[0]?.amount).toBeUndefined();
   } finally {
     await harness.cleanup();

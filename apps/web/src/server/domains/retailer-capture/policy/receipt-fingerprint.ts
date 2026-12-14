@@ -102,6 +102,7 @@ export async function receiptFingerprint(
     line.quantity ?? null,
     line.amount ?? null,
     line.sku ?? null,
+    ...(line.unitPrice !== undefined ? [line.unitPrice] : []),
   ]);
   const markup = orderMarkup(input.jsonLd);
   if (!amounts.length && !lines.length && !markup.length) return null;

@@ -41,6 +41,8 @@ type BundleLine = {
   variant?: string;
   quantity?: number;
   amount?: number;
+  /** Printed unit price when a multi-quantity row omits an extended line total. */
+  unitPrice?: number;
   sku?: string;
   /** HTTPS, origin and path plus a variant or SKU parameter only. */
   productUrl?: string;
@@ -824,8 +826,10 @@ export function compactPageBundle(limits: {
     /^(?:order(?:\s+(?:details|summary|number|no\.?|num|id|code))?|confirmation(?:\s+(?:number|no\.?|num|id|code))?)\s*:?$/iu;
   const EXPLICIT_ID_LABEL =
     /^(?:order|confirmation)\s+(?:number|no\.?|num|id|code)\s*:?$/iu;
-  const STANDALONE_HASH_ID = /^#\s*([A-Z0-9](?:[A-Z0-9-]{2,62}[A-Z0-9])?)$/iu;
-  const STANDALONE_BARE_ID = /^([A-Z0-9](?:[A-Z0-9-]{2,62}[A-Z0-9])?)$/iu;
+  const ORDER_DATE_SUBTITLE =
+    /^(?:(?:order\s+)?(?:placed|ordered)(?:\s+on)?\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:\s+\d{4})?|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4})$/iu;
+  const STANDALONE_HASH_ID = /^#\s*([A-Z0-9](?:[A-Z0-9-]{1,62}[A-Z0-9])?)$/iu;
+  const STANDALONE_BARE_ID = /^([A-Z0-9](?:[A-Z0-9-]{1,62}[A-Z0-9])?)$/iu;
   const plausibleStandaloneId = (id: string) =>
     id.length >= 3 &&
     /\d/u.test(id) &&
@@ -836,9 +840,9 @@ export function compactPageBundle(limits: {
   /**
    * Short visible lines about the order: labels, confirmations, totals, and
    * what happened since (refunds, returns, cancellations, status). Also joins
-   * split-line order headings followed by a standalone `#<id>` (or explicit
-   * `Order number` + bare `<id>`) so lightweight passive rechecks still read
-   * the strong order ID without full body text.
+   * split-line order headings directly followed by a standalone `#<id>` (or
+   * explicit `Order number` + bare `<id>`) inside the same structural section
+   * so lightweight passive rechecks read the strong order ID without full text.
    */
   const readLines = (): string[] => {
     const lines: string[] = [];
@@ -848,16 +852,18 @@ export function compactPageBundle(limits: {
     };
     const body = document.body;
     if (!body) return lines;
+    const blockBoundary = (element: Element) =>
+      element.closest("main, section, article, aside, tr, li");
     let pendingLabel: {
       text: string;
       explicitIdLabel: boolean;
-      scope: Element | null;
-      stepsLeft: number;
+      boundary: Element | null;
+      allowDateSkip: boolean;
     } | null = null;
     let lastDistinctText = "";
     for (const element of [
       ...body.querySelectorAll(
-        "h1,h2,h3,h4,h5,h6,caption,p,li,dt,dd,td,th,span,strong,div,section,header",
+        "h1,h2,h3,h4,h5,h6,caption,p,li,dt,dd,td,th,span,strong,a,div,section,header",
       ),
     ].slice(0, 6_000)) {
       if (lines.length >= 120) break;
@@ -870,19 +876,21 @@ export function compactPageBundle(limits: {
         continue;
       // A leaf-ish block: its own text, not a whole layout section.
       if (element.querySelector("h1,h2,h3,p,li,tr,table,section")) continue;
-      const text = elementText(element);
+      // Always walk visible non-private text so `[data-private]` / hidden
+      // descendants never leak into order-number pairing or status lines.
+      const text = clean(walkText(element));
       if (text.length < 3 || text.length > 300) continue;
 
-      const scope = element.closest("main, article");
+      const boundary = blockBoundary(element);
       if (pendingLabel && text !== lastDistinctText) {
-        if (pendingLabel.scope !== null && pendingLabel.scope !== scope) {
+        if (pendingLabel.boundary !== boundary) {
           pendingLabel = null;
         } else {
           const hashId = STANDALONE_HASH_ID.exec(text)?.[1];
           const bareId =
             !hashId &&
             pendingLabel.explicitIdLabel &&
-            pendingLabel.stepsLeft === 2
+            pendingLabel.allowDateSkip
               ? STANDALONE_BARE_ID.exec(text)?.[1]
               : undefined;
           if (hashId && plausibleStandaloneId(hashId)) {
@@ -891,11 +899,14 @@ export function compactPageBundle(limits: {
           } else if (bareId && plausibleStandaloneId(bareId)) {
             add(`${pendingLabel.text}: ${bareId}`);
             pendingLabel = null;
-          } else if (element.matches("h1,h2,h3,h4")) {
-            pendingLabel = null;
+          } else if (
+            pendingLabel.allowDateSkip &&
+            !element.matches("h1,h2,h3,h4") &&
+            ORDER_DATE_SUBTITLE.test(text)
+          ) {
+            pendingLabel.allowDateSkip = false;
           } else {
-            pendingLabel.stepsLeft -= 1;
-            if (pendingLabel.stepsLeft <= 0) pendingLabel = null;
+            pendingLabel = null;
           }
         }
       }
@@ -905,8 +916,8 @@ export function compactPageBundle(limits: {
         pendingLabel = {
           text: text.replace(/:\s*$/u, ""),
           explicitIdLabel: EXPLICIT_ID_LABEL.test(text),
-          scope,
-          stepsLeft: 2,
+          boundary,
+          allowDateSkip: true,
         };
       }
 
@@ -1121,8 +1132,9 @@ export function compactPageBundle(limits: {
     }
   };
 
-  const UNIT_PRICE_CUE =
-    /\b(?:unit price|each|ea\.?|per\s+(?:item|unit|each))\b/iu;
+  const UNIT_PRICE_BEFORE = /\b(?:unit price|price each|each)\s*:?\s*$/iu;
+  const UNIT_PRICE_AFTER =
+    /^\s*(?:\/\s*(?:each|ea\.?|unit|item)\b|\b(?:each|ea\.?|per\s+(?:item|unit|each))\b)/iu;
 
   /** One order-item row: a titled, priced row of the page's order table or cards. */
   const readOrderLine = (
@@ -1133,9 +1145,9 @@ export function compactPageBundle(limits: {
     // (`<select>`): those belong to shopping carts and mini-cart sidebars.
     if (row.querySelector("select")) return null;
     const text = clean(walkText(row, allowCollapsed));
-    const amounts = [...text.matchAll(MONEY)].map((match) => match[0]);
+    const amountMatches = [...text.matchAll(MONEY)];
     if (
-      !amounts.length ||
+      !amountMatches.length ||
       SUMMARY_ROW.test(text) ||
       isRecommendationRow(row, text)
     )
@@ -1145,19 +1157,33 @@ export function compactPageBundle(limits: {
     if (title.length < 2 || SUMMARY_ROW.test(title) || NOT_TITLE.test(title))
       return null;
     const details = lineDetails(row, text, title);
-    const omitAmbiguousUnitAmount =
-      amounts.length === 1 &&
+    const lastMatch = amountMatches.at(-1)!;
+    const parsedPrice = parseMoney(lastMatch[0]);
+    let isExplicitUnitPrice = false;
+    if (
+      amountMatches.length === 1 &&
       details.quantity !== undefined &&
       details.quantity > 1 &&
-      UNIT_PRICE_CUE.test(text);
-    const amount = omitAmbiguousUnitAmount
-      ? undefined
-      : parseMoney(amounts.at(-1)!);
+      lastMatch.index !== undefined
+    ) {
+      const start = lastMatch.index;
+      const end = start + lastMatch[0].length;
+      const before = text.slice(Math.max(0, start - 20), start);
+      const after = text.slice(end, end + 18);
+      isExplicitUnitPrice =
+        UNIT_PRICE_BEFORE.test(before) || UNIT_PRICE_AFTER.test(after);
+    }
+    const amount = isExplicitUnitPrice ? undefined : parsedPrice;
+    const unitPrice =
+      isExplicitUnitPrice && parsedPrice !== undefined && parsedPrice >= 0
+        ? parsedPrice
+        : undefined;
     const imageSrc = lineImage(row, allowCollapsed);
     return {
       title,
       ...details,
       ...(amount !== undefined ? { amount } : {}),
+      ...(unitPrice !== undefined ? { unitPrice } : {}),
       ...(found.productUrl ? { productUrl: found.productUrl } : {}),
       ...(imageSrc ? { imageSrc } : {}),
     };
@@ -1181,20 +1207,20 @@ export function compactPageBundle(limits: {
     return PRODUCT_HREF_PATH.test(url.pathname) ? safe : null;
   };
 
-  const CONFLICT_HEADING_CUE =
-    /\b(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|credit(?:ed)?|adjust(?:ed|ment)s?|dispute)\b/iu;
-  const CONFLICT_EVENT_LINK =
-    /\b(?:refund(?:ed)?\s+issued|partially\s+refunded|order\s+cancell?ed|item\s+returned|charge ?back)\b/iu;
+  const CONFLICT_CUE_WORD =
+    /\b(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|(?:store|account|promo(?:tional)?|gift)\s+credit|credited|credit\s+(?:applied|issued|balance)|points|balance\s+(?:applied|used)|split\s+(?:payment|tender)|adjust(?:ed|ment)s?|substitut(?:ed|ion)|dispute)\b/iu;
+  const GENERIC_POLICY_LINK =
+    /^(?:order\s+cancellation|(?:order\s+)?(?:return|refund|cancellation|exchange)\s+(?:polic(?:y|ies)|info(?:rmation)?|center|faq|help)|returns?\s*(?:&|and)\s*(?:refunds?|exchanges?|cancellations?))$/iu;
   const clusterCache = new WeakMap<Element, boolean>();
   const inClusterCache = new WeakMap<Element, boolean>();
 
   /**
-   * Whether `container` is a non-semantic footer/help link cluster (e.g. a
-   * `<div><ul>...</ul></div>` of support links such as "Order Cancellation"
-   * and "Return Policy"). Structural and fail-closed: requires 4+ short
-   * non-product `<a>` links, zero monetary amounts, zero labeled order IDs,
-   * zero past-tense conflict-event links, and zero non-link prose outside
-   * short non-conflict headings or link dividers.
+   * Whether `container` is a non-semantic outside-`<main>` footer/help link
+   * cluster (e.g. a `<div><ul>...</ul></div>` of support links such as
+   * "Order Cancellation" and "Return Policy"). Fail-closed: never runs inside
+   * `<main>`, never wraps interactive disclosures/buttons/hidden text, and
+   * rejects any conflict-bearing link unless its entire label is a generic
+   * policy/help title.
    */
   const isSupportLinkCluster = (container: Element): boolean => {
     const cached = clusterCache.get(container);
@@ -1205,7 +1231,10 @@ export function compactPageBundle(limits: {
         container === document.documentElement ||
         !container.matches("ul, ol, div, section, aside") ||
         container.matches(SITE_CHROME) ||
-        container.querySelector("main, table")
+        container.closest("main") ||
+        container.querySelector(
+          "main, table, details, button, [aria-controls], [aria-expanded]",
+        )
       )
         return false;
       const anchors = [
@@ -1219,7 +1248,7 @@ export function compactPageBundle(limits: {
           !label ||
           label.length > 80 ||
           HAS_MONEY.test(label) ||
-          CONFLICT_EVENT_LINK.test(label)
+          (CONFLICT_CUE_WORD.test(label) && !GENERIC_POLICY_LINK.test(label))
         )
           return false;
       }
@@ -1227,7 +1256,8 @@ export function compactPageBundle(limits: {
       if (
         !fullText ||
         HAS_MONEY.test(fullText) ||
-        labeledOrderIds(fullText).length > 0
+        labeledOrderIds(fullText).length > 0 ||
+        clean(walkText(container, true)) !== fullText
       )
         return false;
       let headingCount = 0;
@@ -1249,7 +1279,7 @@ export function compactPageBundle(limits: {
             if (
               headingCount > 6 ||
               hText.length > 60 ||
-              CONFLICT_HEADING_CUE.test(hText)
+              CONFLICT_CUE_WORD.test(hText)
             )
               return false;
           }
