@@ -586,7 +586,7 @@ export const browserClipInput = z.strictObject({
 export type BrowserClipInput = z.infer<typeof browserClipInput>;
 
 /** How far an order has converged in Cubby. */
-export const browserOrderStage = z.enum([
+const browserOrderStage = z.enum([
   "captured",
   "itemized",
   "settled",
