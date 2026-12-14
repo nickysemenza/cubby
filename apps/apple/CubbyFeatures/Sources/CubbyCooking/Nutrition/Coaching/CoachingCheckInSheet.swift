@@ -1,0 +1,738 @@
+import CubbyAppCore
+import CubbyDesignSystem
+import CubbyKit
+import Foundation
+import SwiftUI
+
+/// Owner weekly check-in & uncertain-day review sheet.
+/// Asks only about uncertain days up front, explains the weekly proposal and inputs transparently,
+/// and lets the profile owner accept, edit, or skip with an optional reason.
+package struct CoachingCheckInSheet: View {
+    package let memberId: LedgerPartyShortcode
+    package let memberName: String
+    package let isOwner: Bool
+    package let checkInDate: PlainDate?
+    package let calorieFloorKcal: Int
+    package let weightUnit: CoachingWeightUnit
+    package let onChanged: @MainActor () async -> Void
+
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var preview: CoachingCheckInPreviewOut?
+    @State private var windowDays: [CoachingDayStatusOut] = []
+    @State private var isLoading = true
+    @State private var loadError: String?
+    @State private var showAllWindowDays = false
+
+    @State private var savingDayDate: String?
+    @State private var dayReviewError: String?
+    @State private var dayNotes: [String: String] = [:]
+
+    @State private var decision: DecideCoachingCheckInInputDecision = .accept
+    @State private var editedKcalText = ""
+    @State private var useCustomProtein = false
+    @State private var editedProteinGrams = 140
+    @State private var useCustomFatShare = false
+    @State private var editedFatSharePct = 28
+    @State private var decisionReason = ""
+    @State private var isDeciding = false
+    @State private var decisionError: String?
+    @State private var didSeedDecisionFields = false
+
+    package init(
+        memberId: LedgerPartyShortcode,
+        memberName: String,
+        isOwner: Bool,
+        checkInDate: PlainDate?,
+        calorieFloorKcal: Int,
+        weightUnit: CoachingWeightUnit,
+        onChanged: @escaping @MainActor () async -> Void
+    ) {
+        self.memberId = memberId
+        self.memberName = memberName
+        self.isOwner = isOwner
+        self.checkInDate = checkInDate
+        self.calorieFloorKcal = max(calorieFloorKcal, CoachingFormat.minCalorieFloorKcal)
+        self.weightUnit = weightUnit
+        self.onChanged = onChanged
+    }
+
+    package var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading, preview == nil {
+                    LoadingIndicator.screen(label: "Loading check-in")
+                } else if let loadError, preview == nil {
+                    LoadFailureView(title: "Couldn’t load check-in", message: loadError) {
+                        await loadPreview()
+                    }
+                } else if let preview {
+                    checkInForm(preview)
+                }
+            }
+            .navigationTitle("Weekly check-in")
+            .navigationSubtitle(memberName)
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                        .disabled(isDeciding)
+                }
+            }
+            .task {
+                await loadPreview()
+            }
+        }
+        .nativeSheet(.editor)
+    }
+
+    // MARK: - Main Form
+
+    private func checkInForm(_ preview: CoachingCheckInPreviewOut) -> some View {
+        let proposal = preview.liveProposal
+        return Form {
+            if !isOwner {
+                Section {
+                    Label(
+                        "Shared read-only view. Only \(memberName) can classify uncertain days or decide check-ins.",
+                        icon: .lock
+                    )
+                    .font(.callout)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+
+            if let existing = preview.existingDecision {
+                existingDecisionSection(existing, differs: preview.recomputedDiffersFromDecision)
+            }
+
+            uncertainDaysSection(proposal)
+            proposalSummarySection(proposal)
+            explanationSection(proposal)
+
+            if isOwner {
+                ownerDecisionSection(proposal, checkInDate: preview.checkInDate)
+            }
+
+            Section {
+                Text("\(proposal.disclaimer) (\(proposal.algorithmVersion))")
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        }
+        #if os(macOS)
+            .formStyle(.grouped)
+        #endif
+        .cubbyScreen()
+        .keyboardDismissBar()
+    }
+
+    // MARK: - Existing Decision Notice
+
+    private func existingDecisionSection(_ existing: CoachingCheckInOut, differs: Bool) -> some View {
+        Section("Recorded decision") {
+            HStack {
+                Text(CoachingFormat.fullDate(existing.checkInDate))
+                    .font(.cubbyTitle)
+                Spacer()
+                StatusPill(
+                    text: CoachingFormat.checkInStatusLabel(existing.status),
+                    tone: CoachingFormat.checkInStatusTone(existing.status)
+                )
+            }
+            if let accepted = existing.acceptedTargetKcal {
+                LabeledContent("Accepted target", value: CoachingFormat.kcal(accepted))
+            }
+            if let reason = existing.editedReason, !reason.isEmpty {
+                LabeledContent("Reason", value: reason)
+            }
+            if differs {
+                WellInset {
+                    Label(
+                        "Historical updates changed the live estimate below. Your accepted target stays preserved unless you record a new decision.",
+                        icon: .info
+                    )
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                }
+            }
+        }
+    }
+
+    // MARK: - Step 1: Uncertain Days
+
+    private func uncertainDaysSection(_ proposal: CheckInProposalSnapshot) -> some View {
+        Section {
+            if let dayReviewError {
+                ActionFailureNotice(title: "Couldn’t update day review", message: dayReviewError)
+            }
+
+            if proposal.uncertainDays.isEmpty {
+                Label("No uncertain days in this check-in window.", icon: .approve)
+                    .font(.callout)
+                    .foregroundStyle(CubbyTokens.positive)
+            } else {
+                ForEach(proposal.uncertainDays, id: \.date.rawValue) { day in
+                    uncertainDayRow(day)
+                }
+            }
+
+            if !windowDays.isEmpty {
+                DisclosureGroup(
+                    "Inspect all \(windowDays.count) days in window",
+                    isExpanded: $showAllWindowDays
+                ) {
+                    ForEach(windowDays, id: \.date.rawValue) { day in
+                        windowDayRow(day)
+                    }
+                }
+            }
+        } header: {
+            Text(
+                proposal.uncertainDays.isEmpty
+                    ? "Day completeness"
+                    : "Uncertain days to confirm (\(proposal.uncertainDays.count))"
+            )
+        } footer: {
+            Text(
+                "Missing or untracked days are never equated with zero. Choose Fasting only for an intentional 0 kcal day."
+            )
+        }
+    }
+
+    private func uncertainDayRow(_ day: CoachingUncertainDay) -> some View {
+        let key = day.date.rawValue
+        let isBusy = savingDayDate == key
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(CoachingFormat.weekdayDay(day.date))
+                    .font(.cubbyTitle)
+                Spacer()
+                StatusPill(
+                    text: CoachingFormat.completenessLabel(day.completeness),
+                    tone: CoachingFormat.completenessTone(day.completeness)
+                )
+            }
+
+            Text(CoachingFormat.uncertainDayReasonText(for: day))
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
+                Text(
+                    day.loggedKcal.map { "Logged \(CoachingFormat.kcal($0))" } ?? "No calories logged"
+                )
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+
+                Text("\(day.eatenFoodCount) eaten")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+
+                if day.plannedFoodCount > 0 {
+                    Text("\(day.plannedFoodCount) planned")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                if day.skippedFoodCount > 0 {
+                    Text("\(day.skippedFoodCount) skipped")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                if day.hasEstimates {
+                    Text("Includes estimates")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+
+            if isOwner {
+                TextField(
+                    "Optional note (e.g., ate out, intentional fast)",
+                    text: Binding(
+                        get: { dayNotes[key] ?? "" },
+                        set: { dayNotes[key] = $0 }
+                    )
+                )
+                .font(.caption)
+
+                WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                    ForEach(DayCompletenessReview.allCases, id: \.self) { option in
+                        Button {
+                            Task { await saveDayReview(date: day.date, completeness: option) }
+                        } label: {
+                            Text(CoachingFormat.reviewOptionLabel(option))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(CubbyTokens.foreground)
+                                .padding(.horizontal, CubbyTokens.Space.sm)
+                                .frame(minHeight: CubbyTokens.hitTarget)
+                                .background(Capsule().fill(CubbyTokens.well))
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        CubbyTokens.hairlineStrong,
+                                        lineWidth: CubbyTokens.hairlineWidth
+                                    )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .accessibilityHint(CoachingFormat.reviewOptionDetail(option))
+                    }
+                }
+                if isBusy {
+                    LoadingIndicator(label: "Updating day and recomputing")
+                }
+            }
+        }
+        .padding(.vertical, CubbyTokens.Space.xs)
+    }
+
+    private func windowDayRow(_ day: CoachingDayStatusOut) -> some View {
+        let key = day.date.rawValue
+        let isBusy = savingDayDate == key
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(CoachingFormat.weekdayDay(day.date))
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text(day.intakeKcal.map(CoachingFormat.kcal) ?? "—")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                StatusPill(
+                    text: CoachingFormat.completenessLabel(day.effectiveCompleteness),
+                    tone: CoachingFormat.completenessTone(day.effectiveCompleteness)
+                )
+            }
+            HStack(spacing: CubbyTokens.Space.sm) {
+                Text(CoachingFormat.completenessSourceLabel(day.completenessSource))
+                    .font(.caption2)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                if let reasonText = CoachingFormat.dayStatusReasonText(for: day) {
+                    Text("· \(reasonText)")
+                        .font(.caption2)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                if let note = day.review?.note, !note.isEmpty {
+                    Text("· \(note)")
+                        .font(.caption2)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+            if isOwner {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    Menu("Set status") {
+                        ForEach(DayCompletenessReview.allCases, id: \.self) { option in
+                            Button(CoachingFormat.reviewOptionLabel(option)) {
+                                Task { await saveDayReview(date: day.date, completeness: option) }
+                            }
+                        }
+                    }
+                    .font(.caption)
+                    .disabled(isBusy)
+
+                    if day.review != nil {
+                        Button("Revert to inferred") {
+                            Task { await clearDayReview(date: day.date) }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .disabled(isBusy)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    // MARK: - Step 2: Proposal & Inputs
+
+    private func proposalSummarySection(_ proposal: CheckInProposalSnapshot) -> some View {
+        Section {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(
+                        "Window \(CoachingFormat.dateRange(from: proposal.windowFrom, to: proposal.windowTo))"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    Text(CoachingFormat.recommendationLabel(proposal.recommendation))
+                        .font(.cubbyHeadline)
+                }
+                Spacer()
+                StatusPill(
+                    text: CoachingFormat.confidenceLabel(proposal.confidence),
+                    tone: CoachingFormat.confidenceTone(proposal.confidence)
+                )
+            }
+
+            if proposal.isHeld {
+                WellInset {
+                    Label(CoachingFormat.holdReasonLabel(proposal.holdReason), icon: .paused)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.warning)
+                }
+            }
+
+            LabeledContent("Previous target", value: CoachingFormat.kcal(proposal.previousTargetKcal))
+            LabeledContent("Proposed target") {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    Text(CoachingFormat.kcal(proposal.proposedTargetKcal))
+                        .font(.cubbyData.weight(.semibold))
+                    if let delta = proposal.deltaKcal {
+                        Text("(\(CoachingFormat.signedKcal(delta)))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
+            }
+
+            if let macros = proposal.proposedMacroTargets {
+                LabeledContent("Proposed daily avg macros") {
+                    Text(
+                        "P \(CoachingFormat.grams(macros.average.proteinG)) · C \(CoachingFormat.grams(macros.average.carbsG)) · F \(CoachingFormat.grams(macros.average.fatG))"
+                    )
+                    .font(.caption.monospacedDigit())
+                }
+            }
+
+            LabeledContent("Trend weight") {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    Text(CoachingFormat.weight(proposal.trendWeightKg, unit: weightUnit))
+                        .font(.cubbyData)
+                    if let velocity = proposal.weightVelocityKgPerWeek {
+                        Text("(\(CoachingFormat.velocity(velocity, unit: weightUnit)))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
+            }
+
+            LabeledContent("Adaptive expenditure") {
+                let unc = proposal.expenditureUncertaintyKcal.map { " ± \(CoachingFormat.kcal($0))" } ?? ""
+                Text("\(CoachingFormat.kcal(proposal.expenditureKcal))\(unc)")
+                    .font(.cubbyData)
+            }
+
+            LabeledContent("14-day inputs") {
+                Text(
+                    "\(proposal.validIntakeDays14) intake · \(proposal.weighInDays14) weigh-ins · \(proposal.partialOrUncertainDays14) partial/uncertain"
+                        + (proposal.fastingDays14 > 0 ? " · \(proposal.fastingDays14) fasting" : "")
+                )
+                .font(.caption.monospacedDigit())
+                .multilineTextAlignment(.trailing)
+            }
+
+            if !proposal.safetyAdjustments.isEmpty {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text("Safety guardrails applied")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                        ForEach(proposal.safetyAdjustments, id: \.self) { code in
+                            StatusPill(
+                                text: CoachingFormat.safetyAdjustmentLabel(code),
+                                tone: .neutral,
+                                symbol: .security
+                            )
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Proposal for \(CoachingFormat.fullDate(proposal.checkInDate))")
+        }
+    }
+
+    private func explanationSection(_ proposal: CheckInProposalSnapshot) -> some View {
+        Section("How this was calculated") {
+            if proposal.explanationSteps.isEmpty {
+                Text("No explanation steps returned.")
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            } else {
+                ForEach(proposal.explanationSteps, id: \.key) { step in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(step.title)
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            if case .value(let numeric?) = step.value {
+                                let unitText: String =
+                                    if case .value(let u?) = step.unit, !u.isEmpty {
+                                        " \(u)"
+                                    } else {
+                                        ""
+                                    }
+                                Text("\(ValueFormat.count(numeric, maxFractionDigits: 2))\(unitText)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            }
+                        }
+                        Text(step.detail)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    // MARK: - Step 3: Owner Decision
+
+    private func ownerDecisionSection(
+        _ proposal: CheckInProposalSnapshot,
+        checkInDate: PlainDate
+    ) -> some View {
+        Section {
+            if let decisionError {
+                ActionFailureNotice(
+                    title: "Couldn’t record decision",
+                    message: decisionError,
+                    canRetry: !isDeciding && decisionValidationError == nil
+                ) {
+                    Task { await submitDecision(checkInDate: checkInDate) }
+                }
+            }
+
+            ChoiceStrip(
+                "Decision",
+                selection: $decision,
+                options: [(.accept, "Accept"), (.edit, "Edit"), (.skip, "Skip")],
+                showsTitle: true
+            )
+
+            if decision == .edit {
+                LabeledContent("Custom calorie target") {
+                    TextField("kcal", text: $editedKcalText)
+                        .multilineTextAlignment(.trailing)
+                        .monospacedDigit()
+                        #if os(iOS)
+                            .keyboardType(.numberPad)
+                        #endif
+                        .frame(maxWidth: 120)
+                }
+
+                Toggle("Override protein target", isOn: $useCustomProtein)
+                if useCustomProtein {
+                    Stepper(value: $editedProteinGrams, in: 40...400, step: 5) {
+                        LabeledContent("Protein", value: CoachingFormat.grams(editedProteinGrams))
+                    }
+                }
+
+                Toggle("Override fat share", isOn: $useCustomFatShare)
+                if useCustomFatShare {
+                    Stepper(value: $editedFatSharePct, in: 20...60, step: 1) {
+                        LabeledContent("Fat share", value: "\(editedFatSharePct)%")
+                    }
+                }
+            }
+
+            TextField(
+                reasonPlaceholder,
+                text: $decisionReason,
+                axis: .vertical
+            )
+            .lineLimit(2...4)
+
+            if let errorText = decisionValidationError {
+                Label(errorText, icon: .warning)
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.warning)
+            }
+
+            Button {
+                Task { await submitDecision(checkInDate: checkInDate) }
+            } label: {
+                HStack {
+                    Spacer()
+                    if isDeciding {
+                        LoadingIndicator(label: "Saving decision")
+                    } else {
+                        Label(confirmButtonTitle(proposal: proposal), icon: confirmButtonIcon)
+                    }
+                    Spacer()
+                }
+            }
+            .buttonStyle(.cubby(.primary, fullWidth: true))
+            .disabled(isDeciding || decisionValidationError != nil)
+        } header: {
+            Text("Your decision")
+        } footer: {
+            Text(
+                "Decisions are recorded with the algorithm version and frozen proposal snapshot. Later historical corrections won't silently overwrite your accepted target."
+            )
+        }
+    }
+
+    private var reasonPlaceholder: String {
+        switch decision {
+        case .accept: "Optional note (e.g., feels sustainable)"
+        case .edit: "Reason for custom target (e.g., travel week, training block)"
+        case .skip: "Reason for skipping (e.g., illness, vacation)"
+        case .unrecognized: "Optional reason"
+        }
+    }
+
+    private func confirmButtonTitle(proposal: CheckInProposalSnapshot) -> String {
+        switch decision {
+        case .accept:
+            proposal.isHeld ? "Confirm hold" : "Accept proposal"
+        case .edit:
+            "Save custom target"
+        case .skip:
+            "Skip this check-in"
+        case .unrecognized:
+            "Save decision"
+        }
+    }
+
+    private var confirmButtonIcon: CubbyIcon {
+        switch decision {
+        case .accept: .approve
+        case .edit: .edit
+        case .skip: .paused
+        case .unrecognized: .check
+        }
+    }
+
+    private var decisionValidationError: String? {
+        guard decision == .edit else { return nil }
+        let trimmed = editedKcalText.trimmingCharacters(in: .whitespaces)
+        guard let kcal = Int(trimmed) else {
+            return "Enter a whole calorie target to save an edited decision."
+        }
+        if kcal < calorieFloorKcal {
+            return "Target cannot be below your safety floor (\(CoachingFormat.kcal(calorieFloorKcal)))."
+        }
+        if kcal > CoachingFormat.maxCalorieCeilingKcal {
+            return "Target cannot exceed \(CoachingFormat.kcal(CoachingFormat.maxCalorieCeilingKcal))."
+        }
+        return nil
+    }
+
+    // MARK: - API Operations
+
+    private func loadPreview() async {
+        isLoading = true
+        loadError = nil
+        defer { isLoading = false }
+        do {
+            let result = try await appModel.client.previewCoachingCheckIn(
+                PreviewCoachingCheckInInput(memberId: memberId, checkInDate: checkInDate)
+            )
+            guard !Task.isCancelled else { return }
+            preview = result
+            seedDecisionFieldsIfNeeded(from: result)
+            let reviewList = try? await appModel.client.coachingDayReviews(
+                ListCoachingDayReviewsInput(
+                    memberId: memberId,
+                    from: result.liveProposal.windowFrom,
+                    to: result.liveProposal.windowTo
+                )
+            )
+            if !Task.isCancelled, let reviewList {
+                windowDays = reviewList.days.reversed()
+            }
+        } catch {
+            if !Task.isCancelled {
+                loadError = error.userMessage
+            }
+        }
+    }
+
+    private func seedDecisionFieldsIfNeeded(from result: CoachingCheckInPreviewOut) {
+        guard !didSeedDecisionFields else { return }
+        didSeedDecisionFields = true
+        let baseKcal =
+            result.liveProposal.proposedTargetKcal
+            ?? result.liveProposal.previousTargetKcal
+            ?? result.existingDecision?.acceptedTargetKcal
+            ?? 2000
+        editedKcalText = "\(max(baseKcal, calorieFloorKcal))"
+        if let protein = result.liveProposal.proposedMacroTargets?.average.proteinG {
+            editedProteinGrams = min(max(protein, 40), 400)
+        }
+    }
+
+    private func saveDayReview(date: PlainDate, completeness: DayCompletenessReview) async {
+        guard isOwner, savingDayDate == nil else { return }
+        let key = date.rawValue
+        savingDayDate = key
+        dayReviewError = nil
+        defer { savingDayDate = nil }
+        let trimmedNote = (dayNotes[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            _ = try await appModel.client.saveCoachingDayReview(
+                SaveCoachingDayReviewInput(
+                    memberId: memberId,
+                    date: date,
+                    completeness: completeness,
+                    note: .value(trimmedNote.isEmpty ? nil : trimmedNote)
+                )
+            )
+            await loadPreview()
+            await onChanged()
+        } catch {
+            if !Task.isCancelled {
+                dayReviewError = error.userMessage
+            }
+        }
+    }
+
+    private func clearDayReview(date: PlainDate) async {
+        guard isOwner, savingDayDate == nil else { return }
+        let key = date.rawValue
+        savingDayDate = key
+        dayReviewError = nil
+        defer { savingDayDate = nil }
+        do {
+            _ = try await appModel.client.clearCoachingDayReview(
+                ClearCoachingDayReviewInput(memberId: memberId, date: date)
+            )
+            await loadPreview()
+            await onChanged()
+        } catch {
+            if !Task.isCancelled {
+                dayReviewError = error.userMessage
+            }
+        }
+    }
+
+    private func submitDecision(checkInDate: PlainDate) async {
+        guard isOwner, !isDeciding, decisionValidationError == nil else { return }
+        isDeciding = true
+        decisionError = nil
+        defer { isDeciding = false }
+
+        let trimmedReason = decisionReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let editedKcal =
+            decision == .edit ? Int(editedKcalText.trimmingCharacters(in: .whitespaces)) : nil
+
+        let input = DecideCoachingCheckInInput(
+            memberId: memberId,
+            checkInDate: checkInDate,
+            decision: decision,
+            editedTargetKcal: editedKcal,
+            editedProteinG: decision == .edit && useCustomProtein ? editedProteinGrams : nil,
+            editedFatSharePct: decision == .edit && useCustomFatShare ? Double(editedFatSharePct) : nil,
+            reason: .value(trimmedReason.isEmpty ? nil : trimmedReason)
+        )
+
+        do {
+            _ = try await appModel.client.decideCoachingCheckIn(input)
+            await onChanged()
+            dismiss()
+        } catch {
+            if !Task.isCancelled {
+                decisionError = error.userMessage
+            }
+        }
+    }
+}
