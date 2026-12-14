@@ -80,6 +80,7 @@ export async function readIntegrityCount(
   budgetMs: number,
   read: (tx: Database) => Promise<number>,
 ): Promise<number | null> {
+  if (budgetMs <= 0) return null;
   try {
     const result = await runBoundedDiagnosticRead(db, budgetMs, read);
     return result.timedOut ? null : result.value;
@@ -89,16 +90,19 @@ export async function readIntegrityCount(
 }
 
 /** Live integrity diagnostic counts for Stuck reporting. */
-export const loadWorkDiagnosticFacts = async (db: Database) => {
+export const loadWorkDiagnosticFacts = async (
+  db: Database,
+  deadline = Date.now() + LIVE_DIAGNOSTIC_BUDGET_MS,
+) => {
   // A transaction-bound caller must release each savepoint before opening another.
   const cancellations = await readIntegrityCount(
     db,
-    LIVE_DIAGNOSTIC_BUDGET_MS,
+    Math.min(LIVE_DIAGNOSTIC_BUDGET_MS, deadline - Date.now()),
     async (tx) => (await findCancellationConservationViolations(tx)).length,
   );
   const duplicateMoney = await readIntegrityCount(
     db,
-    LIVE_DIAGNOSTIC_BUDGET_MS,
+    Math.min(LIVE_DIAGNOSTIC_BUDGET_MS, deadline - Date.now()),
     async (tx) => (await findDuplicateSettledMoney(tx)).length,
   );
   const counts: Record<string, number> = {};

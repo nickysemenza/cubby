@@ -11,7 +11,6 @@ import {
   QUIET_HOURS_END,
   QUIET_HOURS_START,
 } from "@cubby/shared/client-constants";
-import { createLogger } from "@cubby/worker-tracing";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -25,14 +24,9 @@ import {
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  getCronGateStub,
-  readCronGateStatus,
-} from "~/server/machinery/cron-gate/client";
 import type {
   CronGateJobKey,
   CronGateJobRecord,
-  CronGateStatus,
   CronGateSweepProgress,
 } from "~/server/machinery/cron-gate/rpc";
 import {
@@ -45,7 +39,7 @@ import {
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 
-const log = createLogger("scheduled-jobs");
+import { readCronGate } from "./read-cron-gate";
 
 const scheduledJobKey = z.enum(
   // SAFETY: every live descriptor key is a cron gate job key.
@@ -206,7 +200,6 @@ function summarizeJobRuns(runs: readonly RecentRunRow[], now: Date) {
 
 const HOUR_MS = 60 * 60 * 1000;
 const STALE_RUNNING_MS = 2 * HOUR_MS;
-const DO_TIMEOUT_MS = 2_500;
 
 /** The next hourly cron tick the worker acts on: quiet hours return early. */
 function nextHourlyTick(now: Date): Date {
@@ -239,25 +232,6 @@ function householdWeekStart(day: string): string {
   const [y, m, d] = day.split("-").map(Number);
   const weekday = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
   return weekday === 0 ? day : shiftPlainDate(day, -weekday);
-}
-
-async function readCronGate(): Promise<CronGateStatus | null> {
-  const stub = getCronGateStub();
-  if (!stub) return null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const timeout = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), DO_TIMEOUT_MS);
-    });
-    const status = await Promise.race([readCronGateStatus(stub), timeout]);
-    if (!status) log.warn("cron gate status read timed out");
-    return status;
-  } catch (error) {
-    log.warn("cron gate status read failed", { error });
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 const runOutcome = (status: string): ScheduledJobOutcome => {

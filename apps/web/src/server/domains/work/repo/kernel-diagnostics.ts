@@ -21,6 +21,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import {
   LIVE_DIAGNOSTIC_ROW_CAP,
+  LIVE_DIAGNOSTIC_BUDGET_MS,
   loadWorkDiagnosticFacts,
   readIntegrityCount,
 } from "~/server/domains/work/repo/work-diagnostic-facts";
@@ -31,6 +32,8 @@ import {
   readCronGateStatus,
 } from "~/server/machinery/cron-gate/client";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
+
+import { readCronGate } from "./read-cron-gate";
 
 type StuckGroup = WorkStatus["stuckGroups"][number];
 type Failure = z.infer<typeof workDiagnostics>["failures"][number];
@@ -80,14 +83,6 @@ const stuckRunWhere = (
       AND later.status = ${runStatus.enum.completed}
       AND later."createdAt" > r."createdAt"
   ))`;
-
-async function readCronGate(): Promise<CronGateStatus | null> {
-  try {
-    return await readCronGateStatus(getCronGateStub());
-  } catch {
-    return null;
-  }
-}
 
 function blockedGates(gate: CronGateStatus | null, nowMs: number) {
   return (gate?.gates ?? []).filter(
@@ -150,11 +145,11 @@ const integrityKind = (key: ProblemKey) => {
 };
 
 /** Run these one at a time, including when the caller holds a single client. */
-async function readIntegrityGroups(db: Database) {
-  const live = await loadWorkDiagnosticFacts(db);
+async function readIntegrityGroups(db: Database, deadline: number) {
+  const live = await loadWorkDiagnosticFacts(db, deadline);
   const references = await readIntegrityCount(
     db,
-    1_000,
+    Math.min(1_000, deadline - Date.now()),
     countReferentialLivenessViolations,
   );
   const counts: readonly (readonly [ProblemKey, number | null | undefined])[] =
@@ -285,7 +280,7 @@ export async function readKernelDiagnostics(
   const [runs, gate, integrity] = await Promise.all([
     runRead,
     gateRead,
-    readIntegrityGroups(db),
+    readIntegrityGroups(db, nowMs + LIVE_DIAGNOSTIC_BUDGET_MS),
   ]);
 
   const runFailures = (runs?.failures ?? []).map((row): Failure => ({

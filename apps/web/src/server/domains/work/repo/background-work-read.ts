@@ -27,11 +27,9 @@ import {
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import { jsonCursor } from "~/server/lib/json-cursor";
-import {
-  getCronGateStub,
-  readCronGateStatus,
-} from "~/server/machinery/cron-gate/client";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
+
+import { readCronGate } from "./read-cron-gate";
 
 const groupCursor = jsonCursor(
   z.object({ group: z.string(), after: z.string() }),
@@ -214,14 +212,6 @@ function buildGroups(items: readonly Item[]): Group[] {
     };
     return [group];
   });
-}
-
-async function readCronGate(): Promise<CronGateStatus | null> {
-  try {
-    return await readCronGateStatus(getCronGateStub());
-  } catch {
-    return null;
-  }
 }
 
 const imagesWaitingForDeviceSql = (observed: SQL) => sql`

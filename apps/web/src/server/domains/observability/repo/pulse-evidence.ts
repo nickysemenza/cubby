@@ -39,14 +39,11 @@ import {
   shipmentObservationEtaCandidatesSql,
   shipmentObservationEtaDaySql,
 } from "~/server/domains/shipment/repo/delivery-state";
+import { readCronGate } from "~/server/domains/work/repo/read-cron-gate";
 import {
   type EntityDisplayImageRef,
   resolveEntityDisplayCovers,
 } from "~/server/entity-kernel/repo/entity-display-image";
-import {
-  getCronGateStub,
-  readCronGateStatus,
-} from "~/server/machinery/cron-gate/client";
 
 const shape = householdPulseData.shape;
 const stamp = z.iso.datetime().nullable();
@@ -67,7 +64,7 @@ const isoText = (expression: SQL): SQL =>
 
 async function blockedProviderCount(nowMs: number): Promise<number | null> {
   try {
-    const gate = await readCronGateStatus(getCronGateStub());
+    const gate = await readCronGate();
     return (
       gate?.gates.filter(
         (entry) =>
