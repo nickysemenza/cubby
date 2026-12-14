@@ -192,8 +192,9 @@ async function readJson(
 function refusalFor(error: unknown, headers: Headers): Response {
   if (error instanceof ClipRefusal || error instanceof GrantFenceError)
     return refuse(error.code, error.message, headers);
-  if (error instanceof z.ZodError)
-    return invalid(error, headers, "The request could not be read.");
+  // Request body schema validation runs in `parseBody` before `guarded`; any
+  // `ZodError` thrown inside a handler is an internal server schema mismatch
+  // and must be reported rather than silently turned into a 422.
   const appError = appErrorFromUnknown(error);
   if (appError && isExpectedAppError(appError)) {
     const code: BrowserCompanionErrorCode =

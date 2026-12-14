@@ -634,6 +634,105 @@ const paymentTenderOf = (tender: string) =>
       ? ("card" as const)
       : ("unknown" as const);
 
+const MONTH_INDEX: Readonly<Record<string, number>> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function validCalendarDay(
+  year: number,
+  month: number,
+  day: number,
+): string | null {
+  if (year < 1970 || year > 2100 || month < 1 || month > 12 || day < 1)
+    return null;
+  const candidate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    candidate.getUTCFullYear() !== year ||
+    candidate.getUTCMonth() + 1 !== month ||
+    candidate.getUTCDate() !== day
+  )
+    return null;
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/**
+ * Normalize an extracted order or refund date into strict `YYYY-MM-DD` (or an
+ * ISO timestamp with explicit timezone offset), tolerating common printed
+ * receipt formats (`April 5, 2026`, `Mar 9, 2026`, `5 Apr 2026`,
+ * `2026-04-05T12:00:00`) so model formatting quirks never crash ingestion.
+ */
+export function normalizeExtractedDate(
+  raw: string | null | undefined,
+): string | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  const isoDayMatch = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
+  if (isoDayMatch)
+    return validCalendarDay(
+      Number(isoDayMatch[1]),
+      Number(isoDayMatch[2]),
+      Number(isoDayMatch[3]),
+    );
+  // ISO timestamp with timezone offset (`Z` or `±HH:MM`): preserve if valid date.
+  const isoTs =
+    /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(Z|[+-]\d{2}:\d{2})?$/iu.exec(
+      value,
+    );
+  if (isoTs) {
+    const day = validCalendarDay(
+      Number(isoTs[1]),
+      Number(isoTs[2]),
+      Number(isoTs[3]),
+    );
+    if (!day) return null;
+    return isoTs[4] ? value : day;
+  }
+  // Month name first: "April 5, 2026", "Mar 9 2026", "Sep. 4, 2026"
+  const mdy = /^([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})$/u.exec(value);
+  if (mdy) {
+    const month = MONTH_INDEX[mdy[1]!.toLowerCase()];
+    if (month) return validCalendarDay(Number(mdy[3]), month, Number(mdy[2]));
+  }
+  // Day first: "5 Apr 2026", "5 April, 2026"
+  const dmy = /^(\d{1,2})\s+([A-Za-z]+)\.?,?\s+(\d{4})$/u.exec(value);
+  if (dmy) {
+    const month = MONTH_INDEX[dmy[2]!.toLowerCase()];
+    if (month) return validCalendarDay(Number(dmy[3]), month, Number(dmy[1]));
+  }
+  // Slash numeric US format when unambiguous or standard MM/DD/YYYY
+  const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/u.exec(value);
+  if (slash)
+    return validCalendarDay(
+      Number(slash[3]),
+      Number(slash[1]),
+      Number(slash[2]),
+    );
+  return null;
+}
+
 /**
  * The ingest payload for an extracted order. The caller ingests only an
  * order with lines and a stated currency (see {@link conservationRefusal}).
@@ -660,40 +759,46 @@ export function captureInputFromExtraction(
             ...(payment.cardLastFour && /^\d{4}$/u.test(payment.cardLastFour)
               ? { cardLastFour: payment.cardLastFour }
               : {}),
-            description: payment.label.slice(0, 500) || payment.tender,
+            description: payment.label.trim().slice(0, 500) || payment.tender,
           },
         ]
       : [],
   );
-  const storedValueRefunds = order.refunds.flatMap((refund) =>
-    refund.toStoredValue &&
-    refund.reference &&
-    /^[a-zA-Z0-9_-]{4,100}$/u.test(refund.reference) &&
-    refund.creditedAt &&
-    /^\d{4}-\d{2}-\d{2}$/u.test(refund.creditedAt) &&
-    wholeCents(refund.amount) &&
-    refund.amount > 0
+  const storedValueRefunds = order.refunds.flatMap((refund) => {
+    const creditedAt = normalizeExtractedDate(refund.creditedAt);
+    return refund.toStoredValue &&
+      refund.reference &&
+      /^[a-zA-Z0-9_-]{4,100}$/u.test(refund.reference) &&
+      creditedAt &&
+      /^\d{4}-\d{2}-\d{2}$/u.test(creditedAt) &&
+      wholeCents(refund.amount) &&
+      refund.amount > 0
       ? [
           {
             reference: refund.reference,
             amount: refund.amount,
-            creditedAt: refund.creditedAt,
+            creditedAt,
           },
         ]
-      : [],
-  );
+      : [];
+  });
+  const normalizedOrderId = order.orderId?.trim().slice(0, 300) || null;
+  const merchant =
+    order.merchantName?.trim().slice(0, 300) ||
+    target.vendorName.trim().slice(0, 300) ||
+    null;
   return ingestRetailerCaptureInput.parse({
     orders: [
       {
         vendorId: target.vendorShortcode,
         vendorAccountId: target.vendorAccountShortcode,
         source: { externalKey: target.externalKey },
-        orderId: order.orderId,
-        ...(order.orderId
+        orderId: normalizedOrderId,
+        ...(normalizedOrderId
           ? {}
           : { orderLocator: target.externalKey.slice(-128) }),
-        orderedAt: order.orderedAt,
-        merchant: order.merchantName ?? target.vendorName,
+        orderedAt: normalizeExtractedDate(order.orderedAt),
+        merchant,
         currency: statedCurrency(order),
         printedGrandTotal: order.total,
         lines: [
@@ -703,21 +808,24 @@ export function captureInputFromExtraction(
             // title, as the receipt reads (`Apples (1.2 lb)`).
             const measured =
               line.unit && line.quantity !== null && line.quantity > 0
-                ? ` (${line.quantity} ${line.unit.slice(0, 20)})`
+                ? ` (${line.quantity} ${line.unit.trim().slice(0, 20)})`
                 : "";
+            const baseTitle = line.title.trim() || "Item";
+            const title = `${baseTitle}${measured}`.trim().slice(0, 500);
+            const sku = line.sku?.trim().slice(0, 200) || undefined;
             return {
-              title: `${line.title}${measured}`,
+              title,
               amount: line.amount,
               lineKind: "principal" as const,
               quantity:
                 line.quantity !== null && line.quantity > 0 ? line.quantity : 1,
-              ...(line.sku ? { sku: line.sku.slice(0, 200) } : {}),
+              ...(sku ? { sku } : {}),
               ...(links?.productUrl ? { productUrl: links.productUrl } : {}),
               ...(links?.imageUrl ? { imageUrl: links.imageUrl } : {}),
             };
           }),
           ...order.charges.map((charge) => ({
-            title: charge.label,
+            title: charge.label.trim().slice(0, 500) || charge.kind,
             amount: charge.amount,
             lineKind: charge.kind,
           })),

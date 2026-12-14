@@ -7,7 +7,9 @@ import {
 } from "~/server/ai/policy/features";
 
 import {
+  captureInputFromExtraction,
   isCleanPaymentMethod,
+  normalizeExtractedDate,
   orderFromJsonLd,
   previewOnlyReasons,
   tenderClean,
@@ -169,5 +171,36 @@ describe("AI feature registration", () => {
     expect(modelAskSpecFor(BROWSER_PRODUCT_EXTRACTION_FEATURE).feature).toBe(
       "browser-product-extraction",
     );
+  });
+});
+
+describe("date normalization for capture ingestion", () => {
+  it("normalizes printed receipt dates into ISO calendar days", () => {
+    expect(normalizeExtractedDate("2026-04-05")).toBe("2026-04-05");
+    expect(normalizeExtractedDate("April 5, 2026")).toBe("2026-04-05");
+    expect(normalizeExtractedDate("Apr 5, 2026")).toBe("2026-04-05");
+    expect(normalizeExtractedDate("5 Apr 2026")).toBe("2026-04-05");
+    expect(normalizeExtractedDate("04/05/2026")).toBe("2026-04-05");
+    expect(normalizeExtractedDate("2026-04-05T14:30:00")).toBe("2026-04-05");
+    expect(normalizeExtractedDate("2026-04-05T14:30:00Z")).toBe(
+      "2026-04-05T14:30:00Z",
+    );
+    expect(normalizeExtractedDate("not a date")).toBeNull();
+    expect(normalizeExtractedDate("2026-02-30")).toBeNull();
+  });
+
+  it("produces valid ingest input from printed human dates", () => {
+    const extracted = orderFromJsonLd([order("Visa")])!;
+    const out = captureInputFromExtraction(
+      { ...extracted, orderedAt: "April 5, 2026", merchantName: "  " },
+      {
+        vendorShortcode: "VEN-2222" as never,
+        vendorName: "Synthetic Shop",
+        vendorAccountShortcode: "VACCT-2222" as never,
+        externalKey: "clip:shop.example:SYN-5001",
+      },
+    );
+    expect(out.orders[0]?.orderedAt).toBe("2026-04-05");
+    expect(out.orders[0]?.merchant).toBe("Synthetic Shop");
   });
 });

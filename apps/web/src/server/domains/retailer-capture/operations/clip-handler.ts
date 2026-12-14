@@ -29,6 +29,7 @@ import {
   autoSettleDecision,
   conservationRefusal,
   jsonLdOrderIds,
+  normalizeExtractedDate,
   orderFromJsonLd,
   pageConflictCues,
   previewOnlyReasons,
@@ -1178,6 +1179,7 @@ async function clipOrder(
   const extracted: BrowserExtractedOrder = {
     ...read,
     orderId: canonicalOrderId(read.orderId) ?? pageOrderId,
+    orderedAt: normalizeExtractedDate(read.orderedAt),
   };
   // The order read must be the order every strong identity names (the page's
   // printed number, every Order node's markup, a verified locator, a claimed

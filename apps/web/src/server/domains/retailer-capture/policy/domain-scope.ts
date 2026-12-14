@@ -60,6 +60,10 @@ export function registrableDomain(host: string): string | null {
 const isMultiMerchantDomain = (domain: string): boolean =>
   MULTI_MERCHANT_DOMAINS.has(domain);
 
+/** Whether a domain is a shared storefront-hosting platform (tenant subdomains only). */
+const isHostingPlatformDomain = (domain: string): boolean =>
+  HOSTING_PLATFORM_DOMAINS.has(domain);
+
 /**
  * The tenant scope of a host on a shared platform: the one label directly
  * under the platform domain (`acme.square.site` for
@@ -75,7 +79,7 @@ function tenantScope(host: string, platform: string): string | null {
 
 /** The narrowest safe scope for `domain` on `host`, or null. */
 function safeScope(host: string, domain: string): string | null {
-  if (isMultiMerchantDomain(domain)) return tenantScope(host, domain);
+  if (isHostingPlatformDomain(domain)) return tenantScope(host, domain);
   // A recorded domain that is itself a public suffix (`co.uk`) names nobody.
   return registrableDomain(domain) ? domain : null;
 }
@@ -287,7 +291,7 @@ export function approvalScope(
     // its public registrable domain is the platform.
     (() => {
       const publicDomain = getDomain(normalized);
-      return publicDomain && isMultiMerchantDomain(publicDomain)
+      return publicDomain && isHostingPlatformDomain(publicDomain)
         ? tenantScope(normalized, publicDomain)
         : null;
     })();
@@ -331,7 +335,7 @@ export function requestedApprovalScope(
  * domain (`amazonaws.com`, `us-west-2.amazonaws.com`, etc.).
  */
 export const isApprovableDomain = (domain: string): boolean =>
-  !isMultiMerchantDomain(domain) &&
+  !isHostingPlatformDomain(domain) &&
   !browserHostMatchesDomain(domain, "amazonaws.com") &&
   registrableDomain(domain) !== null;
 
