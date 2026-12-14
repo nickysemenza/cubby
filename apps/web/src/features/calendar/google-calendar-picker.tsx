@@ -71,6 +71,8 @@ type CalendarRow = {
   editable: boolean;
   accountEmail: string | null;
   blocked: boolean;
+  /** Another connected Google account already imports this same remote calendar. */
+  importedElsewhere: string | null;
 };
 
 function SyncCell({ source }: { source: GoogleCalendarSourceOut }) {
@@ -93,7 +95,7 @@ function SyncCell({ source }: { source: GoogleCalendarSourceOut }) {
   if (sync?.lastSuccessAt)
     return (
       <span
-        className="font-mono text-muted-foreground tabular-nums"
+        className="font-mono whitespace-nowrap text-muted-foreground tabular-nums"
         title={formatInstant(sync.lastSuccessAt, "timestampExact")}
       >
         {formatInstant(sync.lastSuccessAt, "monthDayTime")}
@@ -174,18 +176,42 @@ export function GoogleCalendarPicker({
       ),
     [query.data],
   );
-  const allRows = useMemo<CalendarRow[]>(
-    () =>
-      visibleConnections.flatMap((connection) =>
-        connection.sources.map((source) => ({
+  const allRows = useMemo<CalendarRow[]>(() => {
+    const enabledByRemoteId = new Map<
+      string,
+      Array<{ accountId: string; label: string }>
+    >();
+    for (const connection of visibleConnections) {
+      for (const source of connection.sources) {
+        // Birthdays calendars share one Google ID across accounts but hold
+        // each person's own contacts, so they are distinct calendars.
+        if (!source.enabled || source.kind === "birthdays") continue;
+        const list = enabledByRemoteId.get(source.remoteCalendarId) ?? [];
+        list.push({
+          accountId: connection.accountId,
+          label: connection.email ?? "another account",
+        });
+        enabledByRemoteId.set(source.remoteCalendarId, list);
+      }
+    }
+    return visibleConnections.flatMap((connection) =>
+      connection.sources.map((source) => {
+        const other =
+          source.kind === "birthdays"
+            ? undefined
+            : enabledByRemoteId
+                .get(source.remoteCalendarId)
+                ?.find((entry) => entry.accountId !== connection.accountId);
+        return {
           source,
           editable: connection.canManage,
           accountEmail: connection.email,
           blocked: source.isCubbySubscription || Boolean(source.unavailableAt),
-        })),
-      ),
-    [visibleConnections],
-  );
+          importedElsewhere: other?.label ?? null,
+        };
+      }),
+    );
+  }, [visibleConnections]);
   const normalizedFilter = filter.trim().toLowerCase();
   const rows = useMemo(
     () =>
@@ -339,7 +365,7 @@ export function GoogleCalendarPicker({
                 id: "calendar",
                 header: "Calendar",
                 rowHeader: true,
-                cell: ({ source }) => (
+                cell: ({ source, importedElsewhere }) => (
                   <div className="flex min-w-0 items-center gap-2">
                     <CalendarSwatch color={source.color} />
                     <span
@@ -351,6 +377,22 @@ export function GoogleCalendarPicker({
                     {source.primary && (
                       <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
                         Primary
+                      </span>
+                    )}
+                    {importedElsewhere && !source.enabled && (
+                      <span
+                        className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground"
+                        title={`Already imported from ${importedElsewhere}`}
+                      >
+                        Already imported
+                      </span>
+                    )}
+                    {importedElsewhere && source.enabled && (
+                      <span
+                        className="shrink-0 text-[11px] font-normal text-warning-ink"
+                        title={`Also imported from ${importedElsewhere} — events are deduplicated, so only one needs to be enabled.`}
+                      >
+                        Duplicate import
                       </span>
                     )}
                     {source.isCubbySubscription && (
@@ -448,7 +490,7 @@ export function GoogleCalendarPicker({
                 id: "sync",
                 header: "Sync",
                 hidden: compact,
-                width: "124px",
+                width: "152px",
                 cell: ({ source }) => <SyncCell source={source} />,
               },
               {
