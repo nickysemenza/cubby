@@ -114,6 +114,21 @@ describe("calendar view scope", () => {
     expect(input.input).not.toHaveProperty("includeTimed");
     expect(input.input.kindsExclude).toEqual(["event"]);
   });
+  it("drops event settings while a field filter excludes calendar events", () => {
+    const read = calendarRead({
+      ...date,
+      period: "year",
+      filters: {
+        filters: { task: { searchQuery: "garden" } },
+        includeTimed: true,
+        calendars: ["other"],
+      },
+    });
+    expect(read.input).not.toHaveProperty("calendars");
+    expect(read.input).not.toHaveProperty("includeTimed");
+    expect(read.input.filters?.task?.searchQuery).toBe("garden");
+  });
+
   it("reads a leap-year timeline without any Google filters", () => {
     expect(
       calendarRead({

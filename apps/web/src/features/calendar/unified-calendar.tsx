@@ -1,5 +1,6 @@
 import {
   calendarItemKey,
+  calendarSourceMatches,
   isEntityCalendarItem,
   sumCalendarDays,
   type CalendarDaySummary,
@@ -1180,7 +1181,9 @@ function CalendarToolbar({
             <CalendarGoogleControls
               options={{
                 ...googleOptions,
-                eventsVisible: shownKinds.includes("event"),
+                eventsVisible:
+                  read.kind !== "timeline" &&
+                  calendarSourceMatches("event", read.input),
                 timed: filters?.includeTimed ?? period !== "year",
               }}
             />

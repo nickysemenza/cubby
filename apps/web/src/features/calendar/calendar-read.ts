@@ -1,3 +1,4 @@
+import { calendarSourceMatches } from "@cubby/schemas/calendar";
 import type {
   CalendarRangeInput,
   CalendarSourceKind,
@@ -77,9 +78,10 @@ function calendarRead({
       },
     };
   }
-  const includesEvents =
-    (!kinds.kinds || kinds.kinds.includes("event")) &&
-    !kinds.kindsExclude?.includes("event");
+  const includesEvents = calendarSourceMatches("event", {
+    ...kinds,
+    filters: filters?.filters,
+  });
   const startDate = formatPlainDate(range.visibleStart);
   // Week draws the next week compact below it, so it reads both; its totals
   // and actions stay on the one week.
