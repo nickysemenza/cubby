@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { dateTime } from "./codec";
 import { withFieldEnvelopes } from "./field-envelope";
 import {
   mealFieldEnvelopeFields,
@@ -16,11 +17,22 @@ import {
   productShortcode,
   recipeShortcode,
 } from "./identifiers";
-import { mealDate } from "./meal-shared";
+import {
+  mealDate,
+  mealIntakeIntent,
+  mealIntakeSource,
+  mealIntakeState,
+  type MealIntakeIntent,
+} from "./meal-shared";
 import { generatedMealFieldSchemas } from "./generated/entity-field-schemas.meal.gen";
 import { nutritionTotals, measureEstimate } from "./nutrition";
 
-export { type MealFoodNutrients };
+export {
+  mealIntakeIntent,
+  mealIntakeState,
+  type MealFoodNutrients,
+  type MealIntakeIntent,
+};
 const foodEntryCommon = {
   id: mealFoodEntryId.optional(),
   mealId: mealShortcode,
@@ -30,6 +42,11 @@ const foodEntryCommon = {
     .default(false)
     .describe(
       "True when this food entry is a rough ballpark estimate rather than weighed or label-backed.",
+    ),
+  intakeIntent: mealIntakeIntent
+    .optional()
+    .describe(
+      "Explicit intake intent: logged counts immediately, planned affects projection until usual household mealtime, skipped is excluded. Omit on create to default to logged on today/past meals and planned on future meals; omit on update to preserve existing intent.",
     ),
 };
 export const saveMealFoodInput = z.discriminatedUnion("sourceKind", [
@@ -62,6 +79,39 @@ export const mealFoodMutationOut = removeMealFoodInput.pick({
   mealId: true,
   id: true,
 });
+export const setMealIntakeIntentInput = z
+  .discriminatedUnion("entryKind", [
+    z.object({
+      entryKind: z.literal("food"),
+      mealId: mealShortcode,
+      id: mealFoodEntryId,
+      intakeIntent: mealIntakeIntent,
+    }),
+    z.object({
+      entryKind: z.literal("recipePortion"),
+      mealRecipeId,
+      mealId: mealShortcode,
+      ledgerPartyId: ledgerPartyShortcode,
+      intakeIntent: mealIntakeIntent,
+    }),
+  ])
+  .meta({ id: "SetMealIntakeIntentInput" });
+export type SetMealIntakeIntentInput = z.infer<typeof setMealIntakeIntentInput>;
+export const setMealIntakeIntentOut = z
+  .object({
+    entryKind: z.enum(["food", "recipePortion"]),
+    mealId: mealShortcode,
+    id: mealFoodEntryId.nullable(),
+    mealRecipeId: mealRecipeId.nullable(),
+    ledgerPartyId: ledgerPartyShortcode,
+    intakeIntent: mealIntakeIntent,
+    intakeState: mealIntakeState,
+    intakeSource: mealIntakeSource,
+    intakeUpdatedAt: dateTime,
+    nextTransitionAt: dateTime.nullable(),
+  })
+  .meta({ id: "SetMealIntakeIntentOut" });
+export type SetMealIntakeIntentOut = z.infer<typeof setMealIntakeIntentOut>;
 export const mealNutritionInput = z.union([
   z.object({ mealId: mealShortcode }),
   z.object({ date: z.iso.date() }),
@@ -86,6 +136,10 @@ const foodCommon = {
   batchShare: measureEstimate,
   totals: nutritionTotals,
   isEstimate: z.boolean().default(false),
+  intakeState: mealIntakeState.default("logged"),
+  intakeIntent: mealIntakeIntent.nullable().default(null),
+  intakeSource: mealIntakeSource.default("explicit"),
+  nextTransitionAt: dateTime.nullable().default(null),
 };
 export const mealNutritionFood = z.discriminatedUnion("sourceKind", [
   z.object({
@@ -118,13 +172,21 @@ export type MealNutritionFood = z.infer<typeof mealNutritionFood>;
 const mealNutritionPerson = z
   .object({
     eater: ledgerPartyRefOut,
+    /** Actual consumed totals at `asOf` (logged + assumed_eaten). */
     totals: nutritionTotals,
+    /** Projected totals at `asOf` (actual + planned; excludes skipped). */
+    projectedTotals: nutritionTotals,
     hasEstimates: z.boolean().default(false),
+    projectedHasEstimates: z.boolean().default(false),
+    nextTransitionAt: dateTime.nullable().default(null),
     meals: z.array(
       z.object({
         meal: nutritionMeal,
         totals: nutritionTotals,
+        projectedTotals: nutritionTotals,
         hasEstimates: z.boolean().default(false),
+        projectedHasEstimates: z.boolean().default(false),
+        nextTransitionAt: dateTime.nullable().default(null),
       }),
     ),
     foods: z.array(mealNutritionFood),
@@ -132,6 +194,9 @@ const mealNutritionPerson = z
   .meta({ id: "MealNutritionPerson" });
 export type MealNutritionPerson = z.infer<typeof mealNutritionPerson>;
 export const mealNutritionOut = z.object({
+  asOf: dateTime,
+  nextTransitionAt: dateTime.nullable(),
   meals: z.array(nutritionMeal),
   people: z.array(mealNutritionPerson),
 });
+export type MealNutritionOut = z.infer<typeof mealNutritionOut>;

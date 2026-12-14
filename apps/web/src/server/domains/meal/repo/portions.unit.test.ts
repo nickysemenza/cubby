@@ -161,6 +161,8 @@ describe("mapMealFoodEntryRow", () => {
       updatedAt,
       deletedAt: null,
       isEstimate: false,
+      intakeIntent: null,
+      intakeUpdatedAt: null,
     };
 
     const productMapped = rawMealFoodEntryOut.parse(

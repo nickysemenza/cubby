@@ -12,7 +12,12 @@ import {
   recipeShortcode,
 } from "./identifier-fields";
 import { ledgerPartyRefOut } from "./ledger-party-fields";
-import { mealFoodAmount, mealScale, mealYieldGrams } from "./meal-shared";
+import {
+  mealFoodAmount,
+  mealIntakeIntent,
+  mealScale,
+  mealYieldGrams,
+} from "./meal-shared";
 import { nutrientKey, nutritionTotals } from "./nutrition";
 import {
   rawRecipeTopLevel,
@@ -42,6 +47,8 @@ export const rawMealFoodEntryOut = z.object({
   amount: mealFoodAmount.nullable(),
   nutrients: mealFoodNutrients.nullable(),
   isEstimate: z.boolean().default(false),
+  intakeIntent: mealIntakeIntent.nullable().default(null),
+  intakeUpdatedAt: dateTime.nullable().default(null),
   ...timestampedFields,
 });
 export type RawMealFoodEntryOut = z.infer<typeof rawMealFoodEntryOut>;

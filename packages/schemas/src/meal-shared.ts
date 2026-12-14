@@ -17,3 +17,34 @@ export const mealFoodAmount = z.strictObject({
   unit: amount.shape.unit.trim().min(1),
 });
 export type MealFoodAmount = z.infer<typeof mealFoodAmount>;
+
+/** Explicit stored intake intent on a food entry or recipe portion. */
+const mealIntakeIntentValues = ["logged", "planned", "skipped"] as const;
+export const mealIntakeIntent = z
+  .enum(mealIntakeIntentValues)
+  .meta({ id: "MealIntakeIntent" });
+export type MealIntakeIntent = z.infer<typeof mealIntakeIntent>;
+
+/** Effective intake state resolved at `asOf` in the household timezone. */
+const mealIntakeStateValues = [
+  "logged",
+  "assumed_eaten",
+  "planned",
+  "skipped",
+] as const;
+export const mealIntakeState = z
+  .enum(mealIntakeStateValues)
+  .meta({ id: "MealIntakeState" });
+export type MealIntakeState = z.infer<typeof mealIntakeState>;
+
+/** Provenance of how an entry's effective `intakeState` was determined. */
+const mealIntakeSourceValues = [
+  "explicit",
+  "planned_elapsed",
+  "legacy_confirmed",
+  "legacy_inferred",
+] as const;
+export const mealIntakeSource = z
+  .enum(mealIntakeSourceValues)
+  .meta({ id: "MealIntakeSource" });
+export type MealIntakeSource = z.infer<typeof mealIntakeSource>;

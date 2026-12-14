@@ -1,10 +1,16 @@
 import { optionalAmountFromColumns } from "@cubby/schemas/codec";
-import { type RecipeId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import {
+  type MealId,
+  type RecipeId,
+  parseShortcodeFor,
+} from "@cubby/schemas/identifiers";
 import {
   mealNutritionFood,
   mealNutritionOut,
   nutritionMeal,
   type MealNutritionInput,
+  type MealNutritionOut,
   type MealNutritionPerson,
 } from "@cubby/schemas/meal";
 import { rawProductDetail } from "@cubby/schemas/product-raw-read";
@@ -13,7 +19,16 @@ import type {
   RecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 
+import { shiftPlainDate } from "~/lib/household-date";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
+import {
+  countsAsActualIntake,
+  countsAsProjectedIntake,
+  createIntakeClock,
+  earliestTransition,
+  type IntakeClock,
+  resolveMealIntake,
+} from "~/lib/meal-intake";
 import { aggregateTotals, scaleTotals } from "~/lib/nutrition-estimates";
 import type { Database } from "~/server/db";
 import { getCostingIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
@@ -44,21 +59,25 @@ const nutritionProduct = rawProductDetail.pick({
   fdc_id: true,
 });
 
-export async function getMealNutrition(
+type MealNutritionRows = Awaited<ReturnType<typeof getMealNutritionRows>>;
+type NutritionMealOut = typeof nutritionMeal._output;
+
+async function hydrateMealNutritionRows(
   db: Database,
-  input: MealNutritionInput,
+  rows: MealNutritionRows,
   usdaClient: UsdaFoodBatchPort,
   recipeCosting?: Pick<RecipeCostingService, "computeTotalsWithDecisions">,
 ) {
-  const rows = await getMealNutritionRows(db, input);
-  const publicMeals = await publicFieldEnvelopeRows({
-    db,
-    entity: "meal",
-    schema: nutritionMeal,
-    rows: rows.meals.map((m) => ({ ...m, id: m.shortcode })),
-  });
+  const publicMeals = rows.meals.length
+    ? await publicFieldEnvelopeRows({
+        db,
+        entity: "meal",
+        schema: nutritionMeal,
+        rows: rows.meals.map((m) => ({ ...m, id: m.shortcode })),
+      })
+    : [];
   const publicMealByCode = new Map(publicMeals.map((m) => [m.id, m]));
-  const meals = new Map(
+  const mealsByInternalId = new Map<string, NutritionMealOut>(
     rows.meals.map((m) => {
       const projected = publicMealByCode.get(
         parseShortcodeFor("meal", m.shortcode),
@@ -67,25 +86,30 @@ export async function getMealNutrition(
       return [m.id, projected] as const;
     }),
   );
-  const codes = [
+
+  const productCodes = [
     ...new Set(
       rows.foods.flatMap((row) =>
         row.productId && row.productDeletedAt == null ? [row.productId] : [],
       ),
     ),
   ];
-  const selected = await productScaffold.get(
-    db,
-    codes.map((code) => code.toUpperCase()),
-    Object.keys(nutritionProduct.shape),
-  );
-  const products = await batchEnrichWithFood(
-    selected.data.map((row) => nutritionProduct.parse(row)),
-    foodLookupParamFromProduct,
-    usdaClient,
-  );
+  const products = productCodes.length
+    ? await batchEnrichWithFood(
+        (
+          await productScaffold.get(
+            db,
+            productCodes.map((code) => code.toUpperCase()),
+            Object.keys(nutritionProduct.shape),
+          )
+        ).data.map((row) => nutritionProduct.parse(row)),
+        foodLookupParamFromProduct,
+        usdaClient,
+      )
+    : [];
   const productById = new Map(products.map((p) => [p.id, p]));
-  const initialIngredients = await getCostingIngredientsByIDs(db, usdaClient, [
+
+  const ingredientIds = [
     ...new Set(
       rows.foods.flatMap((row) =>
         row.entry.ingredientId && row.ingredientDeletedAt == null
@@ -93,7 +117,10 @@ export async function getMealNutrition(
           : [],
       ),
     ),
-  ]);
+  ];
+  const initialIngredients = ingredientIds.length
+    ? await getCostingIngredientsByIDs(db, usdaClient, ingredientIds)
+    : [];
   const loadedIngCodes = new Set(initialIngredients.map((i) => i.id));
   const derivedSourceCodes = [
     ...new Set(
@@ -116,28 +143,7 @@ export async function getMealNutrition(
   const ingredientById = new Map(
     [...initialIngredients, ...derivedSources].map((i) => [i.id, i]),
   );
-  const people = new Map<string, MealNutritionPerson>();
-  const append = (
-    eaterId: string,
-    eaterName: string,
-    food: typeof mealNutritionFood._output,
-  ) => {
-    let person = people.get(eaterId);
-    if (!person) {
-      person = {
-        eater: {
-          id: parseShortcodeFor("ledgerParty", eaterId),
-          name: eaterName,
-        },
-        totals: aggregateTotals([]),
-        hasEstimates: false,
-        meals: [],
-        foods: [],
-      };
-      people.set(eaterId, person);
-    }
-    person.foods.push(food);
-  };
+
   const decisionEntries: Array<{
     mealRecipeId: string;
     recipeId: RecipeId;
@@ -176,7 +182,91 @@ export async function getMealNutrition(
     });
   }
 
+  return {
+    mealsByInternalId,
+    productById,
+    ingredientById,
+    decisionTotalsByMealRecipeId,
+  };
+}
+
+type HydratedMealNutrition = Awaited<
+  ReturnType<typeof hydrateMealNutritionRows>
+>;
+
+export function assembleMealNutrition(
+  rows: MealNutritionRows,
+  hydrated: HydratedMealNutrition,
+  clock: IntakeClock,
+): MealNutritionOut {
+  const {
+    mealsByInternalId,
+    productById,
+    ingredientById,
+    decisionTotalsByMealRecipeId,
+  } = hydrated;
+  const rawMealByInternalId = new Map(rows.meals.map((m) => [m.id, m]));
+  const mealOrder = new Map(
+    rows.meals.map((m, index) => [
+      mealsByInternalId.get(m.id)?.id ?? m.shortcode,
+      index,
+    ]),
+  );
+  const scopedMeals = rows.meals.map((m) => {
+    const projected = mealsByInternalId.get(m.id);
+    if (!projected) throw new Error("Nutrition read produced no public Meal");
+    return projected;
+  });
+
+  const effectiveMealTypeFor = (internalMealId: MealId) => {
+    const projected = mealsByInternalId.get(internalMealId);
+    const raw = rawMealByInternalId.get(internalMealId);
+    return (
+      (projected ? fieldValueOf(projected.fields.mealType) : null) ??
+      raw?.mealType ??
+      null
+    );
+  };
+
+  const people = new Map<string, MealNutritionPerson>();
+  const append = (
+    eaterId: string,
+    eaterName: string,
+    food: typeof mealNutritionFood._output,
+  ) => {
+    let person = people.get(eaterId);
+    if (!person) {
+      const empty = aggregateTotals([]);
+      person = {
+        eater: {
+          id: parseShortcodeFor("ledgerParty", eaterId),
+          name: eaterName,
+        },
+        totals: empty,
+        projectedTotals: empty,
+        hasEstimates: false,
+        projectedHasEstimates: false,
+        nextTransitionAt: null,
+        meals: [],
+        foods: [],
+      };
+      people.set(eaterId, person);
+    }
+    person.foods.push(food);
+  };
+
   for (const p of rows.portions) {
+    const meal = mealsByInternalId.get(p.mealId);
+    const rawMeal = rawMealByInternalId.get(p.mealId);
+    if (!meal || !rawMeal) continue;
+    const intake = resolveMealIntake({
+      mealDate: rawMeal.date,
+      mealType: effectiveMealTypeFor(p.mealId),
+      intakeIntent: p.intakeIntent,
+      confirmedAt: p.confirmedAt,
+      asOf: clock.asOf,
+      today: clock.today,
+    });
     const amount = p.amount;
     const decisionTotals = decisionTotalsByMealRecipeId.get(p.mealRecipeId);
     const batch = decisionTotals
@@ -200,25 +290,44 @@ export async function getMealNutrition(
       p.eaterName,
       mealNutritionFood.parse({
         sourceKind: "recipe",
-        meal: meals.get(p.mealId),
+        meal,
         name: p.name,
         amount,
         mealRecipeId: p.mealRecipeId,
         recipeId: p.recipeId,
         sourceMealId: p.sourceMealId,
         isEstimate: false,
+        intakeState: intake.state,
+        intakeIntent: intake.intent,
+        intakeSource: intake.source,
+        nextTransitionAt: intake.nextTransitionAt,
         ...result,
       }),
     );
   }
+
   for (const row of rows.foods) {
     const e = row.entry;
+    const meal = mealsByInternalId.get(e.mealId);
+    const rawMeal = rawMealByInternalId.get(e.mealId);
+    if (!meal || !rawMeal) continue;
+    const intake = resolveMealIntake({
+      mealDate: rawMeal.date,
+      mealType: effectiveMealTypeFor(e.mealId),
+      intakeIntent: e.intakeIntent,
+      asOf: clock.asOf,
+      today: clock.today,
+    });
     const amount = optionalAmountFromColumns(e);
     const common = {
       id: e.id,
-      meal: meals.get(e.mealId),
+      meal,
       amount,
       isEstimate: e.isEstimate,
+      intakeState: intake.state,
+      intakeIntent: intake.intent,
+      intakeSource: intake.source,
+      nextTransitionAt: intake.nextTransitionAt,
     };
     if (e.sourceKind === "product" && row.productId && row.productName) {
       const source =
@@ -305,31 +414,174 @@ export async function getMealNutrition(
       );
     }
   }
+
   for (const person of people.values()) {
     person.foods.sort(
       (a, b) =>
-        rows.meals.findIndex((m) => meals.get(m.id)?.id === a.meal.id) -
-        rows.meals.findIndex((m) => meals.get(m.id)?.id === b.meal.id),
+        (mealOrder.get(a.meal.id) ?? 0) - (mealOrder.get(b.meal.id) ?? 0),
     );
-    person.totals = aggregateTotals(person.foods.map((food) => food.totals));
-    person.hasEstimates = person.foods.some((food) => food.isEstimate);
-    person.meals = [...meals.values()].flatMap((meal) => {
+    const actualFoods = person.foods.filter((food) =>
+      countsAsActualIntake(food.intakeState),
+    );
+    const projectedFoods = person.foods.filter((food) =>
+      countsAsProjectedIntake(food.intakeState),
+    );
+    person.totals = aggregateTotals(actualFoods.map((food) => food.totals));
+    person.projectedTotals = aggregateTotals(
+      projectedFoods.map((food) => food.totals),
+    );
+    person.hasEstimates = actualFoods.some((food) => food.isEstimate);
+    person.projectedHasEstimates = projectedFoods.some(
+      (food) => food.isEstimate,
+    );
+    person.nextTransitionAt = earliestTransition(
+      person.foods.map((food) => food.nextTransitionAt),
+    );
+    person.meals = scopedMeals.flatMap((meal) => {
       const foods = person.foods.filter((food) => food.meal.id === meal.id);
-      return foods.length
-        ? [
-            {
-              meal,
-              totals: aggregateTotals(foods.map((food) => food.totals)),
-              hasEstimates: foods.some((food) => food.isEstimate),
-            },
-          ]
-        : [];
+      if (foods.length === 0) return [];
+      const actualMealFoods = foods.filter((food) =>
+        countsAsActualIntake(food.intakeState),
+      );
+      const projectedMealFoods = foods.filter((food) =>
+        countsAsProjectedIntake(food.intakeState),
+      );
+      return [
+        {
+          meal,
+          totals: aggregateTotals(actualMealFoods.map((food) => food.totals)),
+          projectedTotals: aggregateTotals(
+            projectedMealFoods.map((food) => food.totals),
+          ),
+          hasEstimates: actualMealFoods.some((food) => food.isEstimate),
+          projectedHasEstimates: projectedMealFoods.some(
+            (food) => food.isEstimate,
+          ),
+          nextTransitionAt: earliestTransition(
+            foods.map((food) => food.nextTransitionAt),
+          ),
+        },
+      ];
     });
   }
+
+  const sortedPeople = [...people.values()].sort((a, b) =>
+    a.eater.name.localeCompare(b.eater.name),
+  );
   return mealNutritionOut.parse({
-    meals: [...meals.values()],
-    people: [...people.values()].sort((a, b) =>
-      a.eater.name.localeCompare(b.eater.name),
+    asOf: clock.asOf,
+    nextTransitionAt: earliestTransition(
+      sortedPeople.map((person) => person.nextTransitionAt),
     ),
+    meals: scopedMeals,
+    people: sortedPeople,
   });
+}
+
+export async function getMealNutrition(
+  db: Database,
+  input: MealNutritionInput,
+  usdaClient: UsdaFoodBatchPort,
+  recipeCosting?: Pick<RecipeCostingService, "computeTotalsWithDecisions">,
+  asOf?: Date,
+): Promise<MealNutritionOut> {
+  const clock = createIntakeClock(asOf);
+  const rows = await getMealNutritionRows(db, input);
+  const hydrated = await hydrateMealNutritionRows(
+    db,
+    rows,
+    usdaClient,
+    recipeCosting,
+  );
+  return assembleMealNutrition(rows, hydrated, clock);
+}
+
+/**
+ * Batched range read for coaching and multi-day analysis: loads meals,
+ * portions, direct foods, products, ingredients, and live decision totals once
+ * across `[from, to]` (inclusive) under a single `asOf` instant, returning one
+ * `MealNutritionOut` per calendar date in ascending order.
+ */
+export async function getNutritionRange(
+  db: Database,
+  usdaClient: UsdaFoodBatchPort,
+  from: string,
+  to: string,
+  options?: {
+    asOf?: Date;
+    recipeCosting?: Pick<RecipeCostingService, "computeTotalsWithDecisions">;
+  },
+): Promise<Map<string, MealNutritionOut>> {
+  const result = new Map<string, MealNutritionOut>();
+  if (from > to) return result;
+
+  const clock = createIntakeClock(options?.asOf);
+  const rows = await getMealNutritionRows(db, { from, to });
+  const hydrated =
+    rows.meals.length > 0
+      ? await hydrateMealNutritionRows(
+          db,
+          rows,
+          usdaClient,
+          options?.recipeCosting,
+        )
+      : null;
+
+  const mealsByDate = new Map<string, MealNutritionRows["meals"]>();
+  const dateByMealId = new Map<string, string>();
+  for (const m of rows.meals) {
+    dateByMealId.set(m.id, m.date);
+    const list = mealsByDate.get(m.date);
+    if (list) list.push(m);
+    else mealsByDate.set(m.date, [m]);
+  }
+
+  const portionsByDate = new Map<string, MealNutritionRows["portions"]>();
+  for (const portion of rows.portions) {
+    const date = dateByMealId.get(portion.mealId);
+    if (!date) continue;
+    const list = portionsByDate.get(date);
+    if (list) list.push(portion);
+    else portionsByDate.set(date, [portion]);
+  }
+
+  const foodsByDate = new Map<string, MealNutritionRows["foods"]>();
+  for (const food of rows.foods) {
+    const date = dateByMealId.get(food.entry.mealId);
+    if (!date) continue;
+    const list = foodsByDate.get(date);
+    if (list) list.push(food);
+    else foodsByDate.set(date, [food]);
+  }
+
+  let day = from;
+  while (day <= to) {
+    const dayMeals = mealsByDate.get(day);
+    if (!dayMeals || dayMeals.length === 0 || !hydrated) {
+      result.set(
+        day,
+        mealNutritionOut.parse({
+          asOf: clock.asOf,
+          nextTransitionAt: null,
+          meals: [],
+          people: [],
+        }),
+      );
+    } else {
+      result.set(
+        day,
+        assembleMealNutrition(
+          {
+            meals: dayMeals,
+            portions: portionsByDate.get(day) ?? [],
+            foods: foodsByDate.get(day) ?? [],
+          },
+          hydrated,
+          clock,
+        ),
+      );
+    }
+    day = shiftPlainDate(day, 1);
+  }
+  return result;
 }

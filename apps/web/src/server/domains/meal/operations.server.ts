@@ -6,6 +6,7 @@ import type {
 import type {
   MealPreparationNutritionDetail,
   SaveMealRecipePreparationInput,
+  SetMealIntakeIntentInput,
   mealAddRecipeInput,
   shoppingListInput,
   mealRecipeIdInput,
@@ -37,6 +38,7 @@ import {
   mealContract,
 } from "~/contracts/meal.contract";
 import { householdLocalDate } from "~/lib/household-date";
+import { countsAsActualIntake } from "~/lib/meal-intake";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { copyMealRange, duplicateMeal } from "~/server/domains/meal/repo/copy";
@@ -49,10 +51,15 @@ import {
   updateMealRecipeWithEntityId,
 } from "~/server/domains/meal/repo/crud";
 import { readMealById } from "~/server/domains/meal/repo/crud";
-import { saveMealFood, removeMealFood } from "~/server/domains/meal/repo/food";
+import {
+  saveMealFood,
+  removeMealFood,
+  setMealFoodIntakeIntent,
+} from "~/server/domains/meal/repo/food";
 import {
   getMealPreparations,
   saveMealRecipePreparation,
+  setMealRecipePortionIntakeIntent,
 } from "~/server/domains/meal/repo/portions";
 import { getMealNutrition } from "~/server/domains/meal/service/meal-nutrition.service";
 import type {
@@ -82,6 +89,31 @@ export function saveMealRecipePreparationWorkflow(
       input,
       context.actorContext,
     );
+    await recordChange(transactionDb, {
+      kind: "source",
+      categories: ["meal"],
+    });
+    return result;
+  });
+}
+
+export function setMealIntakeIntentWorkflow(
+  context: MealMutationContext,
+  input: SetMealIntakeIntentInput,
+) {
+  return withTransactionDatabase(context.db, async (transactionDb) => {
+    const result =
+      input.entryKind === "food"
+        ? await setMealFoodIntakeIntent(
+            transactionDb,
+            input,
+            context.actorContext,
+          )
+        : await setMealRecipePortionIntakeIntent(
+            transactionDb,
+            input,
+            context.actorContext,
+          );
     await recordChange(transactionDb, {
       kind: "source",
       categories: ["meal"],
@@ -402,6 +434,8 @@ export const mealHandlers = implementOperationDomain(mealContract, {
     saveMealFood(context.db, input, context.actorContext),
   removeFood: (context, input) =>
     removeMealFood(context.db, input, context.actorContext),
+  setIntakeIntent: (context, input) =>
+    setMealIntakeIntentWorkflow(context, input),
   getByDateRange: async (context, input) =>
     readMeals(
       context.db,
@@ -519,7 +553,7 @@ const trimNutrition =
     return { cost: totals.cost, nutrition: {} };
   };
 
-/** The meal-nutrition read projected onto one eater. */
+/** The meal-nutrition read projected onto one eater using the summary's single `asOf`. */
 export function dailyIntake(
   summary: Awaited<ReturnType<typeof getMealNutrition>>,
   params: z.output<typeof dailyIntakeInput>,
@@ -527,34 +561,68 @@ export function dailyIntake(
   const person = summary.people.find(
     (candidate) => candidate.eater.id === params.partyId,
   );
+  const today = householdLocalDate(summary.asOf);
+  const hasActual =
+    person?.foods.some((food) => countsAsActualIntake(food.intakeState)) ??
+    false;
+  const hasPlanned =
+    person?.foods.some((food) => food.intakeState === "planned") ?? false;
+  const status =
+    hasActual && hasPlanned
+      ? ("partial" as const)
+      : hasActual
+        ? ("logged" as const)
+        : hasPlanned
+          ? ("planned" as const)
+          : params.date > today
+            ? ("planned" as const)
+            : ("logged" as const);
   return {
     date: params.date,
     partyId: params.partyId,
-    status:
-      params.date > householdLocalDate()
-        ? ("planned" as const)
-        : ("logged" as const),
+    asOf: summary.asOf,
+    nextTransitionAt: person?.nextTransitionAt ?? summary.nextTransitionAt,
+    status,
     hasEstimates: person?.hasEstimates ?? false,
+    projectedHasEstimates: person?.projectedHasEstimates ?? false,
     nutrition: person ? compactTotals(person.totals, params.nutrition) : null,
+    projectedNutrition: person
+      ? compactTotals(person.projectedTotals, params.nutrition)
+      : null,
     meals:
-      person?.meals.map(({ meal, totals, hasEstimates }) => ({
-        mealId: meal.id,
-        name: meal.name,
-        hasEstimates,
-        nutrition: compactTotals(totals, params.nutrition),
-        foods: params.includeFoods
-          ? person.foods
-              .filter((food) => food.meal.id === meal.id)
-              .map((food) => ({
-                name: food.name,
-                grams: food.grams,
-                amount: food.amount,
-                sourceKind: food.sourceKind,
-                isEstimate: food.isEstimate,
-                nutrition: compactTotals(food.totals, params.nutrition),
-              }))
-          : undefined,
-      })) ?? [],
+      person?.meals.map(
+        ({
+          meal,
+          totals,
+          projectedTotals,
+          hasEstimates,
+          projectedHasEstimates,
+          nextTransitionAt,
+        }) => ({
+          mealId: meal.id,
+          name: meal.name,
+          hasEstimates,
+          projectedHasEstimates,
+          nextTransitionAt,
+          nutrition: compactTotals(totals, params.nutrition),
+          projectedNutrition: compactTotals(projectedTotals, params.nutrition),
+          foods: params.includeFoods
+            ? person.foods
+                .filter((food) => food.meal.id === meal.id)
+                .map((food) => ({
+                  name: food.name,
+                  grams: food.grams,
+                  amount: food.amount,
+                  sourceKind: food.sourceKind,
+                  isEstimate: food.isEstimate,
+                  intakeState: food.intakeState,
+                  intakeIntent: food.intakeIntent,
+                  nextTransitionAt: food.nextTransitionAt,
+                  nutrition: compactTotals(food.totals, params.nutrition),
+                }))
+            : undefined,
+        }),
+      ) ?? [],
   };
 }
 
@@ -566,6 +634,10 @@ export function mealPreparations(
   const project = trimNutrition(nutrition);
   return {
     mealId: view.mealId,
+    ...(view.asOf !== undefined ? { asOf: view.asOf } : {}),
+    ...(view.nextTransitionAt !== undefined
+      ? { nextTransitionAt: view.nextTransitionAt }
+      : {}),
     preparations: view.preparations.map((preparation) => ({
       ...preparation,
       totals: project(preparation.totals),

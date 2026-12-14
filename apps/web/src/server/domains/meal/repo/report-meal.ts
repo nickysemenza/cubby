@@ -265,11 +265,55 @@ function portionBlocks(
     key: `${MEAL_PORTIONS_BLOCK_KEY}${mealRecipeId}`,
     title: `Portions · ${preparation.recipe.name}`,
     rows: preparation.portions.map((portion): Row => {
-      const eaten = portion.confirmedAt !== null;
       const target = {
         mealRecipeId,
         mealId: portion.targetMeal.id,
       };
+      const rowState =
+        portion.intakeState === "logged"
+          ? ({ kind: "done", label: "Eaten" } as const)
+          : portion.intakeState === "assumed_eaten"
+            ? ({ kind: "done", label: "Assumed eaten" } as const)
+            : portion.intakeState === "skipped"
+              ? ({ kind: "skipped", label: "Skipped" } as const)
+              : ({ kind: "not_reached", label: "Planned" } as const);
+      const overrideCommand = (
+        idSuffix: string,
+        label: string,
+        intakeIntent: "logged" | "planned" | "skipped",
+      ): ReportCommand => ({
+        id: `portion-intent:${idSuffix}:${portion.targetMeal.id}:${portion.eater.id}`,
+        label,
+        prominent: false,
+        confirm: null,
+        request: operationCommandRequest(mealContract, "setIntakeIntent", {
+          entryKind: "recipePortion",
+          mealRecipeId: target.mealRecipeId,
+          mealId: target.mealId,
+          ledgerPartyId: portion.eater.id,
+          intakeIntent,
+        }),
+      });
+      const statusCommands: ReportCommand[] =
+        portion.intakeState === "logged"
+          ? [
+              overrideCommand("planned", "Mark planned", "planned"),
+              overrideCommand("skipped", "Mark skipped", "skipped"),
+            ]
+          : portion.intakeState === "assumed_eaten"
+            ? [
+                overrideCommand("logged", "Confirm eaten", "logged"),
+                overrideCommand("skipped", "Mark skipped", "skipped"),
+              ]
+            : portion.intakeState === "skipped"
+              ? [
+                  overrideCommand("logged", "Mark eaten", "logged"),
+                  overrideCommand("planned", "Restore to plan", "planned"),
+                ]
+              : [
+                  overrideCommand("logged", "Mark eaten", "logged"),
+                  overrideCommand("skipped", "Mark skipped", "skipped"),
+                ];
       return {
         entity: null,
         id: null,
@@ -287,40 +331,9 @@ function portionBlocks(
         ],
         trailing: null,
         key: `${portion.targetMeal.id}:${portion.eater.id}`,
-        state: eaten
-          ? { kind: "done", label: "Eaten" }
-          : { kind: "not_reached", label: "Planned" },
+        state: rowState,
         commands: [
-          {
-            id: `portion-status:${portion.targetMeal.id}:${portion.eater.id}`,
-            label: eaten ? "Mark planned" : "Mark eaten",
-            prominent: false,
-            confirm: null,
-            request: operationCommandRequest(
-              mealContract,
-              "savePreparation",
-              {
-                mealRecipeId: target.mealRecipeId,
-                changes: [
-                  {
-                    action: "set",
-                    mealId: target.mealId,
-                    ledgerPartyId: portion.eater.id,
-                    amount: {
-                      value: portion.amount.value,
-                      unit: portion.amount.unit,
-                    },
-                    confirmed: !eaten,
-                  },
-                ],
-              },
-              {
-                ledgerPartyId: "changes.0.ledgerPartyId",
-                value: "changes.0.amount.value",
-                unit: "changes.0.amount.unit",
-              },
-            ),
-          },
+          ...statusCommands,
           {
             id: `portion-remove:${portion.targetMeal.id}:${portion.eater.id}`,
             label: "Remove portion",
@@ -396,7 +409,7 @@ function portionBlocks(
                       mealId: mealId,
                       ledgerPartyId: null,
                       amount: { value: null, unit: null },
-                      confirmed: false,
+                      intakeIntent: "planned",
                     },
                   ],
                 },

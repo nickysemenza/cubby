@@ -88,8 +88,11 @@ describe("MCP workflow tools", () => {
   });
 
   it("reads compact daily macros for one eater and only includes foods on request", () => {
+    const asOf = new Date("2026-08-15T19:00:00Z");
     const meal = mock(nutritionMeal);
     const view = mealNutritionOut.parse({
+      asOf,
+      nextTransitionAt: null,
       meals: [meal],
       people: [
         {
@@ -98,7 +101,8 @@ describe("MCP workflow tools", () => {
             name: "Example eater",
           },
           totals: knownTotals,
-          meals: [{ meal, totals: knownTotals }],
+          projectedTotals: knownTotals,
+          meals: [{ meal, totals: knownTotals, projectedTotals: knownTotals }],
           foods: [
             {
               meal,
@@ -111,6 +115,10 @@ describe("MCP workflow tools", () => {
               batchShare: { status: "unavailable", reason: "no_data" },
               id: "00000000-0000-4000-8000-000000000001",
               nutrients: { kcal: 120 },
+              intakeState: "logged",
+              intakeIntent: "logged",
+              intakeSource: "explicit",
+              nextTransitionAt: null,
             },
           ],
         },
@@ -142,8 +150,19 @@ describe("MCP workflow tools", () => {
         return { status: "pending", reason: "totals_missing" };
       }),
     };
+    person.projectedTotals = person.totals;
     person.hasEstimates = false;
-    person.meals = [{ meal, totals: person.totals, hasEstimates: false }];
+    person.projectedHasEstimates = false;
+    person.meals = [
+      {
+        meal,
+        totals: person.totals,
+        projectedTotals: person.totals,
+        hasEstimates: false,
+        projectedHasEstimates: false,
+        nextTransitionAt: null,
+      },
+    ];
     person.foods = [
       { ...food, meal, totals: person.totals, isEstimate: false },
     ];
@@ -162,26 +181,61 @@ describe("MCP workflow tools", () => {
     };
     expect(compact).toEqual({
       ...params,
+      asOf,
+      nextTransitionAt: null,
       status: "logged",
       hasEstimates: false,
+      projectedHasEstimates: false,
       nutrition: macros,
+      projectedNutrition: macros,
       meals: [
         {
           mealId: meal.id,
           name: meal.name,
           hasEstimates: false,
+          projectedHasEstimates: false,
+          nextTransitionAt: null,
           nutrition: macros,
+          projectedNutrition: macros,
           foods: undefined,
         },
       ],
     });
-    const full = dailyIntake(view, {
+    const plannedTransition = new Date("2099-01-02T03:00:00Z");
+    const plannedView = mealNutritionOut.parse({
+      ...view,
+      nextTransitionAt: plannedTransition,
+      people: [
+        {
+          ...person,
+          nextTransitionAt: plannedTransition,
+          meals: [
+            {
+              ...person.meals[0]!,
+              nextTransitionAt: plannedTransition,
+            },
+          ],
+          foods: [
+            {
+              ...person.foods[0]!,
+              intakeState: "planned",
+              intakeIntent: "planned",
+              intakeSource: "explicit",
+              nextTransitionAt: plannedTransition,
+            },
+          ],
+        },
+      ],
+    });
+    const full = dailyIntake(plannedView, {
       ...params,
       date: "2099-01-01",
       nutrition: "full",
       includeFoods: true,
     });
     expect(full).toMatchObject({
+      asOf,
+      nextTransitionAt: plannedTransition,
       status: "planned",
       meals: [
         {
@@ -190,6 +244,9 @@ describe("MCP workflow tools", () => {
               name: food.name,
               grams: food.grams,
               sourceKind: food.sourceKind,
+              intakeState: "planned",
+              intakeIntent: "planned",
+              nextTransitionAt: plannedTransition,
             },
           ],
         },
@@ -201,10 +258,11 @@ describe("MCP workflow tools", () => {
   });
 
   it("keeps a day with no assigned intake unavailable rather than inventing zero", () => {
+    const asOf = new Date("2026-08-15T19:00:00Z");
     const partyId = testShortcode("ledgerParty", "empty-intake");
     expect(
       dailyIntake(
-        { meals: [], people: [] },
+        { asOf, nextTransitionAt: null, meals: [], people: [] },
         {
           date: "2000-01-01",
           partyId,
@@ -215,9 +273,13 @@ describe("MCP workflow tools", () => {
     ).toEqual({
       date: "2000-01-01",
       partyId,
+      asOf,
+      nextTransitionAt: null,
       status: "logged",
       hasEstimates: false,
+      projectedHasEstimates: false,
       nutrition: null,
+      projectedNutrition: null,
       meals: [],
     });
   });
