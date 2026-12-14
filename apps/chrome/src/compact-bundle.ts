@@ -113,8 +113,8 @@ export type PageBundle = {
   orderRows: BundleOrderRow[];
   /** Order-number query parameters of the page URL, and whether the page shows them. */
   queryOrderIds: { value: string; shown: boolean }[];
-  /** Length of `document.body.innerText` at read time; stays in the worker for SPA settle checks. */
-  bodyTextLength?: number;
+  /** Length/hash snapshot of `document.body` at read time; stays in the worker for SPA settle checks. */
+  domSignature?: string;
   /** A sign-in, CAPTCHA or bot challenge rather than the page asked for. */
   challenge: boolean;
   /** A cart or checkout form, not a finished order. */
@@ -1701,13 +1701,15 @@ export function compactPageBundle(limits: {
     );
   };
 
+  const PRIVATE_NON_BUTTON =
+    "script,style,noscript,template,input,textarea,select,option,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[aria-hidden=true],[hidden],[type=password],[autocomplete*=cc-],[data-private],[data-sensitive]";
+
   const toggleVisible = (element: Element) => {
     if (
-      element.closest(
-        "[hidden],[aria-hidden=true],[data-private],[data-sensitive]",
-      ) ||
-      element.closest(SITE_CHROME) ||
-      element.closest(CART_SIDEBAR)
+      !element.matches("button, summary, a, [role='button']") ||
+      element.closest(PRIVATE_NON_BUTTON) ||
+      element.closest(COLLAPSED_EVIDENCE_CHROME) ||
+      insideRecommendationSection(element)
     )
       return false;
     if (typeof element.checkVisibility === "function")
@@ -2353,7 +2355,22 @@ export function compactPageBundle(limits: {
       : {}),
     orderRows: ordersPossible ? readOrderRows() : [],
     queryOrderIds: readQueryOrderIds(),
-    bodyTextLength: (document.body?.innerText ?? "").length,
+    domSignature: (() => {
+      const visibleStr = document.body?.innerText ?? "";
+      const rawStr = (document.body?.textContent ?? "").slice(0, 65_536);
+      let hash = 0x811c9dc5;
+      for (const str of [visibleStr, "\0", rawStr]) {
+        for (let i = 0; i < str.length; i++) {
+          hash ^= str.charCodeAt(i);
+          hash = Math.imul(hash, 0x01000193);
+        }
+      }
+      const nodes = document.body?.getElementsByTagName("*").length ?? 0;
+      const hidden =
+        document.body?.querySelectorAll("[hidden],[aria-hidden='true']")
+          .length ?? 0;
+      return `${(hash >>> 0).toString(16)}:${visibleStr.length}:${rawStr.length}:${nodes}:${hidden}`;
+    })(),
     challenge: isChallenge(),
     checkoutForm: isCheckoutForm(),
   };
@@ -2370,11 +2387,13 @@ export function waitForStableDom(options: {
   /** When true, wait for at least one DOM mutation before starting the quiet timer. */
   waitForMutation?: boolean;
   /**
-   * Body text length observed during the previous `compactPageBundle` read: if
-   * the page already mutated during the gap before this observer attached,
-   * treat it as mutated immediately so fast hydration never races the observer.
+   * Compact DOM signature observed during the previous `compactPageBundle`
+   * read (FNV-1a hash of `body.innerText` + length + element/hidden counts):
+   * if the page already mutated during the gap before this observer attached
+   * (including equal-length replacements or hidden-attribute toggles), treat
+   * it as mutated immediately.
    */
-  previousTextLength?: number;
+  previousSignature?: string;
 }): Promise<{ settled: boolean; url: string; mutated: boolean }> {
   return new Promise((resolve) => {
     const startUrl = location.href;
@@ -2384,6 +2403,23 @@ export function waitForStableDom(options: {
     let mutated = false;
     let done = false;
     let quietTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const currentSignature = () => {
+      const visibleStr = document.body?.innerText ?? "";
+      const rawStr = (document.body?.textContent ?? "").slice(0, 65_536);
+      let hash = 0x811c9dc5;
+      for (const str of [visibleStr, "\0", rawStr]) {
+        for (let i = 0; i < str.length; i++) {
+          hash ^= str.charCodeAt(i);
+          hash = Math.imul(hash, 0x01000193);
+        }
+      }
+      const nodes = document.body?.getElementsByTagName("*").length ?? 0;
+      const hidden =
+        document.body?.querySelectorAll("[hidden],[aria-hidden='true']")
+          .length ?? 0;
+      return `${(hash >>> 0).toString(16)}:${visibleStr.length}:${rawStr.length}:${nodes}:${hidden}`;
+    };
 
     const finish = (settled: boolean) => {
       if (done) return;
@@ -2426,10 +2462,9 @@ export function waitForStableDom(options: {
     const urlCheck = setInterval(() => {
       if (location.href !== startUrl) finish(false);
     }, 150);
-    const currentLen = (document.body?.innerText ?? "").length;
     if (
-      options.previousTextLength !== undefined &&
-      currentLen !== options.previousTextLength
+      options.previousSignature !== undefined &&
+      currentSignature() !== options.previousSignature
     ) {
       mutated = true;
       bumpQuiet();

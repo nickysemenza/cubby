@@ -1330,22 +1330,33 @@ function resolveOrderAssets(
       .map((line) => line.stagedMediaKey)
       .filter((key): key is ImageShortcode => Boolean(key)),
   );
-  const enrichmentLines: BrowserLineEvidence[] =
-    evidenceBindings.boundLines.map((line) => ({ ...line }));
-  const consumedBound = new Set<number>();
-  for (const fallback of safeFallback) {
-    if (!hasLineLinks([fallback])) continue;
-    const matchedIndex = enrichmentLines.findIndex(
-      (bound, index) =>
-        !consumedBound.has(index) &&
-        titlesMatch(bound.title, fallback.title) &&
-        (bound.amount === undefined ||
-          fallback.amount === undefined ||
-          centsOf(bound.amount) === centsOf(fallback.amount)),
-    );
-    if (matchedIndex >= 0) {
-      consumedBound.add(matchedIndex);
-      const target = enrichmentLines[matchedIndex]!;
+  const originalBound = evidenceBindings.boundLines.map((line) => ({
+    ...line,
+  }));
+  const fallbackRows = safeFallback.filter((row) => hasLineLinks([row]));
+  // Match each fallback row strictly against the fixed `originalBound` array
+  // (never against other appended fallback rows), requiring a 1-to-1 match.
+  const matchesPerFallback = fallbackRows.map((fallback) =>
+    originalBound.flatMap((bound, index) =>
+      titlesMatch(bound.title, fallback.title) &&
+      (bound.amount === undefined ||
+        fallback.amount === undefined ||
+        centsOf(bound.amount) === centsOf(fallback.amount)) &&
+      (!bound.sku || !fallback.sku || bound.sku === fallback.sku)
+        ? [index]
+        : [],
+    ),
+  );
+  const claimsPerBound = new Map<number, number>();
+  for (const matches of matchesPerFallback)
+    for (const index of matches)
+      claimsPerBound.set(index, (claimsPerBound.get(index) ?? 0) + 1);
+
+  const appended: BrowserLineEvidence[] = [];
+  fallbackRows.forEach((fallback, fallbackIndex) => {
+    const matches = matchesPerFallback[fallbackIndex]!;
+    if (matches.length === 1 && claimsPerBound.get(matches[0]!) === 1) {
+      const target = originalBound[matches[0]!]!;
       if (!target.productUrl && fallback.productUrl)
         target.productUrl = fallback.productUrl;
       if (!target.imageUrl && fallback.imageUrl)
@@ -1358,8 +1369,9 @@ function resolveOrderAssets(
         usedStagedKeys.add(fallback.stagedMediaKey);
         target.stagedMediaKey = fallback.stagedMediaKey;
       }
-      continue;
+      return;
     }
+    if (matches.length > 0) return;
     const { stagedMediaKey, ...rest } = fallback;
     const keepKey =
       stagedMediaKey && !usedStagedKeys.has(stagedMediaKey)
@@ -1369,9 +1381,9 @@ function resolveOrderAssets(
     const merged: BrowserLineEvidence = keepKey
       ? { ...rest, stagedMediaKey: keepKey }
       : rest;
-    if (hasLineLinks([merged])) enrichmentLines.push(merged);
-  }
-  return { lineLinks, enrichmentLines };
+    if (hasLineLinks([merged])) appended.push(merged);
+  });
+  return { lineLinks, enrichmentLines: [...originalBound, ...appended] };
 }
 
 async function clipOrder(

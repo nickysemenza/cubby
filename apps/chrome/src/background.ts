@@ -279,7 +279,7 @@ async function passiveStillValid(
 async function onPageSettled(
   tabId: number,
   expectedUrl?: string,
-): Promise<{ url: string; textLength: number } | null> {
+): Promise<{ url: string; domSignature?: string } | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const url = tab?.url;
   if (!url || tab.status !== "complete" || tab.pendingUrl) return null;
@@ -329,7 +329,12 @@ async function onPageSettled(
     const mayHydrateOrder =
       inspection.kind === "page" || inspection.kind === "order";
     return policy.passiveCapture && mayHydrateOrder
-      ? { url, textLength: bundle.bodyTextLength ?? bundle.compactText.length }
+      ? {
+          url,
+          ...(bundle.domSignature !== undefined
+            ? { domSignature: bundle.domSignature }
+            : {}),
+        }
       : null;
   }
   const fingerprint = await receiptFingerprint(inspection);
@@ -377,7 +382,7 @@ function cancelSettling(tabId: number) {
 
 async function waitAndRetrySpa(
   tabId: number,
-  initial: { url: string; textLength: number },
+  initial: { url: string; domSignature?: string },
   gen: number,
 ) {
   const startedAt = Date.now();
@@ -398,7 +403,9 @@ async function waitAndRetrySpa(
             quietMs: DOM_QUIET_MS,
             maxWaitMs: remaining,
             waitForMutation: true,
-            previousTextLength: current.textLength,
+            ...(current.domSignature !== undefined
+              ? { previousSignature: current.domSignature }
+              : {}),
           },
         ],
       })
