@@ -153,28 +153,33 @@ export async function fetchPdf(
 }
 
 /**
- * Uploads `files` through presigned URLs. Returns the keys that uploaded, in
- * order; failed files are skipped.
+ * Uploads `files` through presigned URLs, keeping each file's place: the
+ * answer at an index is that file's staged key, or null when it was refused,
+ * missing or failed to upload.
  */
-export async function stageFiles(
+async function stageEach(
   connection: Connection,
-  files: StagedFile[],
-): Promise<string[]> {
+  files: readonly (StagedFile | null)[],
+): Promise<(string | null)[]> {
   // Cubby stages only JPEG, PNG, WebP and PDF; anything else stays a URL.
   const accepted = files
+    .map((file, index) => ({ file, index }))
     .filter(
-      (file) =>
-        MEDIA_CONTENT_TYPES.includes(file.contentType as MediaContentType) &&
-        file.blob.size > 0 &&
-        file.blob.size <= MAX_FILE_BYTES,
+      (entry): entry is { file: StagedFile; index: number } =>
+        entry.file !== null &&
+        MEDIA_CONTENT_TYPES.includes(
+          entry.file.contentType as MediaContentType,
+        ) &&
+        entry.file.blob.size > 0 &&
+        entry.file.blob.size <= MAX_FILE_BYTES,
     )
     .slice(0, MAX_FILES);
-  if (!accepted.length) return [];
-  files = accepted;
+  const keys: (string | null)[] = files.map(() => null);
+  if (!accepted.length) return keys;
   let uploads: MediaUploadResponse["uploads"];
   try {
     const body: MediaUploadRequest = {
-      files: files.map((file) => {
+      files: accepted.map(({ file }) => {
         const filename = file.filename?.trim().slice(0, 200);
         return {
           contentType: file.contentType as MediaContentType,
@@ -188,15 +193,15 @@ export async function stageFiles(
       "media-upload",
       { body },
     );
-    if (!result.ok || !Array.isArray(result.body.uploads)) return [];
+    if (!result.ok || !Array.isArray(result.body.uploads)) return keys;
     uploads = result.body.uploads;
   } catch {
-    return [];
+    return keys;
   }
-  const keys = await Promise.all(
-    files.map(async (file, index) => {
-      const upload = uploads[index];
-      if (!upload || !URL.canParse(upload.uploadUrl)) return null;
+  await Promise.all(
+    accepted.map(async ({ file, index }, position) => {
+      const upload = uploads[position];
+      if (!upload || !URL.canParse(upload.uploadUrl)) return;
       try {
         const response = await fetch(upload.uploadUrl, {
           method: "PUT",
@@ -205,13 +210,23 @@ export async function stageFiles(
           credentials: "omit",
           signal: AbortSignal.timeout(30_000),
         });
-        return response.ok ? upload.stagedMediaKey : null;
+        if (response.ok) keys[index] = upload.stagedMediaKey;
       } catch {
-        return null;
+        // Left out; the clip still names the picture by URL.
       }
     }),
   );
-  return keys.filter((key) => key !== null);
+  return keys;
+}
+
+/** Uploads `files`; returns the keys that uploaded, in order. */
+export async function stageFiles(
+  connection: Connection,
+  files: StagedFile[],
+): Promise<string[]> {
+  return (await stageEach(connection, files)).filter(
+    (key): key is string => key !== null,
+  );
 }
 
 /** Fetches and stages up to `max` images, never throwing. */
@@ -225,6 +240,30 @@ export async function stageImages(
     connection,
     fetched.filter((file): file is StagedFile => file !== null),
   );
+}
+
+/**
+ * Stages each distinct image URL once, up to `max` (one media-upload call),
+ * and answers which staged key each URL got. A URL that redirects to a
+ * denied or non-HTTPS host, or fails to fetch or decode, gets none.
+ */
+export async function stageEachImage(
+  connection: Connection,
+  urls: readonly string[],
+  max = MAX_FILES,
+): Promise<Map<string, string>> {
+  const distinct = [...new Set(urls.filter(isHttpsUrl))].slice(
+    0,
+    Math.min(max, MAX_FILES),
+  );
+  const fetched = await Promise.all(distinct.map(fetchImage));
+  const keys = await stageEach(connection, fetched);
+  const staged = new Map<string, string>();
+  distinct.forEach((url, index) => {
+    const key = keys[index];
+    if (key) staged.set(url, key);
+  });
+  return staged;
 }
 
 /**

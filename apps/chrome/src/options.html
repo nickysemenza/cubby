@@ -80,9 +80,7 @@
       <section id="current" aria-labelledby="current-heading" hidden>
         <h2 id="current-heading">Current page</h2>
         <div id="memory" class="card" hidden></div>
-        <ol id="orders" class="order-list"></ol>
         <p id="result" role="status"></p>
-        <button id="capture" type="button" hidden>Retry capture</button>
         <div id="clipper" class="card" hidden>
           <div class="clip-heading">
             <span id="clip-image-slot"></span>
@@ -114,7 +112,15 @@
         </div>
         <div id="backfill" class="card" hidden>
           <p id="backfill-status" role="status"></p>
-          <button id="backfill-sync" type="button" hidden></button>
+          <div class="actions">
+            <button id="backfill-sync" type="button" hidden></button>
+            <button
+              id="backfill-enrich"
+              class="secondary"
+              type="button"
+              hidden
+            ></button>
+          </div>
         </div>
       </section>
 

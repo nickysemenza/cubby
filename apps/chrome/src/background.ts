@@ -1,9 +1,10 @@
 /**
  * The service worker: wires Chrome events to the companion's features.
  *
- * - Tab loads: deterministic receipt capture on approved order pages, quiet
- *   Your Orders backfill when Cubby enables it, the local-only checkout badge,
- *   and a nudge for the background runner.
+ * - Tab loads and in-page (SPA) route changes: passive order capture on an
+ *   approved store whose effective `passiveCapture` is on, quiet order-list
+ *   backfill when Cubby enables it there, the local-only checkout badge
+ *   elsewhere, and a nudge for the background runner.
  * - Alarms: config sync with heartbeat, and the background runner.
  * - Context menus: "Set as Cubby Product cover photo" and "Send to Cubby".
  * - Downloads: a finished PDF lights the toolbar badge for a 1-click send.
@@ -12,32 +13,7 @@
  * Nothing here keeps the worker alive on purpose; every feature resumes from
  * storage on the next event.
  */
-import type { CaptureConfig, Handoff, MissingOrder } from "./api.ts";
-import {
-  findMissingOrders,
-  isOrderListPage,
-  nudgeRunner,
-  openTab,
-  quietBackfill,
-  recoverInterruptedWork,
-  runBackgroundTasks,
-  syncMissingOrders,
-} from "./background-tasks.ts";
-import { captureOnce } from "./capture.ts";
-import { clipTab, commitCover, pickCover, sendDownload } from "./clip.ts";
-import {
-  compactPageBundle,
-  coverCandidates,
-  looksLikeCheckout,
-} from "./compact-bundle.ts";
-import {
-  domainApproved,
-  hasBroadAccess,
-  isDenied,
-  sendHeartbeat,
-  syncConfig,
-  vendorAccountForUrl,
-} from "./config-sync.ts";
+import type { CaptureConfig, Handoff } from "./api.ts";
 import {
   bareUrl,
   cubby,
@@ -45,9 +21,37 @@ import {
   pdfTitle,
   type ResumeHandoffResponse,
 } from "./api.ts";
+import {
+  findMissingOrders,
+  nudgeRunner,
+  openTab,
+  quietBackfill,
+  recoverInterruptedWork,
+  runBackgroundTasks,
+  startOrderSync,
+} from "./background-tasks.ts";
+import {
+  clipBundle,
+  clipTab,
+  commitCover,
+  pickCover,
+  readBundle,
+  sendDownload,
+  usableConnection,
+} from "./clip.ts";
+import { coverCandidates, looksLikeCheckout } from "./compact-bundle.ts";
+import {
+  domainApproved,
+  hasBroadAccess,
+  hasHostPermission,
+  isDenied,
+  sendHeartbeat,
+  storePolicy,
+  syncConfig,
+} from "./config-sync.ts";
 import { hostOf } from "./deny-list.ts";
-import type { WorkerRequest } from "./messages.ts";
-import { orderNumber, retailerForOrderPage } from "./retailers.ts";
+import { inspectBundle, receiptFingerprint } from "./inspect.ts";
+import type { Detected, WorkerRequest } from "./messages.ts";
 import {
   prepareStorage,
   readSession,
@@ -61,6 +65,11 @@ const CONFIG_ALARM = "cubby-config";
 const TASKS_ALARM = "cubby-tasks";
 const COVER_MENU = "cubby-cover";
 const SEND_MENU = "cubby-send";
+/** How long a page or an in-page route change settles before it is read. */
+const SETTLE_MS = 600;
+/** A receipt passive capture sent is not sent again within this window. */
+const PASSIVE_DEDUPE_MS = 6 * 60 * 60_000;
+const MAX_PASSIVE_SENT = 200;
 
 async function startup() {
   await prepareStorage();
@@ -123,7 +132,6 @@ async function checkoutBadge(tabId: number, url: string) {
     state.connection.refusedAt ||
     isDenied(url, state) ||
     domainApproved(config, url) ||
-    retailerForOrderPage(url) ||
     !(await hasBroadAccess())
   )
     return;
@@ -140,48 +148,152 @@ async function checkoutBadge(tabId: number, url: string) {
     .catch(() => {});
 }
 
-async function onTabLoaded(tabId: number, tab: chrome.tabs.Tab) {
-  const url = tab.url;
-  if (!url) return;
+async function setBadge(tabId: number, ok: boolean) {
+  await chrome.action
+    .setBadgeText({ tabId, text: ok ? "✓" : "!" })
+    .catch(() => {});
+  await chrome.action
+    .setBadgeBackgroundColor({ tabId, color: ok ? "#15803d" : "#b45309" })
+    .catch(() => {});
+}
+
+/** Fingerprints in flight in this worker, so one receipt is sent once. */
+const passiveInFlight = new Set<string>();
+
+/** Whether passive capture sent this receipt recently; records it if not. */
+async function claimFingerprint(fingerprint: string) {
+  if (passiveInFlight.has(fingerprint)) return false;
+  const now = Date.now();
+  const sent = (await readSession()).passiveSent ?? {};
+  const at = sent[fingerprint];
+  if (at !== undefined && now - at < PASSIVE_DEDUPE_MS) return false;
+  passiveInFlight.add(fingerprint);
+  return true;
+}
+
+async function recordFingerprint(fingerprint: string) {
+  const now = Date.now();
+  const sent = (await readSession()).passiveSent ?? {};
+  const kept = Object.entries(sent)
+    .filter(([, at]) => now - at < PASSIVE_DEDUPE_MS)
+    .sort(([, left], [, right]) => right - left)
+    .slice(0, MAX_PASSIVE_SENT - 1);
+  await writeSession("passiveSent", {
+    ...Object.fromEntries(kept),
+    [fingerprint]: now,
+  });
+}
+
+/**
+ * Reads a settled page on an approved store and, when it is a finished
+ * order (one unambiguous order number and receipt signals, never a list,
+ * cart, checkout form, sign-in or challenge page), sends it once with
+ * `trigger: "passive"`. An order list there runs quiet backfill instead.
+ */
+async function onPageSettled(tabId: number) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const url = tab?.url;
+  if (!url || tab.status !== "complete" || tab.pendingUrl) return;
   const { runner, backfill } = await readSession();
-  // The runner's and the missing-orders sync's own tabs are theirs to read.
+  // The runner's and the order-list sync's own tabs are theirs to read.
   if (runner?.tabId === tabId || backfill?.workerTabId === tabId) return;
-  if (retailerForOrderPage(url)) await captureOnce(tabId, url);
-  else if (isOrderListPage(url)) {
-    const state = await readState();
-    const config = state.config?.config;
-    if (config && vendorAccountForUrl(config, url)?.quietBackfill.value)
-      await quietBackfill(tabId, url);
-  } else await checkoutBadge(tabId, url);
+  const state = await readState();
+  const config = state.config?.config;
+  if (!config || isDenied(url, state)) return;
+  if (!domainApproved(config, url)) return checkoutBadge(tabId, url);
+  const policy = storePolicy(config, url);
+  if (!policy.passiveCapture && !policy.quietBackfill) return;
+  const connection = await usableConnection();
+  if (!connection || !(await hasHostPermission(url))) return;
+  const bundle = await readBundle(tabId).catch(() => null);
+  if (!bundle) return;
+  const inspection = inspectBundle(bundle);
+  if (inspection.kind === "order_list") {
+    if (policy.quietBackfill) await quietBackfill(tabId, url);
+    return;
+  }
+  if (
+    !policy.passiveCapture ||
+    inspection.kind !== "order" ||
+    !inspection.orderId ||
+    inspection.conflictingOrderIds ||
+    !inspection.receiptSignals ||
+    inspection.challenge ||
+    inspection.checkoutForm
+  )
+    return;
+  const fingerprint = await receiptFingerprint(inspection);
+  if (!fingerprint || !(await claimFingerprint(fingerprint))) return;
+  try {
+    // The tab must still show the page that was read.
+    const now = await chrome.tabs.get(tabId).catch(() => null);
+    if (now?.url !== url) return;
+    const result = await clipBundle(connection, tabId, bundle, {
+      destination: "order",
+      intent: "save",
+      trigger: "passive",
+      expectedHost: hostOf(url),
+      expectedOrderId: inspection.orderId,
+      stillValid: async () => {
+        const live = await chrome.tabs.get(tabId).catch(() => null);
+        return live?.url === url ? null : "navigated";
+      },
+    });
+    if (result.ok) await recordFingerprint(fingerprint);
+    await setBadge(tabId, result.ok);
+  } finally {
+    passiveInFlight.delete(fingerprint);
+  }
+}
+
+/** One settle timer per tab: the latest load or route change wins. */
+const settling = new Map<number, ReturnType<typeof setTimeout>>();
+function scheduleSettled(tabId: number) {
+  clearTimeout(settling.get(tabId));
+  settling.set(
+    tabId,
+    setTimeout(() => {
+      settling.delete(tabId);
+      void onPageSettled(tabId).catch(() => {});
+    }, SETTLE_MS),
+  );
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status !== "complete") return;
-  void onTabLoaded(tabId, tab).catch(() => {});
-  nudgeRunner();
+  // A full load completes; an in-page route change (history.pushState)
+  // reports its new URL on an already complete tab.
+  const routeChange = changeInfo.url !== undefined && tab.status === "complete";
+  if (changeInfo.status !== "complete" && !routeChange) return;
+  scheduleSettled(tabId);
+  if (changeInfo.status === "complete") nudgeRunner();
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   // Un-pausing, or a policy that just turned capture on, reads the order page
   // already open so the member need not reload it.
-  const capturing = (value: unknown) =>
-    new Set(
-      ((value as CachedConfig | undefined)?.config.vendorAccounts ?? [])
-        .filter((account) => account.passiveCapture?.value)
-        .map((account) => account.vendorAccountId),
-    );
-  const before = capturing(changes["config"]?.oldValue);
-  const turnedOn =
+  const capturing = (value: unknown) => {
+    const config = (value as CachedConfig | undefined)?.config;
+    if (!config) return "";
+    return JSON.stringify([
+      config.settings.passiveOrderCapture,
+      config.approvedDomains,
+      config.vendorAccounts.map((account) => [
+        account.vendorAccountId,
+        account.passiveCapture?.value,
+      ]),
+    ]);
+  };
+  const policyChanged =
     Boolean(changes["config"]?.newValue) &&
-    [...capturing(changes["config"]?.newValue)].some((id) => !before.has(id));
+    capturing(changes["config"]?.oldValue) !==
+      capturing(changes["config"]?.newValue);
   const resumed = changes["paused"]?.newValue === false;
-  if (!turnedOn && !resumed) return;
+  if (!policyChanged && !resumed) return;
   void chrome.tabs
     .query({ active: true, currentWindow: true })
     .then(([tab]) => {
-      if (tab?.id !== undefined && tab.url && retailerForOrderPage(tab.url))
-        void captureOnce(tab.id, tab.url);
+      if (tab?.id !== undefined) scheduleSettled(tab.id);
     })
     .catch(() => {});
 });
@@ -199,7 +311,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
       .catch(() => {});
   if (info.menuItemId === SEND_MENU)
     void (async () => {
-      const result = await clipTab(tab.id!, "auto");
+      const result = await clipTab({ tabId: tab.id!, destination: "auto" });
       await chrome.action
         .setBadgeText({ tabId: tab.id, text: result.ok ? "✓" : "!" })
         .catch(() => {});
@@ -246,37 +358,43 @@ chrome.permissions.onRemoved.addListener(() => {
   void refreshConfig().catch(() => {});
 });
 
-async function detect(tabId: number) {
+async function detect(tabId: number): Promise<Detected | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
   if (!tab?.url || isDenied(tab.url, state)) return null;
+  const empty = {
+    canonicalUrl: null,
+    identifiers: [],
+    image: null,
+    orderId: null,
+    candidateOrderIds: [],
+    orderLocatorUrl: null,
+    visibleOrderCount: 0,
+  };
   if (/\.pdf$/iu.test(new URL(tab.url).pathname))
     return {
-      kind: "pdf" as const,
+      ...empty,
+      kind: "pdf",
       title: pdfTitle(tab.title, tab.url),
       // A signed PDF link keeps its token in the query; Cubby's context
       // lookup gets the origin and path alone.
       pageUrl: bareUrl(tab.url) ?? new URL(tab.url).origin,
-      identifiers: {},
-      image: null,
-      orderId: null,
     };
-  const [injected] = await chrome.scripting
-    .executeScript({
-      target: { tabId },
-      func: compactPageBundle,
-      args: [{ text: 0, recipeHtml: 0 }],
-    })
-    .catch(() => []);
-  const bundle = injected?.result;
-  if (!bundle || isDenied(bundle.pageUrl, state)) return null;
+  const bundle = await readBundle(tabId, true).catch(() => null);
+  if (!bundle) return null;
+  const inspection = inspectBundle(bundle);
   return {
-    kind: retailerForOrderPage(tab.url) ? ("order" as const) : bundle.kind,
+    kind: inspection.kind,
     title: bundle.title,
     pageUrl: bundle.pageUrl,
-    identifiers: bundle.identifiers,
+    canonicalUrl: isHttpsUrl(bundle.canonicalUrl) ? bundle.canonicalUrl : null,
+    identifiers: inspection.identifiers,
     image: bundle.candidateImageUrls[0] ?? null,
-    orderId: orderNumber(tab.url) || null,
+    // Two different order numbers on one page name no single order.
+    orderId: inspection.orderId,
+    candidateOrderIds: inspection.candidateOrderIds,
+    orderLocatorUrl: inspection.orderLocatorUrl,
+    visibleOrderCount: inspection.visibleOrders.length,
   };
 }
 
@@ -296,13 +414,13 @@ function handoffUrl(config: CaptureConfig, handoff: Handoff): string | null {
 
 async function handle(request: WorkerRequest): Promise<unknown> {
   switch (request.type) {
-    case "capture-now": {
-      const tab = await chrome.tabs.get(request.tabId).catch(() => null);
-      if (!tab?.url || !retailerForOrderPage(tab.url)) return null;
-      return captureOnce(request.tabId, tab.url, "retry");
-    }
     case "clip":
-      return clipTab(request.tabId, request.destination, request.targets);
+      return clipTab({
+        tabId: request.tabId,
+        destination: request.destination,
+        ...(request.intent ? { intent: request.intent } : {}),
+        ...(request.targets ? { targets: request.targets } : {}),
+      });
     case "detect":
       return detect(request.tabId);
     case "cover-candidates": {
@@ -333,19 +451,10 @@ async function handle(request: WorkerRequest): Promise<unknown> {
       return true;
     case "missing-orders":
       return findMissingOrders(request.tabId);
-    case "sync-missing": {
-      // Only orders Cubby just reported missing for this very page.
-      const found = await findMissingOrders(request.tabId);
-      if (!found.ok) return found;
-      const wanted = new Set(request.orders.map((order) => order.orderId));
-      const orders: MissingOrder[] = found.orders.filter((order) =>
-        wanted.has(order.orderId),
-      );
-      void syncMissingOrders(request.tabId, found.listUrl, orders).catch(
-        () => {},
-      );
-      return { ok: true, started: orders.length };
-    }
+    case "sync-orders":
+      // Only orders Cubby reports again for this very page, through the
+      // links the page itself carries.
+      return startOrderSync(request.tabId, request.mode, request.orderIds);
     case "resume-handoff": {
       const { connection, config } = await readState();
       const handoff = config?.config.activeHandoffs.find(
