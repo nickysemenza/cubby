@@ -654,9 +654,7 @@ test("an order list syncs the orders Cubby lacks, enriches the ones it has, and 
     });
     const opened: string[] = [];
     harness.context.on("page", (page) => opened.push(page.url()));
-    await options
-      .getByRole("button", { name: "Sync 2 missing orders" })
-      .click();
+    await options.getByRole("button", { name: "Sync 2 orders" }).click();
     await expect
       .poll(() => harness.mock.clips.length, { timeout: 30_000 })
       .toBe(2);

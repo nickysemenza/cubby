@@ -531,15 +531,19 @@ describe("store scope", () => {
       bestVendorMatch("www.megastore.example", [privateBrand, store]),
     ).toBe(store);
 
-    // Explicit browserDomains beats website-only matches on the same domain.
+    // Explicit browserDomains beats sub-path website matches on the same domain,
+    // but ties with another Vendor's root homepage rather than silently outranking it.
     const explicit = {
       id: "explicit",
       domains: ["megastore.example"],
       explicitDomains: ["megastore.example"],
       website: "https://www.megastore.example/orders",
     };
+    expect(
+      bestVendorMatch("www.megastore.example", [privateBrand, explicit]),
+    ).toBe(explicit);
     expect(bestVendorMatch("www.megastore.example", [store, explicit])).toBe(
-      explicit,
+      "ambiguous",
     );
 
     // Two root-homepage Vendors remain a primary tie (eligible for account tie-break).

@@ -1,4 +1,5 @@
 import {
+  MARKETPLACE_DOMAINS as SHARED_MARKETPLACE_DOMAINS,
   browserHostMatchesDomain,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
@@ -29,13 +30,9 @@ const HOSTING_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([
 ]);
 
 /** Marketplaces: the merchant of record may be the platform itself. */
-const MARKETPLACE_DOMAINS: ReadonlySet<string> = new Set([
-  "ebay.com",
-  "etsy.com",
-  "faire.com",
-  "mercari.com",
-  "poshmark.com",
-]);
+const MARKETPLACE_DOMAINS: ReadonlySet<string> = new Set(
+  SHARED_MARKETPLACE_DOMAINS,
+);
 
 /**
  * Hosts that serve many unrelated merchants. Approving one of these would
@@ -208,19 +205,16 @@ export function resolveVendorCandidates<T extends VendorDomainRow>(
     if (candidates.length === 1) return { candidates, primaryTie: false };
   }
 
-  const explicit = candidates.filter((row) =>
-    hasExplicitDomainForHost(row, normalized, top.score),
-  );
-  if (explicit.length > 0 && explicit.length < candidates.length) {
-    candidates = explicit;
-    if (candidates.length === 1) return { candidates, primaryTie: false };
-  }
-
-  const roots = candidates.filter((row) =>
-    isRootWebsiteForHost(row.website, normalized, top.score),
-  );
-  if (roots.length > 0 && roots.length < candidates.length) {
-    candidates = roots;
+  // Primary claims (explicit `browserDomains` or root homepage `website`) beat
+  // secondary sub-path matches (`https://store.example/stores/brand-a`),
+  // without letting an explicit alias silently outrank another Vendor's root
+  // homepage on the same domain.
+  const isPrimary = (row: T) =>
+    hasExplicitDomainForHost(row, normalized, top.score) ||
+    isRootWebsiteForHost(row.website, normalized, top.score);
+  const primaries = candidates.filter(isPrimary);
+  if (primaries.length > 0 && primaries.length < candidates.length) {
+    candidates = primaries;
     if (candidates.length === 1) return { candidates, primaryTie: false };
   }
 
@@ -239,13 +233,7 @@ export function resolveVendorCandidates<T extends VendorDomainRow>(
     (registrable !== null && isMultiMerchantDomain(registrable)) ||
     [...winningDomains].some((domain) => isMultiMerchantDomain(domain));
   const primaryTie =
-    candidates.length > 1 &&
-    !multiMerchantTie &&
-    candidates.every(
-      (row) =>
-        hasExplicitDomainForHost(row, normalized, top.score) ||
-        isRootWebsiteForHost(row.website, normalized, top.score),
-    );
+    candidates.length > 1 && !multiMerchantTie && candidates.every(isPrimary);
   return { candidates, primaryTie };
 }
 

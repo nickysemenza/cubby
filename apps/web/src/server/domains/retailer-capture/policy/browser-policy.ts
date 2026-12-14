@@ -5,6 +5,7 @@ import {
   browserHostMatchesDomain,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
+  originCoversDomain,
   type BrowserCompanionSettings,
   type BrowserPolicyResolution,
   type VendorAccountBrowserOverrideField,
@@ -196,21 +197,7 @@ export function resolveAccountPolicy(
 }
 
 /** Whether a reported Chrome host pattern covers a domain. */
-export function originCoversDomain(pattern: string, domain: string): boolean {
-  const match = /^(?:https?|\*):\/\/([^/]+)\//u.exec(pattern);
-  const host = match?.[1];
-  if (!host) return false;
-  if (host === "*") return true;
-  if (host.startsWith("*.")) {
-    const base = host.slice(2);
-    return browserHostMatchesDomain(domain, base) || base === domain;
-  }
-  const normalized = normalizeBrowserDomain(host);
-  return (
-    normalized !== null &&
-    (normalized === domain || browserHostMatchesDomain(normalized, domain))
-  );
-}
+export { originCoversDomain };
 
 /** Stable weak ETag over a JSON-serializable config body. */
 export async function configEtag(body: unknown): Promise<string> {

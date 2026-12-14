@@ -1,3 +1,13 @@
+import {
+  BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
+  MARKETPLACE_DOMAINS,
+  SHARED_COMMERCE_PLATFORM_DOMAINS,
+  browserHostMatchesDomain,
+  isDeniedBrowserHost,
+  normalizeBrowserDomain,
+  originCoversDomain,
+  sameStoreHost,
+} from "@cubby/shared/browser-domains";
 import { z } from "zod";
 
 import { fieldResolutionSchema } from "./field-resolution";
@@ -22,98 +32,19 @@ import {
 export const BROWSER_COMPANION_CONFIG_VERSION = 1 as const;
 
 // ---------------------------------------------------------------------------
-// Domains
+// Domains (canonical definitions live in `@cubby/shared/browser-domains`)
 // ---------------------------------------------------------------------------
 
-/**
- * Hosts the companion never reads, whatever a member approves: banks and
- * brokerages, webmail, workplace tools and patient portals. A member's own
- * `deniedDomains` extend this list; nothing removes an entry.
- */
-export const BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS = [
-  // Banks, cards, brokerages and payment apps.
-  "americanexpress.com",
-  "ally.com",
-  "bankofamerica.com",
-  "capitalone.com",
-  "chase.com",
-  "citi.com",
-  "discover.com",
-  "fidelity.com",
-  "paypal.com",
-  "robinhood.com",
-  "schwab.com",
-  "sofi.com",
-  "usbank.com",
-  "vanguard.com",
-  "venmo.com",
-  "wellsfargo.com",
-  // Mail and identity providers.
-  "accounts.google.com",
-  "mail.google.com",
-  "fastmail.com",
-  "icloud.com",
-  "login.microsoftonline.com",
-  "mail.yahoo.com",
-  "outlook.live.com",
-  "outlook.office.com",
-  "proton.me",
-  // Workplace tools.
-  "atlassian.net",
-  "okta.com",
-  "slack.com",
-  "workday.com",
-  "zoom.us",
-  // Patient portals and labs.
-  "labcorp.com",
-  "mychart.com",
-  "kp.org",
-  "questdiagnostics.com",
-  "zocdoc.com",
-  // Government accounts.
-  "irs.gov",
-  "ssa.gov",
-] as const;
-
-const DOMAIN_PATTERN =
-  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
-
-/**
- * A registrable host spelled one way: lowercase, no scheme, port, path or
- * leading `www.`. A URL or bare host both work; anything else is null.
- */
-export function normalizeBrowserDomain(value: string): string | null {
-  const trimmed = value.trim().toLowerCase();
-  if (!trimmed) return null;
-  let host: string;
-  try {
-    const url = new URL(
-      trimmed.includes("://") ? trimmed : `https://${trimmed}`,
-    );
-    if (url.username || url.password) return null;
-    host = url.hostname;
-  } catch {
-    return null;
-  }
-  host = host.replace(/^www\./u, "").replace(/\.$/u, "");
-  return DOMAIN_PATTERN.test(host) ? host : null;
-}
-
-/** Whether `host` is `domain` or one of its subdomains. */
-export const browserHostMatchesDomain = (host: string, domain: string) =>
-  host === domain || host.endsWith(`.${domain}`);
-
-/** Whether a page host falls under any denied domain. */
-export function isDeniedBrowserHost(
-  host: string,
-  deniedDomains: readonly string[],
-): boolean {
-  const normalized = normalizeBrowserDomain(host);
-  if (!normalized) return true;
-  return deniedDomains.some((domain) =>
-    browserHostMatchesDomain(normalized, domain),
-  );
-}
+export {
+  BROWSER_COMPANION_BUILT_IN_DENIED_DOMAINS,
+  MARKETPLACE_DOMAINS,
+  SHARED_COMMERCE_PLATFORM_DOMAINS,
+  browserHostMatchesDomain,
+  isDeniedBrowserHost,
+  normalizeBrowserDomain,
+  originCoversDomain,
+  sameStoreHost,
+};
 
 const browserDomain = z
   .string()

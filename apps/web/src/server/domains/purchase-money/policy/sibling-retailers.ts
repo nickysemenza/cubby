@@ -21,12 +21,20 @@ const SIBLING_RETAILER_DOMAINS = [
   ["amazon.com", "wholefoodsmarket.com"],
 ] as const satisfies readonly (readonly [string, string])[];
 
-/** The sibling domain set a Vendor belongs to, by its first recorded domain. */
+/** The sibling domain set a Vendor belongs to, preferring its own `website` over aliases. */
 function siblingSlot(
   vendor: VendorDomains,
 ): { pair: readonly string[]; rank: number } | null {
+  if (vendor.website) {
+    const websiteOnly = { website: vendor.website, browserDomains: null };
+    for (const pair of SIBLING_RETAILER_DOMAINS) {
+      for (let rank = pair.length - 1; rank >= 0; rank--) {
+        if (vendorHasDomain(websiteOnly, pair[rank]!)) return { pair, rank };
+      }
+    }
+  }
   for (const pair of SIBLING_RETAILER_DOMAINS) {
-    // The most specific domain wins when a Vendor records both.
+    // The most specific domain wins when a Vendor records both without a website.
     for (let rank = pair.length - 1; rank >= 0; rank--) {
       if (vendorHasDomain(vendor, pair[rank]!)) return { pair, rank };
     }

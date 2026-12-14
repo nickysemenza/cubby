@@ -3,7 +3,7 @@ import {
   browserHostMatchesDomain,
   createBrowserCompanionGrantOut,
   isDeniedBrowserHost,
-  normalizeBrowserDomain,
+  originCoversDomain,
   resumeBrowserHandoffOut,
   browserCompanionSettings,
   type BrowserCompanionGrantSummary,
@@ -166,22 +166,6 @@ export function useRefreshBrowserCompanion() {
 
 export const liveGrants = (grants: readonly BrowserCompanionGrantSummary[]) =>
   grants.filter((grant) => grant.revokedAt === null);
-
-/** Whether a Chrome host permission pattern covers a store domain. */
-function originCoversDomain(pattern: string, domain: string): boolean {
-  const host = /^(?:https?|\*):\/\/([^/]+)\//u.exec(pattern)?.[1];
-  if (!host) return false;
-  if (host === "*") return true;
-  if (host.startsWith("*.")) {
-    const base = host.slice(2);
-    return base === domain || browserHostMatchesDomain(domain, base);
-  }
-  const normalized = normalizeBrowserDomain(host);
-  return (
-    normalized !== null &&
-    (normalized === domain || browserHostMatchesDomain(normalized, domain))
-  );
-}
 
 /**
  * Whether the member approved one of the store's unblocked domains (or a

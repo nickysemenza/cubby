@@ -85,6 +85,7 @@ export type PageBundle = {
 export function compactPageBundle(limits: {
   text: number;
   recipeHtml: number;
+  sharedPlatformHosts?: readonly string[];
 }): PageBundle {
   const clean = (value: string | null | undefined) =>
     (value ?? "").replace(/\s+/gu, " ").trim();
@@ -128,6 +129,11 @@ export function compactPageBundle(limits: {
       const url = new URL(raw, location.href);
       if (url.protocol !== "https:" || url.username || url.password)
         return null;
+      if (!keepQuery) {
+        const decodedPath = decodeStrict(url.pathname);
+        if (!decodedPath || decodedPath.some((form) => form.includes("@")))
+          return null;
+      }
       url.hash = "";
       if (!keepQuery) {
         // Parse raw query tokens BEFORE URLSearchParams replaces invalid `%FF`
@@ -1040,41 +1046,37 @@ export function compactPageBundle(limits: {
     /\b(?:buy|again|reorder|track|tracking|cancel|return|refund|invoice|pdf|review|help|support|problem|archive|hide|feedback|write|share|print|download|subscribe|cart|contact)\b/iu;
 
   const SHARED_PLATFORM_HOSTS = new Set([
-    "amazonaws.com",
-    "bigcartel.com",
-    "bigcommerce.com",
-    "cloudfront.net",
+    ...(limits.sharedPlatformHosts ?? []),
     "co.jp",
+    "co.kr",
     "co.nz",
     "co.uk",
+    "co.za",
     "com.au",
-    "ebay.com",
-    "etsy.com",
-    "faire.com",
-    "github.io",
-    "gumroad.com",
-    "mercari.com",
-    "myshopify.com",
-    "pages.dev",
-    "poshmark.com",
-    "shop.app",
-    "shopify.com",
-    "square.site",
-    "storenvy.com",
-    "weebly.com",
+    "com.br",
+    "com.cn",
+    "com.mx",
+    "com.sg",
+    "org.uk",
   ]);
 
   /**
    * Whether `candidateHost` belongs to the same store as `pageHost` (exact
    * match, `www.` sibling, or storefront root of an `account.`/`orders.`
-   * subdomain on a non-platform host). Keeps third-party seller profiles out
-   * of `productUrl`.
+   * subdomain on a non-platform host). Keeps third-party seller profiles and
+   * multi-tenant platform siblings (e.g. `orders.wixsite.com` vs
+   * `www.wixsite.com`) out of `productUrl`.
    */
   const sameStoreHost = (candidateHost: string, pageHost: string) => {
-    const a = candidateHost.toLowerCase();
-    const b = pageHost.toLowerCase();
+    const a = candidateHost.toLowerCase().replace(/\.$/u, "");
+    const b = pageHost.toLowerCase().replace(/\.$/u, "");
+    if (!a || !b) return false;
     if (a === b) return true;
-    if (a === `www.${b}` || b === `www.${a}`) return true;
+    if (
+      (a === `www.${b}` && !SHARED_PLATFORM_HOSTS.has(b)) ||
+      (b === `www.${a}` && !SHARED_PLATFORM_HOSTS.has(a))
+    )
+      return true;
     const pageBase = b.replace(/^(?:account|accounts|orders)\./u, "");
     if (
       pageBase !== b &&
@@ -1244,7 +1246,7 @@ export function compactPageBundle(limits: {
   const BASE_LINE_SELECTOR =
     "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']";
   const SUMMARY_CUE =
-    /\b(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total)\b/iu;
+    /\b(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total|(?:sub-?total|total|shipping|delivery|handling|tax|amount paid|balance due)\s*:)/iu;
   const RECOMMENDATION_HEADING =
     /\b(?:pick up where you left off|customers? also|you (?:may|might) also like|recommended for you|inspired by|similar items?|related products?|frequently bought|more items? to consider|recently viewed|sponsored|keep shopping for|buy again)\b/iu;
 
@@ -1257,7 +1259,9 @@ export function compactPageBundle(limits: {
     ) {
       let precedingHeading: Element | null = null;
       for (const heading of current.querySelectorAll("h1, h2, h3, h4")) {
-        if (!visible(heading)) continue;
+        // Ignore a heading that wraps `element` itself (e.g. `<h3><a>Item</a></h3>`)
+        // so it never masks the section's preceding `<h2>` recommendation title.
+        if (!visible(heading) || heading.contains(element)) continue;
         if (
           (heading.compareDocumentPosition(element) &
             Node.DOCUMENT_POSITION_FOLLOWING) !==
@@ -1284,25 +1288,25 @@ export function compactPageBundle(limits: {
     // a product link + price on the right). Never run inside an existing base
     // row (so innermost-row filtering never truncates `<tr>`/`<li>` evidence),
     // and never walk into chrome, carts, summary totals or recommendations.
-    const productLinkPath = (anchor: HTMLAnchorElement) => {
+    const productLinkKey = (anchor: HTMLAnchorElement) => {
       const safe = productLink(anchor.getAttribute("href"));
       if (!safe) return null;
       const url = new URL(safe);
-      return PRODUCT_HREF_PATH.test(url.pathname)
-        ? url.origin + url.pathname
-        : null;
+      // Include allowlisted `variant`/`sku` query params so two rows sharing
+      // one product path with different variants stay distinct.
+      return PRODUCT_HREF_PATH.test(url.pathname) ? safe : null;
     };
-    const distinctProductPaths = (container: Element) => {
-      const paths = new Set<string>();
+    const distinctProductKeys = (container: Element) => {
+      const keys = new Set<string>();
       for (const anchor of container.querySelectorAll<HTMLAnchorElement>(
         "a[href]",
       )) {
         if (!visible(anchor)) continue;
-        const path = productLinkPath(anchor);
-        if (path) paths.add(path);
-        if (paths.size > 1) return paths.size;
+        const key = productLinkKey(anchor);
+        if (key) keys.add(key);
+        if (keys.size > 1) return keys.size;
       }
-      return paths.size;
+      return keys.size;
     };
     for (const anchor of [
       ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
@@ -1314,7 +1318,7 @@ export function compactPageBundle(limits: {
         insideRecommendationSection(anchor)
       )
         continue;
-      if (!productLinkPath(anchor)) continue;
+      if (!productLinkKey(anchor)) continue;
       const label = clean(visibleText(anchor));
       if (label.length < 2 || ACTION_LINK.test(label)) continue;
       let pricedFallback: Element | null = null;
@@ -1332,12 +1336,14 @@ export function compactPageBundle(limits: {
           current.closest(NON_LINE_CHROME) ||
           current.querySelector(NON_LINE_CHROME) ||
           current.querySelector(BASE_LINE_SELECTOR) ||
-          current.querySelector("select, table")
+          current.querySelector(
+            "select, table, section, article, header, footer",
+          )
         )
           break;
         const text = elementText(current);
         if (text.length > 1_500 || SUMMARY_CUE.test(text)) break;
-        if (distinctProductPaths(current) > 1) break;
+        if (distinctProductKeys(current) > 1) break;
         if (!HAS_MONEY.test(text)) continue;
         if (!pricedFallback) pricedFallback = current;
         if (lineImage(current)) {

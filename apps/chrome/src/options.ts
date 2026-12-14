@@ -1276,7 +1276,7 @@ function renderBackfill(
     const done = progress !== null && !incomplete && progress.mode === mode;
     button.hidden = ids.length === 0 || state.paused || done;
     const retry = progress?.mode === mode && incomplete;
-    button.textContent = `${retry ? "Retry" : mode === "sync" ? "Sync" : "Enrich"} ${ids.length} ${label} ${orders(ids.length)}`;
+    button.textContent = `${retry ? "Retry" : mode === "sync" ? "Sync" : "Enrich"} ${ids.length}${label ? ` ${label}` : ""} ${orders(ids.length)}`;
     button.disabled = false;
     handle(button, "click", () => {
       if (info.tab.id === undefined) return;
@@ -1289,7 +1289,13 @@ function renderBackfill(
       });
     });
   };
-  offer(sync, "sync", syncIds, "missing");
+  const syncLabel =
+    missingCount > 0 && unitemizedCount === 0
+      ? "missing"
+      : missingCount === 0 && unitemizedCount > 0
+        ? "unitemized"
+        : "";
+  offer(sync, "sync", syncIds, syncLabel);
   offer(enrich, "enrich", enrichIds, "existing");
   const origin = state.connection?.origin;
   if (origin && matched.length) {

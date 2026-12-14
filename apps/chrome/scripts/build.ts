@@ -20,7 +20,12 @@ const dist = join(root, "dist");
 const toJs = async (file: string) =>
   stripTypeScriptTypes(await readFile(file, "utf8"), {
     mode: "strip",
-  }).replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2");
+  })
+    .replaceAll(/(from\s+["']\.\/[^"']+)\.ts(["'])/gu, "$1.js$2")
+    .replaceAll(
+      /from\s+["']@cubby\/shared\/browser-domains["']/gu,
+      'from "./browser-domains.js"',
+    );
 
 function gitBuildLabel() {
   const git = (...args: string[]) =>
@@ -70,6 +75,10 @@ for (const name of await readdir(src)) {
     );
   else await cp(from, join(dist, name));
 }
+await writeFile(
+  join(dist, "browser-domains.js"),
+  await toJs(join(repo, "packages/shared/src/browser-domains.ts")),
+);
 await writeFile(
   join(dist, "capture-origins.js"),
   `export const CAPTURE_ORIGINS = ${JSON.stringify(captureOrigins)};\n`,

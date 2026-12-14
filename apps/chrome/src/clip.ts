@@ -12,6 +12,11 @@
  * `expectedOrderId`) gets nothing sent when the page shows another.
  */
 import {
+  MARKETPLACE_DOMAINS,
+  SHARED_COMMERCE_PLATFORM_DOMAINS,
+} from "@cubby/shared/browser-domains";
+
+import {
   bareUrl,
   clipSummary,
   enrichmentSummary,
@@ -60,7 +65,15 @@ import {
   type PendingCover,
 } from "./state.ts";
 
-const BUNDLE_LIMITS = { text: 12_000, recipeHtml: 60_000 };
+const SHARED_PLATFORM_HOSTS = [
+  ...SHARED_COMMERCE_PLATFORM_DOMAINS,
+  ...MARKETPLACE_DOMAINS,
+];
+const BUNDLE_LIMITS = {
+  text: 12_000,
+  recipeHtml: 60_000,
+  sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
+};
 /** Distinct order-line thumbnails staged per clip (one media-upload call). */
 const MAX_LINE_IMAGES = 10;
 
@@ -147,7 +160,15 @@ export async function readBundle(
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId },
     func: compactPageBundle,
-    args: [light ? { text: 0, recipeHtml: 0 } : BUNDLE_LIMITS],
+    args: [
+      light
+        ? {
+            text: 0,
+            recipeHtml: 0,
+            sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
+          }
+        : BUNDLE_LIMITS,
+    ],
   });
   const bundle = injected?.result ?? null;
   // The page may have navigated to a denied URL while it was read, or

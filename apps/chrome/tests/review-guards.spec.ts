@@ -670,14 +670,30 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
             <a href="/dp/SYN0000044">Synthetic Milk Pitcher</a>
             <span>$28.00</span>
           </div>
+          <div class="variant-group">
+            <div class="variant-row-a">
+              <a href="/products/synthetic-shirt?variant=small">Synthetic Linen Shirt S</a>
+              <span>$32.00</span>
+            </div>
+            <div class="variant-row-b">
+              <img src="https://cdn.shop.example/files/mug.png" width="80" height="80" alt="Shirt M" />
+              <a href="/products/synthetic-shirt?variant=medium">Synthetic Linen Shirt M</a>
+              <span>$34.00</span>
+            </div>
+          </div>
           <div class="orphan-wrapper">
             <div class="unpriced-link"><a href="/dp/SYN0000099">Synthetic Unpriced Note</a></div>
-            <div class="summary-block">Grand Total: $43.00</div>
+            <div class="summary-block">Total: $109.00</div>
           </div>
+          <div class="orphan-section-wrapper">
+            <div class="unpriced-link"><a href="/dp/SYN0000098">Synthetic Second Unpriced</a></div>
+            <section>Shipping: $12.00</section>
+          </div>
+          <a href="/products/alice%40example.com">Synthetic Bad Link</a>
           <div class="recs-block">
             <h2>Customers also bought</h2>
             <div class="rec-card">
-              <a href="/dp/REC0000088">Synthetic Suggested Grinder</a>
+              <h3><a href="/dp/REC0000088">Synthetic Suggested Grinder</a></h3>
               <span>$59.00</span>
             </div>
           </div>
@@ -706,6 +722,18 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
         title: "Synthetic Milk Pitcher",
         amount: 28,
         productUrl: "https://account.shop.example/dp/SYN0000044",
+      }),
+      expect.objectContaining({
+        title: "Synthetic Linen Shirt S",
+        amount: 32,
+        productUrl:
+          "https://account.shop.example/products/synthetic-shirt?variant=small",
+      }),
+      expect.objectContaining({
+        title: "Synthetic Linen Shirt M",
+        amount: 34,
+        productUrl:
+          "https://account.shop.example/products/synthetic-shirt?variant=medium",
       }),
     ]);
     expect(JSON.stringify(clipBody(harness))).not.toContain("alice%40example");
