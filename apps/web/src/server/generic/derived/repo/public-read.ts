@@ -3,7 +3,10 @@ import { dataQuality, scoredEntities } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import { storedProjectionVersionsSchema } from "@cubby/schemas/field-envelope";
+import {
+  storedProjectionVersionsSchema,
+  unwrapFieldEnvelope,
+} from "@cubby/schemas/field-envelope";
 import { fieldResolutionsSchema } from "@cubby/schemas/field-resolution";
 import { parseShortcode } from "@cubby/shared";
 import { z } from "zod";
@@ -89,8 +92,9 @@ function nestedReadSchema(
 ): z.core.$ZodType | undefined {
   if (schema.shape[key]) return schema.shape[key];
   const fields = schema.shape.fields;
-  const envelope =
-    fields instanceof z.ZodObject ? fields.shape[key] : undefined;
+  const envelope = unwrapFieldEnvelope(
+    fields instanceof z.ZodObject ? fields.shape[key] : undefined,
+  );
   if (!envelope) return undefined;
   const result =
     envelope instanceof z.ZodObject ? envelope.shape.result : undefined;

@@ -24,7 +24,7 @@ type ExtractedNotice = {
   event?: MailFinancialEventModelOutput;
 };
 
-const decimal = String.raw`(?:-?(?:[$€£¥])?)(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?`;
+const decimal = String.raw`(?:-?(?:[$\u20ac£¥])?)(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?`;
 const moneyLiteral = String.raw`(?:${decimal} [A-Z]{3}|[A-Z]{3} ${decimal})`;
 
 function collect(text: string, pattern: RegExp, group = 1) {
@@ -70,7 +70,7 @@ function readLabeledAmounts(text: string, label: string) {
   return collect(
     text,
     new RegExp(
-      String.raw`(?:^|\n)[ ]*${label}(?:[ ]*:[ ]*|[ ]+(?=[-0-9$€£¥]|[A-Z]{3}[ ]+[-0-9$€£¥]))([^\n]+)`,
+      String.raw`(?:^|\n)[ ]*${label}(?:[ ]*:[ ]*|[ ]+(?=[-0-9$\u20ac£¥]|[A-Z]{3}[ ]+[-0-9$\u20ac£¥]))([^\n]+)`,
       "giu",
     ),
   ).map((literal) => literal.trim());

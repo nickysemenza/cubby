@@ -60,6 +60,7 @@ import {
   executePurchaseAgentMutation,
   purchaseAgentSelfGoverned,
 } from "~/server/mcp/purchase-agent-protocol";
+import type { McpToolSource, McpToolSources } from "~/server/mcp/tool-binding";
 import { dispatchOperation } from "~/server/operation-runtime/operation-dispatch.server";
 import {
   type OperationStage,
@@ -206,7 +207,9 @@ function remember<T>(
   map.set(server, existing);
 }
 
-function annotationsFor(tool: McpToolBindings[string]): ToolAnnotations {
+function annotationsFor(
+  tool: Pick<McpToolSource, "readOnly" | "destructive" | "openWorld">,
+): ToolAnnotations {
   return {
     readOnlyHint: tool.readOnly,
     destructiveHint: tool.readOnly ? false : tool.destructive,
@@ -300,7 +303,9 @@ function deadlineSuffix(write: boolean, elapsedMs: number) {
 function inputNext(tool: CompiledTool, operationName: string) {
   if (tool.compact && operationName === `${tool.name}.describe`)
     return "Call describe with input.actions naming one or more available actions.";
-  const action = tool.actions.get(operationName.split(".")[1] ?? "");
+  const action = tool.loaded
+    ? tool.actions.get(operationName.split(".")[1] ?? "")
+    : undefined;
   return tool.compact && action
     ? `Correct the input from issues, or call describe with input.actions ["${shortName(action)}"] for the full contract, then retry.`
     : "Correct the input from issues, then retry.";
@@ -872,9 +877,11 @@ function toolSchema(
 
 /**
  * One generated tool. `createMcpServer` runs per request and a call reaches
- * one tool, so registration reads only the binding: the action schemas, the
- * published JSON Schema and the description each compile once per isolate,
- * when a call, `describe`, `tools/list` or the agent catalog first reads them.
+ * one tool, so registration reads only the tool's generated metadata: its
+ * binding (the contracts and kernel verbs behind its actions) loads on the
+ * first call, `describe` or `tools/list` that needs it (`load`), and the
+ * action schemas, the published JSON Schema and the description each compile
+ * once per isolate when first read.
  */
 class CompiledTool implements ToolListing {
   readonly name: string;
@@ -885,7 +892,9 @@ class CompiledTool implements ToolListing {
   readonly meta?: { readonly ui: { readonly resourceUri: string } };
   readonly compact: boolean;
   readonly actionNames: readonly string[];
-  readonly #binding: McpToolBindings[string];
+  #binding?: McpToolBindings[string];
+  readonly #loadBinding: () => Promise<McpToolBindings[string]>;
+  #loading?: Promise<void>;
   #actions?: Map<string, CompiledAction>;
   #published?: {
     readonly description: string;
@@ -895,38 +904,54 @@ class CompiledTool implements ToolListing {
 
   constructor(
     name: string,
-    binding: McpToolBindings[string],
+    source: McpToolSource,
     declaration: string,
+    binding?: McpToolBindings[string],
   ) {
     this.name = name;
+    this.#loadBinding = source.load;
     this.#binding = binding;
     this.declaration = declaration;
-    this.annotations = annotationsFor(binding);
-    this.actionNames = Object.keys(binding.actions);
+    this.annotations = annotationsFor(source);
+    this.actionNames = source.actionNames;
     this.compact = true;
-    const uiResources = [
-      ...new Set(
-        Object.values(binding.actions).flatMap(({ spec }) =>
-          spec.uiResourceUri ? [spec.uiResourceUri] : [],
-        ),
-      ),
-    ];
-    if (
-      uiResources.length > 1 ||
-      (uiResources.length && this.actionNames.length !== 1)
-    )
+    if (source.uiResourceUri && this.actionNames.length !== 1)
       throw new Error(
         `MCP render tool ${name} must own one action and one UI resource`,
       );
-    this.uiResourceUri = uiResources[0];
+    this.uiResourceUri = source.uiResourceUri;
     this.meta = this.uiResourceUri
       ? { ui: { resourceUri: this.uiResourceUri } }
       : undefined;
   }
 
+  get loaded(): boolean {
+    return this.#binding !== undefined;
+  }
+
+  /** Load this tool's binding; every reader of `actions` awaits it first. */
+  load(): Promise<void> {
+    if (this.#binding) return Promise.resolve();
+    this.#loading ??= this.#loadBinding().then(
+      (binding) => {
+        this.#binding = binding;
+      },
+      (error: unknown) => {
+        this.#loading = undefined;
+        throw error;
+      },
+    );
+    return this.#loading;
+  }
+
   get actions(): ReadonlyMap<string, CompiledAction> {
+    const loaded = this.#binding;
+    if (!loaded)
+      throw new Error(
+        `MCP tool ${this.name} was used before its binding loaded`,
+      );
     this.#actions ??= new Map(
-      Object.entries(this.#binding.actions).map(([action, binding]) => [
+      Object.entries(loaded.actions).map(([action, binding]) => [
         action,
         compileAction(`${this.name}.${action}`, binding),
       ]),
@@ -981,18 +1006,52 @@ class CompiledTool implements ToolListing {
   }
 }
 
-const compiledTools = new WeakMap<McpToolBindings, CompiledTool[]>();
+const compiledTools = new WeakMap<
+  McpToolBindings | McpToolSources,
+  CompiledTool[]
+>();
 
+const isBound = (
+  tool: McpToolBindings[string] | McpToolSource,
+): tool is McpToolBindings[string] => "actions" in tool;
+
+/** An already bound tool's metadata, as the generated sources carry it. */
+function boundSource(binding: McpToolBindings[string]): McpToolSource {
+  const uiResources = [
+    ...new Set(
+      Object.values(binding.actions).flatMap(({ spec }) =>
+        spec.uiResourceUri ? [spec.uiResourceUri] : [],
+      ),
+    ),
+  ];
+  if (uiResources.length > 1)
+    throw new Error("An MCP render tool must own one UI resource");
+  return {
+    readOnly: binding.readOnly,
+    destructive: binding.destructive,
+    openWorld: binding.openWorld,
+    actionNames: Object.keys(binding.actions),
+    ...(uiResources[0] ? { uiResourceUri: uiResources[0] } : {}),
+    load: () => Promise.resolve(binding),
+  };
+}
+
+/**
+ * Bound registries (tests, the catalog snapshot) compile in place; the
+ * Worker's generated sources load each tool's binding on use.
+ */
 function compileTools(
-  bindings: McpToolBindings,
+  bindings: McpToolBindings | McpToolSources,
   descriptions: Readonly<Record<string, { description: string }>>,
 ): CompiledTool[] {
   const cached = compiledTools.get(bindings);
   if (cached) return cached;
-  const tools = Object.entries(bindings).map(
-    ([name, tool]) =>
-      new CompiledTool(name, tool, descriptions[name]?.description ?? name),
-  );
+  const tools = Object.entries(bindings).map(([name, tool]) => {
+    const declaration = descriptions[name]?.description ?? name;
+    return isBound(tool)
+      ? new CompiledTool(name, boundSource(tool), declaration, tool)
+      : new CompiledTool(name, tool, declaration);
+  });
   compiledTools.set(bindings, tools);
   return tools;
 }
@@ -1142,7 +1201,7 @@ const registeredOutput = z.looseObject({});
 
 export function registerMcpTools(
   server: McpServer,
-  bindings: McpToolBindings,
+  bindings: McpToolBindings | McpToolSources,
   descriptions: Readonly<Record<string, { description: string }>>,
   runtime: McpToolRegistrationRuntime = {},
 ): void {
@@ -1168,6 +1227,8 @@ function registerCompiledTool(
 ): void {
   remember(toolActionNames, server, tool.name, new Set(tool.actionNames));
   remember(toolEntityExtractors, server, tool.name, (params) => {
+    // A call that failed to load its binding acted on nothing.
+    if (!tool.loaded) return [];
     const call = toolCall(tool, params);
     if (call.kind !== "action") return [];
     const { action } = call;
@@ -1208,6 +1269,7 @@ function registerCompiledTool(
         );
       };
       try {
+        await tool.load();
         const parsed = toolCall(tool, params);
         if (parsed.kind === "describe") {
           operationName = `${tool.name}.describe`;
@@ -1419,7 +1481,7 @@ function registerCompiledTool(
 
 /** The registered household actions with their generated schemas. */
 export function compiledMcpTools(
-  bindings: McpToolBindings,
+  bindings: McpToolBindings | McpToolSources,
   descriptions: Readonly<Record<string, { description: string }>>,
 ): readonly CompiledTool[] {
   return compileTools(bindings, descriptions);

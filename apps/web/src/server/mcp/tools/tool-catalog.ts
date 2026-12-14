@@ -7,6 +7,7 @@ import {
 import { type JSONType, z } from "zod";
 
 import { advertisedJsonSchema } from "./tool-json-schema";
+import { packedToolList } from "./tool-list-data";
 
 type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
 
@@ -53,6 +54,8 @@ export function getRegisteredTool(
  * and precise output schema are getters the first `tools/list` pays for.
  */
 export interface ToolListing {
+  /** Loads what the getters below read; `tools/list` awaits every listing. */
+  load(): Promise<void>;
   readonly description: string;
   readonly inputJsonSchema: JsonObject;
   /** The precise output, where the SDK registration carries an open object. */
@@ -129,18 +132,39 @@ function listedToolJson(
   return json;
 }
 
-/** Publish the generated catalog for every authenticated principal. */
-export function installMockStrippedListToolsHandler(server: McpServer): void {
+/** Build a listing from the live registry for development and the Worker build. */
+export async function compileToolList(
+  server: McpServer,
+): Promise<ListToolsResult> {
   const registeredTools = getRegisteredTools(server);
+  const declared = declaredListings.get(server);
+  await Promise.all(
+    Object.entries(registeredTools).map(([name, tool]) =>
+      tool.enabled
+        ? (declared?.get(name)?.load() ?? Promise.resolve())
+        : Promise.resolve(),
+    ),
+  );
+  const tools = Object.entries(registeredTools)
+    .filter(([, tool]) => tool.enabled)
+    .map(([name, tool]) => listedToolJson(name, tool, declared?.get(name)));
+  // Each entry was validated when it was serialized; every request gets
+  // its own copy because the SDK's encoder spreads into the result.
+  const result: ListToolsResult = JSON.parse(`{"tools":[${tools.join(",")}]}`);
+  return result;
+}
+
+/** Every authenticated principal sees the same catalog. Authorization still
+ * runs on every call. Each response owns its parsed copy. */
+export function installMockStrippedListToolsHandler(server: McpServer): void {
   server.server.setRequestHandler("tools/list", async () => {
-    const declared = declaredListings.get(server);
-    const tools = Object.entries(registeredTools)
-      .filter(([, tool]) => tool.enabled)
-      .map(([name, tool]) => listedToolJson(name, tool, declared?.get(name)));
-    // Each entry was validated when it was serialized; every request gets
-    // its own copy because the SDK's encoder spreads into the result.
+    if (!packedToolList) return compileToolList(server);
+    const bytes = Uint8Array.from(atob(packedToolList), (c) => c.charCodeAt(0));
+    const stream = new Response(bytes).body!.pipeThrough(
+      new DecompressionStream("gzip"),
+    );
     const result: ListToolsResult = JSON.parse(
-      `{"tools":[${tools.join(",")}]}`,
+      await new Response(stream).text(),
     );
     return result;
   });

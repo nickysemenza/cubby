@@ -2,7 +2,7 @@ import {
   storedFieldDecision,
   type StoredFieldDecision,
 } from "@cubby/schemas/derived-value";
-import { storedResultSchemas } from "@cubby/schemas/entity-stored-derived";
+import { storedResultSchemas } from "@cubby/schemas/entity-stored-results";
 
 /**
  * The compute seam for stored derived values. An adapter receives a batch of

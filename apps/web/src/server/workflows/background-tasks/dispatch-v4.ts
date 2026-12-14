@@ -6,58 +6,13 @@ import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
-import * as vision from "~/server/ai/enrichment/location-vision";
-import {
-  runFieldFillJob,
-  runRecordAnalysisJob,
-} from "~/server/ai/fields/fill-job";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import type { Database } from "~/server/db/database";
 import {
   databaseForTransaction,
   withTransaction,
 } from "~/server/db/helpers/core";
-import { calendarFeedStateFor } from "~/server/domains/calendar/repo/client";
-import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
-import { snapUnsettledForeignPurchasesFx } from "~/server/domains/fx/repo/fx-snap";
-import {
-  pruneImageProcessingEvents,
-  readImageEventPrunePage,
-} from "~/server/domains/image-processing/repo/image-processing-history";
-import { ringDueDeviceWork } from "~/server/domains/image-processing/repo/image-processing-ring";
-import { dispatchDueCloudImageJobs } from "~/server/domains/image-processing/service/dispatch";
-import { extractAndStoreImageMetadata } from "~/server/domains/image/service/image-metadata-extraction.service";
-import { launchMaintenanceRun } from "~/server/domains/maintenance/service/maintenance.service";
-import { markMealRecipeDecisionTotalsStaleForWrite } from "~/server/domains/meal/repo/decision-totals";
-import { processMessageIntakeJob } from "~/server/domains/message-intake/operations/process-message-job";
-import { pruneReceiptsBefore } from "~/server/domains/message-intake/repo/receipt-queries";
-import { runDirectProductCoverLookup } from "~/server/domains/product/service/cover-lookup";
-import {
-  reconcileHistoricalMailDiscovery,
-  startMailDiscovery,
-} from "~/server/domains/purchase-import/operations/gmail/discovery";
-import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmail/provider";
-import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
-import { admitRetainedMailClassification } from "~/server/domains/purchase-import/service/gmail/retained-classification-admission";
-import {
-  registerShipmentWithParcel,
-  runParcelSync,
-} from "~/server/domains/shipment/operations/parcel-sync";
-import { pollDueTrackingLinks } from "~/server/domains/shipment/operations/tracking-links";
-import { runDirectShopDiscovery } from "~/server/domains/shop/operations/sync";
-import { executeDrainStatementHistoryPage } from "~/server/domains/transaction-import/service/drain-statement-history";
 import { withWorkContext } from "~/server/errors/work-errors";
-import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
-import { latestSweepMarker } from "~/server/generic/derived/repo/write-capture";
-import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
-import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
-import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
-import { recoverStrandedSweeps } from "~/server/generic/derived/service/recompute-status";
-import { sweepDerivedTargetPage } from "~/server/generic/derived/service/refresh";
-import { syncEmbeddings } from "~/server/generic/embedding/service/embedding-sync";
-import { syncPhotoEmbeddings } from "~/server/generic/embedding/service/photo-embedding-sync";
-import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
-import { pruneOrphanedOAuthClients } from "~/server/http/oauth/oauth-consent";
 import {
   acquireCronGateSlot,
   getCronGateStub,
@@ -78,11 +33,182 @@ import type {
   DirectPageResult,
   PageJson,
 } from "~/server/workflows/background-tasks/direct-page";
-import { discoverPurchases } from "~/server/workflows/catch-up";
-import { derivedComputes } from "~/server/workflows/derived-computes";
-import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 
 const log = createLogger("background-v4");
+
+/**
+ * Each job family loads when a message of its kind arrives. A queue isolate
+ * serves a few kinds at a time, and importing every family up front held
+ * every domain's schemas and services in each one (#5075). Batches still run
+ * their messages serially in order; a loaded family stays cached.
+ */
+function lazyJob<
+  Module extends Record<Name, (...args: never[]) => Promise<unknown>>,
+  Name extends keyof Module,
+>(load: () => Promise<Module>, name: Name): Module[Name] {
+  const job = async (...args: never[]) => (await load())[name](...args);
+  // SAFETY: `job` forwards its arguments to the loaded export and returns
+  // its promise, so it has the export's own async signature.
+  return job as Module[Name];
+}
+
+const runFieldFillJob = lazyJob(
+  () => import("~/server/ai/fields/fill-job"),
+  "runFieldFillJob",
+);
+const runRecordAnalysisJob = lazyJob(
+  () => import("~/server/ai/fields/fill-job"),
+  "runRecordAnalysisJob",
+);
+const calendarFeedStateFor = lazyJob(
+  () => import("~/server/domains/calendar/repo/client"),
+  "calendarFeedStateFor",
+);
+const reconcileEmail = lazyJob(
+  () => import("~/server/domains/email/repo/reconcile-email"),
+  "reconcileEmail",
+);
+const snapUnsettledForeignPurchasesFx = lazyJob(
+  () => import("~/server/domains/fx/repo/fx-snap"),
+  "snapUnsettledForeignPurchasesFx",
+);
+const pruneImageProcessingEvents = lazyJob(
+  () =>
+    import("~/server/domains/image-processing/repo/image-processing-history"),
+  "pruneImageProcessingEvents",
+);
+const readImageEventPrunePage = lazyJob(
+  () =>
+    import("~/server/domains/image-processing/repo/image-processing-history"),
+  "readImageEventPrunePage",
+);
+const ringDueDeviceWork = lazyJob(
+  () => import("~/server/domains/image-processing/repo/image-processing-ring"),
+  "ringDueDeviceWork",
+);
+const dispatchDueCloudImageJobs = lazyJob(
+  () => import("~/server/domains/image-processing/service/dispatch"),
+  "dispatchDueCloudImageJobs",
+);
+const extractAndStoreImageMetadata = lazyJob(
+  () =>
+    import("~/server/domains/image/service/image-metadata-extraction.service"),
+  "extractAndStoreImageMetadata",
+);
+const launchMaintenanceRun = lazyJob(
+  () => import("~/server/domains/maintenance/service/maintenance.service"),
+  "launchMaintenanceRun",
+);
+const markMealRecipeDecisionTotalsStaleForWrite = lazyJob(
+  () => import("~/server/domains/meal/repo/decision-totals"),
+  "markMealRecipeDecisionTotalsStaleForWrite",
+);
+const processMessageIntakeJob = lazyJob(
+  () =>
+    import("~/server/domains/message-intake/operations/process-message-job"),
+  "processMessageIntakeJob",
+);
+const pruneReceiptsBefore = lazyJob(
+  () => import("~/server/domains/message-intake/repo/receipt-queries"),
+  "pruneReceiptsBefore",
+);
+const runDirectProductCoverLookup = lazyJob(
+  () => import("~/server/domains/product/service/cover-lookup"),
+  "runDirectProductCoverLookup",
+);
+const reconcileHistoricalMailDiscovery = lazyJob(
+  () => import("~/server/domains/purchase-import/operations/gmail/discovery"),
+  "reconcileHistoricalMailDiscovery",
+);
+const startMailDiscovery = lazyJob(
+  () => import("~/server/domains/purchase-import/operations/gmail/discovery"),
+  "startMailDiscovery",
+);
+const readMailImportSettings = lazyJob(
+  () => import("~/server/domains/purchase-import/repo/mail-import-settings"),
+  "readMailImportSettings",
+);
+const admitRetainedMailClassification = lazyJob(
+  () =>
+    import("~/server/domains/purchase-import/service/gmail/retained-classification-admission"),
+  "admitRetainedMailClassification",
+);
+const registerShipmentWithParcel = lazyJob(
+  () => import("~/server/domains/shipment/operations/parcel-sync"),
+  "registerShipmentWithParcel",
+);
+const runParcelSync = lazyJob(
+  () => import("~/server/domains/shipment/operations/parcel-sync"),
+  "runParcelSync",
+);
+const pollDueTrackingLinks = lazyJob(
+  () => import("~/server/domains/shipment/operations/tracking-links"),
+  "pollDueTrackingLinks",
+);
+const runDirectShopDiscovery = lazyJob(
+  () => import("~/server/domains/shop/operations/sync"),
+  "runDirectShopDiscovery",
+);
+const executeDrainStatementHistoryPage = lazyJob(
+  () =>
+    import("~/server/domains/transaction-import/service/drain-statement-history"),
+  "executeDrainStatementHistoryPage",
+);
+const requestDerivedCatchUp = lazyJob(
+  () => import("~/server/generic/derived/repo/rebuild"),
+  "requestDerivedCatchUp",
+);
+const latestSweepMarker = lazyJob(
+  () => import("~/server/generic/derived/repo/write-capture"),
+  "latestSweepMarker",
+);
+const catchUpDerivedPage = lazyJob(
+  () => import("~/server/generic/derived/service/catch-up"),
+  "catchUpDerivedPage",
+);
+const drainDerivedWrites = lazyJob(
+  () => import("~/server/generic/derived/service/drain"),
+  "drainDerivedWrites",
+);
+const rebuildSnapshotPage = lazyJob(
+  () => import("~/server/generic/derived/service/rebuild"),
+  "rebuildSnapshotPage",
+);
+const recoverStrandedSweeps = lazyJob(
+  () => import("~/server/generic/derived/service/recompute-status"),
+  "recoverStrandedSweeps",
+);
+const sweepDerivedTargetPage = lazyJob(
+  () => import("~/server/generic/derived/service/refresh"),
+  "sweepDerivedTargetPage",
+);
+const syncEmbeddings = lazyJob(
+  () => import("~/server/generic/embedding/service/embedding-sync"),
+  "syncEmbeddings",
+);
+const syncPhotoEmbeddings = lazyJob(
+  () => import("~/server/generic/embedding/service/photo-embedding-sync"),
+  "syncPhotoEmbeddings",
+);
+const dispatchBackgroundAlerts = lazyJob(
+  () => import("~/server/generic/push/repo/delivery"),
+  "dispatchBackgroundAlerts",
+);
+const pruneOrphanedOAuthClients = lazyJob(
+  () => import("~/server/http/oauth/oauth-consent"),
+  "pruneOrphanedOAuthClients",
+);
+const discoverPurchases = lazyJob(
+  () => import("~/server/workflows/catch-up"),
+  "discoverPurchases",
+);
+const executeRunStepJob = lazyJob(
+  () => import("~/server/workflows/runs/run-step-executor"),
+  "executeRunStepJob",
+);
+
+const loadDerivedComputes = async () =>
+  (await import("~/server/workflows/derived-computes")).derivedComputes;
 
 /** Message intake receipts are an operational ledger, kept 30 days. */
 const MESSAGE_INTAKE_RETENTION_DAYS = 30;
@@ -301,6 +427,10 @@ async function runScheduledJob(
   try {
     switch (jobKey) {
       case "mailbox-discovery": {
+        // The Gmail provider module reaches the email repository; load it
+        // with the job that uses it.
+        const { gmailOAuthConfigured } =
+          await import("~/server/domains/purchase-import/repo/gmail/provider");
         if (gmailOAuthConfigured()) {
           const txRunner = <T>(work: (tx: Database) => Promise<T>) =>
             withTransaction(db, async (tx) => work(databaseForTransaction(tx)));
@@ -482,7 +612,8 @@ async function runScheduledJob(
           db,
           "derived_snapshot",
           null,
-          (claim) => rebuildSnapshotPage(db, derivedComputes, null, claim),
+          async (claim) =>
+            rebuildSnapshotPage(db, await loadDerivedComputes(), null, claim),
           singletonSweep("derived_snapshot"),
         );
         break;
@@ -552,10 +683,10 @@ async function runBackgroundJobV4(
         db,
         "derived_snapshot",
         message.cursor ?? null,
-        (claim) =>
+        async (claim) =>
           rebuildSnapshotPage(
             db,
-            derivedComputes,
+            await loadDerivedComputes(),
             message.cursor ?? null,
             claim,
           ),
@@ -563,8 +694,8 @@ async function runBackgroundJobV4(
       );
       return;
     case "derived_drain": {
-      const outcome = await timedPage("derived.drain", () =>
-        drainDerivedWrites(db, derivedComputes, {
+      const outcome = await timedPage("derived.drain", async () =>
+        drainDerivedWrites(db, await loadDerivedComputes(), {
           reconcilers: {
             emailState: async (database, ids) => {
               for (const id of ids) await reconcileEmail(database, id);
@@ -620,7 +751,7 @@ async function runBackgroundJobV4(
         async () => {
           const page = await sweepDerivedTargetPage(
             db,
-            derivedComputes,
+            await loadDerivedComputes(),
             target,
             message.cursor ?? null,
           );
@@ -672,8 +803,13 @@ async function runBackgroundJobV4(
         db,
         "derived_catch_up",
         initialCursor,
-        (claim) =>
-          catchUpDerivedPage(db, derivedComputes, initialCursor, claim),
+        async (claim) =>
+          catchUpDerivedPage(
+            db,
+            await loadDerivedComputes(),
+            initialCursor,
+            claim,
+          ),
         {
           allowWhenActive: initialCursor !== null,
           ...singletonSweep("derived_catch_up"),
@@ -718,6 +854,7 @@ async function runBackgroundJobV4(
     }
     case "location_inventory": {
       if (!message.locationId) return;
+      const vision = await import("~/server/ai/enrichment/location-vision");
       try {
         await vision.detectInventoryItems(
           db,

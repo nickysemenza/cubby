@@ -18,6 +18,7 @@
     "test:e2e": "nx run @cubby/web:build-cf --outputStyle=stream && NODE_ENV=test node tooling/dev-services/test-services.ts -- playwright test",
     "test:e2e:household": "pnpm test:e2e --project=\"Household exploration\"",
     "eval:mail-replay": "nx run @cubby/web:build-cf --outputStyle=stream && NODE_ENV=test node tooling/dev-services/test-services.ts -- vp test run --project live-eval --silent=false src/server/domains/purchase-import/repo/mail-outcome/replay.live-eval.test.ts",
+    "bench:memory": "nx run @cubby/web:build-cf --outputStyle=stream && node tooling/workerd/memory-bench.ts",
     "eval:mail-replay:stdin": "vpx tooling/ai/mail-replay-stdin.ts",
     "eval:agent-models": "nx run @cubby/web:build-cf --outputStyle=stream && NODE_ENV=test node tooling/dev-services/test-services.ts -- vp test run --project live-eval src/server/domains/purchase-import/repo/agent-model-eval.live-eval.test.ts",
     "eval:mail-prompts:stdin": "vpx tooling/ai/mail-prompt-stdin.ts",

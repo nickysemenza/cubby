@@ -39,7 +39,27 @@ const BROWSER_DISPATCH_CHUNK =
   /(?:^|\/)assets\/server\/operation-runtime\/browser-operation-dispatch\.js$/;
 
 type Closure = { files: string[]; bytes: number };
-type ClosureScope = "entry" | "browserDispatch" | "firstRequest";
+
+/**
+ * Lazily loaded Worker paths measured from their own chunk (#5075): what one
+ * invocation of each initializes before reaching a handler. A rename fails the
+ * check instead of silently measuring nothing.
+ */
+const ROOTED_CLOSURES = {
+  /** The import Run coordinator's services, loaded for every dispatch and turn. */
+  coordinatorServices:
+    "assets/server/domains/purchase-import/operations/agent-services.js",
+  /** The queue consumer's job dispatcher, before it loads a job family. */
+  backgroundDispatch: "assets/server/workflows/background-tasks/dispatch-v4.js",
+  /** The MCP server, before any tool loads its binding. */
+  mcpServer: "assets/server/mcp/server.js",
+} as const;
+
+type ClosureScope =
+  | "entry"
+  | "browserDispatch"
+  | "firstRequest"
+  | keyof typeof ROOTED_CLOSURES;
 
 function listJs(root: string, directory = ""): string[] {
   return readdirSync(path.join(root, directory), {
@@ -71,10 +91,17 @@ function measureServerClosure(root: string) {
     ),
   ];
 
-  // Breadth-first so each chunk keeps its shortest chain from the entry.
-  const traceImports = (importsFor: (file: string) => string[]) => {
-    const parent = new Map<string, string | null>([["index.js", null]]);
-    const queue = ["index.js"];
+  // Breadth-first so each chunk keeps its shortest chain from the root.
+  const traceImports = (
+    importsFor: (file: string) => string[],
+    root = "index.js",
+  ) => {
+    if (!sources.has(root))
+      throw new Error(
+        `Worker chunk ${root} is missing; update ROOTED_CLOSURES in check-server-closure.ts.`,
+      );
+    const parent = new Map<string, string | null>([[root, null]]);
+    const queue = [root];
     for (let file = queue.shift(); file; file = queue.shift()) {
       for (const target of importsFor(file)) {
         if (parent.has(target) || !sources.has(target)) continue;
@@ -92,7 +119,19 @@ function measureServerClosure(root: string) {
     ),
   ]);
   const parent = traceImports(requestPathImports);
-  const graphs = { entry, browserDispatch, firstRequest: parent };
+  const staticImports = (file: string) => importsOf(file, STATIC_IMPORT);
+  const rooted = {
+    coordinatorServices: traceImports(
+      staticImports,
+      ROOTED_CLOSURES.coordinatorServices,
+    ),
+    backgroundDispatch: traceImports(
+      staticImports,
+      ROOTED_CLOSURES.backgroundDispatch,
+    ),
+    mcpServer: traceImports(staticImports, ROOTED_CLOSURES.mcpServer),
+  };
+  const graphs = { entry, browserDispatch, firstRequest: parent, ...rooted };
 
   const closure = (files: Iterable<string>): Closure => {
     const list = [...files];
@@ -105,6 +144,9 @@ function measureServerClosure(root: string) {
     entry: closure(entry.keys()),
     browserDispatch: closure(browserDispatch.keys()),
     firstRequest: closure(parent.keys()),
+    coordinatorServices: closure(rooted.coordinatorServices.keys()),
+    backgroundDispatch: closure(rooted.backgroundDispatch.keys()),
+    mcpServer: closure(rooted.mcpServer.keys()),
     total: closure(sources.keys()),
     chainTo(file: string, scope: ClosureScope = "firstRequest"): string[] {
       const graph = graphs[scope];
@@ -203,6 +245,40 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
     label: "generated entity metadata",
     test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
   },
+  // #5075: the coordinator lists tools from its catalog snapshot and loads the
+  // MCP ingress on its first delegated call.
+  {
+    scope: "coordinatorServices",
+    label: "MCP server, ingress or tool registry",
+    test: /(?:^|\/)apps\/web\/src\/server\/mcp\/(?:server|http-handler|auth|tool-bindings|tool-binding|kernel-actions|tools\/tool-registration)\.ts$/,
+  },
+  {
+    scope: "coordinatorServices",
+    label: "operation contract barrel",
+    test: /(?:^|\/)apps\/web\/src\/contracts\/index\.ts$/,
+  },
+  // Each job family loads with its message kind.
+  {
+    scope: "backgroundDispatch",
+    label: "Run step executor or coordinator services",
+    test: /(?:^|\/)apps\/web\/src\/server\/(?:workflows\/runs\/run-step-executor|domains\/purchase-import\/operations\/agent-services)\.ts$/,
+  },
+  {
+    scope: "backgroundDispatch",
+    label: "MCP server or tool registry",
+    test: /(?:^|\/)apps\/web\/src\/server\/mcp\/(?:server|tool-bindings|kernel-actions)\.ts$/,
+  },
+  // A tool's binding (its contracts, or the entity kernel) loads on its call.
+  {
+    scope: "mcpServer",
+    label: "operation contract barrel or eager tool registry",
+    test: /(?:^|\/)apps\/web\/src\/(?:contracts\/index|server\/mcp\/tool-bindings)\.ts$/,
+  },
+  {
+    scope: "mcpServer",
+    label: "entity kernel MCP actions",
+    test: /(?:^|\/)apps\/web\/src\/server\/mcp\/kernel-actions\.ts$/,
+  },
 ];
 
 /** Bundler-synthesized runtime helpers emitted without user source maps. */
@@ -287,6 +363,9 @@ export function checkServerClosure(cwd: string, previewBuild: boolean) {
   const mb = (bytes: number) => `${(bytes / MB).toFixed(2)} MB`;
   console.log(
     `[check-server-closure] entry ${mb(report.entry.bytes)} (${report.entry.files.length} files), browser dispatch ${mb(report.browserDispatch.bytes)} (${report.browserDispatch.files.length} files), first request ${mb(report.firstRequest.bytes)} (${report.firstRequest.files.length} files), total ${mb(report.total.bytes)}`,
+  );
+  console.log(
+    `[check-server-closure] coordinator services ${mb(report.coordinatorServices.bytes)} (${report.coordinatorServices.files.length} files), background dispatch ${mb(report.backgroundDispatch.bytes)} (${report.backgroundDispatch.files.length} files), MCP server ${mb(report.mcpServer.bytes)} (${report.mcpServer.files.length} files)`,
   );
 }
 
