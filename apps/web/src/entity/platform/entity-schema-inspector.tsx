@@ -287,14 +287,19 @@ function Relations({
   return (
     <StaticTable
       className="w-full table-auto border-collapse text-sm"
+      containerClassName="max-h-[65dvh] overflow-auto [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-20"
       rows={relationships}
       rowKey={(relation) => relation.key}
       columns={[
         {
           id: "column-0",
           header: "Key",
-          headClassName: head,
-          cellClassName: cn(cell, "font-mono"),
+          rowHeader: true,
+          headClassName: cn(head, "sticky left-0 z-10 bg-card"),
+          cellClassName: cn(
+            cell,
+            "sticky left-0 z-10 max-w-[min(40vw,15rem)] border-r border-border bg-card font-mono [overflow-wrap:anywhere] whitespace-normal",
+          ),
           cell: (relation) => relation.key,
         },
         {

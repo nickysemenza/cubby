@@ -111,6 +111,7 @@ const goToLeaves = uniqueCommandPages(
     (leaf): leaf is RoutedNavItem =>
       hasRoutedPath(leaf) &&
       leaf.to !== "/settings" &&
+      leaf.to !== "/settings/account" &&
       !quickActionPaths.has(leaf.to),
   ),
 );
@@ -1070,9 +1071,9 @@ function DefaultCommandMenu({
       <CommandSeparator />
       <CommandGroup heading="Settings">
         <CommandItem
-          value="page:/settings"
+          value="page:/settings/account"
           onSelect={() => {
-            void navigate({ to: "/settings" });
+            void navigate({ to: "/settings/account" });
             onClose();
           }}
         >
