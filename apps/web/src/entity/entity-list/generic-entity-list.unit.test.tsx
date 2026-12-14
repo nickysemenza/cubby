@@ -158,7 +158,7 @@ describe("listPage", () => {
     expect(screen.queryByRole("columnheader", { name: /^Stage/ })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Display" }));
     const columns = await screen.findByRole("button", { name: /Columns…/ });
-    expect(columns).toHaveTextContent(/\d+ hidden/);
+    expect(columns.textContent).toMatch(/\d+ hidden/);
     fireEvent.click(columns);
     expect(
       await screen.findByRole("checkbox", { name: "Show Stage" }),

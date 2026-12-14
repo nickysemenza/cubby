@@ -111,7 +111,8 @@ function useShellWork(): ShellWork {
     queued,
     partial: Boolean(
       groups &&
-      (work.data?.sources.runsTruncated || !work.data?.sources.passesAvailable),
+      (work.data?.sources?.runsTruncated ||
+        !work.data?.sources?.passesAvailable),
     ),
     stuck: nav.stuckUnavailable ? undefined : nav.stuckCount,
     stuckUnavailable: nav.stuckUnavailable,

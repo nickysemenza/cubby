@@ -42,7 +42,13 @@ export function SourcesPage() {
   };
 
   return (
-    <Page variant="list" title="Sources" layout="full" bodyGutter="standard">
+    <Page
+      variant="list"
+      deferredBody
+      title="Sources"
+      layout="full"
+      bodyGutter="standard"
+    >
       <Stack gap="lg">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Picker

@@ -557,7 +557,7 @@ function FinanceRules() {
  */
 export function FinanceTriagePage() {
   return (
-    <Page variant="list" title="Finance triage" layout="full">
+    <Page variant="list" deferredBody title="Finance triage" layout="full">
       <Stack gap="lg" className="mx-auto w-full max-w-5xl px-4 py-4 md:px-6">
         <DrainCard />
         <NeedsYouClusters />
