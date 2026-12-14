@@ -23,12 +23,12 @@ export const LIST_URL = `${ACCOUNT}/orders`;
 /** Printed order number → the opaque id its detail path carries. */
 export const ORDERS: Record<string, string> = {
   "501234": "9000001234567",
-  "103566": "8172986007751",
-  "103567": "8172986007752",
+  "501235": "9000001234568",
+  "501236": "9000001234569",
 };
 export const FIRST_ORDER = "501234";
-export const SECOND_ORDER = "103566";
-export const THIRD_ORDER = "103567";
+export const SECOND_ORDER = "501235";
+export const THIRD_ORDER = "501236";
 export const orderUrl = (orderId: string) =>
   `${ACCOUNT}/orders/${ORDERS[orderId] ?? orderId}`;
 export const ORDER_URL = orderUrl(FIRST_ORDER);

@@ -80,6 +80,8 @@ import {
   browserCaptureCoordination,
   browserCompanionGrant,
   browserMediaReservation,
+  browserOrderLocator,
+  browserProductEvidence,
   memberBrowserCompanionSettings,
 } from "~/server/db/browser-companion-schema";
 import {
@@ -1453,6 +1455,29 @@ async function seedDeletePolicyStagingRows(
           pauseScopeKey: `account:${account.id}`,
           status: "active",
         });
+      await getDb(db)
+        .insert(browserOrderLocator)
+        .values({
+          ledgerPartyId,
+          vendorId: parseEntityId("vendor", account.vendorId),
+          orderKey: "order:SYN-DELETE-POLICY",
+          orderId: "SYN-DELETE-POLICY",
+          ...(ids.purchaseId
+            ? { purchaseId: parseEntityId("purchase", ids.purchaseId) }
+            : {}),
+          detailUrl: "https://shop.example.test/orders/syn-delete-policy",
+          verifiedAt: new Date(),
+        });
+      if (ids.productId) {
+        await getDb(db)
+          .insert(browserProductEvidence)
+          .values({
+            ledgerPartyId,
+            vendorId: parseEntityId("vendor", account.vendorId),
+            productId: parseEntityId("product", ids.productId),
+            url: "https://shop.example.test/products/syn-delete-policy",
+          });
+      }
     }
   }
   await seedMealChildRows(db, ids);

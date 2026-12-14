@@ -267,7 +267,7 @@ test("revocation in Cubby stops collection", async () => {
     expect(harness.mock.clips).toHaveLength(1);
     // Stopped for good: later visits send nothing until a new code.
     const calls = harness.mock.calls.length;
-    await visit(harness, orderUrlFor("103567"));
+    await visit(harness, orderUrlFor("501236"));
     await quiet();
     expect(harness.mock.calls).toHaveLength(calls);
   } finally {
