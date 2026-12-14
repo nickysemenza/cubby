@@ -3,7 +3,9 @@ import {
   BROWSER_COMPANION_CONFIG_VERSION,
   BROWSER_MEDIA_CONTENT_TYPES,
   BROWSER_MEDIA_MAX_BYTES,
+  normalizeBrowserDomain,
   type BrowserCompanionSettings,
+  type BrowserTask,
   type BrowserTaskClaimOut,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
@@ -13,11 +15,6 @@ import {
   parseShortcodeFor,
   type ImageShortcode,
 } from "@cubby/schemas/identifiers";
-import {
-  retailerIntakeExternalKey,
-  type RetailerIntakeOrder,
-  type RetailerIntakeResult,
-} from "@cubby/schemas/retailer-intake";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
@@ -38,13 +35,13 @@ import {
   stageBrowserUpload,
 } from "~/server/domains/image/repo/image-storage";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
+import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import {
   insertImportWorkflow,
   parseHtmlWorkflow,
 } from "~/server/domains/recipe/operations/recipe-import.server";
-import { readRetailerPreview } from "~/server/domains/work/operations/retailer-preview";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import {
@@ -52,6 +49,7 @@ import {
   purchase,
   vendorAccount,
 } from "~/server/generated/entity-table-definitions.gen";
+import { product } from "~/server/generated/identity-storage-tables.gen";
 import { setEntityCoverPreference } from "~/server/generic/entity-links/repo/entity-media";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -68,10 +66,6 @@ import {
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { effectiveDeniedDomains } from "../policy/browser-policy";
 import {
-  captureInputFromIntake,
-  previewInputFromIntake,
-} from "../policy/intake-to-capture";
-import {
   claimNextTask,
   listHandoffs,
   readHeldClaim,
@@ -87,17 +81,13 @@ import {
   lookupGrant,
   memberAccounts,
   orderAccountConflict,
-  receiptBinding,
   recordGrantCapture,
   recordHeartbeat,
-  resolveRetailerBinding,
-  retailerVendors,
   revokeGrantByToken,
   revokeMemberGrant,
   touchGrant,
   toBinding,
   withGrantFence,
-  type CaptureBinding,
   type CaptureMember,
 } from "../repo/grants";
 import { findUnreleasedHold, releaseHeldReceipt } from "../repo/held-receipts";
@@ -106,6 +96,17 @@ import {
   readMediaReservation,
   reserveBrowserMedia,
 } from "../repo/media-reservations";
+import {
+  findMemberPurchasesByOrder,
+  heldOrderKeys,
+  locatorsByKey,
+  locatorsByUrl,
+  orderMemoryKey,
+  readMemberPurchase,
+  readMemberPurchaseByShortcode,
+  recordOrderMemory,
+  type KnownPurchase,
+} from "../repo/order-memory";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readPurchaseStates } from "../repo/purchase-state";
 import {
@@ -118,20 +119,32 @@ import {
 } from "../repo/settings";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
 import {
+  resolveStoreVendor,
+  storeApprovalScope,
+  type StoreVendor,
+} from "../repo/store-resolver";
+import {
   deriveTaskCandidates,
   orderFetchEnabled,
+  targetHeldForReview,
   targetStillEligible,
 } from "./background-tasks";
 import {
   createCaptureHandlers,
   type ActiveGrant,
   type AuthenticatedMember,
-  type RetailerIngestOutcome,
 } from "./capture-endpoint";
-import { ClipRefusal, handleClip, type ClipPorts } from "./clip-handler";
-import { ledgerCorroborates, resolveClipVendor } from "./clip-vendor";
+import {
+  ClipRefusal,
+  handleClip,
+  type ClipPorts,
+  type ClipPurchase,
+  type ClipStoreVendor,
+} from "./clip-handler";
+import { ledgerCorroborates } from "./clip-vendor";
 import { lookupContext, matchProduct } from "./context-lookup";
 import { findMissingOrders } from "./missing-orders";
+import { enrichOrderLines } from "./order-enrichment";
 
 async function memberFrom(
   request: Request,
@@ -202,22 +215,6 @@ async function openVendorAccount(
   });
 }
 
-/** The member's Amazon account, opening one when exactly one Vendor is Amazon. */
-async function amazonBinding(
-  db: Database,
-  grant: ActiveGrant,
-): Promise<CaptureBinding | null> {
-  const { member } = grant;
-  const found = await resolveRetailerBinding(db, member, "amazon");
-  if (found === "ambiguous") return null;
-  if (found) return found;
-  const vendors = await retailerVendors(db, "amazon");
-  if (vendors.length !== 1) return null;
-  await openVendorAccount(db, grant, vendors[0]!.shortcode);
-  const opened = await resolveRetailerBinding(db, member, "amazon");
-  return opened === "ambiguous" ? null : opened;
-}
-
 async function purchaseOutcome(
   db: Database,
   purchaseId: string | null,
@@ -247,103 +244,24 @@ async function purchaseOutcome(
   };
 }
 
-async function ingestRetailerOrder(
-  db: Database,
-  grant: ActiveGrant,
-  order: RetailerIntakeOrder,
-): Promise<RetailerIngestOutcome> {
-  const { member } = grant;
-  const source = await amazonBinding(db, grant);
-  if (!source) return "account_conflict";
-  const pre = await receiptBinding(db, source, order.pageUrl);
-  if (
-    !pre ||
-    (await orderAccountConflict(
-      db,
-      pre,
-      sourceOrderKey({ vendorId: pre.vendorId, orderId: order.orderId }),
-      order.orderId,
-    ))
-  )
-    return "account_conflict";
-  const actor = actorFor(member);
-  const captured = await withMoneyLock(db, async (tx) => {
-    const binding = await receiptBinding(tx, source, order.pageUrl);
-    if (!binding) return "account_conflict" as const;
-    const key = sourceOrderKey({
-      vendorId: binding.vendorId,
-      orderId: order.orderId,
-    });
-    // A sibling retailer's capture of the same order (Amazon mail, a Whole
-    // Foods `/fopo/` receipt) converges on one Purchase, so both take every
-    // sibling's order lock in one sorted order.
-    const siblingKeys = (await loadSiblingVendorIds(tx, binding.vendorId)).map(
-      (vendorId) => sourceOrderKey({ vendorId, orderId: order.orderId }),
-    );
-    const denied = await lockCapture(
-      tx,
-      source,
-      binding,
-      [
-        key,
-        ...siblingKeys,
-        retailerIntakeExternalKey(order.retailer, order.orderId),
-      ].toSorted(),
-      grant.grantId,
-    );
-    if (denied) return denied;
-    const current = await receiptBinding(tx, source, order.pageUrl);
-    if (
-      current?.vendorAccountId !== binding.vendorAccountId ||
-      current.vendorId !== binding.vendorId
-    )
-      return "account_conflict" as const;
-    if (await orderAccountConflict(tx, binding, key, order.orderId))
-      return "account_conflict" as const;
+const clipVendorOf = (vendor: StoreVendor): ClipStoreVendor => ({
+  vendorId: vendor.vendorId,
+  vendorShortcode: vendor.vendorShortcode,
+  vendorName: vendor.vendorName,
+  domains: vendor.domains,
+  vendorIds: vendor.vendorIds,
+});
 
-    const preview = await readRetailerPreview(
-      tx,
-      previewInputFromIntake(order, binding),
-    );
-    const out = await ingestRetailerCapture(
-      tx,
-      actor,
-      binding.ledgerPartyId,
-      captureInputFromIntake(order, binding),
-    );
-    const item = out.items[0]!;
-    const settled = await settleCapturedReceipt(tx, actor, {
-      vendorId: binding.vendorId,
-      vendorAccountId: binding.vendorAccountId,
-      ledgerPartyId: binding.ledgerPartyId,
-      orderId: order.orderId,
-      externalKey: item.externalKey,
-      checksum: item.checksum,
-      giftCardApplied: order.giftCardApplied,
-      giftCardRefunds: order.giftCardRefunds,
-    });
-    if (item.status === "ingested") await recordGrantCapture(tx, grant.grantId);
-    return {
-      item,
-      purchaseId: settled.purchaseId as string | null,
-      match: preview.orders[0]?.status ?? "unknown",
-    };
-  });
-  if (typeof captured === "string") return captured;
-  const result: RetailerIntakeResult = {
-    status: captured.item.status,
-    externalKey: captured.item.externalKey,
-    extractionStatus: captured.item.extractionStatus,
-    extractionReason: captured.item.extractionReason,
-    match: captured.match,
-    ...(await purchaseOutcome(
-      db,
-      captured.purchaseId,
-      captured.item.extractionStatus === "needs_review",
-    )),
-  };
-  return result;
-}
+const clipPurchaseOf = (known: KnownPurchase | null): ClipPurchase | null =>
+  known
+    ? {
+        id: known.id,
+        shortcode: known.shortcode,
+        orderId: known.orderId,
+        vendorId: known.vendorId,
+        state: known.state,
+      }
+    : null;
 
 async function memberPolicies(
   db: Database,
@@ -511,32 +429,159 @@ function clipPorts(
         BROWSER_PRODUCT_EXTRACTION_FEATURE.request(bundle),
         ai("browserCompanion.clipProduct"),
       ),
-    resolveVendor: async (host) => {
-      const found = await resolveClipVendor(db, member, host);
-      if (found.kind !== "create") return found;
-      await openVendorAccount(db, grant, found.vendorShortcode);
-      const [account] = await memberAccounts(db, member, {
-        vendorIds: [found.vendorId],
-      });
-      return account ? { kind: "resolved", account } : { kind: "unknown" };
+    resolveStore: async (host) => {
+      const found = await resolveStoreVendor(db, member, host);
+      return found.kind === "resolved"
+        ? { kind: "resolved", vendor: clipVendorOf(found.vendor) }
+        : found;
+    },
+    ensureAccount: async (vendor) => {
+      const accountsAt = () =>
+        memberAccounts(db, member, { vendorIds: [vendor.vendorId] });
+      let accounts = await accountsAt();
+      if (!accounts.length) {
+        await openVendorAccount(db, grant, vendor.vendorShortcode);
+        accounts = await accountsAt();
+      }
+      if (accounts.length > 1) return { kind: "ambiguous" };
+      return accounts[0]
+        ? { kind: "resolved", account: accounts[0], vendor }
+        : { kind: "unknown" };
     },
     ledgerCorroborates: (input) => ledgerCorroborates(db, member, input),
+    orderMemory: async ({ vendorIds, orderId, pageKey, urls }) => {
+      const located = await locatorsByUrl(db, member, vendorIds, urls);
+      const locatedOrderIds = [
+        ...new Set(
+          located.flatMap((row) => (row.orderId ? [row.orderId] : [])),
+        ),
+      ];
+      const locatedOrderId =
+        locatedOrderIds.length === 1 ? locatedOrderIds[0]! : null;
+      const effective = orderId ?? locatedOrderId;
+      const key = (effective && orderMemoryKey(effective)) || pageKey;
+      let found: KnownPurchase[] = [];
+      if (effective)
+        found =
+          (
+            await findMemberPurchasesByOrder(db, member, vendorIds, [effective])
+          ).get(normalizeOrderKey(effective)) ?? [];
+      else {
+        const ids = [
+          ...new Set(
+            located.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
+          ),
+        ];
+        const only =
+          ids.length === 1
+            ? await readMemberPurchase(db, member, ids[0]!)
+            : null;
+        found = only ? [only] : [];
+      }
+      const [held, memory] = await Promise.all([
+        effective
+          ? heldOrderKeys(db, member, vendorIds).then((keys) =>
+              keys.has(normalizeOrderKey(effective)),
+            )
+          : Promise.resolve(false),
+        locatorsByKey(db, member, vendorIds, [key]),
+      ]);
+      return {
+        locatedOrderId,
+        purchase: found.length === 1 ? clipPurchaseOf(found[0]!) : null,
+        ambiguous: found.length > 1,
+        held,
+        fingerprint:
+          memory.find((row) => row.receiptFingerprint)?.receiptFingerprint ??
+          null,
+      };
+    },
+    rememberOrder: (input) =>
+      withGrantFence(db, grant, (tx) => recordOrderMemory(tx, member, input)),
+    readPurchase: async (shortcode) =>
+      clipPurchaseOf(
+        await readMemberPurchaseByShortcode(db, member, shortcode),
+      ),
+    readTask: async (taskId) => {
+      const row = await withGrantFence(db, grant, (tx) =>
+        readHeldClaim(tx, member, grant.grantId, taskId),
+      );
+      if (!row) return null;
+      if (row.targetKind === "order_detail") {
+        const target = await readMemberPurchase(db, member, row.targetEntityId);
+        return target
+          ? {
+              kind: "order_detail",
+              targetEntityId: row.targetEntityId,
+              targetShortcode: target.shortcode,
+              expectedOrderId: target.orderId,
+            }
+          : null;
+      }
+      const [target] = await repositoryQueries(db)
+        .select({ shortcode: product.shortcode })
+        .from(product)
+        .where(
+          and(
+            eq(product.id, parseEntityId("product", row.targetEntityId)),
+            isNull(product.deletedAt),
+          ),
+        );
+      return target
+        ? {
+            kind: "product_enrichment",
+            targetEntityId: row.targetEntityId,
+            targetShortcode: target.shortcode,
+            expectedOrderId: null,
+          }
+        : null;
+    },
+    enrichOrder: (input) =>
+      enrichOrderLines(
+        {
+          db,
+          member,
+          attachCover: async (productShortcode, uploadId, sourcePageUrl) => {
+            const imageId = await attachStagedMedia(db, grant, actor, {
+              entityKind: "product",
+              entityId: productShortcode,
+              uploadId,
+              sourcePageUrl,
+            });
+            await withGrantFence(db, grant, (tx) =>
+              setEntityCoverPreference(tx, {
+                entity: {
+                  entityKind: "product",
+                  entityId: productShortcode as never,
+                },
+                mode: "pinned",
+                imageId,
+              }),
+            );
+            return imageId;
+          },
+          fenced: (write) => withGrantFence(db, grant, write),
+        },
+        input,
+      ),
     ingestOrder: ({
       vendor,
       order,
       externalKey,
       alternateExternalKeys,
       gateReasons,
+      lineLinks,
     }) =>
       withMoneyLock(db, async (tx) => {
-        const account = vendor.account;
-        // The retailer key only names a default capture key; clips pass theirs.
-        const binding = toBinding(member, "amazon", account);
+        const binding = toBinding(member, vendor.account);
         const key = sourceOrderKey({
-          vendorId: account.vendorId,
+          vendorId: binding.vendorId,
           orderId: order.orderId,
           orderLocator: externalKey.slice(-128),
         });
+        // A sibling retailer's capture of the same order (one store's mail,
+        // the other's receipt page) converges on one Purchase, so both take
+        // every sibling's order lock in one sorted order.
         const siblingKeys = order.orderId
           ? (await loadSiblingVendorIds(tx, binding.vendorId)).map((vendorId) =>
               sourceOrderKey({ vendorId, orderId: order.orderId }),
@@ -545,7 +590,6 @@ function clipPorts(
         const denied = await lockCapture(
           tx,
           binding,
-          binding,
           [
             key,
             ...siblingKeys,
@@ -553,15 +597,9 @@ function clipPorts(
             ...(alternateExternalKeys ?? []),
           ].toSorted(),
           grant.grantId,
-          { anyVendor: true },
         );
         if (denied === "grant_revoked" || denied === "binding_invalid")
           return { kind: "refused" as const, reason: denied };
-        if (denied)
-          return {
-            kind: "refused" as const,
-            reason: "account_conflict" as const,
-          };
         if (
           order.orderId &&
           (await orderAccountConflict(
@@ -617,6 +655,7 @@ function clipPorts(
             vendorName: binding.vendorName,
             vendorAccountShortcode: binding.vendorAccountShortcode,
             externalKey,
+            ...(lineLinks ? { lineLinks } : {}),
           }),
           reviewHold ? { reviewHold } : undefined,
         );
@@ -655,12 +694,24 @@ function clipPorts(
       }),
     ownsPurchase: async (purchaseShortcode) =>
       (await attachTarget(db, member, "purchase", purchaseShortcode)) !== null,
-    findProduct: async ({ url, identifiers, title }) => {
-      const found = await matchProduct(db, member, {
-        url,
-        identifiers: identifiers.slice(0, 10),
-        ...(title ? { title } : {}),
-      });
+    findProduct: async ({
+      url,
+      canonicalUrl,
+      identifiers,
+      title,
+      vendorIds,
+    }) => {
+      const found = await matchProduct(
+        db,
+        member,
+        {
+          url,
+          ...(canonicalUrl ? { canonicalUrl } : {}),
+          identifiers: identifiers.slice(0, 10),
+          ...(title ? { title } : {}),
+        },
+        vendorIds,
+      );
       return found ? { shortcode: found.shortcode, name: found.name } : null;
     },
     createProduct: async (input) => {
@@ -706,24 +757,40 @@ function clipPorts(
         }),
       );
     },
-    approveDomain: (pageUrl) =>
-      withGrantFence(db, grant, (tx) =>
-        approveBrowserDomain(tx, member, pageUrl),
-      ),
+    approveDomain: async (pageUrl) => {
+      const host = normalizeBrowserDomain(pageUrl);
+      if (!host) return false;
+      const scope = storeApprovalScope(
+        host,
+        await resolveStoreVendor(db, member, host),
+        await readMemberSettings(db, member),
+      );
+      return scope
+        ? withGrantFence(db, grant, (tx) =>
+            approveBrowserDomain(tx, member, scope),
+          )
+        : false;
+    },
   };
 }
 
 type CaptureDeps = Parameters<typeof createCaptureHandlers>[0];
 
 /** The capture endpoint's database-bound handlers, before HTTP wiring. */
-export function captureDepsForDatabase(db: Database): CaptureDeps {
+/**
+ * The model reads a clip makes, replaceable so tests drive the server path
+ * without a model call; production always passes none.
+ */
+type ClipReaders = Partial<Pick<ClipPorts, "extractOrder" | "extractProduct">>;
+
+export function captureDepsForDatabase(
+  db: Database,
+  readers: ClipReaders = {},
+): CaptureDeps {
   return {
     lookupGrant: (tokenHash) => lookupGrant(db, tokenHash),
     revokeGrantByToken: (tokenHash) => revokeGrantByToken(db, tokenHash),
     sessionMember: memberFrom,
-
-    ingestRetailerOrder: (grant, order) =>
-      ingestRetailerOrder(db, grant, order),
 
     overview: async (member) => {
       const settings = await readMemberSettings(db, member);
@@ -810,12 +877,15 @@ export function captureDepsForDatabase(db: Database): CaptureDeps {
         {
           settings,
           deniedDomains: effectiveDeniedDomains(settings),
-          ports: clipPorts(
-            db,
-            grant,
-            actor,
-            new Request("https://cubby.invalid/"),
-          ),
+          ports: {
+            ...clipPorts(
+              db,
+              grant,
+              actor,
+              new Request("https://cubby.invalid/"),
+            ),
+            ...readers,
+          },
         },
         input,
       );
@@ -868,23 +938,19 @@ export function captureDepsForDatabase(db: Database): CaptureDeps {
           remainingToday: remaining,
           idleReason: claimed.kind,
         };
-      return {
-        task: {
-          id: claimed.row.id,
-          kind: claimed.candidate.kind,
-          url: claimed.candidate.url,
-          targetShortcode: claimed.candidate.targetShortcode,
-          vendorAccountId: claimed.candidate.vendorAccountId
-            ? await vendorAccountShortcode(
-                db,
-                claimed.candidate.vendorAccountId,
-              )
-            : null,
-          claimExpiresAt: claimed.row.claimExpiresAt!.toISOString(),
-        },
-        remainingToday: remaining,
-        idleReason: null,
+      const task: BrowserTask = {
+        id: claimed.row.id,
+        kind: claimed.candidate.kind,
+        url: claimed.candidate.url,
+        expectedHost: claimed.candidate.expectedHost,
+        expectedOrderId: claimed.candidate.expectedOrderId,
+        targetShortcode: claimed.candidate.targetShortcode,
+        vendorAccountId: claimed.candidate.vendorAccountId
+          ? await vendorAccountShortcode(db, claimed.candidate.vendorAccountId)
+          : null,
+        claimExpiresAt: claimed.row.claimExpiresAt!.toISOString(),
       };
+      return { task, remainingToday: remaining, idleReason: null };
     },
     reportTask: async (grant, taskId, input) => {
       const settings = await readMemberSettings(db, grant.member);
@@ -896,13 +962,23 @@ export function captureDepsForDatabase(db: Database): CaptureDeps {
           taskId,
         );
         if (!row) return null;
-        const stillEligible = await targetStillEligible(
+        // A page that read back as a receipt held for review parks the task
+        // with that outcome recorded; it never counts as completed.
+        const heldForReview =
+          input.outcome === "completed" &&
+          (await targetHeldForReview(tx, grant.member, row));
+        const stillEligible = heldForReview
+          ? false
+          : await targetStillEligible(tx, grant.member, settings, row);
+        return settleClaim(
           tx,
           grant.member,
-          settings,
           row,
+          input,
+          stillEligible,
+          new Date(),
+          { heldForReview },
         );
-        return settleClaim(tx, grant.member, row, input, stillEligible);
       });
     },
     handoffs: async (member) => ({ handoffs: await listHandoffs(db, member) }),

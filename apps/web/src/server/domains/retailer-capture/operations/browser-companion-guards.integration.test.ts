@@ -1,6 +1,9 @@
-import type {
-  BrowserClipOut,
-  BrowserMediaUploadOut,
+import {
+  DEFAULT_BROWSER_COMPANION_SETTINGS,
+  type BrowserClipOut,
+  type BrowserContextOut,
+  type BrowserMediaUploadOut,
+  type BrowserMissingOrdersOut,
 } from "@cubby/schemas/browser-companion";
 import {
   parseEntityId,
@@ -22,6 +25,8 @@ import { user } from "~/server/db/auth.schema";
 import {
   browserCaptureCoordination,
   browserMediaReservation,
+  browserOrderLocator,
+  browserProductEvidence,
 } from "~/server/db/browser-companion-schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -74,12 +79,17 @@ import {
   type CaptureMember,
 } from "../repo/grants";
 import { releaseHeldReceipt } from "../repo/held-receipts";
+import { recordProductEvidence } from "../repo/product-evidence";
 import {
   approveBrowserDomain,
   readMemberSettings,
   updateMemberSettings,
 } from "../repo/settings";
-import { orderFetchEnabled } from "./background-tasks";
+import {
+  deriveTaskCandidates,
+  orderFetchEnabled,
+  targetHeldForReview,
+} from "./background-tasks";
 import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
@@ -641,11 +651,11 @@ describe("Browser Companion guards", () => {
       }),
     ).toMatchObject({ purchaseCount: 1, lastPrice: 42 });
 
-    // Member B's itemized order at a proven retailer is still missing for
-    // member A, who never bought it.
+    // Member B's itemized order at a store is still missing for member A,
+    // who never bought it.
     const marketplace = await insert(db, "vendor", {
       name: "Synthetic marketplace",
-      website: "https://www.amazon.com",
+      website: "https://www.market.example.test",
     });
     const accountAt = (who: Member) =>
       insert(db, "vendorAccount", {
@@ -654,11 +664,11 @@ describe("Browser Companion guards", () => {
       });
     await accountAt(a);
     const theirMarketplace = await accountAt(b);
-    const amazonOrder = "111-0000000-0000401";
+    const marketOrder = "MKT-0000401";
     const theirOrder = await insert(db, "purchase", {
       vendorId: marketplace.id,
       vendorAccountId: theirMarketplace.id,
-      orderId: amazonOrder,
+      orderId: marketOrder,
     });
     await createPurchaseEventRecord(db, "expense", {
       lineKind: "principal",
@@ -671,12 +681,12 @@ describe("Browser Companion guards", () => {
     const missing = async (who: Member) =>
       (
         await findMissingOrders(db, who.key, {
-          vendorDomain: "www.amazon.com",
-          orderIds: [amazonOrder],
+          hostname: "orders.market.example.test",
+          orderIds: [marketOrder],
         })
-      ).missingOrders.map((row) => `${row.orderId}:${row.reason}`);
-    expect(await missing(a)).toEqual([`${amazonOrder}:not_captured`]);
-    expect(await missing(b)).not.toContain(`${amazonOrder}:not_captured`);
+      ).missingOrderIds;
+    expect(await missing(a)).toEqual([marketOrder]);
+    expect(await missing(b)).toEqual([]);
 
     // The popup never names member B's Purchase to member A.
     const context = (who: Member) =>
@@ -707,9 +717,11 @@ describe("Browser Companion guards", () => {
       targetEntityId: "00000000-0000-4000-8000-000000000501",
       targetKey: "synthetic-target",
       targetShortcode: "PUR-SYN5",
-      url: "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000005",
+      url: `https://${SHOP_HOST}/orders/SYN-0005`,
       vendorAccountId: parseEntityId("vendorAccount", a.account.id),
       pauseScopeKey: `account:${a.account.id}`,
+      expectedHost: SHOP_HOST,
+      expectedOrderId: "SYN-0005",
     };
     const start = new Date("2026-05-01T08:00:00Z");
     const at = (minutes: number) =>
@@ -745,11 +757,14 @@ describe("Browser Companion guards", () => {
       url: `https://www.example-retailer.test/item/${n}`,
       vendorAccountId: null,
       pauseScopeKey: domainPauseScope("example-retailer.test"),
+      expectedHost: "www.example-retailer.test",
+      expectedOrderId: null,
     });
     const other: TaskCandidate = {
       ...product(9),
       url: "https://www.other-retailer.test/item/9",
       pauseScopeKey: domainPauseScope("other-retailer.test"),
+      expectedHost: "www.other-retailer.test",
     };
     const now = new Date("2026-06-01T08:00:00Z");
     const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
@@ -1083,6 +1098,8 @@ describe("Browser Companion guards", () => {
       url: `https://www.example-retailer.test/item/${n}`,
       vendorAccountId: null,
       pauseScopeKey: domainPauseScope("example-retailer.test"),
+      expectedHost: "www.example-retailer.test",
+      expectedOrderId: null,
     });
     const now = new Date("2026-07-01T08:00:00Z");
     const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
@@ -1312,5 +1329,385 @@ describe("Browser Companion guards", () => {
         .from(image)
         .where(eq(image.id, fetched!.id as never)),
     ).toEqual([]);
+  });
+
+  describe("store-agnostic capture", () => {
+    const stagedUpload = async (
+      t: Awaited<ReturnType<typeof setup>>,
+      who: Member,
+      objects: Map<string, Uint8Array<ArrayBuffer>>,
+    ) => {
+      const out = await who.post(
+        t.endpoint.mediaUpload,
+        "/api/capture/media-upload",
+        {
+          files: [
+            { contentType: "image/png", byteLength: ONE_PIXEL_PNG.length },
+          ],
+        },
+      );
+      expect(out.status).toBe(200);
+      const [file] = (out.body as BrowserMediaUploadOut).uploads;
+      const [row] = await repositoryQueries(t.db)
+        .select({ key: image.key })
+        .from(image)
+        .where(eq(image.shortcode, file!.stagedMediaKey));
+      objects.set(row!.key, new Uint8Array(ONE_PIXEL_PNG));
+      return file!.stagedMediaKey;
+    };
+
+    it("finds an order by its opaque locator and answers an unchanged revisit before reading it", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      await a.charge(10, "2026-02-01", "Synthetic shop");
+      const locator = `https://${SHOP_HOST}/account/orders/5550001234567`;
+      const clip = (trigger: "manual" | "passive") =>
+        a.post(t.endpoint.clip, "/api/capture/clip", {
+          destination: "order",
+          trigger,
+          pageUrl: locator,
+          orderLocatorUrl: locator,
+          title: "Order #103565",
+          jsonLd: [jsonLdOrder({ orderId: "#103565", total: "10.00" })],
+        });
+      const first = await clip("manual");
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({
+        deduped: false,
+        entity: { kind: "purchase" },
+      });
+      const shortcode = (first.body as BrowserClipOut).entity!.shortcode;
+      expect(
+        await repositoryQueries(db)
+          .select({
+            orderKey: browserOrderLocator.orderKey,
+            detailUrl: browserOrderLocator.detailUrl,
+          })
+          .from(browserOrderLocator),
+      ).toEqual([{ orderKey: "order:103565", detailUrl: locator }]);
+
+      // The locator page names no order number; the recorded locator does.
+      const context = (body: Record<string, unknown>) =>
+        a.post(t.endpoint.context, "/api/capture/context", body);
+      const byLocator = (await context({ url: locator }))
+        .body as BrowserContextOut;
+      expect(byLocator.purchase?.shortcode).toBe(shortcode);
+      expect(byLocator.vendor?.vendorName).toBe("Synthetic shop");
+      expect(byLocator.orderStatus).not.toBeNull();
+      const byNumber = (
+        await context({
+          url: `https://${SHOP_HOST}/account/orders`,
+          orderId: "103565",
+        })
+      ).body as BrowserContextOut;
+      expect(byNumber.purchase?.shortcode).toBe(shortcode);
+      // Another member's browser never sees this member's order.
+      expect(
+        (
+          await t.second.post(t.endpoint.context, "/api/capture/context", {
+            url: locator,
+          })
+        ).body,
+      ).toMatchObject({ purchase: null });
+
+      const observations = () =>
+        repositoryQueries(db)
+          .select({ id: sourceOrderObservation.id })
+          .from(sourceOrderObservation);
+      const before = (await observations()).length;
+      const again = await clip("passive");
+      expect(again.body).toMatchObject({
+        deduped: true,
+        entity: { kind: "purchase", shortcode },
+      });
+      expect(await observations()).toHaveLength(before);
+    });
+
+    it("classifies visible order numbers at any store", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      const unitemized = await a.ownPurchase("SYN-8001");
+      const enrichable = await a.ownPurchase("SYN-8002");
+      for (const name of ["Synthetic gadget", "Synthetic widget"])
+        await createPurchaseEventRecord(db, "expense", {
+          lineKind: "principal",
+          name,
+          cost: 500n,
+          date: "2026-04-01",
+          costType: "materials",
+          purchaseId: enrichable.id,
+        });
+      expect(
+        (
+          await clipOrder(t.endpoint, a, {
+            orderId: "SYN-8003",
+            total: "99.00",
+          })
+        ).stage,
+      ).toBe("needs_review");
+      const out = await a.post(
+        t.endpoint.missingOrders,
+        "/api/capture/missing-orders",
+        {
+          url: `https://${SHOP_HOST}/account/orders?page=2`,
+          orderIds: ["syn-8001", "#SYN-8002", "SYN-8003", "SYN-8004"],
+        },
+      );
+      expect(out.status).toBe(200);
+      const body = out.body as BrowserMissingOrdersOut;
+      expect(body).toMatchObject({
+        vendor: { vendorName: "Synthetic shop" },
+        missingOrderIds: ["SYN-8004"],
+        unitemizedOrderIds: ["syn-8001"],
+        enrichableOrderIds: ["#SYN-8002"],
+        heldOrderIds: ["SYN-8003"],
+      });
+      expect(body.items).toContainEqual({
+        orderId: "#SYN-8002",
+        status: "needs_enrichment",
+        purchaseShortcode: enrichable.shortcode,
+        unlinkedItemCount: 2,
+        missingCoverCount: 0,
+      });
+      expect(
+        body.items.find((item) => item.orderId === "syn-8001"),
+      ).toMatchObject({ purchaseShortcode: unitemized.shortcode });
+      // The second member holds none of these orders.
+      expect(
+        (
+          await t.second.post(
+            t.endpoint.missingOrders,
+            "/api/capture/missing-orders",
+            { hostname: SHOP_HOST, orderIds: ["SYN-8001", "SYN-8003"] },
+          )
+        ).body,
+      ).toMatchObject({ missingOrderIds: ["SYN-8001", "SYN-8003"] });
+      // An unknown store answers nothing.
+      expect(
+        (
+          await a.post(
+            t.endpoint.missingOrders,
+            "/api/capture/missing-orders",
+            {
+              hostname: "unknown.example.org",
+              orderIds: ["SYN-8004"],
+            },
+          )
+        ).body,
+      ).toMatchObject({ vendor: null, items: [], missingOrderIds: [] });
+    });
+
+    it("enriches an itemized order's lines and covers without touching money", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      const objects = memoryBucket();
+      const gadget = await insert(db, "product", { name: "Synthetic gadget" });
+      const widget = await insert(db, "product", { name: "Synthetic widget" });
+      const order = await a.ownPurchase("SYN-7001");
+      for (const [name, cost, productId] of [
+        ["Synthetic gadget", 1200n, gadget.id],
+        ["Synthetic widget", 800n, widget.id],
+      ] as const)
+        await createPurchaseEventRecord(db, "expense", {
+          lineKind: "principal",
+          name,
+          cost,
+          date: "2026-04-01",
+          costType: "materials",
+          purchaseId: order.id,
+          productId,
+        });
+      const money = async () => ({
+        purchase: await repositoryQueries(db)
+          .select()
+          .from(purchase)
+          .where(eq(purchase.id, order.id)),
+        expenses: await repositoryQueries(db)
+          .select()
+          .from(expense)
+          .where(eq(expense.purchaseId, order.id))
+          .orderBy(expense.id),
+        allocations: await repositoryQueries(db)
+          .select({ id: financialTransactionAllocation.id })
+          .from(financialTransactionAllocation),
+      });
+      const before = await money();
+      const staged = await stagedUpload(t, a, objects);
+      const locator = `https://${SHOP_HOST}/account/orders/5550007001`;
+      const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        intent: "enrich",
+        orderId: "SYN-7001",
+        pageUrl: locator,
+        orderLocatorUrl: locator,
+        title: "Order SYN-7001",
+        lineEvidence: [
+          {
+            title: "Synthetic gadget",
+            amount: 12,
+            productUrl: `https://${SHOP_HOST}/products/synthetic-gadget`,
+            stagedMediaKey: staged,
+          },
+          {
+            title: "Synthetic widget",
+            amount: 8,
+            productUrl: `https://${SHOP_HOST}/products/synthetic-widget?utm_source=mail`,
+          },
+          { title: "Synthetic unknown", amount: 3 },
+        ],
+      });
+      expect(out.status).toBe(200);
+      expect(out.body).toMatchObject({
+        intent: "enrich",
+        stage: "updated",
+        entity: { kind: "purchase", shortcode: order.shortcode },
+        enrichment: {
+          matchedLineCount: 2,
+          ambiguousLineCount: 0,
+          unmatchedLineCount: 1,
+          attachedCoversCount: 1,
+        },
+      });
+      expect((out.body as BrowserClipOut).attachedMedia).toHaveLength(1);
+      expect(await money()).toEqual(before);
+      // Only the literal, untracked listing URL is kept.
+      expect(
+        await repositoryQueries(db)
+          .select({
+            productId: browserProductEvidence.productId,
+            url: browserProductEvidence.url,
+          })
+          .from(browserProductEvidence),
+      ).toEqual([
+        {
+          productId: gadget.id,
+          url: `https://${SHOP_HOST}/products/synthetic-gadget`,
+        },
+      ]);
+      expect(
+        await repositoryQueries(db)
+          .select({ id: entityAttachment.id })
+          .from(entityAttachment)
+          .where(eq(entityAttachment.entityId, gadget.id)),
+      ).toHaveLength(1);
+      // A Purchase Cubby has not itemized cannot be enriched.
+      await a.ownPurchase("SYN-7002");
+      expect(
+        await a.post(t.endpoint.clip, "/api/capture/clip", {
+          destination: "order",
+          intent: "enrich",
+          orderId: "SYN-7002",
+          pageUrl: `https://${SHOP_HOST}/account/orders/5550007002`,
+          title: "Order SYN-7002",
+          lineEvidence: [{ title: "Synthetic gadget", amount: 12 }],
+        }),
+      ).toMatchObject({ status: 404, body: { error: "not_found" } });
+    });
+
+    it("derives product tasks from approved listing URLs and parks a held order", async () => {
+      const t = await setup();
+      const { db, shop, first: a } = t;
+      const settings = {
+        ...DEFAULT_BROWSER_COMPANION_SETTINGS,
+        approvedDomains: [SHOP_HOST],
+        backgroundProductEnrichment: true,
+      };
+      const listed = await insert(db, "product", { name: "Synthetic listed" });
+      const elsewhere = await insert(db, "product", {
+        name: "Synthetic elsewhere",
+      });
+      const record = (productId: string, url: string) =>
+        recordProductEvidence(db, a.key, {
+          vendorId: parseEntityId("vendor", shop.id),
+          productId: parseEntityId("product", productId),
+          url,
+          sku: null,
+        });
+      await record(listed.id, `https://${SHOP_HOST}/products/synthetic-listed`);
+      await record(
+        elsewhere.id,
+        "https://www.unapproved.example.org/products/elsewhere",
+      );
+      const tasks = await deriveTaskCandidates(db, a.key, settings, [
+        "product_enrichment",
+      ]);
+      expect(tasks).toContainEqual(
+        expect.objectContaining({
+          kind: "product_enrichment",
+          targetEntityId: listed.id,
+          url: `https://${SHOP_HOST}/products/synthetic-listed`,
+          expectedHost: SHOP_HOST,
+          expectedOrderId: null,
+        }),
+      );
+      expect(
+        tasks.find((task) => task.targetEntityId === elsewhere.id),
+      ).toBeUndefined();
+      expect(
+        await deriveTaskCandidates(
+          db,
+          a.key,
+          { ...settings, approvedDomains: [] },
+          ["product_enrichment"],
+        ),
+      ).toEqual([]);
+
+      // A completed fetch whose receipt was held never reads as done.
+      const order = await a.ownPurchase("SYN-9001");
+      expect(
+        (
+          await clipOrder(t.endpoint, a, {
+            orderId: "SYN-9001",
+            total: "99.00",
+          })
+        ).stage,
+      ).toBe("needs_review");
+      const target = {
+        targetKind: "order_detail" as const,
+        targetEntityId: order.id,
+      };
+      expect(await targetHeldForReview(db, a.key, target)).toBe(true);
+      const when = new Date("2026-08-01T08:00:00Z");
+      const candidate: TaskCandidate = {
+        kind: "order_detail",
+        targetEntityId: order.id,
+        targetKey: order.id,
+        targetShortcode: order.shortcode,
+        url: `https://${SHOP_HOST}/account/orders/SYN-9001`,
+        expectedHost: SHOP_HOST,
+        expectedOrderId: "SYN-9001",
+        vendorAccountId: parseEntityId("vendorAccount", a.account.id),
+        pauseScopeKey: `account:${a.account.id}`,
+      };
+      const report = await withTransactionDatabase(db, async (tx) => {
+        const claimed = await claimNextTask(
+          tx,
+          a.key,
+          a.grant.grantId,
+          [candidate],
+          50,
+          when,
+        );
+        if (claimed.kind !== "claimed") throw new Error("expected a claim");
+        return settleClaim(
+          tx,
+          a.key,
+          claimed.row,
+          { outcome: "completed" },
+          true,
+          when,
+          { heldForReview: true },
+        );
+      });
+      expect(report.heldForReview).toBe(true);
+      expect(
+        await repositoryQueries(db)
+          .select({
+            status: browserCaptureCoordination.status,
+            reason: browserCaptureCoordination.reason,
+          })
+          .from(browserCaptureCoordination),
+      ).toEqual([{ status: "cooldown", reason: "held_for_review" }]);
+    });
   });
 });

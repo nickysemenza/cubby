@@ -12,8 +12,11 @@ import {
 } from "@cubby/schemas/browser-companion";
 import type {
   LedgerPartyId,
+  ProductId,
+  PurchaseId,
   UserId,
   VendorAccountId,
+  VendorId,
 } from "@cubby/schemas/identifiers";
 import { getTableName, sql } from "drizzle-orm";
 import {
@@ -36,8 +39,13 @@ import { pkUuid } from "~/server/db/schema-primitives";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import {
   ledgerParty,
+  purchase,
   vendorAccount,
 } from "~/server/generated/entity-table-definitions.gen";
+import {
+  product,
+  vendor,
+} from "~/server/generated/identity-storage-tables.gen";
 
 const fk = (table: string, column: string, target: string) =>
   [table, column, target, "id", "fk"].join("_").slice(0, 63);
@@ -142,7 +150,7 @@ export const memberBrowserCompanionSettings = pgTable(
     approvedDomains: jsonb("approvedDomains")
       .$type<string[]>()
       .notNull()
-      .default(sql`'["amazon.com", "wholefoodsmarket.com"]'::jsonb`),
+      .default(sql`'[]'::jsonb`),
     deniedDomains: jsonb("deniedDomains")
       .$type<string[]>()
       .notNull()
@@ -346,6 +354,135 @@ export const browserMediaReservation = pgTable(
     check(
       "BrowserMediaReservation_byteLength_check",
       sql`${table.byteLength} BETWEEN 1 AND ${sql.raw(String(BROWSER_MEDIA_MAX_BYTES))}`,
+    ),
+  ],
+);
+
+/**
+ * What the Browser Companion verified about one of a member's orders at a
+ * Vendor, keyed by its normalized order number (`order:<KEY>`) or, for a page
+ * with none, its page key (`page:<hash>`):
+ *
+ * - `detailUrl`: the HTTPS order detail page the member opened on the
+ *   merchant's own origin, so an opaque locator (`/orders/5550001234567` for
+ *   order `#103565`) can be found again by popup lookups and background
+ *   `order_detail` tasks. Never a signed, tokenized, redirect or tracking URL.
+ * - `receiptFingerprint`: a digest of the normalized receipt facts last read,
+ *   so a passive revisit of an unchanged order is answered before any AI call.
+ *
+ * It holds no money: whether the order is captured, itemized or complete is
+ * always read from the Purchase and its observations.
+ */
+export const browserOrderLocator = pgTable(
+  "BrowserOrderLocator",
+  {
+    id: pkUuid(),
+    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    vendorId: uuid("vendorId").notNull().$type<VendorId>(),
+    orderKey: text("orderKey").notNull(),
+    /** The order number as printed, canonical form; null for a page key. */
+    orderId: text("orderId"),
+    purchaseId: uuid("purchaseId").$type<PurchaseId>(),
+    detailUrl: text("detailUrl"),
+    verifiedAt: timestamp("verifiedAt", { mode: "date" }),
+    receiptFingerprint: text("receiptFingerprint"),
+    fingerprintedAt: timestamp("fingerprintedAt", { mode: "date" }),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: fk(
+        "BrowserOrderLocator",
+        "ledgerPartyId",
+        getTableName(ledgerParty),
+      ),
+      columns: [table.ledgerPartyId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    foreignKey({
+      name: fk("BrowserOrderLocator", "vendorId", getTableName(vendor)),
+      columns: [table.vendorId],
+      foreignColumns: [vendor.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: fk("BrowserOrderLocator", "purchaseId", getTableName(purchase)),
+      columns: [table.purchaseId],
+      foreignColumns: [purchase.id],
+    }).onDelete("set null"),
+    uniqueIndex("BrowserOrderLocator_order_key").on(
+      table.ledgerPartyId,
+      table.vendorId,
+      table.orderKey,
+    ),
+    index("BrowserOrderLocator_detailUrl_idx").on(
+      table.ledgerPartyId,
+      table.detailUrl,
+    ),
+    index("BrowserOrderLocator_vendorId_idx").on(table.vendorId),
+    index("BrowserOrderLocator_purchaseId_idx").on(table.purchaseId),
+    check(
+      "BrowserOrderLocator_orderKey_check",
+      sql`${table.orderKey} ~ '^(order|page):.+'`,
+    ),
+    check(
+      "BrowserOrderLocator_detailUrl_check",
+      sql`${table.detailUrl} IS NULL OR (${table.detailUrl} LIKE 'https://%' AND ${table.verifiedAt} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/**
+ * A Product listing URL the member's browser read literally from an order
+ * row at a Vendor (never built or model-invented), with the row's SKU when
+ * printed. Background enrichment opens these only on approved stores.
+ */
+export const browserProductEvidence = pgTable(
+  "BrowserProductEvidence",
+  {
+    id: pkUuid(),
+    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    vendorId: uuid("vendorId").notNull().$type<VendorId>(),
+    productId: uuid("productId").notNull().$type<ProductId>(),
+    url: text("url").notNull(),
+    sku: text("sku"),
+    observedAt: timestamp("observedAt", { mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: fk(
+        "BrowserProductEvidence",
+        "ledgerPartyId",
+        getTableName(ledgerParty),
+      ),
+      columns: [table.ledgerPartyId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    foreignKey({
+      name: fk("BrowserProductEvidence", "vendorId", getTableName(vendor)),
+      columns: [table.vendorId],
+      foreignColumns: [vendor.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: fk("BrowserProductEvidence", "productId", getTableName(product)),
+      columns: [table.productId],
+      foreignColumns: [product.id],
+    }).onDelete("cascade"),
+    uniqueIndex("BrowserProductEvidence_product_url_key").on(
+      table.productId,
+      table.url,
+    ),
+    index("BrowserProductEvidence_vendor_sku_idx").on(
+      table.vendorId,
+      table.sku,
+    ),
+    index("BrowserProductEvidence_url_idx").on(table.url),
+    index("BrowserProductEvidence_ledgerPartyId_idx").on(table.ledgerPartyId),
+    check(
+      "BrowserProductEvidence_url_check",
+      sql`${table.url} LIKE 'https://%'`,
     ),
   ],
 );

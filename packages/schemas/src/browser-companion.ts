@@ -179,7 +179,8 @@ export const DEFAULT_BROWSER_COMPANION_SETTINGS: BrowserCompanionSettings = {
   backgroundOrderFetch: true,
   backgroundDailyCap: 15,
   macSignInNotifications: true,
-  approvedDomains: ["amazon.com", "wholefoodsmarket.com"],
+  /** A new member approves each store from the popup; nothing is pre-approved. */
+  approvedDomains: [],
   deniedDomains: [],
 };
 
@@ -324,6 +325,10 @@ export const browserTaskFailureReason = z.enum([
   "layout_changed",
   "network",
   "denied_domain",
+  /** The page read back as a receipt Cubby held for the member's review. */
+  "held_for_review",
+  /** The landed page was not the expected order or Product. */
+  "identity_mismatch",
   "other",
 ]);
 export type BrowserTaskFailureReason = z.infer<typeof browserTaskFailureReason>;
@@ -464,12 +469,83 @@ export type BrowserClipDestination = z.infer<typeof browserClipDestination>;
 
 const httpsUrl = z.url({ protocol: /^https$/u }).max(2_000);
 
+/** One printed order number or confirmation id, as the page shows it. */
+const browserOrderId = z.string().trim().min(1).max(64);
+
+/** What a clip asks Cubby to do with an order page. */
+const browserClipIntent = z.enum([
+  /** Record the order (default). */
+  "save",
+  /** Record line items for an order Cubby holds only as a total. */
+  "itemize",
+  /**
+   * Attach Product links and photos to an already itemized order. Never
+   * changes booked amounts, Expenses, allocations or settlement.
+   */
+  "enrich",
+]);
+export type BrowserClipIntent = z.infer<typeof browserClipIntent>;
+
+/** What started a clip; passive revisits are deduplicated before any AI call. */
+const browserClipTrigger = z.enum([
+  "manual",
+  "passive",
+  "backfill",
+  "background",
+]);
+export type BrowserClipTrigger = z.infer<typeof browserClipTrigger>;
+
+const BROWSER_LINE_EVIDENCE_MAX = 100;
+
+/**
+ * One order row as the page printed it, with the literal links and image the
+ * same row carries. URLs are HTTPS and copied from the row, never built; a
+ * staged thumbnail is an upload this browser reserved through media-upload.
+ */
+const browserLineEvidence = z.strictObject({
+  title: z.string().trim().min(1).max(500),
+  variant: z.string().trim().min(1).max(200).optional(),
+  quantity: z.number().positive().max(10_000).optional(),
+  /** The row's printed line total, in the order currency. */
+  amount: z.number().finite().optional(),
+  sku: z.string().trim().min(1).max(100).optional(),
+  productUrl: httpsUrl.optional(),
+  imageUrl: httpsUrl.optional(),
+  stagedMediaKey: imageShortcode.optional(),
+});
+export type BrowserLineEvidence = z.infer<typeof browserLineEvidence>;
+
 /** `POST /api/capture/clip`: a sanitized compact page bundle and its target. */
 export const browserClipInput = z.strictObject({
   destination: browserClipDestination,
+  /** Order pages only; default `save`. */
+  intent: browserClipIntent.optional(),
+  /** Default `manual`. */
+  trigger: browserClipTrigger.optional(),
   pageUrl: httpsUrl,
   canonicalUrl: httpsUrl.optional(),
   title: z.string().trim().min(1).max(500),
+  /** The order number the page labels as such (never a tracking number). */
+  orderId: browserOrderId.optional(),
+  /**
+   * The same-origin order detail URL the page was reached by, when its path
+   * carries an opaque id (`/orders/5550001234567`) rather than the order
+   * number. Recorded as a verified locator once the order is identified.
+   */
+  orderLocatorUrl: httpsUrl.optional(),
+  /**
+   * Optional client fingerprint of the receipt facts; the server computes its
+   * own and uses this only as a hint for passive revisits.
+   */
+  receiptFingerprint: z
+    .string()
+    .regex(/^[a-f0-9]{16,64}$/u)
+    .optional(),
+  /** Row-associated order lines with their literal links and thumbnails. */
+  lineEvidence: z
+    .array(browserLineEvidence)
+    .max(BROWSER_LINE_EVIDENCE_MAX)
+    .optional(),
   /** Cleaned visible text; inputs, passwords and tokens already stripped. */
   compactText: z.string().max(60_000).optional(),
   tables: z
@@ -499,7 +575,12 @@ export const browserClipInput = z.strictObject({
   targetProductId: productShortcode.optional(),
   targetProjectId: projectShortcode.optional(),
   targetPurchaseId: purchaseShortcode.optional(),
-  /** Add the page's domain to the member's approved domains. */
+  /**
+   * The background task this clip answers (`trigger: "background"`): the
+   * server checks the page against the claimed target and expected order.
+   */
+  taskId: z.uuid().optional(),
+  /** Remember the page's store (the context's `suggestedApprovalDomain`). */
   approveDomain: z.boolean().optional(),
 });
 export type BrowserClipInput = z.infer<typeof browserClipInput>;
@@ -512,6 +593,33 @@ export const browserOrderStage = z.enum([
   "needs_review",
 ]);
 export type BrowserOrderStage = z.infer<typeof browserOrderStage>;
+
+/**
+ * One order's actionable state, shared by the popup, order-list backfill and
+ * background work:
+ * - `missing`: no Purchase of the member's at this Vendor or its sibling;
+ * - `unitemized`: a Purchase (or an order Email) without item lines;
+ * - `needs_enrichment`: itemized, but lines lack Product links or covers;
+ * - `held`: a Browser Companion receipt waits for the member's review;
+ * - `complete`: itemized with every line linked and every Product covered.
+ */
+const browserOrderStatus = z.enum([
+  "missing",
+  "unitemized",
+  "needs_enrichment",
+  "held",
+  "complete",
+]);
+export type BrowserOrderStatus = z.infer<typeof browserOrderStatus>;
+
+/** The popup's primary action for a known Purchase. */
+const browserRecommendedAction = z.enum([
+  "itemize",
+  "enrich",
+  "review",
+  "view",
+]);
+export type BrowserRecommendedAction = z.infer<typeof browserRecommendedAction>;
 
 const browserClipStage = z.enum([
   ...browserOrderStage.options,
@@ -527,8 +635,27 @@ const browserClipEntityKind = z.enum([
   "project",
 ]);
 
+/**
+ * What an enrich clip did. Completed attachments and queued lookups are
+ * counted apart; no count here ever moved money.
+ */
+const browserEnrichmentOutcome = z.object({
+  /** Submitted lines matched to exactly one existing order line. */
+  matchedLineCount: z.int().nonnegative(),
+  /** Lines that matched more than one order line, left for review. */
+  ambiguousLineCount: z.int().nonnegative(),
+  unmatchedLineCount: z.int().nonnegative(),
+  /** Products that gained a browser-observed listing URL or a cover. */
+  enrichedProductsCount: z.int().nonnegative(),
+  attachedCoversCount: z.int().nonnegative(),
+  /** Catalog and cover lookups queued for later. */
+  queuedEnrichmentCount: z.int().nonnegative(),
+});
+export type BrowserEnrichmentOutcome = z.infer<typeof browserEnrichmentOutcome>;
+
 export const browserClipOut = z.object({
   destination: browserClipDestination.exclude(["auto"]),
+  intent: browserClipIntent,
   stage: browserClipStage,
   entity: z
     .object({
@@ -555,6 +682,13 @@ export const browserClipOut = z.object({
   domainApproved: z.boolean(),
   /** Why an order was held for review rather than settled. */
   reviewReasons: z.array(z.string()),
+  /**
+   * A passive revisit of an order Cubby already holds with the same receipt
+   * facts: nothing was read by AI and nothing was written.
+   */
+  deduped: z.boolean(),
+  /** Set for an order clip that enriched an existing Purchase. */
+  enrichment: browserEnrichmentOutcome.nullable(),
 });
 export type BrowserClipOut = z.infer<typeof browserClipOut>;
 
@@ -563,14 +697,33 @@ export type BrowserClipOut = z.infer<typeof browserClipOut>;
 // ---------------------------------------------------------------------------
 
 const browserProductIdentifier = z.strictObject({
-  kind: z.enum(["asin", "gtin", "upc", "ean", "isbn", "mpn", "sku"]),
+  /**
+   * Barcodes (gtin/upc/ean/isbn) and ASINs compare across stores; `sku`,
+   * `variant_id` and `mpn` compare only within the page's Vendor.
+   */
+  kind: z.enum([
+    "asin",
+    "gtin",
+    "upc",
+    "ean",
+    "isbn",
+    "mpn",
+    "sku",
+    "variant_id",
+  ]),
   value: z.string().trim().min(1).max(64),
 });
 
 /** `POST /api/capture/context`: called on popup open, never while browsing. */
 export const browserContextInput = z.strictObject({
   url: httpsUrl,
-  orderId: z.string().trim().min(1).max(64).optional(),
+  canonicalUrl: httpsUrl.optional(),
+  /** The strongest order number the page labels. */
+  orderId: browserOrderId.optional(),
+  /** The opaque same-origin detail URL, when the path id is not the order number. */
+  orderLocatorUrl: httpsUrl.optional(),
+  /** Weaker order-number candidates, tried only when `orderId` is absent. */
+  candidateOrderIds: z.array(browserOrderId).max(5).optional(),
   identifiers: z.array(browserProductIdentifier).max(10).optional(),
   title: z.string().trim().min(1).max(500).optional(),
 });
@@ -589,8 +742,22 @@ export const browserContextOut = z.object({
       completenessScore: z.number().min(0).max(1).nullable(),
       openGapCount: z.int().nonnegative(),
       openGaps: z.array(z.string()),
+      /** Item lines, not nothing and not one unitemized total. */
+      itemized: z.boolean(),
+      /** Item lines (not tax, shipping or other charges) with no Product. */
+      unlinkedItemCount: z.int().nonnegative(),
+      /** Distinct Products on the order with no cover image. */
+      missingCoverCount: z.int().nonnegative(),
+      /** A clipped receipt of this order waits for the member's review. */
+      hasHeldEvidence: z.boolean(),
+      recommendedAction: browserRecommendedAction,
     })
     .nullable(),
+  /**
+   * The order's state when the page names one: `missing` with no Purchase,
+   * `held` for a held receipt not yet on a Purchase. Null with no order id.
+   */
+  orderStatus: browserOrderStatus.nullable(),
   product: z
     .object({
       shortcode: productShortcode,
@@ -601,9 +768,23 @@ export const browserContextOut = z.object({
       hasCover: z.boolean(),
     })
     .nullable(),
+  /** The Vendor whose recorded domain covers the page, with or without an account. */
+  vendor: z
+    .object({
+      vendorId: vendorShortcode,
+      vendorName: z.string(),
+    })
+    .nullable(),
   recentProjects: z.array(pickerTarget),
   recentProducts: z.array(pickerTarget),
   domainApproved: z.boolean(),
+  /**
+   * The exact store scope "Remember" approves (`approveDomain: true` on a
+   * clip): the Vendor's verified domain covering the page, else its
+   * registrable domain, tenant-scoped on shared platforms. Null when the page
+   * is denied, already approved, or on a shared host with no tenant.
+   */
+  suggestedApprovalDomain: z.string().nullable(),
   vendorAccount: vendorAccountBrowserPolicy.nullable(),
 });
 export type BrowserContextOut = z.infer<typeof browserContextOut>;
@@ -612,23 +793,53 @@ export type BrowserContextOut = z.infer<typeof browserContextOut>;
 // Stateless order-list backfill
 // ---------------------------------------------------------------------------
 
-/** `POST /api/capture/missing-orders`: the submitted list is never stored. */
-export const browserMissingOrdersInput = z.strictObject({
-  vendorDomain: z.string().trim().min(1).max(300),
-  orderIds: z.array(z.string().trim().min(1).max(64)).min(1).max(100),
-});
+const BROWSER_MISSING_ORDERS_MAX = 100;
+
+/**
+ * `POST /api/capture/missing-orders`: the submitted list is never stored, and
+ * detail URLs stay in the extension. Name the page by `url` (preferred) or
+ * `hostname`.
+ */
+export const browserMissingOrdersInput = z
+  .strictObject({
+    url: httpsUrl.optional(),
+    hostname: z.string().trim().min(1).max(300).optional(),
+    orderIds: z.array(browserOrderId).min(1).max(BROWSER_MISSING_ORDERS_MAX),
+  })
+  .refine((input) => input.url !== undefined || input.hostname !== undefined, {
+    message: "Name the order list page by url or hostname.",
+    path: ["url"],
+  });
 export type BrowserMissingOrdersInput = z.infer<
   typeof browserMissingOrdersInput
 >;
 
+const browserOrderClassification = z.object({
+  /** As submitted (trimmed). */
+  orderId: z.string(),
+  status: browserOrderStatus,
+  purchaseShortcode: purchaseShortcode.nullable(),
+  unlinkedItemCount: z.int().nonnegative().nullable(),
+  missingCoverCount: z.int().nonnegative().nullable(),
+});
+export type BrowserOrderClassification = z.infer<
+  typeof browserOrderClassification
+>;
+
 export const browserMissingOrdersOut = z.object({
-  missingOrders: z.array(
-    z.object({
-      orderId: z.string(),
-      detailUrl: httpsUrl,
-      reason: z.enum(["not_captured", "not_itemized"]),
-    }),
-  ),
+  /** Null when no single Vendor's recorded domain covers the page. */
+  vendor: z
+    .object({ vendorId: vendorShortcode, vendorName: z.string() })
+    .nullable(),
+  /** One entry per distinct submitted order id, in submitted order. */
+  items: z.array(browserOrderClassification),
+  /** `missing`: offer "Sync N missing orders". */
+  missingOrderIds: z.array(z.string()),
+  /** `unitemized`: synced with the missing ones to add their lines. */
+  unitemizedOrderIds: z.array(z.string()),
+  /** `needs_enrichment`: offer "Enrich N existing orders". */
+  enrichableOrderIds: z.array(z.string()),
+  heldOrderIds: z.array(z.string()),
 });
 export type BrowserMissingOrdersOut = z.infer<typeof browserMissingOrdersOut>;
 
@@ -645,12 +856,22 @@ export type BrowserTaskClaimInput = z.infer<typeof browserTaskClaimInput>;
 const browserTask = z.object({
   id: z.uuid(),
   kind: browserTaskKind,
-  /** A URL Cubby constructed from a verified rule; open it read-only. */
+  /**
+   * A verified HTTPS URL on an approved store: an order detail page Cubby saw
+   * the member open, the Vendor's order URL template, or a Product's
+   * recorded listing. Open it read-only.
+   */
   url: httpsUrl,
+  /** The host the landed page must still be on (redirects elsewhere fail). */
+  expectedHost: z.string(),
+  /** For `order_detail`: the order number the landed page must show. */
+  expectedOrderId: z.string().nullable(),
+  /** The Purchase (`order_detail`) or Product (`product_enrichment`) shortcode. */
   targetShortcode: z.string(),
   vendorAccountId: vendorAccountShortcode.nullable(),
   claimExpiresAt: z.iso.datetime(),
 });
+export type BrowserTask = z.infer<typeof browserTask>;
 
 export const browserTaskClaimOut = z.object({
   task: browserTask.nullable(),
@@ -673,6 +894,11 @@ export const browserTaskReportOut = z.object({
   /** Whether the gap is still open after this report. */
   stillEligible: z.boolean(),
   status: z.enum(["closed", ...browserCoordinationStatus.options]),
+  /**
+   * The target's receipt is held for the member's review: the task is parked
+   * (`cooldown`, reason `held_for_review`), never counted as completed.
+   */
+  heldForReview: z.boolean(),
 });
 export type BrowserTaskReportOut = z.infer<typeof browserTaskReportOut>;
 

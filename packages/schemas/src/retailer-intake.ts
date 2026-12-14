@@ -24,10 +24,7 @@ const RETAILER_INTAKE_VERSION = 1 as const;
 /** Retailers whose order pages a client may read. Each starts off per member. */
 export const retailerIntakeKey = z.enum(retailerKeys);
 export type { RetailerIntakeKey } from "./retailer-registry";
-export {
-  RETAILER_INTAKE_RETAILERS,
-  isRetailerOrderPage,
-} from "./retailer-registry";
+export { RETAILER_INTAKE_RETAILERS } from "./retailer-registry";
 
 /** The capture identity: one order of one retailer, whatever client saw it. */
 export const retailerIntakeExternalKey = (
@@ -68,21 +65,6 @@ export function vendorHasDomain(
   domain: string,
 ): boolean {
   return vendorHosts(vendor).some((host) => hostMatchesDomain(host, domain));
-}
-
-/**
- * Whether a Vendor's recorded domains prove it is this retailer. A Vendor with
- * no recorded domain is never assumed to be one.
- */
-export function vendorMatchesRetailer(
-  retailer: RetailerIntakeKey,
-  vendor: { website: string | null; browserDomains: readonly string[] | null },
-): boolean {
-  const definition: RetailerIntakeDefinition =
-    RETAILER_INTAKE_RETAILERS[retailer];
-  return definition.vendorDomains.some((domain) =>
-    vendorHasDomain(vendor, domain),
-  );
 }
 
 const money = z

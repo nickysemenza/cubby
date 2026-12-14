@@ -1,5 +1,6 @@
 import {
   DEFAULT_BROWSER_COMPANION_SETTINGS,
+  type BrowserClipOut,
   type BrowserCompanionConfig,
   type ReleaseHeldReceiptOut,
 } from "@cubby/schemas/browser-companion";
@@ -21,9 +22,8 @@ import {
 } from "../repo/grants";
 import {
   createCaptureHandlers,
-  MAX_CAPTURE_BODY_BYTES,
+  MAX_CLIP_BODY_BYTES,
   type CaptureEndpointDeps,
-  type RetailerIngestOutcome,
 } from "./capture-endpoint";
 import { ClipRefusal } from "./clip-handler";
 
@@ -57,16 +57,27 @@ const grantRow: GrantRow = {
 };
 
 const order = {
-  retailer: "amazon",
-  orderId: "111-0000000-0000001",
-  pageUrl:
-    "https://www.amazon.com/gp/your-account/order-details?orderID=111-0000000-0000001",
-  orderedAt: "2026-01-15",
-  currency: "USD",
-  grandTotal: 10,
-  lines: [{ title: "Synthetic Widget", quantity: 1, amount: 10 }],
-  extractorVersion: "amazon-1",
+  destination: "order",
+  intent: "save",
+  trigger: "manual",
+  pageUrl: "https://shop.example.test/account/orders/5550001234567",
+  orderId: "#103565",
+  title: "Order #103565",
+  compactText: "Order #103565 Synthetic widget $10.00 Total $10.00",
 };
+
+const clipped = (deduped: boolean): BrowserClipOut => ({
+  destination: "order",
+  intent: "save",
+  stage: "settled",
+  entity: { kind: "purchase", shortcode: "PUR-AAAA", title: null },
+  preview: { summary: "Synthetic shop #103565" },
+  attachedMedia: [],
+  reviewReasons: [],
+  domainApproved: true,
+  deduped,
+  enrichment: null,
+});
 
 const config: BrowserCompanionConfig = {
   version: 1,
@@ -110,25 +121,6 @@ function harness(initial: GrantLookup["kind"] = "active") {
         ? { member, actor: buildActorContext(memberUser, "web") }
         : null,
     ),
-    ingestRetailerOrder: vi.fn(
-      async (_grant, captured): Promise<RetailerIngestOutcome> => {
-        const replayed = state.captured.has(captured.orderId);
-        state.captured.add(captured.orderId);
-        return {
-          status: replayed ? ("replayed" as const) : ("ingested" as const),
-          externalKey: `amazon:${captured.orderId}`,
-          extractionStatus: "ok" as const,
-          extractionReason: null,
-          match: replayed
-            ? ("already_captured" as const)
-            : ("new_order" as const),
-          stage: "settled" as const,
-          purchaseShortcode: null,
-          completenessScore: 1,
-          openGapCount: 0,
-        };
-      },
-    ),
     overview: vi.fn(unexpected),
     insertGrant: vi.fn(async (_member, deviceLabel: string) => ({
       id: GRANT_ID,
@@ -147,8 +139,11 @@ function harness(initial: GrantLookup["kind"] = "active") {
     config: vi.fn(async () => config),
     heartbeat: vi.fn(async () => undefined),
     mediaUpload: vi.fn(unexpected),
-    clip: vi.fn(async (): Promise<never> => {
-      throw new ClipRefusal("domain_denied", "Cubby never reads this site.");
+    clip: vi.fn(async (_grant, input): Promise<BrowserClipOut> => {
+      const key = input.orderId ?? input.pageUrl;
+      const replayed = state.captured.has(key);
+      state.captured.add(key);
+      return clipped(replayed);
     }),
     context: vi.fn(unexpected),
     missingOrders: vi.fn(unexpected),
@@ -167,13 +162,13 @@ function harness(initial: GrantLookup["kind"] = "active") {
 const keyed = { authorization: `CubbyCapture ${TOKEN}`, origin: EXTENSION };
 
 const capture = (body: unknown, headers: Record<string, string> = keyed) =>
-  new Request(`${ORIGIN}/api/capture/retailer`, {
+  new Request(`${ORIGIN}/api/capture/clip`, {
     method: "POST",
     headers: { "content-type": "application/json", ...headers },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 
-const submission = { version: 1, client: "chrome_extension", order };
+const submission = order;
 
 async function read(response: Response) {
   const text = await response.text();
@@ -187,27 +182,19 @@ async function read(response: Response) {
 const post = (
   handlers: ReturnType<typeof harness>["handlers"],
   request: Request,
-) =>
-  Promise.resolve(handlers.retailer.POST({ request, params: {} })).then(read);
+) => Promise.resolve(handlers.clip.POST({ request, params: {} })).then(read);
 
-describe("POST /api/capture/retailer with a browser key", () => {
+describe("POST /api/capture/clip with a browser key", () => {
   it("ingests once, then replays a duplicate visit, with its stage", async () => {
     const { handlers, deps } = harness();
     const first = await post(handlers, capture(submission));
     expect(first.status).toBe(200);
-    expect(first.body).toMatchObject({
-      status: "ingested",
-      match: "new_order",
-      stage: "settled",
-    });
+    expect(first.body).toMatchObject({ stage: "settled", deduped: false });
     expect(first.headers.get("access-control-allow-origin")).toBe(EXTENSION);
     const second = await post(handlers, capture(submission));
-    expect(second.body).toMatchObject({
-      status: "replayed",
-      match: "already_captured",
-    });
-    expect(deps.ingestRetailerOrder).toHaveBeenCalledTimes(2);
-    expect(deps.ingestRetailerOrder.mock.calls[0]?.[0]).toMatchObject({
+    expect(second.body).toMatchObject({ deduped: true });
+    expect(deps.clip).toHaveBeenCalledTimes(2);
+    expect(deps.clip.mock.calls[0]?.[0]).toMatchObject({
       grantId: GRANT_ID,
       member,
     });
@@ -238,7 +225,7 @@ describe("POST /api/capture/retailer with a browser key", () => {
     expect(after.status).toBe(401);
     expect(after.body).toMatchObject({ error: "grant_revoked" });
     expect(after.headers.get("access-control-allow-origin")).toBe(EXTENSION);
-    expect(deps.ingestRetailerOrder).not.toHaveBeenCalled();
+    expect(deps.clip).not.toHaveBeenCalled();
   });
 
   it("stops when the key's member no longer holds the login", async () => {
@@ -246,7 +233,7 @@ describe("POST /api/capture/retailer with a browser key", () => {
     const result = await post(handlers, capture(submission));
     expect(result.status).toBe(403);
     expect(result.body).toMatchObject({ error: "binding_invalid" });
-    expect(deps.ingestRetailerOrder).not.toHaveBeenCalled();
+    expect(deps.clip).not.toHaveBeenCalled();
   });
 
   it("refuses a client-chosen account, other origins and oversize bodies", async () => {
@@ -270,17 +257,19 @@ describe("POST /api/capture/retailer with a browser key", () => {
       capture(
         JSON.stringify({
           ...submission,
-          padding: "x".repeat(MAX_CAPTURE_BODY_BYTES),
+          padding: "x".repeat(MAX_CLIP_BODY_BYTES),
         }),
       ),
     );
     expect(huge.status).toBe(413);
-    expect(deps.ingestRetailerOrder).not.toHaveBeenCalled();
+    expect(deps.clip).not.toHaveBeenCalled();
   });
 
   it("maps an ownership conflict to 409", async () => {
     const { handlers, deps } = harness();
-    deps.ingestRetailerOrder.mockResolvedValueOnce("account_conflict");
+    deps.clip.mockRejectedValueOnce(
+      new ClipRefusal("account_conflict", "Another member's order."),
+    );
     const result = await post(handlers, capture(submission));
     expect(result.status).toBe(409);
     expect(result.body).toMatchObject({ error: "account_conflict" });
@@ -292,17 +281,18 @@ describe("POST /api/capture/retailer with a browser key", () => {
       handlers,
       capture({
         ...submission,
-        order: { ...order, pageUrl: "https://www.amazon.com/s?k=widget" },
+        pageUrl: "http://shop.example.test/orders/1",
       }),
     );
     expect(result.status).toBe(422);
-    expect(JSON.stringify(result.body)).toContain("order.pageUrl");
+    expect(JSON.stringify(result.body)).toContain("pageUrl");
+    expect(JSON.stringify(result.body)).not.toContain("shop.example.test");
   });
 
   it("answers the extension's preflight only, allowing If-None-Match", async () => {
     const { handlers } = harness();
-    const ok = await handlers.retailer.OPTIONS({
-      request: new Request(`${ORIGIN}/api/capture/retailer`, {
+    const ok = await handlers.clip.OPTIONS({
+      request: new Request(`${ORIGIN}/api/capture/clip`, {
         method: "OPTIONS",
         headers: { origin: EXTENSION },
       }),
@@ -313,8 +303,8 @@ describe("POST /api/capture/retailer with a browser key", () => {
     );
     expect(ok.headers.get("access-control-expose-headers")).toBe("ETag");
     expect(ok.headers.get("access-control-allow-credentials")).toBeNull();
-    const web = await handlers.retailer.OPTIONS({
-      request: new Request(`${ORIGIN}/api/capture/retailer`, {
+    const web = await handlers.clip.OPTIONS({
+      request: new Request(`${ORIGIN}/api/capture/clip`, {
         method: "OPTIONS",
         headers: { origin: "https://evil.example.test" },
       }),
@@ -334,7 +324,7 @@ describe("POST /api/capture/retailer with a browser key", () => {
       ).status,
     ).toBe(401);
     expect((await post(handlers, capture(submission, {}))).status).toBe(401);
-    expect(deps.ingestRetailerOrder).not.toHaveBeenCalled();
+    expect(deps.clip).not.toHaveBeenCalled();
   });
 });
 
@@ -387,7 +377,10 @@ describe("GET /api/capture/config", () => {
 
 describe("token-authenticated JSON routes", () => {
   it("keeps CORS headers on a clip refusal", async () => {
-    const { handlers } = harness();
+    const { handlers, deps } = harness();
+    deps.clip.mockRejectedValueOnce(
+      new ClipRefusal("domain_denied", "Cubby never reads this site."),
+    );
     const response = await read(
       await handlers.clip.POST({
         request: new Request(`${ORIGIN}/api/capture/clip`, {
@@ -437,7 +430,7 @@ describe("token-authenticated JSON routes", () => {
             headers: { ...keyed, "content-type": "application/json" },
             body: JSON.stringify({
               extensionVersion: "1.0.0",
-              grantedOrigins: ["https://www.amazon.com/*"],
+              grantedOrigins: ["https://shop.example.test/*"],
             }),
           }),
           params: {},
@@ -482,7 +475,7 @@ describe("token-authenticated JSON routes", () => {
         headers: { ...keyed, "content-type": "application/json" },
         body: JSON.stringify({
           extensionVersion: "1.0.0",
-          grantedOrigins: ["https://www.amazon.com/*"],
+          grantedOrigins: ["https://shop.example.test/*"],
         }),
       }),
       params: {},

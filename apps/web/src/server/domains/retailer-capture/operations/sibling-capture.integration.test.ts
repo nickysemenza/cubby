@@ -1,9 +1,11 @@
 import type { PurchaseId } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { moneyToMinor } from "@cubby/shared";
+import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -14,17 +16,28 @@ import {
   productCoverLookup,
   purchase,
 } from "~/server/db/schema";
-import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
+import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import { insertMemberGrant } from "../repo/grants";
-import { captureForDatabase } from "./capture-routes";
+import { createCaptureHandlers } from "./capture-endpoint";
+import { captureDepsForDatabase } from "./capture-routes";
+
+type Line = {
+  title: string;
+  quantity?: number;
+  unit?: string;
+  amount: number;
+  sku?: string;
+  productUrl?: string;
+  imageUrl?: string;
+};
 
 // Every member, Vendor, order number, item and amount here is synthetic.
 describe("Sibling retailer captures and observed Products", () => {
   const ctx = withTestDb();
 
-  async function setup(options: { grocery?: Record<string, unknown> } = {}) {
+  async function setup() {
     const { db, actor } = ctx;
     const party = await insert(db, "ledgerParty", {
       kind: "member",
@@ -42,7 +55,6 @@ describe("Sibling retailer captures and observed Products", () => {
     const grocery = await insert(db, "vendor", {
       name: "Synthetic grocer",
       website: "www.wholefoodsmarket.com",
-      ...options.grocery,
     });
     const amazonAccount = await insert(db, "vendorAccount", {
       ledgerPartyId: party.id,
@@ -60,52 +72,95 @@ describe("Sibling retailer captures and observed Products", () => {
       "Synthetic browser",
       await captureTokenHash(token),
     );
-    const endpoint = captureForDatabase(db);
-    const submit = async (order: Record<string, unknown>) => {
-      const orderId = String(order.orderId);
-      const response = await endpoint.retailer.POST({
+    const card = await insert(db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "cash" },
+      ledgerPartyId: party.id,
+    });
+    // The page's read, as the model would return it: tests drive the server
+    // path from here without a model call.
+    let read: BrowserExtractedOrder | null = null;
+    const endpoint = createCaptureHandlers(
+      captureDepsForDatabase(db, { extractOrder: async () => read }),
+    );
+    let day = 0;
+    /** Clip one order page at `host`; a posted card charge corroborates it. */
+    const submit = async (order: {
+      orderId: string;
+      host?: string;
+      grandTotal?: number;
+      lines?: Line[];
+      charges?: BrowserExtractedOrder["charges"];
+      merchant?: string;
+    }) => {
+      const host = order.host ?? "www.amazon.com";
+      const lines = order.lines ?? [
+        { title: "Synthetic produce", quantity: 1, amount: 10 },
+      ];
+      const total = order.grandTotal ?? 10;
+      day += 1;
+      const orderedAt = `2026-02-${String(day).padStart(2, "0")}`;
+      await seedBankTransaction(db, {
+        accountId: card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: moneyToMinor(total),
+        transactionDate: orderedAt,
+        postedDate: orderedAt,
+        merchant: order.merchant ?? "Synthetic marketplace",
+      });
+      read = {
+        orderId: order.orderId,
+        orderedAt,
+        merchantName: null,
+        currency: "USD",
+        subtotal: null,
+        total,
+        lines: lines.map((line) => ({
+          title: line.title,
+          quantity: line.quantity ?? 1,
+          unit: line.unit ?? null,
+          unitPrice: null,
+          amount: line.amount,
+          sku: line.sku ?? null,
+        })),
+        charges: order.charges ?? [],
+        payments: [],
+        refunds: [],
+        tenderNotes: [],
+        tender: "single_payment",
+        confidence: "high",
+        warnings: [],
+      };
+      const response = await endpoint.clip.POST({
         params: {},
-        request: new Request(
-          "https://cubby.example.test/api/capture/retailer",
-          {
-            method: "POST",
-            headers: {
-              Authorization: "CubbyCapture " + token,
-              origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              version: 1,
-              client: "chrome_extension",
-              order: {
-                retailer: "amazon",
-                pageUrl:
-                  "https://www.amazon.com/your-orders/order-details?orderID=" +
-                  orderId,
-                orderedAt: "2026-02-10",
-                currency: "USD",
-                grandTotal: 10,
-                lines: [
-                  {
-                    title: "Synthetic produce",
-                    quantity: 1,
-                    amount: 10,
-                  },
-                ],
-                extractorVersion: "amazon-1",
-                ...order,
-              },
-            }),
+        request: new Request("https://cubby.example.test/api/capture/clip", {
+          method: "POST",
+          headers: {
+            Authorization: "CubbyCapture " + token,
+            origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+            "content-type": "application/json",
           },
-        ),
+          body: JSON.stringify({
+            destination: "order",
+            orderId: order.orderId,
+            pageUrl: `https://${host}/orders/${order.orderId}`,
+            title: `Order ${order.orderId}`,
+            compactText: `Order ${order.orderId}`,
+            lineEvidence: lines.map((line) => ({
+              title: line.title,
+              amount: line.amount,
+              ...(line.productUrl ? { productUrl: line.productUrl } : {}),
+              ...(line.imageUrl ? { imageUrl: line.imageUrl } : {}),
+            })),
+          }),
+        }),
       });
       return {
         status: response.status,
         body: (await response.json()) as Record<string, unknown>,
       };
     };
-    const fopo = (orderId: string) =>
-      "https://www.amazon.com/fopo/order-details?orderID=" + orderId;
     const purchasesOf = (orderId: string) =>
       repositoryQueries(db)
         .select({
@@ -147,27 +202,32 @@ describe("Sibling retailer captures and observed Products", () => {
       amazonAccount,
       groceryAccount,
       submit,
-      fopo,
       purchasesOf,
       linesOf,
       productsWithAsin,
     };
   }
 
-  it("moves an Amazon-booked order to Whole Foods Market when its receipt arrives", async () => {
+  const GROCER_HOST = "www.wholefoodsmarket.com";
+
+  it("moves an order booked under one sibling store to the other when that store's page is clipped", async () => {
     const s = await setup();
     const orderId = "111-0000000-0000101";
-    // The order first reached Cubby as Amazon mail, booked under Amazon.
+    // The order first reached Cubby as marketplace mail, booked there.
     const booked = await insert(s.db, "purchase", {
       vendorId: s.amazon.id,
       vendorAccountId: s.amazonAccount.id,
       orderId,
       date: "2026-02-10",
     });
-    const captured = await s.submit({ orderId, pageUrl: s.fopo(orderId) });
+    const captured = await s.submit({
+      orderId,
+      host: GROCER_HOST,
+      merchant: "Synthetic grocer",
+    });
     expect(captured).toMatchObject({
       status: 200,
-      body: { status: "ingested", match: "matched_purchase" },
+      body: { entity: { kind: "purchase" } },
     });
     expect(await s.purchasesOf(orderId)).toEqual([
       {
@@ -179,26 +239,24 @@ describe("Sibling retailer captures and observed Products", () => {
     expect(await s.linesOf(booked.id)).toHaveLength(1);
   });
 
-  it("keeps a Whole Foods Market order there when Amazon sees it later", async () => {
+  it("keeps a grocer order there when the sibling marketplace shows it later", async () => {
     const s = await setup();
     const orderId = "111-0000000-0000102";
-    expect((await s.submit({ orderId, pageUrl: s.fopo(orderId) })).status).toBe(
-      200,
-    );
+    expect(
+      (
+        await s.submit({
+          orderId,
+          host: GROCER_HOST,
+          merchant: "Synthetic grocer",
+        })
+      ).status,
+    ).toBe(200);
     const [first] = await s.purchasesOf(orderId);
     expect(first).toMatchObject({
       vendorId: s.grocery.id,
       vendorAccountId: s.groceryAccount.id,
     });
-    expect(
-      (
-        await s.submit({
-          orderId,
-          lines: [{ title: "Synthetic produce", quantity: 1, amount: 10 }],
-          extractorVersion: "amazon-2",
-        })
-      ).status,
-    ).toBe(200);
+    expect((await s.submit({ orderId })).status).toBe(200);
     expect(await s.purchasesOf(orderId)).toEqual([first]);
   });
 
@@ -212,15 +270,17 @@ describe("Sibling retailer captures and observed Products", () => {
       ledgerPartyId: s.party.id,
       vendorId: third.id,
     });
-    const unrelatedId = "111-0000000-0000103";
+    // The same printed number already booked at an unrelated store is held
+    // rather than guessed: only sibling retailers converge on one Purchase.
+    const sharedId = "111-0000000-0000103";
     await insert(s.db, "purchase", {
       vendorId: third.id,
       vendorAccountId: thirdAccount.id,
-      orderId: unrelatedId,
+      orderId: sharedId,
       date: "2026-02-10",
     });
-    const unrelated = await s.submit({ orderId: unrelatedId });
-    expect(unrelated).toMatchObject({ status: 409 });
+    expect((await s.submit({ orderId: sharedId })).status).toBe(409);
+    expect(await s.purchasesOf(sharedId)).toHaveLength(1);
 
     const otherGrocery = await insert(s.db, "vendorAccount", {
       ledgerPartyId: s.other.id,
@@ -233,7 +293,15 @@ describe("Sibling retailer captures and observed Products", () => {
       orderId: othersId,
       date: "2026-02-10",
     });
-    expect((await s.submit({ orderId: othersId })).status).toBe(409);
+    expect(
+      (
+        await s.submit({
+          orderId: othersId,
+          host: GROCER_HOST,
+          merchant: "Synthetic grocer",
+        })
+      ).status,
+    ).toBe(409);
     expect(await s.purchasesOf(othersId)).toHaveLength(1);
   });
 
@@ -241,8 +309,8 @@ describe("Sibling retailer captures and observed Products", () => {
     const s = await setup();
     const kettle = {
       title: "Synthetic Kettle",
-      quantity: 1,
-      amount: 20,
+      quantity: 2,
+      amount: 40,
       productUrl: "https://www.amazon.com/dp/B0SYNTH001",
       imageUrl: "https://m.media-amazon.com/images/I/synthetic-kettle.jpg",
     };
@@ -251,16 +319,9 @@ describe("Sibling retailer captures and observed Products", () => {
       (
         await s.submit({
           orderId,
-          grandTotal: 50,
+          grandTotal: 45,
           lines: [
             kettle,
-            kettle,
-            {
-              title: "Synthetic eGift Card",
-              quantity: 1,
-              amount: 5,
-              productUrl: "https://www.amazon.com/dp/B0SYNTH002",
-            },
             { title: "Synthetic loose item", quantity: 1, amount: 3 },
           ],
           charges: [{ kind: "tip", label: "Tip", amount: 2 }],
@@ -270,18 +331,13 @@ describe("Sibling retailer captures and observed Products", () => {
     const [booked] = await s.purchasesOf(orderId);
     const lines = await s.linesOf(booked!.id);
     const kettles = lines.filter((line) => line.name === "Synthetic Kettle");
-    expect(kettles).toHaveLength(2);
+    expect(kettles).toHaveLength(1);
     const productId = kettles[0]!.productId;
     expect(productId).not.toBeNull();
-    expect(kettles.map((line) => line.productId)).toEqual([
-      productId,
-      productId,
-    ]);
     expect(kettles[0]!.productQuantity).not.toBeNull();
     for (const line of lines.filter((row) => !kettles.includes(row)))
       expect(line.productId).toBeNull();
     expect(await s.productsWithAsin("B0SYNTH001")).toEqual([{ productId }]);
-    expect(await s.productsWithAsin("B0SYNTH002")).toEqual([]);
     const q = repositoryQueries(s.db);
     expect(
       await q
@@ -299,8 +355,13 @@ describe("Sibling retailer captures and observed Products", () => {
     // A later order of the same item binds the same Product.
     const repeatId = "111-0000000-0000106";
     expect(
-      (await s.submit({ orderId: repeatId, grandTotal: 20, lines: [kettle] }))
-        .status,
+      (
+        await s.submit({
+          orderId: repeatId,
+          grandTotal: 20,
+          lines: [{ ...kettle, quantity: 1, amount: 20 }],
+        })
+      ).status,
     ).toBe(200);
     const [repeat] = await s.purchasesOf(repeatId);
     expect((await s.linesOf(repeat!.id)).map((line) => line.productId)).toEqual(
@@ -339,57 +400,25 @@ describe("Sibling retailer captures and observed Products", () => {
     ).toHaveLength(1);
   });
 
-  it("files an uncategorized observed grocery Product under the grocer's category", async () => {
-    const { db } = ctx;
-    const groceries = await insert(db, "spendingCategory", {
-      name: "Synthetic groceries",
-      productExpectation: "required",
-    });
-    const s = await setup({
-      grocery: {
-        spendingProfile: "food_retail",
-        defaultSpendingCategoryId: groceries.id,
-      },
-    });
+  it("keeps a weighed line's printed measure", async () => {
+    const s = await setup();
     const orderId = "111-0000000-0000108";
     expect(
       (
         await s.submit({
           orderId,
-          pageUrl: s.fopo(orderId),
+          host: GROCER_HOST,
+          merchant: "Synthetic grocer",
           grandTotal: 4,
           lines: [
-            {
-              title: "Synthetic Apples",
-              quantity: 1.2,
-              unit: "lb",
-              amount: 4,
-              productUrl: "https://www.amazon.com/dp/B0SYNTH004",
-            },
+            { title: "Synthetic Apples", quantity: 1.2, unit: "lb", amount: 4 },
           ],
         })
       ).status,
     ).toBe(200);
     const [booked] = await s.purchasesOf(orderId);
+    expect(booked?.vendorId).toBe(s.grocery.id);
     const [line] = await s.linesOf(booked!.id);
     expect(line?.name).toBe("Synthetic Apples (1.2 lb)");
-    expect(line?.productId).not.toBeNull();
-    const [created] = await repositoryQueries(db)
-      .select({ name: product.name, categoryId: product.categoryId })
-      .from(product)
-      .where(eq(product.id, line!.productId!));
-    expect(created).toEqual({ name: "Synthetic Apples", categoryId: null });
-    const result = await repositoryQueries(db).execute<{
-      categoryId: string | null;
-    }>(
-      sql`SELECT ${effectiveExpenseSpendingCategorySql("e")} AS "categoryId" FROM "Expense" e WHERE e.id = ${line!.id}`,
-    );
-    expect(result.rows[0]?.categoryId).toBe(groceries.id);
-    expect(
-      await repositoryQueries(db)
-        .select({ id: expense.id })
-        .from(expense)
-        .where(inArray(expense.purchaseId, [booked!.id])),
-    ).toHaveLength(1);
   });
 });

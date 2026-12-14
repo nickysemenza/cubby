@@ -46,6 +46,10 @@ export type TaskCandidate = {
   targetKey: string;
   targetShortcode: string;
   url: string;
+  /** The host the landed page must still be on. */
+  expectedHost: string;
+  /** For `order_detail`: the order number the landed page must show. */
+  expectedOrderId: string | null;
   vendorAccountId: VendorAccountId | null;
   /** What a sign-in hold on this target pauses; see {@link accountPauseScope}. */
   pauseScopeKey: string;
@@ -261,6 +265,7 @@ export async function settleClaim(
   report: BrowserTaskReportInput,
   stillEligible: boolean,
   now = new Date(),
+  options: { heldForReview?: boolean } = {},
 ): Promise<BrowserTaskReportOut> {
   const q = repositoryQueries(db);
   const released = {
@@ -271,6 +276,25 @@ export async function settleClaim(
   const where = eq(browserCaptureCoordination.id, row.id);
   switch (report.outcome) {
     case "completed": {
+      if (options.heldForReview) {
+        // The page read back as a receipt Cubby held for the member's
+        // review: park the target with that reason until the member decides.
+        await q
+          .update(browserCaptureCoordination)
+          .set({
+            ...released,
+            status: "cooldown",
+            reason: "held_for_review",
+            cooldownUntil: new Date(now.getTime() + SKIPPED_COOLDOWN_MS),
+          })
+          .where(where);
+        return {
+          accepted: true,
+          stillEligible: false,
+          status: "cooldown",
+          heldForReview: true,
+        };
+      }
       if (!stillEligible) {
         await q
           .update(browserCaptureCoordination)
@@ -286,7 +310,12 @@ export async function settleClaim(
         // that scope or captures the held target by hand: a completion
         // racing in from a page loaded before the hold proves nothing about
         // the login now.
-        return { accepted: true, stillEligible: false, status: "closed" };
+        return {
+          accepted: true,
+          stillEligible: false,
+          status: "closed",
+          heldForReview: false,
+        };
       }
       await q
         .update(browserCaptureCoordination)
@@ -297,7 +326,12 @@ export async function settleClaim(
           cooldownUntil: new Date(now.getTime() + STILL_OPEN_COOLDOWN_MS),
         })
         .where(where);
-      return { accepted: true, stillEligible: true, status: "cooldown" };
+      return {
+        accepted: true,
+        stillEligible: true,
+        status: "cooldown",
+        heldForReview: false,
+      };
     }
     case "needs_human": {
       await lockMemberRunner(db, member);
@@ -326,7 +360,12 @@ export async function settleClaim(
           cooldownUntil: null,
         })
         .where(where);
-      return { accepted: true, stillEligible, status: "needs_human" };
+      return {
+        accepted: true,
+        stillEligible,
+        status: "needs_human",
+        heldForReview: false,
+      };
     }
     case "failed":
     case "skipped": {
@@ -344,7 +383,12 @@ export async function settleClaim(
           cooldownUntil: new Date(now.getTime() + wait),
         })
         .where(where);
-      return { accepted: true, stillEligible, status: "cooldown" };
+      return {
+        accepted: true,
+        stillEligible,
+        status: "cooldown",
+        heldForReview: false,
+      };
     }
   }
 }

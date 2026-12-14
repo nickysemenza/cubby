@@ -48,11 +48,6 @@ import {
 } from "@cubby/schemas/browser-companion";
 import type { ActorContext } from "@cubby/schemas/context";
 import type { UserId } from "@cubby/schemas/identifiers";
-import {
-  retailerIntakeResult,
-  type RetailerIntakeOrder,
-  type RetailerIntakeResult,
-} from "@cubby/schemas/retailer-intake";
 import { z } from "zod";
 
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
@@ -69,7 +64,6 @@ import {
   mintCaptureToken,
   presentedCaptureToken,
 } from "../policy/capture-token";
-import { verifiedReceiptSubmission } from "../policy/intake-to-capture";
 import {
   GrantFenceError,
   type CaptureMember,
@@ -77,10 +71,10 @@ import {
 } from "../repo/grants";
 import { ClipRefusal } from "./clip-handler";
 
-/** Order facts for one page; anything larger is not an order page reading. */
-export const MAX_CAPTURE_BODY_BYTES = 128 * 1024;
+/** A JSON request other than a clip; anything larger is refused unread. */
+const MAX_CAPTURE_BODY_BYTES = 128 * 1024;
 /** A clip carries a compact page bundle and, for recipes, preserved markup. */
-const MAX_CLIP_BODY_BYTES = 768 * 1024;
+export const MAX_CLIP_BODY_BYTES = 768 * 1024;
 
 export type AuthenticatedMember = {
   member: CaptureMember;
@@ -95,22 +89,11 @@ export type ActiveGrant = {
   memberName: string;
 };
 
-export type RetailerIngestOutcome =
-  | RetailerIntakeResult
-  | "grant_revoked"
-  | "binding_invalid"
-  | "account_conflict";
-
 export type CaptureEndpointDeps = {
   lookupGrant(tokenHash: string): Promise<GrantLookup>;
   revokeGrantByToken(tokenHash: string): Promise<boolean>;
   /** The member behind a Cubby web or app session, or null. */
   sessionMember(request: Request): Promise<AuthenticatedMember | null>;
-
-  ingestRetailerOrder(
-    grant: ActiveGrant,
-    order: RetailerIntakeOrder,
-  ): Promise<RetailerIngestOutcome>;
 
   overview(member: CaptureMember): Promise<BrowserCompanionOverview>;
   insertGrant(
@@ -476,56 +459,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     };
   }
 
-  /** `POST /api/capture/retailer`: one deterministic order page's facts. */
-  const retailer: HttpRouteHandlers<
-    Record<never, never>,
-    "POST" | "OPTIONS"
-  > = {
-    OPTIONS: preflight,
-    POST: async ({ request }) => {
-      const headers = corsHeaders(request);
-      if (!originAllowed(request))
-        return refuse(
-          "origin_forbidden",
-          "Captures come from the Cubby extension or app.",
-          headers,
-        );
-      const body = await readJson(request);
-      if (!body.ok)
-        return body.tooLarge
-          ? refuse(
-              "payload_too_large",
-              `A capture is at most ${MAX_CAPTURE_BODY_BYTES} bytes of order facts.`,
-              headers,
-            )
-          : refuse("invalid_payload", "Body is not JSON.", headers);
-      const parsed = verifiedReceiptSubmission.safeParse(body.value);
-      if (!parsed.success)
-        return invalid(
-          parsed.error,
-          headers,
-          "The capture does not match the intake contract.",
-        );
-      const grant = await activeGrant(request, headers);
-      if (!grant.ok) return grant.refusal;
-      return guarded(headers, async () => {
-        const result = await deps.ingestRetailerOrder(
-          grant.grant,
-          parsed.data.order,
-        );
-        if (typeof result === "string")
-          return refuse(
-            result,
-            result === "account_conflict"
-              ? "No unique matching account or an ownership conflict. Review this order in Cubby."
-              : "The capture authorization or account changed. Check the account and try again.",
-            headers,
-          );
-        return json(retailerIntakeResult.parse(result), 200, headers);
-      });
-    },
-  };
-
   /** `GET|DELETE /api/capture/grant`: the extension's own key. */
   const grant: HttpRouteHandlers<
     Record<never, never>,
@@ -853,7 +786,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   };
 
   return {
-    retailer,
     grant,
     grants,
     grantById,

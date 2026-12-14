@@ -10,6 +10,8 @@ export {
   browserCaptureCoordination,
   browserCompanionGrant,
   browserMediaReservation,
+  browserOrderLocator,
+  browserProductEvidence,
   memberBrowserCompanionSettings,
 } from "./browser-companion-schema";
 export { answer, decision } from "./tables/field-provenance";

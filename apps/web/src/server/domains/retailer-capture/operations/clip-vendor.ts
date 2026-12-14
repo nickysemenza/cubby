@@ -1,6 +1,5 @@
-import { browserHostMatchesDomain } from "@cubby/schemas/browser-companion";
-import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -10,8 +9,8 @@ import {
   financialTransactionAllocation,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
-import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import { vendorNameResolution } from "~/server/domains/vendor/policy/vendor-identity";
 import {
   financialAccount,
@@ -20,94 +19,8 @@ import {
 } from "~/server/generated/entity-table-definitions.gen";
 import { vendor } from "~/server/generated/identity-storage-tables.gen";
 
-import { vendorDomainsOf } from "../policy/browser-policy";
-import {
-  memberAccounts,
-  type AccountRow,
-  type CaptureMember,
-} from "../repo/grants";
+import type { CaptureMember } from "../repo/grants";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
-
-export type VendorResolution =
-  | { kind: "resolved"; account: AccountRow }
-  | { kind: "unknown" }
-  | { kind: "ambiguous" };
-
-/** The most specific recorded domain of a vendor that covers this host. */
-const matchLength = (
-  host: string,
-  row: Parameters<typeof vendorDomainsOf>[0],
-) =>
-  Math.max(
-    0,
-    ...vendorDomainsOf(row)
-      .filter((domain) => browserHostMatchesDomain(host, domain))
-      .map((domain) => domain.length),
-  );
-
-/** The single best match, or null when two tie. */
-function bestMatch<T extends Parameters<typeof vendorDomainsOf>[0]>(
-  host: string,
-  rows: readonly T[],
-): T | "ambiguous" | null {
-  const scored = rows
-    .map((row) => ({ row, score: matchLength(host, row) }))
-    .filter((entry) => entry.score > 0)
-    .sort((left, right) => right.score - left.score);
-  if (!scored.length) return null;
-  if (scored.length > 1 && scored[1]!.score === scored[0]!.score)
-    return "ambiguous";
-  return scored[0]!.row;
-}
-
-/**
- * The member's account at the vendor this page belongs to. With no account
- * yet, the one live Vendor whose recorded domain covers the host is returned
- * for the caller to open an account at; anything else is unknown or
- * ambiguous, and an order from it waits for review.
- */
-export async function resolveClipVendor(
-  db: Database,
-  member: CaptureMember,
-  host: string,
-): Promise<
-  | VendorResolution
-  | { kind: "create"; vendorId: VendorId; vendorShortcode: string }
-> {
-  const account = bestMatch(host, await memberAccounts(db, member));
-  if (account === "ambiguous") return { kind: "ambiguous" };
-  if (account) return { kind: "resolved", account };
-  const labels = host.split(".");
-  const registrable = labels.slice(-2).join(".");
-  const like = `%${registrable}%`;
-  const vendors = await repositoryQueries(db)
-    .select({
-      id: vendor.id,
-      shortcode: vendor.shortcode,
-      website: vendor.website,
-      browserDomains: vendor.browserDomains,
-    })
-    .from(vendor)
-    .where(
-      and(
-        isNull(vendor.deletedAt),
-        isNull(vendor.systemKey),
-        or(
-          sql`lower(coalesce(${vendor.website}, '')) LIKE ${like}`,
-          sql`EXISTS (SELECT 1 FROM unnest(${vendor.browserDomains}) AS d WHERE lower(d) LIKE ${like})`,
-        ),
-      ),
-    )
-    .limit(20);
-  const match = bestMatch(host, vendors);
-  if (match === "ambiguous") return { kind: "ambiguous" };
-  if (!match) return { kind: "unknown" };
-  return {
-    kind: "create",
-    vendorId: parseEntityId("vendor", match.id),
-    vendorShortcode: match.shortcode,
-  };
-}
 
 const DATE_WINDOW_DAYS = 5;
 /** More same-amount charges than this in the window is never one match. */
@@ -155,11 +68,11 @@ export async function ledgerCorroborates(
         and(
           eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
           inArray(sourceOrderObservation.vendorId, vendorIds),
-          inArray(
-            sourceOrderObservation.orderKey,
-            vendorIds.map((vendorId) =>
-              sourceOrderKey({ vendorId, orderId: input.orderId }),
-            ),
+          // The order number as the mail printed it, compared normalized.
+          sql`position('/order/' in ${sourceOrderObservation.orderKey}) > 0`,
+          vendorOrderIdsSql(
+            sql`substring(${sourceOrderObservation.orderKey} from position('/order/' in ${sourceOrderObservation.orderKey}) + 7)`,
+            [input.orderId],
           ),
         ),
       )

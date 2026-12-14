@@ -29,6 +29,7 @@ import {
   resolveBrowserSettings,
   vendorDomainsOf,
 } from "../policy/browser-policy";
+import { isApprovableDomain } from "../policy/domain-scope";
 import { accountLabelOf, memberAccounts, type CaptureMember } from "./grants";
 
 const settingsColumns = {
@@ -95,15 +96,21 @@ export async function lockMemberSettings(
   return resolveBrowserSettings(row);
 }
 
-/** Approved domains on a built-in or member deny list never stand. */
+/**
+ * Approved domains on a built-in or member deny list never stand, and a newly
+ * approved entry is never a whole shared platform (`shopify.com`); entries a
+ * member already holds are kept as stored.
+ */
 const withoutDeniedApprovals = (
   settings: BrowserCompanionSettings,
+  current: BrowserCompanionSettings,
 ): BrowserCompanionSettings => ({
   ...settings,
   approvedDomains: settings.approvedDomains.filter(
     (domain) =>
       !isBuiltInDeniedDomain(domain) &&
-      !settings.deniedDomains.includes(domain),
+      !settings.deniedDomains.includes(domain) &&
+      (current.approvedDomains.includes(domain) || isApprovableDomain(domain)),
   ),
 });
 
@@ -149,6 +156,7 @@ export function updateMemberSettings(
           Object.entries(patch).filter(([, value]) => value !== undefined),
         ),
       }),
+      current,
     );
     await writeChangedSettings(tx, member, current, next);
     return next;
@@ -156,18 +164,20 @@ export function updateMemberSettings(
 }
 
 /**
- * Add a page's domain to the member's approved list under the settings row
- * lock, leaving every other setting as the latest writer left it. False when
- * the domain is denied (built in or by the member) or unreadable.
+ * Add one store scope to the member's approved list under the settings row
+ * lock, leaving every other setting as the latest writer left it. The scope
+ * is the server's own (`storeApprovalScope`), never the client's. False when
+ * the scope is denied (built in or by the member), unreadable or a whole
+ * shared platform.
  */
 export function approveBrowserDomain(
   db: Database,
   member: CaptureMember,
-  pageUrl: string,
+  scope: string,
 ): Promise<boolean> {
   return withTransactionDatabase(db, async (tx) => {
     const current = await lockMemberSettings(tx, member, "update");
-    const next = approveDomain(current, pageUrl);
+    const next = approveDomain(current, scope);
     if (next.approved)
       await writeChangedSettings(tx, member, current, next.settings);
     return next.approved;

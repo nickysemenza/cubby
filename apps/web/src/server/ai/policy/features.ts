@@ -667,11 +667,11 @@ export const BROWSER_ORDER_EXTRACTION_FEATURE = defineFeature({
   request: browserOrderExtractionRequest,
   feature: "browser-order-extraction",
   tier: "fast",
-  maxTokens: 4_000,
+  maxTokens: 6_000,
   effort: "low",
   cache: true,
   collectPayload: false,
-  promptVersion: "2026-12-13.2",
+  promptVersion: "2026-12-14.1",
   schema: browserExtractedOrderSchema,
 }) satisfies AiStructuredFeature<BrowserExtractedOrder>;
 
