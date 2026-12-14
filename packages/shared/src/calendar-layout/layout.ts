@@ -22,7 +22,7 @@ const UNBOUNDED_LANES = 64;
 const MONTH_ROW_COLUMNS = 31;
 
 type PlacedCell = {
-  /** Null only in a month row's cells past the month's last day. */
+  /** Null only in a month row's cells past the month's last day, or a continuous grid's trailing cells. */
   day: EpochDay | null;
   row: number;
   col: number;
@@ -31,7 +31,7 @@ type PlacedCell = {
 };
 
 export type Placement = {
-  kind: "weeks" | "months";
+  kind: "weeks" | "months" | "continuous";
   range: DayRange;
   cols: number;
   rows: number;
@@ -96,6 +96,31 @@ export function placeMonths(range: DayRange): Placement {
     cells,
     position,
   };
+}
+
+/**
+ * Consecutive days in rows of `cols`, starting at `range.start` with no
+ * leading padding and no week alignment. Cells past the range's last day, to
+ * complete the last row, are `out` with no day.
+ */
+export function placeContinuous(range: DayRange, cols: number): Placement {
+  const days = Math.max(0, range.end - range.start);
+  const rows = cols > 0 ? Math.ceil(days / cols) : 0;
+  const cells: PlacedCell[] = [];
+  const position = new Map<EpochDay, PlacedCell>();
+  for (let index = 0; index < rows * cols; index += 1) {
+    const day = range.start + index;
+    const placed = day < range.end;
+    const cell = {
+      day: placed ? day : null,
+      row: Math.floor(index / cols),
+      col: index % cols,
+      out: !placed,
+    };
+    cells.push(cell);
+    if (placed) position.set(day, cell);
+  }
+  return { kind: "continuous", range, cols, rows, cells, position };
 }
 
 export type LayoutSpan = { id: string; start: EpochDay; end: EpochDay };

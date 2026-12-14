@@ -10,6 +10,7 @@ import Observation
 enum TodaySection: String, CaseIterable, Identifiable {
     case needsYou = "Needs you"
     case tasks = "Next up"
+    case events = "Today’s schedule"
     case meals = "Tonight’s meals"
     case nutrition = "Nutrition today"
     case browse = "Browse records"
@@ -43,9 +44,12 @@ struct TodayCreation: Identifiable, Hashable {
 @Observable
 final class TodayModel {
     private(set) var tasks: TodaySectionState<EntityReportOut> = .loading
+    private(set) var events: TodaySectionState<[CalendarEntry]> = .loading
     private(set) var meals: TodaySectionState<[EntityRow]> = .loading
 
     private(set) var tasksIsLoading = false
+    private(set) var eventsIsLoading = false
+    private(set) var eventsError: String?
     private(set) var mealsIsLoading = false
     private(set) var tasksError: String?
     private(set) var mealsError: String?
@@ -58,6 +62,9 @@ final class TodayModel {
     private var tasksGeneration = 0
     private var mealsGeneration = 0
     private var tasksRequest: Task<Void, Never>?
+    private var eventsGeneration = 0
+    private var eventsRequest: Task<Void, Never>?
+    private var eventsDay: EpochDay?
     private var mealsRequest: Task<Void, Never>?
 
     init(client: CubbyClient) {
@@ -70,7 +77,8 @@ final class TodayModel {
     func refresh() async {
         async let tasks: Void = refreshTasks()
         async let meals: Void = refreshMeals()
-        _ = await (tasks, meals)
+        async let events: Void = refreshEvents()
+        _ = await (tasks, meals, events)
     }
 
     func refreshTasks() async {
@@ -143,6 +151,45 @@ final class TodayModel {
         mealsIsLoading = false
     }
 
+    func refreshEvents(now: Date = .now) async {
+        eventsRequest?.cancel()
+        eventsGeneration += 1
+        let generation = eventsGeneration
+        let day = CalendarDays.householdToday(now)
+        if eventsDay != day {
+            events = .loading
+            eventsDay = day
+        }
+        eventsIsLoading = true
+        eventsError = nil
+        let client = client
+        let request = Task { [weak self] in
+            do {
+                let range = DayRange(start: day, end: day + 1)
+                let response = try await client.calendarRange(range, kinds: [.event], includeTimed: true)
+                try Task.checkCancellation()
+                guard let self, generation == self.eventsGeneration else { return }
+                self.events = .loaded(CalendarWindow(range: range, response: response).entries(on: day))
+            } catch  where error.isCancellation {
+                return
+            } catch {
+                guard let self, generation == self.eventsGeneration else { return }
+                let message = error.userMessage
+                if case .loaded = self.events {
+                    self.eventsError = message
+                } else {
+                    self.events = .failed(message)
+                }
+                Diagnostics.report(error, context: "today.events")
+            }
+        }
+        eventsRequest = request
+        await request.value
+        guard generation == eventsGeneration else { return }
+        eventsRequest = nil
+        eventsIsLoading = false
+    }
+
     private var loadedTasks: EntityReportOut? {
         if case .loaded(let value) = tasks { return value }
         return nil
@@ -157,15 +204,43 @@ final class TodayModel {
     /// retaining every distinct raw response; a loaded or pending section keeps the dashboard.
     static func failureMessage(
         tasks: TodaySectionState<EntityReportOut>, meals: TodaySectionState<[EntityRow]>,
-        nutrition: TodaySectionState<MealNutritionOut>, changesError: String?
+        nutrition: TodaySectionState<MealNutritionOut>, changesError: String?,
+        events: TodaySectionState<[CalendarEntry]> = .loaded([])
     ) -> String? {
         guard case .failed(let tasksError) = tasks, case .failed(let mealsError) = meals,
             case .failed(let nutritionError) = nutrition, let changesError
         else { return nil }
-        return [tasksError, mealsError, nutritionError, changesError]
+        let eventError: String?
+        switch events {
+        case .loading: return nil
+        case .loaded(let rows):
+            guard rows.isEmpty else { return nil }
+            eventError = nil
+        case .failed(let message): eventError = message
+        }
+        return [tasksError, mealsError, nutritionError, changesError, eventError].compactMap { $0 }
             .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
             .joined(separator: "\n\n")
     }
+}
+
+struct TodaySchedule {
+    let ongoing: [CalendarEntry]
+    let upcoming: [CalendarEntry]
+    let allDay: [CalendarEntry]
+
+    init(entries: [CalendarEntry], now: Date) {
+        let timed = entries.filter { !$0.isAllDay }.sorted {
+            ($0.startAt ?? .distantFuture, $0.title, $0.key) < (
+                $1.startAt ?? .distantFuture, $1.title, $1.key
+            )
+        }
+        ongoing = timed.filter { ($0.startAt ?? .distantFuture) <= now && ($0.endAt ?? .distantPast) > now }
+        upcoming = timed.filter { ($0.startAt ?? .distantFuture) > now }
+        allDay = entries.filter(\.isAllDay)
+    }
+
+    var isEmpty: Bool { ongoing.isEmpty && upcoming.isEmpty && allDay.isEmpty }
 }
 
 /// Today's layout of the server-owned briefing. Keep row commands and evidence on the generic

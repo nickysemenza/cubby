@@ -111,6 +111,10 @@ const NON_ENTITY_FK_TARGETS = {
   ImageProcessingSubmission:
     "fixed membership of an explicit image-processing request",
   OrderMail: "normalized mailbox evidence, not a domain entity",
+  account:
+    "Better-Auth's linked sign-in account, the Google connection a calendar source reads through",
+  GoogleCalendarSource:
+    "an imported Google calendar, owner of its synced events, occurrences and sync state",
   OrderMailEvent: "one normalized lifecycle event inside a mailbox message",
 };
 
@@ -426,6 +430,11 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
   "ImportPreparedOrder.screenshotImageId": {
     classification: "metadata",
     reason: "immutable prepared evidence retains its browser screenshot",
+  },
+  "GoogleCalendarSource.memberId": {
+    classification: "metadata",
+    reason:
+      "assigns an imported Google calendar's events to a member for display",
   },
   "BrowserCompanionGrant.ledgerPartyId": {
     classification: "metadata",

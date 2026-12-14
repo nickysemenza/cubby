@@ -772,3 +772,10 @@ export const imageEvidence = pgTable(
 );
 
 /** A diagnostic observation and its decisions. The presentation is computed on read. */
+export {
+  googleCalendarEvent,
+  googleCalendarOccurrence,
+  googleCalendarSource,
+  googleCalendarSync,
+  googleCalendarSyncReceipt,
+} from "./google-calendar-schema";

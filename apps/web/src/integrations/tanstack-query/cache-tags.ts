@@ -216,6 +216,10 @@ export const ripple = {
   calendarFeed: exactRippleTags([["calendar", "feed"]]),
   calendarCredential: exactRippleTags([["calendar", "credential"]]),
   calendar: exactRippleTags([["calendar"]]),
+  /** Google Calendar connections and sources (`calendar.listGoogleCalendars`). */
+  calendarGoogle: exactRippleTags([["calendar", "google"]]),
+  /** The unified calendar window and schedule reads. */
+  calendarRange: exactRippleTags([["calendar", "range"]]),
   projectOnly: exactRippleTags([["project"]]),
   /** The Run record the generic run detail page reads (`run.detail`). */
   email: rippleTags([["email"], ["run"], ["dashboard"]]),

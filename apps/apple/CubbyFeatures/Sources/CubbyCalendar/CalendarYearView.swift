@@ -33,7 +33,7 @@ enum CalendarShade: String, CaseIterable, Identifiable {
         // Refunds and credits never shade a day.
         case .spend: max(0, day.actualSpend)
         case .cooking: Double(day.mealCount)
-        case .busyness: Double(day.itemKeys.count)
+        case .busyness: Double(day.itemKeys.count(where: { !$0.hasPrefix("event:") }))
         }
     }
 }
@@ -132,55 +132,59 @@ struct CalendarYearGrid: View {
     var body: some View {
         let range = model.range.active
         GeometryReader { proxy in
-            let placement = CalendarLayout.placeWeeks(range, weeksPerRow: 4)
-            let colWidth = proxy.size.width / CGFloat(placement.cols)
-            if colWidth >= CubbyTokens.touchTarget {
-                let rowHeight = max(
-                    minimumRowHeight, proxy.size.height / CGFloat(max(1, placement.rows)))
-                let heat = CalendarHeat(shade: shade, window: window, range: range)
-                grid(range, placement: placement, heat: heat, colWidth: colWidth, rowHeight: rowHeight)
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
+            let placement = model.yearLayout.placement(in: range)
+            let colWidth = max(CubbyTokens.touchTarget, proxy.size.width / CGFloat(placement.cols))
+            let rowHeight = max(
+                minimumRowHeight, 24 + 3 * lanePitch, proxy.size.height / CGFloat(max(1, placement.rows)))
+            let heat = CalendarHeat(shade: shade, window: window, range: range)
+            VStack(alignment: .leading, spacing: 0) {
+                #if os(iOS)
                     CalendarYearRangePicker(range: range) { selected in
                         selection = selected
                         onSelectRange(selected)
                     }
                     .id(range)
-                    .padding(CubbyTokens.Space.md)
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            CalendarMiniYear(model: model, window: window, shade: shade)
-                                .padding(CubbyTokens.Space.md)
-                        }
-                        .onAppear {
-                            let day = model.selectedDay ?? model.today
-                            if range.contains(day) {
-                                proxy.scrollTo(CalendarDays.startOfMonth(day), anchor: .center)
-                            }
-                        }
-                    }
-                }
+                    .padding(.horizontal, CubbyTokens.Space.md)
+                #endif
+                grid(placement: placement, heat: heat, colWidth: colWidth, rowHeight: rowHeight)
             }
         }
         .background(CubbyTokens.surface)
     }
 
     private func grid(
-        _ range: DayRange, placement: CalendarLayout.Placement, heat: CalendarHeat,
+        placement: CalendarLayout.Placement, heat: CalendarHeat,
         colWidth: CGFloat, rowHeight: CGFloat
     ) -> some View {
-        let bars = CalendarGridLayout(
-            window: window, model: model, range: range, weeksPerRow: 4,
-            height: Double(placement.rows) * 2 * lanePitch, header: 0, lanePitch: lanePitch,
-            spanKinds: [.project, .planting, .task, .expense], includesChips: false)
-        return ScrollView(.vertical) {
+        let layout = CalendarGridLayout(
+            window: window, model: model, placement: placement,
+            height: Double(placement.rows) * (rowHeight - 24), header: 0, lanePitch: lanePitch,
+            spanKinds: [.project, .planting, .task, .expense, .event], chipKinds: [.event],
+            fixedLaneCap: max(1, Int((rowHeight - 24) / lanePitch) - 1))
+        return ScrollView([.vertical, .horizontal]) {
             VStack(spacing: 0) {
-                ForEach(bars.rows) { row in
+                ForEach(layout.rows) { row in
                     ZStack(alignment: .topLeading) {
                         HStack(spacing: 0) {
                             ForEach(row.days, id: \.col) { cell in
                                 yearCell(cell, heat: heat).frame(width: colWidth, height: rowHeight)
                             }
+                        }
+                        ForEach(row.chips) { chip in
+                            CalendarChip(chip: chip, today: model.today)
+                                .frame(width: colWidth - 2, height: lanePitch - 2)
+                                .offset(
+                                    x: CGFloat(chip.col) * colWidth + 1,
+                                    y: 24 + CGFloat(chip.lane) * lanePitch)
+                        }
+                        ForEach(row.days.filter { row.overflow[$0.col] > 0 }, id: \.col) { cell in
+                            Text("+\(row.overflow[cell.col])")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .frame(width: colWidth, height: lanePitch)
+                                .offset(x: CGFloat(cell.col) * colWidth, y: rowHeight - lanePitch)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
                         }
                         ForEach(row.bars) { bar in
                             CalendarSpanBar(bar: bar)
@@ -190,7 +194,7 @@ struct CalendarYearGrid: View {
                                 )
                                 .offset(
                                     x: CGFloat(bar.from) * colWidth + 1,
-                                    y: rowHeight - CGFloat(bar.lane + 1) * lanePitch
+                                    y: 24 + CGFloat(bar.lane) * lanePitch
                                 )
                         }
                     }
@@ -199,21 +203,23 @@ struct CalendarYearGrid: View {
                 }
             }
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 6, coordinateSpace: .local)
-                    .onChanged { value in
-                        guard let start = day(at: value.startLocation, placement, colWidth, rowHeight),
-                            let end = day(at: value.location, placement, colWidth, rowHeight)
-                        else { return }
-                        dragStart = start
-                        selection = DayRange(start: min(start, end), end: max(start, end) + 1)
-                    }
-                    .onEnded { _ in
-                        guard dragStart != nil else { return }
-                        dragStart = nil
-                        if let selection, selection.count > 1 { onSelectRange(selection) }
-                    }
-            )
+            #if os(macOS)
+                .gesture(
+                    DragGesture(minimumDistance: 6, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard let start = day(at: value.startLocation, placement, colWidth, rowHeight),
+                                let end = day(at: value.location, placement, colWidth, rowHeight)
+                            else { return }
+                            dragStart = start
+                            selection = DayRange(start: min(start, end), end: max(start, end) + 1)
+                        }
+                        .onEnded { _ in
+                            guard dragStart != nil else { return }
+                            dragStart = nil
+                            if let selection, selection.count > 1 { onSelectRange(selection) }
+                        }
+                )
+            #endif
         }
         .scrollBounceBehavior(.basedOnSize)
     }
@@ -223,14 +229,22 @@ struct CalendarYearGrid: View {
     ) -> EpochDay? {
         let row = Int(point.y / rowHeight)
         let col = Int(point.x / colWidth)
-        guard row >= 0, row < placement.rows, col >= 0, col < placement.cols else { return nil }
+        guard point.x >= 0, point.y >= 0, row < placement.rows, col < placement.cols else { return nil }
         let cell = placement.cells[row * placement.cols + col]
         guard !cell.out, let day = cell.day else { return nil }
         return day
     }
 
+    @ViewBuilder
     private func yearCell(_ cell: CalendarLayout.Cell, heat: CalendarHeat) -> some View {
-        let day = cell.day ?? 0
+        if let day = cell.day {
+            yearDay(day, out: cell.out, heat: heat)
+        } else {
+            Rectangle().fill(CubbyTokens.well).accessibilityHidden(true)
+        }
+    }
+
+    private func yearDay(_ day: EpochDay, out: Bool, heat: CalendarHeat) -> some View {
         let summary = window.day(day)
         let isToday = day == model.today
         let civil = CalendarDays.civil(day)
@@ -246,7 +260,7 @@ struct CalendarYearGrid: View {
                     .foregroundStyle(
                         civil.day == 1
                             ? CubbyTokens.cta
-                            : cell.out
+                            : out
                                 ? CubbyTokens.graphiteSecondary.opacity(0.5) : CubbyTokens.graphiteSecondary
                     )
                     .lineLimit(2)
@@ -257,8 +271,8 @@ struct CalendarYearGrid: View {
             // Heat over the opaque Sheet: a second `.background` would sit beneath it and never show.
             .background {
                 ZStack {
-                    cell.out ? CubbyTokens.well : CubbyTokens.surface
-                    if !cell.out { heat.fill(summary, colorScheme: colorScheme) }
+                    out ? CubbyTokens.well : CubbyTokens.surface
+                    if !out { heat.fill(summary, colorScheme: colorScheme) }
                 }
             }
             .overlay(alignment: .leading) {
@@ -276,8 +290,8 @@ struct CalendarYearGrid: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(cell.out)
-        .accessibilityHidden(cell.out)
+        .disabled(out)
+        .accessibilityHidden(out)
         .accessibilityAddTraits(inSelection || isSelectedDay ? .isSelected : [])
         .accessibilityLabel(
             CalendarStyle.accessibilityLabel(
@@ -388,8 +402,20 @@ struct CalendarMiniYear: View {
             fill = heat.step(summary) == 0 ? CubbyTokens.well : heat.fill(summary, colorScheme: colorScheme)
         }
         let isToday = !place.out && place.day == model.today
+        let event =
+            place.out
+            ? nil
+            : place.day.flatMap { day in
+                window.entries(on: day, where: model.isVisible).first { $0.kind == .event }
+            }
         return RoundedRectangle(cornerRadius: 2)
             .fill(fill)
+            .overlay(alignment: .bottom) {
+                if let event {
+                    let color = CalendarEventAccent(calendars: event.eventCalendars).tint
+                    Capsule().fill(color).frame(width: 7, height: 2).padding(.bottom, 2)
+                }
+            }
             .overlay {
                 if isToday {
                     RoundedRectangle(cornerRadius: 2).strokeBorder(CubbyTokens.cta, lineWidth: 1.5)

@@ -41,6 +41,8 @@ export type RippleKey =
   | "calendarFeed"
   | "calendarCredential"
   | "calendar"
+  | "calendarGoogle"
+  | "calendarRange"
   | "projectOnly"
   | "runOnly"
   | "vendorAccountOnly"

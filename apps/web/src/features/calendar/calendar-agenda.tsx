@@ -22,33 +22,19 @@ import {
 import { Panel } from "~/ui/surfaces/panel";
 
 import { CalendarDayList } from "./calendar-day-list";
+import { calendarEventLabel } from "./calendar-event-style";
 import { CalendarItemPresentation } from "./calendar-item-row";
 import { calendarRangeLabel } from "./calendar-range-bar";
 
-/**
- * The phone form of the planning calendar.
- *
- * A seven-column month grid at 375px gives each day about 50px of width, which
- * is not a calendar so much as a rumor of one. The agenda trades the shape of
- * the month for legibility: the same items, in date order, as ruled rows —
- * DESIGN.md's "repeated records use bordered or zebra-striped rows", not a
- * stack of padded cards.
- *
- * Built app-side rather than into the month/week event renderers. Every item is
- * a date-only span with no recurrence, so a separate generic agenda engine
- * would earn nothing. Reusing `CalendarItemLink` also means a row can't drift
- * from the one the day drawer draws.
- */
-
 /** Days carry items; empty days collapse into a single line between them. */
-type AgendaGroup = { day: string; items: CalendarItem[] };
+type AgendaGroup<T extends CalendarItem> = { day: string; items: T[] };
 
-export const groupItemsByDay = (
-  items: readonly CalendarItem[],
-  includesDay: (item: CalendarItem, day: string) => boolean,
+export const groupItemsByDay = <T extends CalendarItem>(
+  items: readonly T[],
+  includesDay: (item: T, day: string) => boolean,
   range?: { startDate: string; endDateExclusive: string },
   includeEmptyDays = false,
-): AgendaGroup[] => {
+): AgendaGroup<T>[] => {
   const days = new Set<string>();
   if (range && includeEmptyDays) {
     for (
@@ -123,6 +109,7 @@ const rowClassName =
  * the agenda opens on today; Today leads with the late block the read rolled
  * onto it. A day's header opens it in the sheet; a record opens under it.
  */
+/** Phone agenda using the same day buckets and record rows as the grid. */
 export function CalendarAgenda({
   items,
   includesDay,
@@ -297,6 +284,7 @@ function AgendaDay({
     <button
       type="button"
       className={rowClassName}
+      aria-label={item.kind === "event" ? calendarEventLabel(item) : undefined}
       onClick={() => onInspect(item, day)}
     >
       <CalendarItemPresentation item={item} variant="brief" />

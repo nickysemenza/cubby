@@ -49,12 +49,11 @@ struct CalendarGridLayout {
     let rows: [Row]
 
     init(
-        window: CalendarWindow, model: CalendarModel, range: DayRange, weeksPerRow: Int, height: Double,
+        window: CalendarWindow, model: CalendarModel, placement: CalendarLayout.Placement, height: Double,
         header: Double, lanePitch: Double, spanKinds: Set<CalendarEntryKind>? = nil,
-        includesChips: Bool = true
+        chipKinds: Set<CalendarEntryKind>? = nil, fixedLaneCap: Int? = nil
     ) {
         let today = model.today
-        let placement = CalendarLayout.placeWeeks(range, weeksPerRow: weeksPerRow)
         self.placement = placement
         let visible = window.entries.values.filter(model.isVisible)
         // A late item rolled onto today draws there as a chip, never as a bar across its true dates.
@@ -100,10 +99,10 @@ struct CalendarGridLayout {
             let hiddenSpans = Set(allRuns.map(\.id)).subtracting(rowRuns.map(\.id)).count
             var chips: [CalendarLayout.RowChip] = []
             var entries: [String: CalendarEntry] = [:]
-            for cell in cells where includesChips && !cell.out {
+            for cell in cells where !cell.out {
                 guard let day = cell.day else { continue }
                 for entry in window.entries(on: day, where: model.isVisible)
-                where !spanKeys.contains(entry.key) {
+                where !spanKeys.contains(entry.key) && (chipKinds?.contains(entry.kind) ?? true) {
                     chips.append(
                         .init(
                             id: "\(entry.key)@\(cell.col)", col: cell.col,
@@ -127,7 +126,7 @@ struct CalendarGridLayout {
         let fitted = CalendarLayout.fitRows(needs, height: height, lanePitch: lanePitch, minLanes: 1)
 
         rows = stacks.enumerated().map { index, stack in
-            var cap = fitted.cap
+            var cap = fixedLaneCap ?? fitted.cap
             var stacked = CalendarLayout.stackRow(
                 runs: stack.runs, chips: stack.chips, cols: placement.cols, cap: cap)
             // A day's "+N more" counts only its own items; a span that loses its lane joins the
@@ -140,7 +139,7 @@ struct CalendarGridLayout {
                 return counts
             }
             // Room for the "+N more" line: give up the last lane, down to none, when a day overflowed.
-            if dayOverflow(stacked).contains(where: { $0 > 0 }), cap > 0 {
+            if fixedLaneCap == nil, dayOverflow(stacked).contains(where: { $0 > 0 }), cap > 0 {
                 cap -= 1
                 stacked = CalendarLayout.stackRow(
                     runs: stack.runs, chips: stack.chips, cols: placement.cols, cap: cap)
@@ -216,7 +215,8 @@ struct CalendarWeekGrid: View {
             GeometryReader { proxy in
                 let gutter = showsGutter ? gutterWidth : 0
                 let layout = CalendarGridLayout(
-                    window: window, model: model, range: range, weeksPerRow: 1, height: proxy.size.height,
+                    window: window, model: model, placement: CalendarLayout.placeWeeks(range, weeksPerRow: 1),
+                    height: proxy.size.height,
                     header: header, lanePitch: lanePitch)
                 let colWidth = max(1, (proxy.size.width - gutter) / CGFloat(layout.placement.cols))
                 ScrollView(.vertical) {
@@ -426,16 +426,24 @@ struct CalendarSpanBar: View {
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: bar.clippedStart ? 0 : 4, bottomLeadingRadius: bar.clippedStart ? 0 : 4,
             bottomTrailingRadius: bar.clippedEnd ? 0 : 4, topTrailingRadius: bar.clippedEnd ? 0 : 4)
-        HStack(spacing: 4) {
+        let entry = bar.entry.flatMap { $0.kind == .event ? $0 : nil }
+        let label = HStack(spacing: 4) {
             if bar.clippedStart { Image(.chevronLeft).font(.system(size: 7, weight: .bold)) }
             Text(bar.title).font(.caption2.weight(.semibold)).lineLimit(1)
             Spacer(minLength: 0)
             if bar.clippedEnd { Image(.chevronRight).font(.system(size: 7, weight: .bold)) }
         }
-        .foregroundStyle(CubbyTokens.foreground)
+        .foregroundStyle(entry == nil ? CubbyTokens.foreground : Color.primary)
         .padding(.horizontal, 6)
         .frame(maxHeight: .infinity)
-        .background(shape.fill(bar.color.opacity(bar.dashed ? 0.08 : 0.2)))
+
+        Group {
+            if let entry {
+                label.calendarEventSurface(entry).clipShape(shape)
+            } else {
+                label.background(shape.fill(bar.color.opacity(bar.dashed ? 0.08 : 0.2)))
+            }
+        }
         .overlay {
             if bar.dashed {
                 shape.strokeBorder(bar.color, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
@@ -453,6 +461,26 @@ struct CalendarChip: View {
 
     var body: some View {
         let entry = chip.entry
+        Group {
+            if entry.kind == .event {
+                Text(entry.title)
+                    .font(.caption2)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .padding(.leading, 8)
+                    .padding(.trailing, 2)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .calendarEventSurface(entry)
+                    .clipShape(.rect(cornerRadius: 3))
+            } else {
+                entityChip(entry)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func entityChip(_ entry: CalendarEntry) -> some View {
         HStack(spacing: 4) {
             Image(CalendarStyle.symbol(entry, today: today))
                 .font(.system(size: 9, weight: .semibold))
@@ -468,7 +496,5 @@ struct CalendarChip: View {
                 .strikethrough(entry.isDone && entry.kind == .task)
                 .lineLimit(1)
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }

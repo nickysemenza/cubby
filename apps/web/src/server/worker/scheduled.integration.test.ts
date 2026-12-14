@@ -61,7 +61,7 @@ it("delegates daytime cron ticks to CronGateDO and enqueues each due job once", 
   vi.stubGlobal(Symbol.for("cubby.test.admission-clock-offset"), 0);
   vi.useFakeTimers({ toFake: ["Date"], now: daytime });
   const tick = vi.fn(async () => ({
-    dueJobs: ["shop-sync", "mailbox-discovery"],
+    dueJobs: ["shop-sync", "mailbox-discovery", "calendar-sync"],
   }));
   const sent: unknown[] = [];
   await handleScheduledInvocation(
@@ -75,6 +75,7 @@ it("delegates daytime cron ticks to CronGateDO and enqueues each due job once", 
       kind: "scheduled_job",
       jobKey: "mailbox-discovery",
     }),
+    expect.objectContaining({ kind: "scheduled_job", jobKey: "calendar-sync" }),
   ]);
 });
 

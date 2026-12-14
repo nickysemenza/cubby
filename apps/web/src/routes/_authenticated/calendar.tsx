@@ -9,7 +9,7 @@ import {
   prefetchCalendarRead,
 } from "~/features/calendar/calendar-read";
 import {
-  calendarKinds,
+  entityCalendarKinds,
   calendarSearchDefaults,
   calendarSearchSchema,
 } from "~/features/calendar/calendar-search";
@@ -20,7 +20,7 @@ import { pageTitle } from "~/lib/page-title";
 export const Route = createFileRoute("/_authenticated/calendar")({
   beforeLoad: async ({ context }) => {
     await Promise.all(
-      calendarKinds.map((kind) =>
+      entityCalendarKinds.map((kind) =>
         ensureEntityMetadata(context.queryClient, calendarSourceEntity(kind)),
       ),
     );
@@ -29,7 +29,13 @@ export const Route = createFileRoute("/_authenticated/calendar")({
   search: { middlewares: [stripSearchParams(calendarSearchDefaults)] },
   // The inspector's day and record and the shade lens change no read.
   loaderDeps: ({
-    search: { day: _day, record: _record, shade: _shade, ...read },
+    search: {
+      day: _day,
+      record: _record,
+      shade: _shade,
+      yearLayout: _yearLayout,
+      ...read
+    },
   }) => read,
   // Starts the page's one read; the component's query picks it up. A phone
   // showing a long period reads its month instead, from the component.

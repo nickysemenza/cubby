@@ -1,6 +1,6 @@
 import type {
-  CalendarItemKind,
-  CalendarSourceKind,
+  EntityCalendarItemKind,
+  EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import { calendarSourceEntity } from "@cubby/schemas/calendar";
 import { useQueryClient } from "@tanstack/react-query";
@@ -24,10 +24,10 @@ import { UnifiedCalendar } from "./unified-calendar";
 
 const REPLACE = { replace: true } as const;
 
-export function entityCalendar(kind: CalendarItemKind) {
-  const source: CalendarSourceKind =
+export function entityCalendar(kind: EntityCalendarItemKind) {
+  const source: EntityCalendarSourceKind =
     kind === "expense" || kind === "purchase" ? "spending" : kind;
-  const kinds: CalendarSourceKind[] = [source];
+  const kinds: EntityCalendarSourceKind[] = [source];
   return function EntityCalendar({ search, navigate }: ListSlotProps) {
     const queryClient = useQueryClient();
     useEntityMetadata(calendarSourceEntity(source));

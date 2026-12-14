@@ -4,7 +4,10 @@ import {
 } from "better-auth/social-providers";
 import { z } from "zod";
 
-import { GMAIL_READONLY_SCOPE } from "./google-auth-constants";
+import {
+  GMAIL_READONLY_SCOPE,
+  GOOGLE_CALENDAR_READONLY_SCOPE,
+} from "./google-auth-constants";
 
 type GoogleOAuthTokens = {
   accessToken?: string;
@@ -48,6 +51,16 @@ export function hasGmailReadonlyScope(
   scopes: readonly string[] | null | undefined,
 ) {
   return scopes?.includes(GMAIL_READONLY_SCOPE) === true;
+}
+
+/**
+ * Calendar access is optional: sign-in never requires it, so Gmail-only
+ * connections keep working until the member grants Calendar.
+ */
+export function hasGoogleCalendarReadonlyScope(
+  scopes: readonly string[] | null | undefined,
+) {
+  return scopes?.includes(GOOGLE_CALENDAR_READONLY_SCOPE) === true;
 }
 
 /**

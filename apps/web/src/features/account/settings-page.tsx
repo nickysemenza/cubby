@@ -25,10 +25,15 @@ import { BrowserCompanionSettings } from "~/features/browser-companion/browser-c
 import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dialog";
 import { MailImportSettings } from "~/features/email/mail-import-card";
 import { MaintenanceSettings } from "~/features/maintenance/maintenance-settings";
+import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { authClient } from "~/lib/auth-client";
 import { hasGmailReadonlyScope } from "~/lib/google-auth";
-import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
+import {
+  GMAIL_READONLY_SCOPE,
+  GOOGLE_CALENDAR_READONLY_SCOPE,
+} from "~/lib/google-auth-constants";
 import { IndexedSections } from "~/ui/data-ink/table/indexed-sections";
 import { RecordList } from "~/ui/domain/record-list";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
@@ -279,6 +284,7 @@ function MemberLoginPicker({
 }
 
 function GmailAccessSettings() {
+  const queryClient = useQueryClient();
   const accounts = useQuery(authAccountsQuery);
   const googleAccount = accounts.data?.find(
     (account) => account.providerId === "google",
@@ -291,7 +297,7 @@ function GmailAccessSettings() {
     const result = await authClient.linkSocial({
       provider: "google",
       callbackURL: "/settings",
-      scopes: [GMAIL_READONLY_SCOPE],
+      scopes: [GMAIL_READONLY_SCOPE, GOOGLE_CALENDAR_READONLY_SCOPE],
     });
     if (result.error) {
       showErrorToast(
@@ -313,8 +319,14 @@ function GmailAccessSettings() {
         result.error.message || "Gmail could not be disconnected.",
       );
     } else {
-      toast.success("Google and Gmail disconnected");
-      await accounts.refetch();
+      toast.success("Google, Gmail, and Calendar disconnected");
+      await Promise.all([
+        accounts.refetch(),
+        invalidateOperationTags(
+          queryClient,
+          rippleFor(["calendarGoogle", "calendarRange"]),
+        ),
+      ]);
     }
     setBusy(false);
   };
@@ -325,10 +337,10 @@ function GmailAccessSettings() {
         <Stack gap="tight">
           <p className="text-xs text-muted-foreground">
             {connected
-              ? "Read-only Gmail access is connected for orders and receipts."
+              ? "Read-only Gmail and Google Calendar access are connected. Disconnecting stops both email matching and calendar sync."
               : googleAccount
-                ? "Google is linked without Gmail access. Reconnect to restore order matching."
-                : "Connect Google and read-only Gmail to import orders and match card charges."}
+                ? "Google is linked without Gmail access. Reconnect to restore order matching and calendar sync."
+                : "Connect Google for read-only Gmail order matching and Google Calendar sync."}
           </p>
         </Stack>
         <Button

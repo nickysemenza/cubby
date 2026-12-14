@@ -248,6 +248,34 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "GoogleCalendarSource.memberId",
+      from: "row:GoogleCalendarSource",
+      to: "ledgerParty",
+      ownership: {
+        kind: "excluded",
+        reason: "A display assignment of an imported calendar, not ownership.",
+      },
+      toEnd: {
+        role: "reference",
+        label: "Google calendars",
+        description:
+          "Imported Google calendars whose events show as this member's.",
+      },
+      order: 96,
+      onDelete: {
+        code: "clear-calendar-member",
+        effect: "detach",
+        description:
+          "Deleting a member leaves their Google calendars shared rather than blocking the delete.",
+      },
+      onMerge: {
+        code: "repoint-calendar-member",
+        effect: "repoint",
+        description:
+          "A merged member's Google calendars follow the surviving party.",
+      },
+    }),
+    fkEdge({
       column: "SourceOrderObservation.ledgerPartyId",
       from: "row:SourceOrderObservation",
       to: "ledgerParty",

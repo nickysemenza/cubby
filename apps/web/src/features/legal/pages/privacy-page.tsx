@@ -37,11 +37,27 @@ export function PrivacyPage() {
         iPhone. Separately logged meals, programs and decisions remain.
       </p>
       <p>
-        <strong>Google data.</strong> With the member&rsquo;s consent, Cubby
-        reads Gmail messages read-only for the sole purpose of finding order and
-        receipt emails and importing their contents as purchases. It never sends
-        email, never modifies a mailbox, and reads nothing else. Access and
-        refresh tokens are stored encrypted and are used only for that import.
+        <strong>Gmail.</strong> With the member&rsquo;s consent (the{" "}
+        <code>gmail.readonly</code> permission), Cubby reads Gmail messages
+        read-only for the sole purpose of finding order and receipt emails and
+        importing their contents as purchases. It never sends email, never
+        modifies a mailbox, and reads nothing else.
+      </p>
+      <p>
+        <strong>Google Calendar.</strong> A member can separately grant the
+        optional <code>calendar.readonly</code> permission. Cubby then reads the
+        list of that member&rsquo;s calendars and imports event details for the
+        calendars the member enables: titles, dates and times, recurrence,
+        locations, and links back to Google Calendar. Imported events are shown
+        on the household calendar and are available to authorized MCP clients.
+        Cubby never creates, changes or deletes anything in Google Calendar.
+      </p>
+      <p>
+        <strong>Google tokens.</strong> The access and refresh tokens Google
+        issues are stored in the household&rsquo;s Postgres database (Neon),
+        which encrypts data at rest; every connection to it uses TLS. They are
+        used only for the Gmail and Calendar imports above, and are not
+        separately encrypted by the application.
       </p>
       <p>
         <strong>Limited Use.</strong> Cubby&rsquo;s use of information received
@@ -75,6 +91,8 @@ export function PrivacyPage() {
           myaccount.google.com/permissions
         </a>
         , and may ask the operator to delete their login and its imported data.
+        Unlinking Google in Settings stops both imports and removes the
+        account&rsquo;s imported calendars.
       </p>
       <p>Questions: the household operator who gave you this link.</p>
     </LegalPage>

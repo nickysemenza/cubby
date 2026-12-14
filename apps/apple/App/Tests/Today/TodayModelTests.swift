@@ -87,6 +87,8 @@ struct TodayModelTests {
                 switch request.url!.path() {
                 case "/api/operations/entityReport.get":
                     stub.respond(status: 200, data: Self.tasksPayload)
+                case "/api/operations/calendar.range":
+                    stub.respond(status: 503, data: Self.failurePayload)
                 default:
                     pendingContinuation.yield(TodayModelStub.deferResponse(for: stub))
                 }
@@ -113,6 +115,11 @@ struct TodayModelTests {
         TodayModelStub.respond(to: firstPending, status: 500, data: Self.failurePayload)
         pendingContinuation.finish()
         await refresh.value
+        if case .failed(let message) = model.events {
+            #expect(message == "TEST: Still offline")
+        } else {
+            Issue.record("Expected a failed calendar section")
+        }
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -145,7 +152,66 @@ struct TodayModelTests {
 
     @Test
     func todayReadingOrderLeadsWithNeedsYou() {
-        #expect(TodaySection.allCases == [.needsYou, .tasks, .meals, .nutrition, .views, .work])
+        #expect(
+            TodaySection.allCases == [
+                .needsYou, .tasks, .events, .meals, .nutrition, .browse, .changes, .views, .work,
+            ])
+    }
+
+    @Test
+    func eventsLoadFromHouseholdDayAndRetainDataOnRefreshFailure() async throws {
+        defer { TodayModelStub.handler.withLock { $0 = nil } }
+        let shouldFail = Mutex(false)
+        TodayModelStub.handler.withLock { handler in
+            handler = { request, stub in
+                #expect(request.url?.path() == "/api/operations/calendar.range")
+                if shouldFail.withLock({ $0 }) {
+                    stub.respond(status: 503, data: Self.failurePayload)
+                } else {
+                    stub.respond(status: 200, data: Self.eventsPayload)
+                }
+            }
+        }
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-12-15T01:30:00Z"))
+        let model = TodayModel(client: try makeClient())
+        await model.refreshEvents(now: now)
+        shouldFail.withLock { $0 = true }
+        await model.refreshEvents(now: now)
+
+        guard case .loaded(let entries) = model.events else {
+            Issue.record("Expected retained calendar events")
+            return
+        }
+        let entry = try #require(entries.first)
+        #expect(entry.key == "event:fixture")
+        #expect(entry.record == nil)
+        #expect(entry.eventCalendars.first?.hexColor == "#336699")
+        #expect(entry.location == "Town library")
+        #expect(entry.isRecurring)
+        #expect(entry.htmlLink?.host == "calendar.google.com")
+        #expect(entry.card(today: entry.start).detail?.contains("Community") == true)
+        #expect(TodaySchedule(entries: entries, now: now).ongoing.map(\.id) == [entry.id])
+        #expect(model.eventsError == "TEST: Still offline")
+        #expect(!model.eventsIsLoading)
+    }
+
+    @Test
+    func scheduleGroupsOngoingUpcomingAndAllDay() {
+        let now = Date(timeIntervalSince1970: 1000)
+        func timed(_ key: String, _ start: Double, _ end: Double) -> CalendarEntry {
+            CalendarEntry(
+                key: key, kind: .event, title: key, start: 0, end: 1, isAllDay: false,
+                startAt: now.addingTimeInterval(start), endAt: now.addingTimeInterval(end))
+        }
+        let schedule = TodaySchedule(
+            entries: [
+                timed("later", 300, 400), timed("finished", -100, 0), timed("ongoing", -50, 50),
+                .init(key: "all day", kind: .event, title: "All day", start: 0, end: 1),
+                timed("next", 50, 200),
+            ], now: now)
+        #expect(schedule.ongoing.map(\.id) == ["ongoing"])
+        #expect(schedule.upcoming.map(\.id) == ["next", "later"])
+        #expect(schedule.allDay.map(\.id) == ["all day"])
     }
 
     @Test
@@ -213,6 +279,25 @@ struct TodayModelTests {
         #"{"blocks":[{"kind":"stats","figures":[{"label":"Due this week","value":1,"format":"count"},{"label":"Later","value":2,"format":"count"}]},{"kind":"records","empty":"No tasks","rows":[{"entity":"task","id":"TSK-2345","title":"Water seedlings","trailing":"2026-10-25"}],"footer":"2 more ready"}]}"#
             .utf8
     )
+    nonisolated private static let eventsPayload = Data(
+        #"""
+        {
+          "items": [{
+            "kind": "event", "id": "fixture", "title": "Reading group",
+            "startDate": "2026-12-14", "endDateExclusive": "2026-12-15",
+            "interaction": "read-only", "allDay": false, "recurring": true,
+            "startAt": "2026-12-15T01:00:00.000Z", "endAt": "2026-12-15T02:00:00.000Z",
+            "timeZone": "America/Los_Angeles", "location": "Town library",
+            "htmlLink": "https://calendar.google.com/calendar/event",
+            "calendars": [{"id": "community", "name": "Community", "color": "#336699", "memberId": null}],
+            "memberIds": [], "shared": false
+          }],
+          "days": {"2026-12-14": {
+            "actualSpend": 0, "plannedSpend": 0, "mealKcal": {"status": "unavailable", "reason": "no_data"}, "taskCount": 0, "openTaskCount": 0,
+            "mealCount": 0, "dinnerCount": 0, "unslottedMealCount": 0, "itemIds": ["event:fixture"]
+          }}
+        }
+        """#.utf8)
     nonisolated private static let failurePayload = Data(
         #"{"code":"TEST","message":"Still offline"}"#.utf8)
 

@@ -27,7 +27,7 @@ const GMAIL_REQUEST_TIMEOUT_MS = 60_000;
  * workerd rejects an aborted fetch or body read with a copy of the abort reason
  * that drops its class, so a caller rethrows the signal's own reason.
  */
-export const gmailRequestSignal = (signal?: AbortSignal): AbortSignal => {
+const gmailRequestSignal = (signal?: AbortSignal): AbortSignal => {
   const timeout = AbortSignal.timeout(GMAIL_REQUEST_TIMEOUT_MS);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 };

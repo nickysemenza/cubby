@@ -2,6 +2,7 @@ import type { CalendarItemKind } from "@cubby/schemas/calendar";
 
 import { ENTITY_ICONS } from "~/entity/generated/entity-icon-data.gen";
 import type { Icon } from "~/ui/icon";
+import { CalendarIcon } from "~/ui/icons/calendar.gen";
 
 /**
  * The kind→glyph map, in a LEAF module: each kind draws its entity's icon.
@@ -19,4 +20,5 @@ export const KIND_ICONS = {
   project: ENTITY_ICONS.project,
   planting: ENTITY_ICONS.planting,
   shipment: ENTITY_ICONS.shipment,
+  event: CalendarIcon,
 } satisfies Record<CalendarItemKind, Icon>;

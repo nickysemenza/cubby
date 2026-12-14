@@ -41,6 +41,13 @@ export type CalendarKindSpec = {
 };
 
 export const CALENDAR_KIND_SPECS = {
+  // Google Calendar events head the day beside projects, above tasks.
+  event: {
+    sectionOrder: 0,
+    colorToken: "domain-plan",
+    dashed: "never",
+    priority: { rule: "fixed", value: 60 },
+  },
   project: {
     sectionOrder: 0,
     colorToken: "domain-plan",

@@ -36,7 +36,7 @@ struct CalendarDayContent: View {
             ForEach(groups(entries, summary: summary, today: today)) { group in
                 Section {
                     ForEach(group.entries) { entry in
-                        NavigationLink(value: entry.route) {
+                        NavigationLink(value: CalendarDetailDestination(entry)) {
                             CalendarEntryRow(entry: entry, today: today)
                         }
                         .navigationLinkIndicatorVisibility(.hidden)
@@ -98,7 +98,7 @@ struct CalendarDayContent: View {
 
     private func groups(_ entries: [CalendarEntry], summary: CalendarDay, today: EpochDay) -> [Group] {
         let late = entries.filter { $0.lateDays(today: today) != nil }
-        let rest = entries.filter { $0.lateDays(today: today) == nil }
+        let rest = entries.filter { $0.kind != .event && $0.lateDays(today: today) == nil }
         let ongoing = rest.filter { $0.isMultiDay }
         let single = rest.filter { !$0.isMultiDay }
         func of(_ kinds: Set<CalendarEntryKind>) -> [CalendarEntry] {
@@ -108,6 +108,13 @@ struct CalendarDayContent: View {
         let spent = money.compactMap(\.amount).reduce(0, +)
         return [
             Group(id: "late", title: "Late", entries: late),
+            Group(
+                id: "event", title: "Events",
+                entries: entries.filter { $0.kind == .event }.sorted {
+                    ($0.startAt ?? .distantPast, $0.title, $0.key) < (
+                        $1.startAt ?? .distantPast, $1.title, $1.key
+                    )
+                }),
             Group(id: "task", title: "Tasks", entries: of([.task]), trailing: count(of([.task]))),
             Group(
                 id: "meal", title: "Meals", entries: of([.meal]),
@@ -143,7 +150,9 @@ struct CalendarRangeSummary: View {
             ? window.totals(DayRange(start: range.start, end: cookedEnd)).mealCount : 0
         let entries = Set(
             (range.start..<range.end).flatMap { window.entries(on: $0, where: model.isVisible) })
-        let projects = entries.filter { $0.kind == .project || ($0.isMultiDay && $0.kind != .planting) }
+        let projects = entries.filter {
+            $0.kind == .project || $0.kind == .event || ($0.isMultiDay && $0.kind != .planting)
+        }
         List {
             Section {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -173,7 +182,7 @@ struct CalendarRangeSummary: View {
             if !projects.isEmpty {
                 Section("Inside the range") {
                     ForEach(projects.sorted { $0.start < $1.start }) { entry in
-                        NavigationLink(value: entry.route) {
+                        NavigationLink(value: CalendarDetailDestination(entry)) {
                             CalendarEntryRow(entry: entry, today: model.today)
                         }
                         .navigationLinkIndicatorVisibility(.hidden)
@@ -218,7 +227,7 @@ struct CalendarDetailStack: View {
     let subject: CalendarDetailSubject
     let window: CalendarWindow
     let model: CalendarModel
-    @Binding var path: [Route]
+    @Binding var path: [CalendarDetailDestination]
     let onOpenFull: (RecordSelection) -> Void
     let onOpenWeeks: (DayRange) -> Void
     let onClose: () -> Void
@@ -245,44 +254,55 @@ struct CalendarDetailStack: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { closeButton }
             }
-            .navigationDestination(for: Route.self) { route in
-                RouteDestinationView(route: route)
-                    .toolbar {
-                        if case .entityDetail(let key, let id) = route {
-                            // The card and the iPhone sheet are too narrow for a fourth bar button beside the
-                            // record's own lens picker, Share, More and Edit, so ↗ rides the bottom bar on iOS.
-                            #if os(iOS)
-                                ToolbarItem(placement: .bottomBar) {
-                                    Button("Open full record", systemImage: CubbyIcon.externalLink.systemName)
-                                    {
-                                        onOpenFull(RecordSelection(key: key, id: id))
-                                    }
-                                    .labelStyle(.titleAndIcon)
-                                }
-                            #else
-                                ToolbarItem(placement: .primaryAction) {
-                                    Button("Open full record", systemImage: CubbyIcon.externalLink.systemName)
-                                    {
-                                        onOpenFull(RecordSelection(key: key, id: id))
-                                    }
-                                    .help("Open the full record")
-                                }
-                            #endif
-                            #if os(macOS)
-                                ToolbarItem(placement: .primaryAction) {
-                                    Button("Open in New Window", systemImage: CubbyIcon.newWindow.systemName)
-                                    {
-                                        openWindow(
-                                            id: RecordSelection.windowID,
-                                            value: RecordSelection(key: key, id: id))
-                                    }
-                                    .keyboardShortcut(.return, modifiers: .command)
-                                    .help("Open in a new window (⌘Return)")
-                                }
-                            #endif
-                        }
+            .navigationDestination(for: CalendarDetailDestination.self) { destination in
+                switch destination {
+                case .event(let key):
+                    if let entry = window.entries[key], model.isVisible(entry) {
+                        CalendarEventDetail(entry: entry)
+                    } else {
+                        ContentUnavailableView(
+                            "Event unavailable", systemImage: CubbyIcon.calendar.systemName)
                     }
+                case .record(let route):
+                    recordDestination(route)
+                }
             }
         }
+    }
+
+    private func recordDestination(_ route: Route) -> some View {
+        RouteDestinationView(route: route)
+            .toolbar {
+                if case .entityDetail(let key, let id) = route {
+                    // The card and the iPhone sheet are too narrow for a fourth bar button beside the
+                    // record's own lens picker, Share, More and Edit, so ↗ rides the bottom bar on iOS.
+                    #if os(iOS)
+                        ToolbarItem(placement: .bottomBar) {
+                            Button("Open full record", systemImage: CubbyIcon.externalLink.systemName) {
+                                onOpenFull(RecordSelection(key: key, id: id))
+                            }
+                            .labelStyle(.titleAndIcon)
+                        }
+                    #else
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("Open full record", systemImage: CubbyIcon.externalLink.systemName) {
+                                onOpenFull(RecordSelection(key: key, id: id))
+                            }
+                            .help("Open the full record")
+                        }
+                    #endif
+                    #if os(macOS)
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("Open in New Window", systemImage: CubbyIcon.newWindow.systemName) {
+                                openWindow(
+                                    id: RecordSelection.windowID,
+                                    value: RecordSelection(key: key, id: id))
+                            }
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .help("Open in a new window (⌘Return)")
+                        }
+                    #endif
+                }
+            }
     }
 }
