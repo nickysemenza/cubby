@@ -184,6 +184,8 @@ export async function writeConnection(connection: Connection | null) {
       await chrome.storage.local.remove([
         "activity",
         "config",
+        "configSyncSeq",
+        "configWrittenSeq",
         "connection",
         "pendingDownload",
         ...LEGACY_KEYS,
@@ -198,18 +200,72 @@ export async function writeConnection(connection: Connection | null) {
   });
 }
 
-/** Saves a config answer, only if it belongs to the current connection. */
-export function writeConfig(source: Connection, cached: CachedConfig) {
+/**
+ * Allocates a monotonically increasing sync sequence number persisted in
+ * `chrome.storage.local` so popup and service-worker contexts share one
+ * total order and a delayed response never overwrites a newer forced sync.
+ */
+export function nextConfigSyncSeq(): Promise<number> {
+  return writeInOrder(async () => {
+    const { configSyncSeq } = await chrome.storage.local.get("configSyncSeq");
+    const next =
+      (typeof configSyncSeq === "number" && Number.isFinite(configSyncSeq)
+        ? configSyncSeq
+        : 0) + 1;
+    await chrome.storage.local.set({ configSyncSeq: next });
+    return next;
+  });
+}
+
+/**
+ * Records a sync revocation at `seq` if no newer sync has written since.
+ */
+export function recordConfigSyncRevoked(seq: number): Promise<void> {
+  return writeInOrder(async () => {
+    const { configWrittenSeq } =
+      await chrome.storage.local.get("configWrittenSeq");
+    const written =
+      typeof configWrittenSeq === "number" && Number.isFinite(configWrittenSeq)
+        ? configWrittenSeq
+        : 0;
+    if (seq >= written)
+      await chrome.storage.local.set({ configWrittenSeq: seq });
+  });
+}
+
+/**
+ * Saves a config answer, only if it belongs to the current connection and no
+ * newer sync (`seq < configWrittenSeq`) has already written to storage.
+ * Returns `true` if written, `false` if skipped as stale.
+ */
+export function writeConfig(
+  source: Connection,
+  cached: CachedConfig,
+  seq?: number,
+): Promise<boolean> {
   return writeInOrder(async () => {
     const { connection } = await readState();
-    if (!sameConnection(connection, source) || connection?.refusedAt) return;
+    if (!sameConnection(connection, source) || connection?.refusedAt)
+      return false;
+    if (seq !== undefined) {
+      const { configWrittenSeq } =
+        await chrome.storage.local.get("configWrittenSeq");
+      const written =
+        typeof configWrittenSeq === "number" &&
+        Number.isFinite(configWrittenSeq)
+          ? configWrittenSeq
+          : 0;
+      if (seq < written) return false;
+    }
     const deviceLabel = cached.config.grant.deviceLabel || null;
     await chrome.storage.local.set({
       config: cached,
+      ...(seq !== undefined ? { configWrittenSeq: seq } : {}),
       ...(connection && connection.deviceLabel !== deviceLabel
         ? { connection: { ...connection, deviceLabel } }
         : {}),
     });
+    return true;
   });
 }
 

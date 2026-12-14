@@ -339,7 +339,7 @@ const LIST_PATH =
 
 /** A line about what happened to the order after it was placed. */
 const STATUS_CUE =
-  /\b(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lation)?|adjust(?:ed|ment)s?|credit(?:ed)?|replace(?:d|ment)|status|shipped|delivered|partially)\b/iu;
+  /\b(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment|substitut(?:ed|ion)|adjust(?:ed|ment)s?|credit(?:ed)?|replace(?:d|ment)|status|shipped|delivered|partially)\b/iu;
 
 const pathOf = (url: URL) => url.pathname.replace(/\/+$/u, "") || "/";
 

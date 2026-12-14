@@ -177,9 +177,9 @@ test("a background tab that lands on a denied, unrelated or different page is cl
 });
 
 test("worker image fetches drop redirects to denied sites, and Cubby never sees signed image queries", async () => {
-  // A plain-http host the worker can actually reach (the test resolver
-  // leaves 127.0.0.1 alone), so the redirect is followed and the response
-  // arrives; only the check on its final URL keeps it out.
+  // A plain-http host the worker could reach if it followed redirects blindly;
+  // manual redirect validation checks `Location` before following, so the
+  // denied target is never requested at all.
   let deniedHits = 0;
   const denied = createServer((_request, response) => {
     deniedHits += 1;
@@ -224,8 +224,8 @@ test("worker image fetches drop redirects to denied sites, and Cubby never sees 
         .files,
     ).toHaveLength(1);
     expect(body["stagedMediaKeys"]).toHaveLength(1);
-    // The redirect was followed and answered, and still nothing was kept.
-    expect(deniedHits).toBeGreaterThan(0);
+    // The redirect target was validated before following and never requested.
+    expect(deniedHits).toBe(0);
   } finally {
     await harness.cleanup();
     await new Promise((resolve) => denied.close(resolve));

@@ -21,7 +21,7 @@ import {
   type MediaUploadResponse,
 } from "./api.ts";
 import { isDenied, vendorAccountForUrl } from "./config-sync.ts";
-import { hostMatches, sameNormalizedHost } from "./deny-list.ts";
+import { hostMatches, sameNormalizedHost, sameStore } from "./deny-list.ts";
 import { readState, type Connection, type ExtensionState } from "./state.ts";
 
 const MAX_IMAGE_EDGE = 1600;
@@ -83,26 +83,60 @@ async function encodeImage(
  * Fetches `url` from the worker, or null when it or the URL a redirect ended
  * on is not https or is denied. The body is left unread for the caller.
  */
+const MAX_REDIRECT_HOPS = 4;
+
+/**
+ * Fetches `url` from the worker with manual redirect validation so EVERY hop
+ * target is verified against `isHttpsUrl`, `!isDenied`, and `allowUrl` BEFORE
+ * the browser issues the next request. Never follows an unvalidated or opaque
+ * redirect. The body is left unread for the caller.
+ */
 async function readableFetch(
   url: string,
   init: RequestInit,
   allowUrl?: (candidate: string, state: ExtensionState) => boolean,
 ): Promise<Response | null> {
-  const state = await readState();
-  if (!isHttpsUrl(url) || isDenied(url, state)) return null;
-  if (allowUrl && !allowUrl(url, state)) return null;
-  const response = await fetch(url, { ...init, redirect: "follow" });
-  const latest = await readState();
-  if (
-    !response.ok ||
-    !isHttpsUrl(response.url) ||
-    isDenied(response.url, latest) ||
-    (allowUrl && !allowUrl(response.url, latest))
-  ) {
-    await response.body?.cancel().catch(() => {});
-    return null;
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    const state = await readState();
+    if (!isHttpsUrl(current) || isDenied(current, state)) return null;
+    if (allowUrl && !allowUrl(current, state)) return null;
+    const response = await fetch(current, { ...init, redirect: "manual" });
+    if (response.type === "opaqueredirect") {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    if (
+      response.status >= 300 &&
+      response.status < 400 &&
+      response.headers.get("location")
+    ) {
+      const location = response.headers.get("location")!;
+      await response.body?.cancel().catch(() => {});
+      if (hop === MAX_REDIRECT_HOPS) return null;
+      let resolved: string;
+      try {
+        resolved = new URL(location, current).href;
+      } catch {
+        return null;
+      }
+      current = resolved;
+      continue;
+    }
+    const finalUrl = response.url || current;
+    const latest = await readState();
+    if (
+      !response.ok ||
+      !isHttpsUrl(finalUrl) ||
+      isDenied(finalUrl, latest) ||
+      (allowUrl && !allowUrl(finalUrl, latest))
+    ) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    return response;
   }
-  return response;
+  return null;
 }
 
 /** Fetches an image from the worker; null on any network or type failure. */
@@ -289,7 +323,11 @@ function thumbnailAllowed(
   // covering both hosts, or the matching VendorAccount's verified domains.
   if (sameNormalizedHost(host, pageHost)) return true;
   const config = state.config?.config;
+  // Cross-subdomain fetches via an approved parent domain must also stay
+  // inside the page's own tenant scope (`sameStore`), so even a legacy broad
+  // parent can never bridge two tenants (`alpha.s3.*` vs `beta.s3.*`).
   if (
+    sameStore(host, pageHost) &&
     config?.settings.approvedDomains.some(
       (domain) => hostMatches(pageHost, domain) && hostMatches(host, domain),
     )

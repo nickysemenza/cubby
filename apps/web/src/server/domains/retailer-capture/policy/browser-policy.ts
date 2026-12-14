@@ -157,13 +157,16 @@ export type OverrideColumns = Record<
   boolean | null
 >;
 
-/** Non-denied domains for a vendor; empty when every domain is denied. */
+/** Non-denied, PSL-safe domains for a vendor; empty when every domain is unsafe or denied. */
 export function allowedVendorDomains(
   vendorDomains: readonly string[],
   settings: BrowserCompanionSettings,
 ): string[] {
   const denied = effectiveDeniedDomains(settings);
-  return vendorDomains.filter((domain) => !isDeniedBrowserHost(domain, denied));
+  return vendorDomains.filter(
+    (domain) =>
+      isApprovableDomain(domain) && !isDeniedBrowserHost(domain, denied),
+  );
 }
 
 export function resolveAccountPolicy(

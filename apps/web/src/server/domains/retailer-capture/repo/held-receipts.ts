@@ -90,10 +90,26 @@ export async function findUnreleasedHold(
   return row?.id ?? null;
 }
 
+const MAX_HOLD_ALIASES = 100;
+
+/** Combines aliases while preserving every `order:` key and the newest URLs. */
+function combineAliases(
+  existing: readonly string[],
+  incoming: readonly string[],
+): string[] {
+  const unique = [...new Set([...existing, ...incoming])];
+  if (unique.length <= MAX_HOLD_ALIASES) return unique;
+  const orderKeys = unique.filter((alias) => alias.startsWith("order:"));
+  const other = unique.filter((alias) => !alias.startsWith("order:"));
+  const keepOther = Math.max(0, MAX_HOLD_ALIASES - orderKeys.length);
+  return [...orderKeys.slice(0, MAX_HOLD_ALIASES), ...other.slice(-keepOther)];
+}
+
 /**
  * Merges newly observed replay aliases (e.g. a new URL where a numbered replay
- * matched an existing hold) onto a held observation so later numberless
- * replays at that URL also find the hold.
+ * matched an existing hold) onto a held observation under a row lock so
+ * concurrent releases can never be reversed and concurrent merges never lose
+ * aliases.
  */
 export async function mergeHeldReceiptAliases(
   db: Database,
@@ -113,14 +129,21 @@ export async function mergeHeldReceiptAliases(
       and(
         eq(sourceOrderObservation.id, observationId),
         eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
+        browserHoldSql(),
       ),
     )
+    .for("update")
     .limit(1);
   if (!row || !isBrowserReviewHeld(row.extraction)) return;
   const existing = row.extraction.browserReviewHold;
   const existingAliases = existing?.aliases ?? [];
-  const merged = [...new Set([...existingAliases, ...aliases])].slice(0, 20);
-  if (existing && merged.length === existingAliases.length) return;
+  const merged = combineAliases(existingAliases, aliases);
+  if (
+    existing &&
+    merged.length === existingAliases.length &&
+    merged.every((value, idx) => value === existingAliases[idx])
+  )
+    return;
   const detail =
     existing?.detail ??
     (row.extraction.status === "needs_review"
@@ -133,7 +156,7 @@ export async function mergeHeldReceiptAliases(
   await q
     .update(sourceOrderObservation)
     .set({ extraction: nextExtraction })
-    .where(eq(sourceOrderObservation.id, row.id));
+    .where(and(eq(sourceOrderObservation.id, row.id), browserHoldSql()));
 }
 
 /**

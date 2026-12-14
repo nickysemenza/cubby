@@ -17,7 +17,9 @@ import {
 } from "./api.ts";
 import { hostMatches, hostOf, isDeniedUrl } from "./deny-list.ts";
 import {
+  nextConfigSyncSeq,
   readState,
+  recordConfigSyncRevoked,
   writeConfig,
   type CachedConfig,
   type Connection,
@@ -33,8 +35,6 @@ export type SyncResult =
   | { status: "unavailable"; config: CachedConfig | null };
 
 const inflight = new Map<string, Promise<SyncResult>>();
-let syncGeneration = 0;
-let latestWrittenGeneration = 0;
 
 /** Fetches Cubby's config, reusing a fresh copy unless `force`. */
 export function syncConfig(
@@ -44,7 +44,6 @@ export function syncConfig(
   const key = `${connection.origin}\0${connection.token}\0${options.force ? "force" : "cached"}`;
   const existing = inflight.get(key);
   if (existing) return existing;
-  const generation = ++syncGeneration;
   const task = (async (): Promise<SyncResult> => {
     const { config: cached } = await readState();
     if (
@@ -53,18 +52,39 @@ export function syncConfig(
       Date.now() - Date.parse(cached.syncedAt) < FRESH_MS
     )
       return { status: "ok", config: cached };
+    const seq = await nextConfigSyncSeq();
     try {
       const result = await cubby<CaptureConfig>(connection, "config", {
         ifNoneMatch: cached?.etag ?? null,
       });
       if (result.revoked) {
-        if (generation >= latestWrittenGeneration)
-          latestWrittenGeneration = generation;
+        await recordConfigSyncRevoked(seq);
         return { status: "revoked" };
       }
-      if (generation < latestWrittenGeneration) {
-        // A newer sync already wrote fresh config or observed revocation; never
-        // let a delayed 304/200 overwrite newer consent state.
+      if (result.status === 304 && cached) {
+        const next = { ...cached, syncedAt: new Date().toISOString() };
+        const wrote = await writeConfig(connection, next, seq);
+        if (!wrote) {
+          const latest = await readState();
+          if (!latest.connection || latest.connection.refusedAt)
+            return { status: "revoked" };
+          return latest.config
+            ? { status: "ok", config: latest.config }
+            : { status: "unavailable", config: null };
+        }
+        return { status: "ok", config: next };
+      }
+      // A 200 means the grant is active; an answer of another shape (an
+      // older or newer Cubby) is never cached.
+      if (!result.ok || !isCurrentConfig(result.body))
+        return { status: "unavailable", config: cached };
+      const next: CachedConfig = {
+        config: result.body,
+        etag: result.etag,
+        syncedAt: new Date().toISOString(),
+      };
+      const wrote = await writeConfig(connection, next, seq);
+      if (!wrote) {
         const latest = await readState();
         if (!latest.connection || latest.connection.refusedAt)
           return { status: "revoked" };
@@ -72,23 +92,6 @@ export function syncConfig(
           ? { status: "ok", config: latest.config }
           : { status: "unavailable", config: null };
       }
-      if (result.status === 304 && cached) {
-        latestWrittenGeneration = generation;
-        const next = { ...cached, syncedAt: new Date().toISOString() };
-        await writeConfig(connection, next);
-        return { status: "ok", config: next };
-      }
-      // A 200 means the grant is active; an answer of another shape (an
-      // older or newer Cubby) is never cached.
-      if (!result.ok || !isCurrentConfig(result.body))
-        return { status: "unavailable", config: cached };
-      latestWrittenGeneration = generation;
-      const next: CachedConfig = {
-        config: result.body,
-        etag: result.etag,
-        syncedAt: new Date().toISOString(),
-      };
-      await writeConfig(connection, next);
       return { status: "ok", config: next };
     } catch (error) {
       if (error instanceof CubbyUnavailable)

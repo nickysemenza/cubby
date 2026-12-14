@@ -316,7 +316,7 @@ const browserReviewHold = z.object({
    * locator URLs, normalized order keys): a later clip of the same receipt
    * from any of them, at its Vendor or a sibling, finds this hold.
    */
-  aliases: z.array(z.string().min(1).max(200)).max(20).optional(),
+  aliases: z.array(z.string().min(1).max(200)).max(100).optional(),
 });
 
 export const importExtractionOutcome = z

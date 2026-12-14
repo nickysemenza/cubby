@@ -515,9 +515,10 @@ function clipPorts(
         aliases,
       });
       if (heldId && aliases?.length) {
-        await withGrantFence(db, grant, (tx) =>
-          mergeHeldReceiptAliases(tx, member, heldId, aliases),
-        );
+        await withMoneyLock(db, async (tx) => {
+          await fenceGrant(tx, grant);
+          await mergeHeldReceiptAliases(tx, member, heldId, aliases);
+        });
       }
       return heldId !== null;
     },

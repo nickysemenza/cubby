@@ -130,11 +130,10 @@ export function compactPageBundle(limits: {
         return null;
       url.hash = "";
       if (!keepQuery) {
-        // Allowlisted read-only identifiers only: decoded up to twice so
-        // double-encoded emails or malformed escapes are dropped cleanly,
-        // while keeping legitimate multi-digit order IDs intact.
-        const kept = new URLSearchParams();
-        for (const name of [
+        // Parse raw query tokens BEFORE URLSearchParams replaces invalid `%FF`
+        // with U+FFFD, so malformed or triple-encoded values are dropped
+        // cleanly while legitimate multi-digit order IDs stay intact.
+        const ALLOWLIST = new Set([
           "orderID",
           "orderId",
           "order_id",
@@ -144,13 +143,33 @@ export function compactPageBundle(limits: {
           "variant",
           "id",
           "v",
-        ]) {
-          for (const value of url.searchParams.getAll(name)) {
-            const forms = decodeStrict(value);
-            if (!forms || forms.some((form) => secretValue(form))) continue;
+        ]);
+        const kept = new URLSearchParams();
+        const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
+        if (rawQuery) {
+          for (const pair of rawQuery.split("&")) {
+            if (!pair) continue;
+            const eq = pair.indexOf("=");
+            const rawName = (eq === -1 ? pair : pair.slice(0, eq)).replace(
+              /\+/gu,
+              " ",
+            );
+            const rawVal = (eq === -1 ? "" : pair.slice(eq + 1)).replace(
+              /\+/gu,
+              " ",
+            );
+            const nameForms = decodeStrict(rawName);
+            const valForms = decodeStrict(rawVal);
+            if (!nameForms || !valForms) continue;
+            const decodedName = nameForms.at(-1)!;
+            if (!ALLOWLIST.has(decodedName)) continue;
+            if (valForms.some((form) => secretValue(form))) continue;
+            const decodedVal = valForms.at(-1)!;
             kept.append(
-              name,
-              forms.some((form) => form.includes("@")) ? "[email]" : value,
+              decodedName,
+              valForms.some((form) => form.includes("@"))
+                ? "[email]"
+                : decodedVal,
             );
           }
         }

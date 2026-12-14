@@ -210,7 +210,9 @@ export function orderFromJsonLd(
   documents: readonly unknown[],
 ): BrowserExtractedOrder | null {
   const orders = jsonLdOrders(documents);
-  const order = orders[0];
+  // Prefer an explicit schema.org Order (e.g. nested under Invoice.referencesOrder)
+  // over a bare enclosing Invoice that only carries orderNumber.
+  const order = orders.find((node) => typeIs(node, "Order")) ?? orders[0];
   if (!order) return null;
   const items = [
     ...asArray(order.acceptedOffer),

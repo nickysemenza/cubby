@@ -290,7 +290,7 @@ export function sameNormalizedHost(left: string, right: string): boolean {
 }
 
 /** Whether two hosts belong to the same store scope. */
-function sameStore(left: string, right: string): boolean {
+export function sameStore(left: string, right: string): boolean {
   const a = storeSite(left);
   return a !== null && a === storeSite(right);
 }

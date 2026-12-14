@@ -19,6 +19,7 @@ import { SHARED_PLATFORM_DOMAINS } from "~/lib/vendor/domains";
  */
 const HOSTING_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([
   ...SHARED_PLATFORM_DOMAINS,
+  "amazonaws.com",
   "bigcommerce.com",
   "gumroad.com",
   "myshopify.com",

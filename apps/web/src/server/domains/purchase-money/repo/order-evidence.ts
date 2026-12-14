@@ -277,7 +277,7 @@ async function appendOrderEvidenceInTransaction(
             ...(existingHold?.aliases ?? []),
             ...(incomingHold.aliases ?? []),
           ]),
-        ].slice(0, 20);
+        ].slice(0, 100);
         const needsUpdate =
           !isBrowserReviewHeld(observation.extraction) ||
           mergedAliases.length !== (existingHold?.aliases?.length ?? 0);
