@@ -44,7 +44,7 @@ import {
   showsOrder,
   type PageInspection,
 } from "./inspect.ts";
-import { captureWasm } from "./wasm.ts";
+import { captureWasm, type CaptureWasm } from "./wasm.ts";
 import {
   cropVisibleTab,
   fetchImage,
@@ -147,6 +147,8 @@ export async function usableConnection(
   return sync.status === "ok" ? connection : null;
 }
 
+let cachedJsonLdSchema: ReturnType<CaptureWasm["json_ld_schema"]> | null = null;
+
 /**
  * Reads the compact bundle from `tabId`, or null when the page is denied.
  * `light` skips the text and recipe markup a clip sends, for inspection only.
@@ -158,6 +160,9 @@ export async function readBundle(
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
   if (!tab?.url || isDenied(tab.url, state)) return null;
+  const jsonLdSchema = (cachedJsonLdSchema ??= (
+    await captureWasm()
+  ).json_ld_schema());
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId },
     func: compactPageBundle,
@@ -167,8 +172,12 @@ export async function readBundle(
             text: 0,
             recipeHtml: 0,
             sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
+            jsonLdSchema,
           }
-        : BUNDLE_LIMITS,
+        : {
+            ...BUNDLE_LIMITS,
+            jsonLdSchema,
+          },
     ],
   });
   const bundle = injected?.result ?? null;

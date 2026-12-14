@@ -822,3 +822,71 @@ test("order list links matched orders to Cubby and does not claim unresolved sto
     await harness.cleanup();
   }
 });
+
+test("split-line order heading + #id captures passively, and non-semantic support link clusters drop without hiding refund notices", async () => {
+  const harness = await launch("consented");
+  try {
+    const orderId = "SYN-77410022";
+    const page = `https://store.example.test/orders/${orderId}`;
+    await harness.serve(
+      page,
+      `<!doctype html><html><head><title>Order Details</title></head><body>
+        <main>
+          <header>
+            <h1>Order details</h1>
+            <p>#${orderId}</p>
+          </header>
+          <p>Placed Dec 12, 2026</p>
+          <ul>
+            <li class="order-item">
+              <a href="/products/synthetic-bolt">Synthetic Brass Bolt</a>
+              <span>Qty: 4</span>
+              <span>$4.25 /each</span>
+            </li>
+          </ul>
+          <p>Total: $17.00</p>
+        </main>
+        <div id="site-bottom">
+          <p>Refund issued</p>
+          <ul>
+            <li><a href="/help/status">Check Order Status</a></li>
+            <li><a href="/help/cancellation">Order Cancellation</a></li>
+            <li><a href="/help/returns">Return Policy</a></li>
+            <li><a href="/help/shipping">Shipping &amp; Delivery</a></li>
+          </ul>
+        </div>
+      </body></html>`,
+    );
+    harness.mock.setConfig((config) => {
+      config.approvedDomains = ["store.example.test"];
+      config.settings.approvedDomains = ["store.example.test"];
+    });
+    await connect(harness);
+    await visit(harness, page);
+    // Passive capture runs both initial inspection and lightweight passive recheck.
+    await expect
+      .poll(() => harness.mock.clips.length, { timeout: 15_000 })
+      .toBe(1);
+    const body = clipBody(harness);
+    expect(body["trigger"]).toBe("passive");
+    const text = String(body["compactText"] ?? "");
+    expect(text).not.toContain("Order Cancellation");
+    expect(text).not.toContain("Return Policy");
+    expect(text).toContain("Refund issued");
+    const lines = body["lineEvidence"] as {
+      title: string;
+      quantity?: number;
+      amount?: number;
+    }[];
+    expect(lines).toEqual([
+      expect.objectContaining({
+        title: "Synthetic Brass Bolt",
+        quantity: 4,
+      }),
+    ]);
+    // Explicit `/each` unit price with quantity > 1 must not be reported as line amount.
+    expect(lines[0]?.amount).toBeUndefined();
+  } finally {
+    await harness.cleanup();
+  }
+});

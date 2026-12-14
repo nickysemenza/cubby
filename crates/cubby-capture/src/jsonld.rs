@@ -8,9 +8,12 @@
 
 use crate::redact::{decode_strict, resolve};
 use crate::{js, lazy_regex};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
+#[cfg(feature = "wasm")]
+use tsify_next::Tsify;
 
 const NAMED: &[&str] = &["@type", "@id", "name"];
 const DESCRIBED: &[&str] = &["description", "url", "image"];
@@ -246,44 +249,104 @@ static LD_FIELDS: LazyLock<HashMap<&'static str, Vec<&'static str>>> = LazyLock:
     ])
 });
 
+/// Canonical JSON-LD allowlist exported to the Chrome page bundle so the
+/// in-page scrubber and the Rust/WASM worker share one single definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(rename_all = "camelCase")]
+pub struct JsonLdSchema {
+    #[cfg_attr(feature = "wasm", tsify(type = "Record<string, string[]>"))]
+    pub fields: BTreeMap<String, Vec<String>>,
+    #[cfg_attr(feature = "wasm", tsify(type = "Record<string, string>"))]
+    pub aliases: BTreeMap<String, String>,
+    #[cfg_attr(feature = "wasm", tsify(type = "Record<string, string[]>"))]
+    pub implied: BTreeMap<String, Vec<String>>,
+}
+
+const LD_ALIAS_PAIRS: &[(&str, &str)] = &[
+    ("aggregateoffer", "offer"),
+    ("unitpricespecification", "pricespecification"),
+    ("paymentcard", "paymentmethod"),
+    ("creditcard", "paymentmethod"),
+    ("itempage", "webpage"),
+    ("article", "webpage"),
+    ("newsarticle", "webpage"),
+    ("blogposting", "webpage"),
+];
+
+const LD_IMPLIED_PAIRS: &[(&str, &[&str])] = &[
+    ("offers", &["offer"]),
+    ("acceptedOffer", &["offer"]),
+    ("itemOffered", &["product"]),
+    ("itemShipped", &["product"]),
+    ("hasVariant", &["product"]),
+    ("orderedItem", &["orderitem", "product"]),
+    ("isVariantOf", &["productgroup"]),
+    ("brand", &["brand"]),
+    ("manufacturer", &["organization"]),
+    ("seller", &["organization"]),
+    ("merchant", &["organization"]),
+    ("broker", &["organization"]),
+    ("provider", &["organization"]),
+    ("carrier", &["organization"]),
+    ("publisher", &["organization"]),
+    ("author", &["person"]),
+    ("image", &["imageobject"]),
+    ("logo", &["imageobject"]),
+    ("nutrition", &["nutritioninformation"]),
+    ("aggregateRating", &["aggregaterating"]),
+    ("priceSpecification", &["pricespecification"]),
+    ("totalPaymentDue", &["monetaryamount", "pricespecification"]),
+    ("weight", &["quantitativevalue"]),
+    ("height", &["quantitativevalue"]),
+    ("width", &["quantitativevalue"]),
+    ("depth", &["quantitativevalue"]),
+    ("eligibleQuantity", &["quantitativevalue"]),
+    ("referenceQuantity", &["quantitativevalue"]),
+    ("orderQuantity", &["quantitativevalue"]),
+    ("recipeInstructions", &["howtostep", "howtosection"]),
+    ("itemListElement", &["howtostep", "howtosection"]),
+    ("partOfInvoice", &["invoice"]),
+    ("referencesOrder", &["order"]),
+    ("orderDelivery", &["parceldelivery"]),
+    ("paymentMethod", &["paymentmethod"]),
+    ("orderStatus", &["orderstatus"]),
+    ("orderItemStatus", &["orderstatus"]),
+    ("paymentStatus", &["paymentstatustype"]),
+];
+
+/// Returns the canonical JSON-LD allowlist schema tables.
+pub fn json_ld_schema() -> JsonLdSchema {
+    JsonLdSchema {
+        fields: LD_FIELDS
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.iter().map(|f| (*f).to_owned()).collect()))
+            .collect(),
+        aliases: LD_ALIAS_PAIRS
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        implied: LD_IMPLIED_PAIRS
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.iter().map(|t| (*t).to_owned()).collect()))
+            .collect(),
+    }
+}
+
 /// Schema.org subtypes that read exactly like an allowed type.
 fn alias(name: &str) -> &str {
-    match name {
-        "aggregateoffer" => "offer",
-        "unitpricespecification" => "pricespecification",
-        "paymentcard" | "creditcard" => "paymentmethod",
-        "itempage" | "article" | "newsarticle" | "blogposting" => "webpage",
-        other => other,
-    }
+    LD_ALIAS_PAIRS
+        .iter()
+        .find_map(|(from, to)| (*from == name).then_some(*to))
+        .unwrap_or(name)
 }
 
 /// What an object without `@type` is read as, by the field holding it.
 fn implied(field: &str) -> &'static [&'static str] {
-    match field {
-        "offers" | "acceptedOffer" => &["offer"],
-        "itemOffered" | "itemShipped" | "hasVariant" => &["product"],
-        "orderedItem" => &["orderitem", "product"],
-        "isVariantOf" => &["productgroup"],
-        "brand" => &["brand"],
-        "manufacturer" | "seller" | "merchant" | "broker" | "provider" | "carrier"
-        | "publisher" => &["organization"],
-        "author" => &["person"],
-        "image" | "logo" => &["imageobject"],
-        "nutrition" => &["nutritioninformation"],
-        "aggregateRating" => &["aggregaterating"],
-        "priceSpecification" => &["pricespecification"],
-        "totalPaymentDue" => &["monetaryamount", "pricespecification"],
-        "weight" | "height" | "width" | "depth" | "eligibleQuantity" | "referenceQuantity"
-        | "orderQuantity" => &["quantitativevalue"],
-        "recipeInstructions" | "itemListElement" => &["howtostep", "howtosection"],
-        "partOfInvoice" => &["invoice"],
-        "referencesOrder" => &["order"],
-        "orderDelivery" => &["parceldelivery"],
-        "paymentMethod" => &["paymentmethod"],
-        "orderStatus" | "orderItemStatus" => &["orderstatus"],
-        "paymentStatus" => &["paymentstatustype"],
-        _ => &[],
-    }
+    LD_IMPLIED_PAIRS
+        .iter()
+        .find_map(|(key, types)| (*key == field).then_some(*types))
+        .unwrap_or(&[])
 }
 
 // Enumeration values, whose vocabulary URL may name its member in a fragment.
@@ -721,5 +784,35 @@ mod tests {
                 }
             })]
         );
+    }
+
+    #[test]
+    fn json_ld_schema_exports_canonical_allowlist_tables() {
+        let schema = json_ld_schema();
+        assert_eq!(schema.fields.len(), 24);
+        assert_eq!(schema.aliases.len(), 8);
+        assert_eq!(schema.implied.len(), 38);
+        assert!(schema.fields["order"].contains(&"totalPaymentDue".to_owned()));
+        assert!(schema.fields["webpage"].contains(&"mainEntity".to_owned()));
+        assert_eq!(schema.aliases["blogposting"], "webpage");
+        assert_eq!(
+            schema.implied["orderedItem"],
+            vec!["orderitem".to_owned(), "product".to_owned()]
+        );
+        // Every alias and implied target must reference a defined type.
+        for target in schema.aliases.values() {
+            assert!(
+                schema.fields.contains_key(target),
+                "missing alias target {target}"
+            );
+        }
+        for targets in schema.implied.values() {
+            for target in targets {
+                assert!(
+                    schema.fields.contains_key(target),
+                    "missing implied target {target}"
+                );
+            }
+        }
     }
 }

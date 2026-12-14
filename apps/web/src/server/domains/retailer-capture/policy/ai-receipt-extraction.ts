@@ -465,6 +465,37 @@ const cents = (value: number) => Math.round(value * 100);
 const wholeCents = (value: number) =>
   Number.isFinite(value) && Math.abs(cents(value) - value * 100) < 1e-6;
 
+/**
+ * Derives exact integer-cent line totals when a page prints only an integer
+ * count and a whole-cent unit price without an extended line total. Never
+ * overwrites a printed `amount`, never infers weighed/measured lines
+ * (`unit !== null`), and leaves non-whole-cent or negative values untouched so
+ * downstream conservation still fails closed.
+ */
+export function normalizeCountedLineAmounts(
+  order: BrowserExtractedOrder,
+): BrowserExtractedOrder {
+  let changed = false;
+  const lines = order.lines.map((line) => {
+    if (
+      line.amount !== null ||
+      line.unit !== null ||
+      line.quantity === null ||
+      !Number.isInteger(line.quantity) ||
+      line.quantity < 1 ||
+      line.unitPrice === null ||
+      line.unitPrice < 0 ||
+      !wholeCents(line.unitPrice)
+    )
+      return line;
+    const totalCents = cents(line.unitPrice) * line.quantity;
+    if (!Number.isSafeInteger(totalCents)) return line;
+    changed = true;
+    return { ...line, amount: totalCents / 100 };
+  });
+  return changed ? { ...order, lines } : order;
+}
+
 export type ConservationRefusal =
   | "missing_total"
   | "missing_currency"
