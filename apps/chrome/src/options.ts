@@ -369,43 +369,38 @@ async function renderAccess(state: ExtensionState) {
   }
   const activeHost = page && !page.denied ? hostOf(page.url) : null;
   const domainRows: HTMLLIElement[] = [];
-  if (
-    config.settings.passiveOrderCapture ||
-    config.settings.backgroundOrderFetch
-  ) {
-    const ordered = [...config.approvedDomains].sort(
-      (a, b) =>
-        Number(Boolean(activeHost && hostMatches(activeHost, b))) -
-        Number(Boolean(activeHost && hostMatches(activeHost, a))),
+  const ordered = [...config.approvedDomains].sort(
+    (a, b) =>
+      Number(Boolean(activeHost && hostMatches(activeHost, b))) -
+      Number(Boolean(activeHost && hostMatches(activeHost, a))),
+  );
+  for (const domain of ordered) {
+    const origins = originPatternsForDomain(domain);
+    if (!origins.length || (await chrome.permissions.contains({ origins })))
+      continue;
+    const item = element("li", { className: "card access-row" });
+    item.append(
+      element("span", {
+        text: `${domain} is approved in Cubby but Chrome can’t read it here.`,
+      }),
     );
-    for (const domain of ordered) {
-      const origins = originPatternsForDomain(domain);
-      if (!origins.length || (await chrome.permissions.contains({ origins })))
-        continue;
-      const item = element("li", { className: "card access-row" });
-      item.append(
-        element("span", {
-          text: `${domain} is approved in Cubby but Chrome can’t read it here.`,
-        }),
-      );
-      const grant = element("button", { text: "Grant Chrome access" });
-      grant.type = "button";
-      grant.dataset["domain"] = domain;
-      grant.addEventListener("click", () => {
-        // Requested inside the click so Chrome sees the member's gesture.
-        void chrome.permissions
-          .request({ origins })
-          .catch(() => false)
-          .then((allowed) => {
-            if (!allowed) showError(`Chrome access to ${domain} is still off.`);
-            void sendToWorker({ type: "sync-config" }).finally(() => {
-              void render();
-            });
+    const grant = element("button", { text: "Grant Chrome access" });
+    grant.type = "button";
+    grant.dataset["domain"] = domain;
+    grant.addEventListener("click", () => {
+      // Requested inside the click so Chrome sees the member's gesture.
+      void chrome.permissions
+        .request({ origins })
+        .catch(() => false)
+        .then((allowed) => {
+          if (!allowed) showError(`Chrome access to ${domain} is still off.`);
+          void sendToWorker({ type: "sync-config" }).finally(() => {
+            void render();
           });
-      });
-      item.append(grant);
-      domainRows.push(item);
-    }
+        });
+    });
+    item.append(grant);
+    domainRows.push(item);
   }
   const rows: HTMLLIElement[] = showAllAccess
     ? domainRows

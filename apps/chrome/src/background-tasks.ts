@@ -207,18 +207,19 @@ async function report(
   connection: Connection,
   taskId: string,
   result: TaskResult,
-) {
+): Promise<boolean> {
   const detail = result.detail?.trim().slice(0, 300);
   const body: TaskReportRequest = {
     outcome: result.outcome,
     ...(result.reason ? { reason: result.reason } : {}),
     ...(detail ? { detail } : {}),
   };
-  await cubby<TaskReportResponse>(
+  const response = await cubby<TaskReportResponse>(
     connection,
     `tasks/${encodeURIComponent(taskId)}/report`,
     { body },
   ).catch(() => null);
+  return Boolean(response?.ok && response.body.accepted);
 }
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -558,20 +559,22 @@ export function runBackgroundTasks(): Promise<void> {
         const task = next?.ok ? next.body.task : null;
         if (!task) return;
         const result = await runTask(connection, task);
-        await report(connection, task.id, result);
+        const reported = await report(connection, task.id, result);
         if (result.outcome === "needs_human") {
           const name = displayDomain(task.url);
           await appendActivity(connection, {
             key: "task:" + task.id,
             kind: "background",
             at: new Date().toISOString(),
-            title:
-              result.reason === "captcha"
+            title: reported
+              ? result.reason === "captcha"
                 ? `${name} paused for 6h (challenge)`
-                : `${name} paused for 6h (sign-in needed)`,
+                : `${name} paused for 6h (sign-in needed)`
+              : `${name} stopped (couldn’t report challenge)`,
             outcome: "needs_human",
             detail: result.reason ?? "",
           });
+          if (!reported) return;
         }
         if (index < MAX_TASKS_PER_WAKE - 1) await pause();
       }

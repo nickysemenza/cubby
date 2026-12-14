@@ -1,7 +1,8 @@
-import type {
-  BrowserTaskKind,
-  BrowserTaskReportInput,
-  BrowserTaskReportOut,
+import {
+  browserTaskFailureReason,
+  type BrowserTaskKind,
+  type BrowserTaskReportInput,
+  type BrowserTaskReportOut,
 } from "@cubby/schemas/browser-companion";
 import type { VendorAccountId } from "@cubby/schemas/identifiers";
 import { and, eq, gt, inArray, lt, sql } from "drizzle-orm";
@@ -123,6 +124,24 @@ export async function claimNextTask(
 ): Promise<ClaimResult & { claimsToday: number }> {
   await lockMemberRunner(db, member);
   const q = repositoryQueries(db);
+  // Retire pre-0.12.0 `needs_human` holds into 6-hour cooldowns measured from
+  // their original `updatedAt` so existing rows never stay wedged forever.
+  await q
+    .update(browserCaptureCoordination)
+    .set({
+      status: "cooldown",
+      reason: sql`COALESCE(${browserCaptureCoordination.reason}, ${browserTaskFailureReason.enum.login_required})`,
+      cooldownUntil: sql`${browserCaptureCoordination.updatedAt} + interval '6 hours'`,
+      claimedByGrantId: null,
+      claimExpiresAt: null,
+      notifiedAt: null,
+    })
+    .where(
+      and(
+        memberScope(member),
+        eq(browserCaptureCoordination.status, "needs_human"),
+      ),
+    );
   await q
     .delete(browserCaptureCoordination)
     .where(
@@ -161,7 +180,6 @@ export async function claimNextTask(
   for (const candidate of open) {
     const row = byKey.get(`${candidate.kind}:${candidate.targetKey}`);
     if (row) {
-      if (row.status === "needs_human") continue;
       if (row.claimExpiresAt && row.claimExpiresAt > now) continue;
       if (row.cooldownUntil && row.cooldownUntil > now) continue;
     }

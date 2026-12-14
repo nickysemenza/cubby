@@ -840,6 +840,22 @@ describe("Browser Companion guards", () => {
     expect((await claim([product(2), other], at(3))).kind).toBe("claimed");
     // After the 6-hour cooldown expires, the domain is eligible again.
     expect((await claim([product(2)], at(7 * 60))).kind).toBe("claimed");
+
+    // Pre-0.12.0 `needs_human` rows (no cooldownUntil) are retired into
+    // 6-hour cooldowns measured from their original updatedAt.
+    await repositoryQueries(db)
+      .update(browserCaptureCoordination)
+      .set({
+        status: "needs_human",
+        reason: null,
+        cooldownUntil: null,
+        claimExpiresAt: null,
+        claimedByGrantId: null,
+        updatedAt: at(10 * 60),
+      })
+      .where(eq(browserCaptureCoordination.ledgerPartyId, a.party.id));
+    expect((await claim([product(2)], at(11 * 60))).kind).toBe("paused");
+    expect((await claim([product(2)], at(17 * 60))).kind).toBe("claimed");
   });
 
   it("applies concurrent partial settings patches and domain approvals atomically", async () => {

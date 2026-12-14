@@ -102,23 +102,32 @@ export async function readState(): Promise<ExtensionState> {
   };
 }
 
+/** Whether `value` is a config shape this build understands. */
+export function isCurrentConfig(value: unknown): value is CaptureConfig {
+  const config = value as Partial<CaptureConfig> | null | undefined;
+  return Boolean(
+    config &&
+    config.version === 1 &&
+    config.grant &&
+    config.settings &&
+    typeof config.settings.passiveOrderCapture === "boolean" &&
+    typeof config.settings.quietOrderListBackfill === "boolean" &&
+    typeof config.settings.backgroundOrderFetch === "boolean" &&
+    typeof config.settings.backgroundProductEnrichment === "boolean" &&
+    Array.isArray(config.approvedDomains) &&
+    Array.isArray(config.effectiveDeniedDomains) &&
+    !("vendorAccounts" in config) &&
+    !("activeHandoffs" in config),
+  );
+}
+
 /**
  * The cached config, unless it predates this build's wire contract (an
  * earlier build's shape); the next sync fetches a fresh one.
  */
 function currentCachedConfig(value: unknown): CachedConfig | null {
   const cached = value as CachedConfig | undefined;
-  const config = cached?.config as Partial<CaptureConfig> | undefined;
-  return cached &&
-    config?.version === 1 &&
-    Boolean(config.grant) &&
-    Boolean(config.settings) &&
-    Array.isArray(config.approvedDomains) &&
-    Array.isArray(config.effectiveDeniedDomains) &&
-    !("vendorAccounts" in config) &&
-    !("activeHandoffs" in config)
-    ? cached
-    : null;
+  return cached && isCurrentConfig(cached.config) ? cached : null;
 }
 
 /** Restricts storage to trusted contexts and drops keys of earlier builds. */
@@ -130,6 +139,9 @@ export async function prepareStorage() {
     .setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })
     .catch(() => {});
   await chrome.storage.local.remove(LEGACY_KEYS);
+  const { config } = await chrome.storage.local.get("config");
+  if (config !== undefined && !currentCachedConfig(config))
+    await chrome.storage.local.remove("config");
   await chrome.storage.session.remove(["pendingCover"]);
 }
 

@@ -16,6 +16,7 @@ import {
 } from "./api.ts";
 import { hostMatches, hostOf, isDeniedUrl } from "./deny-list.ts";
 import {
+  isCurrentConfig,
   nextConfigSyncSeq,
   readState,
   recordConfigSyncRevoked,
@@ -100,22 +101,6 @@ export function syncConfig(
   })().finally(() => inflight.delete(key));
   inflight.set(key, task);
   return task;
-}
-
-/** Whether `value` is a config this build understands. */
-function isCurrentConfig(value: unknown): value is CaptureConfig {
-  const config = value as Partial<CaptureConfig> | null | undefined;
-  return Boolean(
-    config &&
-    config.version === 1 &&
-    config.grant &&
-    config.settings &&
-    typeof config.settings.passiveOrderCapture === "boolean" &&
-    typeof config.settings.quietOrderListBackfill === "boolean" &&
-    typeof config.settings.backgroundOrderFetch === "boolean" &&
-    Array.isArray(config.approvedDomains) &&
-    Array.isArray(config.effectiveDeniedDomains),
-  );
 }
 
 /** Chrome host permissions this profile holds right now. */
