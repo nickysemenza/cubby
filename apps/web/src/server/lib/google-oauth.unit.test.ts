@@ -43,10 +43,63 @@ describe("shared Google OAuth token resolver", () => {
       accessTokenExpiresAt: new Date("2026-12-14T12:10:00.000Z"),
     });
     expect(find).toHaveBeenCalledWith("account-two");
-    expect(write).toHaveBeenCalledWith("account-two", {
-      accessToken: "access-new",
-      accessTokenExpiresAt: new Date("2026-12-14T12:10:00.000Z"),
+    expect(write).toHaveBeenCalledWith(
+      "account-two",
+      {
+        accessToken: "access-new",
+        accessTokenExpiresAt: new Date("2026-12-14T12:10:00.000Z"),
+      },
+      "refresh-placeholder",
+    );
+  });
+
+  it("refreshes a reconnect's new credentials when the fence declines a stale write", async () => {
+    const reconnected = account({ refreshToken: "refresh-reconnected" });
+    const find = vi
+      .fn<(id: string) => Promise<GoogleOAuthAccount | null>>()
+      .mockResolvedValueOnce(account())
+      .mockResolvedValue(reconnected);
+    const write = vi
+      .fn<
+        (
+          id: string,
+          patch: unknown,
+          usedRefreshToken: string,
+        ) => Promise<boolean>
+      >()
+      .mockImplementation(
+        async (_id, _patch, used) => used === "refresh-reconnected",
+      );
+    const bodies: string[] = [];
+    const resolve = createGoogleAccessTokenResolver({
+      store: { find, write },
+      clientId: "client-placeholder",
+      clientSecret: "secret-placeholder",
+      now: () => NOW,
+      fetcher: async (_input, init) => {
+        const body = String(init?.body);
+        bodies.push(body);
+        return Response.json({
+          access_token: body.includes("refresh-reconnected")
+            ? "access-reconnected"
+            : "access-stale",
+          expires_in: 600,
+        });
+      },
     });
+
+    await expect(resolve("account-two")).resolves.toMatchObject({
+      accessToken: "access-reconnected",
+    });
+    expect(find).toHaveBeenCalledWith("account-two");
+    expect(find).not.toHaveBeenCalledWith(
+      expect.not.stringMatching(/^account-two$/),
+    );
+    expect(write.mock.calls.map(([id, , used]) => [id, used])).toEqual([
+      ["account-two", "refresh-placeholder"],
+      ["account-two", "refresh-reconnected"],
+    ]);
+    expect(bodies).toHaveLength(2);
   });
 
   it("returns the newer stored token when a concurrent refresh won the fence", async () => {

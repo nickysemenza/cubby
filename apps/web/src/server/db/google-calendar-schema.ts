@@ -114,6 +114,13 @@ export const googleCalendarSync = pgTable(
     lastErrorMessage: text("lastErrorMessage"),
     lastErrorAt: utc("lastErrorAt"),
     revision: bigint("revision", { mode: "number" }).notNull().default(0),
+    /**
+     * The household-date window `[start, endExclusive)` the active generation's
+     * occurrence cache covers completely; null until a full materialization
+     * commits. Reads expand on demand outside it.
+     */
+    materializedStartDate: text("materializedStartDate"),
+    materializedEndDateExclusive: text("materializedEndDateExclusive"),
     updatedAt: utc("updatedAt").notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -169,8 +176,6 @@ export const googleCalendarEvent = pgTable(
     /** `YYYY-MM-DD` original start of an all-day exception. */
     originalStartDate: text("originalStartDate"),
     originalStartAt: utc("originalStartAt"),
-    /** Expansion bound derived from the master's RRULE UNTIL, when present. */
-    recurrenceUntil: text("recurrenceUntil"),
     updatedAt: utc("updatedAt").notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -212,8 +217,8 @@ export const googleCalendarEvent = pgTable(
 
 /**
  * Derived occurrence cache, materialized at sync time for
- * `[currentYear - 2, currentYear + 2]` so calendar reads are plain overlap
- * queries. `startDate`/`endDateExclusive` are household-local plain dates even
+ * `[currentYear - 2, currentYear + 2]` (the window recorded on
+ * `GoogleCalendarSync`) so calendar reads are plain overlap queries. `startDate`/`endDateExclusive` are household-local plain dates even
  * for timed events; `occurrenceId` is deterministic per occurrence.
  */
 export const googleCalendarOccurrence = pgTable(
@@ -259,6 +264,11 @@ export const googleCalendarOccurrence = pgTable(
       table.startDate,
       table.endDateExclusive,
     ),
+    index("GoogleCalendarOccurrence_master_idx").on(
+      table.sourceId,
+      table.generation,
+      table.masterRemoteEventId,
+    ),
   ],
 );
 
@@ -296,6 +306,10 @@ export const googleCalendarSyncReceipt = pgTable(
     index("GoogleCalendarSyncReceipt_createdAt_idx").on(table.createdAt),
     index("GoogleCalendarSyncReceipt_sourceId_idx").on(
       table.sourceId,
+      table.createdAt,
+    ),
+    index("GoogleCalendarSyncReceipt_accountId_idx").on(
+      table.accountId,
       table.createdAt,
     ),
   ],

@@ -74,7 +74,7 @@ describe("consolidateCalendarEvents", () => {
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
       kind: "event",
-      id: "evt1",
+      id: "a:evt1",
       memberIds: [MEMBER_A, MEMBER_B],
       shared: true,
     });
@@ -148,6 +148,102 @@ describe("consolidateCalendarEvents", () => {
       ),
     ]);
     expect(items.map((item) => item.calendars[0]!.id)).toEqual(["bday"]);
+  });
+
+  it("hides only affirmative birthday copies, never a same-named timed appointment", () => {
+    const birthdaysSource = source("bday", {
+      kind: "birthdays",
+      remoteCalendarId: "addressbook#contacts@group.v.calendar.google.com",
+      memberId: null,
+    });
+    const items = consolidateCalendarEvents([
+      contribution(
+        birthdaysSource,
+        occurrence("b1", {
+          allDay: true,
+          startAt: null,
+          endAt: null,
+          timeZone: null,
+          startDate: "2026-06-10",
+          endDateExclusive: "2026-06-11",
+          summary: "Sam Example",
+          eventType: "birthday",
+        }),
+      ),
+      // A timed appointment that happens to carry the contact's name.
+      contribution(
+        source("family"),
+        occurrence("appt", {
+          summary: "Sam Example",
+          startDate: "2026-06-10",
+          endDateExclusive: "2026-06-11",
+          startAt: new Date("2026-06-10T17:00:00Z"),
+          endAt: new Date("2026-06-10T18:00:00Z"),
+        }),
+      ),
+      // An all-day copy worded as a birthday.
+      contribution(
+        source("family"),
+        occurrence("copy", {
+          allDay: true,
+          startAt: null,
+          endAt: null,
+          timeZone: null,
+          startDate: "2026-06-10",
+          endDateExclusive: "2026-06-11",
+          summary: "Sam Example's Birthday",
+        }),
+      ),
+    ]);
+    expect(items.map((item) => item.id).sort()).toEqual([
+      "bday:b1",
+      "family:appt",
+    ]);
+  });
+
+  it("gives an occurrence the same id in a one-day and a month read", () => {
+    const day = occurrence("standup_20260501T170000Z", {
+      startDate: "2026-05-01",
+      endDateExclusive: "2026-05-02",
+    });
+    const shared = "family@group.calendar.google.com";
+    const contributionsFor = (extra: ExpandedOccurrence[]) =>
+      [day, ...extra].flatMap((occ) => [
+        contribution(source("a", { remoteCalendarId: shared }), occ),
+        contribution(
+          source("b", { remoteCalendarId: shared, memberId: MEMBER_B }),
+          occ,
+        ),
+      ]);
+    const oneDay = consolidateCalendarEvents(contributionsFor([]));
+    // The month read also holds another calendar's event with the same id.
+    const month = consolidateCalendarEvents([
+      contribution(
+        source("0-other"),
+        occurrence("standup_20260501T170000Z", {
+          summary: "Other calendar",
+          startAt: new Date("2026-05-01T20:00:00Z"),
+          endAt: new Date("2026-05-01T21:00:00Z"),
+        }),
+      ),
+      ...contributionsFor(
+        Array.from({ length: 29 }, (_, i) =>
+          occurrence(`standup_202605${String(i + 2).padStart(2, "0")}`, {
+            startDate: `2026-05-${String(i + 2).padStart(2, "0")}`,
+            endDateExclusive: `2026-05-${String(i + 3).padStart(2, "0")}`,
+          }),
+        ),
+      ),
+    ]);
+    const target = (items: typeof oneDay) =>
+      items.find(
+        (item) =>
+          item.calendars.some((c) => c.id === "a") &&
+          item.startDate === "2026-05-01",
+      )?.id;
+    expect(target(oneDay)).toBe("a:standup_20260501T170000Z");
+    expect(target(month)).toBe(target(oneDay));
+    expect(new Set(month.map((item) => item.id)).size).toBe(month.length);
   });
 
   it("keeps two accounts' Birthdays calendars apart", () => {

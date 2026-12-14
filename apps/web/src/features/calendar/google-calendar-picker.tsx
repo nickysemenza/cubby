@@ -92,11 +92,16 @@ export function GoogleCalendarPicker({
   const connected =
     calendarAccess ||
     query.data?.connections.some(
-      ({ calendarScopeGranted }) => calendarScopeGranted,
+      ({ canManage, calendarScopeGranted }) =>
+        canManage && calendarScopeGranted,
     );
   const busy = discover.isPending || update.isPending;
 
-  const sourceRow = (source: GoogleCalendarSourceOut) => {
+  /**
+   * One calendar row. `editable` is false on another member's connection:
+   * only its owner changes it (Company Holidays stays editable by anyone).
+   */
+  const sourceRow = (source: GoogleCalendarSourceOut, editable: boolean) => {
     const blocked = source.isCubbySubscription || Boolean(source.unavailableAt);
     return (
       <li
@@ -117,7 +122,7 @@ export function GoogleCalendarPicker({
           mode="choose"
           compact
           label={`Member for ${source.name}`}
-          disabled={busy || blocked}
+          disabled={!editable || busy || blocked}
           clearable={false}
           value={source.memberId ?? "shared"}
           options={[
@@ -142,7 +147,7 @@ export function GoogleCalendarPicker({
         <Switch
           aria-label={`Import ${source.name}`}
           checked={source.enabled}
-          disabled={busy || (blocked && !source.enabled)}
+          disabled={!editable || busy || (blocked && !source.enabled)}
           onCheckedChange={(enabled) =>
             update.mutate({ id: source.id, enabled })
           }
@@ -207,9 +212,14 @@ export function GoogleCalendarPicker({
             </p>
           )}
           {connection.sources.length > 0 && (
-            <ul>{connection.sources.map(sourceRow)}</ul>
+            <ul>
+              {connection.sources.map((source) =>
+                sourceRow(source, connection.canManage),
+              )}
+            </ul>
           )}
-          {connection.calendarScopeGranted &&
+          {connection.canManage &&
+            connection.calendarScopeGranted &&
             connection.sources.length === 0 && (
               <p className="text-xs text-muted-foreground">
                 Refresh the calendar list to find calendars.
@@ -218,7 +228,11 @@ export function GoogleCalendarPicker({
         </div>
       ))}
       {Boolean(query.data?.householdSources.length) && (
-        <ul>{query.data?.householdSources.map(sourceRow)}</ul>
+        <ul>
+          {query.data?.householdSources.map((source) =>
+            sourceRow(source, true),
+          )}
+        </ul>
       )}
     </div>
   );

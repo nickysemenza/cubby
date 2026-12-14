@@ -5,7 +5,6 @@ import {
   type CalendarEventRecord,
   expandCalendarEvents,
   householdDaysOfInstants,
-  recurrenceUntilDate,
 } from "./google-calendar-recurrence";
 
 const LA = "America/Los_Angeles";
@@ -158,9 +157,80 @@ describe("timed recurrence across DST in America/Los_Angeles", () => {
       "2026-03-08",
       "2026-03-09",
     ]);
+  });
+
+  it("starts a UTC RDATE at its exact instant inside the fall-back hour", () => {
+    // 2026-11-01 is fall-back day in Los Angeles: 01:30 happens twice, and
+    // 09:30Z is the second (PST) 01:30.
+    const master = timed(
+      "rdate",
+      "2026-10-25T16:00:00Z",
+      "2026-10-25T17:00:00Z",
+      { recurrence: ["RRULE:FREQ=DAILY;COUNT=1", "RDATE:20261101T093000Z"] },
+    );
+    const out = expand([master], "2026-10-01", "2026-11-30");
+    expect(instants(out)).toEqual([
+      "2026-10-25T16:00:00.000Z",
+      "2026-11-01T09:30:00.000Z",
+    ]);
+    expect(out[1]!.endAt?.toISOString()).toBe("2026-11-01T10:30:00.000Z");
+  });
+
+  it("excludes only the exact instant a UTC EXDATE names", () => {
+    const master = timed(
+      "exact",
+      "2026-10-25T16:00:00Z",
+      "2026-10-25T17:00:00Z",
+      {
+        recurrence: [
+          "RRULE:FREQ=DAILY;COUNT=1",
+          "RDATE:20261101T083000Z,20261101T093000Z",
+          "EXDATE:20261101T093000Z",
+        ],
+      },
+    );
+    expect(instants(expand([master], "2026-10-01", "2026-11-30"))).toEqual([
+      "2026-10-25T16:00:00.000Z",
+      "2026-11-01T08:30:00.000Z",
+    ]);
+  });
+
+  it("keeps the master's duration for a slot in the spring-forward gap", () => {
+    // 02:30–03:30 PST weekly; on 2026-03-08 02:30 does not exist.
+    const master = timed(
+      "gap",
+      "2026-03-01T10:30:00Z",
+      "2026-03-01T11:30:00Z",
+      { recurrence: ["RRULE:FREQ=WEEKLY;COUNT=3"] },
+    );
+    const out = expand([master], "2026-03-01", "2026-03-31");
     expect(
-      recurrenceUntilDate(["RRULE:FREQ=DAILY;UNTIL=20260310T065959Z"], LA),
-    ).toBe("2026-03-09");
+      out.map((o) => (o.endAt?.getTime() ?? 0) - (o.startAt?.getTime() ?? 0)),
+    ).toEqual([3_600_000, 3_600_000, 3_600_000]);
+    expect(out.map((o) => o.startDate)).toEqual([
+      "2026-03-01",
+      "2026-03-08",
+      "2026-03-15",
+    ]);
+  });
+
+  it("expands an RDATE and a multi-day slot past the RRULE UNTIL", () => {
+    const master = allDay("overhang", "2026-01-01", "2026-01-04", {
+      recurrence: [
+        "RRULE:FREQ=MONTHLY;UNTIL=20260301",
+        "RDATE;VALUE=DATE:20260715",
+      ],
+    });
+    // The March slot runs past UNTIL into the window; the RDATE is well past.
+    expect(
+      expand([master], "2026-03-02", "2026-08-01").map((o) => [
+        o.startDate,
+        o.endDateExclusive,
+      ]),
+    ).toEqual([
+      ["2026-03-01", "2026-03-04"],
+      ["2026-07-15", "2026-07-18"],
+    ]);
   });
 });
 

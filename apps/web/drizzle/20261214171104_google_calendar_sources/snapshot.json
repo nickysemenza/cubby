@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "56fb4eaf-d37f-44c6-87e0-3b0ec0fe0eb6",
+  "id": "79daf443-a9ca-48e0-a801-4b8c9eddf268",
   "prevIds": [
     "4789422e-90d8-4a5a-b389-f4d39503bb2a"
   ],
@@ -219,6 +219,28 @@
       "statementTarget": [
         "index",
         "public",
+        "GoogleCalendarOccurrence",
+        "GoogleCalendarOccurrence_master_idx"
+      ],
+      "writes": [
+        "s|idx|public.GoogleCalendarOccurrence_master_idx",
+        "n|idx|public.GoogleCalendarOccurrence_master_idx",
+        "e|idx|public.GoogleCalendarOccurrence_master_idx",
+        "n|rel|public.GoogleCalendarOccurrence_master_idx"
+      ],
+      "reads": [
+        "n|tbl|public.GoogleCalendarOccurrence",
+        "n|sch|public",
+        "n|col|public.GoogleCalendarOccurrence.sourceId",
+        "n|col|public.GoogleCalendarOccurrence.generation",
+        "n|col|public.GoogleCalendarOccurrence.masterRemoteEventId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
         "GoogleCalendarSource",
         "GoogleCalendarSource_account_remote_key"
       ],
@@ -355,6 +377,27 @@
         "n|tbl|public.GoogleCalendarSyncReceipt",
         "n|sch|public",
         "n|col|public.GoogleCalendarSyncReceipt.sourceId",
+        "n|col|public.GoogleCalendarSyncReceipt.createdAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "GoogleCalendarSyncReceipt",
+        "GoogleCalendarSyncReceipt_accountId_idx"
+      ],
+      "writes": [
+        "s|idx|public.GoogleCalendarSyncReceipt_accountId_idx",
+        "n|idx|public.GoogleCalendarSyncReceipt_accountId_idx",
+        "e|idx|public.GoogleCalendarSyncReceipt_accountId_idx",
+        "n|rel|public.GoogleCalendarSyncReceipt_accountId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.GoogleCalendarSyncReceipt",
+        "n|sch|public",
+        "n|col|public.GoogleCalendarSyncReceipt.accountId",
         "n|col|public.GoogleCalendarSyncReceipt.createdAt"
       ]
     },
@@ -925,22 +968,6 @@
         "table": "GoogleCalendarEvent",
         "name": "originalStartAt",
         "type": "timestamp with time zone",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "GoogleCalendarEvent",
-        "name": "recurrenceUntil",
-        "type": "text",
         "typeSchema": null,
         "notNull": false,
         "dimensions": 0,
@@ -1787,6 +1814,38 @@
       "row": {
         "schema": "public",
         "table": "GoogleCalendarSync",
+        "name": "materializedStartDate",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "GoogleCalendarSync",
+        "name": "materializedEndDateExclusive",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "GoogleCalendarSync",
         "name": "updatedAt",
         "type": "timestamp with time zone",
         "typeSchema": null,
@@ -2177,6 +2236,43 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "GoogleCalendarOccurrence",
+        "name": "GoogleCalendarOccurrence_master_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "sourceId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "generation",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "masterRemoteEventId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "GoogleCalendarSource",
         "name": "GoogleCalendarSource_account_remote_key",
         "nameExplicit": true,
@@ -2342,6 +2438,36 @@
         "columns": [
           {
             "value": "sourceId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "createdAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "GoogleCalendarSyncReceipt",
+        "name": "GoogleCalendarSyncReceipt_accountId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "accountId",
             "isExpression": false,
             "asc": true,
             "nullsFirst": false,

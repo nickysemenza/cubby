@@ -495,13 +495,29 @@ describe("Gmail acquisition retention and replay", () => {
       ctx.db,
       "synthetic-google-two",
     );
-    expect((await store.findGoogleAccount(ctx.actor.userId))?.accessToken).toBe(
-      "synthetic-token-two",
-    );
-    await store.updateGoogleAccount(ctx.actor.userId, {
-      accessToken: "synthetic-refreshed-two",
-      accessTokenExpiresAt: new Date("2027-01-01"),
-    });
+    const found = await store.findGoogleAccount(ctx.actor.userId);
+    expect(found?.accessToken).toBe("synthetic-token-two");
+    // A refresh fenced on a replaced refresh token (a reconnect) writes nothing.
+    expect(
+      await store.updateGoogleAccount(
+        found!.id,
+        {
+          accessToken: "synthetic-stale-two",
+          accessTokenExpiresAt: new Date("2027-01-01"),
+        },
+        "synthetic-refresh-replaced",
+      ),
+    ).toBe(false);
+    expect(
+      await store.updateGoogleAccount(
+        found!.id,
+        {
+          accessToken: "synthetic-refreshed-two",
+          accessTokenExpiresAt: new Date("2027-01-01"),
+        },
+        "synthetic-refresh-two",
+      ),
+    ).toBe(true);
     const accounts = await getDb(ctx.db).select().from(account);
     expect(
       accounts.find((row) => row.accountId === "synthetic-google-one")

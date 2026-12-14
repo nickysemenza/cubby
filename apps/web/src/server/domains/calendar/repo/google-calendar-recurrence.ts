@@ -12,10 +12,14 @@ import { UID_DOMAIN } from "./contracts";
  *
  * - All-day events never touch a time zone: plain dates in, plain dates out.
  * - Timed events expand in the event's own zone (`startTimeZone`, else the
- *   calendar's, else the household's). UTC `UNTIL`, `EXDATE` and `RDATE`
- *   values become that zone's wall-clock first, so a split series' UTC
- *   `UNTIL` never repeats the split day and a UTC `EXDATE` on a DST day still
- *   hits its slot. Each wall-clock start then becomes an exact UTC instant.
+ *   calendar's, else the household's). A UTC `UNTIL` becomes that zone's
+ *   wall-clock, so a split series' UTC `UNTIL` never repeats the split day.
+ *   `EXDATE` and `RDATE` values with an explicit instant (`Z`, or another
+ *   zone's `TZID`) stay exact instants: an `EXDATE` matches the slot that
+ *   starts at that instant and an `RDATE` starts at it, even inside a
+ *   fall-back hour. Each rule slot's wall-clock start becomes a UTC instant.
+ * - Every occurrence keeps the master's exact duration (RFC 5545), so a slot
+ *   in a spring-forward gap still lasts as long as the master.
  * - Layout days are household-local: an event ending at exactly 00:00 does not
  *   claim the next day, and a zero-length event occupies its one day.
  */
@@ -144,7 +148,7 @@ const isValidZone = (zone: string) => {
 };
 
 /** The first valid IANA zone of the candidates, else the household zone. */
-export const resolveTimeZone = (
+const resolveTimeZone = (
   ...candidates: (string | null | undefined)[]
 ): string =>
   candidates.find((zone): zone is string => !!zone && isValidZone(zone)) ??
@@ -477,35 +481,65 @@ function* allDaySlots(
   for (const date of extra) yield* emit(date);
 }
 
-/** Every slot start of a timed master, as wall-clock in `zone`. */
+/** One timed slot: its wall-clock in the series zone and its exact instant. */
+type TimedSlot = { wall: Wall; ms: number };
+
+/**
+ * The exact instant of an `EXDATE`/`RDATE` value that names one (UTC, or a
+ * valid zone other than the series'); null for series-zone wall-clock values.
+ */
+const exactInstant = (value: ParsedValue, zone: string): number | null => {
+  if (value.kind === "utc") return value.ms;
+  if (
+    value.kind === "local" &&
+    value.zone &&
+    value.zone !== zone &&
+    isValidZone(value.zone)
+  )
+    return wallToInstant(value.wall, value.zone);
+  return null;
+};
+
+/** Every slot of a timed master, up to `stopAfterKey` (series wall-clock). */
 function* timedSlots(
   startWall: Wall,
   lines: RecurrenceLines,
   zone: string,
   stopAfterKey: string,
-): Generator<Wall> {
+): Generator<TimedSlot> {
   const startKey = wallKey(startWall);
+  const excludedInstants = new Set<number>();
   const excludedTimes = new Set<string>();
   const excludedDates = new Set<string>();
   for (const value of lines.exdates) {
+    const instant = exactInstant(value, zone);
+    if (instant !== null) {
+      excludedInstants.add(instant);
+      continue;
+    }
     const wall = valueToWall(value, zone);
     if (typeof wall === "string") excludedDates.add(wall);
     else excludedTimes.add(wallKey(wall));
   }
-  const seen = new Set<string>();
-  const emit = function* (wall: Wall) {
-    const key = wallKey(wall);
+  const seen = new Set<number>();
+  const emit = function* (slot: TimedSlot) {
+    const key = wallKey(slot.wall);
     if (
       key < startKey ||
-      seen.has(key) ||
+      seen.has(slot.ms) ||
+      excludedInstants.has(slot.ms) ||
       excludedTimes.has(key) ||
-      excludedDates.has(wallDate(wall))
+      excludedDates.has(wallDate(slot.wall))
     )
       return;
-    seen.add(key);
-    yield wall;
+    seen.add(slot.ms);
+    yield slot;
   };
-  if (!lines.rrules.length) yield* emit(startWall);
+  const atWall = (wall: Wall): TimedSlot => ({
+    wall,
+    ms: wallToInstant(wall, zone),
+  });
+  if (!lines.rrules.length) yield* emit(atWall(startWall));
   for (const rule of lines.rrules) {
     const { recur, until } = prepareRule(rule, startWall);
     const untilKey = (() => {
@@ -529,10 +563,16 @@ function* timedSlots(
       };
       const key = wallKey(wall);
       if (key > stopAfterKey || (untilKey !== null && key > untilKey)) break;
-      yield* emit(wall);
+      yield* emit(atWall(wall));
     }
   }
   for (const value of lines.rdates) {
+    const instant = exactInstant(value, zone);
+    if (instant !== null) {
+      const wall = instantToWall(instant, zone);
+      if (wallKey(wall) <= stopAfterKey) yield* emit({ wall, ms: instant });
+      continue;
+    }
     const wall = valueToWall(value, zone);
     // A date-only RDATE on a timed series keeps the series' start time.
     const resolved =
@@ -544,7 +584,7 @@ function* timedSlots(
             day: Number(wall.slice(8, 10)),
           }
         : wall;
-    if (wallKey(resolved) <= stopAfterKey) yield* emit(resolved);
+    if (wallKey(resolved) <= stopAfterKey) yield* emit(atWall(resolved));
   }
 }
 
@@ -601,20 +641,22 @@ function expandMaster(
   if (!master.startAt) return out;
   const zone = resolveTimeZone(master.startTimeZone, options.calendarTimeZone);
   const startWall = instantToWall(master.startAt.getTime(), zone);
-  const endWall = instantToWall(
-    (master.endAt ?? master.startAt).getTime(),
-    zone,
+  // The master's exact duration applies to every slot (RFC 5545 §3.8.5.3):
+  // 09:00–10:00 stays an hour across DST, and so does a slot that a
+  // spring-forward gap moves later.
+  const durationMs = Math.max(
+    0,
+    (master.endAt ?? master.startAt).getTime() - master.startAt.getTime(),
   );
-  // Wall-clock duration keeps 09:00–10:00 at 09:00–10:00 across DST.
-  const durationMs = Math.max(0, wallMs(endWall) - wallMs(startWall));
   // Household days trail zone offsets by at most a day; stop two days past.
   const stopAfterKey = `${shiftPlainDate(window.endDateExclusive, 2)}T00:00:00`;
-  for (const wall of timedSlots(startWall, lines, zone, stopAfterKey)) {
-    const startMs = wallToInstant(wall, zone);
-    const endMs = Math.max(
-      startMs,
-      wallToInstant(wallFromMs(wallMs(wall) + durationMs), zone),
-    );
+  for (const { ms: startMs } of timedSlots(
+    startWall,
+    lines,
+    zone,
+    stopAfterKey,
+  )) {
+    const endMs = startMs + durationMs;
     const key = utcKey(startMs);
     if (exceptions.has(exceptionKey(master.remoteEventId, key))) continue;
     const startAt = new Date(startMs);
@@ -704,24 +746,4 @@ export function materializedHorizon(now: Date = new Date()): ExpansionWindow {
     startDate: `${year - 2}-01-01`,
     endDateExclusive: `${year + 3}-01-01`,
   };
-}
-
-/** The plain-date `UNTIL` bound of a master's first RRULE, when it has one. */
-export function recurrenceUntilDate(
-  recurrence: readonly string[] | null,
-  zone: string,
-): string | null {
-  if (!recurrence?.length) return null;
-  const lines = parseRecurrenceLines(recurrence);
-  let latest: string | null = null;
-  for (const rule of lines.rrules) {
-    const match = /(?:^|;)UNTIL=([^;]+)/i.exec(rule);
-    // A rule without UNTIL (or with COUNT) has no date bound we can store.
-    if (!match?.[1]) return null;
-    const value = parseIcalValue(match[1], null);
-    if (!value) return null;
-    const date = valueToDate(value, zone);
-    if (latest === null || date > latest) latest = date;
-  }
-  return latest;
 }

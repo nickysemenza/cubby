@@ -17,6 +17,8 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
 
+import { googleCalendarErrorMessage } from "./google-calendar-client";
+
 /** An enabled calendar quiet this long has missed several daytime passes. */
 const STALE_AFTER_MS = 12 * 60 * 60_000;
 const RECEIPT_LIMIT = 10;
@@ -86,7 +88,6 @@ export async function googleCalendarOperatorReport(
         eventsDeleted: googleCalendarSyncReceipt.eventsDeleted,
         durationMs: googleCalendarSyncReceipt.durationMs,
         errorCode: googleCalendarSyncReceipt.errorCode,
-        errorMessage: googleCalendarSyncReceipt.errorMessage,
         createdAt: googleCalendarSyncReceipt.createdAt,
       })
       .from(googleCalendarSyncReceipt)
@@ -166,8 +167,14 @@ export async function googleCalendarOperatorReport(
               },
             ]
           : []),
-        ...(sync?.lastErrorMessage && failing
-          ? [{ text: sync.lastErrorMessage, tone: "destructive" as const }]
+        // Fixed text per code: stored error text is never shown.
+        ...(failing
+          ? [
+              {
+                text: googleCalendarErrorMessage(failing),
+                tone: "destructive" as const,
+              },
+            ]
           : []),
       ],
     };
@@ -187,8 +194,13 @@ export async function googleCalendarOperatorReport(
         text: `${receipt.trigger} sync · ${receipt.durationMs} ms`,
         tone: "muted",
       },
-      ...(receipt.errorMessage
-        ? [{ text: receipt.errorMessage, tone: "destructive" as const }]
+      ...(receipt.errorCode
+        ? [
+            {
+              text: googleCalendarErrorMessage(receipt.errorCode),
+              tone: "destructive" as const,
+            },
+          ]
         : []),
     ],
   }));

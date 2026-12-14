@@ -8,7 +8,6 @@ import type {
   UpdateGoogleCalendarInput,
 } from "@cubby/schemas/calendar";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
-import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
 import {
   and,
@@ -51,13 +50,14 @@ import {
   GoogleCalendarNotFoundError,
   GoogleCalendarSyncExpiredError,
   googleCalendarClientForAccount,
+  googleCalendarErrorMessage,
+  safeGoogleCalendarError,
 } from "./google-calendar-client";
 import {
   type CalendarEventRecord,
+  type ExpansionWindow,
   expandCalendarEvents,
   materializedHorizon,
-  recurrenceUntilDate,
-  resolveTimeZone,
 } from "./google-calendar-recurrence";
 
 /**
@@ -65,8 +65,11 @@ import {
  * pages are fetched outside any transaction and each page commits with its
  * continuation state, fenced on the lease. A full import stages into
  * `pendingGeneration` and publishes it atomically; an incremental sync edits
- * the active generation and re-materializes only the masters it touched.
- * Logs carry ids and counts only: never titles, locations or tokens.
+ * the active generation and re-materializes only the masters it touched,
+ * or every master when the household year rolled the horizon forward.
+ * Failures persist, return and log only allowlisted codes with fixed
+ * messages (`safeGoogleCalendarError`); logs carry ids and counts only:
+ * never titles, locations, tokens or raw error text.
  */
 
 const log = createLogger("google-calendar-sync");
@@ -76,7 +79,6 @@ const DEFAULT_BUDGET_MS = 4 * 60_000;
 const DEFAULT_STALE_MINUTES = 5;
 const EVENT_BATCH = 400;
 const OCCURRENCE_BATCH = 1_000;
-const ERROR_MESSAGE_MAX = 500;
 
 type Source = typeof googleCalendarSource.$inferSelect;
 type SyncRow = typeof googleCalendarSync.$inferSelect;
@@ -91,11 +93,6 @@ class LeaseLostError extends Error {
   }
 }
 
-const truncate = (message: string) =>
-  message.length > ERROR_MESSAGE_MAX
-    ? `${message.slice(0, ERROR_MESSAGE_MAX - 1)}…`
-    : message;
-
 const isoOrNull = (value: Date | null) => value?.toISOString() ?? null;
 
 // --- Event mapping ------------------------------------------------------------
@@ -105,7 +102,6 @@ export function googleEventRow(
   event: GoogleCalendarApiEvent,
   sourceId: string,
   generation: number,
-  calendarTimeZone: string | null,
 ): EventRow {
   const start = event.start ?? {};
   const end = event.end ?? {};
@@ -143,10 +139,6 @@ export function googleEventRow(
     recurringEventId: event.recurringEventId ?? null,
     originalStartDate: event.originalStartTime?.date ?? null,
     originalStartAt: toDate(event.originalStartTime?.dateTime),
-    recurrenceUntil: recurrenceUntilDate(
-      event.recurrence ?? null,
-      resolveTimeZone(startTimeZone, calendarTimeZone),
-    ),
     updatedAt: new Date(),
   };
 }
@@ -218,7 +210,6 @@ const EVENT_UPDATE_COLUMNS = [
   "recurringEventId",
   "originalStartDate",
   "originalStartAt",
-  "recurrenceUntil",
   "updatedAt",
 ] as const;
 
@@ -244,17 +235,18 @@ async function insertOccurrences(
   generation: number,
   events: readonly CalendarEventRecord[],
   calendarTimeZone: string | null,
-  now: Date,
+  window: ExpansionWindow,
 ) {
   const occurrences = expandCalendarEvents(events, {
-    window: materializedHorizon(now),
+    window,
     calendarTimeZone,
   });
+  const updatedAt = new Date();
   const rows = occurrences.map((occurrence) => ({
     ...occurrence,
     sourceId,
     generation,
-    updatedAt: now,
+    updatedAt,
   }));
   for (let i = 0; i < rows.length; i += OCCURRENCE_BATCH) {
     await getDb(db)
@@ -274,7 +266,10 @@ async function ensureSyncRow(db: Database, sourceId: string) {
     .onConflictDoNothing();
 }
 
-/** Claim the source for one worker; null when another holds a live lease. */
+/**
+ * Claim the source for one worker at `now` (the claim's own time, not the
+ * pass's); null when another holds a live lease.
+ */
 async function claimLease(
   db: Database,
   sourceId: string,
@@ -342,8 +337,9 @@ async function fullImport(
   client: GoogleCalendarClient,
   source: Source,
   sync: SyncRow & { leaseId: string },
-  deadline: number,
+  options: { deadline: number; horizon: ExpansionWindow },
 ): Promise<SourceSyncOutcome> {
+  const { deadline, horizon } = options;
   const lease = { sourceId: source.id, leaseId: sync.leaseId };
   const resuming =
     sync.mode === "full" &&
@@ -387,7 +383,7 @@ async function fullImport(
     });
     calendarZone = page.timeZone ?? calendarZone;
     const rows = page.events.map((event) =>
-      googleEventRow(event, source.id, generation, calendarZone),
+      googleEventRow(event, source.id, generation),
     );
     upserted += rows.length;
     if (page.nextPageToken) {
@@ -416,7 +412,7 @@ async function fullImport(
         generation,
         events,
         calendarZone,
-        new Date(),
+        horizon,
       );
       const now = new Date();
       await fencedUpdate(tx, lease, {
@@ -425,6 +421,8 @@ async function fullImport(
         pageToken: null,
         syncToken,
         mode: "idle",
+        materializedStartDate: horizon.startDate,
+        materializedEndDateExclusive: horizon.endDateExclusive,
         revision: sql`${googleCalendarSync.revision} + 1`,
         lastSuccessAt: now,
         failureCount: 0,
@@ -463,10 +461,17 @@ async function incrementalSync(
   client: GoogleCalendarClient,
   source: Source,
   sync: SyncRow & { leaseId: string; syncToken: string },
-  deadline: number,
+  options: { deadline: number; horizon: ExpansionWindow },
 ): Promise<SourceSyncOutcome> {
+  const { deadline, horizon } = options;
   const lease = { sourceId: source.id, leaseId: sync.leaseId };
   const generation = sync.activeGeneration;
+  // The cache covers a different window than this sync's horizon (a new
+  // household year, or never recorded): the last page re-materializes every
+  // master so the recorded bounds are exact.
+  const rematerializeAll =
+    sync.materializedStartDate !== horizon.startDate ||
+    sync.materializedEndDateExclusive !== horizon.endDateExclusive;
   let pageToken = sync.mode === "incremental" ? sync.pageToken : null;
   let upserted = 0;
   let deleted = 0;
@@ -485,12 +490,14 @@ async function incrementalSync(
       // A cancelled exception keeps its row: it suppresses its master's slot.
       if (event.status === "cancelled" && !event.recurringEventId)
         drop.push(event.id);
-      else keep.push(googleEventRow(event, source.id, generation, zone));
+      else keep.push(googleEventRow(event, source.id, generation));
     }
     upserted += keep.length;
     deleted += drop.length;
     if (page.events.length) changed = true;
     const last = !page.nextPageToken;
+    const rebuild = last && rematerializeAll;
+    if (rebuild) changed = true;
     await withTransactionDatabase(db, async (tx) => {
       await upsertEvents(tx, keep);
       if (drop.length) {
@@ -508,7 +515,24 @@ async function incrementalSync(
             ),
           );
       }
-      if (masters.size) {
+      if (rebuild) {
+        await getDb(tx)
+          .delete(googleCalendarOccurrence)
+          .where(
+            and(
+              eq(googleCalendarOccurrence.sourceId, source.id),
+              eq(googleCalendarOccurrence.generation, generation),
+            ),
+          );
+        await insertOccurrences(
+          tx,
+          source.id,
+          generation,
+          await readEventRecords(tx, source.id, generation),
+          zone,
+          horizon,
+        );
+      } else if (masters.size) {
         const ids = [...masters];
         await getDb(tx)
           .delete(googleCalendarOccurrence)
@@ -534,7 +558,7 @@ async function incrementalSync(
           generation,
           affected,
           zone,
-          new Date(),
+          horizon,
         );
       }
       const now = new Date();
@@ -546,6 +570,12 @@ async function incrementalSync(
               syncToken: page.nextSyncToken ?? sync.syncToken,
               pageToken: null,
               mode: "idle",
+              ...(rebuild
+                ? {
+                    materializedStartDate: horizon.startDate,
+                    materializedEndDateExclusive: horizon.endDateExclusive,
+                  }
+                : {}),
               ...(changed
                 ? { revision: sql`${googleCalendarSync.revision} + 1` }
                 : {}),
@@ -600,7 +630,7 @@ async function syncOneSource(
   client: GoogleCalendarClient,
   source: Source,
   sync: SyncRow & { leaseId: string },
-  options: { full: boolean; deadline: number },
+  options: { full: boolean; deadline: number; horizon: ExpansionWindow },
 ): Promise<SourceSyncOutcome> {
   const lease = { sourceId: source.id, leaseId: sync.leaseId };
   if (options.full && sync.syncToken) {
@@ -614,7 +644,7 @@ async function syncOneSource(
         client,
         source,
         { ...sync, syncToken: sync.syncToken },
-        options.deadline,
+        options,
       );
     } catch (error) {
       if (!(error instanceof GoogleCalendarSyncExpiredError)) throw error;
@@ -623,7 +653,7 @@ async function syncOneSource(
       sync = { ...sync, syncToken: null, pageToken: null, mode: "idle" };
     }
   }
-  return fullImport(db, client, source, sync, options.deadline);
+  return fullImport(db, client, source, sync, options);
 }
 
 // --- Sync entry point ---------------------------------------------------------
@@ -664,71 +694,82 @@ type ReceiptInput = {
   errorMessage: string | null;
 };
 
-const errorCodeOf = (error: unknown): string =>
-  error instanceof GoogleCalendarAuthError ||
-  error instanceof GoogleCalendarNotFoundError ||
-  error instanceof GoogleCalendarSyncExpiredError
-    ? error.code
-    : typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        typeof error.code === "string"
-      ? error.code
-      : "sync_failed";
-
 /** Back off a failing source: 5, 10, 20 … minutes, capped at 6 hours. */
 const nextAttemptAfter = (failures: number, now: Date) =>
   new Date(now.getTime() + Math.min(6 * 60, 5 * 2 ** failures) * 60_000);
 
+/**
+ * Record a failed attempt and release the lease, fenced on it: a worker that
+ * lost its lease changes nothing, including the source's availability.
+ */
 async function recordFailure(
   db: Database,
-  source: Source,
   lease: { sourceId: string; leaseId: string },
   error: unknown,
   failureCount: number,
 ) {
   const now = new Date();
-  const code = errorCodeOf(error);
-  const message = truncate(getErrorMessage(error));
-  await getDb(db)
-    .update(googleCalendarSync)
-    .set({
-      leaseId: null,
-      leaseUntil: null,
-      failureCount: failureCount + 1,
-      nextAttemptAt: nextAttemptAfter(failureCount, now),
-      lastErrorCode: code,
-      lastErrorMessage: message,
-      lastErrorAt: now,
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(googleCalendarSync.sourceId, lease.sourceId),
-        eq(googleCalendarSync.leaseId, lease.leaseId),
-      ),
-    );
-  if (error instanceof GoogleCalendarNotFoundError)
-    await getDb(db)
-      .update(googleCalendarSource)
-      .set({ unavailableAt: now, updatedAt: now })
-      .where(eq(googleCalendarSource.id, source.id));
-  return { code, message };
+  const failure = safeGoogleCalendarError(error);
+  await withTransactionDatabase(db, async (tx) => {
+    const [fenced] = await getDb(tx)
+      .update(googleCalendarSync)
+      .set({
+        leaseId: null,
+        leaseUntil: null,
+        failureCount: failureCount + 1,
+        nextAttemptAt: nextAttemptAfter(failureCount, now),
+        lastErrorCode: failure.code,
+        lastErrorMessage: failure.message,
+        lastErrorAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(googleCalendarSync.sourceId, lease.sourceId),
+          eq(googleCalendarSync.leaseId, lease.leaseId),
+        ),
+      )
+      .returning({ sourceId: googleCalendarSync.sourceId });
+    if (fenced && error instanceof GoogleCalendarNotFoundError)
+      await getDb(tx)
+        .update(googleCalendarSource)
+        .set({ unavailableAt: now, updatedAt: now })
+        .where(eq(googleCalendarSource.id, lease.sourceId));
+  });
+  return failure;
 }
 
+/**
+ * Release the lease after a successful sync and, in the same transaction,
+ * mark the source available again; neither happens once the lease is lost.
+ */
 async function releaseLease(
   db: Database,
   lease: { sourceId: string; leaseId: string },
 ) {
-  await getDb(db)
-    .update(googleCalendarSync)
-    .set({ leaseId: null, leaseUntil: null, updatedAt: new Date() })
-    .where(
-      and(
-        eq(googleCalendarSync.sourceId, lease.sourceId),
-        eq(googleCalendarSync.leaseId, lease.leaseId),
-      ),
-    );
+  await withTransactionDatabase(db, async (tx) => {
+    const now = new Date();
+    const [fenced] = await getDb(tx)
+      .update(googleCalendarSync)
+      .set({ leaseId: null, leaseUntil: null, updatedAt: now })
+      .where(
+        and(
+          eq(googleCalendarSync.sourceId, lease.sourceId),
+          eq(googleCalendarSync.leaseId, lease.leaseId),
+        ),
+      )
+      .returning({ sourceId: googleCalendarSync.sourceId });
+    if (fenced)
+      await getDb(tx)
+        .update(googleCalendarSource)
+        .set({ unavailableAt: null, updatedAt: now })
+        .where(
+          and(
+            eq(googleCalendarSource.id, lease.sourceId),
+            isNotNull(googleCalendarSource.unavailableAt),
+          ),
+        );
+  });
 }
 
 async function writeReceipt(db: Database, receipt: ReceiptInput) {
@@ -745,7 +786,9 @@ export async function syncGoogleCalendars(
   options: SyncGoogleCalendarsOptions,
 ): Promise<SyncGoogleCalendarsResult> {
   const now = options.now ?? new Date();
-  const deadline = now.getTime() + (options.budgetMs ?? DEFAULT_BUDGET_MS);
+  // The budget runs on the wall clock even when `now` is injected.
+  const deadline = Date.now() + (options.budgetMs ?? DEFAULT_BUDGET_MS);
+  const horizon = materializedHorizon(now);
   const q = getDb(db);
   const conditions: SQL[] = [
     eq(googleCalendarSource.enabled, true),
@@ -792,7 +835,7 @@ export async function syncGoogleCalendars(
       continue;
     if (Date.now() > deadline) break;
     const started = Date.now();
-    const claimed = await claimLease(db, source.id, now);
+    const claimed = await claimLease(db, source.id, new Date());
     if (!claimed?.leaseId) continue;
     synced = true;
     const lease = { sourceId: source.id, leaseId: claimed.leaseId };
@@ -827,14 +870,9 @@ export async function syncGoogleCalendars(
         client,
         source,
         { ...claimed, leaseId: claimed.leaseId },
-        { full: options.full === true, deadline },
+        { full: options.full === true, deadline, horizon },
       );
       await releaseLease(db, lease);
-      if (source.unavailableAt)
-        await q
-          .update(googleCalendarSource)
-          .set({ unavailableAt: null, updatedAt: new Date() })
-          .where(eq(googleCalendarSource.id, source.id));
       changed ||= outcome.changed;
       const done = receipt("ok", outcome, null);
       await writeReceipt(db, done);
@@ -860,19 +898,15 @@ export async function syncGoogleCalendars(
         error instanceof GoogleCalendarAuthError ? "auth_required" : "error";
       const failure = await recordFailure(
         db,
-        source,
         lease,
         error,
         claimed.failureCount,
       ).catch((writeError: unknown) => {
         log.error("google_calendar_failure_write_failed", {
           sourceId: source.id,
-          error: getErrorMessage(writeError),
+          code: safeGoogleCalendarError(writeError).code,
         });
-        return {
-          code: errorCodeOf(error),
-          message: truncate(getErrorMessage(error)),
-        };
+        return safeGoogleCalendarError(error);
       });
       await writeReceipt(
         db,
@@ -942,7 +976,10 @@ const sourceOut = (
         lastSuccessAt: isoOrNull(sync.lastSuccessAt),
         lastAttemptAt: isoOrNull(sync.lastAttemptAt),
         lastErrorCode: sync.lastErrorCode,
-        lastErrorMessage: sync.lastErrorMessage,
+        // Derived from the code, so a legacy row's stored text never surfaces.
+        lastErrorMessage: sync.lastErrorCode
+          ? googleCalendarErrorMessage(sync.lastErrorCode)
+          : null,
         syncing: sync.leaseUntil !== null && sync.leaseUntil > now,
       }
     : null,
@@ -1013,6 +1050,7 @@ export async function listGoogleCalendars(
       {
         accountId: row.id,
         email: row.email ?? null,
+        canManage: own,
         calendarScopeGranted: hasGoogleCalendarReadonlyScope(
           (row.scope ?? "").split(/[,\s]+/).filter(Boolean),
         ),
@@ -1240,6 +1278,7 @@ export async function updateGoogleCalendar(
           await syncGoogleCalendars(db, {
             trigger: "manual",
             sourceIds: [sourceId],
+            userId: actorUserId,
             budgetMs: 25_000,
           });
         });
@@ -1247,7 +1286,7 @@ export async function updateGoogleCalendar(
       await start(source.id).catch((error: unknown) =>
         log.warn("google_calendar_initial_sync_failed", {
           sourceId: source.id,
-          error: getErrorMessage(error),
+          code: safeGoogleCalendarError(error).code,
         }),
       );
     }

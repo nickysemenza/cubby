@@ -97,12 +97,7 @@ import {
 } from "./attachment-storage";
 import { wakeRetainedMailClassification } from "./execution-policy";
 import { joinGmailPublication } from "./publication-context";
-import { GmailAuthorizationError } from "./tokens";
-import type {
-  GmailAccountTokenPatch,
-  GmailAccountTokenRecord,
-  GmailAccountTokenStore,
-} from "./tokens";
+import type { GmailAccountTokenRecord, GmailAccountTokenStore } from "./tokens";
 
 /** {@link withTransaction}, joining an enclosing Gmail publication instead. */
 const publicationTransaction = <T>(
@@ -1569,6 +1564,7 @@ export const createBetterAuthGmailAccountStore = (
   async findGoogleAccount(userId): Promise<GmailAccountTokenRecord | null> {
     const row = await getDb(db)
       .select({
+        id: account.id,
         userId: account.userId,
         providerId: account.providerId,
         accessToken: account.accessToken,
@@ -1587,24 +1583,8 @@ export const createBetterAuthGmailAccountStore = (
       .limit(1);
     return row[0] ?? null;
   },
-  async updateGoogleAccount(userId, patch: GmailAccountTokenPatch) {
-    const database = getDb(db);
-    const where = and(
-      eq(account.userId, userId),
-      eq(account.providerId, "google"),
-      mailboxId ? eq(account.accountId, mailboxId) : undefined,
-    );
-    const [selected] = await database
-      .select({ id: account.id })
-      .from(account)
-      .where(where)
-      .orderBy(account.id)
-      .limit(1);
-    if (!selected)
-      throw new GmailAuthorizationError(
-        "The connected Google account was removed during token refresh.",
-      );
-    // Exact `account.id`, fenced on expiry; an omitted refresh token is kept.
-    await writeGoogleOAuthTokens(db, selected.id, patch);
-  },
+  // The exact `account.id` the token was read from, fenced on the refresh
+  // token used and on expiry; an omitted refresh token is kept.
+  updateGoogleAccount: (accountId, patch, usedRefreshToken) =>
+    writeGoogleOAuthTokens(db, accountId, patch, usedRefreshToken),
 });

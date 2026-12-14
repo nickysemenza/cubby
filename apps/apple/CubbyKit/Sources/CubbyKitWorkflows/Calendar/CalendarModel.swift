@@ -88,6 +88,7 @@ public final class CalendarModel {
     private var inFlight: [WindowKey: Task<CalendarWindow, any Error>] = [:]
     private var generation = 0
     private var lastGoogleRefresh: Date?
+    private var lastGoogleListing: GoogleCalendarList?
 
     public init(
         client: CubbyClient, period: CalendarViewPeriod = .month, anchor: EpochDay? = nil,
@@ -231,13 +232,20 @@ public final class CalendarModel {
         googleSyncError = nil
         defer { isSyncingGoogle = false }
         do {
-            let sources = try await client.listGoogleCalendars()
-            googleCalendars = sources
+            let list = try await client.listGoogleCalendars()
+            // A source enabled, disabled or imported since the last listing (a cron pass, or
+            // another member's refresh) changes what the cached windows should show.
+            let listingChanged =
+                lastGoogleListing.map { $0.readSignature != list.readSignature } ?? false
+            lastGoogleListing = list
+            googleCalendars = list.sources
             try Task.checkCancellation()
-            let result = try await client.syncGoogle(sources, force: force, staleAfterMinutes: 5)
+            let result = try await client.syncGoogle(list, force: force, staleAfterMinutes: 5)
             lastGoogleRefresh = .now
             googleSyncError = result.error
-            if result.changed { await refresh() }
+            // An explicit refresh always re-reads: an empty replacement import reports no
+            // upserted or deleted events but still changes the calendar.
+            if force || listingChanged || result.changed { await refresh() }
         } catch  where error.isCancellation {
             return
         } catch {

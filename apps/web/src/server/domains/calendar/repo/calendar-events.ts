@@ -36,7 +36,6 @@ import {
   type ExpandedOccurrence,
   type ExpansionWindow,
   expandCalendarEvents,
-  materializedHorizon,
 } from "./google-calendar-recurrence";
 import { readEventRecords } from "./google-calendar-sync";
 
@@ -103,6 +102,17 @@ const physicalCalendarKey = (source: EventSourceRef) =>
 const isBirthdaySource = (contribution: EventContribution) =>
   contribution.source.kind === "birthdays";
 
+const BIRTHDAY_WORDING = /\b(birthday|bday|b-day)\b/i;
+
+/**
+ * Affirmative evidence that a non-Birthdays occurrence is a birthday: Google
+ * typed it one, or it is an all-day event worded as one. A timed appointment
+ * that merely shares a contact's name never qualifies.
+ */
+const looksLikeBirthday = (occurrence: ExpandedOccurrence) =>
+  occurrence.eventType === "birthday" ||
+  (occurrence.allDay && BIRTHDAY_WORDING.test(occurrence.summary));
+
 class UnionFind {
   private readonly parent: number[];
   constructor(size: number) {
@@ -138,7 +148,7 @@ const exactTimeKey = (o: ExpandedOccurrence) =>
  * 2. invites shared across calendars merge by iCalUID and original start, or
  *    failing that by identical title and times;
  * 3. a birthday the Birthdays calendar already shows hides its copies on
- *    other calendars;
+ *    other calendars, when the copy is affirmatively a birthday;
  * 4. the item lists every contributing calendar, their members, and whether
  *    any of them is shared.
  */
@@ -210,14 +220,15 @@ export function consolidateCalendarEvents(
     ),
   );
   const items: CalendarEventItem[] = [];
-  const usedIds = new Set<string>();
   for (const group of groups) {
     if (
       !group.some(isBirthdaySource) &&
-      group.some(({ occurrence }) =>
-        birthdays.has(
-          `${birthdayName(occurrence.summary)}\u0000${occurrence.startDate}`,
-        ),
+      group.some(
+        ({ occurrence }) =>
+          looksLikeBirthday(occurrence) &&
+          birthdays.has(
+            `${birthdayName(occurrence.summary)}\u0000${occurrence.startDate}`,
+          ),
       )
     )
       continue;
@@ -242,12 +253,11 @@ export function consolidateCalendarEvents(
         ),
       ),
     ].sort();
-    let id = primary.occurrenceId;
-    if (usedIds.has(id)) id = `${id}:${group[0]!.source.id}`;
-    usedIds.add(id);
     items.push({
       kind: "event",
-      id,
+      // Source-qualified and independent of the window: the group's first
+      // contribution in source order is the same whichever range reads it.
+      id: `${group[0]!.source.id}:${primary.occurrenceId}`,
       title: primary.summary,
       startDate: primary.startDate,
       endDateExclusive: primary.endDateExclusive,
@@ -300,11 +310,12 @@ const calendarSelected = (input: CalendarRangeInput, sourceId: string) =>
   (!input.calendars?.length || input.calendars.includes(sourceId)) &&
   !input.calendarsExclude?.includes(sourceId);
 
-/** The parts of `window` outside the prewarmed horizon. */
+/** The parts of `window` outside the materialized window (all of it when none). */
 const outsideHorizon = (
   window: ExpansionWindow,
-  horizon: ExpansionWindow,
+  horizon: ExpansionWindow | null,
 ): ExpansionWindow[] => {
+  if (!horizon) return [window];
   const parts: ExpansionWindow[] = [];
   if (window.startDate < horizon.startDate)
     parts.push({
@@ -331,8 +342,10 @@ async function expandOnDemand(
   source: { id: string; timeZone: string | null; generation: number },
   window: ExpansionWindow,
 ): Promise<ExpandedOccurrence[]> {
-  // Masters still running in the window, every exception (a moved one must
-  // still suppress its slot), and single events near the window.
+  // Every master starting before the window ends (RDATEs and multi-day
+  // slots can outrun an RRULE UNTIL, so masters are never pruned by it),
+  // every exception (a moved one must still suppress its slot), and single
+  // events near the window.
   const records = await readEventRecords(
     db,
     source.id,
@@ -340,10 +353,6 @@ async function expandOnDemand(
     or(
       and(
         isNotNull(googleCalendarEvent.recurrence),
-        or(
-          isNull(googleCalendarEvent.recurrenceUntil),
-          sql`${googleCalendarEvent.recurrenceUntil} >= ${window.startDate}`,
-        ),
         or(
           sql`${googleCalendarEvent.startDate} < ${window.endDateExclusive}`,
           sql`${googleCalendarEvent.startAt} < (${window.endDateExclusive}::date + interval '2 days')`,
@@ -387,7 +396,6 @@ const loadHouseholdMembers = async (db: Database) =>
 export async function loadCalendarEventItems(
   db: Database,
   input: CalendarRangeInput,
-  now: Date = new Date(),
 ): Promise<CalendarEventItem[]> {
   if (!calendarSourceMatches("event", input)) return [];
   const q = getDb(db);
@@ -403,6 +411,9 @@ export async function loadCalendarEventItems(
       memberId: ledgerParty.shortcode,
       generation: googleCalendarSync.activeGeneration,
       synced: googleCalendarSync.lastSuccessAt,
+      materializedStartDate: googleCalendarSync.materializedStartDate,
+      materializedEndDateExclusive:
+        googleCalendarSync.materializedEndDateExclusive,
     })
     .from(googleCalendarSource)
     .leftJoin(
@@ -480,9 +491,16 @@ export async function loadCalendarEventItems(
       if (source) contributions.push({ source: refOf(source), occurrence });
     }
     for (const source of synced) {
-      // Compare against the horizon materialized when this source last synced,
-      // so a New Year rollover before the next sync falls back on demand cleanly.
-      const horizon = materializedHorizon(source.synced ?? now);
+      // Only the window this generation's cache recorded as complete counts as
+      // materialized; everything else (all of it when unrecorded) expands on
+      // demand. Overlapping copies merge by occurrence id.
+      const horizon =
+        source.materializedStartDate && source.materializedEndDateExclusive
+          ? {
+              startDate: source.materializedStartDate,
+              endDateExclusive: source.materializedEndDateExclusive,
+            }
+          : null;
       for (const part of outsideHorizon(window, horizon)) {
         for (const occurrence of await expandOnDemand(db, source, part))
           contributions.push({ source: refOf(source), occurrence });

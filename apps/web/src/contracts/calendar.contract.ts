@@ -98,7 +98,7 @@ export const calendarContract = defineContract(
       note: "Refresh the calendar list of every connected Google account",
       input: z.undefined(),
       output: listGoogleCalendarsOut,
-      invalidates: ["calendarGoogle"],
+      invalidates: ["calendarGoogle", "calendarRange"],
     }),
     updateGoogleCalendar: mutation({
       note: "Enable a Google calendar or assign it to a member",

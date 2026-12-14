@@ -46,9 +46,20 @@ export function CalendarGoogleControls({
   const [manualError, setManualError] = useState(false);
   const [open, setOpen] = useState(false);
   const mountSync = useRef(false);
-  const connections = query.data?.connections ?? [];
-  const connected = connections.some(
+  // Grant status and syncing follow the viewer's own connections only.
+  const ownConnections = useMemo(
+    () => query.data?.connections.filter(({ canManage }) => canManage) ?? [],
+    [query.data],
+  );
+  const connected = ownConnections.some(
     ({ calendarScopeGranted }) => calendarScopeGranted,
+  );
+  const ownSources = useMemo(
+    () =>
+      ownConnections
+        .flatMap(({ sources }) => sources)
+        .filter(({ enabled }) => enabled),
+    [ownConnections],
   );
   const sources = useMemo(
     () =>
@@ -69,10 +80,9 @@ export function CalendarGoogleControls({
     if (!connected || !query.data || mountSync.current) return;
     mountSync.current = true;
     const cutoff = Date.now() - SYNC_AGE_MS;
-    const [first, ...rest] = sources
+    const [first, ...rest] = ownSources
       .filter(
         (source) =>
-          source.kind !== "company_holidays" &&
           !source.unavailableAt &&
           !source.sync?.syncing &&
           Date.parse(
@@ -83,7 +93,7 @@ export function CalendarGoogleControls({
       )
       .map(({ id }) => id);
     if (first) sync({ sourceIds: [first, ...rest] });
-  }, [connected, query.data, sources, sync]);
+  }, [connected, query.data, ownSources, sync]);
 
   const refreshing = isPending || sources.some(({ sync }) => sync?.syncing);
   return (
@@ -184,7 +194,7 @@ export function CalendarGoogleControls({
             </fieldset>
           )}
           <div className="flex flex-wrap gap-1.5 border-t pt-2">
-            {sources.length > 0 && (
+            {ownSources.length > 0 && (
               <Button
                 variant="outline"
                 size="sm"

@@ -22,7 +22,7 @@ type GoogleOAuthFetcher = (
 ) => Promise<Response>;
 
 /** The token columns of one stored Google account. */
-export type GoogleOAuthTokenRecord = {
+type GoogleOAuthTokenRecord = {
   accessToken: string | null;
   refreshToken: string | null;
   accessTokenExpiresAt: Date | null;
@@ -148,7 +148,7 @@ const parseRefreshResponse = async (
  * returns the patch to persist. A refresh that omits `refresh_token` keeps the
  * stored one: the patch then carries no `refreshToken`.
  */
-export async function resolveGoogleAccessToken(
+async function resolveGoogleAccessToken(
   record: GoogleOAuthTokenRecord,
   options: GoogleOAuthRefreshOptions,
 ): Promise<{ token: GoogleAccessToken; patch: GoogleOAuthTokenPatch | null }> {
@@ -235,14 +235,17 @@ export async function findGoogleOAuthAccount(
 
 /**
  * Writes refreshed tokens to exactly one `account.id`. The write is fenced on
- * expiry so a slower concurrent refresh never replaces a newer token, and it
- * keeps the stored refresh token when Google did not rotate it. Returns false
- * when the row is gone or a newer token already won.
+ * the refresh token the refresh used (a reconnect that replaced the
+ * credentials in the meantime wins) and on expiry (a slower concurrent
+ * refresh never replaces a newer token); it keeps the stored refresh token
+ * when Google did not rotate it. Returns false when the row is gone or
+ * another write already won.
  */
 export async function writeGoogleOAuthTokens(
   db: Database,
   accountId: string,
   patch: GoogleOAuthTokenPatch,
+  usedRefreshToken: string,
 ): Promise<boolean> {
   const rows = await getDb(db)
     .update(account)
@@ -256,6 +259,7 @@ export async function writeGoogleOAuthTokens(
       and(
         eq(account.id, accountId),
         eq(account.providerId, "google"),
+        eq(account.refreshToken, usedRefreshToken),
         or(
           isNull(account.accessTokenExpiresAt),
           lt(account.accessTokenExpiresAt, patch.accessTokenExpiresAt),
@@ -269,7 +273,12 @@ export async function writeGoogleOAuthTokens(
 /** @public */
 export type GoogleOAuthAccountStore = {
   find(accountId: string): Promise<GoogleOAuthAccount | null>;
-  write(accountId: string, patch: GoogleOAuthTokenPatch): Promise<boolean>;
+  /** Fenced as `writeGoogleOAuthTokens`; false when another write won. */
+  write(
+    accountId: string,
+    patch: GoogleOAuthTokenPatch,
+    usedRefreshToken: string,
+  ): Promise<boolean>;
 };
 
 /** @public */
@@ -277,8 +286,60 @@ export const createGoogleOAuthAccountStore = (
   db: Database,
 ): GoogleOAuthAccountStore => ({
   find: (accountId) => findGoogleOAuthAccount(db, accountId),
-  write: (accountId, patch) => writeGoogleOAuthTokens(db, accountId, patch),
+  write: (accountId, patch, usedRefreshToken) =>
+    writeGoogleOAuthTokens(db, accountId, patch, usedRefreshToken),
 });
+
+/** A stored token row as the shared refresh loop needs it. */
+export type StoredGoogleOAuthToken = GoogleOAuthTokenRecord & {
+  /** The exact Better Auth `account.id`. */
+  id: string;
+};
+
+/** Refreshes attempted before settling for an unpersisted (still valid) token. */
+const MAX_REFRESH_ATTEMPTS = 2;
+
+/**
+ * Resolves one account's access token, refreshing and persisting it when
+ * stale. `load` reads the row (the same exact `account.id` every time);
+ * `write` persists to that id, fenced on the refresh token used. When the
+ * fence declines, the winner is reloaded: a fresh winning token is returned,
+ * and a reconnect's new credentials are refreshed in turn.
+ */
+export async function resolveAndPersistGoogleAccessToken(
+  load: () => Promise<StoredGoogleOAuthToken | null>,
+  write: (
+    accountId: string,
+    patch: GoogleOAuthTokenPatch,
+    usedRefreshToken: string,
+  ) => Promise<boolean>,
+  options: GoogleOAuthRefreshOptions & { readOnly?: boolean },
+): Promise<GoogleAccessToken> {
+  const fail = authorizationErrorFor(options);
+  const now = options.now ?? (() => new Date());
+  let record = await load();
+  if (!record) throw fail("No Google account is connected");
+  const accountId = record.id;
+  let attempted: GoogleAccessToken | null = null;
+  for (let attempt = 0; attempt < MAX_REFRESH_ATTEMPTS; attempt += 1) {
+    const { token, patch } = await resolveGoogleAccessToken(record, options);
+    if (!patch || options.readOnly) return token;
+    // `resolveGoogleAccessToken` refreshes only with a usable refresh token.
+    if (await write(accountId, patch, record.refreshToken!)) return token;
+    attempted = token;
+    const latest = await load();
+    if (!latest || latest.id !== accountId)
+      throw fail("The connected Google account was removed");
+    if (isFreshGoogleAccessToken(latest, now(), 0))
+      return {
+        accessToken: latest.accessToken,
+        accessTokenExpiresAt: latest.accessTokenExpiresAt,
+      };
+    record = latest;
+  }
+  // Google issued `attempted`; it is valid even though another write won.
+  return attempted!;
+}
 
 /** @public */
 export type GoogleAccessTokenResolverOptions = GoogleOAuthRefreshOptions & {
@@ -290,37 +351,29 @@ export type GoogleAccessTokenResolverOptions = GoogleOAuthRefreshOptions & {
 
 /**
  * @public Resolves an access token for one exact `account.id`, refreshing and
- * persisting it when stale. When a concurrent refresh already stored a newer
- * token the fenced write declines and the resolver returns the stored one.
+ * persisting it when stale (`resolveAndPersistGoogleAccessToken`).
  */
 export const createGoogleAccessTokenResolver = (
   options: GoogleAccessTokenResolverOptions,
 ): ((accountId: string) => Promise<GoogleAccessToken>) => {
   const fail = authorizationErrorFor(options);
-  const now = options.now ?? (() => new Date());
-  return async (accountId) => {
-    const record = await options.store.find(accountId);
-    if (!record || record.providerId !== "google") {
-      throw fail("No Google account is connected");
-    }
-    const missing = (options.requiredScopes ?? []).filter(
-      (scope) => !record.scopes.includes(scope),
-    );
-    if (missing.length) {
-      throw fail(
-        `The connected Google account has not granted ${options.product ?? "Google"} access; reconnect Google`,
-      );
-    }
-    const { token, patch } = await resolveGoogleAccessToken(record, options);
-    if (!patch || options.readOnly) return token;
-    if (await options.store.write(accountId, patch)) return token;
-    const latest = await options.store.find(accountId);
-    if (!latest) throw fail("The connected Google account was removed");
-    return isFreshGoogleAccessToken(latest, now(), 0)
-      ? {
-          accessToken: latest.accessToken,
-          accessTokenExpiresAt: latest.accessTokenExpiresAt,
+  return (accountId) =>
+    resolveAndPersistGoogleAccessToken(
+      async () => {
+        const record = await options.store.find(accountId);
+        if (!record || record.providerId !== "google") return null;
+        const missing = (options.requiredScopes ?? []).filter(
+          (scope) => !record.scopes.includes(scope),
+        );
+        if (missing.length) {
+          throw fail(
+            `The connected Google account has not granted ${options.product ?? "Google"} access; reconnect Google`,
+          );
         }
-      : token;
-  };
+        return record;
+      },
+      (id, patch, usedRefreshToken) =>
+        options.store.write(id, patch, usedRefreshToken),
+      options,
+    );
 };

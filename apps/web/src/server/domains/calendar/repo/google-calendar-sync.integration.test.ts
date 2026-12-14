@@ -2,7 +2,7 @@ import type { CalendarEventItem } from "@cubby/schemas/calendar";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { GOOGLE_CALENDAR_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -19,6 +19,7 @@ import { getCalendarRange } from "./calendar";
 import {
   type GoogleCalendarApiEvent,
   type GoogleCalendarClient,
+  GoogleCalendarNotFoundError,
   GoogleCalendarSyncExpiredError,
 } from "./google-calendar-client";
 import {
@@ -238,5 +239,210 @@ describe("Google Calendar sync", () => {
         ).items,
       ).map((item) => item.title),
     ).toEqual(["Synthetic trip"]);
+  });
+
+  /** A Google account with one enabled calendar on the test actor. */
+  const connectSource = async () => {
+    const accountId = crypto.randomUUID();
+    await getDb(ctx.db)
+      .insert(account)
+      .values({
+        id: accountId,
+        accountId: `synthetic-google-${accountId}`,
+        providerId: "google",
+        userId: ctx.actor.userId,
+        scope: `openid email ${GOOGLE_CALENDAR_READONLY_SCOPE}`,
+        updatedAt: new Date(),
+      });
+    const [source] = await getDb(ctx.db)
+      .insert(googleCalendarSource)
+      .values({
+        accountId,
+        remoteCalendarId: `synthetic-${accountId}@example.test`,
+        kind: "google",
+        name: "Synthetic calendar",
+        backgroundColor: "#0b8043",
+        timeZone: LA,
+        enabled: true,
+      })
+      .returning();
+    return source!;
+  };
+  const scripted = (
+    script: (cursor: {
+      syncToken?: string | null;
+      pageToken?: string | null;
+    }) => Page | Promise<Page>,
+  ) =>
+    fromPartial<GoogleCalendarClient>({
+      listCalendars: async () => [],
+      listEventsPage: async (
+        _calendarId: string,
+        cursor: { syncToken?: string | null; pageToken?: string | null } = {},
+      ) => script(cursor),
+    });
+
+  it("never stores, returns or logs secret-bearing error text", async () => {
+    const source = await connectSource();
+    // A database error echoes its query parameters, OAuth tokens included.
+    const secrets = [
+      "ya29.SYNTHETIC_ACCESS_TOKEN",
+      "1//SYNTHETIC_REFRESH_TOKEN",
+    ];
+    const leaky = new Error(
+      `Failed query: update "account" params: ${secrets.join(",")}`,
+    );
+    const logged: unknown[][] = [];
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map(
+      (method) =>
+        vi.spyOn(console, method).mockImplementation((...args) => {
+          logged.push(args);
+        }),
+    );
+    try {
+      const result = await syncGoogleCalendars(ctx.db, {
+        trigger: "manual",
+        clientFor: async () =>
+          scripted(() => {
+            throw leaky;
+          }),
+      });
+      expect(result.results).toEqual([
+        expect.objectContaining({
+          status: "error",
+          errorCode: "sync_failed",
+          errorMessage: "Google Calendar sync failed.",
+        }),
+      ]);
+      const [state] = await getDb(ctx.db)
+        .select()
+        .from(googleCalendarSync)
+        .where(eq(googleCalendarSync.sourceId, source.id));
+      const receipts = await getDb(ctx.db)
+        .select()
+        .from(googleCalendarSyncReceipt)
+        .where(eq(googleCalendarSyncReceipt.sourceId, source.id));
+      const listed = await listGoogleCalendars(ctx.db, ctx.actor.userId);
+      expect(state).toMatchObject({ lastErrorCode: "sync_failed" });
+      expect(receipts).toHaveLength(1);
+      const everything = JSON.stringify([
+        result,
+        state,
+        receipts,
+        listed,
+        logged,
+      ]);
+      for (const secret of secrets) {
+        for (const fragment of [secret, ...secret.split(/[./]+/)].filter(
+          (part) => part.length >= 6,
+        ))
+          expect(everything).not.toContain(fragment);
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  it("keeps a lost lease from marking the calendar unavailable", async () => {
+    const source = await connectSource();
+    const result = await syncGoogleCalendars(ctx.db, {
+      trigger: "manual",
+      clientFor: async () =>
+        scripted(async () => {
+          // Another worker takes over the lease before this one fails.
+          await getDb(ctx.db)
+            .update(googleCalendarSync)
+            .set({ leaseId: crypto.randomUUID() })
+            .where(eq(googleCalendarSync.sourceId, source.id));
+          throw new GoogleCalendarNotFoundError("gone");
+        }),
+    });
+    expect(result.results[0]).toMatchObject({
+      errorCode: "calendar_unavailable",
+    });
+    const [row] = await getDb(ctx.db)
+      .select({
+        unavailableAt: googleCalendarSource.unavailableAt,
+        lastErrorCode: googleCalendarSync.lastErrorCode,
+      })
+      .from(googleCalendarSource)
+      .innerJoin(
+        googleCalendarSync,
+        eq(googleCalendarSync.sourceId, googleCalendarSource.id),
+      )
+      .where(eq(googleCalendarSource.id, source.id));
+    expect(row).toEqual({ unavailableAt: null, lastErrorCode: null });
+  });
+
+  it("reads past the horizon a sync materialized after the household year rolls over", async () => {
+    const source = await connectSource();
+    const weekly: GoogleCalendarApiEvent = {
+      id: "weekly-open",
+      status: "confirmed",
+      iCalUID: "weekly-open@google.com",
+      summary: "Synthetic weekly",
+      start: { dateTime: "2026-12-07T10:00:00-08:00", timeZone: LA },
+      end: { dateTime: "2026-12-07T11:00:00-08:00", timeZone: LA },
+      recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO"],
+    };
+    // Its RRULE ends in 2027; an RDATE and a multi-day span outrun UNTIL.
+    const bounded: GoogleCalendarApiEvent = {
+      id: "bounded",
+      status: "confirmed",
+      iCalUID: "bounded@google.com",
+      summary: "Synthetic bounded",
+      start: { date: "2026-12-10" },
+      end: { date: "2026-12-13" },
+      recurrence: [
+        "RRULE:FREQ=MONTHLY;UNTIL=20270110",
+        "RDATE;VALUE=DATE:20310615",
+      ],
+    };
+    const run = (now: string, script: () => Page) =>
+      syncGoogleCalendars(ctx.db, {
+        trigger: "manual",
+        now: new Date(now),
+        clientFor: async () => scripted(script),
+      });
+    const titlesIn = async (startDate: string, endDateExclusive: string) =>
+      events(
+        (await getCalendarRange(ctx.db, { startDate, endDateExclusive })).items,
+      ).map((item) => [item.startDate, item.title]);
+    const march2029 = [
+      ["2029-03-05", "Synthetic weekly"],
+      ["2029-03-12", "Synthetic weekly"],
+      ["2029-03-19", "Synthetic weekly"],
+      ["2029-03-26", "Synthetic weekly"],
+    ];
+
+    // December 2026 import materializes [2024, 2029).
+    await run("2026-12-15T20:00:00Z", () =>
+      page([weekly, bounded], { syncToken: "s1" }),
+    );
+    const bounds = async () =>
+      (
+        await getDb(ctx.db)
+          .select({
+            start: googleCalendarSync.materializedStartDate,
+            end: googleCalendarSync.materializedEndDateExclusive,
+          })
+          .from(googleCalendarSync)
+          .where(eq(googleCalendarSync.sourceId, source.id))
+      )[0];
+    expect(await bounds()).toEqual({ start: "2024-01-01", end: "2029-01-01" });
+    expect(await titlesIn("2029-03-01", "2029-04-01")).toEqual(march2029);
+
+    // January 2027: an empty incremental sync still leaves 2029 visible.
+    await run("2027-01-10T20:00:00Z", () => page([], { syncToken: "s2" }));
+    expect(await titlesIn("2029-03-01", "2029-04-01")).toEqual(march2029);
+    expect(await bounds()).toEqual({ start: "2025-01-01", end: "2030-01-01" });
+
+    // Past the horizon, a master whose RRULE UNTIL is long gone still yields
+    // its RDATE: on-demand reads never prune masters by UNTIL.
+    expect(
+      (await titlesIn("2031-06-01", "2031-07-01")).filter(
+        ([, title]) => title === "Synthetic bounded",
+      ),
+    ).toEqual([["2031-06-15", "Synthetic bounded"]]);
   });
 });

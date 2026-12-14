@@ -66,7 +66,7 @@ export class GoogleCalendarNotFoundError extends Error {
 
 /** Any other API failure; `transient` for 429 and 5xx. */
 class GoogleCalendarApiError extends Error {
-  readonly code: string;
+  readonly code: "rate_limited" | "api_error";
   readonly status: number;
   readonly transient: boolean;
   readonly retryAfterMs: number | null;
@@ -82,6 +82,48 @@ class GoogleCalendarApiError extends Error {
     this.code = options.status === 429 ? "rate_limited" : "api_error";
     this.retryAfterMs = options.retryAfterMs ?? null;
   }
+}
+
+/**
+ * The only failure codes Calendar sync stores, returns or logs, each with a
+ * fixed message. Raw error text never leaves the process: a database error
+ * can echo query parameters, which include OAuth tokens.
+ */
+const GOOGLE_CALENDAR_ERRORS = {
+  auth_required:
+    "Google Calendar authorization is required. Reconnect Google in Settings.",
+  calendar_unavailable: "This Google calendar is no longer accessible.",
+  rate_limited: "Google Calendar rate limit reached; retrying later.",
+  sync_token_expired: "Sync cursor expired; restarting full import.",
+  api_error: "Google Calendar returned an upstream error.",
+  sync_failed: "Google Calendar sync failed.",
+} as const;
+export type GoogleCalendarErrorCode = keyof typeof GOOGLE_CALENDAR_ERRORS;
+
+const isGoogleCalendarErrorCode = (
+  code: string,
+): code is GoogleCalendarErrorCode =>
+  Object.hasOwn(GOOGLE_CALENDAR_ERRORS, code);
+
+/** The fixed message for a stored code; unknown or legacy codes read as `sync_failed`. */
+export const googleCalendarErrorMessage = (code: string): string =>
+  GOOGLE_CALENDAR_ERRORS[
+    isGoogleCalendarErrorCode(code) ? code : "sync_failed"
+  ];
+
+/** An allowlisted code and fixed message for any failure; never its raw text. */
+export function safeGoogleCalendarError(error: unknown): {
+  code: GoogleCalendarErrorCode;
+  message: string;
+} {
+  const code: GoogleCalendarErrorCode =
+    error instanceof GoogleCalendarAuthError ||
+    error instanceof GoogleCalendarNotFoundError ||
+    error instanceof GoogleCalendarSyncExpiredError ||
+    error instanceof GoogleCalendarApiError
+      ? error.code
+      : "sync_failed";
+  return { code, message: GOOGLE_CALENDAR_ERRORS[code] };
 }
 
 const errorBody = z

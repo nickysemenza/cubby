@@ -22,11 +22,13 @@ extension CubbyClient {
                 rollForwardTo: rollForwardTo.map { PlainDate(rawValue: CalendarDays.plainDate($0)) }))
     }
 
-    public func listGoogleCalendars() async throws -> [GoogleCalendarSource] {
+    public func listGoogleCalendars() async throws -> GoogleCalendarList {
         let result = try await native_calendar_listGoogleCalendars()
         var seen: Set<String> = []
-        return (result.connections.flatMap(\.sources) + result.householdSources)
+        let sources = (result.connections.flatMap(\.sources) + result.householdSources)
             .filter { seen.insert($0.id).inserted }
+        let own = result.connections.filter(\.canManage).flatMap(\.sources).map(\.id)
+        return GoogleCalendarList(sources: sources, ownSourceIDs: Set(own))
     }
 
     /// Explicit refresh bypasses the age check but still uses Google's incremental sync.
@@ -37,14 +39,16 @@ extension CubbyClient {
         return try await syncGoogle(calendars, force: force, staleAfterMinutes: staleAfterMinutes)
     }
 
+    /// Syncs only calendars on the viewer's own Google connections: the server refuses to sync
+    /// another member's account, so their calendars refresh on their own schedule.
     func syncGoogle(
-        _ calendars: [GoogleCalendarSource], force: Bool, staleAfterMinutes: Int
+        _ calendars: GoogleCalendarList, force: Bool, staleAfterMinutes: Int
     ) async throws -> (changed: Bool, error: String?) {
         let cutoff = Date.now.addingTimeInterval(-Double(staleAfterMinutes) * 60)
-        let sources = calendars.filter { calendar in
-            guard calendar.enabled, calendar.kind != .companyHolidays,
-                !calendar.isCubbySubscription, calendar.unavailableAt == nil,
-                calendar.sync?.syncing != true
+        let sources = calendars.sources.filter { calendar in
+            guard calendars.ownSourceIDs.contains(calendar.id), calendar.enabled,
+                calendar.kind != .companyHolidays, !calendar.isCubbySubscription,
+                calendar.unavailableAt == nil, calendar.sync?.syncing != true
             else { return false }
             let latest = max(
                 calendar.sync?.lastSuccessAt ?? .distantPast, calendar.sync?.lastAttemptAt ?? .distantPast)
@@ -55,6 +59,33 @@ extension CubbyClient {
         let changed = result.results.contains { $0.eventsUpserted > 0 || $0.eventsDeleted > 0 }
         let failed = result.results.first { $0.status != .ok }
         return (changed, failed.map { $0.errorMessage ?? "A Google Calendar could not be refreshed." })
+    }
+}
+
+/// Every Google calendar the viewer can see, and which of them are on the viewer's own
+/// connections (the only ones the viewer may sync or edit).
+public struct GoogleCalendarList: Hashable, Sendable {
+    public let sources: [GoogleCalendarSource]
+    public let ownSourceIDs: Set<String>
+
+    public init(sources: [GoogleCalendarSource], ownSourceIDs: Set<String>) {
+        self.sources = sources
+        self.ownSourceIDs = ownSourceIDs
+    }
+
+    /// What a calendar read depends on: which sources show, and when each last imported.
+    var readSignature: [String: String] {
+        Dictionary(
+            uniqueKeysWithValues: sources.map { source in
+                (
+                    source.id,
+                    [
+                        source.enabled ? "1" : "0",
+                        source.unavailableAt.map { "\($0.timeIntervalSince1970)" } ?? "",
+                        source.sync?.lastSuccessAt.map { "\($0.timeIntervalSince1970)" } ?? "",
+                    ].joined(separator: "|")
+                )
+            })
     }
 }
 

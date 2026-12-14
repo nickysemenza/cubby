@@ -74,8 +74,10 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
       trigger: "manual",
       full: input.full,
       sourceIds: input.sourceIds,
-      // Without named sources, a member's refresh covers their own accounts.
-      ...(input.sourceIds ? {} : { userId: context.actorContext.userId }),
+      // Always scoped to the viewer's own Google accounts: a named source on
+      // another member's account is skipped. Household-wide passes run only
+      // from the scheduler.
+      userId: context.actorContext.userId,
       force: true,
       budgetMs: 25_000,
     });

@@ -22,7 +22,6 @@ CREATE TABLE "GoogleCalendarEvent" (
 	"recurringEventId" text,
 	"originalStartDate" text,
 	"originalStartAt" timestamp with time zone,
-	"recurrenceUntil" text,
 	"updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "GoogleCalendarEvent_pkey" PRIMARY KEY("sourceId","generation","remoteEventId")
 );
@@ -86,6 +85,8 @@ CREATE TABLE "GoogleCalendarSync" (
 	"lastErrorMessage" text,
 	"lastErrorAt" timestamp with time zone,
 	"revision" bigint DEFAULT 0 NOT NULL,
+	"materializedStartDate" text,
+	"materializedEndDateExclusive" text,
 	"updatedAt" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
@@ -108,6 +109,7 @@ CREATE INDEX "GoogleCalendarEvent_exception_at_idx" ON "GoogleCalendarEvent" ("s
 CREATE INDEX "GoogleCalendarEvent_exception_date_idx" ON "GoogleCalendarEvent" ("sourceId","generation","recurringEventId","originalStartDate");--> statement-breakpoint
 CREATE INDEX "GoogleCalendarEvent_master_idx" ON "GoogleCalendarEvent" ("sourceId","generation") WHERE "recurrence" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "GoogleCalendarOccurrence_overlap_idx" ON "GoogleCalendarOccurrence" ("sourceId","generation","startDate","endDateExclusive");--> statement-breakpoint
+CREATE INDEX "GoogleCalendarOccurrence_master_idx" ON "GoogleCalendarOccurrence" ("sourceId","generation","masterRemoteEventId");--> statement-breakpoint
 CREATE UNIQUE INDEX "GoogleCalendarSource_account_remote_key" ON "GoogleCalendarSource" ("accountId","remoteCalendarId");--> statement-breakpoint
 CREATE UNIQUE INDEX "GoogleCalendarSource_virtual_remote_key" ON "GoogleCalendarSource" ("remoteCalendarId") WHERE "accountId" IS NULL;--> statement-breakpoint
 CREATE INDEX "GoogleCalendarSource_account_enabled_idx" ON "GoogleCalendarSource" ("accountId","enabled");--> statement-breakpoint
@@ -115,6 +117,7 @@ CREATE INDEX "GoogleCalendarSource_memberId_idx" ON "GoogleCalendarSource" ("mem
 CREATE INDEX "GoogleCalendarSync_due_idx" ON "GoogleCalendarSync" ("nextAttemptAt","leaseUntil");--> statement-breakpoint
 CREATE INDEX "GoogleCalendarSyncReceipt_createdAt_idx" ON "GoogleCalendarSyncReceipt" ("createdAt");--> statement-breakpoint
 CREATE INDEX "GoogleCalendarSyncReceipt_sourceId_idx" ON "GoogleCalendarSyncReceipt" ("sourceId","createdAt");--> statement-breakpoint
+CREATE INDEX "GoogleCalendarSyncReceipt_accountId_idx" ON "GoogleCalendarSyncReceipt" ("accountId","createdAt");--> statement-breakpoint
 ALTER TABLE "GoogleCalendarEvent" ADD CONSTRAINT "GoogleCalendarEvent_sourceId_GoogleCalendarSource_id_fk" FOREIGN KEY ("sourceId") REFERENCES "GoogleCalendarSource"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "GoogleCalendarOccurrence" ADD CONSTRAINT "GoogleCalendarOccurrence_sourceId_GoogleCalendarSource_id_fk" FOREIGN KEY ("sourceId") REFERENCES "GoogleCalendarSource"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "GoogleCalendarSource" ADD CONSTRAINT "GoogleCalendarSource_accountId_account_id_fk" FOREIGN KEY ("accountId") REFERENCES "account"("id") ON DELETE CASCADE;--> statement-breakpoint

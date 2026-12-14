@@ -4,7 +4,7 @@ import {
   type GmailProvider,
 } from "~/server/domains/purchase-import/repo/gmail/types";
 import {
-  resolveGoogleAccessToken,
+  resolveAndPersistGoogleAccessToken,
   type GoogleAccessToken,
   type GoogleOAuthRefreshOptions,
   type GoogleOAuthTokenPatch,
@@ -13,6 +13,8 @@ import {
 import { createGmailApiClient, type GmailFetcher } from "./client";
 
 export type GmailAccountTokenRecord = {
+  /** The exact Better Auth `account.id` this record was read from. */
+  id: string;
   userId: string;
   providerId: string;
   accessToken: string | null;
@@ -20,14 +22,19 @@ export type GmailAccountTokenRecord = {
   accessTokenExpiresAt: Date | null;
 };
 
-export type GmailAccountTokenPatch = GoogleOAuthTokenPatch;
+type GmailAccountTokenPatch = GoogleOAuthTokenPatch;
 
 export interface GmailAccountTokenStore {
   findGoogleAccount(userId: string): Promise<GmailAccountTokenRecord | null>;
+  /**
+   * Persist refreshed tokens to exactly `accountId`, fenced on the refresh
+   * token the refresh used and on expiry; false when another write won.
+   */
   updateGoogleAccount(
-    userId: string,
+    accountId: string,
     patch: GmailAccountTokenPatch,
-  ): Promise<void>;
+    usedRefreshToken: string,
+  ): Promise<boolean>;
 }
 
 export type GmailAccessToken = GoogleAccessToken;
@@ -77,19 +84,18 @@ export const createGmailAccessTokenResolver = (
     authorizationError: (message) => new GmailAuthorizationError(message),
   };
 
-  return async (userId) => {
-    const account = await options.store.findGoogleAccount(userId);
-    if (!account || account.providerId !== "google") {
-      throw new GmailAuthorizationError("No Google account is connected");
-    }
-    const { token, patch } = await resolveGoogleAccessToken(
-      account,
-      refreshOptions,
+  // The shared loop persists to the loaded row's exact `account.id` and, when
+  // its fence declines, returns the winning token instead of the stale one.
+  return (userId) =>
+    resolveAndPersistGoogleAccessToken(
+      async () => {
+        const account = await options.store.findGoogleAccount(userId);
+        return account?.providerId === "google" ? account : null;
+      },
+      (accountId, patch, usedRefreshToken) =>
+        options.store.updateGoogleAccount(accountId, patch, usedRefreshToken),
+      { ...refreshOptions, readOnly: options.readOnly },
     );
-    if (patch && !options.readOnly)
-      await options.store.updateGoogleAccount(userId, patch);
-    return token;
-  };
 };
 
 export type GmailProviderFactoryOptions = GmailTokenResolverOptions & {

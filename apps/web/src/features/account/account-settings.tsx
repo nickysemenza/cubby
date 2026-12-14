@@ -1,5 +1,5 @@
 import { getErrorMessage } from "@cubby/shared";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -19,6 +19,8 @@ import {
   GoogleCalendarPicker,
   useGrantGoogleCalendar,
 } from "~/features/calendar/google-calendar-picker";
+import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { authClient } from "~/lib/auth-client";
 import {
   hasGmailReadonlyScope,
@@ -170,6 +172,7 @@ function ProfileSettings() {
 
 function SignInSettings() {
   const accounts = useQuery(authAccountsQuery);
+  const queryClient = useQueryClient();
   if (accounts.isError)
     return (
       <ErrorDisplay
@@ -197,7 +200,14 @@ function SignInSettings() {
           gmail={hasGmailReadonlyScope(google?.scopes)}
           calendarAccess={hasGoogleCalendarReadonlyScope(google?.scopes)}
           onUnlinked={async () => {
-            await accounts.refetch();
+            // Unlinking drops the account's calendars and their events.
+            await Promise.all([
+              accounts.refetch(),
+              invalidateOperationTags(
+                queryClient,
+                rippleFor(["calendarGoogle", "calendarRange"]),
+              ),
+            ]);
           }}
         />
       </RecordList>
