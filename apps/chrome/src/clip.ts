@@ -283,16 +283,15 @@ async function orderFields(
   const staged = images.size
     ? await stageEachImage(connection, sources, pageUrl, MAX_LINE_IMAGES)
     : sources.map(() => null);
-  const stagedByBareUrl = new Map<string, string[]>();
+  const stagedByFullSrc = new Map<string, string[]>();
   const lineEvidence: LineEvidence[] = inspection.lineEvidence.map(
     ({ imageSrc, ...line }, index) => {
       const key = staged[index];
       if (key) {
-        const bare = bareUrl(imageSrc) ?? line.imageUrl ?? null;
-        if (bare) {
-          const queue = stagedByBareUrl.get(bare) ?? [];
+        if (imageSrc) {
+          const queue = stagedByFullSrc.get(imageSrc) ?? [];
           queue.push(key);
-          stagedByBareUrl.set(bare, queue);
+          stagedByFullSrc.set(imageSrc, queue);
         }
         return { ...line, stagedMediaKey: key };
       }
@@ -300,7 +299,8 @@ async function orderFields(
     },
   );
   // Stage any structured-evidence images not already covered by `lineEvidence`,
-  // reusing staged keys for matching URLs so no image is uploaded twice.
+  // reusing staged keys only for exact full-URL matches so distinct signed or
+  // query-differentiated thumbnails never swap across items.
   let evidenceDoc: ClipPayload["evidenceDoc"] | undefined;
   if (bundle.evidenceDoc?.blocks.length) {
     const rawDoc = bundle.evidenceDoc;
@@ -314,7 +314,7 @@ async function orderFields(
         const safe = bareUrl(image.url);
         if (!safe) return null;
         const fullSrc = rawSources[image.id] ?? safe;
-        const reusedKey = stagedByBareUrl.get(safe)?.shift() ?? null;
+        const reusedKey = stagedByFullSrc.get(fullSrc)?.shift() ?? null;
         return { image, safe, fullSrc, reusedKey };
       })
       .filter(

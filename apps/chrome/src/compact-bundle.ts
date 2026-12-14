@@ -445,6 +445,7 @@ export function compactPageBundle(limits: {
     // `{"alternateName": "OrderCancelled"}`).
     orderstatus: [...NAMED, "value", "@value", "url", "alternateName"],
     paymentstatustype: [...NAMED, "value", "@value", "url", "alternateName"],
+    webpage: ["@type", "@id", "mainEntity"],
   };
   // Schema.org subtypes that read exactly like an allowed type.
   const LD_ALIASES: Record<string, string> = {
@@ -452,6 +453,10 @@ export function compactPageBundle(limits: {
     unitpricespecification: "pricespecification",
     paymentcard: "paymentmethod",
     creditcard: "paymentmethod",
+    itempage: "webpage",
+    article: "webpage",
+    newsarticle: "webpage",
+    blogposting: "webpage",
   };
   /**
    * What an object without `@type` is read as, by the field holding it. An
@@ -1358,7 +1363,16 @@ export function compactPageBundle(limits: {
    * earlier sibling `<section>`/`<article>`/`<aside>`/`<nav>` never bleed into
    * the next section.
    */
-  const insideRecommendationSection = (element: Element): boolean => {
+  const insideRecommendationSection = (
+    element: Element,
+    allowHiddenHeadings = false,
+  ): boolean => {
+    const headingReadable = (candidate: Element) =>
+      allowHiddenHeadings ? !candidate.closest(PRIVATE) : visible(candidate);
+    const headingText = (candidate: Element) =>
+      allowHiddenHeadings
+        ? clean(nonPrivateText(candidate))
+        : clean(visibleText(candidate));
     let child: Element | null = element;
     for (
       let depth = 0;
@@ -1367,10 +1381,10 @@ export function compactPageBundle(limits: {
     ) {
       let sibling = child.previousElementSibling;
       while (sibling) {
-        if (visible(sibling)) {
+        if (headingReadable(sibling)) {
           if (sibling.matches("h1, h2, h3, h4")) {
             if (!isProductHeading(sibling)) {
-              const title = clean(visibleText(sibling));
+              const title = headingText(sibling);
               if (RECOMMENDATION_HEADING.test(title)) return true;
               if (
                 /\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(
@@ -1386,12 +1400,13 @@ export function compactPageBundle(limits: {
             const headings = [
               ...sibling.querySelectorAll("h1, h2, h3, h4"),
             ].filter((heading) => {
-              if (!visible(heading) || isProductHeading(heading)) return false;
+              if (!headingReadable(heading) || isProductHeading(heading))
+                return false;
               const sealed = heading.closest("section, article, aside, nav");
               return !sealed || !sibling!.contains(sealed);
             });
             for (let i = headings.length - 1; i >= 0; i--) {
-              const title = clean(visibleText(headings[i]!));
+              const title = headingText(headings[i]!);
               if (RECOMMENDATION_HEADING.test(title)) return true;
               if (
                 /\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(
@@ -1588,9 +1603,10 @@ export function compactPageBundle(limits: {
     }
     // Collapsed shipment accordions (e.g. a visible order card whose item list
     // starts folded): always merge with visible rows so mixed expanded and
-    // collapsed shipments on the same page are both captured.
+    // collapsed shipments on the same page are both captured, checking hidden
+    // recommendation headings too so collapsed promos never leak in.
     const collapsed = discoverCollapsedOrderLines().filter(
-      ({ element }) => !insideRecommendationSection(element),
+      ({ element }) => !insideRecommendationSection(element, true),
     );
     const seenElements = new Set(rows.map(({ element }) => element));
     for (const entry of collapsed) {
@@ -1624,14 +1640,14 @@ export function compactPageBundle(limits: {
     for (const { element } of discoverCollapsedOrderLines())
       itemContainerSet.add(element);
     const validContainers = [...itemContainerSet].filter((element) => {
+      const isVisible = visible(element);
       if (
         element.closest(PRIVATE) ||
         element.closest(NON_LINE_CHROME) ||
-        insideRecommendationSection(element) ||
+        insideRecommendationSection(element, !isVisible) ||
         element.querySelector("select")
       )
         return false;
-      const isVisible = visible(element);
       if (!isVisible && element.closest(COLLAPSED_EVIDENCE_CHROME))
         return false;
       const text = isVisible
@@ -1650,6 +1666,35 @@ export function compactPageBundle(limits: {
           (other) => other !== element && element.contains(other),
         ),
     );
+  };
+
+  const collectControlledDisclosures = (): Element[] => {
+    const roots: Element[] = [];
+    if (!document.body) return roots;
+    for (const toggle of document.body.querySelectorAll(
+      '[aria-expanded="false"][aria-controls]',
+    )) {
+      if (
+        !visible(toggle) ||
+        toggle.closest(PRIVATE) ||
+        toggle.closest(SITE_CHROME) ||
+        toggle.closest(CART_SIDEBAR)
+      )
+        continue;
+      const rawIds = toggle.getAttribute("aria-controls") ?? "";
+      for (const token of rawIds.split(/\s+/u)) {
+        if (!token) continue;
+        const target = document.getElementById(token);
+        if (
+          target &&
+          !target.closest(PRIVATE) &&
+          !target.closest(COLLAPSED_EVIDENCE_CHROME) &&
+          !roots.includes(target)
+        )
+          roots.push(target);
+      }
+    }
+    return roots;
   };
 
   /**
@@ -1810,6 +1855,11 @@ export function compactPageBundle(limits: {
 
     const seenBlockText = new Set<string>();
     const emittedContainers = new Set<Element>();
+    const controlledRoots = collectControlledDisclosures();
+    const isControlledDisclosure = (element: Element) =>
+      controlledRoots.some(
+        (root) => root === element || root.contains(element),
+      );
     const BLOCK_SELECTOR =
       "h1,h2,h3,h4,h5,h6,tr,li,p,dt,dd,caption,figcaption,[role='row'],div,section,article";
     const elements = [...document.body.querySelectorAll(BLOCK_SELECTOR)].slice(
@@ -1819,23 +1869,25 @@ export function compactPageBundle(limits: {
 
     for (const element of elements) {
       if (blocks.length >= MAX_BLOCKS) break;
+      const isCollapsed = !visible(element);
       if (
         element.closest(PRIVATE) ||
         element.closest(SITE_CHROME) ||
         element.closest(CART_SIDEBAR) ||
-        insideRecommendationSection(element)
+        insideRecommendationSection(element, isCollapsed)
       )
         continue;
 
       const isContainer = itemContainerSet.has(element);
       if (!isContainer && insideEmitted(element, emittedContainers)) continue;
 
-      const isCollapsed = !visible(element);
       if (
         isCollapsed &&
         (element.closest(COLLAPSED_EVIDENCE_CHROME) ||
           !hasVisibleAncestor(element) ||
-          (!isContainer && !element.closest("details") && !element.id))
+          (!isContainer &&
+            !element.closest("details") &&
+            !isControlledDisclosure(element)))
       )
         continue;
 
@@ -2314,6 +2366,8 @@ export function waitForStableDom(options: {
         childList: true,
         subtree: true,
         characterData: true,
+        attributes: true,
+        attributeFilter: ["hidden", "style", "class", "aria-hidden", "open"],
       });
     }
 

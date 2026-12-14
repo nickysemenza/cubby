@@ -6,6 +6,7 @@ import type {
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import type { PurchaseState } from "../repo/purchase-state";
+import { tenderClean } from "./ai-receipt-extraction";
 
 export type PreReadOrderRoute =
   | { kind: "dedupe"; held: boolean }
@@ -118,13 +119,18 @@ export function canFirstVisitEnrich(input: {
     !input.hasEnrichmentData
   )
     return false;
+  const paymentClean =
+    (input.extracted.payments.length === 0 &&
+      input.extracted.tender === "not_printed" &&
+      input.extracted.tenderNotes.length === 0) ||
+    tenderClean(input.extracted);
   if (
     input.cues.length > 0 ||
     input.conservation !== null ||
     input.extracted.refunds.length > 0 ||
     input.extracted.warnings.length > 0 ||
     input.extracted.confidence === "low" ||
-    input.extracted.tender === "split_or_stored_value" ||
+    !paymentClean ||
     input.extracted.lines.length === 0 ||
     input.extracted.total === null ||
     input.existing.totalMinor === null

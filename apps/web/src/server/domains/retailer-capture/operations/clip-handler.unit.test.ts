@@ -1570,6 +1570,14 @@ describe("round 2 containment", () => {
             productLinkId: "L1",
             imageId: "I1",
           },
+          {
+            ...extracted.lines[0]!,
+            title: "Multi-group citation rejected",
+            amount: 10,
+            sourceBlockIds: ["b1", "b2"],
+            productLinkId: "L1",
+            imageId: "I2",
+          },
         ],
       };
 
@@ -1589,6 +1597,7 @@ describe("round 2 containment", () => {
       expect(lineLinks.has(2)).toBe(false);
       expect(lineLinks.has(3)).toBe(false);
       expect(lineLinks.has(4)).toBe(false);
+      expect(lineLinks.has(6)).toBe(false);
       expect(boundLines.map((row) => row.stagedMediaKey)).toEqual([
         IMG1,
         IMG2,
@@ -1727,12 +1736,77 @@ describe("round 2 containment", () => {
           intent: "save",
           recordedFingerprint: null,
           existing: { state, totalMinor: 1250n },
-          extracted: { ...extracted, tender: "split_or_stored_value" },
+          extracted: {
+            ...extracted,
+            tender: "single_payment",
+            payments: [
+              {
+                tender: "card",
+                label: "Card 1",
+                amount: 6,
+                cardLastFour: "1111",
+              },
+              {
+                tender: "card",
+                label: "Card 2",
+                amount: 6.5,
+                cardLastFour: "2222",
+              },
+            ],
+          },
           cues: [],
           conservation: null,
           hasEnrichmentData: true,
         }),
       ).toBe(false);
+    });
+
+    it("holds when high-confidence JSON-LD financial facts disagree with the payment-supplement model read", async () => {
+      const p = ports({
+        ledgerCorroborates: vi.fn(async () => true),
+        extractOrder: vi.fn(async () => ({
+          ...extracted,
+          currency: "USD",
+          total: 10,
+          lines: [{ ...extracted.lines[0]!, amount: 10 }],
+          charges: [],
+          payments: [
+            {
+              tender: "card" as const,
+              label: "Visa ending 0000",
+              amount: 10,
+              cardLastFour: "0000",
+            },
+          ],
+        })),
+      });
+      const out = await run(
+        input({
+          orderId: "SYN-1001",
+          compactText: "Order #SYN-1001 paid Visa ending 0000 $10.00",
+          jsonLd: [
+            {
+              "@type": "Order",
+              orderNumber: "SYN-1001",
+              orderDate: "2026-01-15",
+              price: 15,
+              priceCurrency: "CAD",
+              acceptedOffer: [
+                {
+                  "@type": "Offer",
+                  itemOffered: { "@type": "Product", name: "Synthetic widget" },
+                  price: 15,
+                  orderQuantity: 1,
+                },
+              ],
+            },
+          ],
+        }),
+        p,
+        APPROVED,
+      );
+      expect(out.stage).toBe("needs_review");
+      expect(out.reviewReasons).toContain("extraction_warnings");
     });
   });
 

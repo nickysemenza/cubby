@@ -72,6 +72,23 @@ pub struct QueryOrderId {
     pub shown: bool,
 }
 
+/// One block from `PageBundle.evidenceDoc`, read only for collapsed status cues.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default, rename_all = "camelCase")]
+pub struct BundleEvidenceBlock {
+    pub text: String,
+    pub collapsed: bool,
+}
+
+/// Minimal view of `PageBundle.evidenceDoc` needed for client fingerprinting.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default, rename_all = "camelCase")]
+pub struct BundleEvidenceDoc {
+    pub blocks: Vec<BundleEvidenceBlock>,
+}
+
 /// The post-DOM part of a page bundle that inspection reads. Unknown fields
 /// (compact text, OpenGraph, recipe HTML, links) are ignored.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -90,6 +107,9 @@ pub struct PageBundle {
     pub identifiers: Map<String, Value>,
     pub lines: Vec<String>,
     pub order_lines: Vec<BundleLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub evidence_doc: Option<BundleEvidenceDoc>,
     pub order_rows: Vec<BundleOrderRow>,
     pub query_order_ids: Vec<QueryOrderId>,
     pub challenge: bool,
@@ -200,9 +220,10 @@ pub(crate) const BOILERPLATE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:(?:refund|
 lazy_regex!(BOILERPLATE_CONFLICT, BOILERPLATE_CONFLICT_SOURCE);
 
 /// Lifecycle, refund and tender words a receipt page should not carry clean.
-/// Matches singular `gift card` (or `gift cards applied/used/...`) so plural
-/// site-nav links like `"Gift Cards"` never hold an ordinary card receipt.
-pub(crate) const PAGE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:cancel(?:l)?ed|cancellations?|refund(?:ed|s)?|returned|returns? (?:started|initiated|received|processed)|void(?:ed)?|charge ?back|gift ?card|gift ?cards[ \t]+(?:applied|used|redeemed|balance|payment|credit)|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment)(?-u:\b)";
+/// Matches singular `gift card` as well as plural `gift cards` when followed
+/// by a payment/redemption verb or a monetary amount (`Gift Cards: -$5.00`),
+/// while letting bare plural site-nav links like `"Gift Cards"` pass clean.
+pub(crate) const PAGE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:cancel(?:l)?ed|cancellations?|refund(?:ed|s)?|returned|returns? (?:started|initiated|received|processed)|void(?:ed)?|charge ?back|gift ?card|gift ?cards(?:[ \t]+(?:applied|used|redeemed|balance|payment|credit)|[ \t]*:?[ \t]*-?[ \t]*(?:(?:[$€£]|(?:US|CA|AU)\$)[ \t]*[0-9]+|[0-9][0-9,]*\.[0-9]{2}))|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment)(?-u:\b)";
 lazy_regex!(PAGE_CONFLICT, PAGE_CONFLICT_SOURCE);
 
 /// Each cue kind and the words that print it.
@@ -804,6 +825,15 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
         host.strip_prefix("www.").map(str::to_owned).unwrap_or(host)
     });
 
+    let collapsed_evidence = bundle
+        .evidence_doc
+        .as_ref()
+        .map(|doc| doc.blocks.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .filter(|block| block.collapsed && !block.text.is_empty())
+        .map(|block| block.text.as_str());
+
     let cue_sources = std::iter::once(bundle.title.as_str())
         .filter(|title| !title.is_empty())
         .chain(
@@ -813,7 +843,8 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
                 .filter_map(|table| table.caption.as_deref())
                 .filter(|caption| !caption.is_empty()),
         )
-        .chain(bundle.lines.iter().map(String::as_str));
+        .chain(bundle.lines.iter().map(String::as_str))
+        .chain(collapsed_evidence);
 
     let mut order_facts = Vec::new();
     for item in &bundle.json_ld {
@@ -1091,7 +1122,30 @@ mod tests {
         assert!(detect_settlement_cues("Order cancellation confirmed", &[]).conflict);
         assert!(detect_settlement_cues("Gift card -$5.00", &[]).conflict);
         assert!(detect_settlement_cues("Gift cards applied -$10.00", &[]).conflict);
+        assert!(detect_settlement_cues("Gift Cards: -$5.00", &[]).conflict);
+        assert!(detect_settlement_cues("Gift Cards -$5.00", &[]).conflict);
         assert!(detect_settlement_cues("Refund issued $12.00", &[]).conflict);
+    }
+
+    #[test]
+    fn collapsed_evidence_refund_updates_status_cues() {
+        let base = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/orders/SYN-9001",
+            "title": "Order SYN-9001",
+            "lines": ["Order #SYN-9001", "Order Total: $25.00"]
+        })));
+        let with_collapsed_refund = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/orders/SYN-9001",
+            "title": "Order SYN-9001",
+            "lines": ["Order #SYN-9001", "Order Total: $25.00"],
+            "evidenceDoc": {
+                "blocks": [
+                    { "text": "Refund issued $10.00", "collapsed": true }
+                ]
+            }
+        })));
+        assert!(base.status_cues.is_empty());
+        assert_eq!(with_collapsed_refund.status_cues, ["refund issued $10.00"]);
     }
 
     #[test]

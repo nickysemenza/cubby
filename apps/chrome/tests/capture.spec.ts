@@ -443,6 +443,16 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
                     <span>$15.00</span>
                   </div>
                 </div>
+                <div id="account-info" style="display:none">
+                  Account ref PRIVATE_SENTINEL
+                </div>
+                <div style="display:none">
+                  <h2>Customers also bought</h2>
+                  <div class="order-item">
+                    <a href="/products/hidden-promo">Hidden Promo Item</a>
+                    <span>$49.00</span>
+                  </div>
+                </div>
                 <section>
                   <h2>Customers also bought</h2>
                   <div class="order-item">
@@ -479,8 +489,11 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       `${ACCOUNT}/products/mug?variant=blue`,
     ]);
     expect(
-      clip!.evidenceDoc!.blocks.some((block) =>
-        block.text.includes("Promo Recommendation"),
+      clip!.evidenceDoc!.blocks.some(
+        (block) =>
+          block.text.includes("Promo Recommendation") ||
+          block.text.includes("Hidden Promo Item") ||
+          block.text.includes("PRIVATE_SENTINEL"),
       ),
     ).toBe(false);
   } finally {

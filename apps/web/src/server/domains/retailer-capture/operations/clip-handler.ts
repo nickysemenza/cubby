@@ -708,6 +708,8 @@ export function resolveEvidenceBindings(
       for (const id of block.linkIds ?? []) directLinkIds.add(id);
       for (const id of block.imageIds ?? []) directImageIds.add(id);
     }
+    // Never combine assets across blocks belonging to two distinct item groups.
+    if (citedGroups.size > 1) return;
     const singleGroup =
       citedGroups.size === 1 ? [...citedGroups][0]! : undefined;
 
@@ -1020,6 +1022,33 @@ async function readOrder(
   const read = await ports.extractOrder(bundleOf(input));
   if (!read) return tier1;
   if (!tier1) return read;
+  const structuredConflicts: string[] = [];
+  if (tier1.confidence === "high") {
+    if (
+      tier1.currency &&
+      read.currency &&
+      tier1.currency.toUpperCase() !== read.currency.toUpperCase()
+    )
+      structuredConflicts.push("jsonld_currency_conflict");
+    if (
+      tier1.total !== null &&
+      read.total !== null &&
+      centsOf(tier1.total) !== centsOf(read.total)
+    )
+      structuredConflicts.push("jsonld_total_conflict");
+    if (
+      tier1.orderId &&
+      read.orderId &&
+      !sameOrder(tier1.orderId, read.orderId)
+    )
+      structuredConflicts.push("jsonld_order_id_conflict");
+    if (
+      tier1.lines.length > 0 &&
+      read.lines.length > 0 &&
+      tier1.lines.length !== read.lines.length
+    )
+      structuredConflicts.push("jsonld_line_count_conflict");
+  }
   return {
     ...read,
     orderId: read.orderId ?? tier1.orderId,
@@ -1027,7 +1056,9 @@ async function readOrder(
     merchantName: read.merchantName ?? tier1.merchantName,
     currency: read.currency ?? tier1.currency,
     tenderNotes: [...new Set([...tier1.tenderNotes, ...read.tenderNotes])],
-    warnings: [...new Set([...tier1.warnings, ...read.warnings])],
+    warnings: [
+      ...new Set([...tier1.warnings, ...read.warnings, ...structuredConflicts]),
+    ],
     tender:
       tier1.tender === "split_or_stored_value"
         ? "split_or_stored_value"
