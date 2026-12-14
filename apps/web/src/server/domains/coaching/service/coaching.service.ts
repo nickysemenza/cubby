@@ -777,9 +777,14 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       );
 
       // Recompute affected daily states without mutating accepted check-in decisions
+      // Moving or clearing the switch can change any day with overlapping inputs.
+      const earliestImport = (await deps.repo.getHistorySummary(member.id))
+        .earliestDate;
       const recomputeFrom =
-        input.cutoverDate != null && input.cutoverDate < effectiveFrom
-          ? input.cutoverDate
+        effectiveFrom <= today &&
+        earliestImport &&
+        earliestImport < effectiveFrom
+          ? earliestImport
           : effectiveFrom;
       const recomputeTo = today >= recomputeFrom ? today : recomputeFrom;
       const computed = await computeCausalRange({

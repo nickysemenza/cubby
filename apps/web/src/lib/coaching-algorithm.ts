@@ -644,7 +644,7 @@ interface SelectedDayIntake {
 function selectDayIntake(params: {
   date: string;
   asOfToday: string;
-  program: CoachingProgramConfig | null;
+  cutoverDate: string | null;
   precedence: CoachingSourcePrecedence;
   referenceKcal: number;
   diary: DiaryDayInput | null;
@@ -652,8 +652,7 @@ function selectDayIntake(params: {
   review: DayReviewInput | null;
 }): SelectedDayIntake {
   const isBeforeCutover =
-    params.program?.cutoverDate != null &&
-    params.date < params.program.cutoverDate;
+    params.cutoverDate != null && params.date < params.cutoverDate;
   const intakeOrder = isBeforeCutover
     ? params.precedence.beforeCutoverIntake
     : params.precedence.intake;
@@ -1024,8 +1023,8 @@ function evaluateDayExpenditure(params: {
 /**
  * Compute causal daily coaching states over `[from, to]`.
  *
- * Strictly causal invariant: modifying inputs for any date `> d` cannot change
- * any field of the computed state for date `d`.
+ * With the member’s replay policy fixed, later observations and decisions
+ * cannot change an earlier day. Editing the intake switch reclassifies history.
  */
 export function computeCoachingSeries(
   params: ComputeSeriesParams,
@@ -1033,6 +1032,9 @@ export function computeCoachingSeries(
   const dates = enumeratePlainDates(params.from, params.to);
   if (dates.length === 0) return [];
 
+  // The member chooses an intake source for replay, including dates before
+  // their first program. Weight, expenditure and targets still use that day's program.
+  const replayPolicy = selectProgramForDate(params.programs, params.asOfToday);
   const historicalByDate = resolveHistoricalByDate(params.historicalRecords);
   const results: ComputedDayState[] = [];
 
@@ -1063,11 +1065,14 @@ export function computeCoachingSeries(
       program?.activeTargetKcal ??
       2000;
 
+    const intakePolicy =
+      date <= params.asOfToday ? (replayPolicy ?? program) : program;
+    const cutoverDate = intakePolicy?.cutoverDate ?? null;
     const intake = selectDayIntake({
       date,
       asOfToday: params.asOfToday,
-      program,
-      precedence,
+      cutoverDate,
+      precedence: intakePolicy?.sourcePrecedence ?? DEFAULT_SOURCE_PRECEDENCE,
       referenceKcal,
       diary,
       historical,
@@ -1181,7 +1186,7 @@ export function computeCoachingSeries(
         intake.completenessSource,
         intake.hasEstimates,
         program?.initialExpenditureKcal ?? null,
-        program?.cutoverDate ?? null,
+        cutoverDate,
       ]),
     );
   }

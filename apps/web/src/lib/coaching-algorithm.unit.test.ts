@@ -457,6 +457,47 @@ describe("coaching-algorithm", () => {
     expect(jan5.intakeKcal).toBe(2150);
   });
 
+  it("applies a member's intake switch to history before their first program without backdating targets", () => {
+    const date = "2026-01-04";
+    const replay = (cutoverDate: string | null, effectiveFrom = "2026-01-05") =>
+      computeCoachingSeries({
+        from: date,
+        to: date,
+        asOfToday: "2026-01-05",
+        programs: [
+          makeProgram({
+            effectiveFrom,
+            cutoverDate,
+            initialExpenditureKcal: 3500,
+          }),
+        ],
+        diaryByDate: new Map([[date, makeDiaryDay(date, 1800)]]),
+        historicalRecords: [
+          {
+            date,
+            recordKind: "daily_intake",
+            source: "prior_quick",
+            externalKey: "day",
+            sourcePrecedenceRank: 50,
+            payload: {
+              kind: "daily_intake",
+              kcal: 2100,
+              completeness: "complete",
+              isEstimate: false,
+            },
+          },
+        ],
+        dayReviewsByDate: new Map(),
+        healthWeightsByDate: new Map([[date, 70]]),
+      })[0]!;
+    const imported = replay("2026-01-05");
+    expect(imported.intakeKcal).toBe(2100);
+    expect(imported.intakeSource).toBe("historical_import");
+    expect(imported.expenditureKcal).toBe(replay(null).expenditureKcal);
+    expect(replay(date).intakeKcal).toBe(1800);
+    expect(replay("2026-01-06", "2026-01-06")).toEqual(replay(null));
+  });
+
   it("enforces calorie floor, weekly step clamps, and balanced weekday/weekend macro distribution", () => {
     const start = "2026-01-01";
     const checkInDate = "2026-01-26"; // Monday
