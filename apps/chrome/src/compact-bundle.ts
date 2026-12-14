@@ -1275,10 +1275,13 @@ export function compactPageBundle(limits: {
     return PRODUCT_HREF_PATH.test(url.pathname) ? safe : null;
   };
 
-  const isProductHeading = (heading: Element) =>
-    [...heading.querySelectorAll<HTMLAnchorElement>("a[href]")].some(
+  const isProductHeading = (heading: Element) => {
+    const enclosing = heading.closest<HTMLAnchorElement>("a[href]");
+    if (enclosing && productLinkKey(enclosing) !== null) return true;
+    return [...heading.querySelectorAll<HTMLAnchorElement>("a[href]")].some(
       (anchor) => productLinkKey(anchor) !== null,
     );
+  };
 
   /**
    * Whether `element` sits under a recommendation heading in its own section.
@@ -1309,9 +1312,9 @@ export function compactPageBundle(limits: {
                 return false;
             }
           } else if (!sibling.matches("section, article, aside, nav")) {
-            // Inspect unsealed headings inside `sibling` (ignoring headings
-            // sealed inside a descendant `<section>`/`<article>`/`<aside>`/`<nav>`
-            // or product-link titles).
+            // Scan unsealed headings inside `sibling` backward until hitting a
+            // recommendation or order-section boundary (skipping product-card
+            // headings and neutral status headings like `<h4>In stock</h4>`).
             const headings = [
               ...sibling.querySelectorAll("h1, h2, h3, h4"),
             ].filter((heading) => {
@@ -1319,9 +1322,8 @@ export function compactPageBundle(limits: {
               const sealed = heading.closest("section, article, aside, nav");
               return !sealed || !sibling!.contains(sealed);
             });
-            const lastHeading = headings.at(-1);
-            if (lastHeading) {
-              const title = clean(visibleText(lastHeading));
+            for (let i = headings.length - 1; i >= 0; i--) {
+              const title = clean(visibleText(headings[i]!));
               if (RECOMMENDATION_HEADING.test(title)) return true;
               if (
                 /\b(?:order|shipment|delivered|arriving|purchased)\b/iu.test(
