@@ -1,4 +1,8 @@
 import {
+  releaseHeldReceiptInput,
+  releaseHeldReceiptOut,
+} from "@cubby/schemas/browser-companion";
+import {
   captureConvergenceInput,
   captureConvergenceOut,
   retailerPreviewInput,
@@ -7,7 +11,7 @@ import {
   retailerShortlistOut,
 } from "@cubby/schemas/retailer-capture";
 
-import { defineContract, query } from "~/contracts/define";
+import { defineContract, mutation, query } from "~/contracts/define";
 
 export const workContract = defineContract(
   "work",
@@ -52,6 +56,14 @@ export const workContract = defineContract(
         ],
         profile: "live-status",
       },
+    }),
+    releaseHeldReceipt: mutation({
+      exposure: "view",
+      native: { method: "releaseHeldReceipt" },
+      note: "Books a Browser Companion receipt held for review; only the member releases their own hold, never an Agent",
+      input: releaseHeldReceiptInput,
+      output: releaseHeldReceiptOut,
+      invalidates: ["purchase", "expense", "problems"],
     }),
   },
   { exposure: "capability", mcpToolGroup: "work" },

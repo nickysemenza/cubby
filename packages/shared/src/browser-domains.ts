@@ -150,27 +150,6 @@ export const MARKETPLACE_DOMAINS = [
   "poshmark.com",
 ] as const;
 
-/** Common two-label public suffixes that must never be treated as a store root. */
-const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
-  "co.jp",
-  "co.kr",
-  "co.nz",
-  "co.uk",
-  "co.za",
-  "com.au",
-  "com.br",
-  "com.cn",
-  "com.mx",
-  "com.sg",
-  "org.uk",
-]);
-
-const SHARED_MULTI_MERCHANT_HOSTS = new Set<string>([
-  ...SHARED_COMMERCE_PLATFORM_DOMAINS,
-  ...MARKETPLACE_DOMAINS,
-  ...TWO_LABEL_PUBLIC_SUFFIXES,
-]);
-
 const DOMAIN_PATTERN =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
 
@@ -226,38 +205,4 @@ export function originCoversDomain(pattern: string, domain: string): boolean {
     normalized !== null &&
     (normalized === domain || browserHostMatchesDomain(normalized, domain))
   );
-}
-
-/**
- * Whether `candidateHost` belongs to the same store as `pageHost` (exact host,
- * `www.` sibling, or storefront root of an `account.`/`accounts.`/`orders.`
- * subdomain on a non-platform host). Keeps third-party seller profiles and
- * multi-tenant platform siblings (e.g. `orders.wixsite.com` vs
- * `www.wixsite.com`) out of same-store product evidence.
- */
-export function sameStoreHost(
-  candidateHost: string,
-  pageHost: string,
-): boolean {
-  const a = candidateHost.toLowerCase().replace(/\.$/u, "");
-  const b = pageHost.toLowerCase().replace(/\.$/u, "");
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const isSharedRoot = (host: string) =>
-    SHARED_MULTI_MERCHANT_HOSTS.has(host) ||
-    [...SHARED_MULTI_MERCHANT_HOSTS].some((platform) => host === platform);
-  if (
-    (a === `www.${b}` && !isSharedRoot(b)) ||
-    (b === `www.${a}` && !isSharedRoot(a))
-  )
-    return true;
-  const pageBase = b.replace(/^(?:account|accounts|orders)\./u, "");
-  if (
-    pageBase !== b &&
-    pageBase.includes(".") &&
-    !isSharedRoot(pageBase) &&
-    (a === pageBase || a === `www.${pageBase}`)
-  )
-    return true;
-  return false;
 }

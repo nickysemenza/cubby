@@ -2,6 +2,7 @@ import type {
   BrowserClipOut,
   BrowserCompanionConfig,
 } from "@cubby/schemas/browser-companion";
+import { buildActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { moneyToMinor } from "@cubby/shared";
@@ -17,7 +18,12 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, sourceOrderObservation } from "~/server/db/schema";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
+import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { captureTokenHash, mintCaptureToken } from "../policy/capture-token";
 import {
@@ -442,5 +448,163 @@ describe("Browser Companion", () => {
     });
     expect(denied.status).toBe(403);
     expect(denied.headers.get("access-control-allow-origin")).toBe(EXTENSION);
+  });
+});
+
+// Cubby web and the Mac app manage the companion through operations; every
+// write needs the member directly, never a Run or an Agent.
+describe("Browser Companion operations", () => {
+  const ctx = withTestDb();
+
+  async function memberRequest() {
+    const { db, actor } = ctx;
+    const party = await insert(db, "ledgerParty", {
+      kind: "member",
+      userId: actor.userId,
+      name: "Synthetic operations member",
+    });
+    const headers = new Headers({ host: "cubby.example.test" });
+    const request = {
+      headers,
+      signal: new AbortController().signal,
+      principal: {
+        ...systemPrincipal(
+          requireActor(
+            createTestRequestContext(db, {
+              auth: { userId: actor.userId },
+              headers,
+            }),
+          ),
+        ),
+        channel: "browser" as const,
+        credential: "cookie" as const,
+      },
+    };
+    const runId = await ensureRun(db, actor, {
+      purpose: "mail_import",
+      trigger: "manual",
+    });
+    const delegated = (actorContext: ReturnType<typeof buildActorContext>) => ({
+      ...request,
+      principal: {
+        ...request.principal,
+        context: { ...request.principal.context, actorContext },
+      },
+    });
+    return {
+      party,
+      request,
+      asRun: delegated(buildActorContext(actor.userId, "mcp", { runId })),
+      asAgent: delegated(
+        buildActorContext(actor.userId, "mcp", { agentId: "synthetic-agent" }),
+      ),
+    };
+  }
+
+  it("issues, lists and revokes keys and writes defaults for the member only", async () => {
+    const { request, asRun, asAgent } = await memberRequest();
+    const overview = await loadOperationHandler("browserCompanion.overview");
+    const create = await loadOperationHandler("browserCompanion.createGrant");
+    const revoke = await loadOperationHandler("browserCompanion.revokeGrant");
+    const update = await loadOperationHandler(
+      "browserCompanion.updateSettings",
+    );
+
+    const refused = {
+      ok: false,
+      error: { reason: "HOUSEHOLD_MEMBER_REQUIRED" },
+    };
+    const label = { deviceLabel: "Synthetic studio Chrome" };
+    expect(await create({ data: label, request: asRun })).toMatchObject(
+      refused,
+    );
+    expect(await create({ data: label, request: asAgent })).toMatchObject(
+      refused,
+    );
+    expect(
+      await update({
+        data: { quietOrderListBackfill: true },
+        request: asRun,
+      }),
+    ).toMatchObject(refused);
+
+    const created = await create({ data: label, request });
+    if (!created.ok) throw new Error("Member could not issue a key");
+    const issued = created.data as {
+      grant: { id: string; deviceLabel: string };
+      connectionCode: string;
+    };
+    expect(issued.grant.deviceLabel).toBe("Synthetic studio Chrome");
+    // The code points the extension at the Cubby host the member asked.
+    const [, encodedOrigin] = issued.connectionCode.split(".");
+    expect(Buffer.from(encodedOrigin!, "base64url").toString()).toBe(
+      "https://cubby.example.test",
+    );
+
+    const updated = await update({
+      data: { quietOrderListBackfill: true, backgroundDailyCap: 7 },
+      request,
+    });
+    expect(updated).toMatchObject({
+      ok: true,
+      data: { quietOrderListBackfill: true, backgroundDailyCap: 7 },
+    });
+
+    const read = await overview({ data: undefined, request });
+    expect(read).toMatchObject({
+      ok: true,
+      data: {
+        settings: { quietOrderListBackfill: true, backgroundDailyCap: 7 },
+        grants: [{ id: issued.grant.id, revokedAt: null }],
+        handoffs: [],
+      },
+    });
+
+    const grantId = { grantId: issued.grant.id };
+    expect(await revoke({ data: grantId, request: asAgent })).toMatchObject(
+      refused,
+    );
+    expect(await revoke({ data: grantId, request })).toMatchObject({
+      ok: true,
+      data: { revoked: true },
+    });
+    expect(await revoke({ data: grantId, request })).toMatchObject({
+      ok: false,
+      error: { code: "NOT_FOUND", reason: "BROWSER_GRANT_NOT_FOUND" },
+    });
+  });
+
+  it("refuses an unknown handoff or held receipt as not found, and a Run outright", async () => {
+    const { request, asRun } = await memberRequest();
+    const list = await loadOperationHandler("browserCompanion.listHandoffs");
+    const resume = await loadOperationHandler("browserCompanion.resumeHandoff");
+    const release = await loadOperationHandler("work.releaseHeldReceipt");
+    const unknown = "00000000-0000-4000-8000-0000000000ee";
+
+    expect(await list({ data: undefined, request })).toMatchObject({
+      ok: true,
+      data: { handoffs: [] },
+    });
+    expect(
+      await resume({ data: { coordinationId: unknown }, request }),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "NOT_FOUND", reason: "BROWSER_HANDOFF_NOT_FOUND" },
+    });
+    expect(
+      await release({ data: { observationId: unknown }, request }),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "NOT_FOUND", reason: "HELD_RECEIPT_NOT_FOUND" },
+    });
+    expect(
+      await release({ data: { observationId: unknown }, request: asRun }),
+    ).toMatchObject({
+      ok: false,
+      error: { reason: "HOUSEHOLD_MEMBER_REQUIRED" },
+    });
+    expect(
+      await release({ data: { observationId: "not-a-uuid" }, request }),
+    ).toMatchObject({ ok: false });
   });
 });

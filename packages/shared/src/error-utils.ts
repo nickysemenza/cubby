@@ -84,6 +84,11 @@ export const AppErrors = {
   STORAGE_TABLE_NOT_FOUND: "NOT_FOUND",
   // A Job id names no execution row (finished rows are pruned after retention).
   JOB_NOT_FOUND: "NOT_FOUND",
+  // Browser Companion: a key, sign-in handoff or held receipt that is not the
+  // member's live one.
+  BROWSER_GRANT_NOT_FOUND: "NOT_FOUND",
+  BROWSER_HANDOFF_NOT_FOUND: "NOT_FOUND",
+  HELD_RECEIPT_NOT_FOUND: "NOT_FOUND",
   // `job.explain` takes a Run, image job or Email code, or a Job id.
   EXPLAIN_TARGET_UNSUPPORTED: "BAD_REQUEST",
 

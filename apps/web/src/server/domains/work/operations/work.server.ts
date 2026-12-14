@@ -1,5 +1,6 @@
 import { workContract } from "~/contracts/work.contract";
 import { readCaptureConvergenceReceipt } from "~/server/domains/purchase-import/operations/capture-convergence";
+import { releaseMemberHeldReceipt } from "~/server/domains/retailer-capture/operations/held-receipt-release";
 import { readRetailerShortlist } from "~/server/domains/work/repo/retailer-shortlist";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
@@ -11,4 +12,6 @@ export const workHandlers = implementOperationDomain(workContract, {
   retailerPreview: (context, input) => readRetailerPreview(context.db, input),
   captureConvergence: (context, input) =>
     readCaptureConvergenceReceipt(context.db, input),
+  releaseHeldReceipt: (context, input) =>
+    releaseMemberHeldReceipt(context, input.observationId),
 });

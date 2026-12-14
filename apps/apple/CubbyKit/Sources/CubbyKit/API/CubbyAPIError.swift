@@ -216,15 +216,12 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case code, error, message, reason, requestId, diagnostics, validationIssues
+            case code, message, reason, requestId, diagnostics, validationIssues
         }
 
         public init(from decoder: any Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
-            // `/api/capture/*` refusals name their code `error` (`{"error":"not_found",...}`).
-            code =
-                try values.decodeIfPresent(String.self, forKey: .code)
-                ?? values.decode(String.self, forKey: .error)
+            code = try values.decode(String.self, forKey: .code)
             message = try values.decode(String.self, forKey: .message)
             reason = try values.decodeIfPresent(String.self, forKey: .reason)
             requestId = try values.decodeIfPresent(String.self, forKey: .requestId)

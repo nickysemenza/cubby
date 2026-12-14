@@ -16,6 +16,7 @@ export {
   aiStreamsContract,
 } from "./ai.contract";
 export { auditLogContract } from "./audit-log.contract";
+export { browserCompanionContract } from "./browser-companion.contract";
 export { calendarContract } from "./calendar.contract";
 export { oauthContract } from "./connected-apps.contract";
 export { cookbookContract } from "./cookbook.contract";

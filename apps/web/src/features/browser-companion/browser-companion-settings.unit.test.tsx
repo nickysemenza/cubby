@@ -6,7 +6,14 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -17,20 +24,21 @@ import {
   overview,
   policy,
   resolution,
+  restoreCaptureServer,
   stubCaptureServer,
 } from "./browser-companion.fixtures";
 
-let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
+let harness: ReturnType<typeof createBrowserTestHarness>;
+beforeEach(() => {
+  harness = createBrowserTestHarness();
+});
 afterEach(() => {
-  harness?.dispose();
-  harness = undefined;
-  vi.unstubAllGlobals();
+  restoreCaptureServer();
+  harness.dispose();
 });
 
-const renderSettings = () => {
-  harness = createBrowserTestHarness();
-  return render(<BrowserCompanionSettings />, { wrapper: harness.wrapper });
-};
+const renderSettings = () =>
+  render(<BrowserCompanionSettings />, { wrapper: harness.wrapper });
 
 // Failure modes: a connection code that never shows or can't be copied, a
 // revoke or resume that hits the wrong id, a toggle or domain edit that sends
@@ -38,6 +46,7 @@ const renderSettings = () => {
 describe("BrowserCompanionSettings", () => {
   it("lists browsers and flags a capturing store this browser can't reach", async () => {
     stubCaptureServer(
+      harness,
       overview({
         grants: [
           grant({
@@ -73,7 +82,7 @@ describe("BrowserCompanionSettings", () => {
       configurable: true,
       value: { writeText },
     });
-    const server = stubCaptureServer(overview({ grants: [grant()] }));
+    const server = stubCaptureServer(harness, overview({ grants: [grant()] }));
     renderSettings();
     fireEvent.change(await screen.findByLabelText("Browser name"), {
       target: { value: "Studio Chrome" },
@@ -103,20 +112,18 @@ describe("BrowserCompanionSettings", () => {
     );
     expect(server.writes()).toEqual([
       {
-        method: "POST",
-        path: "/api/capture/grants",
-        body: { deviceLabel: "Studio Chrome" },
+        operation: "browserCompanion.createGrant",
+        input: { deviceLabel: "Studio Chrome" },
       },
       {
-        method: "DELETE",
-        path: "/api/capture/grants/00000000-0000-4000-8000-000000000001",
-        body: null,
+        operation: "browserCompanion.revokeGrant",
+        input: { grantId: "00000000-0000-4000-8000-000000000001" },
       },
     ]);
   });
 
   it("saves a member default the moment it is toggled", async () => {
-    const server = stubCaptureServer(overview());
+    const server = stubCaptureServer(harness, overview());
     renderSettings();
     const toggle = await screen.findByRole("switch", {
       name: /Find missing orders/u,
@@ -126,16 +133,15 @@ describe("BrowserCompanionSettings", () => {
     await waitFor(() => expect(toggle).toBeChecked());
     expect(server.writes()).toEqual([
       {
-        method: "PUT",
-        path: "/api/capture/settings",
-        body: { quietOrderListBackfill: true },
+        operation: "browserCompanion.updateSettings",
+        input: { quietOrderListBackfill: true },
       },
     ]);
   });
 
   it("starts a new member with no approved stores", async () => {
     expect(DEFAULT_BROWSER_COMPANION_SETTINGS.approvedDomains).toEqual([]);
-    stubCaptureServer(overview());
+    stubCaptureServer(harness, overview());
     renderSettings();
     expect(
       await screen.findByText(
@@ -159,6 +165,7 @@ describe("BrowserCompanionSettings", () => {
 
   it("adds and removes approved and blocked domains, refusing blocked ones", async () => {
     const server = stubCaptureServer(
+      harness,
       overview({
         settings: {
           ...overview().settings,
@@ -194,14 +201,12 @@ describe("BrowserCompanionSettings", () => {
     );
     expect(server.writes()).toEqual([
       {
-        method: "PUT",
-        path: "/api/capture/settings",
-        body: { approvedDomains: ["example-store.test", "second-store.test"] },
+        operation: "browserCompanion.updateSettings",
+        input: { approvedDomains: ["example-store.test", "second-store.test"] },
       },
       {
-        method: "PUT",
-        path: "/api/capture/settings",
-        body: { deniedDomains: [] },
+        operation: "browserCompanion.updateSettings",
+        input: { deniedDomains: [] },
       },
     ]);
     expect(screen.getByText("Always blocked")).toBeVisible();
@@ -209,6 +214,7 @@ describe("BrowserCompanionSettings", () => {
 
   it("labels pauses that are not sign-ins and offers the page, not a sign-in", async () => {
     stubCaptureServer(
+      harness,
       overview({
         handoffs: [
           handoff({ reason: "held_for_review" }),
@@ -242,6 +248,7 @@ describe("BrowserCompanionSettings", () => {
 
   it("links a sign-in handoff to its account and resumes it", async () => {
     const server = stubCaptureServer(
+      harness,
       overview({
         handoffs: [handoff()],
         vendorAccounts: [policy({ passiveCapture: resolution(false, true) })],
@@ -268,9 +275,8 @@ describe("BrowserCompanionSettings", () => {
     );
     expect(server.writes()).toEqual([
       {
-        method: "POST",
-        path: "/api/capture/handoffs/00000000-0000-4000-8000-0000000000aa/resume",
-        body: null,
+        operation: "browserCompanion.resumeHandoff",
+        input: { coordinationId: "00000000-0000-4000-8000-0000000000aa" },
       },
     ]);
   });
