@@ -1252,9 +1252,18 @@ export function compactPageBundle(limits: {
   const BASE_LINE_SELECTOR =
     "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']";
   const SUMMARY_CUE =
-    /(?:^|[\s(])(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total|(?:sub-?total|total|shipping|delivery|handling|tax|amount paid|balance due)(?:\s*:|\s+(?:[$€£¥]|US\$|CA\$|AU\$)?\d))/iu;
+    /(?:^|[\s(])(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total|(?:sub-?total|total|shipping|delivery|handling|tax|amount paid|balance due)(?:\s*\([^)]{1,40}\))?(?:\s*:|\s*(?:[$€£¥]|US\$|CA\$|AU\$)\s*-?\d|\s+-?\d[\d,]*\.\d{2}))/iu;
   const RECOMMENDATION_HEADING =
     /\b(?:pick up where you left off|customers? also|you (?:may|might) also like|recommended for you|inspired by|similar items?|related products?|frequently bought|more items? to consider|recently viewed|sponsored|keep shopping for|buy again)\b/iu;
+
+  const productLinkKey = (anchor: HTMLAnchorElement) => {
+    const safe = productLink(anchor.getAttribute("href"));
+    if (!safe) return null;
+    const url = new URL(safe);
+    // Include allowlisted `variant`/`sku` query params so two rows sharing
+    // one product path with different variants stay distinct.
+    return PRODUCT_HREF_PATH.test(url.pathname) ? safe : null;
+  };
 
   const insideRecommendationSection = (element: Element): boolean => {
     let current: Element | null = element.parentElement;
@@ -1265,14 +1274,14 @@ export function compactPageBundle(limits: {
     ) {
       let precedingHeading: Element | null = null;
       for (const heading of current.querySelectorAll("h1, h2, h3, h4")) {
-        // Ignore a heading that wraps `element` itself or any sibling product
-        // link (e.g. `<h3><a href="/dp/...">Item</a></h3>`) so product titles
-        // never mask a section's preceding `<h2>` recommendation heading.
-        if (
-          !visible(heading) ||
-          heading.contains(element) ||
-          heading.querySelector("a[href]")
-        )
+        // Ignore a heading that wraps `element` itself or a product-item link
+        // (e.g. `<h3><a href="/dp/...">Item</a></h3>`) so product titles never
+        // mask a section's preceding `<h2>` recommendation heading, while
+        // keeping section headers like `<h2>Customers also bought <a>See all</a></h2>`.
+        const isProductHeading = [
+          ...heading.querySelectorAll<HTMLAnchorElement>("a[href]"),
+        ].some((anchor) => productLinkKey(anchor) !== null);
+        if (!visible(heading) || heading.contains(element) || isProductHeading)
           continue;
         if (
           (heading.compareDocumentPosition(element) &
@@ -1300,14 +1309,6 @@ export function compactPageBundle(limits: {
     // a product link + price on the right). Never run inside an existing base
     // row (so innermost-row filtering never truncates `<tr>`/`<li>` evidence),
     // and never walk into chrome, carts, summary totals or recommendations.
-    const productLinkKey = (anchor: HTMLAnchorElement) => {
-      const safe = productLink(anchor.getAttribute("href"));
-      if (!safe) return null;
-      const url = new URL(safe);
-      // Include allowlisted `variant`/`sku` query params so two rows sharing
-      // one product path with different variants stay distinct.
-      return PRODUCT_HREF_PATH.test(url.pathname) ? safe : null;
-    };
     const distinctProductKeys = (container: Element) => {
       const keys = new Set<string>();
       for (const anchor of container.querySelectorAll<HTMLAnchorElement>(
@@ -1368,7 +1369,12 @@ export function compactPageBundle(limits: {
     }
     const rows: { element: Element; line: BundleLine }[] = [];
     for (const element of candidateSet) {
-      if (!visible(element) || element.closest(NON_LINE_CHROME)) continue;
+      if (
+        !visible(element) ||
+        element.closest(NON_LINE_CHROME) ||
+        insideRecommendationSection(element)
+      )
+        continue;
       const text = elementText(element);
       if (text.length > 1_500 || !/\d/u.test(text)) continue;
       const line = readOrderLine(element);

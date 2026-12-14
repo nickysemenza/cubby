@@ -525,12 +525,17 @@ pub fn is_https_url(value: Option<&str>) -> bool {
     })
 }
 
-/// `value` as origin and path only; `None` for anything not https.
+/// `value` as origin and path only; `None` for anything not https or whose
+/// path carries malformed percent-encoding or an email (single- or double-encoded).
 pub fn bare_url(value: Option<&str>) -> Option<String> {
     if !is_https_url(value) {
         return None;
     }
     let url = Url::parse(value?).ok()?;
+    let decoded = decode_strict(url.path())?;
+    if decoded.iter().any(|form| form.contains('@')) {
+        return None;
+    }
     Some(format!(
         "{}{}",
         url.origin().ascii_serialization(),
@@ -572,7 +577,7 @@ fn line_evidence(line: &BundleLine) -> Option<InspectedLine> {
         product_url: line
             .product_url
             .clone()
-            .filter(|url| is_https_url(Some(url))),
+            .filter(|url| bare_url(Some(url)).is_some()),
         image_url,
         image_src: image,
     })
@@ -1036,6 +1041,10 @@ mod tests {
             Some("https://shop.example:8443/a/b")
         );
         assert_eq!(bare_url(Some("http://shop.example/a")), None);
+        assert_eq!(
+            bare_url(Some("https://cdn.shop.example/u/alice%2540example.com.png")),
+            None
+        );
         assert!(!is_https_url(Some("https://u@shop.example/")));
         assert!(!is_https_url(None));
     }

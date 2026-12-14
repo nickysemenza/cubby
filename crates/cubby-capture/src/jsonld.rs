@@ -303,7 +303,6 @@ lazy_regex!(
     r"(?i)^(?:gtin(?:8|12|13|14)?|sku|mpn|asin|isbn|productid|ordernumber|confirmationnumber)$"
 );
 lazy_regex!(WEB_URL, r"(?i)^(?:https?:)?//");
-lazy_regex!(QUERY, r"\?[^#]*");
 lazy_regex!(TYPE_PREFIX, format!("^{}*[/:#]", js::DOT));
 
 /// `raw` as origin and path, resolved against `base_url`, for the given
@@ -348,7 +347,27 @@ impl Scrubber<'_> {
             return Some(Value::String(self.redact_value(value, field)));
         }
         if ENUM_FIELD.is_match(field) && VOCABULARY.is_match(trimmed) {
-            return Some(Value::String(js::slice16(&QUERY.replace(trimmed, ""), 500)));
+            let url = resolve(trimmed, self.base_url)?;
+            if !matches!(url.scheme(), "https" | "http")
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return None;
+            }
+            let decoded_path = decode_strict(url.path())?;
+            if decoded_path.iter().any(|form| form.contains('@')) {
+                return None;
+            }
+            let mut out = format!("{}{}", url.origin().ascii_serialization(), url.path());
+            if let Some(frag) = url.fragment() {
+                let decoded_frag = decode_strict(frag)?;
+                if decoded_frag.iter().any(|form| form.contains('@')) {
+                    return None;
+                }
+                out.push('#');
+                out.push_str(frag);
+            }
+            return Some(Value::String(js::slice16(&out, 500)));
         }
         let bare = bare(trimmed, self.base_url, &["https", "http"])?;
         Some(Value::String(js::slice16(&bare, 2_000)))
@@ -442,14 +461,23 @@ impl Scrubber<'_> {
                 continue;
             }
             if key == "@type" {
-                // Type names only: never an object passed off as a type.
+                // Type names only: never an object passed off as a type, and
+                // URL-shaped type IRIs are scrubbed like any other URL.
                 let names: Vec<Value> = match value {
                     Value::Array(items) => items.iter().collect::<Vec<_>>(),
                     other => vec![other],
                 }
                 .into_iter()
                 .filter_map(Value::as_str)
-                .map(|name| Value::String(js::slice16(name, 200)))
+                .filter_map(|name| {
+                    let trimmed = js::trim(name);
+                    if WEB_URL.is_match(trimmed) {
+                        bare(trimmed, self.base_url, &["https", "http"])
+                            .map(|url| Value::String(js::slice16(&url, 200)))
+                    } else {
+                        Some(Value::String(js::slice16(&redact_text(trimmed), 200)))
+                    }
+                })
                 .collect();
                 if let Some(first) = names.first() {
                     let kept = if value.is_array() {
@@ -526,13 +554,16 @@ pub fn scrub_open_graph(
         let url_like = !OG_TEXT_KEY.is_match(&key) && !spaced && URL_START.is_match(&raw);
         let url_value = !spaced
             && (URL_START.is_match(&raw) || raw.contains('/') || FILE_EXTENSION.is_match(&raw));
-        let bare_url = if url_key { url_value } else { url_like }
-            .then(|| bare(&raw, base_url, &["https", "http"]))
-            .flatten();
-        let value = match bare_url {
-            Some(bare_url) => Some(redact_text(&bare_url)),
-            None if url_key => None,
-            None => Some(js::slice16(&redact_text(&raw), 500)),
+        let value = if url_key {
+            url_value
+                .then(|| bare(&raw, base_url, &["https", "http"]).map(|url| redact_text(&url)))
+                .flatten()
+        } else if url_like {
+            // A URL-shaped entry rejected by `bare` (e.g. encoded email in path)
+            // drops cleanly rather than falling back to raw text.
+            bare(&raw, base_url, &["https", "http"]).map(|url| redact_text(&url))
+        } else {
+            Some(js::slice16(&redact_text(&raw), 500))
         };
         if let Some(value) = value
             && open_graph.len() < 40
@@ -617,13 +648,15 @@ mod tests {
             [json!({"@type": "Order", "orderStatus": {"@id": "https://schema.org/OrderReturned"}})]
         );
         // Non-URL text in a URL field drops; email in text redacts; double-encoded
-        // email URLs drop and `@context` strips query secrets.
+        // email URLs drop, `@context` and `@type` strip query secrets, and enum URLs
+        // reject encoded emails.
         assert_eq!(
             scrub_json_ld(
                 &[json!({
                     "@context": "https://schema.org/?token=SECRET12345678901234567890",
-                    "@type": "Product",
+                    "@type": ["Product", "https://schema.org/Product?sig=SECRET", "https://shop.example/alice%2540example.com"],
                     "name": "a@b.co",
+                    "availability": "https://schema.org/InStock/alice%2540example.com?sig=SECRET",
                     "url": "https://shop.example/u/alice%2540example.com",
                     "image": "javascript:alert(1)"
                 })],
@@ -631,7 +664,7 @@ mod tests {
             ),
             [json!({
                 "@context": "https://schema.org",
-                "@type": "Product",
+                "@type": ["Product", "https://schema.org/Product"],
                 "name": "[email]"
             })]
         );
@@ -643,6 +676,10 @@ mod tests {
             ("og:title", "Widget for a@b.co"),
             ("og:image", "/img/w.jpg?sig=abc"),
             ("og:url", "not a url"),
+            (
+                "og:see_also",
+                "https://shop.example/u/alice%2540example.com?sig=SECRET",
+            ),
             ("og:csrf_token", "x"),
             ("description", "not og"),
             ("product:price:amount", "12.50"),
