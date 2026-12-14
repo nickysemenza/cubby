@@ -1007,14 +1007,14 @@ async function answerBeforeRead(
   const passive = (input.trigger ?? "manual") === "passive";
   const { memory, vendor, fingerprint } = page;
   const unchanged = fingerprint !== null && memory.fingerprint === fingerprint;
-  const held =
-    memory.held ||
-    (vendor !== null &&
-      (await ports.findHold({
-        vendorIds: vendor.vendorIds,
-        orderId: page.knownOrderId,
-        aliases: page.aliases,
-      })));
+  const foundHold =
+    vendor !== null &&
+    (await ports.findHold({
+      vendorIds: vendor.vendorIds,
+      orderId: page.knownOrderId,
+      aliases: page.aliases,
+    }));
+  const held = memory.held || foundHold;
   if (held)
     return passive && unchanged
       ? dedupedRevisit({ ...memory, held: true })

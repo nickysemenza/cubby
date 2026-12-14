@@ -91,6 +91,52 @@ export async function findUnreleasedHold(
 }
 
 /**
+ * Merges newly observed replay aliases (e.g. a new URL where a numbered replay
+ * matched an existing hold) onto a held observation so later numberless
+ * replays at that URL also find the hold.
+ */
+export async function mergeHeldReceiptAliases(
+  db: Database,
+  member: CaptureMember,
+  observationId: string,
+  aliases: readonly string[],
+): Promise<void> {
+  if (!aliases.length) return;
+  const q = repositoryQueries(db);
+  const [row] = await q
+    .select({
+      id: sourceOrderObservation.id,
+      extraction: sourceOrderObservation.extraction,
+    })
+    .from(sourceOrderObservation)
+    .where(
+      and(
+        eq(sourceOrderObservation.id, observationId),
+        eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
+      ),
+    )
+    .limit(1);
+  if (!row || !isBrowserReviewHeld(row.extraction)) return;
+  const existing = row.extraction.browserReviewHold;
+  const existingAliases = existing?.aliases ?? [];
+  const merged = [...new Set([...existingAliases, ...aliases])].slice(0, 20);
+  if (existing && merged.length === existingAliases.length) return;
+  const detail =
+    existing?.detail ??
+    (row.extraction.status === "needs_review"
+      ? row.extraction.detail
+      : "Held by the Browser Companion.");
+  const nextExtraction = importExtractionOutcome.parse({
+    ...row.extraction,
+    browserReviewHold: { detail, aliases: merged },
+  });
+  await q
+    .update(sourceOrderObservation)
+    .set({ extraction: nextExtraction })
+    .where(eq(sourceOrderObservation.id, row.id));
+}
+
+/**
  * Release one of the member's held Browser Companion receipts, then settle it
  * like any other capture. The only path by which a held receipt books money:
  * reconcile, bank convergence and enrichment all skip it until then. The

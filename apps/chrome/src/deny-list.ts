@@ -239,6 +239,7 @@ const MULTI_MERCHANT = new Set([
   "mercari.com",
   "myshopify.com",
   "netlify.app",
+  "notion.site",
   "onrender.com",
   "order.online",
   "pages.dev",
@@ -276,19 +277,27 @@ function storeSite(host: string): string | null {
     COUNTRY_SECOND_LEVEL.test(labels.at(-2)!);
   const take = country ? 3 : 2;
   const site = labels.slice(-take).join(".");
+  if (labels.length >= 3 && /^s3(?:[.-]|$)/u.test(labels.at(-take - 1) ?? ""))
+    return labels.length > take + 1 ? labels.slice(-take - 2).join(".") : null;
   if (!MULTI_MERCHANT.has(site)) return site;
   return labels.length > take ? labels.slice(-take - 1).join(".") : null;
 }
 
+/** Whether two hosts are the same normalized hostname (stripping one `www.`). */
+export function sameNormalizedHost(left: string, right: string): boolean {
+  const a = normalizedDomain(left);
+  return a.includes(".") && a === normalizedDomain(right);
+}
+
 /** Whether two hosts belong to the same store scope. */
-export function sameStore(left: string, right: string): boolean {
+function sameStore(left: string, right: string): boolean {
   const a = storeSite(left);
   return a !== null && a === storeSite(right);
 }
 
 /** Path or query words that perform an action, sign in, or carry a secret. */
 const UNSAFE_LINK_WORD =
-  /(?:^|[^a-z])(?:cancel|delete|logout|log-out|signout|sign-out|unsubscribe|reorder|buy|checkout|cart|return|refund|confirm|approve|verify|reset|token|auth|login|log-in|signin|sign-in|oauth|sso|magic)(?:s|ed|ing)?(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:cancel|delete|remove|logout|log-out|signout|sign-out|unsubscribe|reorder|buy|checkout|cart|return|refund|confirm|approve|verify|reset|token|auth|login|log-in|signin|sign-in|oauth|sso|magic)(?:s|ed|ing)?(?:[^a-z]|$)/iu;
 /** Query keys that carry a session, signature or contact detail. */
 const SECRET_QUERY_KEY =
   /^(?:token|sig|signature|auth|key|secret|password|session|email|code)$|token|signature|secret|password|session/iu;

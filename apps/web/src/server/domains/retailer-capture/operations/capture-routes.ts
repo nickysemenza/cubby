@@ -97,7 +97,11 @@ import {
   withGrantFence,
   type CaptureMember,
 } from "../repo/grants";
-import { findUnreleasedHold, releaseHeldReceipt } from "../repo/held-receipts";
+import {
+  findUnreleasedHold,
+  mergeHeldReceiptAliases,
+  releaseHeldReceipt,
+} from "../repo/held-receipts";
 import {
   consumeMediaReservation,
   readMediaReservation,
@@ -503,13 +507,20 @@ function clipPorts(
           null,
       };
     },
-    findHold: async ({ vendorIds, orderId, aliases }) =>
-      (await findUnreleasedHold(db, member, {
+    findHold: async ({ vendorIds, orderId, aliases }) => {
+      const heldId = await findUnreleasedHold(db, member, {
         vendorIds,
         externalKey: null,
         orderId,
         aliases,
-      })) !== null,
+      });
+      if (heldId && aliases?.length) {
+        await withGrantFence(db, grant, (tx) =>
+          mergeHeldReceiptAliases(tx, member, heldId, aliases),
+        );
+      }
+      return heldId !== null;
+    },
     rememberOrder: (input) =>
       withGrantFence(db, grant, (tx) => recordOrderMemory(tx, member, input)),
     readPurchase: async (shortcode) =>
@@ -684,18 +695,25 @@ function clipPorts(
         // Vendor and every sibling, under the normalized order number, so a
         // re-clip spelled differently, from another URL or the sibling's
         // store never bypasses it.
-        if (
-          await findUnreleasedHold(tx, member, {
-            vendorIds: [
-              binding.vendorId,
-              ...(await loadSiblingVendorIds(tx, binding.vendorId)),
-            ],
-            externalKey,
-            alternateExternalKeys,
-            orderId: order.orderId,
-            aliases: replayAliases,
-          })
-        )
+        const existingHoldId = await findUnreleasedHold(tx, member, {
+          vendorIds: [
+            binding.vendorId,
+            ...(await loadSiblingVendorIds(tx, binding.vendorId)),
+          ],
+          externalKey,
+          alternateExternalKeys,
+          orderId: order.orderId,
+          aliases: replayAliases,
+        });
+        if (existingHoldId) {
+          if (replayAliases?.length) {
+            await mergeHeldReceiptAliases(
+              tx,
+              member,
+              existingHoldId,
+              replayAliases,
+            );
+          }
           return {
             kind: "ingested" as const,
             purchaseId: null,
@@ -703,6 +721,7 @@ function clipPorts(
             stage: "needs_review" as const,
             reviewReasons: ["existing_browser_hold"],
           };
+        }
         // Auto-settle is read again under the settings row lock: a member who
         // just turned it off is never settled by a clip already in flight.
         const current = await lockMemberSettings(tx, member, "share");

@@ -3,7 +3,11 @@ import { sha256Hex } from "@cubby/shared/sha256";
 
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
 
-import { jsonLdNodes, pageConflictCues } from "./ai-receipt-extraction";
+import {
+  jsonLdNodes,
+  jsonLdOrders,
+  pageConflictCues,
+} from "./ai-receipt-extraction";
 
 /**
  * A stable digest of the receipt facts a page bundle carries, computed before
@@ -39,10 +43,17 @@ const isOrderOrInvoice = (node: Record<string, unknown>) =>
         typeof type === "string" && /(?:^|[/:])(?:Order|Invoice)$/u.test(type),
     );
 
-/** Every `orderStatus`, `paymentStatus` and `paymentMethod` an Order or Invoice node prints, including nested ones. */
+const orderAndInvoiceNodes = (jsonLd: readonly unknown[] | undefined) => {
+  const nodes = new Set<Record<string, unknown>>(jsonLdOrders(jsonLd ?? []));
+  for (const node of jsonLdNodes(jsonLd ?? [])) {
+    if (isOrderOrInvoice(node)) nodes.add(node);
+  }
+  return [...nodes];
+};
+
+/** Every `orderStatus`, `paymentStatus` and `paymentMethod` an Order or Invoice node prints, including nested/untyped ones. */
 function orderFacts(jsonLd: readonly unknown[] | undefined): string[] {
-  return jsonLdNodes(jsonLd ?? [])
-    .filter(isOrderOrInvoice)
+  return orderAndInvoiceNodes(jsonLd)
     .map((node) =>
       JSON.stringify([
         node.orderStatus ?? null,
@@ -53,10 +64,9 @@ function orderFacts(jsonLd: readonly unknown[] | undefined): string[] {
     .sort();
 }
 
-/** Every schema.org Order and Invoice node in the page's JSON-LD, including nested ones, as written. */
+/** Every schema.org Order and Invoice node in the page's JSON-LD, including nested/untyped ones, as written. */
 function orderMarkup(jsonLd: readonly unknown[] | undefined): string[] {
-  return jsonLdNodes(jsonLd ?? [])
-    .filter(isOrderOrInvoice)
+  return orderAndInvoiceNodes(jsonLd)
     .map((node) => JSON.stringify(node))
     .sort();
 }

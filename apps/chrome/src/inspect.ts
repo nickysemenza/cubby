@@ -163,6 +163,8 @@ const ORDER_FACT_FIELDS = new Set([
   "orderDelivery",
   "deliveryStatus",
   "name",
+  "alternateName",
+  "url",
   "sku",
   "seller",
   "merchant",
@@ -462,7 +464,13 @@ export function inspectBundle(bundle: PageBundle): PageInspection {
     visibleOrders: kind === "order_list" ? visibleOrders : [],
     total,
     storeHost: page?.hostname.toLowerCase().replace(/^www\./u, "") ?? null,
-    statusCues: statusCues(bundle.lines),
+    statusCues: statusCues([
+      ...(bundle.title ? [bundle.title] : []),
+      ...bundle.tables.flatMap((table) =>
+        table.caption ? [table.caption] : [],
+      ),
+      ...bundle.lines,
+    ]),
     orderFacts: jsonLdOrderFacts(bundle.jsonLd),
     receiptSignals: kind === "order" && receiptSignals,
     challenge: bundle.challenge,

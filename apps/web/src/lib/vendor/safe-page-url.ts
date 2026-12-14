@@ -25,7 +25,7 @@ const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;
 const ACTION_PATH =
   /\/(?:cancel|refund|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return|reorder|checkout)(?:[/_.-]|$)/iu;
 const ACTION_VALUE =
-  /(?:^|[/_.-])(?:cancel|refund|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return|reorder|checkout)(?:[/_.-]|$)/iu;
+  /(?:^|[^a-z])(?:cancel|refund|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return|reorder|checkout)(?:[^a-z]|$)/iu;
 /** Any `@` character (email or userinfo) anywhere in a decoded path or query. */
 const HAS_AT = /@/u;
 /** Whether a decoded value carries a C0 control character or DEL. */

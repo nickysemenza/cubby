@@ -144,11 +144,31 @@ export const isCleanPaymentMethod = (method: unknown): boolean => {
   );
 };
 
-/** Every schema.org `Order` node, anywhere in the page's JSON-LD. */
-const jsonLdOrders = (documents: readonly unknown[]): JsonObject[] =>
-  jsonLdNodes(documents).filter((node) => typeIs(node, "Order"));
+/**
+ * Every schema.org `Order` node, anywhere in the page's JSON-LD — including
+ * untyped objects under `referencesOrder` or nodes carrying order identity/
+ * status fields (`orderNumber`, `confirmationNumber`, `orderStatus`) so an
+ * untyped `Invoice.referencesOrder` carrying `OrderCancelled` is never missed.
+ */
+export const jsonLdOrders = (documents: readonly unknown[]): JsonObject[] => {
+  const nodes = jsonLdNodes(documents);
+  const out = new Set<JsonObject>();
+  for (const node of nodes) {
+    if (
+      typeIs(node, "Order") ||
+      node.orderNumber !== undefined ||
+      node.confirmationNumber !== undefined ||
+      node.orderStatus !== undefined
+    )
+      out.add(node);
+    for (const ref of asArray(node.referencesOrder)) {
+      if (isObject(ref)) out.add(ref);
+    }
+  }
+  return [...out];
+};
 
-/** The strings a JSON-LD value spells: plain, in arrays, or across `@value`/`value`/`@id`/`name`. */
+/** The strings a JSON-LD value spells: plain, in arrays, or across `@value`/`value`/`@id`/`name`/`url`/`alternateName`. */
 const texts = (value: unknown, depth = 0): string[] => {
   if (depth > 3) return [];
   if (Array.isArray(value))
@@ -159,6 +179,8 @@ const texts = (value: unknown, depth = 0): string[] => {
       value.value,
       value["@id"],
       value.name,
+      value.url,
+      value.alternateName,
     ].filter((entry) => entry !== undefined && entry !== null && entry !== "");
     return [...new Set(fields.flatMap((entry) => texts(entry, depth + 1)))];
   }

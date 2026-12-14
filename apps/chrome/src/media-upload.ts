@@ -21,7 +21,7 @@ import {
   type MediaUploadResponse,
 } from "./api.ts";
 import { isDenied, vendorAccountForUrl } from "./config-sync.ts";
-import { hostMatches, sameStore } from "./deny-list.ts";
+import { hostMatches, sameNormalizedHost } from "./deny-list.ts";
 import { readState, type Connection, type ExtensionState } from "./state.ts";
 
 const MAX_IMAGE_EDGE = 1600;
@@ -282,8 +282,19 @@ function thumbnailAllowed(
   )
     return false;
   const host = image.hostname.toLowerCase().replace(/\.$/u, "");
-  if (sameStore(host, page.hostname)) return true;
+  const pageHost = page.hostname.toLowerCase().replace(/\.$/u, "");
+  // Same normalized hostname always passes; cross-subdomain fetches require
+  // either a server-approved store domain (server-validated via PSL/tldts so
+  // private suffixes like pages.dev, notion.site or s3.* are never approved)
+  // covering both hosts, or the matching VendorAccount's verified domains.
+  if (sameNormalizedHost(host, pageHost)) return true;
   const config = state.config?.config;
+  if (
+    config?.settings.approvedDomains.some(
+      (domain) => hostMatches(pageHost, domain) && hostMatches(host, domain),
+    )
+  )
+    return true;
   const account = config ? vendorAccountForUrl(config, page.href) : null;
   return Boolean(
     account?.vendorDomains.some((domain) => hostMatches(host, domain)),
