@@ -200,7 +200,7 @@ export function GoogleCalendarPicker({
       {query.isError && (
         <ErrorDisplay
           error={query.error}
-          title="Calendars could not be loaded"
+          title="Google calendars"
           onRetry={() => void query.refetch()}
         />
       )}
