@@ -114,6 +114,7 @@ function DomainList({
   description,
   domains,
   placeholder,
+  emptyText = "None yet.",
   check,
   onChange,
   pending,
@@ -122,6 +123,7 @@ function DomainList({
   description: string;
   domains: readonly string[];
   placeholder: string;
+  emptyText?: string;
   /** Why a normalized domain can't join this list, or null. */
   check?: (domain: string) => string | null;
   onChange: (next: string[]) => void;
@@ -181,7 +183,7 @@ function DomainList({
           ))}
         </ul>
       ) : (
-        <Description size="xs">None yet.</Description>
+        <Description size="xs">{emptyText}</Description>
       )}
       <form
         className="flex flex-wrap items-center gap-2"
@@ -216,8 +218,10 @@ function DomainList({
 
 /**
  * The member-wide defaults every connected browser reads on its next sync.
- * A VendorAccount can override the three capture modes; everything else is
- * one setting for the member.
+ * Each VendorAccount inherits the three capture modes (order pages, missing
+ * orders, background order details) and can set its own; everything else is
+ * one setting for the member. Nothing captures at a store until it is
+ * approved.
  */
 export function MemberDefaults({
   settings,
@@ -229,7 +233,12 @@ export function MemberDefaults({
   const update = useUpdateBrowserSettings();
   return (
     <Stack gap="lg">
-      <Section headingAs="h3" compact title="Capture and clipping">
+      <Section
+        headingAs="h3"
+        compact
+        title="Capture and clipping"
+        caption="These work the same at every store you approve. A store's Vendor account inherits them, or sets its own for capture, missing orders and background order details."
+      >
         <div className="divide-y divide-border/60">
           {CAPTURE_TOGGLES.map((toggle) => (
             <ToggleRow
@@ -241,7 +250,12 @@ export function MemberDefaults({
           ))}
         </div>
       </Section>
-      <Section headingAs="h3" compact title="Background work and notifications">
+      <Section
+        headingAs="h3"
+        compact
+        title="Background work and notifications"
+        caption="A background tab opens only a verified order or product page on an approved store, reads it, and pauses for you if the store asks you to sign in."
+      >
         <div className="divide-y divide-border/60">
           {BACKGROUND_TOGGLES.map((toggle) => (
             <ToggleRow
@@ -262,9 +276,10 @@ export function MemberDefaults({
         <Stack gap="md">
           <DomainList
             label="Approved stores"
-            description="The extension captures and clips only on these sites and their subdomains."
+            description="The extension captures and clips only on these stores and their subdomains. Check “Remember … for future captures” when you save from a store's page in the extension, or add it here."
             domains={settings.approvedDomains}
             placeholder="example.com"
+            emptyText="No stores yet. Nothing is captured until you approve a store."
             pending={update.isPending}
             check={(domain) =>
               isDeniedBrowserHost(domain, [

@@ -2,6 +2,7 @@ import {
   browserCompanionOverview,
   browserHostMatchesDomain,
   createBrowserCompanionGrantOut,
+  isDeniedBrowserHost,
   normalizeBrowserDomain,
   resumeBrowserHandoffOut,
   browserCompanionSettings,
@@ -182,6 +183,27 @@ function originCoversDomain(pattern: string, domain: string): boolean {
   );
 }
 
+/**
+ * Whether the member approved one of the store's unblocked domains (or a
+ * parent of one), as the server resolves the account's policy. Inherited
+ * modes stay off at a store until it is approved; an explicit override is the
+ * member's own choice and stands either way.
+ */
+export function storeApproved(
+  vendorDomains: readonly string[],
+  settings: Pick<BrowserCompanionSettings, "approvedDomains" | "deniedDomains">,
+  builtInDeniedDomains: readonly string[],
+): boolean {
+  const denied = [...builtInDeniedDomains, ...settings.deniedDomains];
+  return vendorDomains.some(
+    (domain) =>
+      !isDeniedBrowserHost(domain, denied) &&
+      settings.approvedDomains.some((approved) =>
+        browserHostMatchesDomain(domain, approved),
+      ),
+  );
+}
+
 /** Whether any of the account's capture modes is on. */
 const policyCaptures = (policy: VendorAccountBrowserPolicy) =>
   policy.passiveCapture.value ||
@@ -216,6 +238,8 @@ const HANDOFF_REASON_LABELS: Record<BrowserTaskFailureReason, string> = {
   layout_changed: "Page layout changed",
   network: "Network error",
   denied_domain: "Blocked domain",
+  held_for_review: "Held for review",
+  identity_mismatch: "Page didn't match order",
   other: "Needs a look",
 };
 
@@ -226,6 +250,12 @@ export const HANDOFF_TARGET_LABELS: Record<BrowserTaskKind, string> = {
 
 export const handoffReason = (handoff: BrowserHandoff) =>
   handoff.reason ? HANDOFF_REASON_LABELS[handoff.reason] : "Paused";
+
+/** A pause a sign-in (or a person check on the sign-in path) clears. */
+export const handoffNeedsSignIn = (handoff: BrowserHandoff) =>
+  handoff.reason === null ||
+  handoff.reason === "login_required" ||
+  handoff.reason === "captcha";
 
 /** Only a plain https URL with no credentials is offered as a link. */
 export function safeResumeUrl(url: string | null): string | null {
@@ -252,13 +282,14 @@ export const CAPTURE_TOGGLES: readonly SettingToggle[] = [
   {
     key: "passiveOrderCapture",
     label: "Capture order pages",
-    description: "Record an order page you open on an approved store.",
+    description:
+      "Record an order page you open on any approved store. Revisiting an order with nothing new is skipped.",
   },
   {
     key: "quietOrderListBackfill",
     label: "Find missing orders",
     description:
-      "Read the visible order list and offer the orders Cubby doesn't have yet.",
+      "On a store's order list, offer to sync orders Cubby is missing or hasn't itemized, and add product links and photos to the rest without changing amounts. Off until you turn it on.",
   },
   {
     key: "checkoutBadgeDetection",
@@ -269,7 +300,7 @@ export const CAPTURE_TOGGLES: readonly SettingToggle[] = [
     key: "livePopupMemory",
     label: "Show what Cubby knows",
     description:
-      "When you open the extension, show the matching purchase or product.",
+      "When you open the extension, show the matching order or product and what it still needs.",
   },
   {
     key: "downloadPdfPrompt",
@@ -289,12 +320,13 @@ export const BACKGROUND_TOGGLES: readonly SettingToggle[] = [
     key: "backgroundOrderFetch",
     label: "Fetch order details in the background",
     description:
-      "Open a known order page in a quiet tab to fill in missing items. Never follows links from mail.",
+      "Open an order page Cubby has seen you open, or the store's own order link, in a quiet tab to fill in missing items. Never follows links from mail.",
   },
   {
     key: "backgroundProductEnrichment",
     label: "Fill in product details",
-    description: "Open a product's own page to add a missing photo or specs.",
+    description:
+      "Open a product's listing on an approved store to add a missing photo or details.",
   },
   {
     key: "macSignInNotifications",

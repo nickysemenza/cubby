@@ -21,6 +21,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
+  storeApproved,
   useBrowserCompanionOverview,
   useRefreshBrowserCompanion,
 } from "./browser-companion-data";
@@ -48,13 +49,15 @@ const MODES = [
     field: "browserQuietBackfillOverride",
     policy: "quietBackfill",
     label: "Find missing orders",
-    description: "Read the order list for orders Cubby doesn't have yet.",
+    description:
+      "On this store's order list, offer to sync orders Cubby is missing or hasn't itemized, and add product links and photos to the rest.",
   },
   {
     field: "browserBackgroundFetchOverride",
     policy: "backgroundFetch",
     label: "Fetch order details in the background",
-    description: "Open known order pages in a quiet tab to fill in items.",
+    description:
+      "Open an order page Cubby has seen, or the store's own order link, in a quiet tab to fill in items.",
   },
 ] as const satisfies readonly {
   field: VendorAccountBrowserOverrideField;
@@ -153,8 +156,10 @@ function OverrideRow({
 
 /**
  * VendorAccount → Browser capture: the three capture modes layered over the
- * member's Browser Companion defaults, and whether capture is actually
- * working at this store. Exported apart from the slot so the write is a seam.
+ * member's Browser Companion defaults (FieldResolution `inherit` until set
+ * here, then `explicit`), whether the store is approved, and whether capture
+ * is actually working at this store. Exported apart from the slot so the
+ * write is a seam.
  */
 export function BrowserCapturePanel({
   vendorAccountId,
@@ -185,6 +190,13 @@ export function BrowserCapturePanel({
     (handoff) => handoff.vendorAccountId === vendorAccountId,
   );
   const live = overview.data.grants.some((grant) => grant.revokedAt === null);
+  const approved = policy
+    ? storeApproved(
+        policy.vendorDomains,
+        overview.data.settings,
+        overview.data.builtInDeniedDomains,
+      )
+    : null;
   const set = (
     field: VendorAccountBrowserOverrideField,
     value: boolean | null,
@@ -211,12 +223,23 @@ export function BrowserCapturePanel({
 
   return (
     <Stack gap="md">
+      <Description size="xs">
+        Each mode follows your Browser Companion default until you set it here.
+        Reset returns it to the default.
+      </Description>
       {policy ? null : (
         <Description size="xs">
           Effective settings and capture health show for your own accounts at
           stores with a known website. Overrides set here still apply.
         </Description>
       )}
+      {policy && approved === false && policy.vendorDomains.length > 0 ? (
+        <StatusText as="p" tone="warning" className="text-xs">
+          {policy.vendorDomains[0]} isn&apos;t an approved store yet, so modes
+          that follow your default stay off here. Approve it from the extension
+          or in {settingsLink}.
+        </StatusText>
+      ) : null}
       <div className="divide-y divide-border/60">
         {MODES.map((mode) => (
           <OverrideRow

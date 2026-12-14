@@ -80,8 +80,8 @@ export function ConnectBrowserForm({ compact = false }: { compact?: boolean }) {
           </li>
           <li>Open the extension and paste this code.</li>
           <li>
-            Choose which stores and background tasks are enabled in your
-            defaults below.
+            Approve the stores it may read, from the extension or under Approved
+            stores in Browser Companion settings.
           </li>
         </ol>
         <Description size="xs">
