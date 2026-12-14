@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "ffbc1433-e054-4cfc-a989-097e09bf96c7",
+  "id": "4789422e-90d8-4a5a-b389-f4d39503bb2a",
   "prevIds": [
     "0822dffc-521f-4f06-bf27-e02a0bdd453b"
   ],
@@ -42,6 +42,60 @@
         "n|rel|public.BrowserProductEvidence_pkey"
       ],
       "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserCaptureCoordination",
+        "expectedHost"
+      ],
+      "writes": [
+        "s|col|public.BrowserCaptureCoordination.expectedHost",
+        "n|col|public.BrowserCaptureCoordination.expectedHost",
+        "e|col|public.BrowserCaptureCoordination.expectedHost"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserCaptureCoordination",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserCaptureCoordination",
+        "expectedUrl"
+      ],
+      "writes": [
+        "s|col|public.BrowserCaptureCoordination.expectedUrl",
+        "n|col|public.BrowserCaptureCoordination.expectedUrl",
+        "e|col|public.BrowserCaptureCoordination.expectedUrl"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserCaptureCoordination",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserCaptureCoordination",
+        "expectedOrderId"
+      ],
+      "writes": [
+        "s|col|public.BrowserCaptureCoordination.expectedOrderId",
+        "n|col|public.BrowserCaptureCoordination.expectedOrderId",
+        "e|col|public.BrowserCaptureCoordination.expectedOrderId"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserCaptureCoordination",
         "n|sch|public"
       ]
     },
@@ -152,17 +206,18 @@
         "index",
         "public",
         "BrowserProductEvidence",
-        "BrowserProductEvidence_product_url_key"
+        "BrowserProductEvidence_member_product_url_key"
       ],
       "writes": [
-        "s|idx|public.BrowserProductEvidence_product_url_key",
-        "n|idx|public.BrowserProductEvidence_product_url_key",
-        "e|idx|public.BrowserProductEvidence_product_url_key",
-        "n|rel|public.BrowserProductEvidence_product_url_key"
+        "s|idx|public.BrowserProductEvidence_member_product_url_key",
+        "n|idx|public.BrowserProductEvidence_member_product_url_key",
+        "e|idx|public.BrowserProductEvidence_member_product_url_key",
+        "n|rel|public.BrowserProductEvidence_member_product_url_key"
       ],
       "reads": [
         "n|tbl|public.BrowserProductEvidence",
         "n|sch|public",
+        "n|col|public.BrowserProductEvidence.ledgerPartyId",
         "n|col|public.BrowserProductEvidence.productId",
         "n|col|public.BrowserProductEvidence.url"
       ]
@@ -408,6 +463,54 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "BrowserCaptureCoordination",
+        "name": "expectedHost",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserCaptureCoordination",
+        "name": "expectedUrl",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserCaptureCoordination",
+        "name": "expectedOrderId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "BrowserOrderLocator",
         "name": "id",
         "type": "uuid",
@@ -559,6 +662,22 @@
         "notNull": false,
         "dimensions": 0,
         "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserOrderLocator",
+        "name": "lineLinkProposals",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
         "generated": null,
         "identity": null,
         "entityType": "columns"
@@ -826,9 +945,16 @@
       "row": {
         "schema": "public",
         "table": "BrowserProductEvidence",
-        "name": "BrowserProductEvidence_product_url_key",
+        "name": "BrowserProductEvidence_member_product_url_key",
         "nameExplicit": true,
         "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
           {
             "value": "productId",
             "isExpression": false,
@@ -1080,6 +1206,16 @@
         "table": "BrowserOrderLocator",
         "name": "BrowserOrderLocator_orderKey_check",
         "value": "\"orderKey\" ~ '^(order|page):.+'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserOrderLocator",
+        "name": "BrowserOrderLocator_lineLinkProposals_check",
+        "value": "jsonb_typeof(\"lineLinkProposals\") = 'array'",
         "entityType": "checks"
       }
     },

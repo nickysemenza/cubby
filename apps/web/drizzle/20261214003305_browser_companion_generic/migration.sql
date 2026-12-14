@@ -9,9 +9,11 @@ CREATE TABLE "BrowserOrderLocator" (
 	"verifiedAt" timestamp,
 	"receiptFingerprint" text,
 	"fingerprintedAt" timestamp,
+	"lineLinkProposals" jsonb DEFAULT '[]' NOT NULL,
 	"createdAt" timestamp DEFAULT now() NOT NULL,
 	"updatedAt" timestamp DEFAULT now() NOT NULL,
 	CONSTRAINT "BrowserOrderLocator_orderKey_check" CHECK ("orderKey" ~ '^(order|page):.+'),
+	CONSTRAINT "BrowserOrderLocator_lineLinkProposals_check" CHECK (jsonb_typeof("lineLinkProposals") = 'array'),
 	CONSTRAINT "BrowserOrderLocator_detailUrl_check" CHECK ("detailUrl" IS NULL OR ("detailUrl" LIKE 'https://%' AND "verifiedAt" IS NOT NULL))
 );
 --> statement-breakpoint
@@ -26,12 +28,15 @@ CREATE TABLE "BrowserProductEvidence" (
 	CONSTRAINT "BrowserProductEvidence_url_check" CHECK ("url" LIKE 'https://%')
 );
 --> statement-breakpoint
+ALTER TABLE "BrowserCaptureCoordination" ADD COLUMN "expectedHost" text;--> statement-breakpoint
+ALTER TABLE "BrowserCaptureCoordination" ADD COLUMN "expectedUrl" text;--> statement-breakpoint
+ALTER TABLE "BrowserCaptureCoordination" ADD COLUMN "expectedOrderId" text;--> statement-breakpoint
 ALTER TABLE "MemberBrowserCompanionSettings" ALTER COLUMN "approvedDomains" SET DEFAULT '[]';--> statement-breakpoint
 CREATE UNIQUE INDEX "BrowserOrderLocator_order_key" ON "BrowserOrderLocator" ("ledgerPartyId","vendorId","orderKey");--> statement-breakpoint
 CREATE INDEX "BrowserOrderLocator_detailUrl_idx" ON "BrowserOrderLocator" ("ledgerPartyId","detailUrl");--> statement-breakpoint
 CREATE INDEX "BrowserOrderLocator_vendorId_idx" ON "BrowserOrderLocator" ("vendorId");--> statement-breakpoint
 CREATE INDEX "BrowserOrderLocator_purchaseId_idx" ON "BrowserOrderLocator" ("purchaseId");--> statement-breakpoint
-CREATE UNIQUE INDEX "BrowserProductEvidence_product_url_key" ON "BrowserProductEvidence" ("productId","url");--> statement-breakpoint
+CREATE UNIQUE INDEX "BrowserProductEvidence_member_product_url_key" ON "BrowserProductEvidence" ("ledgerPartyId","productId","url");--> statement-breakpoint
 CREATE INDEX "BrowserProductEvidence_vendor_sku_idx" ON "BrowserProductEvidence" ("vendorId","sku");--> statement-breakpoint
 CREATE INDEX "BrowserProductEvidence_url_idx" ON "BrowserProductEvidence" ("url");--> statement-breakpoint
 CREATE INDEX "BrowserProductEvidence_ledgerPartyId_idx" ON "BrowserProductEvidence" ("ledgerPartyId");--> statement-breakpoint

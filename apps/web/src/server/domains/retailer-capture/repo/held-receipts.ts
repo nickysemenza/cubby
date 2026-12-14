@@ -1,7 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
-  importExtractionReviewReason,
   isBrowserReviewHeld,
   withoutBrowserReviewHold,
 } from "@cubby/schemas/purchase-import";
@@ -12,43 +12,59 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
 import { releaseHeldCaptureDecisions } from "~/server/domains/purchase-import/repo/capture-decisions";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/server/domains/purchase-money/repo/order-identity";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 
 import type { CaptureMember } from "./grants";
+import { browserHoldSql } from "./purchase-state";
 
 /**
- * The member's unreleased held observation of this receipt at this Vendor,
- * by its clip key or its order key, or null. A re-clip of a held receipt
- * waits for the member's release however its gates read now: only
- * {@link releaseHeldReceipt} lifts a hold.
+ * The member's unreleased held observation of this receipt, or null: one held
+ * at the Vendor or any of its sibling retailers under one of the clip's keys,
+ * or for the same order number compared as `normalizeOrderKey` compares it
+ * (`#AB123`, `ab123` and `AB123` are one order, from any page URL or host).
+ * A re-clip of a held receipt waits for the member's release however its
+ * gates read now: only {@link releaseHeldReceipt} lifts a hold.
  */
 export async function findUnreleasedHold(
   db: Database,
   member: CaptureMember,
   receipt: {
-    vendorId: string;
+    vendorIds: readonly string[];
     externalKey: string;
     alternateExternalKeys?: readonly string[];
-    orderKey: string;
+    orderId: string | null;
   },
 ): Promise<string | null> {
-  const extraction = sourceOrderObservation.extraction;
   const externalKeys = [
     ...new Set([receipt.externalKey, ...(receipt.alternateExternalKeys ?? [])]),
   ];
+  const vendorIds = [...new Set(receipt.vendorIds)].map((id) =>
+    parseEntityId("vendor", id),
+  );
+  if (!vendorIds.length) return null;
+  const orderKey = receipt.orderId ? normalizeOrderKey(receipt.orderId) : "";
+  const orderSuffix = sql`substring(${sourceOrderObservation.orderKey} from position('/order/' in ${sourceOrderObservation.orderKey}) + 7)`;
   const [row] = await repositoryQueries(db)
     .select({ id: sourceOrderObservation.id })
     .from(sourceOrderObservation)
     .where(
       and(
         eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
-        eq(sourceOrderObservation.vendorId, receipt.vendorId as never),
+        inArray(sourceOrderObservation.vendorId, vendorIds),
         or(
           inArray(sourceOrderObservation.sourceExternalKey, externalKeys),
-          eq(sourceOrderObservation.orderKey, receipt.orderKey),
+          orderKey
+            ? and(
+                sql`position('/order/' in ${sourceOrderObservation.orderKey}) > 0`,
+                vendorOrderIdsSql(orderSuffix, [orderKey]),
+              )
+            : undefined,
         ),
-        sql`((${extraction} ? 'browserReviewHold')
-          OR coalesce(${extraction}->>'reason', '') = ${importExtractionReviewReason.enum.browser_review_hold})`,
+        browserHoldSql(),
       ),
     )
     .limit(1);

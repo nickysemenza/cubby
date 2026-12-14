@@ -1,4 +1,5 @@
 import {
+  browserHostMatchesDomain,
   normalizeBrowserDomain,
   type BrowserCompanionSettings,
   type BrowserContextInput,
@@ -9,10 +10,14 @@ import { parseShortcodeFor, type VendorId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { entityExternalId } from "~/server/db/external-identifier-tables";
+import {
+  entityExternalId,
+  externalSource,
+} from "~/server/db/external-identifier-tables";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense } from "~/server/db/schema";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
+import { loadVendorDomains } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   project,
@@ -20,7 +25,7 @@ import {
 } from "~/server/generated/entity-table-definitions.gen";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
-import { isApprovedHost } from "../policy/browser-policy";
+import { isApprovedHost, vendorDomainsOf } from "../policy/browser-policy";
 import type { CaptureMember } from "../repo/grants";
 import {
   classifyOrder,
@@ -58,6 +63,66 @@ type ProductQuery = {
   identifiers?: BrowserContextInput["identifiers"];
   title?: string | undefined;
 };
+
+/**
+ * Live Products carrying one of these store-issued identifiers (SKU, item or
+ * internet number, MPN) that the page's Vendor itself issued: the
+ * identifier's source belongs to one of these Vendors, or its recorded URL is
+ * on one of their domains. That the member once bought the Product there is
+ * not enough: another store's identical SKU names another item.
+ */
+async function vendorIssuedProducts(
+  db: Database,
+  vendorIds: readonly VendorId[],
+  values: readonly string[],
+): Promise<string[]> {
+  const rows = await repositoryQueries(db)
+    .select({
+      id: product.id,
+      url: entityExternalId.url,
+      sourceVendorId: externalSource.vendorId,
+    })
+    .from(entityExternalId)
+    .innerJoin(product, eq(product.id, entityExternalId.entityId))
+    .innerJoin(externalSource, eq(externalSource.slug, entityExternalId.source))
+    .where(
+      and(
+        isNull(entityExternalId.deletedAt),
+        isNull(product.deletedAt),
+        inArray(entityExternalId.kind, [
+          "retailer_sku",
+          "item_number",
+          "internet_number",
+          "manufacturer_part",
+        ]),
+        inArray(entityExternalId.externalId, [...values]),
+      ),
+    )
+    .limit(20);
+  if (!rows.length) return [];
+  const vendorSet = new Set<string>(vendorIds);
+  const domains = [
+    ...(await loadVendorDomains(db, vendorIds)).values(),
+  ].flatMap(vendorDomainsOf);
+  const onVendorSite = (url: string | null) => {
+    const host = url ? normalizeBrowserDomain(url) : null;
+    return (
+      !!host && domains.some((domain) => browserHostMatchesDomain(host, domain))
+    );
+  };
+  return [
+    ...new Set(
+      rows
+        .filter(
+          (row) =>
+            (row.sourceVendorId !== null &&
+              vendorSet.has(row.sourceVendorId)) ||
+            onVendorSite(row.url),
+        )
+        .map((row) => row.id as string),
+    ),
+  ];
+}
 
 /**
  * The live Products a page names, by identity that holds across stores
@@ -124,35 +189,8 @@ async function productCandidates(
     .limit(3);
   const scoped = vendorIds.length
     ? [
-        ...(await productsByEvidence(db, vendorIds, { urls, skus })),
-        ...(skus.length
-          ? (
-              await q
-                .selectDistinct({ id: product.id })
-                .from(entityExternalId)
-                .innerJoin(product, eq(product.id, entityExternalId.entityId))
-                .innerJoin(expense, eq(expense.productId, product.id))
-                .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
-                .where(
-                  and(
-                    isNull(entityExternalId.deletedAt),
-                    isNull(product.deletedAt),
-                    isNull(expense.deletedAt),
-                    isNull(purchase.deletedAt),
-                    inArray(entityExternalId.kind, [
-                      "retailer_sku",
-                      "item_number",
-                      "internet_number",
-                      "manufacturer_part",
-                    ]),
-                    inArray(entityExternalId.externalId, skus),
-                    inArray(purchase.vendorId, [...vendorIds]),
-                    memberOwnsPurchase(member),
-                  ),
-                )
-                .limit(3)
-            ).map((row) => row.id as string)
-          : []),
+        ...(await productsByEvidence(db, member, vendorIds, { urls, skus })),
+        ...(skus.length ? await vendorIssuedProducts(db, vendorIds, skus) : []),
       ]
     : [];
   return [...new Set([...global.map((row) => row.id as string), ...scoped])];

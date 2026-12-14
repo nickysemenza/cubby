@@ -64,10 +64,17 @@ import {
 } from "~/server/http/request-context";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
-import { effectiveDeniedDomains } from "../policy/browser-policy";
+import {
+  effectiveDeniedDomains,
+  isApprovedHost,
+  resolveAccountPolicy,
+  vendorDomainsOf,
+} from "../policy/browser-policy";
+import { requestedApprovalScope } from "../policy/domain-scope";
 import {
   claimNextTask,
   listHandoffs,
+  markClaimHeld,
   readHeldClaim,
   resumeHandoff,
   settleClaim,
@@ -507,6 +514,13 @@ function clipPorts(
         readHeldClaim(tx, member, grant.grantId, taskId),
       );
       if (!row) return null;
+      // Everything the claim recorded when it was issued: the clip is checked
+      // against these, never against what the page says about itself.
+      const claim = {
+        expectedHost: row.expectedHost,
+        expectedUrl: row.expectedUrl,
+        expectedOrderId: row.expectedOrderId,
+      };
       if (row.targetKind === "order_detail") {
         const target = await readMemberPurchase(db, member, row.targetEntityId);
         return target
@@ -514,7 +528,7 @@ function clipPorts(
               kind: "order_detail",
               targetEntityId: row.targetEntityId,
               targetShortcode: target.shortcode,
-              expectedOrderId: target.orderId,
+              ...claim,
             }
           : null;
       }
@@ -532,9 +546,45 @@ function clipPorts(
             kind: "product_enrichment",
             targetEntityId: row.targetEntityId,
             targetShortcode: target.shortcode,
+            ...claim,
             expectedOrderId: null,
           }
         : null;
+    },
+    markTaskHeld: async (taskId) => {
+      await withGrantFence(db, grant, (tx) =>
+        markClaimHeld(tx, member, grant.grantId, taskId),
+      );
+    },
+    automaticModes: async (host) => {
+      const settings = await readMemberSettings(db, member);
+      const store = await resolveStoreVendor(db, member, host);
+      const accounts =
+        store.kind === "resolved"
+          ? await memberAccounts(db, member, {
+              vendorIds: [store.vendor.vendorId],
+            })
+          : [];
+      // One account at the store resolves its own overrides; none (or an
+      // ambiguous store) falls back to the member defaults, still gated on
+      // the store being approved and undenied.
+      const [account] = accounts.length === 1 ? accounts : [];
+      const approved = isApprovedHost(host, settings);
+      const policy = account
+        ? resolveAccountPolicy(account, settings, vendorDomainsOf(account))
+        : null;
+      return {
+        passiveCapture:
+          approved &&
+          (policy ? policy.passiveCapture.value : settings.passiveOrderCapture),
+        backgroundFetch:
+          approved &&
+          (policy
+            ? policy.backgroundFetch.value
+            : settings.backgroundOrderFetch),
+        backgroundProductEnrichment:
+          approved && settings.backgroundProductEnrichment,
+      };
     },
     enrichOrder: (input) =>
       enrichOrderLines(
@@ -617,13 +667,19 @@ function clipPorts(
         // A receipt already held for review stays held, whatever the gates
         // say now (auto-settle turned on, a bank charge since, or an order
         // number appearing on a page previously held by URL): only the
-        // member's explicit release books it.
+        // member's explicit release books it. The hold is found at this
+        // Vendor and every sibling, under the normalized order number, so a
+        // re-clip spelled differently, from another URL or the sibling's
+        // store never bypasses it.
         if (
           await findUnreleasedHold(tx, member, {
-            vendorId: binding.vendorId,
+            vendorIds: [
+              binding.vendorId,
+              ...(await loadSiblingVendorIds(tx, binding.vendorId)),
+            ],
             externalKey,
             alternateExternalKeys,
-            orderKey: key,
+            orderId: order.orderId,
           })
         )
           return {
@@ -661,6 +717,9 @@ function clipPorts(
         );
         const item = out.items[0]!;
         let purchaseId: string | null = null;
+        // Settlement that did not settle (waiting, conflict, failed, or no
+        // observation to settle) is a review outcome, never `captured`.
+        let settlementReason: string | null = null;
         if (!reviewHold && item.extractionStatus === "ok") {
           const settled = await settleCapturedReceipt(tx, actor, {
             vendorId: binding.vendorId,
@@ -671,14 +730,18 @@ function clipPorts(
             checksum: item.checksum,
           });
           purchaseId = settled.purchaseId;
+          if (settled.status !== "settled")
+            settlementReason = `settlement_${settled.status}`;
         }
         if (item.status === "ingested")
           await recordGrantCapture(tx, grant.grantId);
         const reviewReasons = reviewHold
           ? reasons
-          : item.extractionStatus === "ok"
-            ? []
-            : [item.extractionReason ?? "needs_review"];
+          : item.extractionStatus !== "ok"
+            ? [item.extractionReason ?? "needs_review"]
+            : settlementReason
+              ? [settlementReason]
+              : [];
         const outcome = await purchaseOutcome(
           tx,
           purchaseId,
@@ -757,14 +820,34 @@ function clipPorts(
         }),
       );
     },
-    approveDomain: async (pageUrl) => {
+    approveDomain: async (pageUrl, requestedScope) => {
       const host = normalizeBrowserDomain(pageUrl);
       if (!host) return false;
-      const scope = storeApprovalScope(
+      const settings = await readMemberSettings(db, member);
+      const computed = storeApprovalScope(
         host,
         await resolveStoreVendor(db, member, host),
-        await readMemberSettings(db, member),
+        settings,
       );
+      let scope = computed;
+      if (requestedScope !== undefined) {
+        // Exactly the domain the member saw, and never a broader one.
+        const requested = requestedApprovalScope(host, requestedScope, {
+          computedScope: computed,
+          deniedDomains: effectiveDeniedDomains(settings),
+        });
+        if (requested.kind === "denied")
+          throw new ClipRefusal(
+            "domain_denied",
+            "Cubby never remembers a denied store.",
+          );
+        if (requested.kind === "invalid")
+          throw new ClipRefusal(
+            "invalid_payload",
+            "That domain does not match this page's store.",
+          );
+        scope = requested.scope;
+      }
       return scope
         ? withGrantFence(db, grant, (tx) =>
             approveBrowserDomain(tx, member, scope),
@@ -962,11 +1045,13 @@ export function captureDepsForDatabase(
           taskId,
         );
         if (!row) return null;
-        // A page that read back as a receipt held for review parks the task
-        // with that outcome recorded; it never counts as completed.
+        // A page that read back as a receipt held for review (or whose clip
+        // did not settle, or was not the claimed page) parks the task with
+        // that outcome recorded; it never counts as completed.
         const heldForReview =
           input.outcome === "completed" &&
-          (await targetHeldForReview(tx, grant.member, row));
+          (row.reason === "held_for_review" ||
+            (await targetHeldForReview(tx, grant.member, row)));
         const stillEligible = heldForReview
           ? false
           : await targetStillEligible(tx, grant.member, settings, row);

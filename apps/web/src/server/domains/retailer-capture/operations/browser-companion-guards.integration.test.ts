@@ -78,8 +78,12 @@ import {
   withGrantFence,
   type CaptureMember,
 } from "../repo/grants";
-import { releaseHeldReceipt } from "../repo/held-receipts";
-import { recordProductEvidence } from "../repo/product-evidence";
+import { findUnreleasedHold, releaseHeldReceipt } from "../repo/held-receipts";
+import {
+  productEvidenceUrls,
+  productsByEvidence,
+  recordProductEvidence,
+} from "../repo/product-evidence";
 import {
   approveBrowserDomain,
   readMemberSettings,
@@ -976,7 +980,14 @@ describe("Browser Companion guards", () => {
               quantity: 1,
             },
           ],
-          payments: [],
+          // The page's one plain paymentMethod, for the whole total.
+          payments: [
+            {
+              amount: 21,
+              tender: "card",
+              description: "https://schema.org/CreditCard",
+            },
+          ],
         },
       ],
     });
@@ -1415,6 +1426,11 @@ describe("Browser Companion guards", () => {
           .select({ id: sourceOrderObservation.id })
           .from(sourceOrderObservation);
       const before = (await observations()).length;
+      // A passive visit reads only a store the member approved.
+      expect((await clip("passive")).body).toMatchObject({
+        error: "domain_denied",
+      });
+      await updateMemberSettings(db, a.key, { approvedDomains: [SHOP_HOST] });
       const again = await clip("passive");
       expect(again.body).toMatchObject({
         deduped: true,
@@ -1708,6 +1724,275 @@ describe("Browser Companion guards", () => {
           })
           .from(browserCaptureCoordination),
       ).toEqual([{ status: "cooldown", reason: "held_for_review" }]);
+    });
+
+    describe("cross-check review blockers", () => {
+      it("never lets a re-clip spelled differently, elsewhere or at a sibling bypass a hold", async () => {
+        const t = await setup();
+        const { db, shop, first: a, second: b } = t;
+        await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: false });
+        expect(
+          (await clipOrder(t.endpoint, a, { orderId: "AB123", total: "21.00" }))
+            .stage,
+        ).toBe("needs_review");
+        // Every gate would pass now.
+        await updateMemberSettings(db, a.key, { aiReceiptAutoSettle: true });
+        await a.charge(21, "2026-02-01", "Synthetic shop");
+        const reclip = await a.post(t.endpoint.clip, "/api/capture/clip", {
+          destination: "order",
+          pageUrl: `https://${SHOP_HOST}/account/history/opaque-777`,
+          title: "Order",
+          orderId: "#ab123",
+          jsonLd: [jsonLdOrder({ orderId: "#ab123", total: "21.00" })],
+        });
+        expect(reclip.body).toMatchObject({
+          stage: "needs_review",
+          entity: null,
+          reviewReasons: ["existing_browser_hold"],
+        });
+        expect(await observationsFor(db, "AB123")).toHaveLength(1);
+        expect(await purchasesFor(db, ["AB123", "#ab123", "ab123"])).toEqual(
+          [],
+        );
+
+        // Under the money lock: the normalized number at any Vendor of the
+        // sibling set, under any clip key, finds the hold; only the member's.
+        const sibling = await insert(db, "vendor", {
+          name: "Synthetic shop sibling",
+        });
+        const hold = (who: Member, vendorIds: string[], orderId: string) =>
+          findUnreleasedHold(db, who.key, {
+            vendorIds,
+            externalKey: "clip:sibling.example.test:elsewhere",
+            orderId,
+          });
+        expect(await hold(a, [sibling.id, shop.id], "ab123")).not.toBeNull();
+        expect(await hold(a, [sibling.id], "ab123")).toBeNull();
+        expect(await hold(b, [shop.id], "AB123")).toBeNull();
+      });
+
+      it("never corroborates with a charge committed to another Purchase", async () => {
+        const t = await setup();
+        const { db, shop, first: a } = t;
+        const ask = (orderId: string) =>
+          ledgerCorroborates(db, a.key, {
+            vendorId: shop.id,
+            orderId,
+            orderedAt: "2026-03-10",
+            total: 31,
+          });
+        const charge = await a.charge(31, "2026-03-10", "Synthetic shop");
+        expect(await ask("SYN-3101")).toBe(true);
+        const other = await a.ownPurchase("SYN-3999");
+        await repositoryQueries(db)
+          .insert(financialTransactionAllocation)
+          .values({
+            transactionId: charge.id,
+            purchaseId: other.id as never,
+            amountMinor: 3100n,
+          });
+        expect(await ask("SYN-3101")).toBe(false);
+        // It still vouches for the very order it is allocated to.
+        expect(await ask("SYN-3999")).toBe(true);
+      });
+
+      it("reports a settlement that did not settle as review, and parks its task", async () => {
+        const t = await setup();
+        const { db, first: a } = t;
+        await updateMemberSettings(db, a.key, { approvedDomains: [SHOP_HOST] });
+        // The member's Purchase for the order already books other lines for
+        // another total: settlement cannot converge, so the clip must never
+        // read as captured.
+        const target = await a.ownPurchase("SYN-1401");
+        await createPurchaseEventRecord(db, "expense", {
+          lineKind: "principal",
+          name: "Synthetic booked line",
+          cost: 5000n,
+          date: "2026-02-01",
+          costType: "materials",
+          purchaseId: target.id,
+        });
+        await a.charge(21, "2026-02-01", "Synthetic shop");
+        const url = `https://${SHOP_HOST}/orders/SYN-1401`;
+        const claimed = await withTransactionDatabase(db, (tx) =>
+          claimNextTask(
+            tx,
+            a.key,
+            a.grant.grantId,
+            [
+              {
+                kind: "order_detail",
+                targetEntityId: target.id,
+                targetKey: target.id,
+                targetShortcode: target.shortcode,
+                url,
+                expectedHost: SHOP_HOST,
+                expectedOrderId: "SYN-1401",
+                vendorAccountId: parseEntityId("vendorAccount", a.account.id),
+                pauseScopeKey: `account:${a.account.id}`,
+              },
+            ],
+            50,
+          ),
+        );
+        if (claimed.kind !== "claimed") throw new Error("expected a claim");
+        expect(claimed.row).toMatchObject({
+          expectedHost: SHOP_HOST,
+          expectedUrl: url,
+          expectedOrderId: "SYN-1401",
+        });
+        const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
+          destination: "order",
+          trigger: "background",
+          taskId: claimed.row.id,
+          pageUrl: url,
+          title: "Order SYN-1401",
+          jsonLd: [jsonLdOrder({ orderId: "SYN-1401", total: "21.00" })],
+        });
+        expect(out.status).toBe(200);
+        const body = out.body as BrowserClipOut;
+        expect(body.stage).toBe("needs_review");
+        expect(body.reviewReasons).toEqual([
+          expect.stringMatching(/^settlement_/u),
+        ]);
+        const report = await a.post(
+          t.endpoint.taskReport,
+          `/api/capture/tasks/${claimed.row.id}/report`,
+          { outcome: "completed" },
+          { taskId: claimed.row.id },
+        );
+        expect(report.body).toMatchObject({ heldForReview: true });
+      });
+
+      it("keeps a member's observed listing URLs to that member", async () => {
+        const t = await setup();
+        const { db, shop, first: a, second: b } = t;
+        const listed = await insert(db, "product", {
+          name: "Synthetic private listing",
+        });
+        const url = `https://${SHOP_HOST}/products/private-listing`;
+        const record = (who: Member) =>
+          recordProductEvidence(db, who.key, {
+            vendorId: parseEntityId("vendor", shop.id),
+            productId: parseEntityId("product", listed.id),
+            url,
+            sku: "SKU-PRIVATE",
+          });
+        expect(await record(a)).toBe(true);
+        expect(await productEvidenceUrls(db, b.key, [listed.id])).toEqual(
+          new Map(),
+        );
+        const vendorIds = [parseEntityId("vendor", shop.id)];
+        expect(
+          await productsByEvidence(db, b.key, vendorIds, {
+            urls: [url],
+            skus: ["SKU-PRIVATE"],
+          }),
+        ).toEqual([]);
+        expect(
+          await productsByEvidence(db, a.key, vendorIds, {
+            urls: [url],
+            skus: [],
+          }),
+        ).toEqual([listed.id]);
+        const settings = {
+          ...DEFAULT_BROWSER_COMPANION_SETTINGS,
+          approvedDomains: [SHOP_HOST],
+          backgroundProductEnrichment: true,
+        };
+        const taskFor = async (who: Member) =>
+          (
+            await deriveTaskCandidates(db, who.key, settings, [
+              "product_enrichment",
+            ])
+          ).find((task) => task.targetEntityId === listed.id);
+        expect(await taskFor(b)).toBeUndefined();
+        expect(await taskFor(a)).toMatchObject({ url });
+        // B's own observation is B's row, never a collision with A's.
+        expect(await record(b)).toBe(true);
+      });
+
+      it("stages unlinked lines as proposals and shares no spent thumbnail, writing no money", async () => {
+        const t = await setup();
+        const { db, first: a } = t;
+        const objects = memoryBucket();
+        const gadget = await insert(db, "product", {
+          name: "Synthetic gadget",
+        });
+        const widget = await insert(db, "product", {
+          name: "Synthetic widget",
+        });
+        const order = await a.ownPurchase("SYN-7101");
+        const lines = new Map<string, string>();
+        for (const [name, cost, productId] of [
+          ["Synthetic gadget", 1200n, gadget.id],
+          ["Synthetic widget", 800n, widget.id],
+          ["Synthetic loose item", 300n, null],
+        ] as const) {
+          const row = await createPurchaseEventRecord(db, "expense", {
+            lineKind: "principal",
+            name,
+            cost,
+            date: "2026-04-01",
+            costType: "materials",
+            purchaseId: order.id,
+            ...(productId ? { productId } : {}),
+          });
+          lines.set(name, (row as { id: string }).id);
+        }
+        const money = async () => ({
+          purchase: await repositoryQueries(db)
+            .select()
+            .from(purchase)
+            .where(eq(purchase.id, order.id)),
+          expenses: await repositoryQueries(db)
+            .select()
+            .from(expense)
+            .where(eq(expense.purchaseId, order.id))
+            .orderBy(expense.id),
+          allocations: await repositoryQueries(db)
+            .select({ id: financialTransactionAllocation.id })
+            .from(financialTransactionAllocation),
+        });
+        const before = await money();
+        const shared = await stagedUpload(t, a, objects);
+        const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
+          destination: "order",
+          intent: "enrich",
+          orderId: "SYN-7101",
+          pageUrl: `https://${SHOP_HOST}/account/orders/5550007101`,
+          title: "Order SYN-7101",
+          lineEvidence: [
+            { title: "Synthetic gadget", amount: 12, stagedMediaKey: shared },
+            { title: "Synthetic widget", amount: 8, stagedMediaKey: shared },
+            {
+              title: "Synthetic loose item",
+              amount: 3,
+              sku: "LOOSE-1",
+              productUrl: `https://${SHOP_HOST}/products/loose-item`,
+            },
+          ],
+        });
+        expect(out.status).toBe(200);
+        const enrichment = (out.body as BrowserClipOut).enrichment!;
+        expect(enrichment).toMatchObject({
+          matchedLineCount: 3,
+          attachedCoversCount: 1,
+        });
+        expect(enrichment.queuedEnrichmentCount).toBeGreaterThanOrEqual(1);
+        expect(await money()).toEqual(before);
+        const [memory] = await repositoryQueries(db)
+          .select({ proposals: browserOrderLocator.lineLinkProposals })
+          .from(browserOrderLocator)
+          .where(eq(browserOrderLocator.orderKey, "order:SYN-7101"));
+        expect(memory?.proposals).toEqual([
+          expect.objectContaining({
+            expenseId: lines.get("Synthetic loose item"),
+            productUrl: `https://${SHOP_HOST}/products/loose-item`,
+            sku: "LOOSE-1",
+          }),
+        ]);
+      });
     });
   });
 });

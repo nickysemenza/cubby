@@ -9,7 +9,10 @@ import {
   financialTransactionAllocation,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/server/domains/purchase-money/repo/order-identity";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";
 import { vendorNameResolution } from "~/server/domains/vendor/policy/vendor-identity";
 import {
@@ -23,22 +26,58 @@ import type { CaptureMember } from "../repo/grants";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 
 const DATE_WINDOW_DAYS = 5;
+/** An order Email dated further than this from the receipt contradicts it. */
+const MAIL_DATE_WINDOW_DAYS = 2;
+/** Order Emails read for one order number. */
+const MAX_MAIL_CANDIDATES = 10;
 /** More same-amount charges than this in the window is never one match. */
 const MAX_CHARGE_CANDIDATES = 20;
+
+/** Whether an order Email's printed date and total agree with the clip. */
+function mailAgrees(
+  candidate: { orderedAt?: unknown; printedGrandTotal?: unknown } | null,
+  input: { orderedAt: string | null; total: number },
+): boolean {
+  const total =
+    typeof candidate?.printedGrandTotal === "number"
+      ? candidate.printedGrandTotal
+      : null;
+  if (
+    total !== null &&
+    Math.round(total * 100) !== Math.round(input.total * 100)
+  )
+    return false;
+  const day =
+    typeof candidate?.orderedAt === "string"
+      ? candidate.orderedAt.slice(0, 10)
+      : null;
+  if (day && input.orderedAt) {
+    const apart = Math.abs(
+      new Date(`${day}T00:00:00Z`).getTime() -
+        new Date(`${input.orderedAt}T00:00:00Z`).getTime(),
+    );
+    if (!Number.isFinite(apart) || apart > MAIL_DATE_WINDOW_DAYS * 86_400_000)
+      return false;
+  }
+  return true;
+}
 
 /**
  * Whether an independent existing record vouches for an extracted order,
  * belonging to this member at this vendor (or its sibling retailer):
  *
  * - an order Email the member's mail import already observed for the same
- *   order number; or
+ *   order number, none of which prints a different total or a date days
+ *   away from the clipped receipt; or
  * - exactly one of the member's live spending charges (`purchase` kind, a
  *   positive outflow, posted or pending) for exactly the total within a few
- *   days of the order date, whose merchant names this vendor or which is
- *   already allocated to the member's Purchase at it.
+ *   days of the order date, not committed to any other Purchase or order,
+ *   whose merchant names this vendor or which is already allocated to the
+ *   member's Purchase of this same order.
  *
  * A refund, transfer or credit of the same amount, another member's charge,
- * an unrelated merchant, or two charges that could each be the one is not
+ * a charge already allocated to a different Purchase, an unrelated merchant,
+ * a contradicting Email, or two charges that could each be the one is not
  * corroboration: the order waits for review.
  */
 export async function ledgerCorroborates(
@@ -57,8 +96,8 @@ export async function ledgerCorroborates(
     ...(await loadSiblingVendorIds(db, input.vendorId)),
   ];
   if (input.orderId) {
-    const [mail] = await q
-      .select({ id: sourceOrderObservation.id })
+    const mail = await q
+      .select({ extraction: sourceOrderObservation.extraction })
       .from(sourceOrderObservation)
       .innerJoin(
         email,
@@ -76,8 +115,17 @@ export async function ledgerCorroborates(
           ),
         ),
       )
-      .limit(1);
-    if (mail) return true;
+      .limit(MAX_MAIL_CANDIDATES);
+    // Every Email for the order must agree with the receipt: one printing
+    // another total or date contradicts it, and nothing is corroborated.
+    if (mail.length)
+      return mail.every((row) =>
+        mailAgrees(
+          (row.extraction as { candidate?: Record<string, unknown> } | null)
+            ?.candidate ?? null,
+          input,
+        ),
+      );
   }
   if (!input.orderedAt || !Number.isFinite(input.total) || input.total <= 0)
     return false;
@@ -111,10 +159,13 @@ export async function ledgerCorroborates(
     )
     .limit(MAX_CHARGE_CANDIDATES + 1);
   if (!charges.length || charges.length > MAX_CHARGE_CANDIDATES) return false;
-  const [allocated, vendors] = await Promise.all([
+  const [allocations, vendors] = await Promise.all([
     q
-      .selectDistinct({
+      .select({
         transactionId: financialTransactionAllocation.transactionId,
+        vendorId: purchase.vendorId,
+        orderId: purchase.orderId,
+        owned: sql<boolean>`${memberOwnsPurchase(member)}`,
       })
       .from(financialTransactionAllocation)
       .innerJoin(
@@ -129,24 +180,35 @@ export async function ledgerCorroborates(
           ),
           notDeleted(financialTransactionAllocation),
           isNull(purchase.deletedAt),
-          inArray(purchase.vendorId, vendorIds),
-          memberOwnsPurchase(member),
         ),
       ),
     q.select().from(vendor).where(isNull(vendor.deletedAt)),
   ]);
-  const allocatedHere = new Set(allocated.map((row) => row.transactionId));
   const vendorIdSet = new Set<string>(vendorIds);
+  const orderKey = input.orderId ? normalizeOrderKey(input.orderId) : "";
+  // A charge already allocated is committed: it vouches only for the
+  // member's own Purchase of this very order, never for a new one.
+  const thisOrder = (row: (typeof allocations)[number]) =>
+    !!row.owned &&
+    vendorIdSet.has(row.vendorId as string) &&
+    orderKey !== "" &&
+    !!row.orderId &&
+    normalizeOrderKey(row.orderId) === orderKey;
+  const allocationsOf = new Map<string, (typeof allocations)[number][]>();
+  for (const row of allocations)
+    allocationsOf.set(row.transactionId, [
+      ...(allocationsOf.get(row.transactionId) ?? []),
+      row,
+    ]);
   const namesVendor = (label: string | null) => {
     if (!label?.trim()) return false;
     const resolution = vendorNameResolution(vendors, label, new Set());
     return resolution.kind === "match" && vendorIdSet.has(resolution.row.id);
   };
-  const matches = charges.filter(
-    (charge) =>
-      allocatedHere.has(charge.id) ||
-      namesVendor(charge.merchant) ||
-      namesVendor(charge.rawDescription),
-  );
+  const matches = charges.filter((charge) => {
+    const committed = allocationsOf.get(charge.id) ?? [];
+    if (committed.length) return committed.every(thisOrder);
+    return namesVendor(charge.merchant) || namesVendor(charge.rawDescription);
+  });
   return matches.length === 1;
 }

@@ -8,6 +8,7 @@ import {
   autoSettleDecision,
   conservationRefusal,
   orderFromJsonLd,
+  pageConflictCues,
   tenderClean,
   type AutoSettleFacts,
 } from "./ai-receipt-extraction";
@@ -23,6 +24,7 @@ import {
   bestVendorMatch,
   isApprovableDomain,
   registrableDomain,
+  requestedApprovalScope,
   sameStoreOrigin,
   verifiedPageUrl,
 } from "./domain-scope";
@@ -138,6 +140,54 @@ describe("domains", () => {
     expect(isApprovableDomain("acme.myshopify.com")).toBe(true);
   });
 
+  it("never approves a private suffix root", () => {
+    for (const root of ["pages.dev", "github.io", "myshopify.com"]) {
+      expect(registrableDomain(root)).toBeNull();
+      expect(isApprovableDomain(root)).toBe(false);
+    }
+    expect(isApprovableDomain("acme.pages.dev")).toBe(true);
+  });
+
+  it("approves exactly the displayed scope, never a broader one", () => {
+    const options = { computedScope: "shop.example.com", deniedDomains: [] };
+    expect(
+      requestedApprovalScope(
+        "orders.shop.example.com",
+        "shop.example.com",
+        options,
+      ),
+    ).toEqual({ kind: "ok", scope: "shop.example.com" });
+    expect(
+      requestedApprovalScope(
+        "orders.shop.example.com",
+        "orders.shop.example.com",
+        options,
+      ),
+    ).toEqual({ kind: "ok", scope: "orders.shop.example.com" });
+    expect(
+      requestedApprovalScope("orders.shop.example.com", "example.com", options),
+    ).toEqual({ kind: "invalid" });
+    expect(
+      requestedApprovalScope(
+        "orders.shop.example.com",
+        "other.example",
+        options,
+      ),
+    ).toEqual({ kind: "invalid" });
+    expect(
+      requestedApprovalScope("acme.pages.dev", "pages.dev", {
+        computedScope: "acme.pages.dev",
+        deniedDomains: [],
+      }),
+    ).toEqual({ kind: "invalid" });
+    expect(
+      requestedApprovalScope("orders.shop.example.com", "shop.example.com", {
+        ...options,
+        deniedDomains: ["shop.example.com"],
+      }),
+    ).toEqual({ kind: "denied" });
+  });
+
   it("reads Chrome host permission patterns", () => {
     expect(
       originCoversDomain(
@@ -191,7 +241,14 @@ const order = (
   subtotal: 10,
   lines: [line({ title: "Synthetic widget", amount: 10 })],
   charges: [{ kind: "tax", label: "Tax", amount: 2.5 }],
-  payments: [],
+  payments: [
+    {
+      tender: "card",
+      label: "Card ending 0000",
+      amount: 12.5,
+      cardLastFour: "0000",
+    },
+  ],
   refunds: [],
   tenderNotes: [],
   tender: "single_payment",
@@ -346,6 +403,46 @@ describe("AI receipt gates", () => {
   });
 });
 
+describe("Tier 1 lifecycle and bundle cues", () => {
+  it("never trusts a cancelled, returned or problem Order as high confidence", () => {
+    for (const status of [
+      "https://schema.org/OrderCancelled",
+      "OrderReturned",
+      { "@id": "https://schema.org/OrderProblem" },
+    ]) {
+      const tier1 = orderFromJsonLd([
+        {
+          "@type": "Order",
+          orderNumber: "SYN-3003",
+          orderDate: "2026-02-01",
+          orderStatus: status,
+          totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
+          acceptedOffer: [{ price: "10.00", itemOffered: { name: "x" } }],
+        },
+      ])!;
+      expect(tier1.confidence).toBe("medium");
+      expect(tier1.warnings).toHaveLength(1);
+    }
+    expect(
+      pageConflictCues({
+        jsonLd: [{ "@type": "Order", orderStatus: "OrderCancelled" }],
+      }),
+    ).toEqual(["order_status_ordercancelled"]);
+    expect(
+      pageConflictCues({
+        compactText: "Order total $10.00",
+        tables: [{ rows: [["Gift card", "-$5.00"]] }],
+      }),
+    ).toEqual(["page_conflict_cue"]);
+    expect(
+      pageConflictCues({
+        compactText: "Order total $10.00",
+        jsonLd: [{ "@type": "Order", orderStatus: "OrderDelivered" }],
+      }),
+    ).toEqual([]);
+  });
+});
+
 describe("purchase stage", () => {
   it("climbs captured, itemized, settled and drops to needs_review", () => {
     expect(
@@ -468,7 +565,14 @@ describe("store scope", () => {
     expect(verifiedPageUrl("https://shop.example.com/orders/5550001#top")).toBe(
       "https://shop.example.com/orders/5550001",
     );
+    expect(
+      verifiedPageUrl("https://shop.example.com/order-details?orderID=555"),
+    ).toBe("https://shop.example.com/order-details?orderID=555");
     for (const url of [
+      "https://shop.example.com/orders/1?accessToken=abc",
+      "https://shop.example.com/orders/1?action=cancel",
+      "https://shop.example.com/orders/1?email=member%40example.com",
+      "https://shop.example.com/orders/1/cancel",
       "http://shop.example.com/orders/1",
       "https://user:pw@shop.example.com/orders/1",
       "https://shop.example.com:8443/orders/1",
@@ -495,6 +599,7 @@ describe("payment and refund gates", () => {
         order({
           payments: [
             { ...card, amount: 7.5 },
+            // (split tender)
             {
               tender: "gift_card",
               label: "Gift card",
@@ -525,6 +630,44 @@ describe("payment and refund gates", () => {
     ).toBe(false);
   });
 
+  it("never reads single_payment without a full-total printed payment", () => {
+    const card = {
+      tender: "card" as const,
+      label: "Card ending 0000",
+      amount: 12.5,
+      cardLastFour: "0000",
+    };
+    expect(tenderClean(order({ payments: [] }))).toBe(false);
+    expect(tenderClean(order({ payments: [{ ...card, amount: null }] }))).toBe(
+      false,
+    );
+    expect(tenderClean(order({ payments: [{ ...card, amount: 10 }] }))).toBe(
+      false,
+    );
+  });
+
+  it("never excuses weighed arithmetic because the unit price is the amount", () => {
+    // 3 lb at $10/lb is $30, never a $10 line.
+    expect(
+      conservationRefusal(
+        order({
+          lines: [line({ quantity: 3, unit: "lb", unitPrice: 10, amount: 10 })],
+          subtotal: 10,
+          total: 12.5,
+        }),
+      ),
+    ).toBe("line_arithmetic");
+    expect(
+      conservationRefusal(
+        order({
+          lines: [line({ quantity: 3, unitPrice: 3.33, amount: 10 })],
+          subtotal: 10,
+          total: 12.5,
+        }),
+      ),
+    ).toBeNull();
+  });
+
   it("checks weighted line arithmetic and the printed subtotal", () => {
     expect(
       conservationRefusal(
@@ -532,6 +675,7 @@ describe("payment and refund gates", () => {
           lines: [line({ quantity: 1.5, unit: "lb", unitPrice: 4, amount: 6 })],
           subtotal: 6,
           total: 8.5,
+          payments: [],
         }),
       ),
     ).toBeNull();
@@ -541,6 +685,7 @@ describe("payment and refund gates", () => {
           lines: [line({ quantity: 1.5, unit: "lb", unitPrice: 4, amount: 7 })],
           subtotal: 7,
           total: 9.5,
+          payments: [],
         }),
       ),
     ).toBe("line_arithmetic");

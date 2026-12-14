@@ -232,13 +232,15 @@ async function resolvePurchaseIds(
 }
 
 /**
- * Product-enrichment gaps: live Products with no displayable image, opened on
- * a listing URL Cubby already holds for them (an identifier's canonical URL,
- * an imported order line's link, or a link the member's browser read from an
- * order row) whose host the member approved and no deny list holds.
+ * Product-enrichment gaps: live Products with no displayable image, opened
+ * only on a provenance-qualified listing URL (a recorded identifier's
+ * canonical URL, or a link this member's own browser read from an order row
+ * at the store) whose host the member approved and no deny list holds. A
+ * link scraped from mail or another member's browser is never opened.
  */
 async function productEnrichmentCandidates(
   db: Database,
+  member: CaptureMember,
   settings: BrowserCompanionSettings,
 ): Promise<TaskCandidate[]> {
   if (!settings.approvedDomains.length) return [];
@@ -255,6 +257,7 @@ async function productEnrichmentCandidates(
     .limit(MAX_PRODUCT_SCAN);
   const observed = await productEvidenceUrls(
     db,
+    member,
     rows.map((row) => row.id),
   );
   const candidates: TaskCandidate[] = [];
@@ -262,10 +265,13 @@ async function productEnrichmentCandidates(
     const productId = parseEntityId("product", row.id);
     const urls = [
       ...(observed.get(row.id) ?? []),
+      // No bound URLs: only the identifiers' own canonical URLs, never the
+      // order-line links imports read from mail.
       ...(await resolveProductPublicUrls(
         db,
         productId,
         await loadProductIdentifiers(db, productId),
+        [],
       )),
     ];
     const target = productTaskUrl(urls, settings);
@@ -335,7 +341,7 @@ export async function deriveTaskCandidates(
       ? orderDetailCandidates(db, member, settings)
       : Promise.resolve([]),
     kinds.includes("product_enrichment") && settings.backgroundProductEnrichment
-      ? productEnrichmentCandidates(db, settings)
+      ? productEnrichmentCandidates(db, member, settings)
       : Promise.resolve([]),
   ]);
   return [...orders, ...products];

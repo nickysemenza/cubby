@@ -192,6 +192,9 @@ export async function claimNextTask(
         lastClaimedAt: now,
         claimHistory: [now],
         pauseScopeKey: candidate.pauseScopeKey,
+        expectedHost: candidate.expectedHost,
+        expectedUrl: candidate.url,
+        expectedOrderId: candidate.expectedOrderId,
         status: "active",
         attemptCount: 1,
       })
@@ -209,6 +212,11 @@ export async function claimNextTask(
           // Drop loads older than the window, then record this one.
           claimHistory: sql`array_append(ARRAY(SELECT issued FROM unnest(${browserCaptureCoordination.claimHistory}) AS issued WHERE issued > ${since.toISOString()}::timestamp), ${now.toISOString()}::timestamp)`,
           pauseScopeKey: candidate.pauseScopeKey,
+          // The claim records exactly the page it issues: a clip answering
+          // it is revalidated against these, server-side.
+          expectedHost: candidate.expectedHost,
+          expectedUrl: candidate.url,
+          expectedOrderId: candidate.expectedOrderId,
           status: "active",
           reason: null,
           cooldownUntil: null,
@@ -243,6 +251,31 @@ export async function readHeldClaim(
     )
     .for("update");
   return row ?? null;
+}
+
+/**
+ * Mark this browser's live claim as answered by a page held for review (or
+ * not the claimed page): reporting it completed then parks it as held.
+ */
+export async function markClaimHeld(
+  db: Database,
+  member: CaptureMember,
+  grantId: string,
+  coordinationId: string,
+  now = new Date(),
+): Promise<void> {
+  await repositoryQueries(db)
+    .update(browserCaptureCoordination)
+    .set({ reason: "held_for_review", updatedAt: now })
+    .where(
+      and(
+        memberScope(member),
+        eq(browserCaptureCoordination.id, coordinationId),
+        eq(browserCaptureCoordination.claimedByGrantId, grantId),
+        eq(browserCaptureCoordination.status, "active"),
+        gt(browserCaptureCoordination.claimExpiresAt, now),
+      ),
+    );
 }
 
 const failureCooldown = (attempts: number) =>

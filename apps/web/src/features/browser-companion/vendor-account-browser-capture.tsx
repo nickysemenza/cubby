@@ -50,7 +50,7 @@ const MODES = [
     policy: "quietBackfill",
     label: "Find missing orders",
     description:
-      "On this store's order list, offer to sync orders Cubby is missing or hasn't itemized, and add product links and photos to the rest.",
+      "When you view this store's order list, automatically open each order Cubby is missing or hasn't itemized in a background tab, up to your daily page limit, and add product links and photos to the rest.",
   },
   {
     field: "browserBackgroundFetchOverride",

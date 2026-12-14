@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
+import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
 import {
@@ -18,6 +19,7 @@ import {
   type ClipPorts,
   type ClipPurchase,
   type ClipStoreVendor,
+  type ClipTask,
 } from "./clip-handler";
 
 // Every merchant, order, amount and shortcode here is synthetic.
@@ -55,7 +57,14 @@ const extracted: BrowserExtractedOrder = {
     },
   ],
   charges: [{ kind: "tax", label: "Tax", amount: 2.5 }],
-  payments: [],
+  payments: [
+    {
+      tender: "card",
+      label: "Card ending 0000",
+      amount: 12.5,
+      cardLastFour: "0000",
+    },
+  ],
   refunds: [],
   tenderNotes: [],
   tender: "single_payment",
@@ -118,7 +127,13 @@ function ports(overrides: Partial<ClipPorts> = {}) {
     orderMemory: vi.fn(async (): Promise<ClipOrderMemory> => NO_MEMORY),
     rememberOrder: vi.fn(async () => undefined),
     readPurchase: vi.fn(async (): Promise<ClipPurchase | null> => null),
-    readTask: vi.fn(async () => null),
+    readTask: vi.fn(async (): Promise<ClipTask | null> => null),
+    markTaskHeld: vi.fn(async () => undefined),
+    automaticModes: vi.fn(async () => ({
+      passiveCapture: true,
+      backgroundFetch: true,
+      backgroundProductEnrichment: true,
+    })),
     enrichOrder: vi.fn(async () => ({
       matchedLineCount: 1,
       ambiguousLineCount: 0,
@@ -156,6 +171,12 @@ const input = (patch: Partial<BrowserClipInput> = {}): BrowserClipInput => ({
   compactText: "Order SYN-1001 Synthetic widget $10.00 Tax $2.50 Total $12.50",
   ...patch,
 });
+
+/** Settings with the synthetic store approved, as automatic clips need. */
+const APPROVED = {
+  ...DEFAULT_BROWSER_COMPANION_SETTINGS,
+  approvedDomains: ["shop.example.test"],
+};
 
 const run = (
   clip: BrowserClipInput,
@@ -405,6 +426,15 @@ describe("order clips", () => {
     expect(out.domainApproved).toBe(true);
     expect(p.approveDomain).toHaveBeenCalledWith(
       "https://shop.example.test/orders/SYN-1001",
+      undefined,
+    );
+    await run(
+      input({ approveDomain: true, approveDomainScope: "shop.example.test" }),
+      p,
+    );
+    expect(p.approveDomain).toHaveBeenLastCalledWith(
+      "https://shop.example.test/orders/SYN-1001",
+      "shop.example.test",
     );
   });
 });
@@ -412,7 +442,11 @@ describe("order clips", () => {
 describe("generic order memory", () => {
   it("answers a passive revisit of an unchanged order with zero AI calls", async () => {
     const first = ports();
-    await run(input({ trigger: "passive", orderId: "SYN-1001" }), first);
+    await run(
+      input({ trigger: "passive", orderId: "SYN-1001" }),
+      first,
+      APPROVED,
+    );
     const remembered = vi.mocked(first.rememberOrder).mock.calls[0]![0];
     expect(remembered).toMatchObject({
       orderKey: "order:SYN-1001",
@@ -430,6 +464,7 @@ describe("generic order memory", () => {
     const out = await run(
       input({ trigger: "passive", orderId: "SYN-1001" }),
       again,
+      APPROVED,
     );
     expect(out).toMatchObject({
       deduped: true,
@@ -451,6 +486,7 @@ describe("generic order memory", () => {
     const out = await run(
       input({ trigger: "passive", orderId: "SYN-1001" }),
       p,
+      APPROVED,
     );
     expect(out.deduped).toBe(false);
     expect(p.extractOrder).toHaveBeenCalledOnce();
@@ -460,7 +496,7 @@ describe("generic order memory", () => {
     const p = ports({
       resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
     });
-    const out = await run(input({ trigger: "passive" }), p);
+    const out = await run(input({ trigger: "passive" }), p, APPROVED);
     expect(out).toMatchObject({
       stage: "needs_review",
       reviewReasons: ["vendor_unknown"],
@@ -513,6 +549,8 @@ describe("generic order memory", () => {
         kind: "order_detail" as const,
         targetEntityId: "00000000-0000-4000-8000-0000000000cc",
         targetShortcode: PURCHASE,
+        expectedHost: "shop.example.test",
+        expectedUrl: "https://shop.example.test/orders/SYN-1001",
         expectedOrderId: "SYN-2002",
       })),
       readPurchase: vi.fn(async () => ({ ...booked(), orderId: "SYN-2002" })),
@@ -557,13 +595,63 @@ describe("enrich clips", () => {
     expect(p.ensureAccount).not.toHaveBeenCalled();
   });
 
-  it("enriches instead of re-reading when a saved order has gaps", async () => {
+  it("enriches instead of re-reading when a saved, unchanged order has gaps", async () => {
+    const clip = input({ orderId: "SYN-1001", lineEvidence });
+    const p = ports({
+      orderMemory: vi.fn(async () => ({
+        ...NO_MEMORY,
+        purchase: booked(),
+        fingerprint: await receiptFingerprint(clip, "SYN-1001"),
+      })),
+    });
+    const out = await run(clip, p);
+    expect(out.enrichment).not.toBeNull();
+    expect(p.ingestOrder).not.toHaveBeenCalled();
+  });
+
+  it("never swallows a changed receipt (a new refund) as an enrichment", async () => {
+    const before = input({ orderId: "SYN-1001", lineEvidence });
+    const recorded = await receiptFingerprint(before, "SYN-1001");
+    const refunded = input({
+      orderId: "SYN-1001",
+      lineEvidence,
+      compactText: `${before.compactText} Refund issued $10.00`,
+    });
+    for (const trigger of ["manual", "passive"] as const) {
+      const p = ports({
+        orderMemory: vi.fn(async () => ({
+          ...NO_MEMORY,
+          purchase: booked(),
+          fingerprint: recorded,
+        })),
+        extractOrder: vi.fn(async () => ({
+          ...extracted,
+          refunds: [
+            {
+              label: "Refund",
+              amount: 10,
+              toStoredValue: false,
+              reference: null,
+              creditedAt: null,
+            },
+          ],
+        })),
+      });
+      const out = await run({ ...refunded, trigger }, p, APPROVED);
+      expect(p.enrichOrder).not.toHaveBeenCalled();
+      expect(p.extractOrder).toHaveBeenCalledOnce();
+      expect(p.ingestOrder).toHaveBeenCalledOnce();
+      expect(out.stage).toBe("needs_review");
+      expect(out.reviewReasons).toContain("refund_present");
+    }
+  });
+
+  it("reads and ingests a save when no fingerprint was recorded to compare", async () => {
     const p = ports({
       orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
     });
-    const out = await run(input({ orderId: "SYN-1001", lineEvidence }), p);
-    expect(out.enrichment).not.toBeNull();
-    expect(p.ingestOrder).not.toHaveBeenCalled();
+    await run(input({ orderId: "SYN-1001", lineEvidence }), p);
+    expect(p.ingestOrder).toHaveBeenCalledOnce();
   });
 
   it("refuses to enrich an order Cubby has not itemized", async () => {
@@ -644,5 +732,203 @@ describe("document clips", () => {
     ).rejects.toMatchObject({ code: "not_found" });
     expect(p.ownsPurchase).toHaveBeenCalledWith(PURCHASE);
     expect(p.attachStaged).not.toHaveBeenCalled();
+  });
+});
+
+describe("review blockers", () => {
+  it("holds a page whose displayed order number differs from the read", async () => {
+    const p = ports();
+    const out = await run(input({ orderId: "SYN-9999" }), p);
+    expect(out).toMatchObject({
+      stage: "needs_review",
+      reviewReasons: ["identity_mismatch"],
+    });
+    expect(p.ledgerCorroborates).not.toHaveBeenCalled();
+    expect(p.ingestOrder).not.toHaveBeenCalled();
+    expect(p.rememberOrder).not.toHaveBeenCalled();
+  });
+
+  it("holds a page whose printed number and Order markup disagree", async () => {
+    const p = ports();
+    const out = await run(
+      input({
+        orderId: "SYN-1001",
+        jsonLd: [{ "@type": "Order", orderNumber: "SYN-2002" }],
+      }),
+      p,
+    );
+    expect(out.reviewReasons).toEqual(["identity_mismatch"]);
+    expect(p.orderMemory).not.toHaveBeenCalled();
+    expect(p.ingestOrder).not.toHaveBeenCalled();
+  });
+
+  it("never reads or ingests an order with an unreleased hold", async () => {
+    const p = ports({
+      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, held: true })),
+    });
+    const out = await run(input({ orderId: "#syn-1001" }), p);
+    expect(out.reviewReasons).toEqual(["existing_browser_hold"]);
+    expect(p.extractOrder).not.toHaveBeenCalled();
+    expect(p.ingestOrder).not.toHaveBeenCalled();
+  });
+
+  it("never trusts cancelled Order markup as a clean Tier 1 read", async () => {
+    const cancelled = {
+      "@type": "Order",
+      orderNumber: "SYN-1001",
+      orderDate: "2026-01-15",
+      orderStatus: "https://schema.org/OrderCancelled",
+      paymentMethod: "https://schema.org/CreditCard",
+      totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
+      acceptedOffer: [
+        { price: "10.00", itemOffered: { name: "Synthetic widget" } },
+      ],
+    };
+    // No model read available: the markup's own read is held.
+    const p = ports({ extractOrder: vi.fn(async () => null) });
+    const out = await run(input({ jsonLd: [cancelled] }), p);
+    expect(p.extractOrder).toHaveBeenCalledOnce();
+    expect(out.stage).toBe("needs_review");
+    expect(out.reviewReasons).toEqual(
+      expect.arrayContaining(["order_status_ordercancelled"]),
+    );
+  });
+
+  it("sends clean markup to the model when the page prints a refund", async () => {
+    const p = ports();
+    await run(
+      input({
+        compactText: "Order SYN-1001 Total $10.00 Refunded $10.00",
+        jsonLd: [
+          {
+            "@type": "Order",
+            orderNumber: "SYN-1001",
+            orderDate: "2026-01-15",
+            totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
+            acceptedOffer: [
+              { price: "10.00", itemOffered: { name: "Synthetic widget" } },
+            ],
+          },
+        ],
+      }),
+      p,
+    );
+    expect(p.extractOrder).toHaveBeenCalledOnce();
+  });
+
+  it("refuses automatic clips off approved stores or with the mode off", async () => {
+    await expect(
+      run(input({ trigger: "passive" }), ports()),
+    ).rejects.toMatchObject({ code: "domain_denied" });
+    const off = ports({
+      automaticModes: vi.fn(async () => ({
+        passiveCapture: false,
+        backgroundFetch: false,
+        backgroundProductEnrichment: false,
+      })),
+    });
+    await expect(
+      run(input({ trigger: "passive" }), off, APPROVED),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      run(
+        input({
+          trigger: "background",
+          taskId: "00000000-0000-4000-8000-0000000000dd",
+        }),
+        off,
+        APPROVED,
+      ),
+    ).rejects.toMatchObject({ code: "conflict" });
+    // A background clip answers a claimed task, never none.
+    await expect(
+      run(input({ trigger: "background" }), ports(), APPROVED),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(off.extractOrder).not.toHaveBeenCalled();
+  });
+
+  it("revalidates a claim's host and URL before trusting its target", async () => {
+    const task: ClipTask = {
+      kind: "order_detail",
+      targetEntityId: "00000000-0000-4000-8000-0000000000cc",
+      targetShortcode: PURCHASE,
+      expectedHost: "shop.example.test",
+      expectedUrl: "https://shop.example.test/orders/SYN-2002",
+      expectedOrderId: "SYN-2002",
+    };
+    const p = ports({
+      readTask: vi.fn(async () => task),
+      readPurchase: vi.fn(async () => ({ ...booked(), orderId: "SYN-2002" })),
+    });
+    await expect(
+      run(input({ taskId: "00000000-0000-4000-8000-0000000000dd" }), p),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(p.markTaskHeld).toHaveBeenCalledOnce();
+    expect(p.extractOrder).not.toHaveBeenCalled();
+
+    const product = ports({
+      readTask: vi.fn(async () => ({
+        ...task,
+        kind: "product_enrichment" as const,
+        targetShortcode: "PRD-AAAA",
+        expectedUrl: "https://shop.example.test/products/claimed",
+        expectedOrderId: null,
+      })),
+    });
+    await expect(
+      run(
+        input({
+          destination: "product",
+          pageUrl: "https://shop.example.test/products/other",
+          taskId: "00000000-0000-4000-8000-0000000000dd",
+        }),
+        product,
+      ),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(product.attachStaged).not.toHaveBeenCalled();
+  });
+
+  it("keeps image links on the store or its Vendor's domains, never denied", () => {
+    const links = lineLinksFor(
+      extracted,
+      [
+        {
+          title: "Synthetic widget",
+          amount: 10,
+          imageUrl: "https://tracker.other.test/widget.jpg",
+        },
+      ],
+      "shop.example.test",
+      { vendorDomains: ["shop.example.test"], deniedDomains: [] },
+    );
+    expect(links.size).toBe(0);
+    const cdn = lineLinksFor(
+      extracted,
+      [
+        {
+          title: "Synthetic widget",
+          amount: 10,
+          imageUrl: "https://images.shopcdn.test/widget.jpg",
+        },
+      ],
+      "shop.example.test",
+      { vendorDomains: ["shopcdn.test"], deniedDomains: [] },
+    );
+    expect(cdn.get(0)).toEqual({
+      imageUrl: "https://images.shopcdn.test/widget.jpg",
+    });
+    const denied = lineLinksFor(
+      extracted,
+      [
+        {
+          title: "Synthetic widget",
+          amount: 10,
+          imageUrl: "https://images.shopcdn.test/widget.jpg",
+        },
+      ],
+      "shop.example.test",
+      { vendorDomains: ["shopcdn.test"], deniedDomains: ["shopcdn.test"] },
+    );
+    expect(denied.size).toBe(0);
   });
 });

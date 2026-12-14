@@ -582,6 +582,12 @@ export const browserClipInput = z.strictObject({
   taskId: z.uuid().optional(),
   /** Remember the page's store (the context's `suggestedApprovalDomain`). */
   approveDomain: z.boolean().optional(),
+  /**
+   * The exact domain the member saw and agreed to remember. The server never
+   * approves a broader one: it must cover the page, be approvable, undenied
+   * and no wider than the store scope Cubby computes, or the clip is refused.
+   */
+  approveDomainScope: browserDomain.optional(),
 });
 export type BrowserClipInput = z.infer<typeof browserClipInput>;
 
@@ -648,7 +654,10 @@ const browserEnrichmentOutcome = z.object({
   /** Products that gained a browser-observed listing URL or a cover. */
   enrichedProductsCount: z.int().nonnegative(),
   attachedCoversCount: z.int().nonnegative(),
-  /** Catalog and cover lookups queued for later. */
+  /**
+   * Catalog and cover lookups queued for later, plus Product-link proposals
+   * staged for matched lines that have no Product yet.
+   */
   queuedEnrichmentCount: z.int().nonnegative(),
 });
 export type BrowserEnrichmentOutcome = z.infer<typeof browserEnrichmentOutcome>;

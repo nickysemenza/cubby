@@ -51,6 +51,9 @@ describe("Sibling retailer captures and observed Products", () => {
     const amazon = await insert(db, "vendor", {
       name: "Synthetic marketplace",
       website: "https://www.amazon.com",
+      // Its image CDN: an order row's thumbnail is kept only on the store or
+      // a domain its Vendor records.
+      browserDomains: ["media-amazon.com"],
     });
     const grocery = await insert(db, "vendor", {
       name: "Synthetic grocer",
@@ -125,7 +128,14 @@ describe("Sibling retailer captures and observed Products", () => {
           sku: line.sku ?? null,
         })),
         charges: order.charges ?? [],
-        payments: [],
+        payments: [
+          {
+            tender: "card",
+            label: "Card ending 0000",
+            amount: total,
+            cardLastFour: "0000",
+          },
+        ],
         refunds: [],
         tenderNotes: [],
         tender: "single_payment",

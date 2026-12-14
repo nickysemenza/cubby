@@ -48,16 +48,14 @@ const MULTI_MERCHANT_DOMAINS: ReadonlySet<string> = new Set([
 
 /**
  * The registrable domain of a host, honoring private suffixes, so a tenant
- * of a private-suffix platform (`acme.myshopify.com`) is its own domain.
+ * of a private-suffix platform (`acme.myshopify.com`) is its own domain. A
+ * private suffix root itself (`pages.dev`, `github.io`, `myshopify.com`) is
+ * no one's registrable domain: never read again as a public-suffix domain.
  */
 export function registrableDomain(host: string): string | null {
   const normalized = normalizeBrowserDomain(host);
   if (!normalized) return null;
-  return (
-    getDomain(normalized, { allowPrivateDomains: true }) ??
-    getDomain(normalized) ??
-    null
-  );
+  return getDomain(normalized, { allowPrivateDomains: true }) ?? null;
 }
 
 /** Whether a domain is a shared multi-merchant platform host itself. */
@@ -175,23 +173,69 @@ export function approvalScope(
 }
 
 /**
+ * The domain a "Remember this store" click may approve when the browser names
+ * the exact domain it showed the member: that domain itself, only when it is
+ * approvable (never a whole shared platform or a bare suffix), undenied,
+ * covers the page host and is no broader than the scope Cubby computes for
+ * the page (it may be narrower). Anything else is refused, never widened.
+ */
+export function requestedApprovalScope(
+  host: string,
+  requested: string,
+  options: { computedScope: string | null; deniedDomains: readonly string[] },
+): { kind: "ok"; scope: string } | { kind: "denied" } | { kind: "invalid" } {
+  const page = normalizeBrowserDomain(host);
+  const domain = normalizeBrowserDomain(requested);
+  if (!page || !domain) return { kind: "invalid" };
+  if (
+    isDeniedBrowserHost(domain, options.deniedDomains) ||
+    isDeniedBrowserHost(page, options.deniedDomains)
+  )
+    return { kind: "denied" };
+  if (
+    !isApprovableDomain(domain) ||
+    !browserHostMatchesDomain(page, domain) ||
+    !options.computedScope ||
+    !browserHostMatchesDomain(domain, options.computedScope)
+  )
+    return { kind: "invalid" };
+  return { kind: "ok", scope: domain };
+}
+
+/**
  * Whether an approved-domain entry is safe to keep: a real registrable or
  * tenant domain, never a whole shared platform.
  */
 export const isApprovableDomain = (domain: string): boolean =>
   !isMultiMerchantDomain(domain) && registrableDomain(domain) !== null;
 
-const TRACKING_PARAM =
-  /^(?:utm_|mc_|_hs|gclid$|fbclid$|msclkid$|dclid$|yclid$|ref$|ref_$|tag$|tracking|trk|click|redirect|redir|return|next$|url$|u$|target$|dest|continue$|callback)/iu;
-const SIGNED_PARAM =
-  /^(?:token|access_token|auth|key|sig|signature|signed|hmac|expires|x-amz-|x-goog-|jwt|session|sid$|otp|code$|nonce)/iu;
+/**
+ * The only query parameters a stored or reopened page may carry: read-only
+ * identifiers of an order, listing or variant. Any other parameter (a token,
+ * signature, email, tracking tag, redirect target, or an action such as
+ * `action=cancel`) refuses the URL.
+ */
+const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
+  "id",
+  "orderid",
+  "order_id",
+  "ordernumber",
+  "order_number",
+  "sku",
+  "v",
+  "variant",
+  "region_country",
+]);
 const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;
+/** A path segment that performs an action rather than showing a page. */
+const ACTION_PATH =
+  /\/(?:cancel|delete|remove|logout|log-out|signout|sign-out|unsubscribe|return-items?|start-return)(?:[/_.-]|$)/iu;
 
 /**
  * A URL Cubby may store or open later: HTTPS, no credentials or port, not a
- * redirect, click-tracking, tokenized or signed link (any such query
- * parameter refuses it), no fragment. Returns the URL without its fragment,
- * or null.
+ * redirect, click-tracking or action path, and only allowlisted read-only
+ * query parameters (see {@link READ_ONLY_PARAMS}). Returns the URL without
+ * its fragment, or null.
  */
 export function verifiedPageUrl(value: string): string | null {
   const url = URL.parse(value);
@@ -204,9 +248,10 @@ export function verifiedPageUrl(value: string): string | null {
     !normalizeBrowserDomain(url.hostname)
   )
     return null;
-  if (REDIRECT_PATH.test(url.pathname)) return null;
+  if (REDIRECT_PATH.test(url.pathname) || ACTION_PATH.test(url.pathname))
+    return null;
   for (const name of url.searchParams.keys())
-    if (TRACKING_PARAM.test(name) || SIGNED_PARAM.test(name)) return null;
+    if (!READ_ONLY_PARAMS.has(name.toLowerCase())) return null;
   url.hash = "";
   return url.href;
 }

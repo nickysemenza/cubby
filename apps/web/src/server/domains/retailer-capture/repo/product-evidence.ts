@@ -10,9 +10,10 @@ import { verifiedPageUrl } from "../policy/domain-scope";
 import type { CaptureMember } from "./grants";
 
 /**
- * Record a Product listing URL the browser read literally from an order row
- * at a Vendor. Only a verified HTTPS URL is kept; a repeat refreshes its time.
- * True when the URL is new for this Product.
+ * Record a Product listing URL the member's browser read literally from an
+ * order row at a Vendor. Only a verified HTTPS URL is kept. Evidence is the
+ * member's own: another member's observation of the same URL is a separate
+ * row, never shared. True when the URL is new for this member and Product.
  */
 export async function recordProductEvidence(
   db: Database,
@@ -36,15 +37,20 @@ export async function recordProductEvidence(
       sku: input.sku,
     })
     .onConflictDoNothing({
-      target: [browserProductEvidence.productId, browserProductEvidence.url],
+      target: [
+        browserProductEvidence.ledgerPartyId,
+        browserProductEvidence.productId,
+        browserProductEvidence.url,
+      ],
     })
     .returning({ id: browserProductEvidence.id });
   return rows.length > 0;
 }
 
-/** Browser-observed listing URLs per Product, newest first. */
+/** Listing URLs this member's browser observed per Product, newest first. */
 export async function productEvidenceUrls(
   db: Database,
+  member: CaptureMember,
   productIds: readonly string[],
 ): Promise<Map<string, string[]>> {
   if (!productIds.length) return new Map();
@@ -54,7 +60,12 @@ export async function productEvidenceUrls(
       url: browserProductEvidence.url,
     })
     .from(browserProductEvidence)
-    .where(inArray(browserProductEvidence.productId, [...productIds] as never))
+    .where(
+      and(
+        eq(browserProductEvidence.ledgerPartyId, member.ledgerPartyId),
+        inArray(browserProductEvidence.productId, [...productIds] as never),
+      ),
+    )
     .orderBy(desc(browserProductEvidence.observedAt));
   const out = new Map<string, string[]>();
   for (const row of rows)
@@ -63,12 +74,13 @@ export async function productEvidenceUrls(
 }
 
 /**
- * Live Products the browser saw at these Vendors under a listing URL or a
- * Vendor-scoped SKU. A SKU is compared only within the page's Vendor (and its
- * sibling retailers), never across stores.
+ * Live Products this member's browser saw at these Vendors under a listing
+ * URL or a Vendor-scoped SKU. A SKU is compared only within the page's Vendor
+ * (and its sibling retailers), never across stores or members.
  */
 export async function productsByEvidence(
   db: Database,
+  member: CaptureMember,
   vendorIds: readonly VendorId[],
   input: { urls: readonly string[]; skus: readonly string[] },
 ): Promise<string[]> {
@@ -88,6 +100,7 @@ export async function productsByEvidence(
     )
     .where(
       and(
+        eq(browserProductEvidence.ledgerPartyId, member.ledgerPartyId),
         inArray(browserProductEvidence.vendorId, [...vendorIds]),
         or(
           urls.length ? inArray(browserProductEvidence.url, urls) : undefined,

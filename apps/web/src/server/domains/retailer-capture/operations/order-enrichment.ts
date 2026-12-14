@@ -12,6 +12,7 @@ import {
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
+import type { BrowserLineLinkProposal } from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense } from "~/server/db/schema";
 import { requestOrderLineEnrichment } from "~/server/domains/purchase-import/repo/order-line-enrichment";
@@ -20,6 +21,7 @@ import { product } from "~/server/generated/identity-storage-tables.gen";
 
 import { sameStoreOrigin, verifiedPageUrl } from "../policy/domain-scope";
 import type { CaptureMember } from "../repo/grants";
+import { orderMemoryKey, recordLineLinkProposals } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
 import {
   titlesMatch,
@@ -77,11 +79,14 @@ function pairLines(
  * exactly one existing line gives that line's Product a literal listing URL
  * on the store's own origin and, when the Product has no cover, the row's
  * staged thumbnail (consumed from this browser's reservation under the key's
- * fence). Catalog and cover lookups are queued for the paired Products.
+ * fence). Catalog and cover lookups are queued for the paired Products. A
+ * paired line with no Product yet is never skipped silently: its row's
+ * listing URL, SKU and staged thumbnail key are staged as a Product-link
+ * proposal on the order's memory, counted as queued.
  *
  * Money is out of reach by construction: nothing here writes a Purchase, an
- * Expense, an allocation or a settlement; only Product evidence, images and
- * lookup requests.
+ * Expense, an allocation or a settlement; only Product evidence, images,
+ * proposals and lookup requests.
  */
 export async function enrichOrderLines(
   deps: {
@@ -140,28 +145,51 @@ export async function enrichOrderLines(
   const covered = new Set<string>();
   const attachedMedia: ImageShortcode[] = [];
   const productIds = new Set<ProductId>();
+  const proposals: Omit<BrowserLineLinkProposal, "observedAt">[] = [];
+  // A staged upload is promoted once: two lines sharing one thumbnail key
+  // cover only the first Product, never fail the second on a spent key.
+  const promoted = new Set<string>();
 
   for (const [rowIndex, lineIndex] of pairs) {
     const row = input.lines[rowIndex]!;
     const line = lines[lineIndex]!;
-    if (!line.productId || !line.productShortcode) continue;
+    const productUrl = row.productUrl ? verifiedPageUrl(row.productUrl) : null;
+    const storeUrl =
+      productUrl && sameStoreOrigin(new URL(productUrl).hostname, pageHost)
+        ? productUrl
+        : null;
+    if (!line.productId || !line.productShortcode) {
+      if (storeUrl || row.stagedMediaKey)
+        proposals.push({
+          expenseId: line.expenseId,
+          title: line.name,
+          productUrl: storeUrl,
+          sku: row.sku ?? null,
+          stagedMediaKey: row.stagedMediaKey ?? null,
+        });
+      continue;
+    }
     const productId = parseEntityId("product", line.productId);
     productIds.add(productId);
-    const productUrl = row.productUrl ? verifiedPageUrl(row.productUrl) : null;
     if (
-      productUrl &&
-      sameStoreOrigin(new URL(productUrl).hostname, pageHost) &&
+      storeUrl &&
       (await deps.fenced((tx) =>
         recordProductEvidence(tx, member, {
           vendorId: input.vendor.vendorId,
           productId,
-          url: productUrl,
+          url: storeUrl,
           sku: row.sku ?? null,
         }),
       ))
     )
       enriched.add(line.productId);
-    if (row.stagedMediaKey && !line.hasCover && !covered.has(line.productId)) {
+    if (
+      row.stagedMediaKey &&
+      !line.hasCover &&
+      !covered.has(line.productId) &&
+      !promoted.has(row.stagedMediaKey)
+    ) {
+      promoted.add(row.stagedMediaKey);
       attachedMedia.push(
         await deps.attachCover(
           parseShortcodeFor("product", line.productShortcode),
@@ -178,13 +206,27 @@ export async function enrichOrderLines(
         requestOrderLineEnrichment(tx, { productIds: [...productIds] }),
       )
     : { requestedCovers: [] };
+  const orderKey = input.purchase.orderId
+    ? orderMemoryKey(input.purchase.orderId)
+    : null;
+  const staged = proposals.length
+    ? await deps.fenced((tx) =>
+        recordLineLinkProposals(tx, member, {
+          vendorId: input.vendor.vendorId,
+          orderKey: orderKey ?? `page:purchase:${input.purchase.id}`,
+          orderId: input.purchase.orderId,
+          purchaseId: input.purchase.id,
+          proposals,
+        }),
+      )
+    : 0;
   return {
     matchedLineCount: pairs.size,
     ambiguousLineCount: ambiguous,
     unmatchedLineCount: unmatched,
     enrichedProductsCount: enriched.size,
     attachedCoversCount: covered.size,
-    queuedEnrichmentCount: queued.requestedCovers.length,
+    queuedEnrichmentCount: queued.requestedCovers.length + staged,
     attachedMedia,
   };
 }

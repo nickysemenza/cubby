@@ -184,6 +184,11 @@ export function orderFromJsonLd(
   );
   const singleClean =
     paymentMethods.length === 1 && isCleanPaymentMethod(paymentMethods[0]);
+  const status = orderStatusName(order.orderStatus);
+  const lifecycleWarnings =
+    status && !SETTLED_ORDER_STATUSES.has(status)
+      ? [`order_status_${status.toLowerCase()}`]
+      : [];
   const complete =
     !!orderId &&
     !!orderedAt &&
@@ -200,7 +205,19 @@ export function orderFromJsonLd(
     subtotal: null,
     lines,
     charges: [],
-    payments: [],
+    // One allowlisted `paymentMethod` on the Order is the page's own
+    // statement that it alone paid the order's total; nothing else is.
+    payments:
+      singleClean && total !== null
+        ? [
+            {
+              tender: "card" as const,
+              label: text(paymentMethods[0]) ?? "Card",
+              amount: total,
+              cardLastFour: null,
+            },
+          ]
+        : [],
     refunds: [],
     tenderNotes: singleClean
       ? []
@@ -210,9 +227,68 @@ export function orderFromJsonLd(
       : paymentMethods.length > 0
         ? "split_or_stored_value"
         : "not_printed",
-    confidence: complete ? "high" : "medium",
-    warnings: [],
+    // A cancelled, returned, refunded or problem order is never read as a
+    // clean receipt: it is no longer high confidence and carries a warning.
+    confidence: complete && !lifecycleWarnings.length ? "high" : "medium",
+    warnings: lifecycleWarnings,
   };
+}
+
+/**
+ * schema.org `OrderStatus` values of an order that went through as placed.
+ * Any other printed status (`OrderCancelled`, `OrderReturned`,
+ * `OrderProblem`, `OrderPaymentDue`, or one Cubby does not know) holds it.
+ */
+const SETTLED_ORDER_STATUSES: ReadonlySet<string> = new Set([
+  "OrderDelivered",
+  "OrderInTransit",
+  "OrderPickupAvailable",
+  "OrderProcessing",
+]);
+
+/** The `orderStatus` an Order prints, vocabulary prefix dropped, or null. */
+function orderStatusName(value: unknown): string | null {
+  const raw = isObject(value)
+    ? text(value["@id"] ?? value.name ?? value["@value"])
+    : text(value);
+  if (!raw) return null;
+  const name = raw.replace(/^.*[/:#]/u, "").replace(/[^A-Za-z]/gu, "");
+  return name || "Unknown";
+}
+
+/** Lifecycle, refund and tender words a receipt page should not carry clean. */
+const PAGE_CONFLICT_CUES =
+  /\b(cancel(?:l)?ed|cancellation|refund(?:ed|s)?|returned|return (?:started|initiated|received)|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment)\b/iu;
+
+/**
+ * Why a page's own Order markup cannot stand as a clean Tier 1 read: its
+ * printed lifecycle status, or a cancellation, refund, stored-value, split
+ * tender or extra charge cue anywhere in the compact bundle (text, tables or
+ * JSON-LD). Empty when the markup may be trusted as printed.
+ */
+export function pageConflictCues(bundle: {
+  compactText?: string | undefined;
+  tables?: readonly { rows: readonly (readonly string[])[] }[] | undefined;
+  jsonLd?: readonly unknown[] | undefined;
+}): string[] {
+  const cues: string[] = [];
+  for (const node of jsonLdNodes(bundle.jsonLd ?? [])) {
+    if (!typeIs(node, "Order")) continue;
+    const status = orderStatusName(node.orderStatus);
+    if (status && !SETTLED_ORDER_STATUSES.has(status))
+      cues.push(`order_status_${status.toLowerCase()}`);
+  }
+  const tableText = (bundle.tables ?? [])
+    .map((table) => table.rows.map((row) => row.join(" ")).join("\n"))
+    .join("\n");
+  const jsonText = bundle.jsonLd?.length ? JSON.stringify(bundle.jsonLd) : "";
+  if (
+    PAGE_CONFLICT_CUES.test(bundle.compactText ?? "") ||
+    PAGE_CONFLICT_CUES.test(tableText) ||
+    PAGE_CONFLICT_CUES.test(jsonText)
+  )
+    cues.push("page_conflict_cue");
+  return [...new Set(cues)];
 }
 
 /** Tier 1: a schema.org `Product` the page publishes. */
@@ -303,20 +379,19 @@ export function conservationRefusal(
     if (!wholeCents(order.subtotal)) return "fractional_cents";
     if (cents(order.subtotal) !== lineSum) return "subtotal_mismatch";
   }
-  // A weighed or multi-unit line's printed price times its quantity rounds
-  // to its charge, within a cent of rounding.
-  for (const line of order.lines)
+  // A weighed, measured or multi-unit line's printed unit price times its
+  // quantity is its charge, within two cents of rounding. A unit price equal
+  // to the line amount never excuses a quantity other than one. An unprinted
+  // quantity is one, as the line is booked.
+  for (const line of order.lines) {
+    if (line.unitPrice === null) continue;
+    const quantity = line.quantity ?? 1;
     if (
-      line.unitPrice !== null &&
-      line.quantity !== null &&
-      line.quantity > 0 &&
-      Math.abs(line.unitPrice * line.quantity * 100 - cents(line.amount!)) >
-        1.000001 &&
-      // A per-unit price printed for one unit of a multi-count line is the
-      // line amount itself; only a mismatch either way refuses.
-      Math.abs(cents(line.unitPrice) - cents(line.amount!)) > 0
+      !(quantity > 0) ||
+      Math.abs(line.unitPrice * quantity * 100 - cents(line.amount!)) > 2.000001
     )
       return "line_arithmetic";
+  }
   const payments = order.payments.filter((payment) => payment.amount !== null);
   if (payments.length && payments.length === order.payments.length) {
     if (!payments.every((payment) => wholeCents(payment.amount!)))
@@ -352,25 +427,25 @@ export function previewOnlyReasons(
 const CLEAN_TENDERS = new Set(["card", "bank", "wallet"]);
 
 /**
- * Single plain tender, on positive evidence: the page shows exactly one card,
- * wallet or bank payment for the whole total, and nothing mentions a gift
- * card, points, store credit or a refund. An order that does not show its
- * payment is not clean.
+ * Single plain tender, on positive evidence only: the page prints exactly one
+ * card, wallet or bank payment whose printed amount is the whole total, and
+ * nothing mentions a gift card, points, store credit or a refund. A
+ * `single_payment` label with no printed payment, or a payment with no
+ * amount, is not evidence: the order is not clean.
  */
 export function tenderClean(order: BrowserExtractedOrder): boolean {
-  if (order.refunds.length) return false;
-  if (order.payments.length) {
-    const [only] = order.payments;
-    if (
-      order.payments.length !== 1 ||
-      !only ||
-      !CLEAN_TENDERS.has(only.tender) ||
-      TENDER_PATTERN.test(only.label) ||
-      (only.amount !== null &&
-        (order.total === null || cents(only.amount) !== cents(order.total)))
-    )
-      return false;
-  }
+  if (order.refunds.length || order.total === null) return false;
+  const [only] = order.payments;
+  if (
+    order.payments.length !== 1 ||
+    !only ||
+    !CLEAN_TENDERS.has(only.tender) ||
+    TENDER_PATTERN.test(only.label) ||
+    only.amount === null ||
+    !wholeCents(only.amount) ||
+    cents(only.amount) !== cents(order.total)
+  )
+    return false;
   return (
     order.tender === "single_payment" &&
     order.tenderNotes.length === 0 &&
