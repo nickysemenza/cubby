@@ -66,7 +66,7 @@ resolve_profile() {
   local expected_type="$3"
   local extension="$4"
   local profile_bundle_id="${5:-$bundle_id}"
-  local matches uuid path decoded identifier_key profile_app_identifier associated_domains
+  local matches uuid path decoded identifier_key profile_app_identifier associated_domains capability
 
   matches="$(jq --arg name "$expected_name" --arg type "$expected_type" \
     '[.[] | select(.name == $name and .type == $type)] | length' <<< "$profiles")"
@@ -94,6 +94,18 @@ resolve_profile() {
   )"
   [[ "$profile_app_identifier" == "$team_id.$profile_bundle_id" ]]
   if [[ "$profile_bundle_id" == "$bundle_id" ]]; then
+    if [[ "$expected_type" == "IOS_APP_STORE" ]]; then
+      for capability in healthkit healthkit.background-delivery; do
+        if [[ "$(/usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.$capability" "$decoded" 2>/dev/null)" != true ]]; then
+          echo "error: regenerate the Cubby iOS App Store profile with $capability enabled" >&2
+          exit 1
+        fi
+      done
+      if ! /usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.healthkit.access" "$decoded" | grep -Eq '^[[:space:]]*(health-records|\*)[[:space:]]*$'; then
+        echo "error: the Cubby iOS App Store profile lacks Clinical Health Records" >&2
+        exit 1
+      fi
+    fi
     # App Store profiles authorize the capability with `*`; the signed app's
     # entitlements retain the exact applinks domain from the target.
     associated_domains="$(

@@ -92,7 +92,8 @@ export async function revokeConnectedApp(
       .where(
         and(eq(oauthConsent.id, consentId), eq(oauthConsent.userId, userId)),
       )
-      .limit(1);
+      .limit(1)
+      .for("update");
 
     // Not found, or not this user's — same answer either way, so a guessed id
     // can't distinguish the two.

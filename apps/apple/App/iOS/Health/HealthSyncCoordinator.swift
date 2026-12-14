@@ -9,13 +9,35 @@ final class HealthSyncCoordinator {
     private let engine = HealthSyncEngine.shared
     private let key = "cubby.health.scope"
     private var attempt = UUID()
+    private var active = UUID()
+    private var launch: Task<Void, Never>?
+    private var lastReport: Date = .distantPast
+
+    // Health delivery can launch the app without presenting a SwiftUI scene.
+    func prepareBackgroundLaunch(_ model: AppModel) {
+        guard UserDefaults.standard.data(forKey: key) != nil else { return }
+        launch = Task {
+            if model.phase == .restoring { await model.restoreSession() }
+            await resumeIfNeeded(model)
+        }
+    }
+
+    func restoreLaunchSession(_ model: AppModel) async {
+        if let launch {
+            await launch.value
+            self.launch = nil
+        } else if model.phase == .restoring {
+            await model.restoreSession()
+        }
+    }
 
     static func identity(_ model: AppModel) -> String {
         "\(model.baseURL)|\(model.phase)|\(model.registeredDevice?.deviceInstallId ?? "")"
     }
 
     func resumeIfNeeded(_ model: AppModel) async {
-        if !(await engine.currentStatus()).isRunning { await restore(model) }
+        let status = await engine.currentStatus()
+        if !status.isRunning || status.pausedReason != nil { await restore(model) }
     }
 
     func restore(_ model: AppModel) async {
@@ -38,6 +60,8 @@ final class HealthSyncCoordinator {
                 scope.installationID == install
             else { await stop(); return }
             await start(scope, status.types, client)
+        } catch let error as CubbyAPIError where error.status == 401 || error.status == 403 {
+            if token == attempt { await stop() }
         } catch {
             // Preserve consent and anchors through offline launches. Retry on foreground.
         }
@@ -71,30 +95,48 @@ final class HealthSyncCoordinator {
     private func start(
         _ scope: HealthSyncScope, _ types: [String], _ client: CubbyClient, interactive: Bool = false
     ) async {
-        let token = attempt
+        let token = UUID()
+        active = token
         await engine.start(
             scope: scope, selectedIdentifiers: types,
             uploader: { batch in
-                try await HealthUpload.send(try Self.envelope(batch, scope.generation), to: client)
+                guard await self.active == token else { throw HealthSyncControlError.scopeSuperseded }
+                do {
+                    try await HealthUpload.send(try Self.envelope(batch, scope.generation), to: client)
+                } catch let error as CubbyAPIError {
+                    switch error.status {
+                    case 401, 403:
+                        if await self.active == token { await self.stop() }
+                        throw error.status == 401
+                            ? HealthSyncControlError.unauthorized : HealthSyncControlError.consentRevoked
+                    case 429, 503:
+                        throw HealthSyncControlError.temporarilyUnavailable(retryAfterSeconds: nil)
+                    default: throw error
+                    }
+                }
             },
             callbacks: HealthSyncCallbacks(onStatusChange: { snapshot in
-                guard snapshot.isRunning, !snapshot.isRefreshing, snapshot.scope == scope,
+                guard snapshot.isRunning, snapshot.scope == scope,
                     snapshot.types.contains(where: { $0.lastAttemptAt != nil })
                 else { return }
-                let checks = snapshot.types.map { row in
-                    HealthProgressChecksItem(
-                        type: row.identifier, checkedAt: row.lastSuccessAt,
-                        earliestAuthorized: row.earliestAuthorizedDate,
-                        state: HealthProgressChecksItemState.allCases.first {
-                            $0.rawValue == row.state.rawValue
-                        } ?? .idle)
-                }
-                Task {
+                Task { @MainActor in
+                    guard token == self.active,
+                        !snapshot.isRefreshing || Date.now.timeIntervalSince(self.lastReport) > 30
+                    else { return }
+                    self.lastReport = .now
+                    let checks = snapshot.types.map { row in
+                        HealthProgressChecksItem(
+                            type: row.identifier, checkedAt: row.lastSuccessAt,
+                            earliestAuthorized: row.earliestAuthorizedDate,
+                            state: HealthProgressChecksItemState.allCases.first {
+                                $0.rawValue == row.state.rawValue
+                            } ?? .idle)
+                    }
                     _ = try? await client.reportHealthProgress(
                         .init(generation: scope.generation, checks: checks))
                 }
             }), runInitialSync: false)
-        guard token == attempt else { return }
+        guard token == active else { return }
         Task { await engine.syncNow(allowInteractiveQueries: interactive) }
     }
 
@@ -118,6 +160,7 @@ final class HealthSyncCoordinator {
 
     func stop() async {
         attempt = UUID()
+        active = UUID()
         UserDefaults.standard.removeObject(forKey: key)
         await engine.stop(disableBackgroundDelivery: true)
         await engine.clearAllLocalState()

@@ -114,7 +114,11 @@ struct CubbyApp: App {
             .environment(model)
             .tint(CubbyTokens.interaction)
             .task {
-                await model.restoreSession()
+                #if os(iOS)
+                    await HealthSyncCoordinator.shared.restoreLaunchSession(model)
+                #else
+                    await model.restoreSession()
+                #endif
                 #if DEBUG
                     if DebugLaunch.e2eServerURL != nil {
                         // This uses the normal AuthFlow and credential store against the
@@ -194,6 +198,7 @@ struct CubbyApp: App {
             AnyView(CalendarScreen(request: request, host: .slot(filters)))
         }
         #if os(iOS)
+            AppHooks.stopHealth = { await HealthSyncCoordinator.shared.stop() }
             AppHooks.cookActivity = CookLiveActivity.shared
         #endif
     }

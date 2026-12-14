@@ -33,6 +33,7 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 import type { Database } from "~/server/db";
+import { oauthConsent } from "~/server/db/auth.schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -150,6 +151,7 @@ async function checkInstall(
         eq(deviceInstall.id, actor.deviceInstallId),
         eq(device.id, actor.deviceId),
         eq(device.ledgerPartyId, id),
+        eq(device.platform, "ios"),
         notDeleted(deviceInstall),
         notDeleted(device),
       ),
@@ -259,6 +261,17 @@ export function authorizeClient(
         );
       return;
     }
+    const [approved] = await getDb(db)
+      .select({ id: oauthConsent.id })
+      .from(oauthConsent)
+      .where(
+        and(
+          eq(oauthConsent.clientId, input.client),
+          eq(oauthConsent.userId, context.actorContext.userId),
+        ),
+      )
+      .for("share");
+    if (!approved) denied();
     await getDb(db)
       .insert(grant)
       .values({ memberId, ...input })
@@ -313,7 +326,11 @@ export function uploadHealth(
         .select({ uuid: sample.uuid })
         .from(sample)
         .where(and(scope, eq(sample.uuid, input.uuid)));
-      if (!existing)
+      if (!existing) {
+        if (input.index === 0)
+          await client
+            .delete(part)
+            .where(and(parts, eq(part.uuid, input.uuid)));
         await client
           .insert(part)
           .values({
@@ -323,7 +340,11 @@ export function uploadHealth(
             index: input.index,
             data: input.data,
           })
-          .onConflictDoNothing();
+          .onConflictDoUpdate({
+            target: [part.memberId, part.type, part.uuid, part.index],
+            set: { data: input.data },
+          });
+      }
       return;
     }
     const deleted = new Set(input.deleted.map((id) => id.toLowerCase()));
@@ -382,7 +403,10 @@ export function uploadHealth(
     if (rows.length) {
       for (const row of rows) {
         if (row.end < row.start || row.parts > 0 !== (row.detail === null))
-          throw new Error("Invalid Health sample envelope.");
+          throw createAppError(
+            "HEALTH_UPLOAD_INVALID",
+            "Invalid Health sample envelope.",
+          );
       }
       // Snapshot queries (activity summaries, characteristics, medications) return revised
       // values under a stable key. An explicit deletion always wins, even on a replay.
@@ -435,7 +459,10 @@ export function uploadHealth(
               ),
           )
         )
-          throw new Error("Incomplete Health sample. Retry all parts.");
+          throw createAppError(
+            "HEALTH_UPLOAD_INVALID",
+            "Incomplete Health sample. Retry all parts.",
+          );
       }
     }
     const status = { checkedAt: new Date(), complete: input.complete };

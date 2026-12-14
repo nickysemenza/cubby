@@ -62,6 +62,7 @@ export const AppErrors = {
   MACHINERY_DECISION_NOT_OFFERED: "BAD_REQUEST",
   RECORD_WORK_STALE: "CONFLICT",
   // A provider gate key without a known `<provider>:` prefix.
+  HEALTH_UPLOAD_INVALID: "BAD_REQUEST",
   PROVIDER_GATE_KEY_INVALID: "BAD_REQUEST",
   // Parcel refused a pasted API key on its live check, so Cubby stored nothing.
   PARCEL_KEY_REFUSED: "BAD_REQUEST",

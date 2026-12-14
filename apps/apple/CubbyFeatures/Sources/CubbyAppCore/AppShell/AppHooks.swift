@@ -7,6 +7,8 @@ import SwiftUI
 /// cook Live Activity that the app target builds with its widget. `CubbyApp.init` installs every
 /// hook before the first scene renders; until then they draw nothing, which is what previews see.
 package enum AppHooks {
+    package static var stopHealth: @MainActor () async -> Void = {}
+
     /// The screen for a pushed `Route` (`AppRouteDestinationView`).
     package static var routeDestination: (Route) -> AnyView = { _ in AnyView(EmptyView()) }
 

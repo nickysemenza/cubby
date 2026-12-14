@@ -555,6 +555,7 @@ package final class AppModel {
     }
 
     package func signOut() async {
+        await AppHooks.stopHealth()
         dismissLastError()
         await PhotoImportNotificationCoordinator.shared.stop(client: client)
         BrowserCompanionNotificationCoordinator.shared.stop()
@@ -608,6 +609,7 @@ package final class AppModel {
             return nil
         }
         if (error as? CubbyAPIError)?.isUnauthorized == true {
+            Task { await AppHooks.stopHealth() }
             stopAutomaticPhotoMatching()
             UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
             #if os(iOS)

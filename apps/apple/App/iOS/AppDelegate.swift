@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        if let model = AppModel.active {
+            HealthSyncCoordinator.shared.prepareBackgroundLaunch(model)
+        }
         PhotoBackgroundProcessing.register()
         LibrarySyncBackgroundProcessing.register()
         ImageQueueBackgroundProcessing.register()

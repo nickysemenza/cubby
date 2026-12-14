@@ -16,8 +16,6 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-
-
 function title(type: string) {
   return type
     .replace(
@@ -28,12 +26,12 @@ function title(type: string) {
     .replace(/([a-z])([A-Z])/g, "$1 $2");
 }
 const ephemeral = { gcTime: 0, staleTime: 0, retry: false } as const;
+function useHealthStatus(member?: LedgerPartyShortcode) {
+  return useQuery({ ...health.status.queryOptions({ member }), ...ephemeral });
+}
 export function HealthArchive() {
   const [member, setMember] = useState<LedgerPartyShortcode>();
-  const status = useQuery({
-    ...health.status.queryOptions({ member }),
-    ...ephemeral,
-  });
+  const status = useHealthStatus(member);
   return (
     <Stack gap="md">
       <Row gap="sm" className="flex-wrap">
@@ -48,15 +46,21 @@ export function HealthArchive() {
           </Button>
         ))}
       </Row>
-      <ArchiveForMember key={member ?? "current"} member={member} />
+      <ArchiveForMember
+        key={member ?? "current"}
+        member={member}
+        status={status}
+      />
     </Stack>
   );
 }
-function ArchiveForMember({ member }: { member?: LedgerPartyShortcode }) {
-  const status = useQuery({
-    ...health.status.queryOptions({ member }),
-    ...ephemeral,
-  });
+function ArchiveForMember({
+  member,
+  status,
+}: {
+  member?: LedgerPartyShortcode;
+  status: ReturnType<typeof useHealthStatus>;
+}) {
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<string>();
   if (status.isError)
@@ -212,12 +216,10 @@ function ClientAccess({
   grants: HealthGrant[];
   refresh: () => void;
 }) {
-  const [client, setClient] = useState("");
   const apps = useQuery(oauth.listConnectedApps.queryOptions(null));
   const change = useMutation(
     health.grant.mutationOptions({
       onSuccess: () => {
-        setClient("");
         refresh();
       },
     }),
@@ -230,79 +232,53 @@ function ClientAccess({
           client may send your records to its AI provider. Household sharing
           alone gives clients no access.
         </Description>
-        {grants.map((item) => (
-          <Row key={item.client} justify="between" className="flex-wrap">
-            <div className="break-all">
-              {item.client}
-              <Description>
-                {[
-                  item.read ? "Read measurements" : null,
-                  item.history ? "Write nutrition history" : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </Description>
-            </div>
-            <Button
-              variant="outline"
-              disabled={change.isPending}
-              onClick={() =>
-                change.mutate({
-                  client: item.client,
-                  read: false,
-                  history: false,
-                })
-              }
-            >
-              Revoke
-            </Button>
-          </Row>
-        ))}
-        {apps.data?.map((app) => (
-          <Button
-            key={app.consentId}
-            variant={app.clientId === client ? "secondary" : "outline"}
-            aria-pressed={app.clientId === client}
-            onClick={() => setClient(app.clientId)}
-          >
-            {app.name ?? "Connected app"} · {app.clientId.slice(-8)}
-          </Button>
-        ))}
-        <Input
-          value={client}
-          maxLength={256}
-          onChange={(e) => setClient(e.target.value)}
-          placeholder="OAuth client ID"
-          aria-label="OAuth client ID"
-        />
-        <Row className="flex-wrap" gap="sm">
-          <Button
-            variant="outline"
-            disabled={!client.trim() || change.isPending}
-            onClick={() =>
-              change.mutate({
-                client: client.trim(),
-                read: true,
-                history: false,
-              })
-            }
-          >
-            Allow read-only access
-          </Button>
-          <Button
-            variant="outline"
-            disabled={!client.trim() || change.isPending}
-            onClick={() =>
-              change.mutate({
-                client: client.trim(),
-                read: false,
-                history: true,
-              })
-            }
-          >
-            Allow nutrition history writes only
-          </Button>
-        </Row>
+        {apps.isLoading && <output>Loading connected apps…</output>}
+        {apps.isError && (
+          <Description role="alert">Unable to load connected apps.</Description>
+        )}
+        {apps.data?.length === 0 && (
+          <Description>No connected apps.</Description>
+        )}
+        {apps.data?.map((app) => {
+          const client = app.clientId;
+          const current = grants.find((g) => g.client === client) ?? {
+            client,
+            read: false,
+            history: false,
+          };
+          return (
+            <fieldset key={app.consentId} disabled={change.isPending}>
+              <legend className="font-medium">
+                {app.name ?? "Connected app"} · {client.slice(-8)}
+              </legend>
+              <Stack gap="sm">
+                <label className="flex min-h-11 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={current.read}
+                    onChange={(event) =>
+                      change.mutate({ ...current, read: event.target.checked })
+                    }
+                  />{" "}
+                  Read my Health archive
+                </label>
+                <label className="flex min-h-11 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={current.history}
+                    onChange={(event) =>
+                      change.mutate({
+                        ...current,
+                        history: event.target.checked,
+                      })
+                    }
+                  />{" "}
+                  Write my nutrition history
+                </label>
+              </Stack>
+            </fieldset>
+          );
+        })}
         {change.isError && (
           <Description role="alert">
             Unable to save permission. Try again.

@@ -1,0 +1,67 @@
+import { testShortcode } from "@cubby/schemas/testing";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { expect, it } from "vite-plus/test";
+
+import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
+
+import { HealthArchive } from "./health-archive";
+
+it("distinguishes a stale empty read from denial and clears the filter when switching members", () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { refetchOnMount: false } },
+  });
+  const first = testShortcode("ledgerParty", "LPY-2222");
+  const second = testShortcode("ledgerParty", "LPY-3333");
+  const members = [
+    { id: first, name: "First" },
+    { id: second, name: "Second" },
+  ];
+  const type = "HKQuantityTypeIdentifierBodyMass";
+  const status = {
+    member: first,
+    members,
+    owner: false,
+    generation: null,
+    grants: [],
+    checks: [],
+    connected: true,
+    types: [type],
+    coverage: [
+      {
+        type,
+        count: 0,
+        earliest: null,
+        latest: null,
+        complete: true,
+        checkedAt: "2020-01-01T00:00:00.000Z",
+      },
+    ],
+  };
+  client.setQueryData(health.status.queryKey({ member: undefined }), status);
+  client.setQueryData(health.status.queryKey({ member: second }), {
+    ...status,
+    member: second,
+    types: [],
+    coverage: [],
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <HealthArchive />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText("No samples returned")).toBeTruthy();
+  expect(screen.getByText(/Possibly stale/)).toBeTruthy();
+  expect(screen.queryByText(/permission denied/i)).toBeNull();
+  expect(screen.queryByText("Health client access")).toBeNull();
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "Find a measurement" }),
+    { target: { value: "sleep" } },
+  );
+  expect(screen.getByText("No matching measurements.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Second" }));
+  expect(screen.getByText("No measurements shared yet.")).toBeTruthy();
+  expect(screen.queryByText("No matching measurements.")).toBeNull();
+  view.unmount();
+  client.clear();
+});

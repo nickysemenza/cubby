@@ -4,6 +4,7 @@ import { testUserId } from "@cubby/schemas/testing";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, it, expect } from "vite-plus/test";
 
+import { oauthConsent, oauthClient } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { user } from "~/server/db/schema";
 import { registerDeviceInstall } from "~/server/domains/device/repo/device-participation";
@@ -208,6 +209,27 @@ describe("Health archive", () => {
     };
     const read = () => requireHealthAccess(ctx.db, agent, owner.id, "read");
     await expect(read()).rejects.toThrow("authorized Health connection");
+    const clientId = "fixture-client";
+    await expect(
+      authorizeClient(phone, { client: clientId, read: true, history: false }),
+    ).rejects.toThrow("authorized Health connection");
+    await getDb(ctx.db)
+      .insert(oauthClient)
+      .values({
+        id: clientId,
+        clientId,
+        name: clientId,
+        redirectUris: ["https://example.com/callback"],
+      });
+    await getDb(ctx.db)
+      .insert(oauthConsent)
+      .values({
+        id: "grant",
+        clientId,
+        userId: ctx.actor.userId,
+        scopes: ["offline_access"],
+        createdAt: new Date(),
+      });
     await authorizeClient(phone, {
       client: "fixture-client",
       read: true,
@@ -247,6 +269,8 @@ describe("Health archive", () => {
       index: 0,
     };
     const page = { ...batch, samples: [{ ...record, detail: null, parts: 2 }] };
+    await uploadHealth(phone, { ...key, data: "stale" });
+    await uploadHealth(phone, { ...key, index: 1, data: "stale" });
     await uploadHealth(phone, { ...key, data: "{" });
     await expect(uploadHealth(phone, page)).rejects.toThrow(
       "Incomplete Health sample",
