@@ -367,6 +367,21 @@ struct NavigationTests {
         #expect(navigator.commandTarget == nil)
     }
 
+    @Test func narrowingTheWindowAlwaysSelectsAVisibleTab() {
+        for previous in PhoneTab.allCases where previous != .capture {
+            for tab in PhoneTab.allCases {
+                let selection = tab.visibleSelection(behindCapture: previous, compact: true)
+                #expect(PhoneTab.primary.contains(selection))
+                if PhoneTab.primary.contains(tab) {
+                    #expect(selection == tab)
+                } else if PhoneTab.primary.contains(previous) {
+                    #expect(selection == previous)
+                }
+            }
+            #expect(PhoneTab.capture.visibleSelection(behindCapture: previous, compact: false) == previous)
+        }
+    }
+
     #if os(iOS)
         @Test func compactSettingsRetainsItsDetailAndOtherTabHistory() {
             let navigator = Navigator()
