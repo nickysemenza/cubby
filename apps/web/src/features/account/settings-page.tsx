@@ -25,11 +25,9 @@ import { BrowserCompanionSettings } from "~/features/browser-companion/browser-c
 import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dialog";
 import { MailImportSettings } from "~/features/email/mail-import-card";
 import { MaintenanceSettings } from "~/features/maintenance/maintenance-settings";
-import {
-  invalidateOperationTags,
-  rippleFor,
-} from "~/integrations/tanstack-query/cache-tags";
+import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { authClient } from "~/lib/auth-client";
 import { hasGmailReadonlyScope } from "~/lib/google-auth";
 import {
